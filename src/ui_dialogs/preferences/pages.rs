@@ -5763,6 +5763,10 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui.small("キー、リング、マウスジェスチャ、ゲームパッド、動画の左右タップで選んだ小・中・大シークに共通です。");
         });
         ui.add_space(8.0);
+        anchored(ui, state, "video/frame-jump-steps", |ui, state| {
+            draw_video_frame_jump_settings(ui, &mut state.settings);
+        });
+        ui.add_space(8.0);
         anchored(ui, state, "video/time-millis", |ui, state| {
             ui.checkbox(
                 &mut state.settings.video_time_show_millis,
@@ -11002,17 +11006,14 @@ mod ai_size_limit_preferences_tests {
 mod tests {
 
     use super::{
-        AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, PreferencesState, apply_command_editor,
-        bake_stage_rows, close_assignment_editors, compact_operation_label,
+        AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, bake_stage_rows, compact_operation_label,
         compact_operation_label_with_suffixes, external_tool_batch_behavior_note,
-        external_tool_key_slot_label, keyboard_picker_cell_width, keyboard_picker_label_width,
-        keyboard_picker_main_rows, modifier_hold_editor_choice, ring_bindings_for_key_action,
+        external_tool_key_slot_label, keyboard_picker_main_rows, modifier_hold_editor_choice,
+        ring_bindings_for_key_action,
     };
     use crate::app::MAX_TEXTURE_DIM;
-    use crate::keymap::{Chord, KeyAction, KeyContext, KeyName, ModKind};
-    use crate::ring_shortcut::{RightDragMode, RingActionId, RingShortcutContext};
-    use crate::ui_dialogs::preferences::operation_customize;
-    use eframe::egui;
+    use crate::keymap::{KeyAction, KeyName, ModKind};
+    use crate::ring_shortcut::{RingActionId, RingShortcutContext};
 
     #[test]
     fn specified_scale_editor_off_on_restores_pixel_and_percent_values() {
@@ -11537,492 +11538,6 @@ mod tests {
         }
     }
 
-    fn hover811_contexts() -> Vec<Option<KeyContext>> {
-        use KeyContext::*;
-        std::iter::once(None)
-            .chain(
-                [
-                    Global,
-                    Grid,
-                    FsCommon,
-                    FsPageOverview,
-                    Rating,
-                    FsImage,
-                    FsVideo,
-                    Erase,
-                    Conceal,
-                    Crop,
-                    SnsSplit,
-                    Text,
-                    LocalAdjust,
-                ]
-                .into_iter()
-                .map(Some),
-            )
-            .collect()
-    }
-
-    fn hover811_state(overrides: bool) -> PreferencesState {
-        let mut state = zoom_key_editor_state();
-        if overrides {
-            for action in KeyAction::all()
-                .iter()
-                .copied()
-                .filter(|a| a.is_user_facing() && a.default_chords().iter().next().is_some())
-                .take(20)
-            {
-                state
-                    .settings
-                    .keymap
-                    .set_override_chords(action, action.default_chords().iter().collect());
-            }
-        }
-        for &context in RingShortcutContext::all() {
-            state.settings.ring_shortcuts.profile_mut(context).slots[0] =
-                RingActionId::OpenCollection1;
-            state.settings.ring_shortcuts.set_right_drag_mode(
-                super::right_drag_context_for_ring_context(context),
-                RightDragMode::RingShortcut,
-            );
-        }
-        state
-    }
-
-    #[test]
-    fn hover811_keyboard_tooltip_cache_matches_original_and_invalidates_each_dependency() {
-        let mut state = hover811_state(true);
-        let snapshot = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
-        let keys: Vec<_> = super::keyboard_picker_main_rows()
-            .into_iter()
-            .chain(super::keyboard_picker_navigation_rows())
-            .chain(super::keyboard_picker_numpad_rows())
-            .flat_map(|row| row.iter())
-            .filter_map(|cell| match cell {
-                super::KeyboardPickerCell::Key(key, _) => Some(*key),
-                _ => None,
-            })
-            .collect();
-        for context in hover811_contexts() {
-            state.operation_assignment_keyboard_context = context;
-            for (ctrl, shift, alt) in [
-                (false, false, false),
-                (true, false, false),
-                (true, true, false),
-                (true, true, true),
-                (false, true, true),
-                (false, false, true),
-            ] {
-                state.operation_keyboard_ctrl = ctrl;
-                state.operation_keyboard_shift = shift;
-                state.operation_keyboard_alt = alt;
-                for &key in &keys {
-                    let chord = Chord::new(ctrl, shift, alt, key);
-                    let expected = super::keyboard_chord_tooltip(&snapshot.keymap, chord, context);
-                    let actual = super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-                    assert_eq!(actual.text(), expected);
-                    super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
-                    assert_eq!(
-                        super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord).text(),
-                        expected
-                    );
-                    assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 0);
-                }
-                assert_eq!(
-                    state.keyboard_tooltip_cache.as_ref().unwrap().text.len(),
-                    102
-                );
-            }
-        }
-        state.operation_keyboard_ctrl = false;
-        state.operation_keyboard_shift = false;
-        state.operation_keyboard_alt = false;
-        state.operation_assignment_keyboard_context = None;
-        let chord = Chord::key(KeyName::F24);
-        super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-        operation_customize::open_key_edit(&mut state, KeyAction::GridCopyFiles);
-        state.key_edit_mut().inputs = ["F24".into(), "".into(), "".into()];
-        apply_command_editor(&mut state, KeyAction::GridCopyFiles);
-        let changed = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
-        super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
-        let text = super::cached_keyboard_chord_tooltip(&mut state, &changed, chord);
-        assert!(text.text().contains(KeyAction::GridCopyFiles.description()));
-        assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 1);
-        assert_eq!(state.keyboard_tooltip_cache.as_ref().unwrap().text.len(), 1);
-        state.settings.keymap.overrides.clear();
-        let reset = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
-        let text = super::cached_keyboard_chord_tooltip(&mut state, &reset, chord);
-        assert_eq!(
-            text.text(),
-            super::keyboard_chord_tooltip(&reset.keymap, chord, None)
-        );
-    }
-
-    #[test]
-    fn hover811_keyboard_tooltip_rebuilds_once_for_each_owner_input_and_keeps_lazy_subset() {
-        let mut state = hover811_state(false);
-        let snapshot = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
-        let chord = Chord::key(KeyName::F1);
-        super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-        for input in 0..4 {
-            match input {
-                0 => state.operation_keyboard_ctrl = true,
-                1 => state.operation_keyboard_shift = true,
-                2 => state.operation_keyboard_alt = true,
-                3 => state.operation_assignment_keyboard_context = Some(KeyContext::Grid),
-                _ => unreachable!(),
-            }
-            let chord = Chord::new(
-                state.operation_keyboard_ctrl,
-                state.operation_keyboard_shift,
-                state.operation_keyboard_alt,
-                KeyName::F1,
-            );
-            super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
-            super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-            super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-            assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 1);
-            assert_eq!(state.keyboard_tooltip_cache.as_ref().unwrap().text.len(), 1);
-        }
-    }
-
-    #[test]
-    fn hover811_cached_keyboard_tooltip_uses_original_label_layout_format() {
-        let mut state = hover811_state(false);
-        let snapshot = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
-        let chord = Chord::key(KeyName::F1);
-        let expected = super::keyboard_chord_tooltip(&snapshot.keymap, chord, None);
-        let cached = super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-        for override_font in [None, Some(egui::FontId::monospace(23.0))] {
-            let mut style = egui::Style::default();
-            style.override_font_id = override_font;
-            style.override_text_style = Some(egui::TextStyle::Heading);
-            style.visuals.override_text_color = Some(egui::Color32::RED);
-            for valign in [egui::Align::TOP, egui::Align::Center, egui::Align::BOTTOM] {
-                let original = egui::WidgetText::from(expected.clone()).into_layout_job(
-                    &style,
-                    egui::FontSelection::Default,
-                    valign,
-                );
-                let actual =
-                    cached
-                        .clone()
-                        .into_layout_job(&style, egui::FontSelection::Default, valign);
-                assert_eq!(actual, original);
-            }
-        }
-    }
-
-    #[test]
-    fn hover808_raw_override_status_matches_original_helper() {
-        use crate::keymap::{KeyBindingOverride, KeymapSettings};
-        let settings = KeymapSettings {
-            overrides: vec![
-                KeyBindingOverride {
-                    action: " gridcopyfiles ".into(),
-                    chords: vec![],
-                },
-                KeyBindingOverride {
-                    action: "GridCopyPath".into(),
-                    chords: vec!["invalid chord".into()],
-                },
-                KeyBindingOverride {
-                    action: "GRIDCOPYFILES".into(),
-                    chords: vec!["F24".into()],
-                },
-                KeyBindingOverride {
-                    action: "unknown action".into(),
-                    chords: vec!["F23".into()],
-                },
-            ],
-            ..Default::default()
-        };
-        let actual = super::raw_overridden_actions(&settings);
-        assert_eq!(actual.len(), 2);
-        for fixture in [
-            KeymapSettings::default(),
-            KeymapSettings {
-                overrides: vec![KeyBindingOverride {
-                    action: "GridCopyFiles".into(),
-                    chords: vec![],
-                }],
-                ..Default::default()
-            },
-            KeymapSettings {
-                overrides: vec![KeyBindingOverride {
-                    action: "GridCopyPath".into(),
-                    chords: vec!["F24".into()],
-                }],
-                ..Default::default()
-            },
-        ] {
-            let actions = super::raw_overridden_actions(&fixture);
-            for &action in KeyAction::all() {
-                assert_eq!(
-                    actions.contains(&action),
-                    fixture.override_chord_labels(action).is_some(),
-                    "{action:?}"
-                );
-            }
-        }
-        for &action in KeyAction::all() {
-            assert_eq!(
-                actual.contains(&action),
-                settings.override_chord_labels(action).is_some(),
-                "{action:?}"
-            );
-        }
-        // Invalid raw bindings still display as overridden, although not effective.
-        let keymap = crate::keymap::Keymap::from_settings(&settings);
-        assert_eq!(
-            keymap.chord_labels(KeyAction::GridCopyPath),
-            crate::keymap::Keymap::empty().chord_labels(KeyAction::GridCopyPath)
-        );
-    }
-
-    #[test]
-    fn hover808_cache_reuses_unchanged_and_tracks_assignment_reset_and_direct_edits() {
-        use std::sync::Arc;
-        let mut state = zoom_key_editor_state();
-        let initial = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
-        for _ in 0..5 {
-            assert!(Arc::ptr_eq(&initial, &{
-                state.refresh_operation_revision();
-                state.command_keymap()
-            }));
-        }
-        state.operation_keyboard_ctrl = true;
-        state.operation_view.filters.command_filter = "different display filter".into();
-        assert!(Arc::ptr_eq(&initial, &{
-            state.refresh_operation_revision();
-            state.command_keymap()
-        }));
-
-        fn assert_fresh_parity(
-            state: &mut PreferencesState,
-        ) -> Arc<super::super::CommandKeymapCache> {
-            let cache = {
-                state.refresh_operation_revision();
-                state.command_keymap()
-            };
-            let fresh = crate::keymap::Keymap::from_settings(&state.settings.keymap);
-            for &action in KeyAction::all() {
-                assert_eq!(
-                    cache.keymap.chord_labels(action),
-                    fresh.chord_labels(action)
-                );
-            }
-            // The dialog shows conflicts from this list, not from the log strings.
-            assert_eq!(cache.conflicts, fresh.presented_binding_conflicts());
-            let parse = crate::keymap::Keymap::for_assignment_preview(&state.settings.keymap);
-            assert_eq!(cache.keymap.warnings(), parse.warnings());
-            assert_eq!(
-                fresh.warnings().len(),
-                cache.keymap.warnings().len() + cache.conflicts.len()
-            );
-            assert!(Arc::ptr_eq(&cache, &{
-                state.refresh_operation_revision();
-                state.command_keymap()
-            }));
-            cache
-        }
-        let action = KeyAction::GridCopyFiles;
-        operation_customize::open_key_edit(&mut state, action);
-        state.key_edit_mut().inputs = ["F24".into(), "".into(), "".into()];
-        apply_command_editor(&mut state, action);
-        let assigned = assert_fresh_parity(&mut state);
-        assert!(!Arc::ptr_eq(&initial, &assigned));
-        assert_eq!(assigned.keymap.chord_labels(action), vec!["F24"]);
-        // The page's captured Arc stays valid when an editor changes the source.
-        assert_eq!(
-            initial.keymap.chord_labels(action),
-            crate::keymap::Keymap::empty().chord_labels(action)
-        );
-
-        state.settings.keymap.remove_override(action); // Existing per-action reset path.
-        let reset = assert_fresh_parity(&mut state);
-        assert!(!Arc::ptr_eq(&assigned, &reset));
-        state
-            .settings
-            .keymap
-            .overrides
-            .push(crate::keymap::KeyBindingOverride {
-                action: action.ini_name().into(),
-                chords: vec!["Esc".into()],
-            });
-        let mutated = assert_fresh_parity(&mut state);
-        assert!(!Arc::ptr_eq(&reset, &mutated));
-        assert!(!mutated.conflicts.is_empty());
-        assert!(
-            mutated
-                .conflicts
-                .iter()
-                .any(|c| c.action == action && c.reserved_kind.is_some())
-        );
-        state.settings.keymap.overrides.clear(); // Existing reset-all path.
-        let cleared = assert_fresh_parity(&mut state);
-        assert!(!Arc::ptr_eq(&mutated, &cleared));
-        assert!(cleared.conflicts.is_empty());
-        state.settings.keymap.legacy_ini_migration_done = true;
-        let metadata = assert_fresh_parity(&mut state);
-        assert!(!Arc::ptr_eq(&cleared, &metadata));
-        let weak = Arc::downgrade(&metadata);
-        drop(metadata);
-        drop(state);
-        assert!(weak.upgrade().is_none());
-    }
-
-    #[test]
-    fn hover808_keyboard_tooltip_is_lazy_without_hover_and_accesskit_keeps_descriptions() {
-        let ctx = egui::Context::default();
-        let mut state = zoom_key_editor_state();
-        let keymap = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
-        for accessible in [false, true] {
-            if accessible {
-                ctx.enable_accesskit();
-            }
-            super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.set(0));
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1600.0, 1200.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    super::keyboard_chord_picker(ui, &mut state, &keymap);
-                },
-            );
-            let builds = super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.get());
-            if accessible {
-                assert_eq!(builds, 102);
-                let update = output.platform_output.accesskit_update.as_ref().unwrap();
-                let mut checked = 0;
-                for cell in super::keyboard_picker_main_rows()
-                    .into_iter()
-                    .chain(super::keyboard_picker_navigation_rows())
-                    .chain(super::keyboard_picker_numpad_rows())
-                    .flat_map(|row| row.iter())
-                {
-                    let KeyboardPickerCell::Key(key, label) = *cell else {
-                        continue;
-                    };
-                    let label = label.unwrap_or_else(|| key.display_name());
-                    let expected = super::keyboard_chord_tooltip(
-                        &keymap.keymap,
-                        crate::keymap::Chord::key(key),
-                        None,
-                    );
-                    assert!(
-                        update
-                            .nodes
-                            .iter()
-                            .any(|(_, node)| node.label() == Some(label)
-                                && node.description() == Some(expected.as_str())),
-                        "missing description for {key:?} / {label}"
-                    );
-                    checked += 1;
-                }
-                assert_eq!(checked, 102);
-            } else {
-                assert_eq!(builds, 0);
-                assert!(output.platform_output.accesskit_update.is_none());
-            }
-            output.drop_without_applying_deltas();
-        }
-    }
-
-    #[test]
-    fn hover808_hovered_lazy_tooltip_matches_eager_text() {
-        fn texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::epaint::Shape::Text(text) => out.push(text.galley.text().into()),
-                egui::epaint::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        texts(shape, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for accessible in [false, true] {
-            let ctx = egui::Context::default();
-            if accessible {
-                ctx.enable_accesskit();
-            }
-            ctx.global_style_mut(|style| {
-                style.interaction.tooltip_delay = 0.0;
-                style.interaction.show_tooltips_only_when_still = false;
-            });
-            let keymap = crate::keymap::Keymap::empty();
-            let expected = super::keyboard_chord_tooltip(
-                &keymap,
-                crate::keymap::Chord::key(KeyName::F1),
-                None,
-            );
-            let mut pointer = egui::pos2(10.0, 10.0);
-            let mut shown = false;
-            for frame in 0..5 {
-                super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.set(0));
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(900.0, 640.0),
-                        )),
-                        time: Some(frame as f64),
-                        events: vec![egui::Event::PointerMoved(pointer)],
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let response = ui.button("F1");
-                        pointer = response.rect.center();
-                        super::keyboard_picker_tooltip(response, || {
-                            super::keyboard_chord_tooltip(
-                                &keymap,
-                                crate::keymap::Chord::key(KeyName::F1),
-                                None,
-                            )
-                        });
-                    },
-                );
-                let mut rendered = vec![];
-                for clipped in &output.shapes {
-                    texts(&clipped.shape, &mut rendered);
-                }
-                if rendered.contains(&expected) {
-                    shown = true;
-                    // One hovered key's tooltip per pass, not a scan for every key.
-                    let builds = super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.get());
-                    assert!(builds > 0 && builds <= output.platform_output.num_completed_passes);
-                }
-                output.drop_without_applying_deltas();
-            }
-            assert!(shown, "tooltip was not displayed (AccessKit {accessible})");
-        }
-    }
-
     #[test]
     fn history_clear_key_actions_map_to_grid_ring_actions() {
         for (key, ring) in [
@@ -12053,165 +11568,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn zoom_key_editor_keeps_plus_when_only_another_row_changes() {
-        let mut state = zoom_key_editor_state();
-        let keymap = crate::keymap::Keymap::from_ini_str(
-            "[FsImage]\nFsZoomIn.1 = +\nFsZoomIn.2 = Semicolon\nFsZoomIn.3 = NumpadAdd\n",
-        );
-        let action = KeyAction::FsZoomIn;
-        operation_customize::open_key_edit(&mut state, action);
-        super::ensure_command_editor_loaded(&mut state, &keymap, action);
-        assert_eq!(state.key_edit().inputs[0], "+");
-        state.key_edit_mut().inputs[2] = "F24".into();
-        apply_command_editor(&mut state, action);
-        assert_eq!(state.command_edit_error, None);
-        let restored = crate::keymap::Keymap::from_settings(&state.settings.keymap);
-        assert_eq!(
-            restored.effective_chords(action),
-            vec![
-                crate::keymap::Chord::shift(KeyName::Semicolon),
-                crate::keymap::Chord::key(KeyName::Semicolon),
-                crate::keymap::Chord::key(KeyName::F24)
-            ]
-        );
-    }
-
-    fn zoom_key_editor_state() -> PreferencesState {
-        PreferencesState::from_settings(
-            &crate::settings::Settings::default(),
-            crate::external_tool::LaunchTarget::None,
-            None,
-            crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new().snapshot(),
-            false,
-            0,
-            0,
-            0,
-        )
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn zoom_key_capture_display_can_be_saved() {
-        let _guard = crate::key_input::lock_test_input();
-        for (ctrl, alt) in [(false, false), (true, false), (false, true), (true, true)] {
-            let mut state = zoom_key_editor_state();
-            let keymap = crate::keymap::Keymap::empty();
-            let action = KeyAction::FsZoomIn;
-            super::ensure_command_editor_loaded(&mut state, &keymap, action);
-            let ctx = eframe::egui::Context::default();
-            let _ = ctx
-                .run_pass(Default::default(), |ctx| {
-                    crate::key_input::set_test_frame(vec![crate::key_input::KeyEdge {
-                        operation_id: crate::key_input::KeyOperationId::unassigned(),
-                        source_hwnd: 1,
-                        source_viewport: ctx.viewport_id(),
-                        virtual_key: 0xBB,
-                        scan_code: 0,
-                        extended: false,
-                        pressed: true,
-                        repeat: false,
-                        ctrl,
-                        shift: true,
-                        alt,
-                    }]);
-                    let expected = crate::keymap::Chord::new(ctrl, true, alt, KeyName::Semicolon);
-                    let Some(super::CommandChordCapture::Captured(captured)) =
-                        super::poll_command_chord_capture(ctx, action, false)
-                    else {
-                        panic!("expected a captured chord");
-                    };
-                    assert_eq!(captured, expected.display_name());
-                    operation_customize::open_key_edit(&mut state, action);
-                    state.key_edit_mut().inputs[0] = captured;
-                    apply_command_editor(&mut state, action);
-                    assert_eq!(state.command_edit_error, None);
-                    let restored = crate::keymap::Keymap::from_settings(&state.settings.keymap);
-                    assert_eq!(restored.effective_chords(action)[0], expected);
-                    crate::key_input::clear_test_frame();
-                })
-                .drop_without_applying_deltas();
-        }
-    }
-
-    #[test]
-    fn opening_key_assignment_editor_preserves_overview_context_filter() {
-        let mut state = PreferencesState::from_settings(
-            &crate::settings::Settings::default(),
-            crate::external_tool::LaunchTarget::None,
-            None,
-            crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new().snapshot(),
-            false,
-            0,
-            0,
-            0,
-        );
-        state.operation_view.filters.filter_screen = Some(crate::keymap::OperationScreenId::Image);
-
-        let action = KeyAction::GridOpenPreferences;
-        operation_customize::open_key_edit(&mut state, action);
-
-        assert_eq!(
-            state.operation_view.filters.filter_screen,
-            Some(crate::keymap::OperationScreenId::Image)
-        );
-        assert_eq!(
-            state.operation_assignment_keyboard_context,
-            Some(action.context())
-        );
-
-        state.key_edit_mut().inputs[0] = "F24".to_string();
-        apply_command_editor(&mut state, action);
-        assert_eq!(state.command_edit_error, None);
-        close_assignment_editors(&mut state);
-        assert_eq!(
-            state.operation_view.filters.filter_screen,
-            Some(crate::keymap::OperationScreenId::Image)
-        );
-        assert_eq!(state.operation_assignment_keyboard_context, None);
-    }
-
-    /// The home and bottom rows have to be indented, because the keys that indent them on a real
-    /// keyboard - CapsLock and Shift - are not assignable and so are not drawn. Without this the
-    /// rows sit flush left while QWERTY starts one Tab in, which reads as the row being shifted a
-    /// key to the left (reported 2026-08-17). Asserted on the row data rather than a snapshot
-    /// because this page has no snapshot coverage.
+    /// CapsLock and Shift are not assignable, so their rows start with an indent instead of a key
+    /// (reported 2026-08-17: without it the rows look shifted to the left).
     #[test]
     fn letter_rows_are_indented_where_capslock_and_shift_would_sit() {
         let rows = keyboard_picker_main_rows();
-        let leading_indent = |row: &[KeyboardPickerCell]| match row.first() {
-            Some(KeyboardPickerCell::KeyIndent(label)) => {
-                Some((*label, keyboard_picker_label_width(label)))
-            }
-            _ => None,
-        };
-
-        // QWERTY is indented by a real key (Tab), so it needs no spacer.
-        let qwerty = rows[3];
-        assert!(
-            matches!(
-                qwerty.first(),
-                Some(KeyboardPickerCell::Key(KeyName::Tab, _))
-            ),
-            "QWERTY row should still start at Tab"
-        );
-        assert_eq!(leading_indent(qwerty), None);
-
-        for (label, row, first_key) in [
-            ("home", rows[4], KeyName::A),
-            ("bottom", rows[5], KeyName::Z),
-        ] {
-            let (indent_key, indent) = leading_indent(row)
-                .unwrap_or_else(|| panic!("{label} row must start with a key indent"));
-            assert_eq!(indent_key, "Tab", "{label} row must substitute Tab");
-            assert_eq!(
-                indent,
-                keyboard_picker_cell_width(KeyName::Tab.display_name(), KeyName::Tab),
-                "{label} row indent must exactly match the standard Tab key width"
-            );
+        assert!(matches!(
+            rows[3].first(),
+            Some(KeyboardPickerCell::Key(KeyName::Tab, _))
+        ));
+        for (row, first_key) in [(rows[4], KeyName::A), (rows[5], KeyName::Z)] {
+            assert!(matches!(row.first(), Some(KeyboardPickerCell::KeyIndent)));
             assert!(
-                matches!(row.get(1), Some(KeyboardPickerCell::Key(key, _)) if *key == first_key),
-                "{label} row should place {first_key:?} directly after the indent"
+                matches!(row.get(1), Some(KeyboardPickerCell::Key(key, _)) if *key == first_key)
             );
         }
     }
@@ -12510,4 +11879,41 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
             false,
         );
     }
+}
+
+pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.label("複数フレーム移動の数");
+    // The suffix is hidden while a field is edited. Reserve the widest count so the
+    // fields to its right stay where they are.
+    let widest = format!("{} フレーム", crate::settings::VIDEO_FRAME_JUMP_MAX);
+    let font = ui.style().drag_value_text_style.resolve(ui.style());
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(widest, font, egui::Color32::WHITE)
+        .size()
+        .x;
+    let field_size = egui::vec2(
+        text_width + 2.0 * ui.spacing().button_padding.x,
+        ui.spacing().interact_size.y,
+    );
+    ui.horizontal_wrapped(|ui| {
+        for (label, value) in [
+            ("小", &mut s.video_frame_jump_small_frames),
+            ("中", &mut s.video_frame_jump_medium_frames),
+            ("大", &mut s.video_frame_jump_large_frames),
+        ] {
+            let label = ui.label(label);
+            ui.add(
+                egui::DragValue::new(value)
+                    .range(
+                        crate::settings::VIDEO_FRAME_JUMP_MIN
+                            ..=crate::settings::VIDEO_FRAME_JUMP_MAX,
+                    )
+                    .suffix(" フレーム")
+                    .min_size(field_size),
+            )
+            .labelled_by(label.id);
+        }
+    });
+    ui.small("操作カスタマイズの「動画を複数フレーム戻す / 進める」の小・中・大で動く数です。最初はどのキーにも割り当てていません。1 フレームずつの移動は変わりません。");
 }

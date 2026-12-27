@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 84 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 91 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -11,8 +11,8 @@ remain rejected in music. An audio-file audio-mode assignment is rejected by Vid
 while the physical key is consumed without switching (same observable no-op).
 The native Undo key has no dispatcher branch and is rejected.
 
-Native target accounting: 63 operations use execution parts moved from native key
-branches (38 ordinary operations, 24 ratings, one panel operation), 18 call existing
+Native target accounting: 69 operations use execution parts moved from native key
+branches (44 ordinary operations, 24 ratings, one panel operation), 18 call existing
 entries directly (six CVD, ten adjustment slots, two frozen list-order operations),
 one opens help through the new presenter command, one has no native key body, and
 one D2 operation calls the shared menu target and dispatcher.
@@ -31,6 +31,7 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | --- | --- | --- | --- | --- |
 | `FsOpenFolderInExplorer` | execute_d2_key_action | execute_d2_key_action | execute_d2_key_action | Common owner; no context menu or media editor/modal; no-repeat (D2) |
 | `ToggleAlwaysOnTop` | toggle_always_on_top | toggle_always_on_top | toggle_always_on_top | Common owner; before music editor gate; no-repeat |
+| `ToggleOtherMediaPlayback` | toggle_other_media_playback | toggle_other_media_playback | toggle_other_media_playback | Common owner; rejected by music editors and modals; no-repeat |
 | `ViewCvdSimToggle` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |
 | `ViewCvdSimCycle` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |
 | `ViewCvdSimProtan` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |
@@ -68,6 +69,12 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | `VideoSeekStart` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor |
 | `VideoFrameStepBack` | execute_native_video_resolved_action | player.step_frame | Rejected (video only) | Video only; common owner, !context menu |
 | `VideoFrameStepForward` | execute_native_video_resolved_action | player.step_frame | Rejected (video only) | Video only; common owner, !context menu |
+| `VideoFrameJumpBackSmall` | execute_native_video_resolved_action | step_video_frames / player.step_frames | Rejected (video only) | Video only; common owner, !context menu |
+| `VideoFrameJumpForwardSmall` | execute_native_video_resolved_action | step_video_frames / player.step_frames | Rejected (video only) | Video only; common owner, !context menu |
+| `VideoFrameJumpBackMedium` | execute_native_video_resolved_action | step_video_frames / player.step_frames | Rejected (video only) | Video only; common owner, !context menu |
+| `VideoFrameJumpForwardMedium` | execute_native_video_resolved_action | step_video_frames / player.step_frames | Rejected (video only) | Video only; common owner, !context menu |
+| `VideoFrameJumpBackLarge` | execute_native_video_resolved_action | step_video_frames / player.step_frames | Rejected (video only) | Video only; common owner, !context menu |
+| `VideoFrameJumpForwardLarge` | execute_native_video_resolved_action | step_video_frames / player.step_frames | Rejected (video only) | Video only; common owner, !context menu |
 | `VideoVolumeUp` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor |
 | `VideoVolumeDown` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor |
 | `VideoNextFile` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; !front menu, !music editor; shared music normalize-navigation exception |
@@ -129,7 +136,7 @@ discard draw requests execute viewer Key actions BeforeRender.
 Image and Video LegacyLocation are Connected. Opened-screen mouse validation,
 persistence and runtime use the same route table; closed-screen legacy behavior is
 unchanged. Browser A6/A7 retain the 48c24aa2c navigation-only wrapper for legacy IDs.
-None of the 83 canonical Key actions returns DetachedCloseOwner; the separate
+None of the 91 canonical Key actions returns DetachedCloseOwner; the separate
 legacy close ID remains the responsibility of browse-nav-bundle.
 
 ## Written tests (not executed)
@@ -193,4 +200,4 @@ Additional review regressions (written, not executed):
 
 - `assigned_native_browser_ingress_overrides_hidden_presenter_once_and_restores_surface`
 
-D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は706。
+D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は712。

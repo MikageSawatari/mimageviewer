@@ -48,7 +48,7 @@ pub mod engine;
 pub mod ffmpeg_loader;
 mod frame_jump;
 #[cfg(test)]
-mod frame_jump_player_tests;
+pub(crate) mod frame_jump_player_tests;
 #[cfg(windows)]
 mod frame_refresh;
 mod frame_selection;
@@ -14983,11 +14983,7 @@ impl VideoPlayer {
             });
     }
 
-    /// §1.1354 packet-counted multi-frame stepping. UI/keymap wiring is a later stage.
-    #[allow(
-        dead_code,
-        reason = "§1.1354 stage 1 supplies the mechanism before command wiring"
-    )]
+    /// §1.1354 packet-counted multi-frame stepping.
     pub fn step_frames(&self, direction: i32, count: usize) {
         self.step_frames_launch(
             direction,
@@ -15073,6 +15069,12 @@ impl VideoPlayer {
             count,
             serial,
         });
+        #[cfg(test)]
+        assert!(count > 1, "one frame must use step_frame");
+        #[cfg(test)]
+        if frame_jump_player_tests::record_frame_move(direction, count) {
+            return;
+        }
         launch(self, base, direction, count, interval, cancel, tx);
     }
 
@@ -15148,6 +15150,10 @@ impl VideoPlayer {
 
     /// 前後 1 フレームへ移動し、一時停止する。
     pub fn step_frame(&self, direction: i32) {
+        #[cfg(test)]
+        if frame_jump_player_tests::record_frame_move(direction, 1) {
+            return;
+        }
         if self.frame_jump.lock().unwrap().is_some() {
             return;
         }

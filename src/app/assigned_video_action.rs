@@ -89,6 +89,11 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStart)
             }
+            KeyAction::ToggleOtherMediaPlayback => {
+                self.toggle_other_media_playback(ctx);
+                *hud_activity = false;
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::ClearVideoMediaMemory | KeyAction::ClearBookResumePositions => {
                 let action = resolved_action.expect("resolved clear action");
                 self.execute_saved_position_clear(action, crate::app::ActionSurface::Viewer);
@@ -129,6 +134,16 @@ impl App {
             KeyAction::VideoFrameStepForward => {
                 self.step_video_frame(ctx, fs_idx, 1);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoFrameStepForward)
+            }
+            KeyAction::VideoFrameJumpBackSmall
+            | KeyAction::VideoFrameJumpForwardSmall
+            | KeyAction::VideoFrameJumpBackMedium
+            | KeyAction::VideoFrameJumpForwardMedium
+            | KeyAction::VideoFrameJumpBackLarge
+            | KeyAction::VideoFrameJumpForwardLarge => {
+                let (direction, step) = action.video_frame_jump().expect("frame jump action");
+                self.step_video_frames(ctx, fs_idx, direction, step);
+                NativeVideoKeyOutcome::Action(action)
             }
             KeyAction::VideoSeekBackSmall => {
                 let result = self.execute_video_key_action(
@@ -648,6 +663,12 @@ impl App {
                 action,
                 KeyAction::VideoFrameStepBack
                     | KeyAction::VideoFrameStepForward
+                    | KeyAction::VideoFrameJumpBackSmall
+                    | KeyAction::VideoFrameJumpForwardSmall
+                    | KeyAction::VideoFrameJumpBackMedium
+                    | KeyAction::VideoFrameJumpForwardMedium
+                    | KeyAction::VideoFrameJumpBackLarge
+                    | KeyAction::VideoFrameJumpForwardLarge
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoPrevFile

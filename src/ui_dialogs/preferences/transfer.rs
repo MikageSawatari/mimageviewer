@@ -637,8 +637,26 @@ mod tests {
     #[test]
     fn preferences_operation_customize_primary_click_import_closes_without_discard_prompt() {
         with_operation_open_after_primary_click_import(|app| {
-            app.request_close_operation_customize_dialog();
-            assert!(!app.show_operation_customize_discard_confirm);
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                })
+                .with_size(egui::vec2(1400.0, 900.0))
+                .build_ui_state(
+                    |ui, app: &mut &mut crate::app::App| {
+                        app.show_operation_customize_dialog(ui.ctx())
+                    },
+                    &mut *app,
+                );
+            h.run_steps(4);
+            {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label("変更を捨てて閉じる").click();
+            }
+            h.run_steps(4);
+            drop(h);
+            assert!(!app.operation_customize_state.as_ref().is_some_and(|s| matches!(s.operation_screen.small, crate::ui_dialogs::preferences::operation_customize::screen::SmallWindow::Confirm(crate::ui_dialogs::preferences::operation_customize::screen::Confirm::Discard))));
             assert!(!app.show_operation_customize);
             assert!(app.operation_customize_state.is_none());
             assert_eq!(
@@ -1224,130 +1242,6 @@ mod tests {
             saved_before
         );
         assert_eq!(crate::settings::save_generation(), generation);
-    }
-
-    #[test]
-    fn preferences_transfer_modal_preserves_operation_key_capture_and_resumes_after_close() {
-        use crate::keymap::KeyAction;
-        #[cfg(windows)]
-        let _input = crate::key_input::lock_test_input();
-        for (phase, key) in [
-            ("explanation", egui::Key::Escape),
-            ("explanation", egui::Key::A),
-            ("exported", egui::Key::Enter),
-            ("exported", egui::Key::Escape),
-            ("busy", egui::Key::Enter),
-            ("busy", egui::Key::Escape),
-        ] {
-            let mut app = crate::app::setup_app_for_test();
-            app.show_operation_customize = true;
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(1200.0, 950.0))
-                .build_ui_state(
-                    |root_ui, app| {
-                        let ctx = &root_ui.ctx().clone();
-                        // App::update draws these dialogs in this order.
-                        app.show_preferences_dialog(ctx);
-                        app.show_operation_customize_dialog(ctx);
-                        app.show_settings_restore_dialog(ctx);
-                    },
-                    app,
-                );
-            harness.run();
-            let action = KeyAction::GridToggleStackMode;
-            let name = crate::keymap::compact_key_action_label(action);
-            harness.get_by_label("操作を検索").click();
-            harness.run();
-            harness.get_by_label("操作を検索").type_text(&name);
-            harness.run();
-            harness
-                .get_by_label(&format!("操作を選ぶ: 一覧 / {name}"))
-                .click();
-            harness.run();
-            harness.get_by_label("キーを追加").scroll_to_me();
-            harness.run();
-            harness.get_by_label("キーを追加").click();
-            harness.run();
-            let state = harness
-                .state_mut()
-                .operation_customize_state
-                .as_mut()
-                .unwrap();
-            assert!(state.operation_edit.key_open());
-            assert_eq!(
-                state.operation_view.selected,
-                Some(
-                    super::super::operation_customize::controls::OperationOverviewTarget::Key(
-                        action,
-                    )
-                )
-            );
-            operation_customize::open_key_edit(state, action);
-            state.key_edit_mut().inputs = ["Ctrl+Q".into(), String::new(), String::new()];
-            state.key_edit_mut().capture = Some(1);
-            state.command_edit_notice = Some("existing notice".into());
-            let inputs = state.key_edit().inputs.clone();
-            let notice = state.command_edit_notice.clone();
-            let editor = state.operation_edit.key_action();
-            harness.state_mut().open_settings_restore_dialog();
-            let live_before = serde_json::to_value(&harness.state().settings).unwrap();
-            let generation = crate::settings::save_generation();
-            let _worker = match phase {
-                "explanation" => {
-                    harness
-                        .state_mut()
-                        .start_preferences_transfer(PreferencesTransferAction::Import);
-                    None
-                }
-                "exported" => {
-                    harness
-                        .state_mut()
-                        .settings_restore_state
-                        .preferences_transfer =
-                        Some(Box::new(PreferencesTransferState::Exported {
-                            item_count: 1,
-                            issues: vec![],
-                        }));
-                    None
-                }
-                "busy" => Some(harness.state_mut().hold_preferences_transfer_for_test()),
-                _ => unreachable!(),
-            };
-            harness.run_steps(2);
-            harness.key_press(key);
-            harness.run_steps(2);
-            let state = harness.state().operation_customize_state.as_ref().unwrap();
-            assert_eq!(state.key_edit().capture, Some(1), "{phase}: {key:?}");
-            assert_eq!(state.key_edit().inputs, inputs, "{phase}: {key:?}");
-            assert_eq!(state.operation_edit.key_action(), Some(action));
-            assert_eq!(state.command_edit_notice, notice);
-            assert_eq!(state.command_edit_error, None);
-            assert_eq!(state.operation_edit.key_action(), editor);
-            assert!(harness.state().show_operation_customize);
-            assert_eq!(
-                serde_json::to_value(&harness.state().settings).unwrap(),
-                live_before
-            );
-            assert_eq!(crate::settings::save_generation(), generation);
-            if phase == "busy" || key == egui::Key::A {
-                assert!(harness.state().preferences_transfer_dialog_open());
-                harness
-                    .state_mut()
-                    .settings_restore_state
-                    .preferences_transfer = None;
-            } else {
-                assert!(!harness.state().preferences_transfer_dialog_open());
-            }
-            // Ordinary restoration remains open: it must not block assignment capture.
-            assert!(harness.state().show_settings_restore);
-            harness.run_steps(2);
-            harness.key_press(egui::Key::A);
-            harness.run_steps(2);
-            let state = harness.state().operation_customize_state.as_ref().unwrap();
-            assert_eq!(state.key_edit().capture, None);
-            assert_eq!(state.key_edit().inputs[1], "A");
-        }
     }
 
     #[test]

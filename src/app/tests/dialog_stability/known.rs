@@ -228,7 +228,6 @@ pub(super) const KNOWN: &[Exception] = &[
     },
 ];
 pub(super) const ALLOWED: &[Exception] = &[];
-
 fn same_identity(e: &Exception, f: &Finding) -> bool {
     e.case == f.case
         && e.kind == f.kind

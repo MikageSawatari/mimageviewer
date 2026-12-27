@@ -1980,6 +1980,26 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "video/frame-jump-steps",
+        Video,
+        "複数フレーム移動の数",
+        [
+            "動画",
+            "小",
+            "中",
+            "大",
+            "コマ送り",
+            "コマ戻し",
+            "フレーム移動",
+            "コマ数",
+            "キー",
+            "リング",
+            "マウスジェスチャ",
+            "マウスボタン",
+            "ゲームパッド"
+        ]
+    ),
+    entry!(
         "video/seek-steps",
         Video,
         "相対シークの秒数",
@@ -3429,5 +3449,24 @@ mod tests {
                 "{anchor}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn frame_jump_1354_search_aliases() {
+    for query in ["コマ送り", "コマ戻し", "フレーム移動", "コマ数"] {
+        assert!(
+            search_preferences(query, |page| (
+                "カテゴリ",
+                0,
+                PreferencesPage::ALL
+                    .iter()
+                    .position(|p| *p == page)
+                    .unwrap()
+            ))
+            .iter()
+            .any(|e| e.anchor == "video/frame-jump-steps")
+        );
     }
 }

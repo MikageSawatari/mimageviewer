@@ -1180,7 +1180,7 @@ impl Chord {
         }
     }
 
-    const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
+    pub(crate) const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
         match self {
             Self::Key {
                 ctrl, shift, alt, ..
@@ -1502,6 +1502,7 @@ pub enum KeyAction {
     ViewCvdSimDeutan,
     ViewCvdSimTritan,
     ViewCvdSimAchromat,
+    ToggleOtherMediaPlayback,
     ClearVideoMediaMemory,
     ClearBookResumePositions,
     UndoLastAction,
@@ -2092,6 +2093,12 @@ pub enum KeyAction {
     VideoSeekForwardLarge,
     VideoFrameStepBack,
     VideoFrameStepForward,
+    VideoFrameJumpBackSmall,
+    VideoFrameJumpForwardSmall,
+    VideoFrameJumpBackMedium,
+    VideoFrameJumpForwardMedium,
+    VideoFrameJumpBackLarge,
+    VideoFrameJumpForwardLarge,
     VideoVolumeUp,
     VideoVolumeDown,
     VideoNextFile,
@@ -2262,6 +2269,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::ViewCvdSimDeutan,
     KeyAction::ViewCvdSimTritan,
     KeyAction::ViewCvdSimAchromat,
+    KeyAction::ToggleOtherMediaPlayback,
     KeyAction::ClearVideoMediaMemory,
     KeyAction::ClearBookResumePositions,
     KeyAction::UndoLastAction,
@@ -2852,6 +2860,12 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoSeekForwardLarge,
     KeyAction::VideoFrameStepBack,
     KeyAction::VideoFrameStepForward,
+    KeyAction::VideoFrameJumpBackSmall,
+    KeyAction::VideoFrameJumpForwardSmall,
+    KeyAction::VideoFrameJumpBackMedium,
+    KeyAction::VideoFrameJumpForwardMedium,
+    KeyAction::VideoFrameJumpBackLarge,
+    KeyAction::VideoFrameJumpForwardLarge,
     KeyAction::VideoVolumeUp,
     KeyAction::VideoVolumeDown,
     KeyAction::VideoNextFile,
@@ -4753,7 +4767,8 @@ impl KeyAction {
             | FsApplyErase2
             | FsApplyConceal1
             | FsApplyConceal2 => "表示",
-            ClearVideoMediaMemory
+            ToggleOtherMediaPlayback
+            | ClearVideoMediaMemory
             | GridOpenExternalPlayer
             | VideoExternalPlayer
             | VideoPlayPause
@@ -4765,6 +4780,12 @@ impl KeyAction {
             | VideoSeekForwardLarge
             | VideoFrameStepBack
             | VideoFrameStepForward
+            | VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge
             | VideoVolumeUp
             | VideoVolumeDown
             | VideoMute
@@ -5461,6 +5482,7 @@ impl KeyAction {
             ViewCvdSimDeutan => "ViewCvdSimDeutan",
             ViewCvdSimTritan => "ViewCvdSimTritan",
             ViewCvdSimAchromat => "ViewCvdSimAchromat",
+            ToggleOtherMediaPlayback => "ToggleOtherMediaPlayback",
             ClearVideoMediaMemory => "ClearVideoMediaMemory",
             ClearBookResumePositions => "ClearBookResumePositions",
             UndoLastAction => "UndoLastAction",
@@ -6058,6 +6080,12 @@ impl KeyAction {
             VideoSeekForwardLarge => "VideoSeekForwardLarge",
             VideoFrameStepBack => "VideoFrameStepBack",
             VideoFrameStepForward => "VideoFrameStepForward",
+            VideoFrameJumpBackSmall => "VideoFrameJumpBackSmall",
+            VideoFrameJumpForwardSmall => "VideoFrameJumpForwardSmall",
+            VideoFrameJumpBackMedium => "VideoFrameJumpBackMedium",
+            VideoFrameJumpForwardMedium => "VideoFrameJumpForwardMedium",
+            VideoFrameJumpBackLarge => "VideoFrameJumpBackLarge",
+            VideoFrameJumpForwardLarge => "VideoFrameJumpForwardLarge",
             VideoVolumeUp => "VideoVolumeUp",
             VideoVolumeDown => "VideoVolumeDown",
             VideoNextFile => "VideoNextFile",
@@ -6383,6 +6411,7 @@ impl KeyAction {
             ViewCvdSimDeutan => "色覚シミュレーションの2 型を切り替える",
             ViewCvdSimTritan => "色覚シミュレーションの3 型を切り替える",
             ViewCvdSimAchromat => "色覚シミュレーションの1 色覚を切り替える",
+            ToggleOtherMediaPlayback => "音楽・動画の再生 / 一時停止 (別ウィンドウも)",
             ClearVideoMediaMemory => "再生位置・視聴済み記録と音声トラックの選択をすべてクリア",
             ClearBookResumePositions => "本の読書位置をすべてクリア",
             UndoLastAction => "直前の操作を元に戻す",
@@ -6981,6 +7010,12 @@ impl KeyAction {
             VideoSeekForwardLarge => "動画・音声を大シークで進める",
             VideoFrameStepBack => "動画を1フレーム戻す",
             VideoFrameStepForward => "動画を1フレーム進める",
+            VideoFrameJumpBackSmall => "動画を複数フレーム戻す (小)",
+            VideoFrameJumpForwardSmall => "動画を複数フレーム進める (小)",
+            VideoFrameJumpBackMedium => "動画を複数フレーム戻す (中)",
+            VideoFrameJumpForwardMedium => "動画を複数フレーム進める (中)",
+            VideoFrameJumpBackLarge => "動画を複数フレーム戻す (大)",
+            VideoFrameJumpForwardLarge => "動画を複数フレーム進める (大)",
             VideoVolumeUp => "動画音量を上げる",
             VideoVolumeDown => "動画音量を下げる",
             VideoNextFile => "次のファイルへ移動する",
@@ -7139,6 +7174,7 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
+            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -7692,6 +7728,12 @@ impl KeyAction {
             | VideoSeekForwardLarge
             | VideoFrameStepBack
             | VideoFrameStepForward
+            | VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge
             | VideoVolumeUp
             | VideoVolumeDown
             | VideoNextFile
@@ -7812,6 +7854,7 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
+            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -8398,6 +8441,12 @@ impl KeyAction {
             | VideoSeekForwardLarge
             | VideoFrameStepBack
             | VideoFrameStepForward
+            | VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge
             | VideoVolumeUp
             | VideoVolumeDown
             | VideoNextFile
@@ -8535,6 +8584,7 @@ impl KeyAction {
             GlobalEverythingSearch => ChordList::one(Chord::ctrl(R)),
             GlobalOpenFolder => ChordList::one(Chord::ctrl(O)),
             ToggleDetachedViewerMode => ChordList::one(Chord::key(F12)),
+            ToggleOtherMediaPlayback => ChordList::one(Chord::shift(Space)),
             ViewCvdSimToggle => ChordList::one(Chord::ctrl_alt(V)),
             ToggleAlwaysOnTop
             | ViewCvdSimCycle
@@ -9121,6 +9171,12 @@ impl KeyAction {
             VideoSeekForwardLarge => ChordList::one(Chord::ctrl(Right)),
             VideoFrameStepBack => ChordList::one(Chord::ctrl_shift(Left)),
             VideoFrameStepForward => ChordList::one(Chord::ctrl_shift(Right)),
+            VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge => ChordList::EMPTY,
             VideoVolumeUp => ChordList::one(Chord::shift(Up)),
             VideoVolumeDown => ChordList::one(Chord::shift(Down)),
             VideoNextFile => ChordList::one(Chord::key(Down)),
@@ -9250,6 +9306,7 @@ impl KeyAction {
 #[derive(Clone, Debug)]
 pub struct Keymap {
     overrides: HashMap<KeyAction, Vec<Chord>>,
+    resolved_overrides: HashMap<KeyAction, Vec<Chord>>,
     warnings: Vec<String>,
     plain_arrow_candidates: [Vec<KeyAction>; 4],
 }
@@ -9536,6 +9593,7 @@ pub const FS_PAGE_OVERVIEW_ACTIVE_SCOPES: &[CommandScope] = &[
 /// navigation gates may remove actions, but must not add actions outside this set.
 /// Fixed Escape cancellation precedes this list; fixed cursor navigation follows it.
 pub const FS_PAGE_OVERVIEW_ACTION_PRIORITY: &[KeyAction] = &[
+    KeyAction::ToggleOtherMediaPlayback,
     KeyAction::HelpShowContextShortcuts,
     KeyAction::FsPageOverviewToggle,
     KeyAction::FsToggleWindowMode,
@@ -9586,6 +9644,7 @@ fn native_video_shortcut_action(action: KeyAction) -> bool {
                 | KeyAction::ViewCvdSimDeutan
                 | KeyAction::ViewCvdSimTritan
                 | KeyAction::ViewCvdSimAchromat
+                | KeyAction::ToggleOtherMediaPlayback
                 | KeyAction::ClearVideoMediaMemory
                 | KeyAction::ClearBookResumePositions
         ) || matches!(
@@ -10069,12 +10128,42 @@ pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
     }
 }
 
+// New defaults in this list yield to any explicit assignment, across all screens.
+// Raw overrides remain untouched: yielding is neither customization nor persistence.
+const YIELDING_DEFAULT_ACTIONS: &[KeyAction] = &[KeyAction::ToggleOtherMediaPlayback];
+
+#[cfg(test)]
+#[path = "keymap/yielding_defaults_tests.rs"]
+mod yielding_defaults_tests;
+
+fn resolve_yielding_defaults(
+    overrides: &HashMap<KeyAction, Vec<Chord>>,
+) -> HashMap<KeyAction, Vec<Chord>> {
+    let mut resolved = overrides.clone();
+    for &action in YIELDING_DEFAULT_ACTIONS {
+        if overrides.contains_key(&action) {
+            continue;
+        }
+        let defaults: Vec<_> = action.default_chords().iter().collect();
+        let retained: Vec<_> = defaults
+            .iter()
+            .copied()
+            .filter(|chord| !overrides.values().any(|custom| custom.contains(chord)))
+            .collect();
+        if retained != defaults {
+            resolved.insert(action, retained);
+        }
+    }
+    resolved
+}
+
 impl Keymap {
     fn with_arrow_candidates(
         overrides: HashMap<KeyAction, Vec<Chord>>,
         warnings: Vec<String>,
     ) -> Self {
         let mut result = Self {
+            resolved_overrides: resolve_yielding_defaults(&overrides),
             overrides,
             warnings,
             plain_arrow_candidates: Default::default(),
@@ -10378,8 +10467,15 @@ impl Keymap {
         self.overrides.get(&action).map(Vec::as_slice)
     }
 
+    /// Edit one assignment the way a rebuilt keymap would see it.
+    #[cfg(test)]
+    fn set_override_for_test(&mut self, action: KeyAction, chords: Vec<Chord>) {
+        self.overrides.insert(action, chords);
+        self.resolved_overrides = resolve_yielding_defaults(&self.overrides);
+    }
+
     pub fn effective_chords(&self, action: KeyAction) -> Vec<Chord> {
-        self.overrides
+        self.resolved_overrides
             .get(&action)
             .cloned()
             .unwrap_or_else(|| action.default_chords().iter().collect())
@@ -11337,7 +11433,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.consume_chord(ctx, chord) {
                     #[cfg(windows)]
@@ -11476,7 +11572,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.consume_chord_no_repeat(ctx, chord) {
                     #[cfg(windows)]
@@ -11525,7 +11621,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.pressed_chord(ctx, chord) {
                     #[cfg(windows)]
@@ -11567,7 +11663,7 @@ impl Keymap {
         action: KeyAction,
     ) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11591,7 +11687,7 @@ impl Keymap {
         if !permit.allows(ctx) || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11716,7 +11812,7 @@ impl Keymap {
         }
         #[cfg(windows)]
         if crate::key_input::is_frame_active(ctx.viewport_id()) {
-            let chords: Vec<Chord> = if let Some(chords) = self.overrides.get(&action) {
+            let chords: Vec<Chord> = if let Some(chords) = self.resolved_overrides.get(&action) {
                 chords.iter().copied().collect()
             } else {
                 action.default_chords().iter().collect()
@@ -11748,7 +11844,7 @@ impl Keymap {
         // Numpad0-9 は to_egui が上段 Num0-9 へ畳むため、ここで使うと「テンキー割当なのに
         // 上段数字キーのイベントを消費 / fast-tap 誤発火」になる。fast-tap 救済から除外し、
         // hold 判定は key_held_chord の OS 直読み (固有 VK) に任せる (review-v2.3.0 hunt P2)。
-        let keys: Vec<egui::Key> = if let Some(chords) = self.overrides.get(&action) {
+        let keys: Vec<egui::Key> = if let Some(chords) = self.resolved_overrides.get(&action) {
             chords
                 .iter()
                 .filter_map(|c| c.key_name().and_then(KeyName::egui_key_for_hold_edges))
@@ -11833,7 +11929,7 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11864,7 +11960,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "native_parts_match");
         }
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11895,7 +11991,7 @@ impl Keymap {
                 key.alt,
             )
         };
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             if let Some(chord) = chords.iter().copied().find(|chord| matches(*chord)) {
                 crate::key_debug::record_consumed_action(
                     action,
@@ -11938,7 +12034,7 @@ impl Keymap {
             .copied()
             .filter(|action| native_video_shortcut_action(*action))
         {
-            if let Some(override_chords) = self.overrides.get(&action) {
+            if let Some(override_chords) = self.resolved_overrides.get(&action) {
                 chords.extend(override_chords.iter().copied());
             } else {
                 chords.extend(action.default_chords().iter());
@@ -13241,7 +13337,9 @@ fn parse_setting_chords(
                     ));
                     continue;
                 }
-                chords.push(chord);
+                if !chords.contains(&chord) {
+                    chords.push(chord);
+                }
             }
             Err(msg) => warnings.push(format!(
                 "settings: '{}'.{} ignored: {}",
@@ -14289,7 +14387,7 @@ mod tests {
         }
     }
 
-    fn cache_test_keyboard_owner(ctx: &egui::Context) {
+    pub(super) fn cache_test_keyboard_owner(ctx: &egui::Context) {
         let focused_widget = ctx.memory(|memory| memory.focused());
         let owner = crate::keyboard_input::decide_keyboard_owner(
             crate::keyboard_input::KeyboardOwnershipSnapshot {
@@ -18855,9 +18953,7 @@ mod tests {
     #[cfg(windows)]
     fn page_turn_keymap_for_test() -> Keymap {
         let mut keymap = Keymap::empty();
-        keymap
-            .overrides
-            .insert(KeyAction::FsPageNext, vec![Chord::key(KeyName::Right)]);
+        keymap.set_override_for_test(KeyAction::FsPageNext, vec![Chord::key(KeyName::Right)]);
         keymap
     }
 
@@ -21944,12 +22040,13 @@ mod tests {
         let _guard = crate::key_input::lock_test_input();
         let _clear = ClearTestKeyFrame;
         let keymap = Keymap::from_ini_str(
-            "[Global]\nClearVideoMediaMemory = F16\nClearBookResumePositions = F17\n",
+            "[Global]\nClearVideoMediaMemory = F16\nClearBookResumePositions = F17\nToggleOtherMediaPlayback = F18\n",
         );
         keymap.install_global_native_video_shortcuts();
         for (action, key, vk) in [
             (KeyAction::ClearVideoMediaMemory, egui::Key::F16, 0x7f),
             (KeyAction::ClearBookResumePositions, egui::Key::F17, 0x80),
+            (KeyAction::ToggleOtherMediaPlayback, egui::Key::F18, 0x81),
         ] {
             let ctx = egui::Context::default();
             begin_key_pass(&ctx, key, egui::Modifiers::NONE);
@@ -22657,5 +22754,369 @@ mod d2_context_command_tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
+
+/// Numbered operation families used only by the customization UI.
+pub struct OperationFamily {
+    pub title: &'static str,
+    pub actions: &'static [KeyAction],
+}
+pub const OPERATION_FAMILIES: &[OperationFamily] = &[
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::ScriptSlot1,
+            KeyAction::ScriptSlot2,
+            KeyAction::ScriptSlot3,
+            KeyAction::ScriptSlot4,
+            KeyAction::ScriptSlot5,
+            KeyAction::ScriptSlot6,
+            KeyAction::ScriptSlot7,
+            KeyAction::ScriptSlot8,
+            KeyAction::ScriptSlot9,
+            KeyAction::ScriptSlot10,
+            KeyAction::ScriptSlot11,
+            KeyAction::ScriptSlot12,
+            KeyAction::ScriptSlot13,
+            KeyAction::ScriptSlot14,
+            KeyAction::ScriptSlot15,
+            KeyAction::ScriptSlot16,
+            KeyAction::ScriptSlot17,
+            KeyAction::ScriptSlot18,
+            KeyAction::ScriptSlot19,
+            KeyAction::ScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::GridScriptSlot1,
+            KeyAction::GridScriptSlot2,
+            KeyAction::GridScriptSlot3,
+            KeyAction::GridScriptSlot4,
+            KeyAction::GridScriptSlot5,
+            KeyAction::GridScriptSlot6,
+            KeyAction::GridScriptSlot7,
+            KeyAction::GridScriptSlot8,
+            KeyAction::GridScriptSlot9,
+            KeyAction::GridScriptSlot10,
+            KeyAction::GridScriptSlot11,
+            KeyAction::GridScriptSlot12,
+            KeyAction::GridScriptSlot13,
+            KeyAction::GridScriptSlot14,
+            KeyAction::GridScriptSlot15,
+            KeyAction::GridScriptSlot16,
+            KeyAction::GridScriptSlot17,
+            KeyAction::GridScriptSlot18,
+            KeyAction::GridScriptSlot19,
+            KeyAction::GridScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::FsImageScriptSlot1,
+            KeyAction::FsImageScriptSlot2,
+            KeyAction::FsImageScriptSlot3,
+            KeyAction::FsImageScriptSlot4,
+            KeyAction::FsImageScriptSlot5,
+            KeyAction::FsImageScriptSlot6,
+            KeyAction::FsImageScriptSlot7,
+            KeyAction::FsImageScriptSlot8,
+            KeyAction::FsImageScriptSlot9,
+            KeyAction::FsImageScriptSlot10,
+            KeyAction::FsImageScriptSlot11,
+            KeyAction::FsImageScriptSlot12,
+            KeyAction::FsImageScriptSlot13,
+            KeyAction::FsImageScriptSlot14,
+            KeyAction::FsImageScriptSlot15,
+            KeyAction::FsImageScriptSlot16,
+            KeyAction::FsImageScriptSlot17,
+            KeyAction::FsImageScriptSlot18,
+            KeyAction::FsImageScriptSlot19,
+            KeyAction::FsImageScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::FsVideoScriptSlot1,
+            KeyAction::FsVideoScriptSlot2,
+            KeyAction::FsVideoScriptSlot3,
+            KeyAction::FsVideoScriptSlot4,
+            KeyAction::FsVideoScriptSlot5,
+            KeyAction::FsVideoScriptSlot6,
+            KeyAction::FsVideoScriptSlot7,
+            KeyAction::FsVideoScriptSlot8,
+            KeyAction::FsVideoScriptSlot9,
+            KeyAction::FsVideoScriptSlot10,
+            KeyAction::FsVideoScriptSlot11,
+            KeyAction::FsVideoScriptSlot12,
+            KeyAction::FsVideoScriptSlot13,
+            KeyAction::FsVideoScriptSlot14,
+            KeyAction::FsVideoScriptSlot15,
+            KeyAction::FsVideoScriptSlot16,
+            KeyAction::FsVideoScriptSlot17,
+            KeyAction::FsVideoScriptSlot18,
+            KeyAction::FsVideoScriptSlot19,
+            KeyAction::FsVideoScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "お気に入り 1〜20 を開く",
+        actions: &[
+            KeyAction::GridOpenFavorite1,
+            KeyAction::GridOpenFavorite2,
+            KeyAction::GridOpenFavorite3,
+            KeyAction::GridOpenFavorite4,
+            KeyAction::GridOpenFavorite5,
+            KeyAction::GridOpenFavorite6,
+            KeyAction::GridOpenFavorite7,
+            KeyAction::GridOpenFavorite8,
+            KeyAction::GridOpenFavorite9,
+            KeyAction::GridOpenFavorite10,
+            KeyAction::GridOpenFavorite11,
+            KeyAction::GridOpenFavorite12,
+            KeyAction::GridOpenFavorite13,
+            KeyAction::GridOpenFavorite14,
+            KeyAction::GridOpenFavorite15,
+            KeyAction::GridOpenFavorite16,
+            KeyAction::GridOpenFavorite17,
+            KeyAction::GridOpenFavorite18,
+            KeyAction::GridOpenFavorite19,
+            KeyAction::GridOpenFavorite20,
+        ],
+    },
+    OperationFamily {
+        title: "本 1〜20 を開く",
+        actions: &[
+            KeyAction::GridOpenBook1,
+            KeyAction::GridOpenBook2,
+            KeyAction::GridOpenBook3,
+            KeyAction::GridOpenBook4,
+            KeyAction::GridOpenBook5,
+            KeyAction::GridOpenBook6,
+            KeyAction::GridOpenBook7,
+            KeyAction::GridOpenBook8,
+            KeyAction::GridOpenBook9,
+            KeyAction::GridOpenBook10,
+            KeyAction::GridOpenBook11,
+            KeyAction::GridOpenBook12,
+            KeyAction::GridOpenBook13,
+            KeyAction::GridOpenBook14,
+            KeyAction::GridOpenBook15,
+            KeyAction::GridOpenBook16,
+            KeyAction::GridOpenBook17,
+            KeyAction::GridOpenBook18,
+            KeyAction::GridOpenBook19,
+            KeyAction::GridOpenBook20,
+        ],
+    },
+    OperationFamily {
+        title: "コレクション 1〜20 を開く",
+        actions: &[
+            KeyAction::GridOpenCollection1,
+            KeyAction::GridOpenCollection2,
+            KeyAction::GridOpenCollection3,
+            KeyAction::GridOpenCollection4,
+            KeyAction::GridOpenCollection5,
+            KeyAction::GridOpenCollection6,
+            KeyAction::GridOpenCollection7,
+            KeyAction::GridOpenCollection8,
+            KeyAction::GridOpenCollection9,
+            KeyAction::GridOpenCollection10,
+            KeyAction::GridOpenCollection11,
+            KeyAction::GridOpenCollection12,
+            KeyAction::GridOpenCollection13,
+            KeyAction::GridOpenCollection14,
+            KeyAction::GridOpenCollection15,
+            KeyAction::GridOpenCollection16,
+            KeyAction::GridOpenCollection17,
+            KeyAction::GridOpenCollection18,
+            KeyAction::GridOpenCollection19,
+            KeyAction::GridOpenCollection20,
+        ],
+    },
+    OperationFamily {
+        title: "ピン留めタグ 1〜20 を切り替える",
+        actions: &[
+            KeyAction::GridTogglePinnedTag1,
+            KeyAction::GridTogglePinnedTag2,
+            KeyAction::GridTogglePinnedTag3,
+            KeyAction::GridTogglePinnedTag4,
+            KeyAction::GridTogglePinnedTag5,
+            KeyAction::GridTogglePinnedTag6,
+            KeyAction::GridTogglePinnedTag7,
+            KeyAction::GridTogglePinnedTag8,
+            KeyAction::GridTogglePinnedTag9,
+            KeyAction::GridTogglePinnedTag10,
+            KeyAction::GridTogglePinnedTag11,
+            KeyAction::GridTogglePinnedTag12,
+            KeyAction::GridTogglePinnedTag13,
+            KeyAction::GridTogglePinnedTag14,
+            KeyAction::GridTogglePinnedTag15,
+            KeyAction::GridTogglePinnedTag16,
+            KeyAction::GridTogglePinnedTag17,
+            KeyAction::GridTogglePinnedTag18,
+            KeyAction::GridTogglePinnedTag19,
+            KeyAction::GridTogglePinnedTag20,
+        ],
+    },
+    OperationFamily {
+        title: "サムネイル列数を 1〜20 列にする",
+        actions: &[
+            KeyAction::GridColumnCount1,
+            KeyAction::GridColumnCount2,
+            KeyAction::GridColumnCount3,
+            KeyAction::GridColumnCount4,
+            KeyAction::GridColumnCount5,
+            KeyAction::GridColumnCount6,
+            KeyAction::GridColumnCount7,
+            KeyAction::GridColumnCount8,
+            KeyAction::GridColumnCount9,
+            KeyAction::GridColumnCount10,
+            KeyAction::GridColumnCount11,
+            KeyAction::GridColumnCount12,
+            KeyAction::GridColumnCount13,
+            KeyAction::GridColumnCount14,
+            KeyAction::GridColumnCount15,
+            KeyAction::GridColumnCount16,
+            KeyAction::GridColumnCount17,
+            KeyAction::GridColumnCount18,
+            KeyAction::GridColumnCount19,
+            KeyAction::GridColumnCount20,
+        ],
+    },
+    OperationFamily {
+        title: "外部ツール 1〜10 を実行する",
+        actions: &[
+            KeyAction::ExternalTool1,
+            KeyAction::ExternalTool2,
+            KeyAction::ExternalTool3,
+            KeyAction::ExternalTool4,
+            KeyAction::ExternalTool5,
+            KeyAction::ExternalTool6,
+            KeyAction::ExternalTool7,
+            KeyAction::ExternalTool8,
+            KeyAction::ExternalTool9,
+            KeyAction::ExternalTool10,
+        ],
+    },
+    OperationFamily {
+        title: "補正プリセットスロット 1〜10 を適用する",
+        actions: &[
+            KeyAction::GridAdjustSlot1,
+            KeyAction::GridAdjustSlot2,
+            KeyAction::GridAdjustSlot3,
+            KeyAction::GridAdjustSlot4,
+            KeyAction::GridAdjustSlot5,
+            KeyAction::GridAdjustSlot6,
+            KeyAction::GridAdjustSlot7,
+            KeyAction::GridAdjustSlot8,
+            KeyAction::GridAdjustSlot9,
+            KeyAction::GridAdjustSlot10,
+        ],
+    },
+    OperationFamily {
+        title: "補正プリセットスロット 1〜10 を適用する",
+        actions: &[
+            KeyAction::FsAdjustSlot1,
+            KeyAction::FsAdjustSlot2,
+            KeyAction::FsAdjustSlot3,
+            KeyAction::FsAdjustSlot4,
+            KeyAction::FsAdjustSlot5,
+            KeyAction::FsAdjustSlot6,
+            KeyAction::FsAdjustSlot7,
+            KeyAction::FsAdjustSlot8,
+            KeyAction::FsAdjustSlot9,
+            KeyAction::FsAdjustSlot10,
+        ],
+    },
+    OperationFamily {
+        title: "補正プリセットスロット 1〜10 を標準設定へ読み込む",
+        actions: &[
+            KeyAction::FsAdjustSlotDefault1,
+            KeyAction::FsAdjustSlotDefault2,
+            KeyAction::FsAdjustSlotDefault3,
+            KeyAction::FsAdjustSlotDefault4,
+            KeyAction::FsAdjustSlotDefault5,
+            KeyAction::FsAdjustSlotDefault6,
+            KeyAction::FsAdjustSlotDefault7,
+            KeyAction::FsAdjustSlotDefault8,
+            KeyAction::FsAdjustSlotDefault9,
+            KeyAction::FsAdjustSlotDefault10,
+        ],
+    },
+    OperationFamily {
+        title: "動画補正スロット 1〜10 を読み込む",
+        actions: &[
+            KeyAction::VideoAdjustSlot1,
+            KeyAction::VideoAdjustSlot2,
+            KeyAction::VideoAdjustSlot3,
+            KeyAction::VideoAdjustSlot4,
+            KeyAction::VideoAdjustSlot5,
+            KeyAction::VideoAdjustSlot6,
+            KeyAction::VideoAdjustSlot7,
+            KeyAction::VideoAdjustSlot8,
+            KeyAction::VideoAdjustSlot9,
+            KeyAction::VideoAdjustSlot10,
+        ],
+    },
+];
+pub fn operation_family(action: KeyAction) -> Option<usize> {
+    static INDEX: std::sync::OnceLock<std::collections::HashMap<KeyAction, usize>> =
+        std::sync::OnceLock::new();
+    INDEX
+        .get_or_init(|| {
+            OPERATION_FAMILIES
+                .iter()
+                .enumerate()
+                .flat_map(|(id, family)| family.actions.iter().map(move |&action| (action, id)))
+                .collect()
+        })
+        .get(&action)
+        .copied()
+}
+
+impl KeyAction {
+    pub(crate) fn video_frame_jump(self) -> Option<(i32, crate::settings::VideoSeekStep)> {
+        use crate::settings::VideoSeekStep;
+        match self {
+            Self::VideoFrameJumpBackSmall => Some((-1, VideoSeekStep::Small)),
+            Self::VideoFrameJumpForwardSmall => Some((1, VideoSeekStep::Small)),
+            Self::VideoFrameJumpBackMedium => Some((-1, VideoSeekStep::Medium)),
+            Self::VideoFrameJumpForwardMedium => Some((1, VideoSeekStep::Medium)),
+            Self::VideoFrameJumpBackLarge => Some((-1, VideoSeekStep::Large)),
+            Self::VideoFrameJumpForwardLarge => Some((1, VideoSeekStep::Large)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn frame_jump_1354_ini_defaults_order_and_contract() {
+    let actions = [
+        KeyAction::VideoFrameJumpBackSmall,
+        KeyAction::VideoFrameJumpForwardSmall,
+        KeyAction::VideoFrameJumpBackMedium,
+        KeyAction::VideoFrameJumpForwardMedium,
+        KeyAction::VideoFrameJumpBackLarge,
+        KeyAction::VideoFrameJumpForwardLarge,
+    ];
+    let start = KeyAction::all()
+        .iter()
+        .position(|a| *a == KeyAction::VideoFrameStepForward)
+        .unwrap()
+        + 1;
+    assert_eq!(&KeyAction::all()[start..start + 6], &actions);
+    for action in actions {
+        assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsVideo);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert!(Keymap::default().effective_chords(action).is_empty());
+        let map = Keymap::from_ini_str(&format!("[FsVideo]\n{} = F16\n", action.ini_name()));
+        assert_eq!(map.effective_chords(action), vec![Chord::key(KeyName::F16)]);
     }
 }

@@ -132,6 +132,7 @@ fn dialog_stability_selftest_row_families_do_not_cover_individual_choices() {
     let widget = control();
     case.choices = vec![Choice::click(widget.role, "Transient")];
     case.row_families = vec![RowFamily {
+        may_be_absent: false,
         role: widget.role,
         prefix: "Trans",
         reason: "Repeated synthetic rows",

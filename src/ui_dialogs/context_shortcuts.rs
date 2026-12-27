@@ -425,6 +425,7 @@ impl ShortcutHelpContext {
             Self::FsPageOverview => true,
             Self::FsImage => {
                 row.spec.scope != CommandScope::Global
+                    || row.spec.action == KeyAction::ToggleOtherMediaPlayback
                     || row.spec.action == KeyAction::ToggleDetachedViewerMode
                     || row.spec.action.is_location_navigation_action()
             }
@@ -678,6 +679,7 @@ impl App {
 
 fn video_help_includes_row(row: &CommandDisplayRow) -> bool {
     match row.spec.action {
+        KeyAction::ToggleOtherMediaPlayback => true,
         KeyAction::ToggleDetachedViewerMode
         | KeyAction::FsToggleWindowMode
         | KeyAction::FsJumpFirst
@@ -813,6 +815,34 @@ fn draw_supplemental_action_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_media_shift_space_help_follows_yielding_defaults() {
+        use super::*;
+        for context in [
+            ShortcutHelpContext::Grid,
+            ShortcutHelpContext::FsImage,
+            ShortcutHelpContext::FsVideo,
+            ShortcutHelpContext::FsPageOverview,
+        ] {
+            let defaults = crate::keymap::Keymap::default();
+            let rows =
+                defaults.command_display_rows_for_active_scopes(context.active_scopes(), false);
+            let row = rows
+                .iter()
+                .find(|r| r.spec.action == KeyAction::ToggleOtherMediaPlayback)
+                .unwrap();
+            assert!(context.includes_row(row));
+            assert_eq!(row.shortcut_labels, vec!["Shift+Space"]);
+            let yielded =
+                crate::keymap::Keymap::from_ini_str("[Grid]\nGridToggleCheck = Shift+Space\n");
+            assert!(
+                !yielded
+                    .command_display_rows_for_active_scopes(context.active_scopes(), false)
+                    .iter()
+                    .any(|r| r.spec.action == KeyAction::ToggleOtherMediaPlayback)
+            );
+        }
+    }
     use super::{ShortcutHelpContext, supplemental_action_shortcut_label};
     use crate::keymap::{Chord, KeyAction, Keymap, KeymapSettings, ModKind};
 

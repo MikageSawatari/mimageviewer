@@ -1,350 +1,41 @@
-//! Operation customization: one draft, two assignment views and behavior settings.
+//! Shared assignment calculations and the operation customization screen.
 use super::*;
 use crate::assigned_route as route;
 use crate::keymap::{KeyAction, OperationScreenId as Screen};
-mod cache;
-mod edit;
-#[cfg(test)]
-pub(crate) use edit::open_selected_key_edit;
-pub(crate) use edit::{OperationEdit, close_edit, open_key_edit};
-mod behavior;
-mod by_input;
-pub(in crate::ui_dialogs::preferences) mod by_operation;
 mod candidates;
+mod catalog;
+pub(crate) mod change;
 pub(crate) mod controls;
+mod families;
 mod key_status;
 pub mod model;
+mod right_drag;
 mod row_owner;
-pub(crate) mod snapshots;
+pub(crate) mod screen;
 #[cfg(test)]
 mod tests;
 use model::Input;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OperationCustomizeTab {
-    Commands,
-    Input,
-    Settings,
-}
-impl OperationCustomizeTab {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Commands => "操作から探す",
-            Self::Input => "入力から決める",
-            Self::Settings => "動きの設定",
-        }
-    }
-}
-#[derive(Default)]
-pub(crate) struct View {
-    pub filters: edit::Filters,
-    pub cache: cache::DraftCache,
-    pub keyboard_diagram_open: bool,
-    pub input: Input,
-    pub input_screen: Option<Screen>,
-    pub key_input: String,
-    pub reveal_selected: bool,
-    pub reset_confirm: bool,
-    pub selected: Option<controls::OperationOverviewTarget>,
-    pub targets: Vec<Screen>,
-    pub rows: Option<by_operation::Rows>,
-    pub candidates: Option<candidates::Cache>,
-    pub candidate_order: Option<candidates::CandidateOrder>,
-    pub share_requested: bool,
-    pub expanded_screens: bool,
-    pub expanded_gestures: bool,
-}
-pub(crate) fn tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            for tab in [
-                OperationCustomizeTab::Commands,
-                OperationCustomizeTab::Input,
-                OperationCustomizeTab::Settings,
-            ] {
-                let selected = state.operation_tab == tab;
-                let text = if selected {
-                    egui::RichText::new(tab.label()).strong()
-                } else {
-                    egui::RichText::new(tab.label())
-                };
-                if ui.add(egui::Button::new(text).selected(selected)).clicked() {
-                    change_tab(state, tab);
-                }
-            }
-        });
-    });
-}
-pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
-    state.refresh_operation_revision();
-    state.operation_view.cache.in_operation_render = true;
-    let filters = edit::Filters::read(state);
-    let previous_key = state.operation_edit.key_action();
-    let previous_input = (
-        state.operation_view.input.clone(),
-        state.operation_view.input_screen,
-    );
-    if matches!(&state.operation_edit, OperationEdit::Keys(k) if k.original != state.settings.keymap)
-    {
-        close_edit(state);
-    }
-    if !state.operation_edit.key_open() {
-        if let Some(error) = &state.command_edit_error {
-            let content_width = scroll_content_width(ui);
-            egui::ScrollArea::vertical()
-                .id_salt("operation_reset_details")
-                .max_height(96.0)
-                .show(ui, |ui| {
-                    ui.set_max_width(content_width);
-                    align_wrapping_content(ui);
-                    for line in error.lines() {
-                        ui.label(line);
-                    }
-                });
-        }
-    }
-    match state.operation_tab {
-        OperationCustomizeTab::Commands => by_operation::draw(ui, state),
-        OperationCustomizeTab::Input => by_input::draw(ui, state),
-        OperationCustomizeTab::Settings => {
-            let content_width = scroll_content_width(ui);
-            egui::ScrollArea::vertical()
-                .scroll_source(egui::scroll_area::ScrollSource {
-                    drag: egui::scroll_area::DragScroll::Always,
-                    ..Default::default()
-                })
-                .id_salt("operation_behavior")
-                .show(ui, |ui| {
-                    ui.set_max_width(content_width);
-                    align_wrapping_content(ui);
-                    behavior::draw(ui, state);
-                });
-        }
-    }
-    if previous_input
-        != (
-            state.operation_view.input.clone(),
-            state.operation_view.input_screen,
-        )
-    {
-        ui.ctx().request_repaint();
-    }
-    filters.finish(state, previous_key);
-    edit::capture(ui.ctx(), state, blocked);
-    state.operation_view.cache.in_operation_render = false;
-}
-
-pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let height = (ui.available_height() - 38.0).max(0.0);
-    let content_width = scroll_content_width(ui);
-    egui::ScrollArea::vertical()
-        .id_salt("assignment_confirmation")
-        .max_height(height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.set_max_width(content_width);
-            align_wrapping_content(ui);
-            confirmation_body(ui, state);
-        });
-    confirmation_buttons(ui, state);
-}
-
-pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let Some(p) = state.operation_edit.proposal().cloned() else {
-        return;
-    };
-    ui.heading(format!(
-        "{}{}",
-        p.input.title(),
-        if p.grouped {
-            "をまとめて設定しますか"
-        } else {
-            "の割り当てを入れ替えますか"
-        }
-    ));
-    for change in &p.changes {
-        if !p.removals.is_empty() {
-            ui.label(format!(
-                "この形では次から〈{}〉が働きます",
-                row_owner::label(
-                    &change.after,
-                    row_owner::label_screen(
-                        &change.after,
-                        if p.grouped {
-                            model::CandidateTarget::Grouped
-                        } else {
-                            change.screen.into()
-                        },
-                        p.input.kind(),
-                        &p.opened
-                    )
-                )
-            ));
-        }
-    }
-    table_header(ui, &[("画面", 0.18), ("今の操作", 0.34), ("変更後", 0.48)]);
-    for (i, c) in p.changes.iter().enumerate() {
-        let before = row_owner::label(&c.before, c.screen);
-        let mut after = row_owner::label(&c.after, c.screen);
-        if let Ok(r) =
-            route::assigned_route(&c.after, c.screen, p.input.kind(), &p.opened).execution
-        {
-            if r.condition != route::Condition::Always {
-                after = format!("{} ({})", after, r.condition.inline_message());
-            }
-        }
-        table_row(
-            ui,
-            ("change", i),
-            &format!("{}: {} → {}", c.screen.label(), before, after),
-            false,
-            i % 2 == 1,
-            &[
-                Cell::new(c.screen.label(), 0.18),
-                Cell::new(&before, 0.34),
-                Cell::new(&after, 0.48),
-            ],
-        );
-    }
-    for (i, (screen, reason)) in p.unchanged.iter().enumerate() {
-        let before = model::resolved(
-            &state.settings.ring_shortcuts,
-            *screen,
-            &p.input,
-            state.assignment_screens,
-        )
-        .action;
-        let before = row_owner::label(&before, *screen);
-        let unchanged = format!("変わりません ({})", reason.short());
-        table_row(
-            ui,
-            ("unchanged", i),
-            &format!("{}: {} / {}", screen.label(), before, unchanged),
-            false,
-            i % 2 == 1,
-            &[
-                Cell::new(screen.label(), 0.18),
-                Cell::new(&before, 0.34),
-                Cell::new(&unchanged, 0.48).kind(CellKind::Weak),
-            ],
-        )
-        .on_hover_text(format!(
-            "{}: {} / {}",
-            screen.label(),
-            before,
-            reason.full()
-        ));
-    }
-    if !p.inherited.is_empty() {
-        ui.label(format!(
-            "画像を引き継いでいる画面 (そこも変わります): {}",
-            p.inherited
-                .iter()
-                .map(|s| s.label())
-                .collect::<Vec<_>>()
-                .join("、")
-        ));
-    }
-}
-
-pub(crate) fn confirmation_buttons(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let Some(p) = state.operation_edit.proposal().cloned() else {
-        return;
-    };
-    ui.horizontal(|ui| {
-        if ui
-            .button(if p.grouped {
-                "変更する"
-            } else {
-                "入れ替える"
-            })
-            .clicked()
-        {
-            if let Some(p) = state.operation_edit.take_proposal() {
-                p.apply_to_draft(state);
-            }
-        }
-        if ui.button("やめる").clicked() {
-            close_edit(state);
-        }
-    });
-}
-
-fn propose(
-    state: &mut PreferencesState,
-    input: Input,
-    action: RingActionId,
-    targets: &[Screen],
-    grouped: bool,
-) {
-    close_edit(state);
-    let p = model::Proposal::new(
-        &state.settings.ring_shortcuts,
-        input,
-        action,
-        targets,
-        state.assignment_screens,
-        grouped,
-    );
-    if p.needs_confirmation() {
-        state.operation_edit.set_proposal(Some(p));
-    } else {
-        p.apply_to_draft(state);
-    }
-}
 fn access(response: &egui::Response, label: impl Into<String>) {
     let label = label.into();
     crate::ui_helpers::set_accessibility_label_with(response, || label);
 }
-
-#[derive(Clone, Debug)]
-pub(crate) enum GestureDestination {
-    Legacy(RightDragContext),
-    Screen(Screen),
-    Assign {
-        targets: Vec<Screen>,
-        action: RingActionId,
-    },
-}
-impl OperationMouseGestureRecorder {
-    pub(crate) fn context(&self) -> RightDragContext {
-        match &self.destination {
-            GestureDestination::Legacy(c) => *c,
-            GestureDestination::Screen(s) => {
-                controls::right_drag_context_for_ring_context(route::legacy_context(*s))
-            }
-            GestureDestination::Assign { targets: s, .. } => {
-                controls::right_drag_context_for_ring_context(route::legacy_context(
-                    s.first().copied().unwrap_or(Screen::Image),
-                ))
-            }
-        }
-    }
-    pub(crate) fn destination_label(&self) -> &'static str {
-        match &self.destination {
-            GestureDestination::Legacy(c) => drag_context_label(*c),
-            GestureDestination::Screen(s) => s.label(),
-            GestureDestination::Assign { .. } => "選んだ画面",
-        }
-    }
-}
-
-pub(crate) fn change_tab(state: &mut PreferencesState, tab: OperationCustomizeTab) {
-    if state.operation_tab == tab {
-        return;
-    }
-    close_edit(state);
-    state.operation_view.reset_confirm = false;
-    state.operation_tab = tab;
-}
-
-/// Galley cache rounds wrapping widths to whole points, independently of DPI.
 fn point_width(width: f32, round_up: bool) -> f32 {
     if round_up {
         width.max(0.0).ceil()
     } else {
         width.max(0.0).floor()
     }
+}
+
+/// Reserve the whole slot in a wrapping row; align only its label inside it.
+fn left_centered_label(ui: &mut egui::Ui, size: egui::Vec2, label: egui::Label) -> egui::Response {
+    let (_, rect) = ui.allocate_space(size);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.add(label)
 }
 
 /// Stable space for a vertical bar, even while the bar is absent.
@@ -413,8 +104,7 @@ fn paint_colored_text(
 #[derive(Clone, Copy)]
 enum CellKind<'a> {
     Text,
-    Weak,
-    RightWeak,
+    Segments(&'a [(String, bool)]),
     WarningKeys(&'a [String], &'a [String]),
 }
 #[derive(Clone, Copy)]
@@ -423,7 +113,6 @@ struct Cell<'a> {
     weight: f32,
     suffix: Option<&'a str>,
     kind: CellKind<'a>,
-    inset: f32,
 }
 impl<'a> Cell<'a> {
     fn new(text: &'a str, weight: f32) -> Self {
@@ -432,7 +121,6 @@ impl<'a> Cell<'a> {
             weight,
             suffix: None,
             kind: CellKind::Text,
-            inset: 0.0,
         }
     }
     fn suffix(mut self, suffix: Option<&'a str>) -> Self {
@@ -443,10 +131,6 @@ impl<'a> Cell<'a> {
         self.kind = kind;
         self
     }
-    fn inset(mut self, inset: f32) -> Self {
-        self.inset = inset;
-        self
-    }
 }
 fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bool, header: bool) {
     let total: f32 = cells.iter().map(|c| c.weight).sum();
@@ -454,7 +138,7 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
     for c in cells {
         let width = rect.width() * c.weight / total;
         let area = egui::Rect::from_min_max(
-            egui::pos2(x + 4.0 + c.inset, rect.top() + 2.0),
+            egui::pos2(x + 4.0, rect.top() + 2.0),
             egui::pos2(x + width - 4.0, rect.bottom() - 2.0),
         );
         let normal = if selected {
@@ -469,7 +153,48 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
         } else {
             ui.visuals().weak_text_color()
         };
-        if let CellKind::WarningKeys(keys, _) = c.kind {
+        if let CellKind::Segments(parts) = c.kind {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = point_width(area.width(), false);
+            job.wrap.max_rows = 1;
+            if parts.is_empty() {
+                job.append(
+                    "-",
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::TextStyle::Body.resolve(ui.style()),
+                        color: weak,
+                        ..Default::default()
+                    },
+                );
+            }
+            for (text, active) in parts {
+                let color = if *active {
+                    normal
+                } else if selected {
+                    normal.gamma_multiply(0.7)
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                job.append(
+                    text,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::TextStyle::Body.resolve(ui.style()),
+                        color,
+                        ..Default::default()
+                    },
+                );
+            }
+            let galley = ui.painter().layout_job(job);
+            ui.painter()
+                .with_clip_rect(ui.clip_rect().intersect(area))
+                .galley(
+                    egui::pos2(area.left(), area.center().y - galley.size().y * 0.5),
+                    galley,
+                    normal,
+                );
+        } else if let CellKind::WarningKeys(keys, _) = c.kind {
             let mut kx = area.left();
             for key in keys {
                 let warning =
@@ -558,13 +283,8 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
                 false,
             );
         } else {
-            let right = matches!(c.kind, CellKind::RightWeak);
-            let color =
-                if matches!(c.kind, CellKind::Weak | CellKind::RightWeak) || c.text.is_empty() {
-                    weak
-                } else {
-                    normal
-                };
+            let right = false;
+            let color = if c.text.is_empty() { weak } else { normal };
             if !(right && c.text.is_empty()) {
                 paint_colored_text(
                     ui,
@@ -579,25 +299,7 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
         x += width;
     }
 }
-fn table_header(ui: &mut egui::Ui, cells: &[(&str, f32)]) {
-    let cells: Vec<_> = cells
-        .iter()
-        .map(|(text, weight)| Cell::new(text, *weight))
-        .collect();
-    table_header_cells(ui, &cells);
-}
-fn table_header_cells(ui: &mut egui::Ui, cells: &[Cell<'_>]) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), ROW_HEIGHT),
-        egui::Sense::hover(),
-    );
-    paint_cells(ui, rect, cells, false, true);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        ui.visuals().widgets.noninteractive.bg_stroke,
-    );
-}
+
 fn table_row(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -646,125 +348,10 @@ fn table_row(
     response
 }
 
-pub(crate) fn cancel_capture(state: &mut PreferencesState) {
-    close_edit(state);
-}
-pub(crate) const DIALOG_SIZE: egui::Vec2 = egui::vec2(900.0, 860.0);
-// Drawing returns an intent: MeasuredFooter also draws this during sizing.
-pub(crate) fn footer(ui: &mut egui::Ui, state: &PreferencesState) -> bool {
-    if state.operation_edit.proposal().is_some()
-        || state.operation_tab != OperationCustomizeTab::Input
-    {
-        return false;
-    }
-    let input = &state.operation_view.input;
-    let label = if *input == Input::Keyboard {
-        crate::keymap::parse_chord_for_action(
-            KeyAction::GlobalOpenFolder,
-            &state.operation_view.key_input,
-        )
-        .ok()
-        .flatten()
-        .map(|_| "このキーをすべての場所で既定に戻す".to_owned())
-    } else if let Input::EditCommon(pattern) = input {
-        Some(format!(
-            "編集画面で共通の{}を既定に戻す",
-            crate::ring_shortcut::format_mouse_gesture_pattern(pattern)
-        ))
-    } else if matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) {
-        Some(format!(
-            "{}{}を全部の画面で既定に戻す",
-            input.title(),
-            if matches!(input, Input::Gesture(_)) {
-                " "
-            } else {
-                ""
-            }
-        ))
-    } else {
-        None
-    };
-    label.is_some_and(|label| ui.button(label).clicked())
-}
-pub(crate) fn apply_footer_intent(state: &mut PreferencesState, reset: bool) {
-    if !reset {
-        return;
-    }
-    let input = state.operation_view.input.clone();
-    if input == Input::Keyboard {
-        if let Ok(Some(chord)) = crate::keymap::parse_chord_for_action(
-            KeyAction::GlobalOpenFolder,
-            &state.operation_view.key_input,
-        ) {
-            let errors = model::reset_key(&mut state.settings.keymap, chord);
-            close_edit(state);
-            state.command_edit_error = (!errors.is_empty()).then(|| errors.join("\n"));
-        }
-    } else {
-        close_edit(state);
-        model::reset_input(
-            &mut state.settings.ring_shortcuts,
-            &input,
-            state.assignment_screens,
-        );
-    }
-}
-
 fn drag_context_label(context: RightDragContext) -> &'static str {
     if context == RightDragContext::EditMode {
         "編集画面"
     } else {
         context.label()
     }
-}
-pub(super) fn apply_button(ui: &mut egui::Ui, state: &PreferencesState) -> egui::Response {
-    ui.add_enabled(
-        state.operation_edit.proposal().is_none(),
-        egui::Button::new("  OK  "),
-    )
-}
-
-fn filter_slot<R>(
-    ui: &mut egui::Ui,
-    width: f32,
-    contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::InnerResponse<R> {
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, 32.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.set_min_size(egui::vec2(width, 32.0));
-            ui.set_max_width(width);
-            contents(ui)
-        },
-    )
-}
-
-/// Production layout, shared by image fixtures and the real dialog.
-pub(crate) fn contents(
-    ui: &mut egui::Ui,
-    state: &mut PreferencesState,
-    keyboard_capture_blocked: bool,
-) -> (bool, bool, bool) {
-    draw_operation_customize_tabs(ui, state);
-    ui.separator();
-
-    let footer = crate::ui_dialogs::measured_footer::MeasuredFooter::new(ui, |ui| {
-        draw_operation_customize_footer(ui, state)
-    });
-    let available = ui.available_size();
-    let main_height = footer.body_height_at_least(ui, 140.0);
-    let panel_size = egui::vec2(available.x, main_height);
-    ui.allocate_ui_with_layout(panel_size, egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_min_size(panel_size);
-        ui.set_max_size(panel_size);
-        ui.spacing_mut().scroll = operation_scroll_style();
-        #[cfg(test)]
-        super::footer_state_tests::body_input(ui, state, true);
-        draw_operation_customize_page(ui, state, keyboard_capture_blocked);
-        crate::ui_dialogs::measured_footer::MeasuredFooter::record_body_end(ui);
-    });
-
-    let intent = footer.show(ui, |ui| draw_operation_customize_footer(ui, state));
-    intent
 }

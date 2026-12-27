@@ -40556,7 +40556,7 @@ impl App {
 
         if !self.ime_input_active(ctx)
             && !self.is_overlay_edit_mode_active()
-            && self.consume_cvd_sim_shortcuts(ctx)
+            && self.consume_global_view_shortcuts(ctx)
         {
             return action;
         }
@@ -65223,6 +65223,20 @@ impl App {
         Some((path, player.screenshot_target_secs(), rotation))
     }
 
+    pub(crate) fn step_video_frames(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        direction: i32,
+        step: crate::settings::VideoSeekStep,
+    ) {
+        let count = self.settings.video_frame_jump_count(step);
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.step_frames(direction, count);
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
     pub(crate) fn step_video_frame(&mut self, ctx: &egui::Context, fs_idx: usize, direction: i32) {
         if let Some(player) = self.fs_video_player(fs_idx) {
             player.step_frame(direction);
@@ -68579,7 +68593,7 @@ impl App {
             return key_action;
         }
 
-        if self.consume_cvd_sim_shortcuts(ctx) {
+        if self.consume_global_view_shortcuts(ctx) {
             return key_action;
         }
 
@@ -68807,7 +68821,25 @@ impl App {
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::VideoFrameStepForward);
-        let frame_step_key = ctrl_shift_left || ctrl_shift_right;
+        let frame_jump_action = if !ctrl_shift_left
+            && !ctrl_shift_right
+            && tile_left_ctrl.is_none()
+            && tile_right_ctrl.is_none()
+        {
+            [
+                KeyAction::VideoFrameJumpBackSmall,
+                KeyAction::VideoFrameJumpForwardSmall,
+                KeyAction::VideoFrameJumpBackMedium,
+                KeyAction::VideoFrameJumpForwardMedium,
+                KeyAction::VideoFrameJumpBackLarge,
+                KeyAction::VideoFrameJumpForwardLarge,
+            ]
+            .into_iter()
+            .find(|action| self.keymap.consume_action(ctx, *action))
+        } else {
+            None
+        };
+        let frame_step_key = ctrl_shift_left || ctrl_shift_right || frame_jump_action.is_some();
         let shift_left = !frame_step_key
             && self
                 .keymap
@@ -69071,6 +69103,10 @@ impl App {
                 KeyAction::VideoPlayPause,
                 VideoKeyActionSurface::EguiVideo,
             );
+        }
+        if let Some(action) = frame_jump_action {
+            let (direction, step) = action.video_frame_jump().expect("frame jump action");
+            self.step_video_frames(ctx, fs_idx, direction, step);
         }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             #[cfg(not(windows))]

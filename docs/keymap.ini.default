@@ -68,6 +68,7 @@
 # ViewCvdSimDeutan = none ; 色覚シミュレーションの2 型を切り替える
 # ViewCvdSimTritan = none ; 色覚シミュレーションの3 型を切り替える
 # ViewCvdSimAchromat = none ; 色覚シミュレーションの1 色覚を切り替える
+# ToggleOtherMediaPlayback = Shift+Space ; 音楽・動画の再生 / 一時停止 (別ウィンドウも)
 # ClearVideoMediaMemory = none ; 再生位置・視聴済み記録と音声トラックの選択をすべてクリア
 # ClearBookResumePositions = none ; 本の読書位置をすべてクリア
 # UndoLastAction = Ctrl+Z ; 直前の操作を元に戻す
@@ -736,6 +737,12 @@
 # VideoSeekForwardLarge = Ctrl+Right ; 動画・音声を大シークで進める
 # VideoFrameStepBack = Ctrl+Shift+Left ; 動画を1フレーム戻す
 # VideoFrameStepForward = Ctrl+Shift+Right ; 動画を1フレーム進める
+# VideoFrameJumpBackSmall = none ; 動画を複数フレーム戻す (小)
+# VideoFrameJumpForwardSmall = none ; 動画を複数フレーム進める (小)
+# VideoFrameJumpBackMedium = none ; 動画を複数フレーム戻す (中)
+# VideoFrameJumpForwardMedium = none ; 動画を複数フレーム進める (中)
+# VideoFrameJumpBackLarge = none ; 動画を複数フレーム戻す (大)
+# VideoFrameJumpForwardLarge = none ; 動画を複数フレーム進める (大)
 # VideoVolumeUp = Shift+Up ; 動画音量を上げる
 # VideoVolumeDown = Shift+Down ; 動画音量を下げる
 # VideoNextFile = Down ; 次のファイルへ移動する

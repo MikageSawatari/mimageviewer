@@ -252,7 +252,7 @@ fn assigned_image_inventory_uses_actual_screen_canonical_results() {
         })
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 186);
+    assert_eq!(actual.len(), 187);
     for input in AssignmentInput::all() {
         let per_input = KeyAction::all()
             .iter()

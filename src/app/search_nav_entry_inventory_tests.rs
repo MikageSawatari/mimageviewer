@@ -299,6 +299,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | ViewCvdSimDeutan
         | ViewCvdSimTritan
         | ViewCvdSimAchromat
+        | ToggleOtherMediaPlayback
         | ClearVideoMediaMemory
         | ClearBookResumePositions
         | UndoLastAction
@@ -615,6 +616,12 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoSeekForwardLarge
         | VideoFrameStepBack
         | VideoFrameStepForward
+        | VideoFrameJumpBackSmall
+        | VideoFrameJumpForwardSmall
+        | VideoFrameJumpBackMedium
+        | VideoFrameJumpForwardMedium
+        | VideoFrameJumpBackLarge
+        | VideoFrameJumpForwardLarge
         | VideoVolumeUp
         | VideoVolumeDown
         | VideoMute

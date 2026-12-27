@@ -7377,6 +7377,13 @@ pub struct Settings {
     pub video_seek_medium_secs: u32,
     #[serde(default = "default_video_seek_large_secs")]
     pub video_seek_large_secs: u32,
+    #[serde(default = "default_video_frame_jump_small_frames")]
+    pub video_frame_jump_small_frames: u32,
+    #[serde(default = "default_video_frame_jump_medium_frames")]
+    pub video_frame_jump_medium_frames: u32,
+    #[serde(default = "default_video_frame_jump_large_frames")]
+    pub video_frame_jump_large_frames: u32,
+
     /// シークバー上のプレビューで許容する表示位置との差 (秒)。
     #[serde(default = "default_video_seek_thumbnail_tolerance_secs")]
     pub video_seek_thumbnail_tolerance_secs: f64,
@@ -8171,6 +8178,21 @@ pub(crate) fn sanitized_video_speed_cycle(values: &[f64]) -> Vec<f64> {
 
 fn default_video_playback_speed() -> f64 {
     1.0
+}
+
+pub const VIDEO_FRAME_JUMP_MIN: u32 = 1;
+pub const VIDEO_FRAME_JUMP_MAX: u32 = 300;
+pub const VIDEO_FRAME_JUMP_SMALL_DEFAULT: u32 = 5;
+pub const VIDEO_FRAME_JUMP_MEDIUM_DEFAULT: u32 = 10;
+pub const VIDEO_FRAME_JUMP_LARGE_DEFAULT: u32 = 30;
+fn default_video_frame_jump_small_frames() -> u32 {
+    VIDEO_FRAME_JUMP_SMALL_DEFAULT
+}
+fn default_video_frame_jump_medium_frames() -> u32 {
+    VIDEO_FRAME_JUMP_MEDIUM_DEFAULT
+}
+fn default_video_frame_jump_large_frames() -> u32 {
+    VIDEO_FRAME_JUMP_LARGE_DEFAULT
 }
 
 pub const VIDEO_SEEK_SECONDS_MIN: u32 = 1;
@@ -9749,6 +9771,10 @@ impl Default for Settings {
             video_playback_speed: default_video_playback_speed(),
             video_speed_cycle: default_video_speed_cycle(),
             video_seek_small_secs: default_video_seek_small_secs(),
+            video_frame_jump_small_frames: default_video_frame_jump_small_frames(),
+            video_frame_jump_medium_frames: default_video_frame_jump_medium_frames(),
+            video_frame_jump_large_frames: default_video_frame_jump_large_frames(),
+
             video_time_show_millis: false,
             video_seek_medium_secs: default_video_seek_medium_secs(),
             video_seek_large_secs: default_video_seek_large_secs(),
@@ -10853,6 +10879,16 @@ impl Settings {
             || favorite_states
                 .into_iter()
                 .any(|state| is_page_count(state.sort_order))
+    }
+
+    /// Resolve a frame-jump count without rewriting the stored value.
+    pub fn video_frame_jump_count(&self, step: VideoSeekStep) -> usize {
+        let count = match step {
+            VideoSeekStep::Small => self.video_frame_jump_small_frames,
+            VideoSeekStep::Medium => self.video_frame_jump_medium_frames,
+            VideoSeekStep::Large => self.video_frame_jump_large_frames,
+        };
+        count.clamp(VIDEO_FRAME_JUMP_MIN, VIDEO_FRAME_JUMP_MAX) as usize
     }
 
     /// Resolve a configurable relative-seek step without rewriting a stored
@@ -24449,6 +24485,59 @@ mod tests {
             drop(conn);
             reset_backup_state_for_test();
             assert_eq!(Settings::load().slideshow_order, SlideshowOrder::List);
+        }
+
+        #[test]
+        fn frame_jump_1354_settings_defaults_clamp_and_kv_roundtrip() {
+            for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+                assert_eq!(
+                    (
+                        settings.video_frame_jump_count(VideoSeekStep::Small),
+                        settings.video_frame_jump_count(VideoSeekStep::Medium),
+                        settings.video_frame_jump_count(VideoSeekStep::Large)
+                    ),
+                    (5, 10, 30)
+                );
+            }
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let settings = Settings {
+                video_frame_jump_small_frames: 0,
+                video_frame_jump_medium_frames: 19,
+                video_frame_jump_large_frames: 301,
+                ..Settings::default()
+            };
+            assert_eq!(settings.video_frame_jump_count(VideoSeekStep::Small), 1);
+            assert_eq!(settings.video_frame_jump_count(VideoSeekStep::Medium), 19);
+            assert_eq!(settings.video_frame_jump_count(VideoSeekStep::Large), 300);
+            settings.save();
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.video_frame_jump_small_frames,
+                    loaded.video_frame_jump_medium_frames,
+                    loaded.video_frame_jump_large_frames
+                ),
+                (0, 19, 301)
+            );
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key LIKE 'video_frame_jump_%'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.video_frame_jump_small_frames,
+                    loaded.video_frame_jump_medium_frames,
+                    loaded.video_frame_jump_large_frames
+                ),
+                (5, 10, 30)
+            );
         }
 
         #[test]

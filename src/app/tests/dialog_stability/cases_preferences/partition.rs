@@ -199,7 +199,7 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
             };
             result.push(Case {
                 exercise: case.exercise,
-                watch_parent: case.watch_parent,
+
                 expect_visible: case.expect_visible,
                 name,
                 reason: case.reason,

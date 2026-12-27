@@ -69,6 +69,7 @@ impl App {
                 | ViewCvdSimDeutan
                 | ViewCvdSimTritan
                 | ViewCvdSimAchromat
+                | ToggleOtherMediaPlayback
                 | ClearVideoMediaMemory
                 | ClearBookResumePositions
                 | HelpShowContextShortcuts
@@ -119,6 +120,12 @@ impl App {
                 | VideoRotateCcw
                 | VideoFrameStepBack
                 | VideoFrameStepForward
+                | VideoFrameJumpBackSmall
+                | VideoFrameJumpForwardSmall
+                | VideoFrameJumpBackMedium
+                | VideoFrameJumpForwardMedium
+                | VideoFrameJumpBackLarge
+                | VideoFrameJumpForwardLarge
                 | VideoPerfOverlay
                 | VideoSeekStripCycle
                 | VideoSeekStripToggle
@@ -284,6 +291,7 @@ impl App {
                     | ViewCvdSimDeutan
                     | ViewCvdSimTritan
                     | ViewCvdSimAchromat
+                    | ToggleOtherMediaPlayback
                     | ClearVideoMediaMemory
                     | ClearBookResumePositions
                     | UndoLastAction
@@ -314,6 +322,19 @@ impl App {
                         return ImageActionResult::Rejected;
                     }
                     self.apply_egui_video_extra_key(ctx, idx, key);
+                    return ImageActionResult::Executed;
+                }
+                VideoFrameJumpBackSmall
+                | VideoFrameJumpForwardSmall
+                | VideoFrameJumpBackMedium
+                | VideoFrameJumpForwardMedium
+                | VideoFrameJumpBackLarge
+                | VideoFrameJumpForwardLarge => {
+                    if !matches!(self.fs_cache.get(&idx), Some(FsCacheEntry::Video { .. })) {
+                        return ImageActionResult::Rejected;
+                    }
+                    let (direction, step) = key.video_frame_jump().expect("frame jump action");
+                    self.step_video_frames(ctx, idx, direction, step);
                     return ImageActionResult::Executed;
                 }
                 VideoFrameStepBack | VideoFrameStepForward => {

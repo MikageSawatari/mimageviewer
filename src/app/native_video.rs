@@ -9687,6 +9687,7 @@ impl App {
             | KeyAction::ViewCvdSimDeutan
             | KeyAction::ViewCvdSimTritan
             | KeyAction::ViewCvdSimAchromat
+            | KeyAction::ToggleOtherMediaPlayback
             | KeyAction::ClearVideoMediaMemory
             | KeyAction::ClearBookResumePositions
             | KeyAction::ToggleDetachedViewerMode
@@ -14009,6 +14010,7 @@ impl App {
             KeyAction::ViewCvdSimDeutan,
             KeyAction::ViewCvdSimTritan,
             KeyAction::ViewCvdSimAchromat,
+            KeyAction::ToggleOtherMediaPlayback,
             KeyAction::ClearVideoMediaMemory,
             KeyAction::ClearBookResumePositions,
             KeyAction::ToggleDetachedViewerMode,
@@ -14036,6 +14038,12 @@ impl App {
         for action in [
             KeyAction::VideoFrameStepBack,
             KeyAction::VideoFrameStepForward,
+            KeyAction::VideoFrameJumpBackSmall,
+            KeyAction::VideoFrameJumpForwardSmall,
+            KeyAction::VideoFrameJumpBackMedium,
+            KeyAction::VideoFrameJumpForwardMedium,
+            KeyAction::VideoFrameJumpBackLarge,
+            KeyAction::VideoFrameJumpForwardLarge,
             KeyAction::VideoSeekBackSmall,
             KeyAction::VideoSeekForwardSmall,
             KeyAction::VideoSeekBackMedium,
@@ -14438,7 +14446,11 @@ impl App {
             _ if !key.repeat
                 && matches!(
                     resolved_action,
-                    Some(KeyAction::ClearVideoMediaMemory | KeyAction::ClearBookResumePositions)
+                    Some(
+                        KeyAction::ToggleOtherMediaPlayback
+                            | KeyAction::ClearVideoMediaMemory
+                            | KeyAction::ClearBookResumePositions
+                    )
                 ) =>
             {
                 self.execute_native_video_resolved_action(
@@ -14578,6 +14590,16 @@ impl App {
                     ctx,
                     fs_idx,
                     resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if resolved_action.is_some_and(|a| a.video_frame_jump().is_some()) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("frame jump action"),
                     close_owner,
                     &mut hud_activity,
                 )
@@ -20440,6 +20462,42 @@ mod configurable_video_seek_dispatch_tests {
             NativeVideoKeyOutcome::Action(KeyAction::ToggleAlwaysOnTop)
         ));
         assert!(!app.settings.always_on_top);
+    }
+
+    #[test]
+    fn shared_media_native_key_dispatches_and_rejects_repeat() {
+        let (mut app, idx) = setup_seek_app();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        app.fs_cache.insert(
+            idx,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::local_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        let ctx = egui::Context::default();
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[Global]\nToggleOtherMediaPlayback = F16\n");
+        let playing = |app: &App| {
+            let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+                panic!()
+            };
+            player.intent_playing()
+        };
+        let before = playing(&app);
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+            NativeVideoKeyOutcome::Action(KeyAction::ToggleOtherMediaPlayback)
+        ));
+        assert_eq!(playing(&app), !before);
+        let mut repeat = native_key(0x7f, false, false);
+        repeat.repeat = true;
+        app.dispatch_native_video_key_event(&ctx, idx, repeat);
+        assert_eq!(playing(&app), !before);
+        app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false));
+        assert_eq!(playing(&app), before);
     }
 
     #[test]

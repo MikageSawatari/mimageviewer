@@ -68,7 +68,7 @@ struct Representative {
 struct Case {
     expect_visible: Option<&'static str>,
     exercise: Option<fn(&mut Harness, &Case, &mut probe::Report)>,
-    watch_parent: bool,
+
     execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
     origin: &'static str,
@@ -101,6 +101,7 @@ struct Choice {
 }
 #[derive(Clone)]
 struct RowFamily {
+    may_be_absent: bool,
     role: accesskit::Role,
     prefix: &'static str,
     reason: &'static str,
@@ -404,7 +405,6 @@ struct Harness {
     size_epoch: u64,
     size_armed: bool,
     size_trackers: std::collections::HashMap<egui::Id, settled_size::SettledSize>,
-    last_parent_rect: Option<egui::Rect>,
     // Drop the display-only nested override before restoring the original destination.
     _display_output_dir_guard: Option<crate::capture::TestOutputDirGuard>,
     _output_dir_guard: crate::capture::TestOutputDirGuard,
@@ -434,9 +434,7 @@ struct Harness {
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
     diagnostics: Vec<String>,
-    sequence_baselines: Option<(probe::Snapshot, probe::Snapshot)>,
     settled_baseline: Option<probe::Snapshot>,
-    parent_baseline: Option<probe::Snapshot>,
     click_baseline: Option<probe::Snapshot>,
     hidden_in_click: bool,
     timing: [(u64, f64); 6],
@@ -539,9 +537,7 @@ impl Harness {
             last_click_state: None,
             checked_positions: Vec::new(),
             diagnostics: Vec::new(),
-            sequence_baselines: None,
             settled_baseline: None,
-            parent_baseline: None,
             animated_clock: None,
             fixed_clock: animated::Clock::fixed(),
             logical_time: 0.0,
@@ -550,7 +546,6 @@ impl Harness {
             size_epoch: 0,
             size_armed: false,
             size_trackers: std::collections::HashMap::new(),
-            last_parent_rect: None,
             click_baseline: None,
             hidden_in_click: false,
             timing: [(0, 0.0); 6],
@@ -699,138 +694,13 @@ impl Harness {
                 );
             }
         }
-        if let (Some(clock), Some((_, previous))) =
-            (&mut self.animated_clock, &self.sequence_baselines)
-        {
-            clock.witness(previous.rect, self.snapshot.rect, self.frame);
-            animated::compare_frame(
-                case,
-                self.screen,
-                clock.start,
-                self.frame,
-                self.logical_time,
-                previous,
-                &self.snapshot,
-                &self.operation,
-                report,
-            );
-        }
-        if let Some((first, previous)) = &self.sequence_baselines {
-            compare_sequence_frame(
-                report,
-                case.name,
-                &self.screen.label(),
-                first,
-                &self.snapshot,
-                "sequence initial",
-                self.frame,
-                &self.operation,
-            );
-            compare_sequence_frame(
-                report,
-                case.name,
-                &self.screen.label(),
-                previous,
-                &self.snapshot,
-                "sequence previous",
-                self.frame,
-                &self.operation,
-            );
-        }
-        if case.watch_parent {
-            let mut parent = probe::Snapshot::capture(
-                &self.ctx,
-                &output,
-                egui::Id::unique("operation_customize_dialog_v2"),
-            );
-            parent.restore_widget_info(&self.ctx);
-            self.last_parent_rect = parent.rect;
-            if self.size_armed {
-                if let Some(rect) = parent.rect {
-                    let tracker = self
-                        .size_trackers
-                        .entry(egui::Id::unique("operation_customize_dialog_v2"))
-                        .or_insert_with(|| {
-                            settled_size::SettledSize::new(rect, true, self.frame - 1)
-                        });
-                    tracker.begin(
-                        self.size_epoch,
-                        &self.operation,
-                        size_input,
-                        size_wheel,
-                        self.size_phase_allowed,
-                        None,
-                        case.name,
-                        &self.screen.label(),
-                        report,
-                    );
-                    tracker.pointer_input(size_hit.clone(), size_pointer_only, size_pointer_moved);
-                    tracker.observe(rect, self.frame, size_input);
-                    tracker.pointer_after(&parent, self.ctx.input(|i| i.pointer.hover_pos()));
-                }
-            }
-            if let Some(before) = &self.parent_baseline {
-                if let (Some(a), Some(b)) = (before.rect, parent.rect) {
-                    report.compare(
-                        case.name,
-                        &self.screen.label(),
-                        "parent",
-                        "window",
-                        a,
-                        b,
-                        false,
-                        self.frame,
-                        &self.operation,
-                    );
-                } else {
-                    report.issue(
-                        case.name,
-                        &self.screen.label(),
-                        "parent",
-                        "window missing",
-                        self.frame,
-                        &self.operation,
-                    );
-                }
-                for text in ["  OK  ", "キャンセル"] {
-                    if let (Some(a), Some(b)) = (
-                        anchor_widget(before, accesskit::Role::Button, text),
-                        anchor_widget(&parent, accesskit::Role::Button, text),
-                    ) {
-                        report.compare(
-                            case.name,
-                            &self.screen.label(),
-                            "parent",
-                            text,
-                            a.rect,
-                            b.rect,
-                            false,
-                            self.frame,
-                            &self.operation,
-                        );
-                    } else {
-                        report.issue(
-                            case.name,
-                            &self.screen.label(),
-                            "parent",
-                            text,
-                            self.frame,
-                            "missing parent footer",
-                        );
-                    }
-                }
-            } else if parent.rect.is_some()
-                && anchor_widget(&parent, accesskit::Role::Button, "  OK  ").is_some()
-                && anchor_widget(&parent, accesskit::Role::Button, "キャンセル").is_some()
-            {
-                self.parent_baseline = Some(parent);
-            }
-        }
+
         for (index, family) in case.row_families.iter().enumerate() {
             self.family_seen.extend(
                 self.snapshot
                     .widgets
                     .iter()
+                    .chain(self.popup_widgets.iter())
                     .filter(|widget| family.matches(widget))
                     .map(|widget| (index, widget.name())),
             );
@@ -929,6 +799,14 @@ impl Harness {
             };
             self.popup_widgets.extend(snapshot.widgets.iter().cloned());
             self.popup_snapshots.push((layer, snapshot));
+        }
+        for (index, family) in case.row_families.iter().enumerate() {
+            self.family_seen.extend(
+                self.popup_widgets
+                    .iter()
+                    .filter(|w| family.matches(w))
+                    .map(|w| (index, w.name())),
+            );
         }
         self.timing[self.timing_kind].0 += 1;
         output.drop_without_applying_deltas();
@@ -2146,7 +2024,7 @@ impl Harness {
                         "window",
                         a,
                         b,
-                        phase.input.is_none(),
+                        phase.input.is_none() && !case.name.starts_with("operation_screen_"),
                         self.frame,
                         &self.operation,
                     );
@@ -2459,14 +2337,7 @@ impl Harness {
                 settled_size::SettledSize::new(rect, false, self.frame),
             );
         }
-        if case.watch_parent {
-            if let Some(rect) = self.last_parent_rect {
-                self.size_trackers.insert(
-                    egui::Id::unique("operation_customize_dialog_v2"),
-                    settled_size::SettledSize::new(rect, true, self.frame),
-                );
-            }
-        }
+
         self.settled_baseline = Some(self.snapshot.clone());
         if case.name.starts_with("delete_confirm_many") {
             delete_many::log_size(self, case, "open");
@@ -2561,9 +2432,6 @@ impl Harness {
 
         if let Some(exercise) = case.exercise {
             exercise(self, case, report);
-        }
-        if case.name.starts_with("operation_customize_width_") {
-            return;
         }
         self.choices(case, report);
         if case.row_families.is_empty() {
@@ -2696,11 +2564,11 @@ fn run(name: &str) {
         case.name,
         animated::full_mode()
     );
-    for (index, screen) in screens {
-        if case.execution.is_some_and(|part| {
-            part.screen
-                .map_or((screen.scale > 1.0) != part.small, |wanted| index != wanted)
-        }) {
+    for (_, screen) in screens {
+        if case
+            .execution
+            .is_some_and(|part| (screen.scale > 1.0) != part.small)
+        {
             continue;
         }
         if let Some(part) = case.execution {
@@ -2717,9 +2585,7 @@ fn run(name: &str) {
             for (wheel_index, case) in delete_many::variants(case).into_iter().enumerate() {
                 let mut harness = Harness::new(screen);
                 harness.configure_display_defaults(&case);
-                if execution::width_screens(case.origin).is_some()
-                    || (case.name.starts_with("delete_confirm_many") && start < 6)
-                {
+                if case.name.starts_with("delete_confirm_many") && start < 6 {
                     harness.enable_animated_clock(start);
                     eprintln!(
                         "animation-run case={} screen={} start={start}",
@@ -2817,16 +2683,7 @@ fn run(name: &str) {
                     .iter()
                     .filter(|c| !harness.seen.contains(&c.name()))
                     .count();
-                if case.watch_parent && harness.parent_baseline.is_none() {
-                    report.issue(
-                        case.name,
-                        &screen.label(),
-                        "parent",
-                        "parent never found",
-                        harness.frame,
-                        "watch_parent",
-                    );
-                }
+
                 report_row_families(
                     &case,
                     &harness.family_seen,

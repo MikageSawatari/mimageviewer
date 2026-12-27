@@ -404,9 +404,9 @@ class DialogFrameReportTests(unittest.TestCase):
                   self.begin(3, 1.04, 900), self.dialog(3, page="Fonts"),
                   self.begin(4, 1.06, 50), self.dialog(4, search_results=True),
                   self.begin(5, 1.08, 70),
-                  self.dialog(5, dialog="operation_customize", tab="Settings"),
+                  self.dialog(5, dialog="operation_customize", tab="動きの設定", page="none"),
                   self.begin(6, 1.10, 80),
-                  self.dialog(6, dialog="operation_customize", tab="Keyboard", page="Some(Grid)")]
+                  self.dialog(6, dialog="operation_customize", tab="入力から決める", page="key_pick")]
         report = analyze_dialog_frames(events)
         self.assertEqual(len(report["groups"]), 5)
         row = next(row for row in report["groups"] if row["dialog"] == "preferences"

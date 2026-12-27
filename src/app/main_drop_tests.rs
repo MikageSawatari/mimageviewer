@@ -1894,3 +1894,44 @@ fn main_drop_books_rejection_and_default_resolution_are_shared_by_all_operation_
         }
     }
 }
+
+#[test]
+fn operation_screen_blocks_grid_and_folder_drops_until_closed() {
+    for place in [None, Some(DropPlace::Grid), Some(DropPlace::Tree)] {
+        let mut app = ready();
+        let ctx = egui::Context::default();
+        let paths = vec![app.tmp.path().join("external.txt")];
+        let request = match place {
+            None => DropRequest::GridFiles(paths.clone()),
+            Some(place) => DropRequest::FolderTransfer(
+                ShellTransferRequest {
+                    operation: ShellTransferOperation::Copy,
+                    sources: paths.clone(),
+                    destination: app.tmp.path().join("destination"),
+                    default_move_needs_volume_check: false,
+                },
+                place,
+            ),
+        };
+        app.show_operation_customize = true;
+        app.main_drop.borrow_mut().drops.push(request);
+        app.consume_main_drops_with(&ctx, |_, _| panic!("operation customization leaked a drop"));
+        assert!(app.main_drop.borrow().drops.is_empty());
+        assert!(matches!(
+            app.file_organize_request,
+            FileOrganizeRequest::Hidden
+        ));
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "操作カスタマイズを閉じてから操作してください"
+        );
+        app.show_operation_customize = false;
+        app.main_drop
+            .borrow_mut()
+            .drops
+            .push(DropRequest::GridFiles(paths.clone()));
+        let mut received = Vec::new();
+        app.consume_main_drops_with(&ctx, |_, paths| received.push(paths));
+        assert_eq!(received, vec![paths]);
+    }
+}

@@ -233,7 +233,7 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
             }
         }
     }
-    assert_eq!(count, 706);
+    assert_eq!(count, 713);
     assert_eq!(
         canonical(
             RingActionId::Key(KeyAction::FsZoomMode),
@@ -407,7 +407,14 @@ fn input_assignment_1212_v650_fixtures_and_old_reader() {
     let mut settings: RingShortcutSettings = serde_json::from_value(before.clone()).unwrap();
     settings.sanitize();
     let after = serde_json::to_value(&settings).unwrap();
-    for (key, value) in before.as_object().unwrap() {
+    let mut expected = before.clone();
+    // Saved up/down/up: keep the first up, and the intervening down in place.
+    let original_rows = before["mouse_gestures_edit"]["bindings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(original_rows.len(), 3);
+    expected["mouse_gestures_edit"]["bindings"] = json!([original_rows[0], original_rows[1]]);
+    for (key, value) in expected.as_object().unwrap() {
         assert_eq!(&after[key], value, "{key}");
     }
     let parsed = crate::operation_customize_share::parse_json(SHARE).unwrap();
@@ -1136,6 +1143,12 @@ fn input_assignment_1212_complete_condition_inventory() {
         VideoPin,
         VideoFrameStepBack,
         VideoFrameStepForward,
+        VideoFrameJumpBackSmall,
+        VideoFrameJumpForwardSmall,
+        VideoFrameJumpBackMedium,
+        VideoFrameJumpForwardMedium,
+        VideoFrameJumpBackLarge,
+        VideoFrameJumpForwardLarge,
         VideoTileMode,
         VideoRotateCw,
         VideoRotateCcw,
@@ -1346,12 +1359,12 @@ fn input_assignment_1212_screen_gesture_unknown_direction_does_not_shadow() {
             source: AssignmentSource::Screen,
         }
     );
-    // The old common profile still shortens the invalid pattern and keeps
-    // first-match precedence, including its explicit disabled binding.
-    assert_eq!(settings.mouse_gestures_edit.bindings.len(), 2);
+    // The old common profile shortens the pattern. Its first None still
+    // shadows the later action, then the load boundary removes that empty row.
+    assert!(settings.mouse_gestures_edit.bindings.is_empty());
     assert_eq!(
-        settings.mouse_gestures_edit.match_for_pattern(&up),
-        Some(&RingActionId::None)
+        settings.mouse_gestures_edit.action_for_pattern(&up),
+        RingActionId::None
     );
 }
 
@@ -1372,9 +1385,12 @@ fn input_assignment_1212_screen_gesture_array_row_does_not_shadow() {
         settings.screens["erase"].gestures[0].action,
         RingActionId::Key(KeyAction::EraseUndo)
     );
+    assert!(settings.mouse_gestures_edit.bindings.is_empty());
     assert_eq!(
-        settings.mouse_gestures_edit.bindings[0].pattern,
-        [MouseGestureDirection::Up]
+        settings
+            .mouse_gestures_edit
+            .action_for_pattern(&[MouseGestureDirection::Up]),
+        RingActionId::None
     );
 }
 

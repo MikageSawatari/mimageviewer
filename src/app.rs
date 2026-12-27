@@ -596,6 +596,7 @@ mod browser818_close_tests;
 #[cfg(windows)]
 mod browser_presentation;
 mod external_view_dialog;
+mod shared_media_playback;
 pub(crate) use external_view_dialog::MainContextDialog;
 #[cfg(all(test, windows))]
 pub(crate) use external_view_dialog::test_effects as root_dialog_test_effects;
@@ -19131,7 +19132,6 @@ pub struct App {
     pub(crate) show_operation_customize: bool,
     pub(crate) operation_customize_state:
         Option<Box<crate::ui_dialogs::preferences::PreferencesState>>,
-    pub(crate) show_operation_customize_discard_confirm: bool,
 
     // ── 設定の復元ダイアログ ───────────────────────────────────────
     /// `設定` メニュー →「設定の復元…」で開くダイアログの可視フラグ。
@@ -23367,7 +23367,6 @@ impl App {
             preferences_requested_page: None,
             show_preferences_discard_confirm: false,
             show_operation_customize: false,
-            show_operation_customize_discard_confirm: false,
             show_settings_restore: false,
             settings_restore_state: Box::default(),
             settings_boot_problem_source,
@@ -26615,9 +26614,7 @@ impl App {
             self.collection_manager_open() => "collection_manager",
             self.collection_reorder_open() => "collection_reorder",
             self.show_settings_boot_problem_notice => "settings_boot_problem_notice",
-            self.operation_customize_reset_confirm_visible() => "operation_customize_reset_confirm",
             self.show_operation_customize => "operation_customize",
-            self.show_operation_customize_discard_confirm => "operation_customize_discard_confirm",
             self.mouse_nav_migration_prompt_visible() => "mouse_nav_migration_prompt",
             self.whats_new_visible() => "whats_new",
             self.network_data_dir_notice_visible() => "network_data_dir_notice",
@@ -115081,9 +115078,17 @@ impl App {
             && !self.any_modal_dialog_open_for_fullscreen_keys()
     }
 
-    pub(crate) fn consume_cvd_sim_shortcuts(&mut self, ctx: &egui::Context) -> bool {
+    pub(crate) fn consume_global_view_shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if !self.cvd_sim_shortcuts_allowed(ctx) {
             return false;
+        }
+        if self.saved_position_clear_shortcuts_allowed()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::ToggleOtherMediaPlayback)
+        {
+            self.toggle_other_media_playback(ctx);
+            return true;
         }
         for action in Self::CVD_SIM_ACTIONS {
             if self.keymap.consume_action_no_repeat(ctx, action) {

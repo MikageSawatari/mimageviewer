@@ -509,6 +509,7 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridDeleteConcealMask => &[Screen::Grid],
         ToggleDetachedViewerMode
         | ToggleAlwaysOnTop
+        | ToggleOtherMediaPlayback
         | ViewCvdSimToggle
         | ViewCvdSimCycle
         | ViewCvdSimProtan
@@ -807,6 +808,12 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoSeekForwardLarge
         | VideoFrameStepBack
         | VideoFrameStepForward
+        | VideoFrameJumpBackSmall
+        | VideoFrameJumpForwardSmall
+        | VideoFrameJumpBackMedium
+        | VideoFrameJumpForwardMedium
+        | VideoFrameJumpBackLarge
+        | VideoFrameJumpForwardLarge
         | VideoVolumeUp
         | VideoVolumeDown
         | VideoNextFile
@@ -1176,6 +1183,12 @@ fn key_condition(key: KeyAction, screen: Screen) -> Condition {
                 | KeyAction::VideoPin
                 | KeyAction::VideoFrameStepBack
                 | KeyAction::VideoFrameStepForward
+                | KeyAction::VideoFrameJumpBackSmall
+                | KeyAction::VideoFrameJumpForwardSmall
+                | KeyAction::VideoFrameJumpBackMedium
+                | KeyAction::VideoFrameJumpForwardMedium
+                | KeyAction::VideoFrameJumpBackLarge
+                | KeyAction::VideoFrameJumpForwardLarge
                 | KeyAction::VideoTileMode
                 | KeyAction::VideoRotateCw
                 | KeyAction::VideoRotateCcw

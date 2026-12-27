@@ -5605,7 +5605,9 @@ step_frame は境界・表示待ちで拒否する判定の後に、再生開始
 presenter の時計書き込みの競合など、変更しない経路は [設計書 §8](framestep-1151-plan.md#8-割り切りと残件-統括へ報告)、
 音楽ビュー切替は同 §5 を参照。実装後のビルド・テスト・実機確認は設計担当へ引き継ぐ。
 
-## N コマ移動の基盤 (§1.1354、4版・操作接続前)
+## N コマ移動の基盤 (§1.1354、4版)
+
+小・中・大の `VideoFrameJumpBack/ForwardSmall/Medium/Large` は FsVideo / Press・既定キーなし。設定 `video_frame_jump_small/medium/large_frames` は既定 5・10・30、使用時に `video_frame_jump_count(VideoSeekStep)` で 1〜300 に丸める。native・egui のキーとリング・ジェスチャ・マウスボタン・ゲームパッドは `step_video_frames` を共有する (K1)。割り当ての保存は `RingActionId::Key`。音楽・音声モードなどの利用資格は 1 フレーム操作と同じ。既存の 1 フレームのキーとバーの経路は維持する。
 
 `step_frames` は N≤1 を既存 `step_frame` へ渡し、N≥2 は `frame_jump` の補助入力で
 パケット PTS を数える。表示順に重複を除き、discard・VP8 非表示・H.264 の対のフィールドを
