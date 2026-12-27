@@ -393,7 +393,7 @@ test("a later track click survives a delayed 409 restart response", async () => 
     audioTrackOperation: 0, restartRequest: null,
     abortController: { signal: null }, playRequested: true,
     currentPosition: () => 23, showNotice() {}, clearPoll() {}, clearHealthTelemetry() {},
-    generationSwitch: { cancel() {} }, stopPlaylistPlayback() {},
+    generationSwitch: { cancel() {} }, stopPlaylistPlayback() {}, finishSeekPreview() {},
     menu: { setSession() {} },
     apiPostJson: async (path, body) => {
       if (path === "/api/video/stop") return {};
@@ -2602,4 +2602,194 @@ test("quality and track switches snapshot before control requests", async () => 
   events.length = 0;
   await VideoStreamViewer.prototype.setAudioTrack.call(viewer, 3);
   assert.deepEqual(events, ["snapshot", "control"]);
+});
+
+
+// Real constructor handlers; fake only DOM, transport, and media loading.
+class SeekTestElement extends EventTarget {
+  constructor() {
+    super();
+    this.children = []; this.dataset = {};
+    this.style = { setProperty() {} };
+    this.classList = { toggle() {}, add() {}, remove() {} };
+    this.currentTime = 0; this.paused = false;
+    this.seekable = this.buffered = { length: 1, start: () => 0, end: () => 10 };
+  }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  get lastElementChild() { return this.children.at(-1); }
+  setAttribute() {}
+  removeAttribute(name) { delete this[name]; }
+  getBoundingClientRect() { return { left: 0, width: 100 }; }
+  focus() {}
+  setPointerCapture(id) { this.pointer = id; }
+  hasPointerCapture(id) { return this.pointer === id; }
+  releasePointerCapture() { this.pointer = null; }
+}
+
+async function seekLifecycleViewer(t, hls = false) {
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true }));
+  const oldDocument = globalThis.document, oldWindow = globalThis.window;
+  globalThis.document = { createElement: () => new SeekTestElement() };
+  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  t.after(() => { globalThis.document = oldDocument; globalThis.window = oldWindow; });
+  const posts = [], errors = [], thumbnails = [];
+  let nextSession = 10;
+  const viewer = new VideoStreamViewer({
+    entry: { name: "movie", kind: "video" }, address: { path: "movie.mp4" },
+    dispatch: (request) => errors.push(request), inputSource: () => "touch",
+    apiPostJson: async (path, body) => {
+      if (path.startsWith("/api/video/start")) return {
+        session: ++nextSession, generation: 1, duration_secs: 100,
+        source_origin_secs: 0, playlist: "/start",
+      };
+      if (path === "/api/video/stop") return {};
+      return new Promise((resolve, reject) => posts.push({ body, resolve, reject }));
+    },
+  });
+  viewer.menu = { setSession() {}, setMediaState() {} };
+  for (const method of ["clearPoll", "clearHealthTelemetry", "schedulePoll",
+    "syncHealthTelemetry", "captureVideoHealth", "checkPlaybackStartupProgress",
+    "announceAudioProcessingWarning", "stopPlaylistPlayback", "clearWaiting"]) viewer[method] = () => {};
+  viewer.playIfRequested = async () => {};
+  viewer.setPlaying = async () => {};
+  viewer.showOperationalError = (error) => errors.push(error);
+  viewer.rememberPlaybackError = () => {};
+  viewer.generationSwitch = new VideoGenerationSwitchOwner({
+    stopCurrent() {},
+    runSwitch: async () => {
+      viewer.video.currentTime = 0;
+      viewer.video.seekable = viewer.video.buffered = { length: 0 };
+      viewer.updateProgress();
+      return true;
+    },
+  });
+  viewer.pollSeekThumbnail = async (request, controller) => { thumbnails.push({ request, controller }); };
+  await viewer.start();
+  viewer.hls = hls ? {} : null;
+  viewer.video.seekable = viewer.video.buffered = { length: 1, start: () => 0, end: () => 10 };
+  viewer.video.currentTime = 9;
+  return { viewer, posts, errors, thumbnails };
+}
+
+for (const hls of [false, true]) {
+  test(`obsolete 503 seek retry is cancelled (${hls ? "hls.js" : "native"})`, async (t) => {
+    const { viewer, posts, errors } = await seekLifecycleViewer(t, hls);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const first = viewer.seekTo(75);
+    await new Promise((resolve) => setImmediate(resolve));
+    posts[0].reject(Object.assign(new Error("busy"), { status: 503 }));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(viewer.noticeKind, "");
+    const second = viewer.seekTo(65);
+    posts[1].resolve({ generation: 3, playlist: "/new" });
+    await second;
+    assert.equal(viewer.notice.hidden, true);
+    t.mock.timers.tick(1000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(posts.length, 2, "obsolete request must not POST again");
+    await first;
+    assert.equal(viewer.timelineAnchor.sourcePositionSecs, 65);
+    assert.deepEqual(errors, []);
+    assert.equal(viewer.notice.hidden, true);
+  });
+
+  test(`late obsolete 503 cannot restore waiting notice (${hls ? "hls.js" : "native"})`, async (t) => {
+    const { viewer, posts, errors } = await seekLifecycleViewer(t, hls);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const first = viewer.seekTo(75);
+    const second = viewer.seekTo(65);
+    posts[1].resolve({ generation: 3, playlist: "/new" });
+    await second;
+    viewer.video.dispatchEvent(new Event("playing"));
+    assert.equal(viewer.seekPreviewOwner.current().kind, "playback");
+    posts[0].reject(Object.assign(new Error("late busy"), { status: 503 }));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(viewer.notice.hidden, true);
+    await first;
+    t.mock.timers.tick(1000);
+    assert.equal(posts.length, 2);
+    assert.deepEqual(errors, []);
+  });
+
+  for (const kind of ["loop", "next"]) {
+    test(`pending seek ignores repeated old boundary events (${hls ? "hls.js" : "native"}, ${kind})`, async (t) => {
+      const { viewer, posts, errors } = await seekLifecycleViewer(t, hls);
+      viewer.endBehavior = { kind, boundary_starts_secs: [0, 10, 20, 30, 40] };
+      const seeking = viewer.seekTo(30);
+      for (const position of [9.5, 10.01, 10.02]) {
+        viewer.video.currentTime = position;
+        viewer.video.dispatchEvent(new Event("timeupdate"));
+      }
+      viewer.video.dispatchEvent(new Event("ended"));
+      assert.equal(posts.length, 1);
+      assert.deepEqual(errors, []);
+      assert.equal(viewer.endPositionSample, null);
+      posts[0].resolve({ generation: 2, playlist: "/new" });
+      await seeking;
+      viewer.video.currentTime = 0.5;
+      viewer.video.dispatchEvent(new Event("timeupdate"));
+      assert.equal(viewer.endPositionSample.positionSecs, 30.5);
+      if (kind === "next") {
+        viewer.video.dispatchEvent(new Event("ended"));
+        assert.equal(errors.at(-1).name, CommandName.NEXT_PAGE);
+      } else {
+        viewer.video.currentTime = 10.01;
+        viewer.video.dispatchEvent(new Event("timeupdate"));
+        assert.equal(posts.length, 2, "loop decisions resume on the new stream");
+        posts[1].resolve({ generation: 3, playlist: "/loop" });
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    });
+  }
+  for (const playing of [false, true]) {
+    test(`restart releases old seek preview before delayed reply (${hls ? "hls.js" : "native"}, ${playing ? "playing" : "loadeddata"})`, async (t) => {
+      const { viewer, posts, thumbnails } = await seekLifecycleViewer(t, hls);
+      const seeking = viewer.seekTo(75);
+      viewer.seekInput.value = "76";
+      viewer.handleSeekInput({ stopPropagation() {} });
+      await new Promise((resolve) => setImmediate(resolve));
+      const oldThumbnail = thumbnails.at(-1);
+      assert.equal(viewer.draggingSeek, true);
+      assert.equal(viewer.seekPreview.hidden, false);
+      await viewer.restartAt(0, playing);
+      posts[0].resolve({ generation: 8, playlist: "/obsolete" });
+      await seeking;
+      viewer.video.dispatchEvent(new Event(playing ? "playing" : "loadeddata"));
+      assert.equal(viewer.session, 12);
+      assert.equal(viewer.generation, 1);
+      assert.equal(oldThumbnail.controller.signal.aborted, true);
+      assert.equal(viewer.seekPreviewOwner.acceptThumbnail(oldThumbnail.request, {
+        actualPtsSecs: 76, objectUrl: "blob:obsolete",
+      }), false);
+      assert.equal(viewer.seekPreviewOwner.current().kind, "playback");
+      assert.equal(viewer.draggingSeek, false);
+      assert.equal(viewer.seekPreview.hidden, true);
+      assert.equal(viewer.seekPreviewImage.hidden, true);
+      assert.equal(viewer.seekInput.value, "0");
+    });
+  }
+}
+
+test("returning seek drag to its starting position releases preview", async (t) => {
+  const { viewer, posts, thumbnails } = await seekLifecycleViewer(t);
+  viewer.updateProgress();
+  const start = viewer.seekInput.value;
+  const pointer = (clientX) => ({
+    pointerId: 1, clientX, clientY: 0, button: 0, isPrimary: true,
+    stopPropagation() {}, preventDefault() {},
+  });
+  viewer.beginSeekPointerDrag(pointer(20));
+  viewer.updateSeekPointerDrag(pointer(40));
+  assert.equal(viewer.seekPreview.hidden, false);
+  viewer.updateSeekPointerDrag(pointer(20));
+  await new Promise((resolve) => setImmediate(resolve));
+  const thumbnail = thumbnails.at(-1);
+  viewer.finishSeekPointerDrag(pointer(20), false);
+  assert.equal(viewer.seekInput.value, start);
+  assert.equal(viewer.seekPreviewOwner.current().kind, "playback");
+  assert.equal(viewer.seekPreview.hidden, true);
+  assert.equal(thumbnail.controller.signal.aborted, true);
+  assert.equal(viewer.draggingSeek, false);
+  assert.equal(posts.length, 0);
 });
