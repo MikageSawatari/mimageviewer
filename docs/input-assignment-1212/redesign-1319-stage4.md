@@ -890,3 +890,14 @@ footer_state_testsは環境設定のCreative LUT入力待ちだけを扱い、op
 - 試験: `operation_screen_review_` で始まるinherited_owner、common_names、filtered_choices、duplicate_keys、restore_gesture_order、saved_conditions、modified_enter、redraw、summaryの9本を追加。PageLinkの既存試験は、未選択もLinkedという設計へ更新。
 - 検収で足した直し: 詳細の行は理由だけでなく条件も同じ画面だけをまとめる (画像と動画に同じ操作がある時に、画像だけの条件が動画にも付いていた)。修飾つき Enter は Enter のイベント自身の修飾キーで判定する。使われなくなった model::gesture_rows と controls::right_drag_context_for_ring_context を削除。
 - 結果: 関連テスト 2809 件・画像 127 件が成功。画像は 23 枚が変わり、画像と同じ編集画面の表示、未選択の時の「画像 (ページ一覧も同じ)」、リングの 8 方向が収まる高さ、保存後の条件の文によるもの。実機では未確認。
+
+## 再確認のレビューで直したこと
+
+- 候補の系列計算をRow.ownerへ統一。保持・色・番号で共用し、同一操作の行を選択色で優先する。選んだ系列は1回だけ求め、全候補の文字列や割り当ては再計算しない。
+- 実際に画像を引き継ぐ編集画面だけで6画面のまとめを判断。
+- キーの取り込み時に修飾キーを同期し、Enterより前の通常キーを優先。
+- 編集共通に保存されているが誰も引き継がない操作を、既存のcatalog計算で保存元の行として残す。空の影響画面を持つ共通行の名前・理由・×・inactiveを扱い、screens[0]を除去。共通の理由は入力側と共用。
+- 画面の絞り込みにInputGroup.screensの割り当てを含める。K2（表示と結果の一致）に沿う。
+- `operation_screen_recheck_` の native_families、mixed_image_inheritance、inspect、shadowed_common、screen_filter の5試験を追加。既存の番号変更試験は保存まで通す形へ変更。
+- 検収で足した直し: `Chord::key_modifiers` を crate 内へ公開。試験は、同時のキーを同じコマへ入れる・候補の検索語を操作の名前にする・編集画面でも使える操作 (右に90度回転) を使う形へ直した。編集画面に個別に付けた画像の操作は、一覧では別の行 (保存元ごと) になるため、画像の行に混ざる形は画面名の関数へ直接渡して確かめる。
+- 結果: 関連テストと画像 127 件が成功し、変わった画像は無い。実機では未確認。

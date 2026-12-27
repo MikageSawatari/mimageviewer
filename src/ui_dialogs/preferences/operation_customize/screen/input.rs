@@ -400,16 +400,8 @@ fn common_row(
         change::SavedValue::Action(a) => row_owner::label(&a, Screen::Erase),
         _ => "なし".into(),
     };
-    let reason = assignment::common_reason(
-        s,
-        &match &current {
-            change::SavedValue::Action(a) => a.clone(),
-            _ => RingActionId::None,
-        },
-        input.kind(),
-        ui.available_width() >= 730.0,
-    )
-    .unwrap_or_default();
+    let reason = assignment::common_reason(s, &as_model(input), ui.available_width() >= 730.0)
+        .unwrap_or_default();
     ui.horizontal(|ui| {
         wrapped_label(ui, 120.0, "編集画面で共通");
         let width = (ui.available_width() - note_width - 78.0).max(40.0).floor();

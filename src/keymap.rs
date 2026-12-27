@@ -1180,7 +1180,7 @@ impl Chord {
         }
     }
 
-    const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
+    pub(crate) const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
         match self {
             Self::Key {
                 ctrl, shift, alt, ..

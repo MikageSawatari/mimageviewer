@@ -298,24 +298,20 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                 let screen_names = assignment::screens(&row);
 
                 let reason = if row.destinations == [change::Destination::EditCommon] {
-                    assignment::common_reason(
-                        s,
-                        &model::resolved(&s.ring_shortcuts, row.screens[0], &row.input, OPEN)
-                            .action,
-                        row.input.kind(),
-                        ui.available_width() >= 730.0,
-                    )
+                    assignment::common_reason(s, &row.input, ui.available_width() >= 730.0)
                 } else {
                     let wide = ui.available_width() >= 730.0;
-                    assignment::reason(s, row.screens[0], &row.input, wide).or_else(|| {
-                        let note = assignment::annotation(s, row.screens[0], &row.input, wide);
-                        row.screens
-                            .iter()
-                            .all(|&screen| {
-                                assignment::annotation(s, screen, &row.input, wide) == note
-                            })
-                            .then_some(note)
-                            .flatten()
+                    row.screens.first().and_then(|&screen| {
+                        assignment::reason(s, screen, &row.input, wide).or_else(|| {
+                            let note = assignment::annotation(s, screen, &row.input, wide);
+                            row.screens
+                                .iter()
+                                .all(|&screen| {
+                                    assignment::annotation(s, screen, &row.input, wide) == note
+                                })
+                                .then_some(note)
+                                .flatten()
+                        })
                     })
                 }
                 .unwrap_or_default();

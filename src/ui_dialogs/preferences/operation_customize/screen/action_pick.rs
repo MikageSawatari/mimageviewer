@@ -255,19 +255,25 @@ fn filter_control<R>(ui: &mut egui::Ui, width: f32, draw: impl FnOnce(&mut egui:
     );
     draw(&mut child)
 }
-fn same_choice(a: &change::Choice, b: &change::Choice) -> bool {
+fn family(row: &Row) -> Option<usize> {
+    row.owner.and_then(crate::keymap::operation_family)
+}
+fn same_choice(
+    a: &change::Choice,
+    b: &change::Choice,
+    a_family: Option<usize>,
+    b_family: Option<usize>,
+) -> bool {
     match (a, b) {
         (change::Choice::None, change::Choice::None)
         | (change::Choice::Inherit, change::Choice::Inherit) => true,
-        (change::Choice::Action(a), change::Choice::Action(b)) if a == b => true,
-        (
-            change::Choice::Action(RingActionId::Key(a)),
-            change::Choice::Action(RingActionId::Key(b)),
-        ) => crate::keymap::operation_family(*a)
-            .is_some_and(|f| Some(f) == crate::keymap::operation_family(*b)),
+        (change::Choice::Action(a), change::Choice::Action(b)) => {
+            a == b || a_family.is_some_and(|f| Some(f) == b_family)
+        }
         _ => false,
     }
 }
+
 pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: f32) {
     let top = ui.cursor().min.y;
     let category_width = super::super::candidates::category_width(ui).ceil();
@@ -388,7 +394,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
                 }
             }
             if !row.current {
-                if let Some(f) = row.owner.and_then(crate::keymap::operation_family) {
+                if let Some(f) = family(row) {
                     if !seen.insert(f) {
                         return false;
                     }
@@ -397,15 +403,28 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
             true
         })
         .collect();
+    let selected_family = match &d.choice {
+        Some(change::Choice::Action(a)) => d.rows.iter().find(|r| r.action == *a).and_then(family),
+        _ => None,
+    };
     if d.choice.as_ref().is_some_and(|choice| {
-        !special.iter().any(|(_, c)| same_choice(choice, c))
+        !special
+            .iter()
+            .any(|(_, c)| same_choice(choice, c, selected_family, None))
             && !visible.iter().any(|r| {
-                r.reason.is_none() && same_choice(choice, &change::Choice::Action(r.action.clone()))
+                r.reason.is_none()
+                    && same_choice(
+                        choice,
+                        &change::Choice::Action(r.action.clone()),
+                        selected_family,
+                        family(r),
+                    )
             })
     }) {
         d.choice = None;
         d.key = None;
     }
+    let exact_visible = matches!(&d.choice, Some(change::Choice::Action(a)) if visible.iter().any(|r| r.action == *a));
     let current_count = visible.iter().take_while(|r| r.current).count();
     let width = super::super::scroll_content_width(ui);
     let columns = if matches!(d.usage, Use::Assignment(model::CandidateTarget::Grouped, _)) {
@@ -482,7 +501,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
                         i - special.len()
                     };
                     let row = visible[index];
-                    let family = row.owner.and_then(crate::keymap::operation_family);
+                    let family = family(row);
                     let label = if row.current {
                         format!("{} (今の設定)", row.label)
                     } else {
@@ -511,7 +530,13 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
                             &row.keys
                         };
                     let selected = d.choice.as_ref().is_some_and(|c| {
-                        same_choice(c, &change::Choice::Action(row.action.clone()))
+                        same_choice(
+                            c,
+                            &change::Choice::Action(row.action.clone()),
+                            selected_family,
+                            family,
+                        ) && (!exact_visible
+                            || matches!(c, change::Choice::Action(a) if *a == row.action))
                     });
                     let response = ui
                         .add_enabled_ui(row.reason.is_none(), |ui| {
@@ -562,7 +587,7 @@ pub(super) fn result(ui: &mut egui::Ui, s: &Settings, d: &mut Draft) {
             .find(|r| r.action == *action)
             .and_then(|r| r.owner)
         {
-            if let Some(family) = crate::keymap::operation_family(owner) {
+            if let Some(family) = d.rows.iter().find(|r| r.action == *action).and_then(family) {
                 let mut selected = owner;
                 let number = egui::ComboBox::from_id_salt("pick_number")
                     .selected_text(format!(

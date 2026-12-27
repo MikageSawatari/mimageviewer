@@ -177,6 +177,45 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
             }
         }
     }
+    for binding in &settings.ring_shortcuts.mouse_gestures_edit.bindings {
+        let input = Input::Gesture(binding.pattern.clone());
+        if binding.action == RingActionId::None
+            || Screen::all().filter(|s| s.is_edit()).any(|s| {
+                model::resolved(&settings.ring_shortcuts, s, &input, opened).source
+                    == route::AssignmentSource::EditCommon
+            })
+        {
+            continue;
+        }
+        let assigned = route::ResolvedAssignment {
+            action: binding.action.clone(),
+            source: route::AssignmentSource::EditCommon,
+        };
+        let owner = row_owner::resolved_target(&assigned, Screen::Erase, input.kind());
+        if !values.iter().any(|r| r.target == owner) {
+            values.push(Row {
+                target: owner.clone(),
+                label: row_owner::label(&binding.action, Screen::Erase),
+                place: String::new(),
+                category: candidates::category(&binding.action, Screen::Erase),
+                keys: vec![],
+                mouse: vec![],
+                gestures: vec![],
+                ring: vec![],
+                conflict: false,
+                inactive: true,
+            });
+        }
+        values
+            .iter_mut()
+            .find(|r| r.target == owner)
+            .unwrap()
+            .gestures
+            .push(InputGroup {
+                input,
+                screens: Vec::new(),
+            });
+    }
     let screens = screens(settings, opened);
     for row in &mut values {
         row.place = row_owner::place(&row.target, &screens, opened);
@@ -186,9 +225,12 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
             .chain(&row.gestures)
             .chain(&row.ring)
             .any(|g| {
-                g.screens.iter().any(|&screen| {
-                    super::screen::assignment::reason(settings, screen, &g.input, true).is_some()
-                })
+                (g.screens.is_empty()
+                    && super::screen::assignment::common_reason(settings, &g.input, true).is_some())
+                    || g.screens.iter().any(|&screen| {
+                        super::screen::assignment::reason(settings, screen, &g.input, true)
+                            .is_some()
+                    })
             });
     }
     Arc::new(values)

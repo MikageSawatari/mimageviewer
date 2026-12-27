@@ -11,6 +11,14 @@ pub(super) fn rows(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for group in groups {
+        if group.screens.is_empty() {
+            rows.push(Row {
+                input: group.input,
+                screens: Vec::new(),
+                destinations: vec![change::Destination::EditCommon],
+            });
+            continue;
+        }
         let mut destinations: Vec<Row> = Vec::new();
         for &screen in &group.screens {
             let resolved = model::resolved(&settings.ring_shortcuts, screen, &group.input, OPEN);
@@ -38,7 +46,9 @@ pub(super) fn rows(
             let key = if common {
                 Some("編集共通".into())
             } else {
-                annotation(settings, row.screens[0], &row.input, true)
+                row.screens
+                    .first()
+                    .and_then(|&screen| annotation(settings, screen, &row.input, true))
             };
             if let Some((_, old)) = grouped.iter_mut().find(|(k, old)| {
                 *k == key && (old.destinations == [change::Destination::EditCommon]) == common
@@ -74,6 +84,9 @@ pub(super) fn input(input: &model::Input) -> change::Input {
 }
 pub(super) fn screens(row: &Row) -> String {
     if row.destinations == [change::Destination::EditCommon] {
+        if row.screens.is_empty() {
+            return "編集画面で共通".into();
+        }
         return if row.screens.iter().filter(|s| s.is_edit()).count() == 6 {
             "編集画面で共通 (消しゴム ほか 5 画面も同じ)".into()
         } else {
@@ -121,7 +134,14 @@ pub(super) fn screens(row: &Row) -> String {
                     .destinations
                     .contains(&change::Destination::Screen(screen))
             {
-                let all = row.screens.iter().filter(|s| s.is_edit()).count() == 6;
+                let all = row
+                    .screens
+                    .iter()
+                    .filter(|s| {
+                        s.is_edit() && !row.destinations.contains(&change::Destination::Screen(**s))
+                    })
+                    .count()
+                    == 6;
                 if all && screen != Screen::Erase {
                     None
                 } else if all {
@@ -167,22 +187,34 @@ pub(super) fn reason_for(
     let mode = settings.right_drag_mode(super::super::right_drag::right_drag_context(screen));
     mode_reason(&mode, kind, gamepad_enabled, wide)
 }
-pub(super) fn common_reason(
-    s: &Settings,
-    action: &RingActionId,
-    kind: route::AssignmentInput,
-    wide: bool,
-) -> Option<String> {
-    if *action != RingActionId::None && row_owner::common_execution(action, kind, OPEN).is_err() {
-        return Some("この画面では使えません".into());
+pub(crate) fn common_reason(s: &Settings, input: &model::Input, wide: bool) -> Option<String> {
+    let value = change::saved_value(
+        &s.ring_shortcuts,
+        change::Destination::EditCommon,
+        &self::input(input),
+    );
+    if let change::SavedValue::Action(action) = value {
+        if row_owner::common_execution(&action, input.kind(), OPEN).is_err() {
+            return Some("この画面では使えません".into());
+        }
+        if !Screen::all()
+            .filter(|screen| screen.is_edit())
+            .any(|screen| {
+                model::resolved(&s.ring_shortcuts, screen, input, OPEN).source
+                    == route::AssignmentSource::EditCommon
+            })
+        {
+            return Some("どの編集画面も個別の設定を使っています".into());
+        }
     }
     mode_reason(
         &s.ring_shortcuts.right_drag_mode(RightDragContext::EditMode),
-        kind,
+        input.kind(),
         s.gamepad_enabled,
         wide,
     )
 }
+
 pub(super) fn annotation(
     s: &Settings,
     screen: Screen,

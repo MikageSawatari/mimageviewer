@@ -53,24 +53,55 @@ pub(super) fn keyboard(ctx: &egui::Context, small: &mut SmallWindow) -> Command 
         crate::app::App::consume_dialog_key(ctx, egui::Key::Escape);
         return Command::Cancel;
     }
-    let enter_modifiers = ctx.input(|i| {
-        i.events.iter().find_map(|event| match event {
-            egui::Event::Key {
-                key: egui::Key::Enter,
+    let (enter_modifiers, earlier_key) = ctx.input(|i| {
+        let mut earlier = false;
+        for event in &i.events {
+            if let egui::Event::Key {
+                key,
                 pressed: true,
                 repeat: false,
                 modifiers,
                 ..
-            } => Some(*modifiers),
-            _ => None,
-        })
+            } = event
+            {
+                if *key == egui::Key::Enter {
+                    return (Some(*modifiers), earlier);
+                }
+                earlier = true;
+            }
+        }
+        (None, earlier)
     });
     let enter = enter_modifiers.is_some();
     let modified_enter = enter_modifiers.is_some_and(|m| m.ctrl || m.shift || m.alt);
-    let capture = matches!(small,SmallWindow::KeyPick(k) if k.mode==EntryMode::Capture && (k.key_text().is_empty() || !enter || modified_enter));
+    let capture = matches!(small,SmallWindow::KeyPick(k) if k.mode==EntryMode::Capture && (k.key_text().is_empty() || !enter || modified_enter || earlier_key));
     if capture {
         if let SmallWindow::KeyPick(k) = small {
+            let event_modifiers = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .find_map(|event| match event {
+                        egui::Event::Key {
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } => Some([modifiers.ctrl, modifiers.shift, modifiers.alt]),
+                        _ => None,
+                    })
+                    .unwrap_or([i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt])
+            });
             if let Some(value) = controls::poll_command_chord_capture(ctx, k.action, false) {
+                k.modifiers = match &value {
+                    controls::CommandChordCapture::Captured(text) => {
+                        crate::keymap::parse_operation_chord(text)
+                            .ok()
+                            .and_then(|c| c.key_modifiers())
+                            .map(|(c, s, a)| [c, s, a])
+                            .unwrap_or(event_modifiers)
+                    }
+                    _ => event_modifiers,
+                };
                 match value {
                     controls::CommandChordCapture::Captured(t) => k.select(t),
                     controls::CommandChordCapture::Cancelled => return Command::Cancel,

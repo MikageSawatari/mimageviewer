@@ -114,7 +114,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &Settings, state: &mut State) {
                     .contains(&query),
                 };
             let screen = state.filters.screen.is_none_or(|screen| {
-                matches!(r.target, Target::Key(k) if route::action_screens(k).contains(&screen))
+                r.mouse.iter().chain(&r.gestures).chain(&r.ring).any(|g| g.screens.contains(&screen)) || matches!(r.target, Target::Key(k) if route::action_screens(k).contains(&screen))
                     || route::AssignmentInput::all()
                         .iter()
                         .any(|&kind| row_owner::accepts(&r.target, screen, kind, OPEN))
