@@ -292,6 +292,17 @@ impl App {
             })
     }
 
+    pub(crate) fn page_edit_overlay_drag_active(&self) -> bool {
+        self.export_crop_drag_snapshot()
+            .map(|before| &before.owner)
+            .into_iter()
+            .chain(self.sns_split_drag.as_ref().map(|drag| &drag.owner))
+            .any(|owner| {
+                self.page_edit_owner_is_current(owner)
+                    && owner.items_generation == self.items_generation
+            })
+    }
+
     fn begin_export_crop_drag_snapshot(
         &self,
         ctx: &egui::Context,
@@ -1963,6 +1974,33 @@ mod tests {
                     assert!(app.export_crop_mode);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn crop_drag_keeps_its_draft_until_release_while_page_edits_are_read() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for (existing, create) in [(false, true), (true, true), (true, false)] {
+            let (mut app, _, _, _, draft) = start_test_crop_drag(existing, create);
+            let key = app.page_path_key(0).unwrap();
+            let ctx = egui::Context::default();
+            app.schedule_row_page_edit_prepare(0, None);
+            for _ in 0..3 {
+                app.poll_page_edit_reconciliation(&ctx);
+            }
+            assert!(app.page_edit_overlay_drag_active());
+            assert!(app.page_edit_reconcile_pending.is_some());
+            assert_eq!(app.export_crop_for_idx(0, [100, 100]), Some(draft));
+
+            assert!(app.finish_export_crop_drag(OverlayDragEnd::Released));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while app.page_edit_snapshot.is_none() {
+                app.poll_page_edit_reconciliation(&ctx);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), Some(draft));
+            assert_eq!(app.export_crop_page_settings.get(&0), Some(&draft));
         }
     }
 

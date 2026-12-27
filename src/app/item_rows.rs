@@ -121,7 +121,8 @@ impl App {
         }
     }
 
-    pub(super) fn schedule_row_page_edit_prepare(
+    /// Reads the rows' edits in the background. Accepted values stay until the read is adopted.
+    pub(crate) fn schedule_row_page_edit_prepare(
         &mut self,
         retry_attempt: u8,
         overlay: Option<page_edit_snapshot::PageEditSnapshot>,

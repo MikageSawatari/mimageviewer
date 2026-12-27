@@ -170,15 +170,17 @@ fn stale_context_edit_1321_replace_compares_page_keys_row_by_row() {
         page_num: 1,
         content_type,
     };
+    let folder = GridItem::Folder("C:/row-boundary/folder".into());
     // The first page is listed twice, and a PDF page can learn its content type later.
-    app.items = vec![rows[0].clone(), rows[0].clone(), pdf(None)];
-    for idx in 0..3 {
+    // A row without page data owns no page edit.
+    app.items = vec![rows[0].clone(), rows[0].clone(), pdf(None), folder.clone()];
+    for idx in 0..4 {
         seed_every_positional_owner(&mut app, idx);
     }
     let resolved = pdf(Some(crate::pdf_loader::PdfPageContentType::Vector));
     assert_ne!(app.items[2], resolved);
     app.replace_item_rows(
-        vec![rows[1].clone(), rows[0].clone(), resolved],
+        vec![rows[1].clone(), rows[0].clone(), resolved, folder],
         RowPageEdits::Reset,
     );
     let kept = std::collections::HashSet::from([1, 2]);

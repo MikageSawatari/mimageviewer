@@ -4448,7 +4448,7 @@ impl App {
                 drill_branches,
             );
             // No prepared projection follows this route, so the list reads its own edits.
-            app.prepare_page_edits_for_current_virtual_items();
+            app.schedule_row_page_edit_prepare(0, None);
         }) {
             return;
         }
@@ -5470,6 +5470,41 @@ pub(crate) mod tests {
         // Another window removes the edit; this list must notice.
         app.conceal_db.as_ref().unwrap().delete(&key).unwrap();
         settle(&mut app, false);
+
+        // An edit accepted before the read lands neither hides the kept value nor ends the
+        // read, whether the row keys or the database are being read at that moment.
+        let other = app.page_path_key(1).unwrap();
+        let (kept, pasted) = (stale_context_1321_crop(1.0), stale_context_1321_crop(2.0));
+        app.export_crop_db
+            .as_ref()
+            .unwrap()
+            .set(&key, kept)
+            .unwrap();
+        app.publish_accepted_crop_page_edits(&key, Some(kept));
+        for (polls, accepted) in [(0, Some(pasted)), (1, None)] {
+            app.rebuild_items_from_global_search();
+            assert_eq!(app.export_crop_page_settings.get(&0), Some(&kept));
+            assert!(app.page_edit_snapshot.is_none());
+            for _ in 0..polls {
+                app.poll_page_edit_reconciliation(&egui::Context::default());
+            }
+            let db = app.export_crop_db.as_ref().unwrap();
+            match accepted {
+                Some(crop) => db.set(&other, crop).unwrap(),
+                None => db.remove(&other).unwrap(),
+            }
+            app.publish_accepted_crop_page_edits(&other, accepted);
+            settle(&mut app, false);
+            assert_eq!(app.export_crop_page_settings.get(&0), Some(&kept));
+            assert_eq!(app.export_crop_page_settings.get(&1).copied(), accepted);
+        }
+
+        // Removing a row before the read lands must not end it either.
+        app.rebuild_items_from_global_search();
+        app.remove_items_batch(&[1]);
+        settle(&mut app, false);
+        assert_eq!(app.export_crop_page_settings.get(&0), Some(&kept));
+        assert_eq!(app.page_edit_snapshot.as_ref().unwrap().order.len(), 1);
     }
 
     #[test]

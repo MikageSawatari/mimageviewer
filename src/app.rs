@@ -20824,7 +20824,7 @@ pub struct App {
     /// Exact-key owner for the prepared cross-folder page-edit generation. The idx maps above
     /// and below are projections of this snapshot only while it is present.
     pub(crate) page_edit_snapshot: Option<Box<page_edit_snapshot::PageEditSnapshot>>,
-    page_edit_reconcile_pending: Option<page_edit_snapshot::ReconcileStatus>,
+    pub(crate) page_edit_reconcile_pending: Option<page_edit_snapshot::ReconcileStatus>,
     /// 現フォルダでテキスト注釈 (comic) を持つページの item_idx 集合 (サムネイル「文」
     /// バッジ描画用)。フォルダロード時に comic_db.load_comic_keys から一括取得し、
     /// save_comic_objects で idx 単位にメンテナンスする (mask_pages と同形)。
@@ -54276,6 +54276,12 @@ impl App {
         const KEY_ORDER_ITEMS_PER_FRAME: usize = 2048;
         const KEY_ORDER_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
+        // An overlay drag keeps its draft in the values that adoption replaces. The read
+        // stays pending until the drag ends and is then checked against later writes.
+        if self.page_edit_reconcile_pending.is_some() && self.page_edit_overlay_drag_active() {
+            return;
+        }
+
         if matches!(
             self.page_edit_reconcile_pending,
             Some(page_edit_snapshot::ReconcileStatus::Building(_))
@@ -54287,7 +54293,6 @@ impl App {
             };
             if self.virtual_list_context_id() != build.context_id
                 || self.items_generation != build.items_generation
-                || self.page_edit_revision != build.page_edit_revision
                 || self.items.len() != build.item_count
             {
                 return;
@@ -54316,6 +54321,8 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
+            // Only the row keys are read so far; an edit accepted meanwhile is read below.
+            build.page_edit_revision = self.page_edit_revision;
             self.spawn_virtual_page_edit_prepare_from_order(build);
             return;
         }
@@ -54331,7 +54338,8 @@ impl App {
         {
             let still_current = self.virtual_list_context_id() == *context_id
                 && self.items_generation == *items_generation
-                && self.page_edit_revision == *page_edit_revision;
+                && (self.page_edit_snapshot.is_none()
+                    || self.page_edit_revision == *page_edit_revision);
             let stamp = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
             // The writer guard repaints on completion, which resumes this retry.
             // Polling here would keep an idle view updating while a writer runs.
@@ -54353,7 +54361,7 @@ impl App {
                 return;
             }
             if self.page_edit_snapshot.is_none() {
-                self.prepare_page_edits_for_current_virtual_items_with_attempt(retry_attempt);
+                self.schedule_row_page_edit_prepare(retry_attempt, None);
                 return;
             }
             self.spawn_existing_page_edit_reconciliation(ctx, true, retry_attempt);
@@ -54362,10 +54370,12 @@ impl App {
         if let Some(page_edit_snapshot::ReconcileStatus::Running(pending)) =
             self.page_edit_reconcile_pending.as_ref()
         {
+            // An accepted edit makes the first read stale, but the list still has no snapshot
+            // to reconcile, so that read has to run again.
             let retry_initial = pending.order.is_none()
+                && self.page_edit_snapshot.is_none()
                 && self.virtual_list_context_id() == pending.context_id
-                && self.items_generation == pending.items_generation
-                && self.page_edit_revision == pending.page_edit_revision;
+                && self.items_generation == pending.items_generation;
             match pending.receiver.try_recv() {
                 Ok(Ok(Some(ready))) => {
                     let current = self.virtual_list_context_id() == pending.context_id
@@ -54413,7 +54423,7 @@ impl App {
                         return;
                     }
                     if retry_initial {
-                        self.prepare_page_edits_for_current_virtual_items();
+                        self.schedule_row_page_edit_prepare(0, None);
                         return;
                     }
                     ctx.request_repaint();
@@ -54421,7 +54431,7 @@ impl App {
                 Ok(Ok(None)) => {
                     self.page_edit_reconcile_pending = None;
                     if retry_initial {
-                        self.prepare_page_edits_for_current_virtual_items();
+                        self.schedule_row_page_edit_prepare(0, None);
                         return;
                     }
                     ctx.request_repaint();
@@ -54433,7 +54443,7 @@ impl App {
                     };
                     let current = self.virtual_list_context_id() == pending.context_id
                         && self.items_generation == pending.items_generation
-                        && self.page_edit_revision == pending.page_edit_revision;
+                        && (retry_initial || self.page_edit_revision == pending.page_edit_revision);
                     let started_stamp = pending.started_stamp;
                     let context_id = pending.context_id;
                     let items_generation = pending.items_generation;
@@ -54446,7 +54456,7 @@ impl App {
                             || now.completed_writes != started_stamp.completed_writes)
                     {
                         if retry_initial {
-                            self.prepare_page_edits_for_current_virtual_items();
+                            self.schedule_row_page_edit_prepare(0, None);
                         } else {
                             ctx.request_repaint();
                         }
@@ -54731,17 +54741,13 @@ impl App {
 
     /// Rebuild an exact-key owner after a virtual list changes its index space without going
     /// through a Phase A/B install (Snapshot Lock and its saved-list return).
-    pub(crate) fn prepare_page_edits_for_current_virtual_items(&mut self) {
-        self.prepare_page_edits_for_current_virtual_items_with_attempt(0);
-    }
-
-    fn prepare_page_edits_for_current_virtual_items_with_attempt(&mut self, retry_attempt: u8) {
+    fn prepare_page_edits_for_current_virtual_items(&mut self) {
         let overlay = self
             .page_edit_snapshot
             .as_ref()
             .map(|snapshot| snapshot.volatile_overlay());
         self.clear_page_edit_state();
-        self.schedule_row_page_edit_prepare(retry_attempt, overlay);
+        self.schedule_row_page_edit_prepare(0, overlay);
     }
 
     fn spawn_virtual_page_edit_prepare_from_order(
@@ -55216,6 +55222,10 @@ impl App {
             snapshot.order = Arc::new(snapshot.order.without_indices(&sorted_asc));
         }
         self.bump_items_generation();
+        // The first read named the rows before this removal, so it starts over.
+        if self.page_edit_snapshot.is_none() && self.page_edit_reconcile_pending.is_some() {
+            self.schedule_row_page_edit_prepare(0, None);
+        }
         self.adopt_book_composition_item_removal(composition_remap);
         self.remove_paths_from_subfolder_expansion_snapshot(&removed_snapshot_paths);
         self.remove_paths_from_smart_folder_snapshots(&removed_snapshot_paths);
