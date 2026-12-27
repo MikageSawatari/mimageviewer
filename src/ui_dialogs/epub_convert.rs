@@ -969,19 +969,15 @@ impl App {
                             let confirming = summary.is_some();
                             let font = egui::TextStyle::Body.resolve(ui.style());
                             let sample = epub_confirmation_line("mixed", "", 999999);
-                            let line_height = ui.painter().layout(sample, font, ui.visuals().text_color(), ui.available_width()).size().y;
-                            ui.allocate_ui(egui::vec2(ui.available_width(), line_height), |ui| {
-                                ui.set_min_height(line_height);
-                                if let Some(summary) = summary {
-                                    ui.label(epub_confirmation_line(&summary.layout, &summary.direction, summary.spine_count));
-                                }
-                            });
-                            ui.add_enabled(confirming, egui::Checkbox::new(&mut state.suppress_confirm_next_time, "次回から表示しない"));
-                            let text_height = super::text_row_height(ui.ctx(), &egui::TextStyle::Body);
-                            let progress_height = ui.spacing().interact_size.y.max(text_height);
-                            ui.allocate_ui(egui::vec2(ui.available_width(), progress_height), |ui| {
-                                ui.set_min_height(progress_height);
+                            // The progress takes the place of the summary, so every row below stays put.
+                            let summary_height = ui.painter().layout(sample, font, ui.visuals().text_color(), ui.available_width()).size().y
+                                .max(ui.spacing().interact_size.y);
+                            ui.allocate_ui(egui::vec2(ui.available_width(), summary_height), |ui| {
+                                ui.set_min_height(summary_height);
                                 match &state.phase {
+                                    EpubConvertPhase::Confirm(summary) => {
+                                        ui.label(epub_confirmation_line(&summary.layout, &summary.direction, summary.spine_count));
+                                    }
                                     EpubConvertPhase::Converting(progress) | EpubConvertPhase::Saving(progress) => {
                                         if let Some(progress) = progress {
                                             ui.add(egui::ProgressBar::new(progress_fraction(progress)).text(progress_label(progress)));
@@ -992,6 +988,7 @@ impl App {
                                     _ => {}
                                 }
                             });
+                            ui.add_enabled(confirming, egui::Checkbox::new(&mut state.suppress_confirm_next_time, "次回から表示しない"));
                             ui.add_space(8.0);
                             ui.separator();
                             ui.add_space(4.0);
@@ -1004,8 +1001,9 @@ impl App {
                                 }
                                 if ui.button("キャンセル").clicked() { close = true; }
                             });
-                            ui.allocate_ui(egui::vec2(ui.available_width(), text_height), |ui| {
-                                ui.set_min_height(text_height);
+                            let note_height = super::text_row_height(ui.ctx(), &egui::TextStyle::Body);
+                            ui.allocate_ui(egui::vec2(ui.available_width(), note_height), |ui| {
+                                ui.set_min_height(note_height);
                                 if summary.is_some_and(|summary| summary.sibling_pdf_exists) {
                                     ui.weak("同じ名前の PDF があるため保存できません");
                                 }

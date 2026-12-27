@@ -1009,42 +1009,38 @@ fn draw_export_phases(
             });
     });
     ui.add_space(10.0);
-    match state.stage {
-        Stage::ExportOptions => {
-            ui.horizontal(|ui| {
-                if ui.button("エクスポート").clicked() {
-                    action = DialogAction::StartExport;
-                }
+    ui.horizontal(|ui| {
+        // Keep the pressed button here. Otherwise the second click of a double click on it
+        // would land on the button that took its place and cancel or close the dialog.
+        let can_start = matches!(state.stage, Stage::ExportOptions);
+        if ui
+            .add_enabled(can_start, egui::Button::new("エクスポート"))
+            .clicked()
+        {
+            action = DialogAction::StartExport;
+        }
+        match state.stage {
+            Stage::Running if state.cancel.load(Ordering::Relaxed) => {
+                ui.label("キャンセル処理中…");
+            }
+            Stage::ExportOptions | Stage::WaitingForWriters(_) | Stage::Running => {
                 if ui.button("キャンセル").clicked() || escape {
                     action = DialogAction::Cancel;
                 }
-            });
-        }
-        Stage::WaitingForWriters(_) => {
-            if ui.button("キャンセル").clicked() || escape {
-                action = DialogAction::Cancel;
             }
-        }
-        Stage::Running => {
-            let cancelling = state.cancel.load(Ordering::Relaxed);
-            if cancelling {
-                ui.label("キャンセル処理中…");
-            } else if ui.button("キャンセル").clicked() || escape {
-                action = DialogAction::Cancel;
+            Stage::Result(_) => {
+                if ui.button("閉じる").clicked() || escape {
+                    action = DialogAction::Close;
+                }
             }
+            Stage::LoadingPreview
+            | Stage::ImportConfirm(_)
+            | Stage::WaitingForEditPreviewClear(_)
+            | Stage::WaitingForSpreadShiftReload
+            | Stage::RefreshPreparing
+            | Stage::Refreshing => unreachable!("import-only stage in export dialog"),
         }
-        Stage::Result(_) => {
-            if ui.button("閉じる").clicked() || escape {
-                action = DialogAction::Close;
-            }
-        }
-        Stage::LoadingPreview
-        | Stage::ImportConfirm(_)
-        | Stage::WaitingForEditPreviewClear(_)
-        | Stage::WaitingForSpreadShiftReload
-        | Stage::RefreshPreparing
-        | Stage::Refreshing => unreachable!("import-only stage in export dialog"),
-    }
+    });
     (action, recursive_changed)
 }
 
@@ -1865,6 +1861,44 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn export_second_click_on_start_never_cancels_or_closes() {
+        let state = MetadataTransferState::export(
+            PathBuf::from("C:/Pictures"),
+            &crate::settings::Settings::default(),
+        );
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |ui, (state, action): &mut (MetadataTransferState, DialogAction)| {
+                    let (next, _) = draw_dialog(ui.ctx(), state, false);
+                    if !matches!(next, DialogAction::None) {
+                        *action = next;
+                    }
+                },
+                (state, DialogAction::None),
+            );
+        harness.run_steps(4);
+        let start = harness.get_by_label("エクスポート").rect();
+        harness.get_by_label("エクスポート").click();
+        harness.run_steps(2);
+        assert!(matches!(harness.state().1, DialogAction::StartExport));
+        for stage in [
+            Stage::WaitingForWriters(WriterWaitTarget::Transfer),
+            Stage::Running,
+            Stage::Result(ResultState::Export(Err("fixture".into()))),
+        ] {
+            harness.state_mut().0.stage = stage;
+            harness.state_mut().1 = DialogAction::None;
+            harness.run_steps(4);
+            assert_eq!(harness.get_by_label("エクスポート").rect(), start);
+            harness.get_by_label("エクスポート").click();
+            harness.run_steps(2);
+            assert!(matches!(harness.state().1, DialogAction::None));
+        }
+    }
+
+    #[test]
     fn export_writer_wait_keeps_cancel_row_and_accepts_click_and_escape() {
         for target in [WriterWaitTarget::Preview, WriterWaitTarget::Transfer] {
             let state = MetadataTransferState::export(
@@ -1894,10 +1928,8 @@ mod tests {
             harness.get_by_label("実行中のメタ情報書き込みが完了するのを待っています…");
             harness.get_by_label("待機中も安全にキャンセルできます。");
             let waiting_cancel = harness.get_by_label("キャンセル").rect();
-            for rect in [options_cancel, running_cancel] {
-                assert!((rect.top() - waiting_cancel.top()).abs() <= 0.1);
-                assert!((rect.bottom() - waiting_cancel.bottom()).abs() <= 0.1);
-            }
+            assert_eq!(options_cancel, waiting_cancel);
+            assert_eq!(running_cancel, waiting_cancel);
             harness.get_by_label("キャンセル").click();
             harness.run_steps(2);
             assert!(matches!(harness.state().1, DialogAction::Cancel));
