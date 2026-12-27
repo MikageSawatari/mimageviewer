@@ -66264,6 +66264,9 @@ impl App {
         ctx: &egui::Context,
         book_name: String,
     ) {
+        if !self.admit_existing_book_name(&book_name) {
+            return;
+        }
         if self.book_op_pending.is_some() || self.book_video_append_confirmation.is_some() {
             self.show_feedback_warning("製本処理中です".to_string());
             return;

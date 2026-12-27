@@ -9423,6 +9423,7 @@ mod tests {
                 first_path: Some(destination),
                 edit_copies: Vec::new(),
                 semantic_copies: Vec::new(),
+                created_videos: Vec::new(),
                 erase_fallback_pages: 0,
                 skipped_hidden: 0,
                 undo_files: None,

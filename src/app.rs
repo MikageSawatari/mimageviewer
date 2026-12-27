@@ -62086,6 +62086,9 @@ impl App {
         old_name: String,
         new_name: String,
     ) {
+        if !self.admit_existing_book_name(&old_name) {
+            return;
+        }
         if !self.admit_rename_migration_source_change(ctx) {
             return;
         }
@@ -62099,6 +62102,9 @@ impl App {
     }
 
     pub(crate) fn start_book_delete(&mut self, ctx: &egui::Context, name: String) {
+        if !self.admit_existing_book_name(&name) {
+            return;
+        }
         if !self.admit_rename_migration_source_change(ctx) {
             return;
         }
@@ -62147,6 +62153,9 @@ impl App {
         sources: Vec<crate::books::BookPageSource>,
         skipped_containers: usize,
     ) -> bool {
+        if !self.admit_existing_book_name(&book_name) {
+            return false;
+        }
         if sources.is_empty() {
             self.show_feedback_warning("追加するページがありません".to_string());
             return false;
@@ -62246,6 +62255,9 @@ impl App {
         target_book_name: String,
         kind: crate::books::BookTransferKind,
     ) -> bool {
+        if !self.admit_existing_book_name(&target_book_name) {
+            return false;
+        }
         let root = self.book_root_path();
         self.request_book_structural_op(
             ctx,

@@ -476,6 +476,7 @@ fn caption_book_append_metadata_completion_only_clears_for_deleted_captions() {
         first_path: None,
         edit_copies: Vec::new(),
         semantic_copies: Vec::new(),
+        created_videos: Vec::new(),
         erase_fallback_pages: 0,
         skipped_hidden: 0,
         undo_files: None,

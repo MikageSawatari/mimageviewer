@@ -103,6 +103,7 @@ pub(crate) fn assert_followup_terminal(
                     first_path: Some(page),
                     edit_copies: vec![],
                     semantic_copies: vec![],
+                    created_videos: Vec::new(),
                     erase_fallback_pages: 0,
                     skipped_hidden: 0,
                     undo_files: Some(append.files.clone()),
