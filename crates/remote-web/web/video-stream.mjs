@@ -866,7 +866,11 @@ export async function resolveVideoPlaylist({
     if (remainingMs <= 0) {
       return playlistRecoveryExhausted(recoveryBudget, attempts, now());
     }
-    const retryDelayMs = playlistRecoveryDelayMs(attempts, decision.retryDelayMs);
+    // Only the initial playlist readiness probe ignores Retry-After/backoff.
+    // Other server congestion and hls.js recovery keep their existing policy.
+    const retryDelayMs = response.status === 503 && detail.error === "stream_not_ready"
+      ? 250
+      : playlistRecoveryDelayMs(attempts, decision.retryDelayMs);
     await delay(Math.min(retryDelayMs, remainingMs), signal);
   }
   return playlistRecoveryExhausted(recoveryBudget, attempts, now());
