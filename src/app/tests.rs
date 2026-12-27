@@ -99777,10 +99777,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(true),
             "deferred holdover should keep the transparent still-image fullscreen style"
         );
+        // egui recreates the window (hidden) when the taskbar attribute changes (1.1309).
+        let mut window = app.build_still_fullscreen_viewport_builder();
+        assert_eq!(window.taskbar, Some(true));
+        let (_, recreate) = window.patch(builder);
+        assert!(!recreate, "deferred holdover must reuse the visible window");
         assert_eq!(
-            builder.taskbar,
+            window.taskbar,
             Some(true),
-            "deferred holdover must keep the still-image fullscreen window style"
+            "deferred holdover must keep the still-image taskbar button"
         );
     }
 
@@ -99853,10 +99858,18 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(true),
             "PDF deferred reopen should keep the transparent still-image fullscreen style"
         );
+        // egui recreates the window (hidden) when the taskbar attribute changes (1.1309).
+        let mut window = app.build_still_fullscreen_viewport_builder();
+        assert_eq!(window.taskbar, Some(true));
+        let (_, recreate) = window.patch(builder);
+        assert!(
+            !recreate,
+            "PDF deferred reopen must reuse the visible window"
+        );
         assert_eq!(
-            builder.taskbar,
+            window.taskbar,
             Some(true),
-            "PDF deferred reopen should not switch to the video/backdrop fullscreen builder"
+            "PDF deferred reopen must keep the still-image taskbar button"
         );
     }
 

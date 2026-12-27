@@ -36650,7 +36650,7 @@ impl App {
         self.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, false)
     }
 
-    fn build_still_fullscreen_viewport_builder(&self) -> egui::ViewportBuilder {
+    pub(crate) fn build_still_fullscreen_viewport_builder(&self) -> egui::ViewportBuilder {
         self.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, true)
     }
 
@@ -71540,6 +71540,7 @@ mod standalone_taskbar_tests {
         let backend = Rc::new(RefCell::new(Backend::default()));
         let captured = backend.clone();
         ctx.set_embed_viewports(false);
+        install_fs_navigator_input_tracking(ctx);
         ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
         egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
             {
