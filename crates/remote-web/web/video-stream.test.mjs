@@ -2798,6 +2798,7 @@ async function seekLifecycleViewer(t, hls = false) {
   viewer.setPlaying = async () => {};
   viewer.showOperationalError = (error) => errors.push(error);
   viewer.rememberPlaybackError = () => {};
+  const realGenerationSwitch = viewer.generationSwitch;
   viewer.generationSwitch = new VideoGenerationSwitchOwner({
     stopCurrent() {},
     runSwitch: async () => {
@@ -2812,7 +2813,7 @@ async function seekLifecycleViewer(t, hls = false) {
   viewer.hls = hls ? {} : null;
   viewer.video.seekable = viewer.video.buffered = { length: 1, start: () => 0, end: () => 10 };
   viewer.video.currentTime = 9;
-  return { viewer, posts, errors, thumbnails };
+  return { viewer, posts, errors, thumbnails, realGenerationSwitch };
 }
 
 // Run the real global adapter and target predicates, then model the browser's
@@ -3090,4 +3091,307 @@ test("returning seek drag to its starting position releases preview", async (t) 
   assert.equal(thumbnail.controller.signal.aborted, true);
   assert.equal(viewer.draggingSeek, false);
   assert.equal(posts.length, 0);
+});
+
+
+// Keep the constructor's switch owner, request handlers, notices and play-success
+// cleanup. Only transport, media attachment and the elapsed clock are simulated.
+async function stateReadinessViewer(t, { failures = 1, code = "stream_not_ready", status = 503 } = {}) {
+  const { viewer, realGenerationSwitch } = await seekLifecycleViewer(t);
+  viewer.generationSwitch = realGenerationSwitch;
+  t.after(() => realGenerationSwitch.cancel());
+  let nowMs = 0;
+  t.mock.method(performance, "now", () => nowMs);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const advance = async (ms) => {
+    nowMs += ms;
+    t.mock.timers.tick(ms);
+    await flush();
+  };
+  const stateTimes = [], playlistUrls = [], attachments = [], errors = [], notices = [];
+  const mediaState = {
+    session: viewer.session, generation: 2, duration_secs: 100,
+    source_origin_secs: 9, play_intent: true, volume: 1,
+    audio_track: 2, audio_tracks: [{ stream_index: 2 }],
+  };
+  viewer.menu.destroy = () => {};
+  viewer.quality = "standard";
+  viewer.audioTracks = mediaState.audio_tracks;
+  viewer.apiPostJson = async () => ({});
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).startsWith("/api/video/state")) {
+      stateTimes.push(nowMs);
+      assert.equal(options.signal.aborted, false);
+      return stateTimes.length <= failures
+        ? jsonResponse(status, { error: code }) : jsonResponse(200, mediaState);
+    }
+    if (url === "/api/video/stop") return jsonResponse(200, {});
+    playlistUrls.push(url);
+    return new Response("#EXTM3U", { status: 200 });
+  });
+  viewer.attachResolvedPlaylist = async (url) => {
+    attachments.push(url);
+    viewer.video.src = url;
+    return true;
+  };
+  viewer.video.play = async () => {};
+  viewer.playIfRequested = VideoStreamViewer.prototype.playIfRequested;
+  viewer.clearWaiting = VideoStreamViewer.prototype.clearWaiting;
+  t.mock.method(viewer, "showNotice", function (...args) {
+    notices.push(args);
+    return VideoStreamViewer.prototype.showNotice.apply(this, args);
+  });
+  viewer.showOperationalError = (error, prefix) => {
+    errors.push(error);
+    VideoStreamViewer.prototype.showOperationalError.call(viewer, error, prefix);
+  };
+  viewer.apiJson = async (path, params, signal) => {
+    const response = await fetch(`${path}?session=${params.session}`, { signal });
+    const body = await response.json();
+    if (!response.ok) throw Object.assign(new Error("state failed"), {
+      status: response.status, code: body.error,
+      retryAfterSeconds: Number(response.headers.get("Retry-After")),
+    });
+    return body;
+  };
+  const start = (kind = "quality") => {
+    const result = kind === "quality" ? viewer.setQuality("low") : viewer.setAudioTrack(2);
+    // Use the same catch as MEDIA_QUALITY / MEDIA_AUDIO_TRACK.
+    return result.catch((error) => viewer.showOperationalError(error, "operation failed"));
+  };
+  return { viewer, start, flush, advance, stateTimes, playlistUrls, attachments, errors, notices, mediaState,
+    elapse: (ms) => { nowMs += ms; } };
+}
+
+for (const kind of ["quality", "audio track"]) {
+  for (const failures of [1, 3]) {
+    test(`${kind} state readiness retries ${failures} times at 250ms with an immediately ready playlist`, async (t) => {
+      const f = await stateReadinessViewer(t, { failures });
+      const switching = f.start(kind);
+      await f.flush();
+      for (let i = 0; i < failures; i++) {
+        assert.equal(f.viewer.noticeKind, "waiting");
+        assert.equal(f.viewer.notice.hidden, false);
+        assert.equal(f.attachments.length, 0);
+        await f.advance(249);
+        assert.equal(f.stateTimes.length, i + 1);
+        await f.advance(1);
+      }
+      await switching;
+      await f.flush();
+      assert.deepEqual(f.stateTimes, Array.from({ length: failures + 1 }, (_, i) => i * 250));
+      assert.deepEqual(f.playlistUrls, [`/stream/${f.viewer.session}/2/index.m3u8`]);
+      assert.equal(f.attachments.length, 1);
+      assert.ok(f.notices.every((notice) => notice[1] === "waiting"));
+      assert.equal(f.viewer.notice.hidden, true);
+      assert.deepEqual(f.errors, []);
+    });
+  }
+}
+
+test("state readiness stream_busy keeps the decision's one-second Retry-After", async (t) => {
+  const f = await stateReadinessViewer(t, { code: "stream_busy" });
+  const switching = f.start();
+  await f.flush();
+  await f.advance(999);
+  assert.deepEqual(f.stateTimes, [0]);
+  assert.equal(f.viewer.noticeKind, "waiting");
+  await f.advance(1);
+  await switching;
+  assert.deepEqual(f.stateTimes, [0, 1000]);
+  assert.deepEqual(f.errors, []);
+});
+
+test("state readiness exhausts the existing switch budget with the existing failure notice", async (t) => {
+  const f = await stateReadinessViewer(t, { failures: Infinity });
+  f.viewer.generationSwitch.timeoutMs = 625;
+  const switching = f.start();
+  await f.flush();
+  await f.advance(250);
+  await f.advance(250);
+  await f.advance(125);
+  await switching;
+  assert.deepEqual(f.stateTimes, [0, 250, 500]);
+  assert.equal(f.viewer.noticeKind, "error");
+  assert.equal(f.viewer.notice.firstElementChild.textContent, "動画の再生を続けられませんでした。");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.playlistUrls, []);
+});
+
+test("state readiness checks remaining elapsed budget before another request", async (t) => {
+  const f = await stateReadinessViewer(t, { failures: Infinity });
+  const switching = f.start();
+  await f.flush();
+  f.elapse(15000);
+  await f.advance(250);
+  await switching;
+  assert.deepEqual(f.stateTimes, [0]);
+  assert.equal(f.viewer.notice.firstElementChild.textContent, "動画の再生を続けられませんでした。");
+  assert.deepEqual(f.errors, []);
+});
+
+for (const action of ["supersede", "destroy"]) {
+  test(`state readiness stops retries on ${action}`, async (t) => {
+    const f = await stateReadinessViewer(t, { failures: Infinity });
+    const first = f.viewer.switchToCurrentGeneration().catch((error) => {
+      f.errors.push(error);
+      return false;
+    });
+    await f.flush();
+    if (action === "supersede") {
+      // A different session cannot join the pending current-generation request.
+      assert.equal(await f.viewer.switchGeneration({ session: 99, generation: 3, url: "/stream/99/3/index.m3u8" }), true);
+    } else {
+      await f.viewer.destroy();
+    }
+    assert.equal(await first, false);
+    await f.advance(1000);
+    assert.deepEqual(f.stateTimes, [0]);
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.attachments.length, action === "supersede" ? 1 : 0);
+  });
+}
+
+test("pollState joins the pending state readiness switch for the same generation", async (t) => {
+  const f = await stateReadinessViewer(t);
+  const switching = f.viewer.switchToCurrentGeneration().catch((error) => {
+    f.errors.push(error);
+    return false;
+  });
+  await f.flush();
+  const operation = f.viewer.generationSwitch.state.operation;
+  const polling = f.viewer.pollState().catch((error) => f.errors.push(error));
+  await f.flush();
+  assert.strictEqual(f.viewer.generationSwitch.state.operation, operation);
+  assert.equal(operation.target.generation, 2);
+  await f.advance(250);
+  assert.equal(await switching, true);
+  await polling;
+  assert.equal(f.attachments.length, 1);
+  assert.equal(f.playlistUrls.length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+for (const failure of [
+  { status: 500, code: "internal_error" },
+  { status: 404, code: "not_found" },
+  { status: 409, code: "stream_generation_mismatch" },
+]) {
+  test(`state readiness preserves non-waiting ${failure.status} operational errors`, async (t) => {
+    const f = await stateReadinessViewer(t, failure);
+    await f.start();
+    assert.equal(f.viewer.noticeKind, "error");
+    assert.equal(f.errors.length, 1);
+    await f.advance(1000);
+    assert.deepEqual(f.stateTimes, [0]);
+    assert.deepEqual(f.attachments, []);
+  });
+}
+
+
+async function probeStateReadinessViewer(t, { failures = 1, holdPlaylist = false } = {}) {
+  const f = await stateReadinessViewer(t, { failures: 0 });
+  let stateFailures = 0;
+  let releasePlaylist;
+  const playlistGate = holdPlaylist ? new Promise((resolve) => { releasePlaylist = resolve; }) : null;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.signal.aborted, false);
+    if (String(url).startsWith("/api/video/state")) {
+      f.stateTimes.push(performance.now());
+      if (f.playlistUrls.length === 0) return jsonResponse(200, f.mediaState);
+      if (stateFailures++ < failures) return jsonResponse(503, { error: "stream_not_ready" });
+      return jsonResponse(200, { ...f.mediaState, generation: 3 });
+    }
+    f.playlistUrls.push(url);
+    if (url.includes("/2/")) {
+      if (playlistGate) await playlistGate;
+      return jsonResponse(409, { error: "stream_generation_mismatch" });
+    }
+    return new Response("#EXTM3U", { status: 200 });
+  });
+  return { ...f, releasePlaylist };
+}
+
+for (const failures of [1, 3]) {
+  test(`playlist mismatch state readiness retries ${failures} times without leaking an operational error`, async (t) => {
+    const f = await probeStateReadinessViewer(t, { failures });
+    const switching = f.start();
+    await f.flush();
+    for (let i = 0; i < failures; i++) {
+      assert.equal(f.viewer.noticeKind, "waiting");
+      assert.equal(f.viewer.notice.hidden, false);
+      assert.deepEqual(f.errors, []);
+      await f.advance(249);
+      assert.equal(f.stateTimes.length, i + 2);
+      await f.advance(1);
+    }
+    // The resolver retains its existing 409 playlist retry interval.
+    await f.advance(1000);
+    await switching;
+    await f.flush();
+    assert.deepEqual(f.stateTimes, [0, ...Array.from({ length: failures + 1 }, (_, i) => i * 250)]);
+    assert.deepEqual(f.playlistUrls, [
+      `/stream/${f.viewer.session}/2/index.m3u8`,
+      `/stream/${f.viewer.session}/3/index.m3u8`,
+    ]);
+    assert.deepEqual(f.attachments, [f.playlistUrls[1]]);
+    assert.ok(f.notices.every((notice) => notice[1] === "waiting"));
+    assert.equal(f.viewer.notice.hidden, true);
+    assert.deepEqual(f.errors, []);
+  });
+}
+
+test("two quality changes during playlist probing share state readiness recovery", async (t) => {
+  const f = await probeStateReadinessViewer(t, { holdPlaylist: true });
+  const first = f.start();
+  await f.flush();
+  const operation = f.viewer.generationSwitch.state.operation;
+  assert.equal(operation.target.generation, 2);
+  const second = f.viewer.setQuality("standard").catch((error) => f.viewer.showOperationalError(error));
+  await f.flush();
+  assert.equal(f.viewer.quality, "standard");
+  assert.strictEqual(f.viewer.generationSwitch.state.operation, operation);
+  f.releasePlaylist();
+  await f.flush();
+  assert.equal(f.viewer.noticeKind, "waiting");
+  assert.deepEqual(f.errors, []);
+  await f.advance(250);
+  await f.advance(1000);
+  await Promise.all([first, second]);
+  await f.flush();
+  assert.deepEqual(f.attachments, [`/stream/${f.viewer.session}/3/index.m3u8`]);
+  assert.equal(f.viewer.notice.hidden, true);
+  assert.deepEqual(f.errors, []);
+});
+
+test("playlist mismatch state readiness returns the existing failure when its wait exhausts the budget", async (t) => {
+  const f = await probeStateReadinessViewer(t, { failures: Infinity });
+  const switching = f.start();
+  await f.flush();
+  f.elapse(15000);
+  await f.advance(250);
+  await switching;
+  assert.deepEqual(f.stateTimes, [0, 0]);
+  assert.equal(f.viewer.noticeKind, "error");
+  assert.equal(f.viewer.notice.firstElementChild.textContent, "動画の再生を続けられませんでした。");
+  assert.deepEqual(f.attachments, []);
+  assert.deepEqual(f.errors, []);
+});
+
+test("requestWithWaiting returns immediately without a notice for a 503 received after budget expiry", async (t) => {
+  const f = await stateReadinessViewer(t, { failures: 0 });
+  const budget = { startedAtMs: 0, deadlineMs: 625, timeoutMs: 625 };
+  let settled = false;
+  const request = f.viewer.requestWithWaiting(async () => {
+    f.elapse(625);
+    throw Object.assign(new Error("late state"), { status: 503, code: "stream_not_ready" });
+  }, () => true, { signal: f.viewer.abortController.signal, budget }).then((result) => {
+    settled = true;
+    return result;
+  });
+  await f.flush();
+  assert.equal(settled, true, "must not schedule even a zero-delay wait after expiry");
+  assert.equal(await request, null);
+  assert.deepEqual(f.notices, []);
 });
