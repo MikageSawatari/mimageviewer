@@ -23,6 +23,7 @@ use crate::settings::{
     TextContrast, UI_FONT_VERTICAL_ADJUST_MAX, UI_FONT_VERTICAL_ADJUST_MIN, UiFontSelection,
     UiTheme,
 };
+use crate::ui_dialogs::steady_modal;
 use std::collections::BTreeSet;
 
 #[cfg(test)]
@@ -12280,7 +12281,7 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
 
         let mut clear = false;
         let mut cancel = false;
-        let response = egui::Modal::new(id).show(ctx, |ui| {
+        let response = steady_modal(ctx, id).show(ctx, |ui| {
             ui.set_min_width(420.0);
             ui.heading("お気に入りの表示状態をすべてクリアしますか？");
             ui.label("お気に入り本体は削除されません。次回入ったときに改めて記憶します。");

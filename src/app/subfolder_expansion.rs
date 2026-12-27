@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::app::listing_sort::without_lazy_metric_request;
+use crate::ui_dialogs::steady_modal;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -3044,7 +3045,7 @@ impl App {
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned());
             let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("subfolder_expansion_scan_modal")).show(ctx, |ui| {
+            steady_modal(ctx, egui::Id::unique("subfolder_expansion_scan_modal")).show(ctx, |ui| {
                 ui.set_min_width(460.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -3088,7 +3089,7 @@ impl App {
             let item_count = confirm.snapshot.entries.len();
             let mut proceed = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("subfolder_expansion_confirm")).show(ctx, |ui| {
+            steady_modal(ctx, egui::Id::unique("subfolder_expansion_confirm")).show(ctx, |ui| {
                 ui.set_min_width(420.0);
                 ui.heading("大量の項目をサブ展開");
                 ui.add_space(8.0);
@@ -3132,7 +3133,7 @@ impl App {
         };
         let progress = pending.progress.clone();
         let mut cancel = false;
-        egui::Modal::new(egui::Id::unique("subfolder_expansion_install_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("subfolder_expansion_install_modal")).show(ctx, |ui| {
             // 数百万件の進捗でも件数行が折り返されない幅を確保する。
             ui.set_min_width(460.0);
             ui.horizontal(|ui| {

@@ -24,6 +24,8 @@ pub use hq_model_addon::draw_hq_model_snapshot_fixture;
 pub(crate) mod mangajanai_addon;
 pub(crate) mod measured_footer;
 mod modal_backdrop;
+mod steady_modal;
+pub(crate) use steady_modal::steady_modal;
 mod model_addon;
 mod name_part;
 pub(crate) mod sana_colorize_addon;

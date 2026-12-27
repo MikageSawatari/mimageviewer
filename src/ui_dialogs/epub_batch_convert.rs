@@ -1,5 +1,6 @@
 //! Explicit EPUB to sibling-PDF batch conversion. All filesystem and database work stays in the worker.
 
+use crate::ui_dialogs::steady_modal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -263,7 +264,7 @@ impl App {
         }
         let mut cancel = false;
         let mut close = false;
-        egui::Modal::new(egui::Id::unique("epub_batch_convert")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("epub_batch_convert")).show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.heading("PDF ファイルに変換");
             ui.label(format!("{} / {}", pending.results.len(), pending.total));

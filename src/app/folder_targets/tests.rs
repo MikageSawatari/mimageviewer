@@ -1251,3 +1251,32 @@ mod gpu_tests {
         snapshots.unwrap();
     }
 }
+
+#[test]
+fn folder_counting_reserves_disabled_start_and_rejects_its_click() {
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            |ui, action| {
+                let request = FolderTargetRequest::dialog_stability_fixture(ui.ctx(), false);
+                let next = draw_folder_targets(ui.ctx(), &request, false, false, false);
+                if next != DialogAction::None {
+                    *action = next;
+                }
+            },
+            DialogAction::None,
+        );
+    harness.run_steps(4);
+    assert!(
+        harness
+            .get_by_label("タグを付ける")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("タグを付ける").click();
+    harness.run_steps(2);
+    assert!(*harness.state() == DialogAction::None);
+    harness.get_by_label("キャンセル").click();
+    harness.run_steps(2);
+    assert!(*harness.state() == DialogAction::Cancel);
+}

@@ -3,6 +3,7 @@
 //! 左側にツリー、右側に設定パネルを配置した環境設定ウィンドウ。
 //! OK / キャンセルで一時コピーを確定 or 破棄する。
 
+use crate::ui_dialogs::steady_modal;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -349,6 +350,13 @@ fn pref_panel_scroll_style() -> egui::style::ScrollStyle {
     scroll
 }
 
+#[derive(Clone, Copy)]
+struct PreferencesWindowSize {
+    screen: egui::Vec2,
+    desired: egui::Vec2,
+    observed: egui::Vec2,
+}
+
 #[cfg(test)]
 mod immediate_agent_permission_tests {
     use super::*;
@@ -480,7 +488,7 @@ fn draw_changes_confirm(
     );
     let mut discard = false;
     let mut keep_editing = false;
-    let response = egui::Modal::new(id).show(ctx, |ui| {
+    let response = steady_modal(ctx, id).show(ctx, |ui| {
         ui.set_min_width(420.0);
         ui.heading(title);
         ui.add_space(8.0);
@@ -520,7 +528,7 @@ fn draw_folder_background_confirm(
 ) -> Option<bool> {
     let mut apply = false;
     let mut reselect = false;
-    let response = egui::Modal::new(egui::Id::unique("folder_background_confirm")).show(ctx, |ui| {
+    let response = steady_modal(ctx, egui::Id::unique("folder_background_confirm")).show(ctx, |ui| {
         ui.set_width(420.0_f32.min((ctx.content_rect().width() - 48.0).max(0.0)));
         ui.heading("フォルダの背景色の確認");
         ui.add_space(8.0);
@@ -4428,6 +4436,13 @@ impl App {
         let dialog_pos = ctx.content_rect().min + egui::vec2(60.0, 40.0);
         let safe_rect = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::Vec2::ZERO);
+        let size_key = egui::Id::unique("preferences_window_size").with(ctx.viewport_id());
+        let previous_size = ctx.data_mut(|data| data.get_temp::<PreferencesWindowSize>(size_key));
+        let screen_changed = previous_size.is_some_and(|size| size.screen != safe_size);
+        let mut minimum_size = egui::vec2(PREFERENCES_MIN_WIDTH, 0.0);
+        if screen_changed {
+            minimum_size = minimum_size.max(previous_size.unwrap().desired);
+        }
         let enter_pressed = !child_blocks_parent && self.dialog_enter_pressed(ctx);
         let escape_pressed = !child_blocks_parent && child_escape;
 
@@ -4442,10 +4457,29 @@ impl App {
             .collapsible(false)
             .default_pos(dialog_pos)
             .default_size([720.0, 520.0])
-            .min_size(egui::vec2(PREFERENCES_MIN_WIDTH, 0.0).min(safe_size))
+            .min_size(minimum_size.min(safe_size))
             .max_size(safe_size)
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
+                // max_rect is Resize's content budget, without the window frame.
+                // A screen clamp updates only the observed size. Keep the wish
+                // until a later user resize actually changes an axis again.
+                let observed = ui.max_rect().size();
+                let mut size = previous_size.unwrap_or(PreferencesWindowSize {
+                    screen: safe_size,
+                    desired: egui::vec2(720.0, 520.0).max(observed),
+                    observed,
+                });
+                if !screen_changed {
+                    for axis in 0..2 {
+                        if observed[axis] != size.observed[axis] {
+                            size.desired[axis] = observed[axis];
+                        }
+                    }
+                }
+                size.screen = safe_size;
+                size.observed = observed;
+                ctx.data_mut(|data| data.insert_temp(size_key, size));
                 if child_blocks_parent {
                     super::modal_backdrop::disable_without_fade(ui);
                 }
@@ -9255,6 +9289,118 @@ mod tests {
         assert!(
             window.width() <= 500.0 - 48.0 + 1.0,
             "clamped window={window:?}"
+        );
+    }
+
+    #[test]
+    fn preferences_restores_size_after_screen_clamp_settles() {
+        let mut harness = preferences_view_harness(PreferencesPage::General);
+        harness.run_steps(5);
+        let rect = |ctx: &egui::Context| {
+            ctx.memory(|memory| memory.area_rect(preferences_window_id_for_test()).unwrap())
+        };
+        let before = rect(&harness.ctx).size();
+        harness.set_size(egui::vec2(550.0, 400.0));
+        harness.run_steps(10);
+        assert!(rect(&harness.ctx).width() < before.x);
+        harness.set_size(egui::vec2(1093.0, 614.0));
+        harness.run_steps(5);
+        let restored = rect(&harness.ctx).size();
+        assert!(
+            (restored - before).abs().max_elem() <= 1.0,
+            "before={before:?}, restored={restored:?}"
+        );
+    }
+
+    #[test]
+    fn preferences_opened_at_200_percent_restores_default_at_100_percent() {
+        let mut app = crate::app::setup_app_for_test();
+        app.open_preferences_page(PreferencesPage::General);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Dark);
+        let mut draw = |zoom: f32| {
+            ctx.set_zoom_factor(zoom);
+            for _ in 0..10 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1093.0, 614.0) / ctx.zoom_factor(),
+                        )),
+                        ..Default::default()
+                    },
+                    |root| app.show_preferences_dialog(root.ctx()),
+                );
+                crate::egui_output::discard_headless_output(output);
+            }
+            ctx.memory(|memory| {
+                memory
+                    .area_rect(preferences_window_id_for_test())
+                    .unwrap()
+                    .size()
+            })
+        };
+        let small = draw(2.0);
+        assert!(small.x < 720.0 && small.y < 520.0);
+        let restored = draw(1.0);
+        assert!(restored.x >= 720.0 && restored.y >= 520.0, "{restored:?}");
+    }
+
+    #[test]
+    fn preferences_user_resized_window_survives_screen_clamp_and_reopen() {
+        let mut harness = preferences_view_harness(PreferencesPage::General);
+        let screen = egui::vec2(1400.0, 1000.0);
+        harness.set_size(screen);
+        harness.run_steps(5);
+        let rect = |ctx: &egui::Context| {
+            ctx.memory(|memory| memory.area_rect(preferences_window_id_for_test()).unwrap())
+        };
+        let before = rect(&harness.ctx);
+        let start = before.right_bottom() - egui::vec2(2.0, 2.0);
+        let end = start + egui::vec2(120.0, 110.0);
+        // Use the real corner hit target; viewport changes alone do not verify
+        // that the user's own window size replaces the initial desired size.
+        harness.event(egui::Event::PointerMoved(start));
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerMoved(end));
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(5);
+        let chosen = rect(&harness.ctx).size();
+        assert!(chosen.x > before.width() + 80.0);
+        assert!(chosen.y > before.height() + 70.0);
+
+        harness.set_size(egui::vec2(550.0, 400.0));
+        harness.run_steps(10);
+        let clamped = rect(&harness.ctx).size();
+        assert!(clamped.x < chosen.x && clamped.y < chosen.y);
+        harness.set_size(screen);
+        harness.run_steps(5);
+        assert!(
+            (rect(&harness.ctx).size() - chosen).abs().max_elem() <= 1.0,
+            "chosen={chosen:?}, restored={:?}",
+            rect(&harness.ctx)
+        );
+        harness.state_mut().request_close_preferences_dialog();
+        harness.state_mut().show_preferences = true;
+        harness.run_steps(5);
+        assert!(
+            (rect(&harness.ctx).size() - chosen).abs().max_elem() <= 1.0,
+            "chosen={chosen:?}, reopened={:?}",
+            rect(&harness.ctx)
         );
     }
 

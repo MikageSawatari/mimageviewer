@@ -1,6 +1,7 @@
 use super::{App, ScannedDir, smart_folder::SmartFolderSourceLease};
 use crate::collection_store::CollectionId;
 use crate::keymap::KeyAction;
+use crate::ui_dialogs::steady_modal;
 use crate::ui_main::AddressBarNav;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -410,7 +411,7 @@ impl App {
         };
         let mut cancel = false;
         let escape_pressed = self.dialog_escape_pressed(ctx);
-        egui::Modal::new(egui::Id::unique("saved_group_open_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("saved_group_open_modal")).show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.horizontal(|ui| {
                 ui.spinner();

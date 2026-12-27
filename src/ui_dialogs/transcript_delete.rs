@@ -216,6 +216,18 @@ enum ConfirmationAction {
     Cancel,
 }
 
+fn transcript_delete_confirmation(ok: usize, failed: usize) -> String {
+    let detail = if failed == 0 {
+        String::new()
+    } else {
+        format!(" (うち作成に失敗した記録 {failed} 件)")
+    };
+    format!(
+        "文字起こしを {} 件削除します{detail}。この操作は元に戻せません。",
+        ok + failed
+    )
+}
+
 fn draw_transcript_delete_dialog(
     ctx: &egui::Context,
     state: &TranscriptDeleteState,
@@ -233,38 +245,49 @@ fn draw_transcript_delete_dialog(
     } else {
         window.open(&mut open)
     };
-    window.show(ctx, |ui| match state {
-        TranscriptDeleteState::Counting { .. } => {
-            ui.label("文字起こしを数えています…");
-            ui.add_space(8.0);
-            if ui.button("キャンセル").clicked() || escape {
+    window.show(ctx, |ui| {
+        let confirmation = transcript_delete_confirmation(999999, 999999);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let height = ui
+            .painter()
+            .layout(
+                confirmation,
+                font,
+                ui.visuals().text_color(),
+                ui.available_width(),
+            )
+            .size()
+            .y;
+        let text = match state {
+            TranscriptDeleteState::Counting { .. } => "文字起こしを数えています…".into(),
+            TranscriptDeleteState::Confirm { ok, failed, .. } => {
+                transcript_delete_confirmation(*ok, *failed)
+            }
+            TranscriptDeleteState::Deleting { .. } => "文字起こしを削除しています…".into(),
+        };
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.set_min_height(height);
+            ui.label(text);
+        });
+        ui.add_space(8.0);
+        let confirming = matches!(state, TranscriptDeleteState::Confirm { .. });
+        let deleting = matches!(state, TranscriptDeleteState::Deleting { .. });
+        ui.horizontal(|ui| {
+            // 不可逆な操作は Enter/Space ではなく pointer で確定する。
+            if ui
+                .add_enabled(confirming, egui::Button::new("削除"))
+                .clicked_by(egui::PointerButton::Primary)
+            {
+                action = ConfirmationAction::Delete;
+            }
+            if ui
+                .add_enabled(!deleting, egui::Button::new("キャンセル"))
+                .clicked()
+                || (!deleting && escape)
+            {
                 action = ConfirmationAction::Cancel;
             }
-        }
-        TranscriptDeleteState::Confirm { ok, failed, .. } => {
-            let detail = if *failed == 0 {
-                String::new()
-            } else {
-                format!(" (うち作成に失敗した記録 {failed} 件)")
-            };
-            ui.label(format!(
-                "文字起こしを {} 件削除します{detail}。この操作は元に戻せません。",
-                ok + failed
-            ));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                // 不可逆な操作は Enter/Space ではなく pointer で確定する。
-                if ui.button("削除").clicked_by(egui::PointerButton::Primary) {
-                    action = ConfirmationAction::Delete;
-                }
-                if ui.button("キャンセル").clicked() || escape {
-                    action = ConfirmationAction::Cancel;
-                }
-            });
-        }
-        TranscriptDeleteState::Deleting { .. } => {
-            ui.label("文字起こしを削除しています…");
-        }
+        });
     });
     if !open {
         action = ConfirmationAction::Cancel;
@@ -276,6 +299,35 @@ fn draw_transcript_delete_dialog(
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn counting_reserves_disabled_action_and_rejects_its_click() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, action| {
+                    let next = draw_transcript_delete_dialog(
+                        ui.ctx(),
+                        &TranscriptDeleteState::Counting {
+                            rx: mpsc::channel().1,
+                        },
+                        false,
+                    );
+                    if next != ConfirmationAction::None {
+                        *action = next;
+                    }
+                },
+                ConfirmationAction::None,
+            );
+        harness.run_steps(4);
+        assert!(harness.get_by_label("削除").accesskit_node().is_disabled());
+        harness.get_by_label("削除").click();
+        harness.run_steps(2);
+        assert!(*harness.state() == ConfirmationAction::None);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(2);
+        assert!(*harness.state() == ConfirmationAction::Cancel);
+    }
 
     #[test]
     fn transcript_delete_all_phases_are_modal_and_block_creation() {

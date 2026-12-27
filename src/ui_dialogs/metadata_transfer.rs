@@ -3,6 +3,7 @@
 //! ダイアログが存在する間は [`App::common_modal_dialog_open`] が背面入力を止める。
 //! ファイル列挙・JSON・SQLite はすべて worker で行い、UI スレッドは進捗だけを受け取る。
 
+use crate::ui_dialogs::steady_modal;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -915,6 +916,118 @@ impl App {
     }
 }
 
+fn draw_export_options(ui: &mut egui::Ui, recursive: &mut bool) -> bool {
+    let mut changed = false;
+    if ui
+        .checkbox(recursive, "サブフォルダも含める（再帰）")
+        .changed()
+    {
+        changed = true;
+    }
+    if *recursive {
+        ui.small("サブフォルダの中身もエクスポート対象になります。");
+    } else {
+        ui.small("このフォルダ直下の項目だけが対象です。サブフォルダの中身は含まれません。");
+    }
+    ui.add_space(6.0);
+    ui.label(format!(
+        "同じフォルダの {} フォルダに保存します。",
+        crate::metadata_transfer::SIDECAR_FILENAME
+    ));
+    ui.small("既存のメタ情報は、完了時に新しい世代へ切り替えます。");
+    changed
+}
+
+fn draw_export_phases(
+    ui: &mut egui::Ui,
+    state: &mut MetadataTransferState,
+    escape: bool,
+) -> (DialogAction, Option<bool>) {
+    let mut action = DialogAction::None;
+    let mut recursive_changed = None;
+    let mut measure = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("export_body_measure")
+            .max_rect(ui.available_rect_before_wrap())
+            .invisible()
+            .sizing_pass(),
+    );
+    draw_result(
+        &mut measure,
+        &ResultState::Export(Ok(ExportSummary {
+            entries: 999999,
+            ratings: 999999,
+            tagged_items: 999999,
+            timed_bookmarks: 999999,
+            book_bookmarks: 999999,
+            page_states: 999999,
+            container_states: 999999,
+            spread_shifts: 999999,
+            compositions: 999999,
+            ai_captions: 999999,
+            thumbnail_pins: 999999,
+            auto_tags: 999999,
+            transcripts: 999999,
+            ..Default::default()
+        })),
+        false,
+    );
+    let mut options_measure = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("export_options_measure")
+            .max_rect(ui.available_rect_before_wrap())
+            .invisible()
+            .sizing_pass(),
+    );
+    draw_export_options(&mut options_measure, &mut false);
+    let height = measure.min_size().y.max(options_measure.min_size().y);
+    ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+        ui.set_min_height(height);
+        egui::ScrollArea::vertical()
+            .id_salt("export_phase_body")
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| match &state.stage {
+                Stage::ExportOptions => {
+                    if draw_export_options(ui, &mut state.recursive) {
+                        recursive_changed = Some(state.recursive);
+                    }
+                }
+                Stage::Running => draw_progress(ui, state.progress.as_ref()),
+                Stage::Result(result) => draw_result(ui, result, state.recursive),
+                _ => {}
+            });
+    });
+    ui.add_space(10.0);
+    match state.stage {
+        Stage::ExportOptions => {
+            ui.horizontal(|ui| {
+                if ui.button("エクスポート").clicked() {
+                    action = DialogAction::StartExport;
+                }
+                if ui.button("キャンセル").clicked() || escape {
+                    action = DialogAction::Cancel;
+                }
+            });
+        }
+        Stage::Running => {
+            let cancelling = state.cancel.load(Ordering::Relaxed);
+            if cancelling {
+                ui.label("キャンセル処理中…");
+            } else if ui.button("キャンセル").clicked() || escape {
+                action = DialogAction::Cancel;
+            }
+        }
+        Stage::Result(_) => {
+            if ui.button("閉じる").clicked() || escape {
+                action = DialogAction::Close;
+            }
+        }
+        _ => {}
+    }
+    (action, recursive_changed)
+}
+
 fn draw_dialog(
     ctx: &egui::Context,
     state: &mut MetadataTransferState,
@@ -923,7 +1036,7 @@ fn draw_dialog(
     let mut action = DialogAction::None;
     let mut export_recursive_changed = None;
     let recursive = state.recursive;
-    egui::Modal::new(egui::Id::unique("metadata_transfer_modal")).show(ctx, |ui| {
+    steady_modal(ctx, egui::Id::unique("metadata_transfer_modal")).show(ctx, |ui| {
         ui.set_min_width(430.0);
         ui.heading(match state.operation {
             Operation::Export => "メタ情報をエクスポート",
@@ -937,27 +1050,13 @@ fn draw_dialog(
         );
         ui.add_space(8.0);
 
+        if state.operation == Operation::Export {
+            (action, export_recursive_changed) = draw_export_phases(ui, state, escape_pressed);
+            return;
+        }
         match &mut state.stage {
             Stage::ExportOptions => {
-                if ui
-                    .checkbox(&mut state.recursive, "サブフォルダも含める（再帰）")
-                    .changed()
-                {
-                    export_recursive_changed = Some(state.recursive);
-                }
-                if state.recursive {
-                    ui.small("サブフォルダの中身もエクスポート対象になります。");
-                } else {
-                    ui.small(
-                        "このフォルダ直下の項目だけが対象です。サブフォルダの中身は含まれません。",
-                    );
-                }
-                ui.add_space(6.0);
-                ui.label(format!(
-                    "同じフォルダの {} フォルダに保存します。",
-                    crate::metadata_transfer::SIDECAR_FILENAME
-                ));
-                ui.small("既存のメタ情報は、完了時に新しい世代へ切り替えます。");
+                if draw_export_options(ui, &mut state.recursive) { export_recursive_changed = Some(state.recursive); }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.button("エクスポート").clicked() {

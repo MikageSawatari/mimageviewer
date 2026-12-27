@@ -1,0 +1,168 @@
+use eframe::egui::{self, Pos2, Rect};
+
+#[derive(Clone, Copy)]
+struct Placement {
+    screen: Rect,
+    left_top: Option<Pos2>,
+}
+
+/// Measure on opening, then keep the preferred top-left until the screen changes.
+pub(crate) fn steady_modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    let screen = ctx.content_rect();
+    let key = id.with(("steady_modal", ctx.viewport_id()));
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    let (visible, rect) = ctx.memory(|memory| {
+        (
+            memory.areas().visible_last_frame(&layer),
+            memory.area_rect(id),
+        )
+    });
+    let mut placement = ctx.data_mut(|data| data.get_temp::<Placement>(key));
+    let mut area = egui::Area::new(id)
+        .kind(egui::UiKind::Modal)
+        .sense(egui::Sense::hover())
+        .order(egui::Order::Foreground)
+        .interactable(true);
+    if !visible {
+        placement = Some(Placement {
+            screen,
+            left_top: None,
+        });
+        area = area
+            .sizing_pass(true)
+            .default_size(egui::vec2(600.0_f32.min(screen.width()), screen.height()));
+    } else {
+        let state = placement.get_or_insert(Placement {
+            screen,
+            left_top: None,
+        });
+        if state.left_top.is_none() || state.screen != screen {
+            if let Some(rect) = rect {
+                state.left_top = Some(screen.center() - rect.size() * 0.5);
+                state.screen = screen;
+            }
+        }
+        if let Some(left_top) = state.left_top {
+            area = area.fixed_pos(left_top);
+        }
+    }
+    ctx.data_mut(|data| data.insert_temp(key, placement.unwrap()));
+    egui::Modal::new(id).area(area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        viewport: egui::ViewportId,
+        screen: egui::Vec2,
+        contents: Option<egui::Vec2>,
+    ) -> Option<(Rect, bool)> {
+        let child = egui::ViewportId::from_hash_of("steady_child");
+        let mut result = None;
+        let output =
+            ctx.run_ui(
+                egui::RawInput {
+                    viewport_id: viewport,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                    viewports: [
+                        (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                        (
+                            child,
+                            egui::ViewportInfo {
+                                parent: Some(egui::ViewportId::ROOT),
+                                ..Default::default()
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+                |root| {
+                    if viewport == egui::ViewportId::ROOT {
+                        root.ctx().show_viewport_deferred(
+                            child,
+                            egui::ViewportBuilder::default(),
+                            |_, _| {},
+                        );
+                    }
+                    if let Some(size) = contents {
+                        let mut visible = false;
+                        let response = steady_modal(root.ctx(), egui::Id::unique("steady_test"))
+                            .show(root.ctx(), |ui| {
+                                visible = ui.is_visible();
+                                ui.allocate_exact_size(size, egui::Sense::hover());
+                            });
+                        result = Some((response.response.rect, visible));
+                    }
+                },
+            );
+        crate::egui_output::discard_headless_output(output);
+        result
+    }
+
+    fn settled(
+        ctx: &egui::Context,
+        viewport: egui::ViewportId,
+        screen: egui::Vec2,
+        size: egui::Vec2,
+    ) -> Rect {
+        let mut rect = Rect::NOTHING;
+        for _ in 0..4 {
+            rect = frame(ctx, viewport, screen, Some(size)).unwrap().0;
+        }
+        rect
+    }
+
+    fn near(a: egui::Vec2, b: egui::Vec2) {
+        assert!((a - b).length() <= 1.5, "{a:?} != {b:?}");
+    }
+
+    #[test]
+    fn steady_modal_open_growth_shrink_constraint_and_screen_change() {
+        for screen in [egui::vec2(1093.0, 614.0), egui::vec2(1600.0, 900.0)] {
+            let ctx = egui::Context::default();
+            let vp = egui::ViewportId::ROOT;
+            let small = egui::vec2(180.0, 60.0);
+            let large = egui::vec2(420.0, 300.0);
+            settled(&ctx, vp, screen, small);
+            frame(&ctx, vp, screen, None);
+            assert!(!frame(&ctx, vp, screen, Some(large)).unwrap().1);
+            let first = frame(&ctx, vp, screen, Some(large)).unwrap();
+            assert!(first.1);
+            let final_rect = settled(&ctx, vp, screen, large);
+            near(first.0.size(), final_rect.size());
+            near(first.0.min.to_vec2(), final_rect.min.to_vec2());
+            let grown = settled(&ctx, vp, screen, large + egui::vec2(30.0, 30.0));
+            near(grown.min.to_vec2(), final_rect.min.to_vec2());
+            let shrunk = settled(&ctx, vp, screen, small);
+            near(shrunk.min.to_vec2(), final_rect.min.to_vec2());
+            let overflow = settled(&ctx, vp, screen, egui::vec2(180.0, screen.y - 60.0));
+            assert!(overflow.top() < shrunk.top());
+            assert!(overflow.bottom() <= screen.y + 1.0);
+            let returned = settled(&ctx, vp, screen, small);
+            near(returned.min.to_vec2(), shrunk.min.to_vec2());
+            let changed = screen + egui::vec2(200.0, 100.0);
+            let recentered = settled(&ctx, vp, changed, small);
+            near(recentered.center().to_vec2(), changed * 0.5);
+        }
+    }
+
+    #[test]
+    fn steady_modal_viewports_are_independent() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let root = egui::ViewportId::ROOT;
+        let child = egui::ViewportId::from_hash_of("steady_child");
+        let screen = egui::vec2(1600.0, 900.0);
+        let size = egui::vec2(180.0, 60.0);
+        let before = settled(&ctx, root, screen, size);
+        settled(&ctx, child, egui::vec2(1093.0, 614.0), size * 2.0);
+        let after = settled(&ctx, root, screen, size);
+        near(before.min.to_vec2(), after.min.to_vec2());
+        near(before.size(), after.size());
+    }
+}

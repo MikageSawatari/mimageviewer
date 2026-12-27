@@ -1,4 +1,19 @@
 use super::*;
+
+#[test]
+fn batch_destination_radios_keep_their_positions_after_selection() {
+    let mut h = window_harness(egui::vec2(1093.0, 1100.0), 1.0, false);
+    h.run_steps(12);
+    let folder = h.get_by_label("フォルダ").rect();
+    let same = h.get_by_label("元と同じフォルダ").rect();
+    assert_eq!(folder.top(), same.top());
+    for label in ["元と同じフォルダ", "フォルダ"] {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert_eq!(folder, h.get_by_label("フォルダ").rect());
+        assert_eq!(same, h.get_by_label("元と同じフォルダ").rect());
+    }
+}
 use crate::export_dialog::{ExportEnd, ExportEvent, ExportFailure, ExportPending, ExportSuccess};
 use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
 use egui_kittest::{

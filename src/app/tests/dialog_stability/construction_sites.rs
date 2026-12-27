@@ -1,5 +1,6 @@
 // Static source-audited construction inventory; counts include shared helper calls.
 const SITES: &[Site] = &[
+    Site { file: "src/ui_dialogs/steady_modal.rs", function: "steady_modal", count: 1, cases: &[], reason: "Shared Modal placement; callers retain their own dialog cases. Unit tests cover opening, content size, screen and viewport changes." },
     Site { file: "src/ui_dialogs/book_video_append.rs", function: "draw_confirmation", count: 1, cases: &["book_video_append_confirm", "book_video_append_confirm_long_name"], reason: "draw_book_video_append_snapshot_fixture delegates to this single Modal constructor." },
     Site { file: "src/app/folder_targets.rs", function: "draw_folder_targets", count: 1, cases: &["folder_targets"], reason: "" },
     Site { file: "src/app/mask_detect.rs", function: "show_mask_detect_dialog", count: 2, cases: &["mask_detect", "mask_detect_progress"], reason: "" },

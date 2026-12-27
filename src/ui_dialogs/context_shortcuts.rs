@@ -526,6 +526,17 @@ impl App {
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let dialog_pos = ctx.content_rect().min + egui::vec2(72.0, 52.0);
         let scroll_max_h = (ctx.content_rect().height() - 180.0).min(620.0).max(160.0);
+        let style = ctx.global_style();
+        let text_height =
+            ctx.fonts_mut(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
+        let button_height = style
+            .spacing
+            .interact_size
+            .y
+            .max(text_height + 2.0 * style.spacing.button_padding.y);
+        let footer_height = 8.0 + 6.0 + 4.0 + button_height + 3.0 * style.spacing.item_spacing.y;
+        let initial_height =
+            text_height + style.spacing.item_spacing.y + 6.0 + scroll_max_h + footer_height;
         let rows = if matches!(help_context, ShortcutHelpContext::FsPageOverview) {
             self.keymap
                 .command_display_rows_for_actions(&self.page_overview_executable_actions(), true)
@@ -558,7 +569,7 @@ impl App {
             .resizable(true)
             .default_pos(dialog_pos)
             .min_width(520.0)
-            .default_height(520.0)
+            .default_height(initial_height)
             .show(ctx, |ui| {
                 ui.label(format!("現在のコンテキスト: {}", help_context.title()));
                 ui.add_space(6.0);
@@ -568,7 +579,7 @@ impl App {
                         ..Default::default()
                     })
                     .id_salt("context_shortcuts_scroll")
-                    .max_height(scroll_max_h)
+                    .max_height(scroll_max_h.min((ui.available_height() - footer_height).max(1.0)))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for scope in help_context.active_scopes() {

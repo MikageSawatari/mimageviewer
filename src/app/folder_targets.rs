@@ -8,6 +8,7 @@ use crate::ai::caption_job_worker::CaptionTarget;
 use crate::app::book_cover::BookKind;
 use crate::feedback::FeedbackKind;
 use crate::ui_dialogs::caption_job::CaptionTargets;
+use crate::ui_dialogs::steady_modal;
 use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -403,6 +404,61 @@ fn target_count_label(images: usize, books: usize) -> String {
     }
 }
 
+fn draw_folder_confirmation(
+    ui: &mut egui::Ui,
+    summary: &FolderCountSummary,
+    caption: bool,
+    image_folder_books: bool,
+    appending: bool,
+) {
+    if summary.images + summary.books == 0 {
+        ui.label(if caption {
+            "説明文を作る画像がありません"
+        } else {
+            "タグを付ける画像がありません"
+        });
+    } else {
+        ui.label(format!(
+            "{}{}",
+            target_count_label(summary.images, summary.books),
+            if caption {
+                "に AI 説明文を作ります。"
+            } else {
+                "に AI でタグを付けます。"
+            }
+        ));
+        if summary.folders != 0 {
+            ui.label(format!("本と判定したフォルダ {} 個", summary.folders));
+        }
+        ui.label(if caption {
+            "既に説明文がある画像は飛ばします。動画・音声は対象外です。"
+        } else {
+            "既にタグがある画像は飛ばします。動画・音声は対象外です。"
+        });
+        ui.label(format!("画像だけのフォルダは、設定『画像のみのフォルダは、PDF/ZIP のように本として扱う』が有効でオンなら本 (表紙だけ)、そうでなければ中の画像に付けます。今の設定: {}", if image_folder_books { "有効でオン" } else { "オフまたは無効" }));
+        ui.label(format!(
+            "作業は裏で進みます。進捗の窓は閉じても続き、ツールメニューの『{}』で開き直せます。",
+            if caption {
+                "AI 説明文の作成状況"
+            } else {
+                "AI のタグ付けの作成状況"
+            }
+        ));
+        if caption {
+            ui.label("1 件に数秒かかることがあり、件数が多いと数時間〜数日かかります。");
+        }
+        if appending {
+            ui.label("作成中の作業の後ろに足します。");
+        }
+    }
+    if summary.unreadable != 0 {
+        ui.label(format!(
+            "読めなかったフォルダ {} 個は数えていません。",
+            summary.unreadable
+        ));
+    }
+}
+
 fn draw_folder_targets(
     ctx: &egui::Context,
     request: &FolderTargetRequest,
@@ -413,48 +469,111 @@ fn draw_folder_targets(
     let mut action = DialogAction::None;
     let caption = request.purpose == FolderTargetPurpose::Caption;
     let width = 500.0_f32.min((ctx.content_rect().width() - 48.0).max(180.0));
-    egui::Modal::new(egui::Id::unique("ai_folder_targets")).show(ctx, |ui| {
+    steady_modal(ctx, egui::Id::unique("ai_folder_targets")).show(ctx, |ui| {
         ui.set_width(width);
-        ui.heading(if caption { "AI 説明文を作る" } else { "AI でタグを付ける" });
-        let height = (ctx.content_rect().height() - 118.0).max(40.0);
-        egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-            match &request.state {
-                FolderTargetState::Counting { progress, .. } => {
-                    ui.label("フォルダの中を数えています");
-                    ui.label(format!("画像 {} 枚、本 {} 冊 (表紙だけ)", progress.images, progress.books));
-                    ui.label(format!("走査したフォルダ {} 個", progress.dirs));
-                    ui.add(egui::Label::new(progress.current.as_deref().unwrap_or(Path::new("")).display().to_string()).truncate());
-                }
-                FolderTargetState::Confirm { summary, .. } => {
-                    if summary.images + summary.books == 0 {
-                        ui.label(if caption { "説明文を作る画像がありません" } else { "タグを付ける画像がありません" });
-                    } else {
-                        ui.label(format!("{}{}", target_count_label(summary.images, summary.books),
-                            if caption { "に AI 説明文を作ります。" } else { "に AI でタグを付けます。" }));
-                        if summary.folders != 0 { ui.label(format!("本と判定したフォルダ {} 個", summary.folders)); }
-                        ui.label(if caption { "既に説明文がある画像は飛ばします。動画・音声は対象外です。" } else { "既にタグがある画像は飛ばします。動画・音声は対象外です。" });
-                        ui.label(format!("画像だけのフォルダは、設定『画像のみのフォルダは、PDF/ZIP のように本として扱う』が有効でオンなら本 (表紙だけ)、そうでなければ中の画像に付けます。今の設定: {}", if request.image_folder_books { "有効でオン" } else { "オフまたは無効" }));
-                        ui.label(format!("作業は裏で進みます。進捗の窓は閉じても続き、ツールメニューの『{}』で開き直せます。", if caption { "AI 説明文の作成状況" } else { "AI のタグ付けの作成状況" }));
-                        if caption { ui.label("1 件に数秒かかることがあり、件数が多いと数時間〜数日かかります。"); }
-                        if appending { ui.label("作成中の作業の後ろに足します。"); }
-                    }
-                    if summary.unreadable != 0 { ui.label(format!("読めなかったフォルダ {} 個は数えていません。", summary.unreadable)); }
-                }
-            }
+        ui.heading(if caption {
+            "AI 説明文を作る"
+        } else {
+            "AI でタグを付ける"
         });
+        let height = (ctx.content_rect().height() - 118.0).max(40.0);
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                // Measure the same confirmation renderer at the actual font and width.
+                // Six digits reserve ordinary count growth without changing line count.
+                let mut measure = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("confirmation_measure")
+                        .max_rect(ui.available_rect_before_wrap())
+                        .invisible()
+                        .sizing_pass(),
+                );
+                draw_folder_confirmation(
+                    &mut measure,
+                    &FolderCountSummary {
+                        images: 999999,
+                        books: 999999,
+                        folders: 999999,
+                        ..Default::default()
+                    },
+                    caption,
+                    request.image_folder_books,
+                    appending,
+                );
+                let body_height = measure.min_size().y;
+                ui.allocate_ui(egui::vec2(ui.available_width(), body_height), |ui| {
+                    ui.set_min_height(body_height);
+                    match &request.state {
+                        FolderTargetState::Counting { progress, .. } => {
+                            ui.label("フォルダの中を数えています");
+                            ui.label(format!(
+                                "画像 {} 枚、本 {} 冊 (表紙だけ)",
+                                progress.images, progress.books
+                            ));
+                            ui.label(format!("走査したフォルダ {} 個", progress.dirs));
+                            ui.add(
+                                egui::Label::new(
+                                    progress
+                                        .current
+                                        .as_deref()
+                                        .unwrap_or(Path::new(""))
+                                        .display()
+                                        .to_string(),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        FolderTargetState::Confirm { summary, .. } => {
+                            draw_folder_confirmation(
+                                ui,
+                                summary,
+                                caption,
+                                request.image_folder_books,
+                                appending,
+                            );
+                        }
+                    }
+                });
+            });
         ui.separator();
         ui.horizontal(|ui| match &request.state {
             FolderTargetState::Counting { .. } => {
-                if ui.button("中止").clicked() { action = DialogAction::Cancel; }
+                ui.add_enabled(
+                    false,
+                    egui::Button::new(if caption {
+                        "説明文を作る"
+                    } else {
+                        "タグを付ける"
+                    }),
+                );
+                if ui.button("キャンセル").clicked() {
+                    action = DialogAction::Cancel;
+                }
             }
             FolderTargetState::Confirm { targets, .. } if targets.paths.is_empty() => {
-                if ui.button("閉じる").clicked() { action = DialogAction::Cancel; }
+                if ui.button("閉じる").clicked() {
+                    action = DialogAction::Cancel;
+                }
             }
             FolderTargetState::Confirm { .. } => {
                 // Enter must never authorize a potentially multi-day operation,
                 // including when traversal has focused the Start button.
-                if ui.button(if caption { "説明文を作る" } else { "タグを付ける" }).clicked() && !enter { action = DialogAction::Start; }
-                if ui.button("キャンセル").clicked() { action = DialogAction::Cancel; }
+                if ui
+                    .button(if caption {
+                        "説明文を作る"
+                    } else {
+                        "タグを付ける"
+                    })
+                    .clicked()
+                    && !enter
+                {
+                    action = DialogAction::Start;
+                }
+                if ui.button("キャンセル").clicked() {
+                    action = DialogAction::Cancel;
+                }
             }
         });
     });

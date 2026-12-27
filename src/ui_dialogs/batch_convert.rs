@@ -14,6 +14,7 @@
 //!   バッチ経路はパスワード入力を持たないため、パスワード保護アーカイブは
 //!   「変換できませんでした」として集計する。
 
+use crate::ui_dialogs::steady_modal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -395,7 +396,7 @@ impl App {
         let canceling = pending.cancel.load(Ordering::Relaxed);
 
         let mut cancel_requested = false;
-        egui::Modal::new(egui::Id::unique("batch_convert_progress_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("batch_convert_progress_modal")).show(ctx, |ui| {
             ui.set_min_width(320.0);
             ui.heading("ZIP に変換中");
             ui.add_space(4.0);

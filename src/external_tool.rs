@@ -1,3 +1,4 @@
+use crate::ui_dialogs::steady_modal;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -3449,7 +3450,7 @@ impl crate::app::App {
         let count = preparing.requests.len();
         let mut cancel = false;
         let response =
-            egui::Modal::new(egui::Id::unique("external_tool_preparing")).show(ctx, |ui| {
+            steady_modal(ctx, egui::Id::unique("external_tool_preparing")).show(ctx, |ui| {
                 ui.set_min_width(380.0);
                 cancel = draw_external_tool_preparing_body(ui, count);
             });
@@ -3673,7 +3674,7 @@ impl crate::app::App {
         };
         let mut launch = false;
         let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("external_tool_launch_confirmation"))
+        let response = steady_modal(ctx, egui::Id::unique("external_tool_launch_confirmation"))
             .show(ctx, |ui| {
                 ui.set_min_width(440.0);
                 if confirmation_target_count.is_some() {
@@ -3751,7 +3752,7 @@ impl crate::app::App {
         let (completed, total, stage) = pending.progress.snapshot();
         let can_cancel = pending.can_cancel_before_launch();
         let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("external_tool_materialize_progress"))
+        let response = steady_modal(ctx, egui::Id::unique("external_tool_materialize_progress"))
             .show(ctx, |ui| {
                 ui.set_min_width(380.0);
                 ui.heading("外部ツールへ渡すファイルを準備中");
@@ -3840,7 +3841,8 @@ impl crate::app::App {
         );
         let mut selected_tool = None;
         let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("external_tool_picker")).show(ctx, |ui| {
+        let id = egui::Id::unique("external_tool_picker");
+        let response = steady_modal(ctx, id).show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.heading(match target_kind {
                 ExternalToolPickerTargetKind::GridItems => "外部ツールを選択",

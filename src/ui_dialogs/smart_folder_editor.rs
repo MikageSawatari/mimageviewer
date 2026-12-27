@@ -3,6 +3,7 @@
 //! 条件の正本は通常一覧の絞り込み UI。管理画面で同じ巨大フォームを再実装せず、
 //! 「現在の実フォルダ + 現在の絞り込み」を確認ダイアログから OR ルールとして追加する。
 
+use crate::ui_dialogs::steady_modal;
 use std::path::PathBuf;
 
 use eframe::egui;
@@ -967,7 +968,7 @@ impl App {
             if let Some(name) = target {
                 let mut confirmed = false;
                 let mut cancel = false;
-                let response = egui::Modal::new(egui::Id::unique("smart_folder_delete_confirm"))
+                let response = steady_modal(ctx, egui::Id::unique("smart_folder_delete_confirm"))
                     .show(ctx, |ui| {
                         ui.heading("スマートフォルダを削除");
                         ui.label(format!(

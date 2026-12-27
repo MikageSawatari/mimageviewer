@@ -21,6 +21,7 @@ mod construction;
 mod delete_many;
 mod execution;
 mod fixture_text_audit;
+mod gpu_tests;
 mod opening_check;
 mod runtime_rules;
 mod settled_size;

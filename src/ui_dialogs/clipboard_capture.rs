@@ -258,11 +258,39 @@ impl App {
         let mut open = true;
         let mut close = can_close && escape;
         let mut save = false;
+        let style = ctx.global_style();
+        let text_height =
+            ctx.fonts_mut(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
+        let button_height = style
+            .spacing
+            .interact_size
+            .y
+            .max(text_height + 2.0 * style.spacing.button_padding.y);
+        let label_rows = if selection.snapshot.html.omitted > 0 {
+            3.0
+        } else {
+            2.0
+        };
+        let footer_height = 6.0
+            + button_height
+            + 2.0 * style.spacing.item_spacing.y
+            + if can_close {
+                0.0
+            } else {
+                text_height + style.spacing.item_spacing.y
+            };
+        let initial_height = (ctx.content_rect().height() - 260.0).clamp(160.0, 460.0)
+            + label_rows * (text_height + style.spacing.item_spacing.y)
+            + button_height
+            + 6.0
+            + 2.0 * style.spacing.item_spacing.y
+            + footer_height;
         let mut window = egui::Window::new("クリップボードの画像を選んで保存")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("clipboard-capture-selection"))
             .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
             .default_width(720.0)
+            .default_height(initial_height)
             .min_width(450.0)
             .resizable(true)
             .collapsible(false);
@@ -382,7 +410,23 @@ fn draw_selection_contents(
         .collect();
     let columns = ((ui.available_width() / 150.0) as usize).max(1);
     let rows = visible.len().div_ceil(columns);
-    let height = (ctx.content_rect().height() - 260.0).clamp(160.0, 460.0);
+    let text_height = ui.text_style_height(&egui::TextStyle::Body);
+    let button_height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(text_height + 2.0 * ui.spacing().button_padding.y);
+    let footer_height = 6.0
+        + button_height
+        + 2.0 * ui.spacing().item_spacing.y
+        + if can_close {
+            0.0
+        } else {
+            text_height + ui.spacing().item_spacing.y
+        };
+    let height = (ctx.content_rect().height() - 260.0)
+        .clamp(160.0, 460.0)
+        .min((ui.available_height() - footer_height).max(1.0));
     ui.style_mut().spacing.scroll =
         super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
     egui::ScrollArea::vertical()

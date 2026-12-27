@@ -3,6 +3,7 @@
 //! `App::update()` から呼ばれるメニューバー・ツールバー・フォルダバー・
 //! グリッド・進捗オーバーレイ・選択情報オーバーレイの描画メソッドを集約。
 
+use crate::ui_dialogs::steady_modal;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13227,7 +13228,7 @@ impl App {
         if let Some(name) = self.book_manager_delete_confirm.clone() {
             let mut close_confirm = false;
             let mut confirmed = false;
-            let response = egui::Modal::new(egui::Id::unique("book_manager_delete_confirm_modal"))
+            let response = steady_modal(ctx, egui::Id::unique("book_manager_delete_confirm_modal"))
                 .show(ctx, |ui| {
                     ui.set_min_width(420.0);
                     ui.heading("本を削除");

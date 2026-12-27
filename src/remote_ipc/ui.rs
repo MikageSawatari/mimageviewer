@@ -1,3 +1,4 @@
+use crate::ui_dialogs::steady_modal;
 use mimageviewer_ipc::{
     RemoteAdjustmentReadOnlyState, RemoteAdjustmentScope, RemoteAdjustmentState,
     RemoteAiModelCatalog, RemoteAiModelOption, RemoteFinalCoverSpreadPreference, RemoteItemState,
@@ -3994,7 +3995,7 @@ impl crate::app::App {
                     }
                 });
         let mut disconnect = false;
-        egui::Modal::new(egui::Id::unique("remote_session_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("remote_session_modal")).show(ctx, |ui| {
             ui.heading(match phase {
                 super::session::RemoteControlPhase::AcquiringRemote => "リモート接続の準備中",
                 super::session::RemoteControlPhase::DrainingRemote => {
@@ -4612,7 +4613,7 @@ impl crate::app::App {
         if logout_confirmation_open {
             let mut confirm = false;
             let mut cancel = escape_pressed;
-            let response = egui::Modal::new(egui::Id::unique("remote_logout_all_confirm")).show(
+            let response = steady_modal(ctx, egui::Id::unique("remote_logout_all_confirm")).show(
                 ctx,
                 |ui| {
                     ui.set_min_width(420.0);

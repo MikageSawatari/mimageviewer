@@ -977,6 +977,7 @@ fn dialog_stability_inventory_case_references_exist() {
             }
         }
     }
+    // Includes steady_modal callers as well as Window and startup constructors.
     referenced.extend(super::construction::case_names());
     assert_eq!(
         available, referenced,

@@ -14,6 +14,16 @@ use crate::epub_convert::{
     PdfiumConvertedPdfVerifier,
 };
 
+fn epub_confirmation_line(layout: &str, direction: &str, spine_count: usize) -> String {
+    let layout = match layout {
+        "fixed" => "固定レイアウト",
+        "mixed" => "固定とリフローの混在",
+        _ => "リフロー",
+    };
+    let direction = summary_direction(direction);
+    format!("{layout} / {direction} / 本文 {spine_count} 項目 / 保護なし")
+}
+
 /// Includes WebView2 startup and PDF verification on slower machines.
 pub(crate) const EPUB_WORKER_TIMEOUT_SECS: u32 = 600;
 
@@ -954,39 +964,51 @@ impl App {
                     ui.label(name);
                     match &state.phase {
                         EpubConvertPhase::Scanning => { ui.label("本の内容を確認しています..."); }
-                        EpubConvertPhase::Confirm(summary) => {
-                            let layout = match summary.layout.as_str() {
-                                "fixed" => "固定レイアウト",
-                                "mixed" => "固定とリフローの混在",
-                                _ => "リフロー",
-                            };
-                            let direction = summary_direction(&summary.direction);
-                            ui.label(format!("{layout} / {direction} / 本文 {} 項目 / 保護なし", summary.spine_count));
-                            ui.checkbox(&mut state.suppress_confirm_next_time, "次回から表示しない");
+                        EpubConvertPhase::Confirm(_) | EpubConvertPhase::Converting(_) | EpubConvertPhase::Saving(_) => {
+                            let summary = if let EpubConvertPhase::Confirm(summary) = &state.phase { Some(summary) } else { None };
+                            let confirming = summary.is_some();
+                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let sample = epub_confirmation_line("mixed", "", 999999);
+                            let line_height = ui.painter().layout(sample, font, ui.visuals().text_color(), ui.available_width()).size().y;
+                            ui.allocate_ui(egui::vec2(ui.available_width(), line_height), |ui| {
+                                ui.set_min_height(line_height);
+                                if let Some(summary) = summary {
+                                    ui.label(epub_confirmation_line(&summary.layout, &summary.direction, summary.spine_count));
+                                }
+                            });
+                            ui.add_enabled(confirming, egui::Checkbox::new(&mut state.suppress_confirm_next_time, "次回から表示しない"));
+                            let progress_height = ui.spacing().interact_size.y;
+                            ui.allocate_ui(egui::vec2(ui.available_width(), progress_height), |ui| {
+                                ui.set_min_height(progress_height);
+                                match &state.phase {
+                                    EpubConvertPhase::Converting(progress) | EpubConvertPhase::Saving(progress) => {
+                                        if let Some(progress) = progress {
+                                            ui.add(egui::ProgressBar::new(progress_fraction(progress)).text(progress_label(progress)));
+                                        } else {
+                                            ui.label(if matches!(state.phase, EpubConvertPhase::Saving(_)) { "PDF の保存を準備しています..." } else { "変換を準備しています..." });
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            });
                             ui.add_space(8.0);
                             ui.separator();
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                if ui.button("変換して開く").clicked() || enter { convert = true; }
-                                let save_button = save_pdf_button(ui, summary);
-                                if save_button.clicked() { save = true; }
+                                if ui.add_enabled(confirming, egui::Button::new("変換して開く")).clicked() || (confirming && enter) { convert = true; }
+                                if let Some(summary) = summary {
+                                    if save_pdf_button(ui, summary).clicked() { save = true; }
+                                } else {
+                                    ui.add_enabled(false, egui::Button::new("PDF ファイルとして保存して開く"));
+                                }
                                 if ui.button("キャンセル").clicked() { close = true; }
                             });
-                            if summary.sibling_pdf_exists {
-                                ui.weak("同じ名前の PDF があるため保存できません");
-                            }
-                        }
-                        EpubConvertPhase::Converting(progress) => {
-                            if let Some(progress) = progress {
-                                ui.add(egui::ProgressBar::new(progress_fraction(progress)).text(progress_label(progress)));
-                            } else { ui.label("変換を準備しています..."); }
-                            if ui.button("キャンセル").clicked() { close = true; }
-                        }
-                        EpubConvertPhase::Saving(progress) => {
-                            if let Some(progress) = progress {
-                                ui.add(egui::ProgressBar::new(progress_fraction(progress)).text(progress_label(progress)));
-                            } else { ui.label("PDF の保存を準備しています..."); }
-                            if ui.button("キャンセル").clicked() { close = true; }
+                            ui.allocate_ui(egui::vec2(ui.available_width(), ui.text_style_height(&egui::TextStyle::Body)), |ui| {
+                                ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
+                                if summary.is_some_and(|summary| summary.sibling_pdf_exists) {
+                                    ui.weak("同じ名前の PDF があるため保存できません");
+                                }
+                            });
                         }
                         EpubConvertPhase::Stale => {
                             ui.label("変換中に EPUB ファイルが変更されました。もう一度変換してください。");

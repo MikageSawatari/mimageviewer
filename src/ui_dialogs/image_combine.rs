@@ -1504,9 +1504,13 @@ fn draw_footer(ui: &mut egui::Ui, state: &mut CombineDialogState, action: &mut A
                 });
             }
             Row::Error => {
-                if let Some(error) = footer_error(state) {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(footer_error(state).unwrap_or(" "))
+                            .color(ui.visuals().error_fg_color),
+                    )
+                    .wrap(),
+                );
             }
         }
     }
