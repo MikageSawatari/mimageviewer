@@ -70540,12 +70540,57 @@ mod native_video_rating_key_tests {
                     assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 4);
                 }
                 let ctx = egui::Context::default();
+                let recycle_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 if book_delete {
                     app.start_book_delete(&ctx, "Book".into());
                     assert!(app.book_structural_op.is_some());
                 } else {
                     let delete_target = DeleteTarget::from_grid_item(&app.items[0]).unwrap();
-                    app.start_delete_files(&ctx, vec![delete_target]);
+                    let expected_target = target.clone();
+                    let temp_root = app.tmp.path().to_owned();
+                    let worker_calls = std::sync::Arc::clone(&recycle_calls);
+                    app.start_delete_files_with(
+                        &ctx,
+                        vec![delete_target],
+                        move |paths, scopes, _, stack| {
+                            crate::delete_worker::spawn_with_recycler_for_test(
+                                paths,
+                                scopes,
+                                stack,
+                                move |_, paths| {
+                                    worker_calls.lock().unwrap().push(paths.to_vec());
+                                    if paths != [expected_target.clone()]
+                                        || !expected_target.starts_with(&temp_root)
+                                        || expected_target == temp_root
+                                    {
+                                        return crate::delete_worker::DeleteChunkOutcome::all_failed(
+                                            paths,
+                                            "unexpected test delete target".into(),
+                                        );
+                                    }
+                                    let result = if delete_tree {
+                                        std::fs::remove_dir_all(&expected_target)
+                                    } else {
+                                        std::fs::remove_file(&expected_target)
+                                    };
+                                    match result {
+                                        Ok(()) => crate::delete_worker::DeleteChunkOutcome {
+                                            succeeded: paths.to_vec(),
+                                            failed: Vec::new(),
+                                            shell_aborted: false,
+                                            retryable: false,
+                                        },
+                                        Err(error) => {
+                                            crate::delete_worker::DeleteChunkOutcome::all_failed(
+                                                paths,
+                                                error.to_string(),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    );
                     assert!(app.delete_pending.is_some());
                 }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -70557,6 +70602,9 @@ mod native_video_rating_key_tests {
                         "delete must finish while the cancelled import is held"
                     );
                     std::thread::yield_now();
+                }
+                if !book_delete {
+                    assert_eq!(*recycle_calls.lock().unwrap(), vec![vec![target.clone()]]);
                 }
                 assert!(!target.exists());
                 assert!(!untouched_ticket.load(std::sync::atomic::Ordering::Acquire));
