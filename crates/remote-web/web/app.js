@@ -3769,6 +3769,13 @@ function updateKeyboardAvailability() {
 
 function isShortcutBlockedTarget(target) {
   if (!(target instanceof Element)) return false;
+  // Keep the media key mapping even after pointer or Tab focus on its seek bar.
+  // During a drag the seek owner keeps control until release.
+  // The global handler cancels native range movement only for mapped keys.
+  if (state.viewer?.isVideoStreamViewer && target === state.viewer.seekInput &&
+      !state.viewer.draggingSeek) {
+    return false;
+  }
   return Boolean(
     target.closest('input, textarea, select, [contenteditable="true"]')
   );

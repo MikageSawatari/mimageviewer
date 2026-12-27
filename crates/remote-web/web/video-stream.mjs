@@ -866,7 +866,11 @@ export async function resolveVideoPlaylist({
     if (remainingMs <= 0) {
       return playlistRecoveryExhausted(recoveryBudget, attempts, now());
     }
-    const retryDelayMs = playlistRecoveryDelayMs(attempts, decision.retryDelayMs);
+    // Any readiness probe through this resolver, including recovery initiated
+    // by hls.js errors, ignores Retry-After/backoff for stream_not_ready only.
+    const retryDelayMs = response.status === 503 && detail.error === "stream_not_ready"
+      ? 250
+      : playlistRecoveryDelayMs(attempts, decision.retryDelayMs);
     await delay(Math.min(retryDelayMs, remainingMs), signal);
   }
   return playlistRecoveryExhausted(recoveryBudget, attempts, now());
@@ -3967,17 +3971,26 @@ export class VideoStreamViewer {
     ) {
       return;
     }
-    this.noticeKind = kind;
-    this.notice.dataset.kind = kind;
-    this.notice.replaceChildren(textElement("span", message));
+    const sameNotice = !this.notice.hidden && this.noticeKind === kind &&
+      this.notice.firstElementChild?.textContent === String(message);
+    if (!sameNotice) {
+      this.noticeKind = kind;
+      this.notice.dataset.kind = kind;
+      this.notice.replaceChildren(textElement("span", message));
+    }
+    const existingButton = this.notice.children[1];
     if (actionLabel && action) {
-      const button = textElement("button", actionLabel);
+      const button = existingButton ?? textElement("button", actionLabel);
+      if (button.textContent !== actionLabel) button.textContent = actionLabel;
       button.type = "button";
-      button.addEventListener("click", (event) => {
+      // Reuse the visible button but always invoke the latest action.
+      button.onclick = (event) => {
         event.stopPropagation();
         action();
-      });
-      this.notice.append(button);
+      };
+      if (!existingButton) this.notice.append(button);
+    } else if (existingButton) {
+      this.notice.removeChild(existingButton);
     }
     this.notice.hidden = false;
   }

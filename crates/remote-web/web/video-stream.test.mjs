@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import * as commandCore from "./command-core.mjs";
 import { CommandName } from "./command-core.mjs";
 
 import {
@@ -2444,8 +2447,8 @@ test("four seconds of playlist 503 remains waiting inside the recovery budget", 
   });
 
   assert.equal(result.ok, true);
-  assert.equal(playlistCalls, 5);
-  assert.equal(nowMs, 5000);
+  assert.equal(playlistCalls, 17);
+  assert.equal(nowMs, 4000);
 });
 
 test("playlist recovery fails only when its elapsed-time budget is exhausted", async () => {
@@ -2472,8 +2475,45 @@ test("playlist recovery fails only when its elapsed-time budget is exhausted", a
   assert.equal(result.decision.message, "動画の再生を続けられませんでした。");
   assert.equal(result.decision.elapsedMs, 4500);
   assert.equal(nowMs, 4500);
-  assert.equal(playlistCalls, 4);
-  assert.deepEqual(decisions, ["waiting", "waiting", "waiting", "waiting"]);
+  assert.equal(playlistCalls, 18);
+  assert.deepEqual(decisions, Array(18).fill("waiting"));
+});
+
+for (const retryAfter of ["1", "10"]) {
+  test(`stream_not_ready polls every 250ms until the default 15s deadline (Retry-After ${retryAfter})`, async () => {
+    let nowMs = 0;
+    const waits = [];
+    const result = await resolveVideoPlaylist({
+      initialUrl: "/stream/1/1/index.m3u8", session: 1,
+      now: () => nowMs,
+      fetchPlaylist: async () => new Response(JSON.stringify({ error: "stream_not_ready" }), {
+        status: 503, headers: { "Retry-After": retryAfter },
+      }),
+      fetchState: async () => assert.fail("503 must not refresh generation"),
+      delay: async (ms) => { waits.push(ms); nowMs += ms; },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.decision.kind, "playlist_recovery_exhausted");
+    assert.equal(nowMs, 15000);
+    assert.equal(result.attempts, 60);
+    assert.deepEqual(waits, Array(60).fill(250));
+  });
+}
+
+test("ipc_busy and other 503 retain Retry-After and backoff", async () => {
+  for (const error of ["ipc_busy", "stream_busy", undefined]) {
+    let nowMs = 0;
+    const waits = [];
+    const result = await resolveVideoPlaylist({
+      initialUrl: "/stream/1/1/index.m3u8", session: 1,
+      now: () => nowMs,
+      fetchPlaylist: async () => waits.length < 5
+        ? jsonResponse(503, { error }) : new Response("#EXTM3U"),
+      delay: async (ms) => { waits.push(ms); nowMs += ms; },
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(waits, [1000, 1000, 1000, 2000, 2000]);
+  }
 });
 
 test("same-generation switch requests share one recovery loop", async () => {
@@ -2710,7 +2750,14 @@ class SeekTestElement extends EventTarget {
   }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
+  get firstElementChild() { return this.children[0]; }
   get lastElementChild() { return this.children.at(-1); }
+  removeChild(node) { this.children = this.children.filter((child) => child !== node); }
+  dispatchEvent(event) {
+    const result = super.dispatchEvent(event);
+    this[`on${event.type}`]?.(event);
+    return result;
+  }
   setAttribute() {}
   removeAttribute(name) { delete this[name]; }
   getBoundingClientRect() { return { left: 0, width: 100 }; }
@@ -2718,6 +2765,9 @@ class SeekTestElement extends EventTarget {
   setPointerCapture(id) { this.pointer = id; }
   hasPointerCapture(id) { return this.pointer === id; }
   releasePointerCapture() { this.pointer = null; }
+  closest(selector) {
+    return selector.startsWith("input,") && this.type ? this : null;
+  }
 }
 
 async function seekLifecycleViewer(t, hls = false) {
@@ -2764,6 +2814,161 @@ async function seekLifecycleViewer(t, hls = false) {
   viewer.video.currentTime = 9;
   return { viewer, posts, errors, thumbnails };
 }
+
+// Run the real global adapter and target predicates, then model the browser's
+// default range action only when keydown was not cancelled. EventTarget here
+// has no DOM bubbling, so deliver the event to the window adapter explicitly.
+const keyboardAppSource = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+const keyboardAdapter = keyboardAppSource.slice(
+  keyboardAppSource.indexOf("function onGlobalKeyDown(event) {"),
+  keyboardAppSource.indexOf("function pointerInputSource("),
+);
+function videoGlobalKey(viewer, target, key, commands) {
+  const event = new Event("keydown", { cancelable: true });
+  Object.defineProperty(event, "key", { value: key });
+  target.dispatchEvent(event);
+  runInNewContext(`${keyboardAdapter}\nonGlobalKeyDown(event);`, {
+    ...commandCore, Element: SeekTestElement, event,
+    state: { authenticated: true, keyboardInputSeen: true, viewer },
+    dispatchCommand: (request) => commands.push(request),
+  });
+  return event;
+}
+
+for (const key of ["ArrowLeft", "ArrowRight"]) {
+  test(`seek pointer drag blocks global ${key} until release`, async (t) => {
+    const { viewer } = await seekLifecycleViewer(t);
+    const commands = [];
+    viewer.dispatch = (request) => commands.push(request);
+    const pointer = (clientX) => ({
+      pointerId: 1, clientX, clientY: 0, button: 0, isPrimary: true,
+      cancelable: true, preventDefault() {}, stopPropagation() {},
+    });
+    viewer.seekInput.value = "20";
+    viewer.beginSeekPointerDrag(pointer(20));
+    viewer.updateSeekPointerDrag(pointer(40));
+    assert.equal(viewer.draggingSeek, true);
+    const target = viewer.seekDragState.targetPositionSecs;
+    const event = videoGlobalKey(viewer, viewer.seekInput, key, commands);
+    // Keep the pre-existing native range path while dragging; input cannot
+    // replace the pointer owner's target and change cannot dispatch a seek.
+    if (!event.defaultPrevented) {
+      viewer.seekInput.value = String(target + (key === "ArrowRight" ? 0.1 : -0.1));
+      viewer.seekInput.dispatchEvent(new Event("input"));
+      viewer.seekInput.dispatchEvent(new Event("change"));
+    }
+    viewer.finishSeekPointerDrag(pointer(40), false);
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(viewer.draggingSeek, false);
+    assert.equal(commands.length, 1, "only pointer release may seek");
+    assert.equal(commands[0].name, CommandName.MEDIA_SEEK_ABSOLUTE);
+    assert.equal(commands[0].payload.positionSecs, target);
+    assert.equal(viewer.seekInput.value, String(target));
+    commands.length = 0;
+    assert.equal(videoGlobalKey(viewer, viewer.seekInput, key, commands).defaultPrevented, true);
+    assert.equal(commands.length, 1);
+    assert.equal(commands[0].name, CommandName.MEDIA_SEEK_RELATIVE);
+  });
+}
+
+test("repeated notice preserves visible nodes and refreshes actions", async (t) => {
+  const { viewer } = await seekLifecycleViewer(t);
+  viewer.showNotice("準備しています", "waiting");
+  const message = viewer.notice.firstElementChild;
+  viewer.showNotice("準備しています", "waiting");
+  assert.equal(viewer.notice.firstElementChild, message);
+  assert.equal(viewer.notice.hidden, false);
+
+  let oldActions = 0, newActions = 0;
+  viewer.showNotice("準備しています", "waiting", "再試行", () => { oldActions++; });
+  const button = viewer.notice.lastElementChild;
+  viewer.showNotice("準備しています", "waiting", "再試行", () => { newActions++; });
+  assert.equal(viewer.notice.firstElementChild, message);
+  assert.equal(viewer.notice.lastElementChild, button);
+  button.dispatchEvent(new Event("click"));
+  assert.equal(oldActions, 0);
+  assert.equal(newActions, 1);
+  viewer.showNotice("準備しています", "waiting", "再接続", () => { newActions++; });
+  assert.equal(viewer.notice.lastElementChild, button);
+  assert.equal(button.textContent, "再接続");
+  viewer.showNotice("準備しています", "waiting");
+  assert.equal(viewer.notice.children.length, 1);
+  assert.equal(viewer.notice.firstElementChild, message);
+  viewer.showNotice("別の通知", "warning");
+  assert.equal(viewer.notice.firstElementChild.textContent, "別の通知");
+  assert.equal(viewer.notice.dataset.kind, "warning");
+  viewer.hideNotice();
+  assert.equal(viewer.notice.children.length, 0);
+  viewer.showNotice("準備しています", "waiting");
+  assert.equal(viewer.notice.hidden, false);
+  assert.equal(viewer.notice.firstElementChild.textContent, "準備しています");
+});
+
+for (const focusSource of ["pointer", "tab"]) {
+  for (const [key, name, seconds] of [
+    [" ", CommandName.MEDIA_TOGGLE_PLAY, undefined],
+    ["ArrowLeft", CommandName.MEDIA_SEEK_RELATIVE, -10],
+    ["ArrowRight", CommandName.MEDIA_SEEK_RELATIVE, 10],
+  ]) {
+    test(`global video key ${JSON.stringify(key)} owns focused seek range (${focusSource})`, async (t) => {
+      const { viewer } = await seekLifecycleViewer(t);
+      const commands = [], nativeEvents = [];
+      viewer.dispatch = (request) => commands.push(request);
+      if (focusSource === "pointer") viewer.seekInput.dataset.pointerFocus = "true";
+      viewer.seekInput.focus();
+      for (const type of ["input", "change"]) {
+        viewer.seekInput.addEventListener(type, () => nativeEvents.push(type));
+      }
+      const before = viewer.seekInput.value;
+      const event = videoGlobalKey(viewer, viewer.seekInput, key, commands);
+      // A range's native arrow movement would fire input, with change on
+      // release/blur. Cancelled keydown must leave no native edit to commit.
+      if (!event.defaultPrevented && key.startsWith("Arrow")) {
+        viewer.seekInput.value = String(Number(before) + 0.1);
+        viewer.seekInput.dispatchEvent(new Event("input"));
+      }
+      viewer.seekInput.dispatchEvent(new Event("keyup"));
+      if (viewer.seekInput.value !== before) viewer.seekInput.dispatchEvent(new Event("change"));
+      viewer.seekInput.dispatchEvent(new Event("blur"));
+      assert.equal(event.defaultPrevented, true);
+      assert.equal(commands.length, 1);
+      assert.equal(commands[0].name, name);
+      if (seconds !== undefined) assert.equal(commands[0].payload.seconds, seconds);
+      assert.equal(viewer.seekInput.value, before);
+      assert.deepEqual(nativeEvents, []);
+      assert.equal(viewer.seekDragState.kind, "idle");
+    });
+  }
+}
+
+test("global video keys still leave text, volume and unrelated ranges to the browser", async (t) => {
+  const { viewer } = await seekLifecycleViewer(t);
+  for (const type of ["text", "range"]) {
+    const target = new SeekTestElement();
+    target.type = type;
+    for (const key of [" ", "ArrowLeft", "ArrowRight"]) {
+      const commands = [];
+      assert.equal(videoGlobalKey(viewer, target, key, commands).defaultPrevented, false);
+      assert.deepEqual(commands, []);
+    }
+  }
+});
+
+test("unassigned seek range keys keep their native input/change path", async (t) => {
+  const { viewer } = await seekLifecycleViewer(t);
+  const commands = [];
+  viewer.dispatch = (request) => commands.push(request);
+  for (const key of ["Home", "End", "Tab"]) {
+    assert.equal(videoGlobalKey(viewer, viewer.seekInput, key, commands).defaultPrevented, false);
+  }
+  assert.deepEqual(commands, []);
+  viewer.seekInput.value = "20";
+  viewer.seekInput.dispatchEvent(new Event("input"));
+  viewer.seekInput.dispatchEvent(new Event("change"));
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].name, CommandName.MEDIA_SEEK_ABSOLUTE);
+  assert.equal(commands[0].payload.positionSecs, 20);
+});
 
 for (const hls of [false, true]) {
   test(`obsolete 503 seek retry is cancelled (${hls ? "hls.js" : "native"})`, async (t) => {
