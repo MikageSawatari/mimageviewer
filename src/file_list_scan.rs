@@ -42,6 +42,8 @@ pub(crate) struct ScanSession<'a> {
 
 pub(crate) struct FolderStep {
     pub path: PathBuf,
+    /// The folder whose contents were read whole in this step.
+    pub read: Option<String>,
     #[cfg(test)]
     pub changed: usize,
 }
@@ -113,30 +115,16 @@ impl<'a> ScanSession<'a> {
         }
         result
     }
-    /// Whether the queue still reaches this folder. A waiting ancestor is not
-    /// enough: a folder in between may already be visited through a link, or the
-    /// target may lie below the depth limit.
-    pub(crate) fn has_unread(&self, key: &str) -> bool {
-        self.queue.iter().any(|entry| {
-            if !contains(&entry.key, key) || !self.roots[entry.origin].range.contains(key) {
-                return false;
-            }
-            let unread = |path: &Path| {
-                !self.visited[entry.origin].contains(&crate::fs_entry::directory_visit_key(path))
-            };
-            let mut path = entry.path.clone();
-            let mut depth = entry.depth;
-            unread(&path)
-                && key[entry.key.len()..]
-                    .split('/')
-                    .filter(|name| !name.is_empty())
-                    .all(|name| {
-                        path.push(name);
-                        depth += 1;
-                        unread(&path)
-                    })
-                && depth <= search_walker::MAX_DEPTH
-        })
+    /// The queue holds an ancestor. Only a guess: links and unreadable folders
+    /// can still keep the walk away, so it may order work but never drop it.
+    pub(crate) fn may_reach(&self, key: &str) -> bool {
+        self.queue
+            .iter()
+            .any(|e| contains(&e.key, key) && self.roots[e.origin].range.contains(key))
+    }
+    /// An origin that has not been read yet is always read.
+    pub(crate) fn will_start(&self, key: &str) -> bool {
+        self.queue.iter().any(|e| e.depth == 0 && e.key == key)
     }
     /// A folder renamed only in case keeps its place in the queue but not its spelling.
     pub(crate) fn respell(&mut self, path: &Path, key: &str) {
@@ -239,6 +227,7 @@ impl<'a> ScanSession<'a> {
             return Ok(None);
         };
         let mut _changed = 0;
+        let mut read = None;
         if depth > search_walker::MAX_DEPTH {
             self.diag.depth_limit_hits += 1;
             self.origin_stats[origin].1.depth_limit_hits += 1;
@@ -308,6 +297,7 @@ impl<'a> ScanSession<'a> {
                     &files,
                     &self.protected,
                 )?;
+                read = Some(key);
             }
             // Reverse insertion preserves read_dir order while finishing each
             // subtree before the next sibling or independent inner origin.
@@ -325,6 +315,7 @@ impl<'a> ScanSession<'a> {
         }
         Ok(Some(FolderStep {
             path,
+            read,
             #[cfg(test)]
             changed: _changed,
         }))
@@ -473,7 +464,7 @@ pub(crate) fn apply_change_cancellable(
         return Ok(if added_or_renamed {
             ChangeResult::Walk {
                 range: scope,
-                path: path.to_path_buf(),
+                path: actual,
             }
         } else if removed > 0 {
             ChangeResult::Changed(vec![key])

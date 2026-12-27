@@ -211,11 +211,23 @@ impl Work<'_> {
                 .collect(),
         }
     }
-    fn covers(&self, key: &str) -> bool {
+    /// This very folder is an origin still to be read, so asking again adds nothing.
+    fn will_start(&self, key: &str) -> bool {
+        match &self.state {
+            WorkState::Queued(roots) => roots.iter().any(|r| r.range.root == key),
+            WorkState::Walking(session) => session.will_start(key),
+        }
+    }
+    fn may_reach(&self, key: &str) -> bool {
         match &self.state {
             WorkState::Queued(roots) => roots.iter().any(|r| r.range.contains(key)),
-            WorkState::Walking(session) => session.has_unread(key),
+            WorkState::Walking(session) => session.may_reach(key),
         }
+    }
+    fn waits_for(&self, place: &str, key: &str) -> bool {
+        self.place == place
+            && matches!(&self.kind, WorkKind::Partial(range) if range.root == key)
+            && matches!(self.state, WorkState::Queued(_))
     }
 }
 /// The worker owns immutable work ordering and each place's completion candidate.
@@ -229,7 +241,8 @@ struct Runtime<'a, S, F, C, I> {
     io: I,
     phase: Phase,
     watch: WatchState,
-    /// Partial walks in arrival order, then full walks.
+    /// Added folders in arrival order, full walks, then added folders that a
+    /// walk ahead of them is expected to read; those leave once it has.
     work: VecDeque<Work<'a>>,
     /// The last turn went to a partial walk; a waiting full walk is next.
     partial_turn: bool,
@@ -319,7 +332,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
     fn enqueue(&mut self, plan: &ListPlan, roots: Vec<WalkRoot>, kind: WorkKind) {
         if roots.is_empty()
             || self.work.iter().any(|w| {
-                w.place == plan.place.root && roots.iter().all(|r| w.covers(&r.range.root))
+                w.place == plan.place.root && roots.iter().all(|r| w.will_start(&r.range.root))
             })
         {
             return;
@@ -355,7 +368,15 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             }
             self.work.push_back(work);
         } else {
-            let at = self.first_full().unwrap_or(self.work.len());
+            let expected = work.ranges().iter().any(|r| {
+                self.work
+                    .iter()
+                    .any(|w| w.place == work.place && w.may_reach(&r.root))
+            });
+            let at = self
+                .first_full()
+                .filter(|_| !expected)
+                .unwrap_or(self.work.len());
             self.work.insert(at, work);
         }
     }
@@ -775,7 +796,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
     fn step(&mut self, sem: &GlobalIoSemaphore, cancel: &AtomicBool) {
         // Added folders go first, but a steady stream of them must not hold a
         // full walk forever, so the two kinds take turns.
-        let turn = if self.partial_turn {
+        let mut turn = if self.partial_turn {
             self.first_full().unwrap_or(0)
         } else {
             0
@@ -837,6 +858,19 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         };
         let result = session.step(&self.io, sem, cancel);
         let done = result.is_err() || session.is_finished();
+        if let Ok(Some(key)) = result
+            .as_ref()
+            .map(|s| s.as_ref().and_then(|s| s.read.as_ref()))
+        {
+            let place = &plan.place.root;
+            turn -= self
+                .work
+                .iter()
+                .take(turn)
+                .filter(|w| w.waits_for(place, key))
+                .count();
+            self.work.retain(|w| !w.waits_for(place, key));
+        }
         if matches!(work.kind, WorkKind::Full { .. }) {
             if let Ok(Some(step)) = &result {
                 if self.clock.now().saturating_sub(self.last_progress) >= Duration::from_millis(250)
