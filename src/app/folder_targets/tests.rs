@@ -873,22 +873,42 @@ fn folder_targets_confirmation_small_windows_all_buttons_visible_and_enter_never
 }
 
 #[test]
-fn folder_targets_zero_confirmation_has_close_only_and_eta_starts_after_ten() {
-    let request = confirm(FolderTargetPurpose::AutoTag, CaptionTargets::default());
-    let mut harness = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
-        .build_ui(move |ui| {
-            draw_folder_targets(ui.ctx(), &request, false, false, false);
-        });
-    harness.run_steps(3);
-    assert!(
+fn folder_targets_zero_confirmation_never_starts_and_eta_starts_after_ten() {
+    for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
+        let request = confirm(purpose, CaptionTargets::default());
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                move |ui, action: &mut DialogAction| {
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let next = draw_folder_targets(ui.ctx(), &request, false, false, enter);
+                    if next != DialogAction::None {
+                        *action = next;
+                    }
+                },
+                DialogAction::None,
+            );
+        harness.run_steps(3);
+        let label = if purpose == FolderTargetPurpose::Caption {
+            "説明文を作る"
+        } else {
+            "タグを付ける"
+        };
+        assert!(harness.query_by_label("キャンセル").is_none());
+        let start = harness.get_by_role_and_label(egui::accesskit::Role::Button, label);
+        assert!(start.accesskit_node().is_disabled());
+        start.click();
+        harness.run_steps(2);
+        assert!(*harness.state() == DialogAction::None);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(*harness.state() == DialogAction::None);
         harness
             .get_by_role_and_label(egui::accesskit::Role::Button, "閉じる")
-            .rect()
-            .is_positive()
-    );
-    assert!(harness.query_by_label("タグを付ける").is_none());
-    assert!(harness.query_by_label("キャンセル").is_none());
+            .click();
+        harness.run_steps(2);
+        assert!(*harness.state() == DialogAction::Cancel);
+    }
     assert!(remaining_time(std::time::Duration::from_secs(90), 9, 100).is_none());
     assert_eq!(
         remaining_time(std::time::Duration::from_secs(100), 10, 100).as_deref(),
