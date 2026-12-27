@@ -261,7 +261,7 @@ fn read_local(
         LocalMaterializeLayers::Database { path, page_key } => {
             let db = crate::local_adjust_db::LocalAdjustDb::open_readonly(path)
                 .map_err(|e| e.to_string())?;
-            let Some(json) = db.get_layers_json(page_key) else {
+            let Some(json) = db.get_layers_json_checked(page_key)? else {
                 return Ok(Default::default());
             };
             crate::local_adjust_db::parse_layers_json(&json)

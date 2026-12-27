@@ -1373,7 +1373,23 @@ impl App {
         }
         let selected = self.selected.and_then(new_index);
         let previous_generation = self.items_generation;
-        self.install_prepared_aggregate_items(recipe, items, metas, page_identities);
+        self.install_prepared_aggregate_items_with_page_edits(
+            recipe,
+            items,
+            metas,
+            page_identities,
+            super::item_rows::RowPageEdits::Carry(Box::new(super::item_rows::CarriedPageEdits {
+                projection: super::page_edit_snapshot::PageEditProjection {
+                    local_adjust: layers
+                        .iter()
+                        .filter_map(|(&idx, doc)| (!doc.is_empty()).then_some(idx))
+                        .collect(),
+                    ..Default::default()
+                },
+                local_documents: layers,
+                selected_layers,
+            })),
+        );
         // Replacement cancels the old generation's asynchronous reader as well.
         if let CompositionProjectionOutcome::Composed(projection) = &mut composition {
             let projection = Arc::make_mut(projection);
@@ -1388,14 +1404,11 @@ impl App {
         }
         self.rotation_cache = rotations.into();
         self.rating_cache = ratings;
-        self.clear_page_edit_state();
         if let Some(edits) = reply.edits {
             self.install_prepared_page_edits(edits);
         } else {
-            self.prepare_page_edits_for_current_virtual_items();
+            self.schedule_row_page_edit_prepare(0, None);
         }
-        self.local_adjust_page_layers = layers;
-        self.local_adjust_selected_layers = selected_layers;
         self.move_grid_cursor(selected, super::GridCursorIntent::Automatic);
         for (index, layers) in &self.local_adjust_page_layers {
             if layers.is_empty() {

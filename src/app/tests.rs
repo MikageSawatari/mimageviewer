@@ -8187,6 +8187,7 @@ fn phase_a_unchanged_tool_close_never_deletes_shared_preview() {
 fn phase_a_nonresident_edit_result_close_preserves_shared_preview() {
     let (mut app, _image, key) = phase_a_seed_shared_preview();
     app.mask_pages.insert(0);
+    app.mask_page_keys.insert(key.clone());
     assert!(matches!(
         app.snapshot_edit_preview_close_update(0),
         Some(EditPreviewCloseUpdate::Skip {

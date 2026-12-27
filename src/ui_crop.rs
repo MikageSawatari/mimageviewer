@@ -292,6 +292,17 @@ impl App {
             })
     }
 
+    pub(crate) fn page_edit_overlay_drag_active(&self) -> bool {
+        self.export_crop_drag_snapshot()
+            .map(|before| &before.owner)
+            .into_iter()
+            .chain(self.sns_split_drag.as_ref().map(|drag| &drag.owner))
+            .any(|owner| {
+                self.page_edit_owner_is_current(owner)
+                    && owner.items_generation == self.items_generation
+            })
+    }
+
     fn begin_export_crop_drag_snapshot(
         &self,
         ctx: &egui::Context,
@@ -595,6 +606,7 @@ impl App {
         let mut aspect_mode = current
             .map(|settings| settings.aspect_mode)
             .unwrap_or(self.export_crop_aspect_mode);
+        let shown_mode = aspect_mode;
         let aspect_response = egui::ComboBox::from_id_salt("export_crop_aspect")
             .selected_text(aspect_mode.label())
             .show_ui(ui, |ui| {
@@ -603,11 +615,12 @@ impl App {
                 }
             });
         crate::ui_helpers::set_accessibility_label(&aspect_response.response, "切り取りの縦横比");
-        if ui.is_enabled()
-            && (aspect_mode != self.export_crop_aspect_mode
-                || current.is_some_and(|settings| settings.aspect_mode != aspect_mode))
-        {
+        if ui.is_enabled() {
+            // 保存済みの値や、別の窓で受け付けた値の比率には表示だけを合わせる。
             self.export_crop_aspect_mode = aspect_mode;
+        }
+        // 矩形を作り直して保存するのは、利用者が比率を選び直した時だけ。
+        if ui.is_enabled() && aspect_mode != shown_mode {
             if let Some(ratio) = aspect_mode.aspect_ratio() {
                 // 固定比率を選んだら、その比率で「画像中央寄せ・最大面積」の crop を
                 // 即座に設定する (current が無くても作成。次のドラッグを待たない)。
@@ -1237,6 +1250,89 @@ mod tests {
             assert!(!app.borrow().export_crop_mode);
             assert_eq!(app.borrow().fullscreen_idx, Some(0));
         }
+    }
+
+    #[test]
+    fn crop_panel_1330_keeps_an_accepted_fixed_ratio_rect_until_the_user_picks_a_ratio() {
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+
+        let _input_guard = crate::key_input::lock_test_input();
+        let image_size = [1000, 800];
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("accepted-crop.png");
+        std::fs::write(&path, b"test").unwrap();
+        app.items.push(crate::grid_item::GridItem::Image(path));
+        app.fullscreen_idx = Some(0);
+        app.export_crop_mode = true;
+        let key = app.page_path_key(0).unwrap();
+        // An off-center square smaller than the largest one the image can hold.
+        let accepted = CropSettings::authored(
+            CropRect {
+                min_x: 20.0,
+                min_y: 30.0,
+                max_x: 220.0,
+                max_y: 230.0,
+            },
+            CropAspectMode::Square,
+            image_size,
+        );
+        let app = Rc::new(RefCell::new(app));
+        let app_ui = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1100.0, 800.0))
+            .build_ui(move |ui| {
+                let ctx = ui.ctx();
+                let full_rect = ctx.content_rect();
+                app_ui
+                    .borrow_mut()
+                    .draw_export_crop_panel(ctx, full_rect, 0, Some(image_size));
+            });
+        harness.run();
+        assert_eq!(app.borrow().export_crop_aspect_mode, CropAspectMode::Free);
+
+        // Another window's bundle is accepted while this panel stays open in free ratio.
+        {
+            let mut app = app.borrow_mut();
+            app.export_crop_db
+                .as_ref()
+                .unwrap()
+                .set(&key, accepted)
+                .unwrap();
+            app.export_crop_page_keys.insert(key.clone());
+            app.publish_accepted_crop_page_edits(&key, Some(accepted));
+        }
+        harness.run();
+        assert_eq!(app.borrow().export_crop_aspect_mode, CropAspectMode::Square);
+        assert_eq!(app.borrow().export_crop_page_settings[&0], accepted);
+        assert_eq!(
+            app.borrow().export_crop_db.as_ref().unwrap().get(&key),
+            Some(accepted)
+        );
+
+        // Choosing a ratio still authors and saves the largest centered rectangle.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "切り取りの縦横比")
+            .click();
+        harness.run();
+        harness.get_by_label("4:3").click();
+        harness.run();
+        let ratio = CropAspectMode::Ratio4x3.aspect_ratio().unwrap();
+        let chosen = CropSettings::authored(
+            CropRect::full(image_size[0], image_size[1]).fit_to_aspect_around_center(
+                ratio,
+                image_size[0],
+                image_size[1],
+            ),
+            CropAspectMode::Ratio4x3,
+            image_size,
+        );
+        assert_eq!(app.borrow().export_crop_page_settings[&0], chosen);
+        assert_eq!(
+            app.borrow().export_crop_db.as_ref().unwrap().get(&key),
+            Some(chosen)
+        );
     }
 
     #[test]
@@ -1878,6 +1974,58 @@ mod tests {
                     assert!(app.export_crop_mode);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn crop_drag_keeps_its_draft_until_release_while_page_edits_are_read() {
+        use crate::app::page_edit_snapshot::ReconcileStatus;
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let ctx = egui::Context::default();
+        let assert_waits = |app: &mut App| {
+            app.schedule_row_page_edit_prepare(0, None);
+            for _ in 0..3 {
+                app.poll_page_edit_reconciliation(&ctx);
+            }
+            // Any progress would have replaced the untouched request.
+            assert!(matches!(
+                app.page_edit_reconcile_pending,
+                Some(ReconcileStatus::Building(_))
+            ));
+        };
+        let settle = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while app.page_edit_reconcile_pending.is_some() || app.page_edit_snapshot.is_none() {
+                app.poll_page_edit_reconciliation(&ctx);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        for (existing, create) in [(false, true), (true, true), (true, false)] {
+            let (mut app, _, _, _, draft) = start_test_crop_drag(existing, create);
+            let key = app.page_path_key(0).unwrap();
+            assert_waits(&mut app);
+            assert_eq!(app.export_crop_for_idx(0, [100, 100]), Some(draft));
+
+            assert!(app.finish_export_crop_drag(OverlayDragEnd::Released));
+            settle(&mut app);
+            assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), Some(draft));
+            assert_eq!(app.export_crop_page_settings.get(&0), Some(&draft));
+
+            app.sns_split_drag = Some(crate::app::SnsSplitDrag {
+                handle: CropHandle::SouthEast,
+                base: crate::sns_split::SnsSplitLayout::centered_max(
+                    crate::sns_split::SnsTarget::X,
+                    2,
+                    [100, 100],
+                ),
+                owner: app.capture_page_edit_owner(0).unwrap(),
+                press_frame: 0,
+            });
+            assert_waits(&mut app);
+            assert!(app.sns_split_drag.is_some());
+            assert!(app.finish_sns_split_drag(OverlayDragEnd::Released));
+            settle(&mut app);
         }
     }
 

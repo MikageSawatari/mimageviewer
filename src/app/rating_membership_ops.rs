@@ -125,8 +125,7 @@ impl App {
             .collect::<Vec<_>>();
         self.rating_view_rows = result.rows;
         self.rating_view_skipped = result.skipped;
-        // Persist/clear index-owned edits while indices still belong to the outgoing pages.
-        self.clear_page_edit_state();
+        // The row boundary persists and drops index-owned edits of the outgoing pages.
         self.install_new_items(prepared.items, prepared.image_metas);
         self.invalidate_idx_state_and_queues();
         self.rating_cache = prepared.rating_cache;

@@ -7,6 +7,66 @@ use crate::page_edit_write_epoch::PAGE_EDIT_WRITES;
 use std::path::Path;
 use std::time::Duration;
 
+#[test]
+fn stale_context_edit_1321_composition_carries_documents_selection_and_unsaved_trim() {
+    for without_edits in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("rows-composition.pdf");
+        let (scope, previous) = seed_document(&mut app, &root);
+        let (source, origin) = refresh_origin(&app, previous);
+        let record = replacement_record(&[]);
+        let mut reply = prepare_reply(&app, &scope, &record, &source, &origin);
+        // Without a trim store the unsaved values stay in memory across the adoption.
+        app.view_trim_db = None;
+        if without_edits {
+            reply.edits = None;
+        }
+        let layers = local_adjust_core::LocalAdjustmentLayers::new(vec![
+            local_adjust_core::LocalAdjustmentLayer::new(
+                "carried",
+                local_adjust_core::LocalMask::Full,
+                local_adjust_core::LocalEffect::None,
+            ),
+        ]);
+        app.local_adjust_page_layers.insert(1, layers.clone());
+        app.local_adjust_selected_layers.insert(1, 0);
+        let trim = crate::view_trim::ViewTrimPageOverride {
+            enabled: true,
+            ..Default::default()
+        };
+        app.view_trim_page_overrides.insert(1, trim);
+        app.view_trim_dirty_page_overrides.insert(1);
+        app.view_trim_save_pending = true;
+        app.adopt_book_projection(
+            scope,
+            CompositionToken {
+                service_epoch: 1,
+                publication_sequence: 2,
+            },
+            Some(record),
+            source,
+            origin,
+            reply,
+            &egui::Context::default(),
+        );
+        assert_eq!(page_numbers(&app), vec![2, 0, 1, 3]);
+        assert!(!app.local_adjust_page_layers.contains_key(&1));
+        assert_eq!(app.local_adjust_page_layers[&2][0].name, "carried");
+        assert_eq!(app.local_adjust_selected_layers.get(&1), None);
+        assert_eq!(app.local_adjust_selected_layers[&2], 0);
+        assert!(app.local_adjust_pages.contains(&2));
+        assert_eq!(app.view_trim_page_overrides[&2], trim);
+        assert_eq!(
+            app.view_trim_dirty_page_overrides,
+            std::collections::HashSet::from([2])
+        );
+        assert!(app.view_trim_save_pending);
+        if without_edits {
+            assert!(app.page_edit_reconcile_pending.is_some());
+        }
+    }
+}
+
 fn seed_document(app: &mut App, root: &Path) -> (BookScopeKey, Arc<AcceptedCompositionProjection>) {
     app.current_folder = Some(root.to_path_buf());
     app.items = (0..4)

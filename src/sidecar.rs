@@ -1979,7 +1979,7 @@ pub fn import_to_dbs(
 
         if let (Some(db), Some(layers)) = (local_adjust_db, &entry.local_adjust_layers) {
             if !layers.is_empty() {
-                if db.get_layers(&abs_key).is_none() {
+                if matches!(db.get_layers_checked(&abs_key), Ok(None)) {
                     if db.set_layers(&abs_key, layers).is_ok() {
                         stats.imported_local_adjust += 1;
                     }

@@ -144,6 +144,9 @@ impl App {
         let Some(target_key) = self.page_path_key(idx) else {
             return;
         };
+        if self.reject_edit_tool_page_targets([target_key.as_str()]) {
+            return;
+        }
         let Some(target_size) = self.known_page_source_size(idx) else {
             self.show_feedback_warning(
                 "画像サイズを取得できません。画像を一度フルスクリーンで表示してから再実行してください"
@@ -203,6 +206,9 @@ impl App {
             self.show_feedback_warning(
                 "一覧が更新されたため、編集内容の貼り付けをキャンセルしました".to_string(),
             );
+            return;
+        }
+        if self.reject_edit_tool_page_targets([request.target_key.as_str()]) {
             return;
         }
         if self.defer_single_page_edit_apply_for_local_adjust(request.clone()) {
@@ -278,24 +284,17 @@ impl App {
 
         let layers = prepared.local_adjust_layers.clone().unwrap_or_default();
         set_key_presence(&mut self.local_adjust_page_keys, key, !layers.is_empty());
-        if let Some(idx) = idx {
-            self.set_local_adjust_layers_for_idx_memory_only(idx, layers);
-        }
+        self.publish_accepted_local_page_edits(&std::collections::HashMap::from([(
+            key.to_owned(),
+            layers,
+        )]));
 
         set_key_presence(
             &mut self.export_crop_page_keys,
             key,
             prepared.export_crop.is_some(),
         );
-        if let Some(idx) = idx {
-            if let Some(crop) = prepared.export_crop {
-                self.export_crop_page_settings.insert(idx, crop);
-                self.export_crop_pages.insert(idx);
-            } else {
-                self.export_crop_page_settings.remove(&idx);
-                self.export_crop_pages.remove(&idx);
-            }
-        }
+        self.publish_accepted_crop_page_edits(key, prepared.export_crop);
 
         let comic = prepared.comic.clone().unwrap_or_default();
         self.comic_docs.insert(key.to_string(), comic.clone());
@@ -580,13 +579,13 @@ fn load_page_edit_bundle(
         conceal: conceal_db
             .get_full(key, source_size[0], source_size[1])
             .map(|(pixels, shapes)| snapshot_mask(pixels, shapes)),
-        local_adjust_layers: local_adjust_override
-            .or_else(|| {
-                local_adjust_db
-                    .get_layers(key)
-                    .map(local_adjust_core::LocalAdjustmentLayers::new)
-            })
-            .filter(|layers| !layers.is_empty()),
+        local_adjust_layers: match local_adjust_override {
+            Some(layers) => Some(layers),
+            None => local_adjust_db
+                .get_layers_checked(key)?
+                .map(local_adjust_core::LocalAdjustmentLayers::new),
+        }
+        .filter(|layers| !layers.is_empty()),
         export_crop,
         comic: comic_override
             .or_else(|| comic_db.get(key))

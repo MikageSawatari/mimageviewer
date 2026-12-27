@@ -577,6 +577,8 @@ fn crop_coverage_save_snapshot_keeps_pdf_page_box_separate_from_clamped_raster()
         content_type: Some(crate::pdf_loader::PdfPageContentType::Vector),
     };
     app.mask_pages.insert(0);
+    let page_key = app.page_path_key(0).unwrap();
+    app.mask_page_keys.insert(page_key);
     app.record_page_dims_for_spread(0, (1600, 800));
     app.record_page_layout_dims_for_spread(0, (468_600, 234_360));
     let key = app.current_edit_result_key(0);

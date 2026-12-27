@@ -62,8 +62,10 @@ fn classify_shell_operation(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ShellTransferOutcome {
+    /// Requested sources observed missing after the operation, on the worker.
+    pub removed_sources: Vec<PathBuf>,
     pub perform_hresult: i32,
     pub abort_query: Result<bool, i32>,
     pub counts: ShellItemCounts,
@@ -141,6 +143,7 @@ impl ShellTransferOutcome {
         processed: usize,
     ) -> Self {
         Self {
+            removed_sources: Vec::new(),
             perform_hresult,
             abort_query,
             counts: ShellItemCounts {
@@ -243,7 +246,7 @@ impl ShellOperationLog {
         Self { prefix, id }
     }
 
-    fn finish(&self, outcome: ShellTransferOutcome, items: &SharedShellItems) {
+    fn finish(&self, outcome: &ShellTransferOutcome, items: &SharedShellItems) {
         let Self { prefix, id } = self;
         if let Ok(items) = items.lock() {
             // Buffered item lines have the end-time log timestamp, not callback times.
@@ -311,6 +314,7 @@ fn perform_and_query(
         }
     };
     ShellTransferOutcome {
+        removed_sources: Vec::new(),
         perform_hresult,
         abort_query,
         counts,
@@ -553,8 +557,26 @@ pub(crate) fn transfer_items_blocking(
     request: ShellTransferRequest,
 ) -> ShellTransferResult {
     let requested = request.operation;
-    validate_transfer_request(resolve_default_move(request, volume_identity))
-        .and_then(|request| run_transfer_items(hwnd.unwrap_or_default(), request, requested))
+    let sources = request.sources.clone();
+    let mut result = validate_transfer_request(resolve_default_move(request, volume_identity))
+        .and_then(|request| run_transfer_items(hwnd.unwrap_or_default(), request, requested));
+    if requested == ShellTransferOperation::Move
+        && let Ok(outcome) = &mut result
+    {
+        outcome.removed_sources = removed_transfer_sources(&sources);
+    }
+    result
+}
+
+fn removed_transfer_sources(sources: &[PathBuf]) -> Vec<PathBuf> {
+    sources
+        .iter()
+        .filter(|source| {
+            matches!(std::fs::symlink_metadata(source), Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound)
+        })
+        .cloned()
+        .collect()
 }
 
 fn resolve_default_move(
@@ -887,7 +909,7 @@ fn run_transfer_items_with_flags(
     let fence = crate::mutation_fence::begin(validated.mutation_folders());
     let outcome = perform_and_query(&op, &items, log.prefix);
     drop(fence);
-    log.finish(outcome, &items);
+    log.finish(&outcome, &items);
     Ok(outcome)
 }
 
@@ -1046,7 +1068,7 @@ fn run_rename_item(hwnd: isize, target: PathBuf, new_name: String) -> ShellRenam
     let fence = crate::mutation_fence::begin(&folders);
     let operation = perform_and_query(&op, &items, log.prefix);
     drop(fence);
-    log.finish(operation, &items);
+    log.finish(&operation, &items);
 
     let new_path = target
         .parent()
@@ -1122,6 +1144,19 @@ fn wide_null_str(text: &str) -> Vec<u16> {
 #[cfg(test)]
 mod transfer_tests {
     use super::*;
+
+    #[test]
+    fn undo_path_moves_1353_worker_observes_only_missing_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let present = tmp.path().join("present.jpg");
+        let absent = tmp.path().join("absent.jpg");
+        std::fs::write(&present, b"fixture").unwrap();
+        let invalid = tmp.path().join("invalid\0name");
+        assert_eq!(
+            removed_transfer_sources(&[present, absent.clone(), invalid]),
+            vec![absent]
+        );
+    }
 
     #[test]
     fn shell_op_858_classifies_perform_and_abort_independently() {
@@ -1290,6 +1325,7 @@ mod transfer_tests {
                 assert_eq!(items.details[1].hresult, cancel);
                 assert_eq!(items.omitted(), 0);
                 let outcome = ShellTransferOutcome {
+                    removed_sources: Vec::new(),
                     perform_hresult: cancel,
                     abort_query: Ok(true),
                     counts: items.counts,
@@ -1364,6 +1400,7 @@ mod transfer_tests {
         assert_eq!(items.total_callbacks, 3);
         assert_eq!(items.details.len(), 3);
         let outcome = ShellTransferOutcome {
+            removed_sources: Vec::new(),
             perform_hresult: COPYENGINE_USER_CANCELLED,
             abort_query: Ok(true),
             counts: items.counts,
@@ -1410,6 +1447,7 @@ mod transfer_tests {
                         }
                     );
                     let outcome = ShellTransferOutcome {
+                        removed_sources: Vec::new(),
                         perform_hresult: cancel,
                         abort_query: Ok(true),
                         counts: items.counts,
@@ -1479,6 +1517,7 @@ mod transfer_tests {
                 );
                 record_callback(&mut items, "Move", "locked-folder", cancel, true);
                 let mut outcome = ShellTransferOutcome {
+                    removed_sources: Vec::new(),
                     perform_hresult: other_failure,
                     abort_query: Ok(false),
                     counts: items.counts,
@@ -1561,6 +1600,7 @@ mod transfer_tests {
                     assert_eq!(items.details.len(), 2);
                     assert_eq!(items.omitted(), 0);
                     let outcome = ShellTransferOutcome {
+                        removed_sources: Vec::new(),
                         perform_hresult: COPYENGINE_USER_CANCELLED,
                         abort_query: Ok(true),
                         counts: items.counts,
@@ -1696,6 +1736,7 @@ mod transfer_tests {
         assert_eq!(items.details.len(), SHELL_ITEM_DETAIL_LIMIT);
         assert_eq!(items.omitted(), 6);
         let skipped = ShellTransferOutcome {
+            removed_sources: Vec::new(),
             perform_hresult: 0,
             abort_query: Ok(true),
             counts: ShellItemCounts {

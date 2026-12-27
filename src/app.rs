@@ -2,6 +2,9 @@
 #[path = "app/d2_action_tests.rs"]
 mod d2_action_tests;
 mod main_window_dialog;
+#[cfg(test)]
+#[path = "app/undo_path_moves_tests.rs"]
+mod undo_path_moves_tests;
 pub(crate) use crate::ai::final_pipeline::FinalAiStages;
 pub(crate) use main_window_dialog::{MainWindowDialogOpen, MainWindowDialogRequest};
 mod ai_failure_feedback;
@@ -833,7 +836,11 @@ pub(crate) mod page_edit_item_change;
 mod page_edit_non_grid_tests;
 mod page_edit_owner;
 mod page_edit_pivot;
+#[cfg(test)]
+#[path = "app/unreadable_edit_record_tests.rs"]
+mod unreadable_edit_record_tests;
 use page_edit_pivot::LocalPageEditSpreadPivot;
+mod item_rows;
 #[cfg(test)]
 mod page_edit_owner_tests;
 #[cfg(test)]
@@ -6363,20 +6370,31 @@ impl EditMaterializeRequest {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LocalAdjustLoadState {
+    Requested,
+    Unreadable,
+}
+
 pub(crate) enum EditMaterializePayload {
     LocalReady {
         layers: local_adjust_core::LocalAdjustmentLayers,
         image: egui::ColorImage,
     },
+    LocalUnreadable {
+        error: String,
+    },
     LocalInactive {
         layers: local_adjust_core::LocalAdjustmentLayers,
     },
     ConcealDisplayReady {
+        edit_error: Option<String>,
         image: egui::ColorImage,
         source_kind: &'static str,
         shape_count: usize,
     },
     ConcealDisplayEmpty {
+        edit_error: Option<String>,
         source: Arc<egui::ColorImage>,
         source_kind: &'static str,
     },
@@ -6395,6 +6413,11 @@ pub(crate) enum EditMaterializeResult {
     },
     Cancelled {
         request: EditMaterializeRequest,
+    },
+    UnreadableConceal {
+        request: EditMaterializeRequest,
+        error: String,
+        source: Arc<egui::ColorImage>,
     },
     Failed {
         request: EditMaterializeRequest,
@@ -6776,13 +6799,23 @@ fn run_local_materialize(
             let db = match crate::local_adjust_db::LocalAdjustDb::open_readonly(&path) {
                 Ok(db) => db,
                 Err(err) => {
-                    return EditMaterializeResult::Failed {
+                    return EditMaterializeResult::Ready {
                         request,
-                        error: format!("local adjust DB open failed: {err}"),
+                        payload: EditMaterializePayload::LocalUnreadable {
+                            error: format!("local adjust DB open failed: {err}"),
+                        },
                     };
                 }
             };
-            let json = db.get_layers_json(&page_key);
+            let json = match db.get_layers_json_checked(&page_key) {
+                Ok(json) => json,
+                Err(error) => {
+                    return EditMaterializeResult::Ready {
+                        request,
+                        payload: EditMaterializePayload::LocalUnreadable { error },
+                    };
+                }
+            };
             emit_edit_materialize_ms(
                 "db_read",
                 "local",
@@ -6818,8 +6851,8 @@ fn run_local_materialize(
                     ));
                     return EditMaterializeResult::Ready {
                         request,
-                        payload: EditMaterializePayload::LocalInactive {
-                            layers: local_adjust_core::LocalAdjustmentLayers::default(),
+                        payload: EditMaterializePayload::LocalUnreadable {
+                            error: err.to_string(),
                         },
                     };
                 }
@@ -6878,6 +6911,7 @@ fn run_conceal_materialize(
     if cancel.load(Ordering::Relaxed) {
         return EditMaterializeResult::Cancelled { request };
     }
+    let mut edit_error = None;
     let loaded = match mask_source {
         ConcealMaterializeMask::Memory {
             mut bitmap,
@@ -6904,16 +6938,9 @@ fn run_conceal_materialize(
         }
         ConcealMaterializeMask::Database { path, page_key } => {
             let db_t0 = std::time::Instant::now();
-            let db = match crate::conceal_db::ConcealDb::open_readonly(&path) {
-                Ok(db) => db,
-                Err(err) => {
-                    return EditMaterializeResult::Failed {
-                        request,
-                        error: format!("conceal DB open failed: {err}"),
-                    };
-                }
-            };
-            let raw = db.get_raw(&page_key);
+            let raw = crate::conceal_db::ConcealDb::open_readonly(&path)
+                .map_err(|error| format!("conceal DB open failed: {error}"))
+                .and_then(|db| db.get_raw_checked(&page_key));
             emit_edit_materialize_ms(
                 "db_read",
                 "conceal",
@@ -6921,20 +6948,42 @@ fn run_conceal_materialize(
                 request.input_seq,
                 db_t0,
             );
-            if let Some(raw) = raw {
-                let decode_t0 = std::time::Instant::now();
-                let decoded =
-                    crate::conceal_db::ConcealDb::materialize_raw(raw, w, h, Some(&cancel));
-                emit_edit_materialize_ms(
-                    "decode",
-                    "conceal_deflate_json",
-                    Some(&page_key),
-                    request.input_seq,
-                    decode_t0,
-                );
-                decoded
-            } else {
-                None
+            let decoded = match raw {
+                Ok(Some(raw)) => {
+                    let decode_t0 = std::time::Instant::now();
+                    let decoded = crate::conceal_db::ConcealDb::materialize_raw_for_display(
+                        raw,
+                        w,
+                        h,
+                        Some(&cancel),
+                    );
+                    emit_edit_materialize_ms(
+                        "decode",
+                        "conceal_deflate_json",
+                        Some(&page_key),
+                        request.input_seq,
+                        decode_t0,
+                    );
+                    decoded.map(|(mask, error)| {
+                        edit_error = error;
+                        Some(mask)
+                    })
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return EditMaterializeResult::Cancelled { request };
+            }
+            match decoded {
+                Ok(entry) => entry,
+                Err(error) => {
+                    return EditMaterializeResult::UnreadableConceal {
+                        request,
+                        error,
+                        source,
+                    };
+                }
             }
         }
     };
@@ -6950,6 +6999,13 @@ fn run_conceal_materialize(
             ..
         }
     ) {
+        if let Some(error) = edit_error {
+            return EditMaterializeResult::UnreadableConceal {
+                request,
+                error,
+                source,
+            };
+        }
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealEnter {
@@ -6964,6 +7020,7 @@ fn run_conceal_materialize(
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealDisplayEmpty {
+                edit_error,
                 source,
                 source_kind,
             },
@@ -6998,12 +7055,14 @@ fn run_conceal_materialize(
         payload: match image {
             Ok(image) if !Arc::ptr_eq(&image, &source) => {
                 EditMaterializePayload::ConcealDisplayReady {
+                    edit_error,
                     image: (*image).clone(),
                     source_kind,
                     shape_count: shapes.len(),
                 }
             }
             _ => EditMaterializePayload::ConcealDisplayEmpty {
+                edit_error,
                 source,
                 source_kind,
             },
@@ -7015,6 +7074,7 @@ fn edit_materialize_result_request(result: &EditMaterializeResult) -> EditMateri
     match result {
         EditMaterializeResult::Ready { request, .. }
         | EditMaterializeResult::Cancelled { request }
+        | EditMaterializeResult::UnreadableConceal { request, .. }
         | EditMaterializeResult::Failed { request, .. } => *request,
     }
 }
@@ -14811,6 +14871,7 @@ pub(crate) enum ExternalChangeCheck {
 ///   DB と Undo stack が乖離しない。
 #[derive(Debug, Clone)]
 pub(crate) struct PendingTagUndo {
+    pub path_events: Vec<std::sync::Arc<crate::undo_stack::UndoPathEvent>>,
     pub summary: String,
     /// 投入したジョブ数。`accumulated.len() + failures` がこの値に達したら確定する。
     pub expected_total: usize,
@@ -20640,6 +20701,7 @@ pub struct App {
     /// `local_adjust.db` の `page_path` exact lookup だけで復元し、サムネイルには
     /// 補正レイヤー結果自体を反映しない。
     pub(crate) local_adjust_pages: std::collections::HashSet<usize>,
+    pub(crate) local_adjust_load_states: std::collections::HashMap<String, LocalAdjustLoadState>,
     /// ページ個別の最後段 crop 設定: item_idx → CropSettings。
     pub(crate) export_crop_page_settings:
         std::collections::HashMap<usize, crate::export_crop::CropSettings>,
@@ -20762,7 +20824,7 @@ pub struct App {
     /// Exact-key owner for the prepared cross-folder page-edit generation. The idx maps above
     /// and below are projections of this snapshot only while it is present.
     pub(crate) page_edit_snapshot: Option<Box<page_edit_snapshot::PageEditSnapshot>>,
-    page_edit_reconcile_pending: Option<page_edit_snapshot::ReconcileStatus>,
+    pub(crate) page_edit_reconcile_pending: Option<page_edit_snapshot::ReconcileStatus>,
     /// 現フォルダでテキスト注釈 (comic) を持つページの item_idx 集合 (サムネイル「文」
     /// バッジ描画用)。フォルダロード時に comic_db.load_comic_keys から一括取得し、
     /// save_comic_objects で idx 単位にメンテナンスする (mask_pages と同形)。
@@ -23871,6 +23933,7 @@ impl App {
             favorite_view_writes: crate::favorite_view_state::FavoriteViewWriteDebounce::default(),
             favorite_view_store_writer: None,
             local_adjust_page_layers: std::collections::HashMap::new(),
+            local_adjust_load_states: Default::default(),
             local_adjust_pages: std::collections::HashSet::new(),
             export_crop_page_settings: std::collections::HashMap::new(),
             export_crop_pages: std::collections::HashSet::new(),
@@ -25722,7 +25785,7 @@ impl App {
     pub(crate) fn push_grid_item_pending(&mut self, item: GridItem) -> usize {
         self.close_page_overview();
         let idx = self.items.len();
-        self.items.push(item);
+        self.push_tail_item_row(item);
         self.thumbnails.push(ThumbnailState::Pending);
         self.viewer_navigation_caches.invalidate();
         self.invalidate_facet_name_cache();
@@ -38017,7 +38080,7 @@ impl App {
                     // soak test deterministic by injecting a one-off video item after
                     // the parent folder has already been loaded.
                     let idx = self.items.len();
-                    self.items.push(GridItem::Video(config.path.clone()));
+                    self.push_tail_item_row(GridItem::Video(config.path.clone()));
                     self.image_metas.push(None);
                     self.thumbnails.push(ThumbnailState::Pending);
                     self.bump_items_generation();
@@ -39477,7 +39540,6 @@ impl App {
                 .and_then(|idx| self.items.get(idx))
                 .map(GridItem::perf_key);
             self.save_departing_session_grid_positions();
-            self.clear_page_edit_state();
             self.bump_render_epoch_only();
             self.install_new_items(items, image_metas);
             self.items_are_tag_view = true;
@@ -50292,8 +50354,6 @@ impl App {
         self.retire_smart_folder_payloads([
             Box::new(previous_page_index) as smart_folder::RetiredSmartFolderPayload
         ]);
-        self.page_edit_snapshot = None;
-
         if let Some(inherited) = synthetic_inherited_view {
             // Publish the destination presentation in the new visible context, after saving
             // the departing position and before seeding/layout. A late frame-end reconcile
@@ -50484,7 +50544,12 @@ impl App {
         if !retained_physical_order {
             self.retire_folder_order_for_listing();
         }
-        self.install_new_items_inner(items, image_metas, !has_prepared_aggregate);
+        self.install_new_items_inner(
+            items,
+            image_metas,
+            !has_prepared_aggregate,
+            item_rows::RowPageEdits::Reset,
+        );
         self.spread_presentation_source = spread_presentation_source;
         if let SpreadPresentationSource::PhysicalDirectory { classification, .. }
         | SpreadPresentationSource::PhysicalListing { classification, .. } =
@@ -50743,6 +50808,7 @@ impl App {
         self.sns_split = None;
         self.sns_split_spread_ctx = None;
         self.local_adjust_page_layers.clear();
+        self.local_adjust_load_states.clear();
         self.local_adjust_pages.clear();
         self.export_crop_page_settings.clear();
         self.export_crop_pages.clear();
@@ -50912,6 +50978,9 @@ impl App {
                 .as_mut()
                 .and_then(|metadata| metadata.page_edits.take())
         });
+        if let Some((snapshot, _)) = prepared_page_edits.as_ref() {
+            self.adopt_read_page_edit_presence(snapshot);
+        }
         self.page_edit_snapshot = prepared_page_edits
             .as_mut()
             .map(|(snapshot, _)| Box::new(std::mem::take(snapshot)));
@@ -50928,6 +50997,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(params) = page_map.get(&key) {
+                            self.adjusted_page_keys.insert(key.clone());
                             self.adjustment_page_params.insert(idx, params.clone());
                         }
                     }
@@ -50953,6 +51023,7 @@ impl App {
         let local_adjust_t0 = std::time::Instant::now();
         if let Some(prepared) = prepared_subfolder.as_mut() {
             self.local_adjust_page_layers.clear();
+            self.local_adjust_load_states.clear();
             self.local_adjust_pages = std::mem::take(&mut prepared.local_adjust_pages);
             self.local_adjust_selected_layers.clear();
         } else {
@@ -50989,6 +51060,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(settings) = page_map.get(&key) {
+                            self.export_crop_page_keys.insert(key.clone());
                             self.export_crop_page_settings.insert(idx, *settings);
                             self.export_crop_pages.insert(idx);
                         }
@@ -51047,6 +51119,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if mask_keys.contains(&key) {
+                            self.mask_page_keys.insert(key.clone());
                             self.mask_pages.insert(idx);
                         }
                     }
@@ -51065,6 +51138,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if conceal_keys.contains(&key) {
+                            self.conceal_page_keys.insert(key.clone());
                             self.conceal_pages.insert(idx);
                         }
                     }
@@ -51083,6 +51157,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if comic_keys.contains(&key) {
+                            self.comic_page_keys.insert(key.clone());
                             self.comic_pages.insert(idx);
                         }
                     }
@@ -51102,6 +51177,9 @@ impl App {
             );
         }
         // visible_indices はアイテム設定後 (下の行) に再計算される
+
+        // The DB reads above replaced the values projected at the row boundary.
+        self.reproject_page_edit_owners();
 
         // ── カタログを開く + cache_map ロード + 削除掃除 ──
         let catalog_open_t0 = std::time::Instant::now();
@@ -51796,7 +51874,7 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
     ) {
         self.retire_folder_order_for_listing();
-        self.install_new_items_inner(items, image_metas, true);
+        self.install_new_items_inner(items, image_metas, true, item_rows::RowPageEdits::Reset);
     }
 
     /// Installs an asynchronously prepared aggregate without consulting container databases on
@@ -51808,41 +51886,13 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
         page_identity_index: Arc<file_type_resume::PreparedPageIdentityIndex>,
     ) {
-        if !matches!(recipe, book_materialization::ProjectionRecipe::OrdinaryList)
-            || !matches!(
-                self.top_level_grid_view.surface(),
-                top_level_grid_view::TopLevelGridSurface::Folder
-            )
-        {
-            self.retire_folder_order_for_listing();
-        }
-        // Only a same-document book reprojection retains direction evidence. Other
-        // aggregate owners (Search/Collection) keep their existing source retirement.
-        let retained_source = match (&recipe, &self.spread_presentation_source) {
-            (
-                book_materialization::ProjectionRecipe::Book(
-                    book_materialization::BookScope::Document(path),
-                ),
-                SpreadPresentationSource::Document { key, .. },
-            ) if crate::folder_tree::path_eq(path, key)
-                && self
-                    .current_folder
-                    .as_deref()
-                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, key)) =>
-            {
-                Some(self.spread_presentation_source.clone())
-            }
-            _ => None,
-        };
-        self.install_new_items_inner(items, image_metas, false);
-        if let Some(source) = retained_source {
-            self.spread_presentation_source = source;
-        }
-        self.projection_recipe = recipe;
-        let previous = std::mem::replace(&mut self.page_identity_index, page_identity_index);
-        self.retire_smart_folder_payloads([
-            Box::new(previous) as smart_folder::RetiredSmartFolderPayload
-        ]);
+        self.install_prepared_aggregate_items_with_page_edits(
+            recipe,
+            items,
+            image_metas,
+            page_identity_index,
+            item_rows::RowPageEdits::Reset,
+        );
     }
 
     fn install_new_items_inner(
@@ -51850,10 +51900,9 @@ impl App {
         items: Vec<GridItem>,
         image_metas: Vec<Option<(i64, i64)>>,
         refresh_container_metadata: bool,
+        edits: item_rows::RowPageEdits,
     ) {
         self.end_page_edit_tools_before_items_adoption("install_new_items", &items);
-        self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
-        self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         debug_assert_eq!(items.len(), image_metas.len());
         if matches!(
             self.top_level_grid_view.surface(),
@@ -51865,8 +51914,7 @@ impl App {
         if !self.navigation_scope.is_detached_physical() {
             self.cancel_content_identity_detection();
         }
-        self.persist_pending_view_trim_state();
-        self.items = items;
+        self.replace_item_rows(items, edits);
         self.spread_presentation_source = SpreadPresentationSource::Other;
         self.global_search.clear_projection_branches();
         self.tag_view_applied_times.clear();
@@ -51882,17 +51930,12 @@ impl App {
                 _ => ThumbnailState::Pending,
             })
             .collect();
-        self.bump_items_generation();
         self.invalidate_facet_name_cache();
         // 一覧全体の差し替えでは同じ index が別アイテムを指し得るため、クリック範囲選択の
         // 起点を失効させる。Ctrl+G streaming のように内容 identity で追従できる経路だけ、
         // 呼び出し側が旧 key を保存して新世代へ明示的に再マップする。
         self.grid_click_selection_anchor = None;
         self.view_trim_mode = false;
-        self.view_trim_page_apply_root_idx = None;
-        self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
-        self.view_trim_page_overrides.clear();
-        self.view_trim_dirty_page_overrides.clear();
         self.view_trim_save_pending = false;
         if let Some(pending) = self.details_meta_pending.take() {
             pending.cancel.store(true, Ordering::Relaxed);
@@ -54162,31 +54205,42 @@ impl App {
     pub(crate) fn clear_page_edit_state(&mut self) {
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
-        self.page_edit_reconcile_pending = None;
-        self.page_edit_snapshot = None;
-        self.adjustment_page_params.clear();
-        self.local_adjust_page_layers.clear();
-        self.local_adjust_pages.clear();
-        self.local_adjust_selected_layers.clear();
-        self.export_crop_page_settings.clear();
-        self.export_crop_pages.clear();
-        self.view_trim_page_apply_root_idx = None;
-        self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
         self.persist_pending_view_trim_state();
-        self.view_trim_page_overrides.clear();
-        self.view_trim_dirty_page_overrides.clear();
-        self.mask_pages.clear();
-        self.conceal_pages.clear();
-        self.comic_pages.clear();
-        // 進行中のスタンプ埋め込み worker は別フォルダ/別ページへ移ったので破棄 (R2-6)。
-        if let Some(p) = self.stamp_embed_pending.take() {
-            p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.discard_row_page_edits();
         self.reproject_page_edit_owners();
     }
 
     pub(crate) fn virtual_list_context_id(&self) -> ViewerContextId {
         self.projected_viewer_context_id()
+    }
+
+    // Called only as a read result is adopted into its accepted viewer/list projection.
+    // Legacy ZIP migration can introduce spellings missing from the startup rollup.
+    fn adopt_read_page_edit_presence(&mut self, snapshot: &page_edit_snapshot::PageEditSnapshot) {
+        if !snapshot
+            .stamp
+            .is_some_and(|stamp| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp))
+        {
+            return;
+        }
+        self.adjusted_page_keys
+            .extend(snapshot.adjustment.keys().cloned());
+        self.export_crop_page_keys
+            .extend(snapshot.export_crop.keys().cloned());
+        self.mask_page_keys.extend(snapshot.mask.iter().cloned());
+        self.conceal_page_keys
+            .extend(snapshot.conceal.iter().cloned());
+        self.comic_page_keys.extend(snapshot.comic.iter().cloned());
+        self.local_adjust_page_keys.extend(
+            snapshot
+                .local_adjust
+                .iter()
+                .filter(|key| {
+                    !snapshot.volatile_keys.contains(*key)
+                        && !self.local_adjust_write_pending.contains_key(*key)
+                })
+                .cloned(),
+        );
     }
 
     pub(crate) fn install_prepared_page_edits(
@@ -54201,6 +54255,7 @@ impl App {
             projection,
             ..
         } = prepared;
+        self.adopt_read_page_edit_presence(&snapshot);
         self.page_edit_snapshot = Some(Box::new(snapshot));
         self.adjustment_page_params = projection.adjustment;
         self.export_crop_page_settings = projection.export_crop;
@@ -54215,11 +54270,17 @@ impl App {
 
     /// Reconcile only the mounted bundle. Parked bundles retain their compact order and check
     /// the process-wide write stamp on remount; no database query runs on this thread.
-    fn poll_page_edit_reconciliation(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_page_edit_reconciliation(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
 
         const KEY_ORDER_ITEMS_PER_FRAME: usize = 2048;
         const KEY_ORDER_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
+
+        // An overlay drag keeps its draft in the values that adoption replaces. The read
+        // stays pending until the drag ends and is then checked against later writes.
+        if self.page_edit_reconcile_pending.is_some() && self.page_edit_overlay_drag_active() {
+            return;
+        }
 
         if matches!(
             self.page_edit_reconcile_pending,
@@ -54232,7 +54293,6 @@ impl App {
             };
             if self.virtual_list_context_id() != build.context_id
                 || self.items_generation != build.items_generation
-                || self.page_edit_revision != build.page_edit_revision
                 || self.items.len() != build.item_count
             {
                 return;
@@ -54261,6 +54321,8 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
+            // Only the row keys are read so far; an edit accepted meanwhile is read below.
+            build.page_edit_revision = self.page_edit_revision;
             self.spawn_virtual_page_edit_prepare_from_order(build);
             return;
         }
@@ -54276,7 +54338,8 @@ impl App {
         {
             let still_current = self.virtual_list_context_id() == *context_id
                 && self.items_generation == *items_generation
-                && self.page_edit_revision == *page_edit_revision;
+                && (self.page_edit_snapshot.is_none()
+                    || self.page_edit_revision == *page_edit_revision);
             let stamp = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
             // The writer guard repaints on completion, which resumes this retry.
             // Polling here would keep an idle view updating while a writer runs.
@@ -54298,7 +54361,7 @@ impl App {
                 return;
             }
             if self.page_edit_snapshot.is_none() {
-                self.prepare_page_edits_for_current_virtual_items_with_attempt(retry_attempt);
+                self.schedule_row_page_edit_prepare(retry_attempt, None);
                 return;
             }
             self.spawn_existing_page_edit_reconciliation(ctx, true, retry_attempt);
@@ -54307,10 +54370,12 @@ impl App {
         if let Some(page_edit_snapshot::ReconcileStatus::Running(pending)) =
             self.page_edit_reconcile_pending.as_ref()
         {
+            // An accepted edit makes the first read stale, but the list still has no snapshot
+            // to reconcile, so that read has to run again.
             let retry_initial = pending.order.is_none()
+                && self.page_edit_snapshot.is_none()
                 && self.virtual_list_context_id() == pending.context_id
-                && self.items_generation == pending.items_generation
-                && self.page_edit_revision == pending.page_edit_revision;
+                && self.items_generation == pending.items_generation;
             match pending.receiver.try_recv() {
                 Ok(Ok(Some(ready))) => {
                     let current = self.virtual_list_context_id() == pending.context_id
@@ -54358,7 +54423,7 @@ impl App {
                         return;
                     }
                     if retry_initial {
-                        self.prepare_page_edits_for_current_virtual_items();
+                        self.schedule_row_page_edit_prepare(0, None);
                         return;
                     }
                     ctx.request_repaint();
@@ -54366,7 +54431,7 @@ impl App {
                 Ok(Ok(None)) => {
                     self.page_edit_reconcile_pending = None;
                     if retry_initial {
-                        self.prepare_page_edits_for_current_virtual_items();
+                        self.schedule_row_page_edit_prepare(0, None);
                         return;
                     }
                     ctx.request_repaint();
@@ -54378,7 +54443,7 @@ impl App {
                     };
                     let current = self.virtual_list_context_id() == pending.context_id
                         && self.items_generation == pending.items_generation
-                        && self.page_edit_revision == pending.page_edit_revision;
+                        && (retry_initial || self.page_edit_revision == pending.page_edit_revision);
                     let started_stamp = pending.started_stamp;
                     let context_id = pending.context_id;
                     let items_generation = pending.items_generation;
@@ -54391,7 +54456,7 @@ impl App {
                             || now.completed_writes != started_stamp.completed_writes)
                     {
                         if retry_initial {
-                            self.prepare_page_edits_for_current_virtual_items();
+                            self.schedule_row_page_edit_prepare(0, None);
                         } else {
                             ctx.request_repaint();
                         }
@@ -54660,6 +54725,12 @@ impl App {
             }
         }
         current.stamp = Some(prepared.stamp);
+        // Only the reread keys are fresh. The rest of `current` can name keys that a
+        // sibling removed and this list's order cannot reconcile (e.g. search hits).
+        let mut read = prepared.snapshot;
+        read.stamp = Some(prepared.stamp);
+        read.volatile_keys = current.volatile_keys.clone();
+        self.adopt_read_page_edit_presence(&read);
         self.page_edit_snapshot = Some(current);
         for index in changed {
             self.bump_erase_mask_generation(index);
@@ -54671,32 +54742,12 @@ impl App {
     /// Rebuild an exact-key owner after a virtual list changes its index space without going
     /// through a Phase A/B install (Snapshot Lock and its saved-list return).
     fn prepare_page_edits_for_current_virtual_items(&mut self) {
-        self.prepare_page_edits_for_current_virtual_items_with_attempt(0);
-    }
-
-    fn prepare_page_edits_for_current_virtual_items_with_attempt(&mut self, retry_attempt: u8) {
         let overlay = self
             .page_edit_snapshot
             .as_ref()
             .map(|snapshot| snapshot.volatile_overlay());
         self.clear_page_edit_state();
-        // Only a fixed batch of GridItem keys is normalized per frame. The compact order is
-        // finalized and queried on a worker, without cloning the whole item list on the UI.
-        self.page_edit_reconcile_pending = Some(page_edit_snapshot::ReconcileStatus::Building(
-            page_edit_snapshot::ReconcileBuild {
-                context_id: self.virtual_list_context_id(),
-                items_generation: self.items_generation,
-                page_edit_revision: self.page_edit_revision,
-                item_count: self.items.len(),
-                builder: page_edit_snapshot::PageKeyOrderBuilder::new(),
-                overlay,
-                availability: page_edit_snapshot::PageEditAvailability::for_app(self),
-                retry_attempt,
-            },
-        ));
-        if let Some(ctx) = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.repaint_context() {
-            ctx.request_repaint();
-        }
+        self.schedule_row_page_edit_prepare(0, overlay);
     }
 
     fn spawn_virtual_page_edit_prepare_from_order(
@@ -54854,6 +54905,7 @@ impl App {
 
     fn hydrate_local_adjust_layer_keys_for_current_items(&mut self) {
         self.local_adjust_page_layers.clear();
+        self.local_adjust_load_states.clear();
         self.local_adjust_pages.clear();
         self.local_adjust_selected_layers.clear();
 
@@ -54878,6 +54930,9 @@ impl App {
 
         for (idx, key) in key_by_idx {
             if existing.contains(&key) {
+                if !self.local_adjust_write_pending.contains_key(&key) {
+                    self.local_adjust_page_keys.insert(key.clone());
+                }
                 self.local_adjust_pages.insert(idx);
             }
         }
@@ -54896,15 +54951,29 @@ impl App {
             self.local_adjust_selected_layers.remove(&idx);
             return false;
         };
-        let Some(layers) = self
+        let layers = match self
             .local_adjust_db
             .as_ref()
-            .and_then(|db| db.get_layers(&key))
-        else {
-            self.local_adjust_pages.remove(&idx);
-            self.local_adjust_selected_layers.remove(&idx);
-            Self::set_page_key_presence(&mut self.local_adjust_page_keys, &key, false);
-            return false;
+            .ok_or_else(|| "local adjust DB unavailable".to_owned())
+            .and_then(|db| db.get_layers_checked(&key))
+        {
+            Ok(Some(layers)) => {
+                self.local_adjust_load_states.remove(&key);
+                layers
+            }
+            Ok(None) => {
+                self.local_adjust_pages.remove(&idx);
+                self.local_adjust_selected_layers.remove(&idx);
+                Self::set_page_key_presence(&mut self.local_adjust_page_keys, &key, false);
+                return false;
+            }
+            Err(error) => {
+                crate::logger::log(format!("local_adjust: unreadable key={key}: {error}"));
+                self.local_adjust_pages.remove(&idx);
+                self.local_adjust_load_states
+                    .insert(key, LocalAdjustLoadState::Unreadable);
+                return false;
+            }
         };
 
         let loaded = !layers.is_empty();
@@ -54931,6 +55000,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(params) = page_map.get(&key) {
+                            self.adjusted_page_keys.insert(key.clone());
                             self.adjustment_page_params.insert(idx, params.clone());
                         }
                     }
@@ -54944,6 +55014,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(settings) = page_map.get(&key) {
+                            self.export_crop_page_keys.insert(key.clone());
                             self.export_crop_page_settings.insert(idx, *settings);
                             self.export_crop_pages.insert(idx);
                         }
@@ -54958,6 +55029,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if mask_keys.contains(&key) {
+                            self.mask_page_keys.insert(key.clone());
                             self.mask_pages.insert(idx);
                         }
                     }
@@ -54970,6 +55042,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if conceal_keys.contains(&key) {
+                            self.conceal_page_keys.insert(key.clone());
                             self.conceal_pages.insert(idx);
                         }
                     }
@@ -54982,12 +55055,15 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if comic_keys.contains(&key) {
+                            self.comic_page_keys.insert(key.clone());
                             self.comic_pages.insert(idx);
                         }
                     }
                 }
             }
         }
+        // Accepted writes take precedence over the DB presence read above.
+        self.reproject_page_edit_owners();
     }
 
     /// Apply ownership and true-close cleanup after choosing a surviving target.
@@ -55141,7 +55217,15 @@ impl App {
                 self.image_metas.remove(i);
             }
         }
+        // The snapshot names rows by position, so its order shifts with them.
+        if let Some(snapshot) = self.page_edit_snapshot.as_mut() {
+            snapshot.order = Arc::new(snapshot.order.without_indices(&sorted_asc));
+        }
         self.bump_items_generation();
+        // The first read named the rows before this removal, so it starts over.
+        if self.page_edit_snapshot.is_none() && self.page_edit_reconcile_pending.is_some() {
+            self.schedule_row_page_edit_prepare(0, None);
+        }
         self.adopt_book_composition_item_removal(composition_remap);
         self.remove_paths_from_subfolder_expansion_snapshot(&removed_snapshot_paths);
         self.remove_paths_from_smart_folder_snapshots(&removed_snapshot_paths);
@@ -57036,6 +57120,7 @@ impl App {
                 self.adjustment_page_params = page.adjustment_page_params;
                 self.local_adjust_pages = page.local_adjust_pages;
                 self.local_adjust_page_layers.clear();
+                self.local_adjust_load_states.clear();
                 self.local_adjust_selected_layers.clear();
                 self.export_crop_pages = page.export_crop_page_settings.keys().copied().collect();
                 self.export_crop_page_settings = page.export_crop_page_settings;
@@ -58222,7 +58307,11 @@ impl App {
             && self.adjustment_standard_drag_session.is_none()
         {
             self.rename_rehydrate_main_deferred = false;
+            let synchronous = self.page_edit_snapshot.is_none() && self.current_folder.is_some();
             self.rehydrate_mounted_context_after_rename();
+            if synchronous {
+                self.reproject_page_edit_owners();
+            }
         }
         if let Some(in_flight) = self.rename_migration_in_flight.take() {
             match in_flight {
@@ -58502,6 +58591,26 @@ impl App {
     /// mounted 文脈の per-page 編集 state (idx キー) と★/タグ表示キャッシュを DB から
     /// 再構築する。`rehydrate_page_edit_state_for_current_items` は移行後の DB を読むので
     /// 値は正しくなる。
+    pub(crate) fn rehydrate_main_after_viewer_mode_change(&mut self) {
+        if self.page_edit_snapshot.is_some() {
+            return;
+        }
+        let Some(folder) = self
+            .current_folder
+            .clone()
+            .filter(|path| !is_synthetic_view_path(path))
+        else {
+            return;
+        };
+        if self.adjustment_drag_session.is_some() || self.adjustment_standard_drag_session.is_some()
+        {
+            self.rename_rehydrate_main_deferred = true;
+        } else {
+            self.rehydrate_page_edit_state_for_current_items(&folder);
+            self.reproject_page_edit_owners();
+        }
+    }
+
     fn rehydrate_mounted_context_after_rename(&mut self) {
         let Some(folder) = self.current_folder.clone() else {
             return;
@@ -58887,6 +58996,7 @@ impl App {
         }
         self.apply_content_identity_store_mutations(store_mutations);
         let succeeded = pending.succeeded;
+        self.discard_undo_paths(&succeeded);
         let succeeded_scopes = pending
             .source_scopes
             .into_iter()
@@ -62338,6 +62448,20 @@ impl App {
         bookmark_migration_journal_id: Option<&str>,
         collection_tree_migration: Option<(&Path, &Path)>,
     ) {
+        let mut undo_moves: Vec<_> = mappings
+            .iter()
+            .map(|m| crate::undo_stack::UndoPathMove {
+                from: m.from.clone(),
+                to: m.to.clone(),
+            })
+            .collect();
+        if let Some((from, to)) = collection_tree_migration {
+            undo_moves.push(crate::undo_stack::UndoPathMove {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+            });
+        }
+        self.apply_undo_path_moves(&undo_moves);
         self.migrate_book_page_bookmarks(mappings, bookmark_migration_journal_id);
         // Capture the final filesystem map once; SQLite and snapshot publication
         // stay in the shift FIFO, before subsequent opens or maintenance.
@@ -62792,6 +62916,7 @@ impl App {
                 }
             }
             Ok(crate::books::BookOpResult::UndoAppend(result)) => {
+                self.discard_undo_paths(&result.succeeded);
                 let video_paths: Vec<_> = result
                     .succeeded
                     .iter()
@@ -62910,6 +63035,7 @@ impl App {
                 leftover,
                 metadata,
             }) => {
+                self.discard_undo_paths(std::slice::from_ref(&path));
                 self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
                 self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
                 self.adopt_book_store_summary(metadata);
@@ -85121,13 +85247,33 @@ impl App {
         false
     }
 
+    fn thumbnail_edit_preview_key(&self, idx: usize, explicit_key: Option<&str>) -> Option<String> {
+        if !self.settings.edit_preview_cache_enabled
+            || self.edit_preview_cache.is_none()
+            || matches!(self.items.get(idx), Some(GridItem::Audio(_)))
+        {
+            return None;
+        }
+        if let Some(key) = explicit_key {
+            return Some(key.to_owned());
+        }
+        let badges = self.grid_edit_badges(idx);
+        // 色調補正は thumb_adjust_tex で再現し、永続プレビューには含めない。
+        if badges.local_adjust || badges.mask || badges.conceal || badges.comic || badges.crop {
+            self.page_path_key(idx)
+        } else {
+            None
+        }
+    }
+
     fn attach_edit_preview_to_request(&mut self, req: &mut LoadRequest) {
         if self.attach_audio_thumbnail_source_to_request(req) {
             return;
         }
         req.relative_page_provenance = self.relative_page_provenance_for_idx(req.idx);
-        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
-            req.edit_preview_key = None;
+        req.edit_preview_key =
+            self.thumbnail_edit_preview_key(req.idx, req.edit_preview_key.as_deref());
+        if req.edit_preview_key.is_none() {
             req.edit_preview_validate_container = false;
             if let Some(key) = req.pinned_page_adjustment_key.as_ref() {
                 self.thumb_edit_preview_keys.insert(req.idx, key.clone());
@@ -85135,14 +85281,6 @@ impl App {
                 self.thumb_edit_preview_keys.remove(&req.idx);
             }
             return;
-        }
-        if req.edit_preview_key.is_none() {
-            let badges = self.grid_edit_badges(req.idx);
-            // 色調補正は既存の thumb_adjust_tex が安価に再現する。永続プレビューには
-            // source 解像度の edit-result + 注釈 + 最後段 crop だけを含める。
-            if badges.local_adjust || badges.mask || badges.conceal || badges.comic || badges.crop {
-                req.edit_preview_key = self.page_path_key(req.idx);
-            }
         }
         if let Some(key) = req
             .edit_preview_key
@@ -95541,14 +95679,14 @@ impl App {
             has_annotations,
             has_crop,
         };
-        // Do not resurrect previews from a context that has not adopted newly added edits.
+        // Do not resurrect previews from a context that has not adopted added or removed edits.
         if (self.comic_page_keys.contains(&item_key) && !self.comic_docs.contains_key(&item_key))
             || (self.local_adjust_page_keys.contains(&item_key)
-                && !self.local_adjust_pages.contains(&idx))
-            || (self.mask_page_keys.contains(&item_key) && !self.mask_pages.contains(&idx))
-            || (self.conceal_page_keys.contains(&item_key) && !self.conceal_pages.contains(&idx))
+                != self.local_adjust_pages.contains(&idx))
+            || (self.mask_page_keys.contains(&item_key) != self.mask_pages.contains(&idx))
+            || (self.conceal_page_keys.contains(&item_key) != self.conceal_pages.contains(&idx))
             || (self.export_crop_page_keys.contains(&item_key)
-                && !self.export_crop_pages.contains(&idx))
+                != self.export_crop_pages.contains(&idx))
         {
             return Some(EditPreviewCloseUpdate::Skip {
                 observation: EditPreviewCloseObservation {
@@ -95885,6 +96023,21 @@ impl App {
                 }
                 continue;
             }
+            let matching: Vec<usize> = matching
+                .into_iter()
+                .filter(|&idx| {
+                    // Direct pages must recheck their current edits. Only a parent inherits
+                    // an explicit key from the request that resolved its manual representative.
+                    let explicit_key = self
+                        .page_path_key(idx)
+                        .is_none()
+                        .then(|| self.thumb_edit_preview_keys.get(&idx).map(String::as_str))
+                        .flatten();
+                    self.thumbnail_edit_preview_key(idx, explicit_key)
+                        .as_deref()
+                        == Some(item_key.as_str())
+                })
+                .collect();
             let all_previews_loaded = matching.iter().all(|&idx| {
                 matches!(
                     self.thumbnails.get(idx),
@@ -96631,6 +96784,9 @@ impl App {
         idx: usize,
         layers: local_adjust_core::LocalAdjustmentLayers,
     ) {
+        if let Some(key) = self.page_path_key(idx) {
+            self.local_adjust_load_states.remove(&key);
+        }
         if layers.is_empty() {
             self.local_adjust_page_layers.remove(&idx);
             self.local_adjust_pages.remove(&idx);
@@ -97427,6 +97583,13 @@ impl App {
         {
             return;
         }
+        let document_requested = !self.local_adjust_page_layers.contains_key(&idx)
+            && self.page_path_key(idx).is_some_and(|key| {
+                matches!(
+                    self.local_adjust_load_states.get(&key),
+                    Some(LocalAdjustLoadState::Requested)
+                )
+            });
         let key = self.current_local_adjust_key(idx);
         let request = EditMaterializeRequest {
             items_generation: self.items_generation,
@@ -97475,20 +97638,22 @@ impl App {
         let Some(source) = self.current_local_adjust_source_pixels(idx) else {
             // Without source there is no new resize evidence. A current stage
             // or known inactive layers require no producer or original load.
-            if self.current_local_adjust_pixels(idx).is_some()
-                || self
-                    .local_adjust_page_layers
-                    .get(&idx)
-                    .is_some_and(|layers| {
-                        !layers
-                            .iter()
-                            .any(|layer| layer.enabled && layer.opacity > 0.0)
-                    })
+            if !document_requested
+                && (self.current_local_adjust_pixels(idx).is_some()
+                    || self
+                        .local_adjust_page_layers
+                        .get(&idx)
+                        .is_some_and(|layers| {
+                            !layers
+                                .iter()
+                                .any(|layer| layer.enabled && layer.opacity > 0.0)
+                        }))
             {
                 return;
             }
-            if self.exact_complete_final_composite_entry(idx).is_none()
-                && !self.has_retained_pdf_final_ai_for_current_params(idx)
+            if document_requested
+                || self.exact_complete_final_composite_entry(idx).is_none()
+                    && !self.has_retained_pdf_final_ai_for_current_params(idx)
             {
                 self.ensure_original_material_for_entry(idx, OriginalMaterialEntry::MaterialOnly);
             }
@@ -97514,7 +97679,10 @@ impl App {
         if loaded_layers_are_inactive && !masks_need_resize {
             return;
         }
-        if self.current_local_adjust_pixels(idx).is_some() && !masks_need_resize {
+        if !document_requested
+            && self.current_local_adjust_pixels(idx).is_some()
+            && !masks_need_resize
+        {
             return;
         }
         if masks_need_resize {
@@ -97772,8 +97940,68 @@ impl App {
             return false;
         }
 
+        let display_edit_error = match &result {
+            EditMaterializeResult::Ready {
+                payload:
+                    EditMaterializePayload::ConcealDisplayReady { edit_error, .. }
+                    | EditMaterializePayload::ConcealDisplayEmpty { edit_error, .. },
+                ..
+            } => edit_error.clone(),
+            _ => None,
+        };
+        if let Some(error) = &display_edit_error {
+            crate::logger::log(format!(
+                "conceal display edit rejected: idx={idx} error={error}"
+            ));
+            if matches!(
+                request.kind,
+                EditMaterializeKind::Conceal {
+                    purpose: ConcealMaterializePurpose::ResumeAfterDisplaySwitch { .. },
+                    ..
+                }
+            ) {
+                self.warn_unreadable_saved_edit("隠蔽加工", "モザイク", error);
+                ctx.request_repaint();
+            }
+        }
+        let unreadable = matches!(
+            &result,
+            EditMaterializeResult::Ready {
+                payload: EditMaterializePayload::LocalUnreadable { .. },
+                ..
+            }
+        );
+        let result = match result {
+            EditMaterializeResult::Ready {
+                request,
+                payload: EditMaterializePayload::LocalUnreadable { error },
+            } => {
+                crate::logger::log(format!("local_adjust: unreadable idx={idx}: {error}"));
+                if let Some(key) = self.page_path_key(idx) {
+                    self.local_adjust_load_states
+                        .insert(key, LocalAdjustLoadState::Unreadable);
+                }
+                EditMaterializeResult::Ready {
+                    request,
+                    payload: EditMaterializePayload::LocalInactive {
+                        layers: Default::default(),
+                    },
+                }
+            }
+            other => other,
+        };
+        if matches!(request.kind, EditMaterializeKind::Local { .. })
+            && let Some(key) = self.page_path_key(idx)
+            && (matches!(
+                self.local_adjust_load_states.get(&key),
+                Some(LocalAdjustLoadState::Requested)
+            ) || (!unreadable && matches!(&result, EditMaterializeResult::Ready { .. })))
+        {
+            self.local_adjust_load_states.remove(&key);
+        }
         let applied = match result {
             EditMaterializeResult::Ready { payload, .. } => match payload {
+                EditMaterializePayload::LocalUnreadable { .. } => unreachable!(),
                 EditMaterializePayload::LocalReady { layers, image } => {
                     let continuation = match request.kind {
                         EditMaterializeKind::Local { continuation, .. } => continuation,
@@ -97842,8 +98070,17 @@ impl App {
                         _ => return false,
                     };
                     let layers_empty = layers.is_empty();
-                    self.adopt_materialized_local_layers(idx, layers);
-                    if layers_empty && let Some(page_key) = self.page_path_key(idx) {
+                    if unreadable {
+                        // Keep durable presence (including the exact-key snapshot).
+                        // Only stop the display producer; an explicit reset may delete it.
+                        self.local_adjust_pages.remove(&idx);
+                    } else {
+                        self.adopt_materialized_local_layers(idx, layers);
+                    }
+                    if layers_empty
+                        && !unreadable
+                        && let Some(page_key) = self.page_path_key(idx)
+                    {
                         Self::set_page_key_presence(
                             &mut self.local_adjust_page_keys,
                             &page_key,
@@ -97877,6 +98114,7 @@ impl App {
                     image,
                     source_kind,
                     shape_count,
+                    edit_error: _,
                 } => {
                     let key = match request.kind {
                         EditMaterializeKind::Conceal { key, .. } => key,
@@ -97921,6 +98159,7 @@ impl App {
                 EditMaterializePayload::ConcealDisplayEmpty {
                     source,
                     source_kind,
+                    edit_error,
                 } => {
                     let key = match request.kind {
                         EditMaterializeKind::Conceal { key, .. } => key,
@@ -97929,7 +98168,9 @@ impl App {
                     let editing_this_idx = self.conceal_mode && self.fullscreen_idx == Some(idx);
                     if !editing_this_idx {
                         self.conceal_pages.remove(&idx);
-                        if let Some(page_key) = self.page_path_key(idx) {
+                        if edit_error.is_none()
+                            && let Some(page_key) = self.page_path_key(idx)
+                        {
                             Self::set_page_key_presence(
                                 &mut self.conceal_page_keys,
                                 &page_key,
@@ -97985,6 +98226,38 @@ impl App {
                 },
             },
             EditMaterializeResult::Cancelled { .. } => false,
+            EditMaterializeResult::UnreadableConceal { error, source, .. } => {
+                let mut display_applied = false;
+                if let EditMaterializeKind::Conceal { key, purpose } = request.kind {
+                    // A switch can join an existing display worker. Retire that failed
+                    // display too, while leaving the current tool and its draft untouched.
+                    if !purpose.entry_mask() {
+                        crate::logger::log(format!(
+                            "conceal display unreadable: idx={idx} error={error}"
+                        ));
+                        self.conceal_pages.remove(&idx);
+                        self.edit_result_cache.insert(
+                            key,
+                            EditResultEntry {
+                                display_basis: self.accept_current_producer_display_basis(
+                                    idx,
+                                    material_sampler_size(source.resolution()),
+                                    source.resolution(),
+                                    false,
+                                ),
+                                pixels: source,
+                                texture: None,
+                            },
+                        );
+                        display_applied = matches!(purpose, ConcealMaterializePurpose::Display);
+                    }
+                    if !matches!(purpose, ConcealMaterializePurpose::Display) {
+                        self.warn_unreadable_saved_edit("隠蔽加工", "モザイク", &error);
+                        ctx.request_repaint();
+                    }
+                }
+                display_applied
+            }
             EditMaterializeResult::Failed { error, .. } => {
                 crate::logger::log(format!(
                     "edit_materialize: worker failed idx={idx} error={error}"
@@ -97993,7 +98266,7 @@ impl App {
                 false
             }
         };
-        if applied {
+        if applied && display_edit_error.is_none() {
             if let EditMaterializeKind::Conceal {
                 purpose: ConcealMaterializePurpose::ResumeAfterDisplaySwitch { request },
                 ..
@@ -103512,6 +103785,78 @@ impl App {
     }
 
     // ── テキスト注釈 (comic) オーバーレイ (Inc 1、最前面 D1) ─────────────
+
+    /// Editing admission must distinguish an unreadable row from an absent one.
+    pub(crate) fn load_comic_doc_for_edit(&mut self, key: &str) -> bool {
+        let Some(db) = self.comic_db.as_ref() else {
+            return true;
+        };
+        match db.get_checked_strict(key) {
+            Err(error) => {
+                self.warn_unreadable_saved_edit("テキスト注釈", "注釈", &error);
+                false
+            }
+            Ok(Some(objects)) => {
+                if self.comic_docs.get(key).is_none_or(Vec::is_empty) {
+                    self.comic_docs.insert(key.to_owned(), objects);
+                }
+                true
+            }
+            Ok(None) => {
+                self.comic_docs.entry(key.to_owned()).or_default();
+                true
+            }
+        }
+    }
+
+    pub(crate) fn warn_unreadable_saved_edit(&mut self, kind: &str, reset_kind: &str, error: &str) {
+        crate::logger::log(format!("saved edit unreadable: kind={kind} error={error}"));
+        self.show_feedback_warning(format!(
+            "保存済みの{kind}を読み取れないため、編集を開始できません。作り直すときは、右クリックの「編集内容をリセット…」で{reset_kind}を消してください"
+        ));
+    }
+
+    /// Tool state is global; resolve its page in the foreground owner's payload.
+    ///
+    /// Only erase, conceal and text keep a private draft that would overwrite a bundle
+    /// when the tool closes. Local adjustment folds its draft before a bundle and, like
+    /// crop, receives the accepted value; SNS split owns no edit record.
+    pub(crate) fn foreground_edit_tool_page_key(&self) -> Option<String> {
+        if !(self.erase_mode || self.conceal_mode || self.text_mode) {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            let owner = self.foreground_viewer_context_id()?;
+            self.with_viewer_context_ref(owner, |context| {
+                crate::edit_source::page_key_for_grid_item(
+                    context.items().get(context.fullscreen_idx()?)?,
+                )
+            })
+            .flatten()
+        }
+        #[cfg(not(windows))]
+        {
+            self.fullscreen_idx.and_then(|idx| self.page_path_key(idx))
+        }
+    }
+
+    pub(crate) fn reject_edit_tool_page_targets<'a>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let Some(editing) = self.foreground_edit_tool_page_key() else {
+            return false;
+        };
+        if keys.into_iter().any(|key| key == editing) {
+            self.show_feedback_warning(
+                "編集中の画像が含まれています。編集ツールを閉じてから、もう一度お試しください"
+                    .to_owned(),
+            );
+            return true;
+        }
+        false
+    }
 
     /// 注釈ドキュメントを comic.db からメモリキャッシュ (`comic_docs`、page_path_key 別)
     /// へ遅延ロードする。1 キーにつき DB は 1 度だけ引き、以降はメモリ参照。no-row /

@@ -4,6 +4,151 @@
 
 use super::*;
 
+#[test]
+fn edit_preview_1334_removed_family_skips_stale_context() {
+    for family in [
+        RetentionEditFamily::Crop,
+        RetentionEditFamily::LocalAdjust,
+        RetentionEditFamily::Mask,
+        RetentionEditFamily::Conceal,
+    ] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let key = app.page_path_key(0).unwrap();
+        family.set_context(app, true);
+        family.set_global(app, &key, false);
+        assert!(
+            matches!(app.snapshot_edit_preview_close_update(0),
+            Some(crate::app::EditPreviewCloseUpdate::Skip { observation })
+                if observation.outcome == crate::app::EditPreviewCloseOutcome::SkipStaleContextEditingState),
+            "removed family must not Save: {family:?}"
+        );
+    }
+}
+
+#[test]
+fn edit_preview_1334_matching_family_still_saves() {
+    for family in [
+        RetentionEditFamily::Crop,
+        RetentionEditFamily::LocalAdjust,
+        RetentionEditFamily::Mask,
+        RetentionEditFamily::Conceal,
+    ] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let key = app.page_path_key(0).unwrap();
+        family.set_context(app, true);
+        family.set_global(app, &key, true);
+        assert!(
+            matches!(
+                app.snapshot_edit_preview_close_update(0),
+                Some(crate::app::EditPreviewCloseUpdate::Save { .. })
+            ),
+            "{family:?}"
+        );
+    }
+}
+
+fn edit_preview_1334_loaded(ctx: &egui::Context, preview: bool) -> ThumbnailState {
+    ThumbnailState::loaded_raster(
+        ctx.load_texture(
+            "1334",
+            egui::ColorImage::filled([4, 6], egui::Color32::WHITE),
+            Default::default(),
+        ),
+        crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+        preview,
+        6,
+        crate::source_coverage::SourceCoverage::FullSource,
+        Some((4, 6)),
+        None,
+    )
+}
+
+#[test]
+fn edit_preview_1334_unedited_raw_finishes_without_eviction() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    let key = app.page_path_key(0).unwrap();
+    app.thumbnails[0] = edit_preview_1334_loaded(&ctx, false);
+    app.edit_preview_refresh_pending.insert(
+        key.clone(),
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    );
+    app.reconcile_edit_preview_refreshes(&ctx);
+    assert!(!app.edit_preview_refresh_pending.contains_key(&key));
+    assert!(matches!(
+        app.thumbnails[0],
+        ThumbnailState::Loaded {
+            from_edit_preview: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn edit_preview_1334_edited_raw_reloads_until_preview_arrives() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    let key = app.page_path_key(0).unwrap();
+    app.mask_pages.insert(0);
+    app.mask_page_keys.insert(key.clone());
+    app.thumbnails[0] = edit_preview_1334_loaded(&ctx, false);
+    app.edit_preview_refresh_pending.insert(
+        key.clone(),
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    );
+    app.reconcile_edit_preview_refreshes(&ctx);
+    assert!(app.edit_preview_refresh_pending.contains_key(&key));
+    assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+    app.thumbnails[0] = edit_preview_1334_loaded(&ctx, true);
+    app.reconcile_edit_preview_refreshes(&ctx);
+    assert!(!app.edit_preview_refresh_pending.contains_key(&key));
+    assert!(matches!(
+        app.thumbnails[0],
+        ThumbnailState::Loaded {
+            from_edit_preview: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn edit_preview_1334_shared_key_waits_for_page_and_manual_parent() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    let key = app.page_path_key(0).unwrap();
+    app.items[1] = GridItem::Folder(app.current_folder.clone().unwrap());
+    // The request builder pins a manually selected parent's preview to its page key.
+    app.thumb_edit_preview_keys.insert(1, key.clone());
+    app.mask_pages.insert(0);
+    app.mask_page_keys.insert(key.clone());
+    assert_eq!(app.thumbnail_indices_for_edit_preview_key(&key), vec![0, 1]);
+    app.edit_preview_refresh_pending.insert(
+        key.clone(),
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    );
+    app.thumbnails[0] = edit_preview_1334_loaded(&ctx, true);
+    app.thumbnails[1] = edit_preview_1334_loaded(&ctx, false);
+    app.reconcile_edit_preview_refreshes(&ctx);
+    assert!(app.edit_preview_refresh_pending.contains_key(&key));
+    assert!(matches!(app.thumbnails[1], ThumbnailState::Evicted));
+    app.thumbnails[0] = edit_preview_1334_loaded(&ctx, true);
+    app.thumbnails[1] = edit_preview_1334_loaded(&ctx, true);
+    app.reconcile_edit_preview_refreshes(&ctx);
+    assert!(!app.edit_preview_refresh_pending.contains_key(&key));
+    assert!(app.thumbnails[..2].iter().all(|state| matches!(
+        state,
+        ThumbnailState::Loaded {
+            from_edit_preview: true,
+            ..
+        }
+    )));
+}
+
 #[derive(Clone, Copy, Debug)]
 enum RetentionEditFamily {
     LocalAdjust,
@@ -86,9 +231,11 @@ fn edit_preview_retention_global_family_missing_from_context_skips_without_touch
                 match family {
                     RetentionEditFamily::Mask => {
                         app.conceal_pages.insert(0);
+                        app.conceal_page_keys.insert(key.clone());
                     }
                     _ => {
                         app.mask_pages.insert(0);
+                        app.mask_page_keys.insert(key.clone());
                     }
                 }
             }
@@ -131,9 +278,10 @@ fn edit_preview_retention_global_family_missing_from_context_skips_without_touch
             assert!(
                 matches!(
                     app.snapshot_edit_preview_close_update(0),
-                    Some(crate::app::EditPreviewCloseUpdate::Save { .. })
+                    Some(crate::app::EditPreviewCloseUpdate::Skip { observation })
+                        if observation.outcome == crate::app::EditPreviewCloseOutcome::SkipStaleContextEditingState
                 ),
-                "context-only family must Save before global bookkeeping catches up: {family:?}"
+                "removed family must Skip until the context adopts deletion: {family:?}"
             );
         }
     }
@@ -325,6 +473,7 @@ fn edit_preview_retention_imported_unloaded_comic_never_saves_annotationless_pre
     let app = &mut env.app;
     let key = app.page_path_key(0).unwrap();
     app.mask_pages.insert(0);
+    app.mask_page_keys.insert(app.page_path_key(0).unwrap());
     app.comic_docs.insert(key.clone(), Vec::new());
     app.cache_current_edit_preview_if_ready();
     assert!(retention_preview_exists(app, &key));
@@ -382,6 +531,7 @@ fn edit_preview_retention_explicit_empty_comic_document_can_save_other_edits() {
     let app = &mut env.app;
     let key = app.page_path_key(0).unwrap();
     app.mask_pages.insert(0);
+    app.mask_page_keys.insert(app.page_path_key(0).unwrap());
     app.save_comic_objects(0, &key, &[]);
     assert_eq!(app.comic_docs.get(&key), Some(&Vec::new()));
     // The shared rollup may still advertise the former annotation; a loaded
@@ -779,6 +929,7 @@ pub(super) fn retention_spread_fixture() -> crate::app::tests::phase_c_support::
 
 fn retention_seed_partner_edit(app: &mut App) -> String {
     app.mask_pages.insert(1);
+    app.mask_page_keys.insert(app.page_path_key(1).unwrap());
     let edit_key = app.current_edit_result_key(1);
     app.edit_result_cache.insert(
         edit_key,
@@ -900,6 +1051,8 @@ fn edit_preview_retention_legacy_crop_with_canonical_dimensions_matches_export_w
         };
         app.export_crop_page_settings.insert(0, settings);
         app.export_crop_pages.insert(0);
+        app.export_crop_page_keys
+            .insert(app.page_path_key(0).unwrap());
         let db_before = app.export_crop_db.as_ref().unwrap().get(&key);
         app.edit_result_cache.insert(
             app.current_edit_result_key(0),
@@ -941,6 +1094,8 @@ fn edit_preview_retention_legacy_crop_with_unknown_dimensions_stays_unbaked() {
     };
     app.export_crop_page_settings.insert(0, settings);
     app.export_crop_pages.insert(0);
+    app.export_crop_page_keys
+        .insert(app.page_path_key(0).unwrap());
     // Only the edited result is resident; early raster dimensions are not a crop basis here.
     app.fs_cache.remove(&0);
     app.fs_early_dims.insert(0, [4, 6]);
@@ -1078,6 +1233,7 @@ fn edit_preview_retention_g4_close_collapsed_tool_saves_both_pages() {
     let app = &mut env.app;
     let partner_key = retention_seed_partner_edit(app);
     app.mask_pages.insert(0);
+    app.mask_page_keys.insert(app.page_path_key(0).unwrap());
     let anchor_key = app.page_path_key(0).unwrap();
     app.enter_text_mode(0);
     assert!(app.text_mode);
@@ -1104,6 +1260,9 @@ fn edit_preview_retention_g5_temporary_context_uses_only_its_own_pivots() {
         mounted.image_metas = vec![Some((1, 5)); 6];
         for idx in 0..6 {
             mounted.mask_pages.insert(idx);
+            mounted
+                .mask_page_keys
+                .insert(mounted.page_path_key(idx).unwrap());
             mounted.edit_result_cache.insert(
                 mounted.current_edit_result_key(idx),
                 crate::app::EditResultEntry::raster(
@@ -1214,6 +1373,9 @@ fn edit_preview_retention_g6_fold_retires_pending_page_result_before_completed_p
             ),
         ]),
     );
+    // The memory-only setter is for a page whose saved layers already registered this key.
+    app.local_adjust_page_keys
+        .insert(app.page_path_key(1).unwrap());
     app.local_adjust_mode = true;
     app.local_adjust_selected_shape = Some(0);
     app.local_adjust_mask_edit_target = crate::app::LocalAdjustMaskEditTarget::Base;
@@ -1230,6 +1392,7 @@ fn edit_preview_retention_g6_fold_retires_pending_page_result_before_completed_p
             navigation_anchor_idx: 0,
         });
     app.mask_pages.insert(0);
+    app.mask_page_keys.insert(app.page_path_key(0).unwrap());
     let partner_key = app.page_path_key(0).unwrap();
     app.edit_result_cache.insert(
         app.current_edit_result_key(0),
@@ -1351,4 +1514,265 @@ fn edit_preview_retention_h_unedited_or_nonresident_partner_keeps_shared_preview
             );
         }
     }
+}
+
+#[test]
+fn edit_preview_1334_migrated_zip_hydration_can_save_all_families() {
+    edit_preview_1334_migrated_zip_adoption(false);
+}
+
+#[test]
+fn edit_preview_1334_migrated_zip_worker_projection_can_save_all_families() {
+    edit_preview_1334_migrated_zip_adoption(true);
+}
+
+fn edit_preview_1334_migrated_zip_adoption(worker_projection: bool) {
+    for family in [
+        RetentionEditFamily::LocalAdjust,
+        RetentionEditFamily::Mask,
+        RetentionEditFamily::Conceal,
+        RetentionEditFamily::Crop,
+    ] {
+        let mut env = retention_spread_fixture();
+        let data_dir = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        let zip = data_dir.join("legacy.zip");
+        let old_name = "\u{f4}\u{b7}\u{fb}{\u{ee}\u{3a9}.png";
+        let new_name = "\u{65e5}\u{672c}\u{8a9e}.png";
+        let old = crate::adjustment_db::zip_entry_key(&zip, old_name);
+        let new = crate::adjustment_db::zip_entry_key(&zip, new_name);
+        match family {
+            RetentionEditFamily::LocalAdjust => app
+                .local_adjust_db
+                .as_ref()
+                .unwrap()
+                .set_layers(
+                    &old,
+                    &[local_adjust_core::LocalAdjustmentLayer::new(
+                        "layer",
+                        local_adjust_core::LocalMask::Full,
+                        local_adjust_core::LocalEffect::None,
+                    )],
+                )
+                .unwrap(),
+            RetentionEditFamily::Mask => app
+                .mask_db
+                .as_ref()
+                .unwrap()
+                .set(&old, &[true; 24], &[], 4, 6)
+                .unwrap(),
+            RetentionEditFamily::Conceal => app
+                .conceal_db
+                .as_ref()
+                .unwrap()
+                .set(&old, &[true; 24], &[], 4, 6)
+                .unwrap(),
+            RetentionEditFamily::Crop => app
+                .export_crop_db
+                .as_ref()
+                .unwrap()
+                .set(
+                    &old,
+                    crate::export_crop::CropSettings {
+                        rect: crate::export_crop::CropRect {
+                            min_x: 1.0,
+                            min_y: 1.0,
+                            max_x: 3.0,
+                            max_y: 5.0,
+                        },
+                        aspect_mode: crate::export_crop::CropAspectMode::Free,
+                        source_size: Some([4, 6]),
+                    },
+                )
+                .unwrap(),
+        }
+        family.set_global(app, &old, true);
+        let objects = vec![comic_core::AnnotationObject::new_text(
+            1,
+            (0.0, 0.0),
+            comic_core::TextBlock::default(),
+        )];
+        app.comic_db.as_ref().unwrap().set(&old, &objects).unwrap();
+        app.comic_page_keys.insert(old.clone());
+        app.adjustment_db
+            .as_ref()
+            .unwrap()
+            .set_page_params(&old, &crate::adjustment::AdjustParams::default())
+            .unwrap();
+        app.adjusted_page_keys.insert(old.clone());
+        assert_eq!(
+            crate::zip_key_migration::run_migration_at(
+                &data_dir,
+                &zip,
+                &[(old_name.into(), new_name.into())]
+            ),
+            3
+        );
+        app.items[0] = GridItem::ZipImage {
+            zip_path: zip.clone(),
+            entry_name: new_name.into(),
+        };
+        if worker_projection {
+            let prepared =
+                crate::app::page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+                    &app.items,
+                    crate::app::page_edit_snapshot::PageEditAvailability::for_app(app),
+                    &AtomicBool::new(false),
+                )
+                .unwrap()
+                .unwrap();
+            app.install_prepared_page_edits(prepared);
+        } else {
+            app.rehydrate_page_edit_state_for_current_items(&zip);
+        }
+        let global = match family {
+            RetentionEditFamily::LocalAdjust => &app.local_adjust_page_keys,
+            RetentionEditFamily::Mask => &app.mask_page_keys,
+            RetentionEditFamily::Conceal => &app.conceal_page_keys,
+            RetentionEditFamily::Crop => &app.export_crop_page_keys,
+        };
+        assert!(global.contains(&old), "adoption must only add keys");
+        assert!(global.contains(&new), "migrated presence: {family:?}");
+        assert!(app.comic_page_keys.contains(&new));
+        assert!(app.adjusted_page_keys.contains(&new));
+        app.comic_docs.insert(new.clone(), objects);
+        app.edit_result_cache.insert(
+            app.current_edit_result_key(0),
+            crate::app::EditResultEntry::raster(
+                Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE)),
+                None,
+            ),
+        );
+        assert!(
+            matches!(
+                app.snapshot_edit_preview_close_update(0),
+                Some(crate::app::EditPreviewCloseUpdate::Save { .. })
+            ),
+            "{family:?}"
+        );
+        // Another viewer deletes the shared presence while this one keeps its old projection.
+        #[cfg(windows)]
+        {
+            let items = app.items.clone();
+            let sibling = app.build_window_context_for_test(1334, |mounted| {
+                mounted.items = items;
+            });
+            app.with_viewer_context(sibling, |mounted| family.set_global(mounted, &new, false))
+                .unwrap();
+        }
+        #[cfg(not(windows))]
+        family.set_global(app, &new, false);
+        assert!(matches!(app.snapshot_edit_preview_close_update(0),
+            Some(crate::app::EditPreviewCloseUpdate::Skip { observation })
+            if observation.outcome == crate::app::EditPreviewCloseOutcome::SkipStaleContextEditingState));
+    }
+}
+
+#[test]
+fn edit_preview_1334_stale_worker_read_does_not_restore_deleted_presence() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let key = app.page_path_key(0).unwrap();
+    app.mask_db
+        .as_ref()
+        .unwrap()
+        .set(&key, &[true; 24], &[], 4, 6)
+        .unwrap();
+    let prepared = crate::app::page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+        &app.items,
+        crate::app::page_edit_snapshot::PageEditAvailability::for_app(app),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap();
+    app.delete_mask_with_sidecar(0);
+    // The caller normally rejects this stamp; even direct adoption must not publish presence.
+    app.install_prepared_page_edits(prepared);
+    assert!(!app.mask_page_keys.contains(&key));
+}
+
+#[test]
+fn edit_preview_1334_volatile_local_read_does_not_publish_draft_presence() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let key = app.page_path_key(0).unwrap();
+    let mut prepared = crate::app::page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+        &app.items,
+        crate::app::page_edit_snapshot::PageEditAvailability::for_app(app),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap();
+    prepared.snapshot.local_adjust.insert(key.clone());
+    prepared.snapshot.volatile_keys.insert(key.clone());
+    prepared.projection = prepared.snapshot.project(&app.items);
+    app.install_prepared_page_edits(prepared);
+    assert!(app.local_adjust_pages.contains(&0));
+    assert!(!app.local_adjust_page_keys.contains(&key));
+}
+
+#[test]
+fn edit_preview_1334_pending_local_deletion_is_not_undone_by_db_presence() {
+    for worker_projection in [false, true] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let key = app.page_path_key(0).unwrap();
+        app.local_adjust_db
+            .as_ref()
+            .unwrap()
+            .set_layers(
+                &key,
+                &[local_adjust_core::LocalAdjustmentLayer::new(
+                    "old",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                )],
+            )
+            .unwrap();
+        let prepared = crate::app::page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+            &app.items,
+            crate::app::page_edit_snapshot::PageEditAvailability::for_app(app),
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        let target = app.page_adjustment_target_for_idx(0).unwrap();
+        app.local_adjust_write_pending.insert(
+            key.clone(),
+            crate::app::LocalAdjustWritePending {
+                generation: 1,
+                origin: crate::app::LocalAdjustWriteOrigin {
+                    context: app.projected_viewer_context_id(),
+                    target,
+                    revision: 1,
+                },
+                layers: Default::default(),
+            },
+        );
+        if worker_projection {
+            app.install_prepared_page_edits(prepared);
+        } else {
+            app.hydrate_local_adjust_layer_keys_for_current_items();
+        }
+        assert!(!app.local_adjust_page_keys.contains(&key));
+    }
+}
+
+#[test]
+fn edit_preview_1334_key_delta_does_not_restore_unread_deleted_presence() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let prepared = crate::app::page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+        &app.items,
+        crate::app::page_edit_snapshot::PageEditAvailability::for_app(app),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap();
+    // A streamed search list can retain a key outside its order after a sibling deletes it.
+    let mut stale = crate::app::page_edit_snapshot::PageEditSnapshot::default();
+    stale.mask.insert("c:/deleted-by-sibling.png".into());
+    app.page_edit_snapshot = Some(Box::new(stale));
+    app.apply_page_edit_key_delta(prepared, &[]);
+    assert!(!app.mask_page_keys.contains("c:/deleted-by-sibling.png"));
 }

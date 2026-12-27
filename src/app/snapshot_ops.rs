@@ -1234,7 +1234,7 @@ impl App {
         // Reconcile before removing the tail so the old player still has its exact
         // identity. The consumed Direct owner cannot dispatch a competing reload.
         let viewer_swap = self.prepare_snapshot_viewer_index_swap("direct-to-fixed", &membership);
-        self.items.truncate(parent_len);
+        self.truncate_item_rows(parent_len);
         self.thumbnails.truncate(parent_len);
         self.image_metas.truncate(parent_len);
         self.page_identity_index = direct.saved_page_identity_index;
@@ -1435,7 +1435,8 @@ impl App {
         );
         let saved_folder_order = self.capture_snapshot_folder_order();
         self.retire_folder_order_for_listing();
-        let saved_items = std::mem::replace(&mut self.items, captured_items_grid);
+        let saved_items =
+            self.replace_item_rows(captured_items_grid, super::item_rows::RowPageEdits::Reset);
         let saved_thumbnails = std::mem::replace(&mut self.thumbnails, captured_thumbnails);
         let saved_image_metas = std::mem::replace(&mut self.image_metas, captured_image_metas);
         let saved_visible_indices =
@@ -1512,7 +1513,6 @@ impl App {
         // items を差し替えたので、旧 ThumbMsg / pending / keep_set / idx-keyed cache が
         // 新 idx に着地して「サムネが化ける/消える」事故を防ぐ。`invalidate_idx_state_and_queues`
         // は thumbnails 自体は触らないので、上で入れ替えた captured_thumbnails は維持される。
-        self.bump_items_generation();
         self.invalidate_idx_state_and_queues();
         self.invalidate_snapshot_details_index_state();
         self.begin_extracted_result_view();
@@ -1862,7 +1862,7 @@ impl App {
                 .checked_add(1)
                 .expect("folder order revision exhausted");
             self.folder_order = folder_order;
-            self.items = snap.saved_items;
+            self.replace_item_rows(snap.saved_items, super::item_rows::RowPageEdits::Reset);
             self.page_identity_index = snap.saved_page_identity_index;
             self.projection_recipe = snap.saved_projection_recipe;
             self.spread_presentation_source =
@@ -1881,7 +1881,6 @@ impl App {
             // items を saved に戻したので、snapshot 中に走った ThumbMsg / pending が
             // 新 idx 配置に着地して壊さないよう invalidate。merged_thumbnails は
             // invalidate 後も保持される (= thumbnails 自体は invalidate 対象外)。
-            self.bump_items_generation();
             if let Some(folder) = self.current_folder.clone() {
                 let projection_key = self.current_folder_projection_key(&folder);
                 if let Some(observation) = self
@@ -2086,7 +2085,7 @@ impl App {
         // items 入れ替え (= 保存したサムネ付き state を復帰)
         self.grid_scroll.renew_session();
         self.retire_folder_order_for_listing();
-        self.items = list_items;
+        self.replace_item_rows(list_items, super::item_rows::RowPageEdits::Reset);
         self.page_identity_index = list_identity_index;
         self.projection_recipe = list_recipe;
         self.spread_presentation_source = spread_presentation_source;
@@ -2108,7 +2107,6 @@ impl App {
         self.grid_scroll.clear_edge();
         self.move_grid_cursor(None, crate::app::GridCursorIntent::Automatic);
         // items_generation bump + invalidate (= Codex P1-1)
-        self.bump_items_generation();
         self.invalidate_idx_state_and_queues();
         self.reconcile_restored_cover_thumbnails();
         self.invalidate_snapshot_details_index_state();

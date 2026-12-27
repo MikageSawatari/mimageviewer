@@ -143,6 +143,259 @@ pub enum UndoEntry {
     },
 }
 
+/// One simultaneous filesystem identity move. Paths retain their original spelling.
+#[derive(Debug, Clone)]
+pub struct UndoPathMove {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+#[derive(Debug)]
+struct UndoPathDestination {
+    key: String,
+    spelling: PathBuf,
+}
+
+/// Prepared once per operation and shared with all pending tag transactions.
+#[derive(Debug)]
+pub(crate) struct UndoPathEvent {
+    sources: std::collections::HashMap<String, Option<UndoPathDestination>>,
+    destinations: std::collections::HashSet<String>,
+}
+
+impl UndoPathEvent {
+    /// Ancestor lookup never yields a trailing separator, so stored roots drop theirs.
+    fn without_trailing_separator(path: &std::path::Path) -> PathBuf {
+        path.to_str().map_or_else(
+            || path.to_path_buf(),
+            |text| PathBuf::from(text.trim_end_matches(['/', '\\'])),
+        )
+    }
+
+    pub(crate) fn moves(moves: &[UndoPathMove]) -> Self {
+        let mut sources = std::collections::HashMap::with_capacity(moves.len());
+        let mut destinations = std::collections::HashSet::with_capacity(moves.len());
+        for m in moves {
+            let spelling = Self::without_trailing_separator(&m.to);
+            let key = crate::path_key::normalize_keep_drive(&spelling);
+            destinations.insert(key.clone());
+            sources.insert(
+                crate::path_key::normalize_keep_drive(&Self::without_trailing_separator(&m.from)),
+                Some(UndoPathDestination { key, spelling }),
+            );
+        }
+        Self {
+            sources,
+            destinations,
+        }
+    }
+
+    pub(crate) fn discard(paths: &[PathBuf]) -> Self {
+        Self {
+            sources: paths
+                .iter()
+                .map(|p| {
+                    let path = Self::without_trailing_separator(p);
+                    (crate::path_key::normalize_keep_drive(&path), None)
+                })
+                .collect(),
+            destinations: Default::default(),
+        }
+    }
+
+    /// Exact, then progressively shorter slash / virtual-container ancestors.
+    fn ancestors(key: &str) -> impl Iterator<Item = &str> {
+        std::iter::once(key).chain(key.char_indices().rev().filter_map(move |(i, c)| {
+            (c == '/' || key[i..].starts_with("::")).then_some(&key[..i])
+        }))
+    }
+
+    fn rewrite(&self, value: &str, key_output: bool) -> Option<String> {
+        let key = crate::path_key::normalize_keep_drive(std::path::Path::new(value));
+        if let Some((prefix, destination)) =
+            Self::ancestors(&key).find_map(|prefix| self.sources.get(prefix).map(|d| (prefix, d)))
+        {
+            let destination = destination.as_ref()?;
+            let suffix = &key[prefix.len()..];
+            if key_output {
+                return Some(format!("{}{suffix}", destination.key));
+            }
+            // Count the normalized suffix backwards. Each original character is
+            // visited once, even when Unicode lowercase expands its byte length.
+            let mut remaining = suffix.len();
+            let mut end = value.len();
+            for (i, c) in value.char_indices().rev() {
+                if remaining == 0 {
+                    break;
+                }
+                remaining =
+                    remaining.checked_sub(c.to_lowercase().map(char::len_utf8).sum::<usize>())?;
+                end = i;
+            }
+            if remaining != 0 {
+                return None;
+            }
+            return Some(format!(
+                "{}{}",
+                destination.spelling.to_str()?,
+                &value[end..]
+            ));
+        }
+        if Self::ancestors(&key).any(|p| self.destinations.contains(p)) {
+            None
+        } else {
+            Some(value.to_owned())
+        }
+    }
+
+    fn affects_path(&self, path: &std::path::Path) -> bool {
+        let key = crate::path_key::normalize_keep_drive(path);
+        Self::ancestors(&key).any(|p| self.sources.contains_key(p) || self.destinations.contains(p))
+    }
+
+    /// Join only the physical name; Path::join on verbatim Windows paths must
+    /// never normalize separators belonging to an archive entry.
+    fn sidecar_path(folder: &std::path::Path, rel: &str) -> PathBuf {
+        let (physical, tail) = rel
+            .split_once("::")
+            .map_or((rel, None), |(p, t)| (p, Some(t)));
+        let physical = folder.join(physical);
+        if let Some(tail) = tail {
+            let mut full = physical.into_os_string();
+            full.push("::");
+            full.push(tail);
+            PathBuf::from(full)
+        } else {
+            physical
+        }
+    }
+
+    fn path(&self, path: &mut PathBuf) -> Option<()> {
+        if !self.affects_path(path) {
+            return Some(());
+        }
+        *path = PathBuf::from(self.rewrite(path.to_str()?, false)?);
+        Some(())
+    }
+
+    fn target(&self, target: &mut crate::app::PageAdjustmentTarget) -> Option<()> {
+        if !self.affects_path(std::path::Path::new(&target.page_key))
+            && !target
+                .location_path
+                .as_ref()
+                .is_some_and(|p| self.affects_path(p))
+            && !target
+                .sidecar_coords
+                .as_ref()
+                .is_some_and(|(folder, rel)| self.affects_path(&Self::sidecar_path(folder, rel)))
+        {
+            return Some(());
+        }
+        let key = self.rewrite(&target.page_key, true)?;
+        // Also inspect physical coordinates: they preserve spelling and can change
+        // even for a case-only rename whose normalized key is unchanged.
+        let mut changed = key != target.page_key
+            || Self::ancestors(&target.page_key).any(|p| self.sources.contains_key(p));
+        target.page_key = key;
+        if let Some(path) = &mut target.location_path {
+            let old = path.clone();
+            self.path(path)?;
+            changed |= old != *path;
+        }
+        if let Some((folder, rel)) = &mut target.sidecar_coords {
+            // App::sidecar_coords stores the physical file/container's parent and
+            // basename, followed by ::entry (or ::page_N) for virtual pages.
+            let full = Self::sidecar_path(folder, rel);
+            let rewritten = self.rewrite(full.to_str()?, false)?;
+            let (physical, suffix) = rewritten
+                .split_once("::")
+                .map_or((rewritten.as_str(), None), |(p, tail)| (p, Some(tail)));
+            let physical = std::path::Path::new(physical);
+            let new_folder = physical.parent()?.to_path_buf();
+            let name = crate::sidecar::real_file_rel_key(physical)?;
+            let new_rel = suffix.map_or(name.clone(), |tail| format!("{name}::{tail}"));
+            changed |= *folder != new_folder || *rel != new_rel;
+            *folder = new_folder;
+            *rel = new_rel;
+        }
+        if changed {
+            target.idx_hint = crate::app::PageIndexHint::Unresolved;
+        }
+        Some(())
+    }
+
+    pub(crate) fn apply(&self, entry: &mut UndoEntry) {
+        match entry {
+            UndoEntry::Rating {
+                changes, origin, ..
+            } => {
+                changes.retain_mut(|c| {
+                    let update = || -> Option<RatingChange> {
+                        let mut c = c.clone();
+                        c.path_key = self.rewrite(&c.path_key, true)?;
+                        self.path(&mut c.source_path)?;
+                        if let Some(meta) = &mut c.meta {
+                            for value in [&mut meta.source_path, &mut meta.zipdir_representative] {
+                                if let Some(path) = value {
+                                    *path = self.rewrite(path, false)?;
+                                }
+                            }
+                        }
+                        if let Some(path) = &mut c.xmp_target {
+                            self.path(path)?;
+                        }
+                        Some(c)
+                    };
+                    if let Some(updated) = update() {
+                        *c = updated;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if let Some(origin) = origin {
+                    use crate::rating_membership::RatingOriginTarget;
+                    match &mut origin.target {
+                        RatingOriginTarget::Grid(key) | RatingOriginTarget::Viewer { key, .. } => {
+                            if let Some(new) = self.rewrite(key, true) {
+                                *key = new;
+                            } else {
+                                origin.target = RatingOriginTarget::ValueOnly;
+                            }
+                        }
+                        RatingOriginTarget::ValueOnly => {}
+                    }
+                }
+            }
+            UndoEntry::Tag { changes, .. } => {
+                changes.retain_mut(|c| {
+                    let old = c.path.clone();
+                    if self.path(&mut c.path).is_none() {
+                        return false;
+                    }
+                    if old != c.path && c.tag_sidecar.is_some() {
+                        if let Some(target) =
+                            crate::tag_write_worker::sidecar_target_for_real_file(&c.path)
+                        {
+                            c.tag_sidecar = Some(target);
+                        } else {
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
+            UndoEntry::Adjustment { changes, .. } => changes.retain_mut(|c| match &mut c.scope {
+                AdjustUndoScope::PageKey(target) => self.target(target).is_some(),
+                _ => true,
+            }),
+            UndoEntry::LocalAdjustment { changes, .. } => {
+                changes.retain_mut(|c| self.target(&mut c.target).is_some())
+            }
+        }
+    }
+}
+
 impl UndoEntry {
     pub fn summary(&self) -> &str {
         match self {
@@ -334,6 +587,23 @@ impl UndoStack {
         );
     }
 
+    pub fn apply_path_moves(&mut self, moves: &[UndoPathMove]) {
+        self.apply_path_event(&UndoPathEvent::moves(moves));
+    }
+
+    pub fn discard_paths(&mut self, paths: &[PathBuf]) {
+        self.apply_path_event(&UndoPathEvent::discard(paths));
+    }
+
+    pub(crate) fn apply_path_event(&mut self, event: &UndoPathEvent) {
+        for stack in [&mut self.undo, &mut self.redo] {
+            for entry in stack.iter_mut() {
+                event.apply(entry);
+            }
+            stack.retain(UndoEntry::is_meaningful);
+        }
+    }
+
     pub fn undo_len(&self) -> usize {
         self.undo.len()
     }
@@ -397,6 +667,364 @@ mod tests {
             }],
             summary: "tag".into(),
         }
+    }
+
+    fn path_move(from: &str, to: &str) -> UndoPathMove {
+        UndoPathMove {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    fn path_entries(path: &str) -> Vec<UndoEntry> {
+        let mut target = page_target(&path.to_lowercase(), 7);
+        target.location_path = Some(path.into());
+        target.sidecar_coords = Some((
+            std::path::Path::new(path).parent().unwrap().into(),
+            crate::sidecar::real_file_rel_key(std::path::Path::new(path)).unwrap(),
+        ));
+        vec![
+            rating_entry(path, 1, 4),
+            tag_entry(path, vec!["#before"], vec!["#after"]),
+            adjust_entry(
+                AdjustUndoScope::PageKey(target.clone()),
+                None,
+                Some(AdjustParams::default()),
+            ),
+            UndoEntry::LocalAdjustment {
+                changes: vec![LocalAdjustmentChange {
+                    target,
+                    before: Default::default(),
+                    after: Default::default(),
+                }],
+                summary: "local".into(),
+            },
+        ]
+    }
+
+    fn assert_entry_path(entry: &UndoEntry, path: &str) {
+        match entry {
+            UndoEntry::Rating { changes, .. } => {
+                assert_eq!(changes[0].path_key, path.to_lowercase());
+                assert_eq!(changes[0].source_path, PathBuf::from(path));
+            }
+            UndoEntry::Tag { changes, .. } => assert_eq!(changes[0].path, PathBuf::from(path)),
+            UndoEntry::Adjustment { changes, .. } => {
+                let AdjustUndoScope::PageKey(target) = &changes[0].scope else {
+                    panic!()
+                };
+                assert_eq!(target.page_key, path.to_lowercase());
+                assert_eq!(target.location_path, Some(path.into()));
+                assert_eq!(target.idx_hint, crate::app::PageIndexHint::Unresolved);
+            }
+            UndoEntry::LocalAdjustment { changes, .. } => {
+                assert_eq!(changes[0].target.page_key, path.to_lowercase());
+                assert_eq!(
+                    changes[0].target.idx_hint,
+                    crate::app::PageIndexHint::Unresolved
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn undo_path_moves_1353_large_simultaneous_map_and_unicode_suffix() {
+        let moves: Vec<_> = (0..9999)
+            .map(|i| {
+                path_move(
+                    &format!("C:/Book/{i:04}.jpg"),
+                    &format!("C:/Book/{:04}.jpg", 9998 - i),
+                )
+            })
+            .collect();
+        let changes = (0..9999)
+            .map(|i| TagChange {
+                path: format!("C:/Book/{i:04}.jpg").into(),
+                tag_sidecar: None,
+                before: vec![i.to_string()],
+                after: vec![],
+            })
+            .collect();
+        let mut stack = UndoStack::new();
+        stack.push(UndoEntry::Tag {
+            changes,
+            summary: "large".into(),
+        });
+        stack.apply_path_moves(&moves);
+        let UndoEntry::Tag { changes, .. } = stack.peek_undo().unwrap() else {
+            panic!()
+        };
+        assert_eq!(changes.len(), 9999);
+        for (i, change) in changes.iter().enumerate() {
+            assert_eq!(
+                change.path,
+                PathBuf::from(format!("C:/Book/{:04}.jpg", 9998 - i))
+            );
+            assert_eq!(change.before, vec![i.to_string()]);
+        }
+        let event = UndoPathEvent::moves(&[path_move("C:/Old", "D:/New")]);
+        assert_eq!(
+            event.rewrite("C:/Old/\u{130}/Mixed.JPG", false).unwrap(),
+            "D:/New/\u{130}/Mixed.JPG"
+        );
+    }
+
+    #[test]
+    fn undo_path_moves_1353_sequential_all_kinds_both_stacks() {
+        let mut stack = UndoStack::new();
+        for entry in path_entries("C:/pics/A.jpg") {
+            stack.push_undo_from_redo(entry.clone());
+            stack.push_redo(entry);
+        }
+        stack.apply_path_moves(&[path_move("C:/pics/A.jpg", "C:/pics/C.jpg")]);
+        stack.apply_path_moves(&[path_move("C:/pics/B.jpg", "C:/pics/A.jpg")]);
+        for entry in stack.undo.iter().chain(stack.redo.iter()) {
+            assert_entry_path(entry, "C:/pics/C.jpg");
+        }
+        assert_eq!((stack.undo_len(), stack.redo_len()), (4, 4));
+    }
+
+    #[test]
+    fn undo_path_moves_1353_swap_is_simultaneous_and_order_independent() {
+        for reverse in [false, true] {
+            let mut stack = UndoStack::new();
+            stack.push(tag_entry("C:/A.jpg", vec![], vec!["#a"]));
+            stack.push_redo(tag_entry("C:/B.jpg", vec![], vec!["#b"]));
+            let mut moves = vec![
+                path_move("C:/A.jpg", "C:/B.jpg"),
+                path_move("C:/B.jpg", "C:/A.jpg"),
+            ];
+            if reverse {
+                moves.reverse();
+            }
+            stack.apply_path_moves(&moves);
+            assert_entry_path(stack.peek_undo().unwrap(), "C:/B.jpg");
+            assert_entry_path(stack.peek_redo().unwrap(), "C:/A.jpg");
+        }
+    }
+
+    #[test]
+    fn undo_path_moves_1353_tree_archive_boundary_longest_and_spelling() {
+        let event = UndoPathEvent::moves(&[
+            path_move("C:/foo", "C:/renamed"),
+            path_move("C:/foo/Book.zip", "D:/special.zip"),
+        ]);
+        assert_eq!(
+            event.rewrite("C:/foo/Mixed/File.JPG", false).unwrap(),
+            "C:/renamed/Mixed/File.JPG"
+        );
+        assert_eq!(
+            event
+                .rewrite("C:/foo/Book.zip::Dir/Page.JPG", false)
+                .unwrap(),
+            "D:/special.zip::Dir/Page.JPG"
+        );
+        assert_eq!(
+            event.rewrite("C:/foobar/Page.JPG", false).unwrap(),
+            "C:/foobar/Page.JPG"
+        );
+    }
+
+    #[test]
+    fn undo_path_moves_1353_trailing_separators_match_children() {
+        let event = UndoPathEvent::moves(&[path_move("C:\\Old\\", "D:\\New\\")]);
+        assert_eq!(
+            event.rewrite("C:\\Old\\A.jpg", false).unwrap(),
+            "D:\\New\\A.jpg"
+        );
+        assert_eq!(event.rewrite("c:/old/a.jpg", true).unwrap(), "d:/new/a.jpg");
+        assert!(event.rewrite("D:\\New\\B.jpg", false).is_none());
+        let event = UndoPathEvent::discard(&["C:\\Old\\".into()]);
+        assert!(event.rewrite("C:\\Old\\A.jpg", false).is_none());
+    }
+
+    #[test]
+    fn undo_path_moves_1353_destination_collision_retains_other_changes() {
+        let mut stack = UndoStack::new();
+        let mut entry = tag_entry("C:/destination/a.jpg", vec![], vec!["#stale"]);
+        if let UndoEntry::Tag { changes, .. } = &mut entry {
+            changes.push(TagChange {
+                path: "C:/other.jpg".into(),
+                tag_sidecar: None,
+                before: vec![],
+                after: vec![],
+            });
+        }
+        stack.push(entry);
+        stack.push_redo(rating_entry("C:/destination/a.jpg", 1, 2));
+        stack.apply_path_moves(&[path_move("C:/source", "C:/destination")]);
+        assert_entry_path(stack.peek_undo().unwrap(), "C:/other.jpg");
+        assert!(!stack.can_redo());
+    }
+
+    #[test]
+    fn undo_path_moves_1353_case_only_preserves_entries_and_sidecars() {
+        let mut stack = UndoStack::new();
+        for entry in path_entries("C:/pics/Page.JPG") {
+            stack.push(entry);
+        }
+        stack.apply_path_moves(&[path_move("C:/pics/Page.JPG", "C:/pics/PAGE.jpg")]);
+        assert_eq!(stack.undo_len(), 4);
+        for entry in &stack.undo {
+            assert_entry_path(entry, "C:/pics/PAGE.jpg");
+        }
+        let UndoEntry::Adjustment { changes, .. } = &stack.undo[2] else {
+            panic!()
+        };
+        let AdjustUndoScope::PageKey(target) = &changes[0].scope else {
+            panic!()
+        };
+        assert_eq!(
+            target.sidecar_coords,
+            Some(("C:/pics".into(), "page.jpg".into()))
+        );
+    }
+
+    #[test]
+    fn undo_path_moves_1353_delete_prunes_only_matching_changes() {
+        let mut stack = UndoStack::new();
+        for path in [
+            "C:/foo/Page.jpg",
+            "C:/foo.zip::Page.jpg",
+            "C:/foobar/Page.jpg",
+        ] {
+            stack.push(tag_entry(path, vec![], vec!["#tag"]));
+        }
+        stack.push_redo(rating_entry("C:/foo.zip::Page.jpg", 1, 3));
+        stack.discard_paths(&["C:/foo".into(), "C:/foo.zip".into()]);
+        assert_eq!(stack.undo_len(), 1);
+        assert_entry_path(stack.peek_undo().unwrap(), "C:/foobar/Page.jpg");
+        assert!(!stack.can_redo());
+    }
+
+    #[test]
+    fn undo_path_moves_1353_rating_metadata_xmp_origin_and_tag_sidecar() {
+        use crate::rating_membership::{RatingOrigin, RatingOriginTarget};
+        for viewer in [false, true] {
+            let mut stack = UndoStack::new();
+            let mut meta =
+                crate::rating_db::RatingMeta::new(crate::rating_db::RatingItemKind::Image);
+            meta.source_path = Some("C:/Old/Mixed.JPG".into());
+            let origin_key = "c:/old/mixed.jpg".to_owned();
+            stack.push(UndoEntry::Rating {
+                changes: vec![RatingChange {
+                    path_key: origin_key.clone(),
+                    source_path: "C:/Old/Mixed.JPG".into(),
+                    meta: Some(meta),
+                    xmp_target: Some("C:/Old/Mixed.JPG".into()),
+                    before: 1,
+                    after: 4,
+                }],
+                origin: Some(RatingOrigin {
+                    owner: 1,
+                    listing_identity: "list".into(),
+                    target: if viewer {
+                        RatingOriginTarget::Viewer {
+                            key: origin_key,
+                            presentation: crate::app::ViewerPresentation::Fullscreen,
+                        }
+                    } else {
+                        RatingOriginTarget::Grid(origin_key)
+                    },
+                }),
+                summary: "rating".into(),
+            });
+            stack.apply_path_moves(&[path_move("C:/Old", "D:/New")]);
+            let UndoEntry::Rating {
+                changes, origin, ..
+            } = stack.peek_undo().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(changes[0].source_path, PathBuf::from("D:/New/Mixed.JPG"));
+            assert_eq!(
+                changes[0].meta.as_ref().unwrap().source_path.as_deref(),
+                Some("D:/New/Mixed.JPG")
+            );
+            assert_eq!(changes[0].xmp_target, Some("D:/New/Mixed.JPG".into()));
+            assert_eq!(
+                origin.as_ref().unwrap().target.key().unwrap(),
+                "d:/new/mixed.jpg"
+            );
+        }
+        let mut stack = UndoStack::new();
+        stack.push(UndoEntry::Tag {
+            changes: vec![TagChange {
+                path: "C:/Old/Mixed.JPG".into(),
+                tag_sidecar: crate::tag_write_worker::sidecar_target_for_real_file(
+                    std::path::Path::new("C:/Old/Mixed.JPG"),
+                ),
+                before: vec![],
+                after: vec!["#tag".into()],
+            }],
+            summary: "tag".into(),
+        });
+        stack.apply_path_moves(&[path_move("C:/Old/Mixed.JPG", "D:/New/Other.JPG")]);
+        let UndoEntry::Tag { changes, .. } = stack.peek_undo().unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            changes[0].tag_sidecar,
+            crate::tag_write_worker::sidecar_target_for_real_file(std::path::Path::new(
+                "D:/New/Other.JPG"
+            ))
+        );
+    }
+
+    #[test]
+    fn undo_path_moves_1353_destination_prunes_all_kinds_preserves_other_scopes() {
+        let mut stack = UndoStack::new();
+        for entry in path_entries("C:/destination/Page.jpg") {
+            stack.push(entry);
+        }
+        stack.push(adjust_entry(
+            AdjustUndoScope::Global,
+            None,
+            Some(Default::default()),
+        ));
+        stack.push(adjust_entry(
+            AdjustUndoScope::Favorite(uuid::Uuid::nil()),
+            None,
+            Some(Default::default()),
+        ));
+        stack.push(adjust_entry(
+            AdjustUndoScope::Page(5),
+            None,
+            Some(Default::default()),
+        ));
+        stack.apply_path_moves(&[path_move("C:/source", "C:/destination")]);
+        assert_eq!(stack.undo_len(), 3);
+        assert!(
+            stack
+                .undo
+                .iter()
+                .all(|entry| matches!(entry, UndoEntry::Adjustment { .. }))
+        );
+    }
+
+    #[test]
+    fn undo_path_moves_1353_virtual_sidecar_and_unbuildable_target() {
+        let mut stack = UndoStack::new();
+        let mut target = page_target("c:/foo/book.zip::dir/page.jpg", 1);
+        target.sidecar_coords = Some(("C:/foo".into(), "book.zip::dir/page.jpg".into()));
+        stack.push(adjust_entry(
+            AdjustUndoScope::PageKey(target),
+            None,
+            Some(Default::default()),
+        ));
+        stack.apply_path_moves(&[path_move("C:/foo/book.zip", "D:/new/Book.zip")]);
+        let UndoEntry::Adjustment { changes, .. } = stack.peek_undo().unwrap() else {
+            panic!()
+        };
+        let AdjustUndoScope::PageKey(target) = &changes[0].scope else {
+            panic!()
+        };
+        assert_eq!(
+            target.sidecar_coords,
+            Some(("D:/new".into(), "book.zip::dir/page.jpg".into()))
+        );
+        stack.apply_path_moves(&[path_move("D:/new/Book.zip", "")]);
+        assert!(!stack.can_undo());
     }
 
     #[test]
