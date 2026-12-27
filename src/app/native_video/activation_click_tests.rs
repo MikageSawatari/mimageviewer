@@ -1734,6 +1734,15 @@ fn spent_press_1335_parked_pending_restore_double_then_unpaired_press() {
             assert!(active.native_video_source_swap_pending.is_none());
             let idx = active.fullscreen_idx.unwrap();
             let before = active.fs_video_player(idx).unwrap().intent_playing();
+            // The same spent sequence also survives completion of the pending
+            // output transfer, when a real player can now toggle playback.
+            deliver(active, &ctx, left_press(true));
+            assert!(active.native_video_pointer_down.is_none());
+            deliver(active, &ctx, button(NativeVideoMouseButton::Left, false));
+            assert_eq!(
+                active.fs_video_player(idx).unwrap().intent_playing(),
+                before
+            );
             assert_eq!(
                 active.native_video_primary_press_use,
                 NativeVideoPrimaryPressUse::Spent

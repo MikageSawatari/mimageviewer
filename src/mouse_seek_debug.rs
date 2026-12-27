@@ -825,12 +825,33 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn menu_dismiss_1335_only_mouse_button_receipts_carry_os_message_time() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetMessageTime, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, WM_APP,
+        };
+
+        // Own a real queued message on this test thread; do not depend on a
+        // fresh worker thread's initial GetMessageTime value (which may be 0).
+        const TEST_MESSAGE: u32 = WM_APP + 1335;
+        let mut message = MSG::default();
+        unsafe {
+            let _ = PeekMessageW(&mut message, None, TEST_MESSAGE, TEST_MESSAGE, PM_NOREMOVE);
+            PostThreadMessageW(GetCurrentThreadId(), TEST_MESSAGE, WPARAM(0), LPARAM(0)).unwrap();
+            assert!(
+                PeekMessageW(&mut message, None, TEST_MESSAGE, TEST_MESSAGE, PM_REMOVE).as_bool()
+            );
+        }
+        assert_eq!(message.message, TEST_MESSAGE);
+        let os_time = unsafe { GetMessageTime() as u32 };
+        assert_ne!(
+            os_time, 0,
+            "the retrieved message must provide a nonzero OS timestamp"
+        );
+        assert_eq!(os_time, message.time);
         let source = NativeVideoWindowSource::Presenter;
         let button = win32_mouse_button_receipt(source, 0x1234, 0x0201, 0);
-        assert_eq!(
-            button.mouse_button_message_time,
-            Some(unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() as u32 })
-        );
+        assert_eq!(button.mouse_button_message_time, Some(os_time));
         for receipt in [
             win32_key_receipt(source, 0x1234, 0x0100),
             win32_mouse_cleanup_receipt(source, 0x1234, 0x0215),

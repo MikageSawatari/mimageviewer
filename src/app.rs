@@ -5834,6 +5834,12 @@ impl NativeVideoPrimaryPressUse {
                     ticks.opened,
                     ticks.closed,
                 ));
+                // An older queued press is ordinary input, but must not erase
+                // the interval needed by the later menu-closing press. Signed
+                // wrapping differences order nearby OS ticks across u32 wrap.
+                if !spent && time.is_some_and(|time| (time.wrapping_sub(ticks.opened) as i32) < 0) {
+                    return false;
+                }
                 spent
             }
             Self::Spent => press.double_click,
