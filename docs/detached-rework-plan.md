@@ -1464,6 +1464,23 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+2026-12-26 §1.1325: 波形の ScrollArea ID の交代を検出して既存の中央寄せを 1 回使う修正は波形の側だけで済み、detached の述語・viewport・窓の寿命・placement・F12 の経路に触れていない。Sol / xhigh の独立レビューは ACCEPT で、症状パッチではなく原因への直しという点にも同意した (関連テスト成功、実機未確認)。
+
+### 2026-12-26: §1.1219 編集プレビューの保存・取り込み時の所有境界
+
+App 共通の編集ツール pivot は投影 context が所有するときだけ参照し、ローカル補正の pivot は
+context 所有のまま、見開き両ページを手放す境界で保存する。取り込みで増えた編集のプレビューだけを
+commit worker の ACK 前に削除し、通知を既存の mount 巡回で保持中の全 context へ適用する。
+adjusted の追加は全 context の通常ページ・固定代表の既存補正失効へ渡す。対象限定通知は
+鍵集合と各 context の一覧・代表キーを一度ずつ照合し、退去とキュー除外をまとめる。
+保存対象は保持レイアウト／読み取り専用構成から求め、DB 読み書きを起こさない。
+context の要求世代・取消・channel、
+viewport・foreground の所有権は変えない。症状を隠す reset や再描画ではなく、保存対象の欠落と
+永続共有キャッシュの不必要な全削除を所有境界で直す設計。保存時は、App 共通の編集の有無にある種類を
+その context が知らなければ Skip し、取り込み前の窓が古い絵を書き戻さない。mount・foreground・通知は増やさない。
+ClaudeCode の設計、Codex の実装。関連テストは成功、独立レビュー (Astra) の指摘は対応したか別項目 (§1.1321・§1.1327) へ分け、実機は未確認。
+残る経路は §1.1327。
+
 ### 2026-12-26: §1.1317 native 動画中のマウス・リング移動の取り出し漏れ
 
 `dispatch_native_backdrop_navigation` で App 全体が持つ `mouse_ring_nav` を毎回一度取り出し、
@@ -10629,3 +10646,13 @@ MainWindow / Viewer(context) の所有者を保持し、favorite_picker_valid �
 registry の2か所、reset_detached_pause_foreground_modes と park_detached_context_as_live_media からの終了呼び出し、専用 end 関数を全撤去。content reset は無条件初期化に戻す。pending fork 中の projected_viewer_context_id 問い合わせは追加しない。
 SessionEnded はパッド有効時の本当の切断で全消去、設定で無効の毎フレーム通知ではパッド専用選択だけ消去。sidecarの既存全終了は維持する。
 待機・fork・retire は選択あり/なしで製品経路を通す試験を記述。独立レビューは「ACCEPT 不可」(P2 2 件)、2 件とも v6.6.0 と同じ動きのため見送り (詳細は input-assignment-unify-1212-plan.md の D3、残る絵は §1.1284)。コンパイルと関連試験は成功 (サブ PC の t1212c13・t1212c14)、実機は未実施。時間窓・retry・追加repaintによる対症処置はない。
+
+### 2026-12-26: §1.1318 動画の左右の欄をストリップの上で終える
+
+共有動画 overlay の `side_panel_rects` が、左右の描画・クリック・ホイール・HUD入力範囲・見本との重なり・左固定解除後の保持に使う短い矩形を返す。高さは解決済み `VideoSeekGeometry::strip_layout.rect.height()` から取り、前フレームの下HUD可視性に依存しない。固定中の素材待ちも予約を数え、最低高さ (左240 / 右260pt) を優先する。
+ホバー維持だけは `side_panel_hover_sustain_rects` を使う。v6.6.0と同じく、通常バー高だけを除いた左右の欄矩形を `panel_hover_sustain_px` で広げ、欄からストリップへ動かす間の表示を保つ。この範囲は描画・クリック・ホイール・HUD入力範囲には使わない。
+ホバー開始と現在章の帯は `side_panel_bottom_inset` を使う。章の帯の上端は `native_panel_top()` を下限とし、入り切らなければストリップとの重なりを許す。通常バーの220pt帯・タッチ・固定の規則は変えず、欄なしでは低い窓でも従来の範囲で隠れる。
+音声・タイル・移動プレビューでは欄の高さからストリップ高を除かない。欄の確保幅、シークバー行を隠す設定での素材待ち、見本の扱い、低い窓で必要な §1.1253 の層の規則は維持する。
+ストリップが下バーを保つ案は、低い窓で下バーが隠れなくなるため採らなかった。
+detachedの述語・viewport・窓の寿命・placementには触れず、新しい状態・設定・待機・repaintは追加しない。独立レビュー (gpt-6.3-astra) は、この変更が症状パッチではなく構造的修正であることに合意した (2026-12-26)。
+回帰はv6.6.0の維持範囲の数値照合、native MouseMoveによる左右の欄から高いストリップへの移動、640×360・上バーのみ固定のY77/100/139での終了、見本有無でのクリック・ホイールの行き先、既定144ptの220pt境界、章の帯の実描画位置を対象とする。関連テスト1,940件が成功し、維持の範囲を短い欄に替えると対応する3件が落ちる。既存の画像2件と、低い窓で層の重なりを検証する `scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route` は維持する。実機未確認。

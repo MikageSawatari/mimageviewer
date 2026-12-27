@@ -72,6 +72,46 @@ fn succeed(app: &mut App, request: book_shelf::BookOrderWriteForTest, ctx: &egui
     app.poll_book_op_pending(ctx);
 }
 
+#[test]
+fn section1348_shelf_order_moves_exact_dot_name_and_persists_it_unchanged() {
+    let mut app = setup_app_for_test();
+    let root = app.tmp.path().join("dot-shelf-order");
+    for name in [".旅行", "other", "旅行"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("sentinel.txt"), name.as_bytes()).unwrap();
+    }
+    app.settings.book_root = Some(root.clone());
+    app.book_shelf.snapshot = Some(crate::book_order::read_snapshot(&root).unwrap());
+    let writes = app.book_order_writes_for_test();
+    let ctx = egui::Context::default();
+    app.move_book_order(".旅行", 1, &ctx);
+    assert_eq!(names(&app), ["other", ".旅行", "旅行"]);
+    let request = writes.try_recv().expect("accepted exact-name order change");
+    assert_eq!(request.policy, manual(&["other", ".旅行", "旅行"]));
+    let result = crate::book_order::write_order(&root, &request.token, &request.policy);
+    assert!(result.is_ok());
+    request
+        .reply
+        .send(Ok(crate::books::BookOpResult::ShelfOrderSaved(result)))
+        .unwrap();
+    app.poll_book_op_pending(&ctx);
+    let saved = crate::book_order::read_snapshot(&root).unwrap();
+    assert_eq!(
+        saved
+            .rows
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["other", ".旅行", "旅行"]
+    );
+    for name in [".旅行", "other", "旅行"] {
+        assert_eq!(
+            std::fs::read(root.join(name).join("sentinel.txt")).unwrap(),
+            name.as_bytes()
+        );
+    }
+}
+
 fn book_order_close_input() -> egui::RawInput {
     let mut input = egui::RawInput::default();
     input

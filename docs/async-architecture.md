@@ -1828,6 +1828,32 @@ ZIP 自動/pin 代表を `process_load_request` の `RawThumbHandoff::DedicatedW
 
 ## 2. スレッド間通信
 
+### サイドカー復元と編集プレビュー (§1.1219、2026-12-26)
+
+`sidecar-restore-commit` は commit の確定差分から mask / conceal / local-adjust / crop /
+comic の鍵の和を取り、送信専用 `EditPreviewInvalidator` で `DeleteImported` を既存 FIFO に送る。
+プレビュー worker は行の DELETE を commit し、接続 mutex 内で epoch を進めてから lock を離す。
+ファイルの後始末は best effort (失敗はログのみ) とし、通知→成功 ACK を送る。DB 失敗だけは Err。
+commit worker が ACK を待ってから Running の結果を返し、UI は再開前に通知を回収する。
+空差分は何も消さず、adjusted は固定代表の補正更新へ渡す。probe で編集取り込みが必要なら
+サービス未取得時は開始しない。probe 後の sidecar 変更でサービス無しの編集差分が生じても
+panic せず、既存の Warning として通知する。
+通知の適用は mounted と at rest の全 context を既存 mount 境界で巡回する。鍵の集合に対し
+各一覧・代表キーを一度ずつ走査し、対象番号を一括退去する。各読込キューの除外も一度だけ行う。
+adjusted は通常ページの補正済みテクスチャと固定代表を全 context で失効する。
+閉じる／ページ替えの保存時は、共通の最新有無にある local-adjust / mask / conceal / crop が
+context 側に欠けていれば `skip_stale_context_editing_state` を記録し、Save も Delete も送らない。
+これにより取り込み前の別窓から古いプレビューが復活しない。反映後の保存は通常の判定へ戻る。
+取り込みの実行中かどうかは判定に使わない。フォルダ単位で止めると対象外のページの保存まで失われるため。
+削除 ACK から共通の有無への反映までに別窓が閉じる経路は §1.1327 に残る。
+注釈は共通集合に鍵があって文書項目が未読込なら同じ Skip とし、空 Vec の明示削除は拒まない。
+旧 epoch の後着サムネイルは既存受理境界で拒否する。独立した preview-clear phase は持たない。
+結果を返さない commit 停止だけは live / discarded とも復旧 worker が全件 clear の ACK を待つ。
+UI thread の待機は追加しない。編集の commit 後、プレビュー削除の完了前に終了すると (トレイからの終了を含む)、
+取り込んだページの古いプレビューが残り得る。v6.6.0 は取り込み前に全件を消していたので残らず、この点は前より悪い。
+編集は失われず、全画面で開いて戻ると直る。これと削除失敗は既定のまれな失敗の扱いとし、
+復旧状態・再試行を増やさない。既存のモーダル復元へ集約するため、新たな並行操作は許可しない。
+
 ### 2.1 共有アトミック
 
 | 名前 | 型 | 書き手 | 読み手 | 用途 |

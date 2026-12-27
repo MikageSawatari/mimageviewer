@@ -7,6 +7,16 @@
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+#[cfg(test)]
+#[path = "edit_preview_import_tests.rs"]
+mod edit_preview_import_tests;
+#[cfg(test)]
+#[path = "edit_preview_retention_tests.rs"]
+mod edit_preview_retention_tests;
+#[cfg(test)]
+#[path = "legacy_crop_adoption_tests.rs"]
+mod legacy_crop_adoption_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RootInputGatePass(u64);
 
@@ -375,7 +385,7 @@ impl SidecarLoadContinuation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RequiredAction {
-    Import { clear_preview: bool },
+    Import { edits: bool },
     ClearMissingMarkers,
     Resume,
     Reprobe,
@@ -564,6 +574,7 @@ enum LocalAdjustFence {
 }
 
 enum RunningWorkerResult {
+    Warning(Box<RunningWorkerResult>, String),
     Import(Result<crate::sidecar_import::SidecarImportCompletion, String>),
     MarkerClear(crate::sidecar_import::MissingMarkerClearCompletion),
     SourceChanged(String),
@@ -587,6 +598,7 @@ enum CacheRefreshMode {
 struct CacheRefreshCompletion {
     sidecar: CacheRefreshResult,
     recovered_db_state: Option<Result<RecoveredDbState, String>>,
+    warning: Option<String>,
 }
 
 struct RecoveredDbState {
@@ -600,11 +612,6 @@ enum CacheRefreshResult {
         sidecar: crate::sidecar::SidecarFile,
         error: String,
     },
-}
-
-struct InvalidatingPreview {
-    action: RequiredAction,
-    rx: std::sync::mpsc::Receiver<Result<(), String>>,
 }
 
 #[derive(Default)]
@@ -673,7 +680,6 @@ enum Phase {
     Quiescing(Quiescing),
     Running(Running),
     CacheRefreshing(CacheRefreshing),
-    InvalidatingPreview(InvalidatingPreview),
     Resuming,
 }
 
@@ -683,7 +689,6 @@ enum PhaseName {
     Quiescing,
     Running,
     CacheRefreshing,
-    InvalidatingPreview,
     Resuming,
 }
 
@@ -695,7 +700,6 @@ impl Phase {
             Self::Quiescing(_) => PhaseName::Quiescing,
             Self::Running(_) => PhaseName::Running,
             Self::CacheRefreshing(_) => PhaseName::CacheRefreshing,
-            Self::InvalidatingPreview(_) => PhaseName::InvalidatingPreview,
             Self::Resuming => PhaseName::Resuming,
         }
     }
@@ -725,22 +729,11 @@ fn presentation_for_phase(phase: PhaseName) -> SidecarRestorePresentation {
             heading: "保存されている設定を再確認中",
             detail: "現在のファイル状態を確認しています。",
         },
-        PhaseName::InvalidatingPreview => SidecarRestorePresentation {
-            heading: "表示を更新中",
-            detail: "設定に合わせて表示を更新しています。",
-        },
         PhaseName::Resuming => SidecarRestorePresentation {
             heading: "表示を準備中",
             detail: "確認済みの設定を表示へ反映しています。",
         },
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum PreviewClearPoll {
-    Pending,
-    Cleared,
-    Failed(String),
 }
 
 enum CheckingPoll {
@@ -755,19 +748,6 @@ fn quiescence_barrier_ready(
     conflicting_work: bool,
 ) -> bool {
     local_fence_reached && local_pending_empty && !favorite_busy_before_drain && !conflicting_work
-}
-
-fn poll_preview_clear_completion(
-    rx: &std::sync::mpsc::Receiver<Result<(), String>>,
-) -> PreviewClearPoll {
-    match rx.try_recv() {
-        Ok(Ok(())) => PreviewClearPoll::Cleared,
-        Ok(Err(error)) => PreviewClearPoll::Failed(error),
-        Err(TryRecvError::Empty) => PreviewClearPoll::Pending,
-        Err(TryRecvError::Disconnected) => PreviewClearPoll::Failed(
-            "編集プレビューキャッシュの消去完了を確認できませんでした".into(),
-        ),
-    }
 }
 
 fn poll_checking_worker(
@@ -880,7 +860,6 @@ impl SidecarRestoreState {
             Phase::Quiescing(_) => "Quiescing",
             Phase::Running(_) => "Running",
             Phase::CacheRefreshing(_) => "CacheRefreshing",
-            Phase::InvalidatingPreview(_) => "InvalidatingPreview",
             Phase::Resuming => "Resuming",
         };
         format!(
@@ -1130,7 +1109,6 @@ impl SidecarRestoreState {
                 Phase::Quiescing(_) => "Quiescing",
                 Phase::Running(_) => "Running",
                 Phase::CacheRefreshing(_) => "CacheRefreshing",
-                Phase::InvalidatingPreview(_) => "InvalidatingPreview",
                 Phase::Resuming => "Resuming",
             },
             self.common.request_id,
@@ -1611,6 +1589,7 @@ impl App {
         self.pending_native_drag = None;
         self.fs_seek_drag_active = false;
         self.fs_seek_gesture = crate::ui_fullscreen::StillSeekGesture::Idle;
+        self.fs_seek_preview = Default::default();
         self.fullscreen_navigator_interaction
             .end_pointer_gesture_for_park();
         self.capture_region_selection = None;
@@ -2556,6 +2535,19 @@ impl App {
         state: &mut SidecarRestoreState,
         action: RequiredAction,
     ) -> Phase {
+        if matches!(action, RequiredAction::Import { edits: true })
+            && self.edit_preview_cache.is_none()
+        {
+            append_warning(
+                &mut state.common.warning,
+                "編集プレビューDBを開けないため、サイドカー復元を開始しませんでした".to_string(),
+            );
+            return self.sidecar_restore_start_cache_refresh(state);
+        }
+        let invalidator = self
+            .edit_preview_cache
+            .as_ref()
+            .map(|cache| cache.invalidator());
         let (tx, rx) = mpsc::channel();
         let folder = state.common.folder.clone();
         let data_dir = state.common.data_dir.clone();
@@ -2595,6 +2587,7 @@ impl App {
                         unreachable!("non-commit actions never start a commit worker")
                     }
                 };
+                let result = invalidate_imported_previews(result, invalidator.as_ref());
                 let _ = tx.send(result);
             });
         if let Err(error) = spawned {
@@ -2604,27 +2597,6 @@ impl App {
             self.sidecar_restore_start_cache_refresh(state)
         } else {
             Phase::Running(Running { rx })
-        }
-    }
-
-    fn sidecar_restore_start_preview_clear(
-        &mut self,
-        state: &mut SidecarRestoreState,
-        action: RequiredAction,
-    ) -> Phase {
-        let Some(cache) = self.edit_preview_cache.as_ref() else {
-            append_warning(
-                &mut state.common.warning,
-                "編集プレビューDBを開けないため、サイドカー復元を開始しませんでした".to_string(),
-            );
-            return self.sidecar_restore_start_cache_refresh(state);
-        };
-        match cache.clear_with_completion() {
-            Ok(rx) => Phase::InvalidatingPreview(InvalidatingPreview { action, rx }),
-            Err(error) => {
-                append_warning(&mut state.common.warning, error);
-                self.sidecar_restore_start_cache_refresh(state)
-            }
         }
     }
 
@@ -2651,16 +2623,35 @@ impl App {
         let data_dir = state.common.data_dir.clone();
         let families = state.common.families;
         let tag_item_keys = state.common.tag_item_keys.clone();
+        let invalidator = matches!(mode, CacheRefreshMode::RecoverUnknownCommit)
+            .then(|| {
+                self.edit_preview_cache
+                    .as_ref()
+                    .map(|cache| cache.invalidator())
+            })
+            .flatten();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("sidecar-restore-cache-refresh".to_owned())
             .spawn(move || {
+                let warning = invalidator.as_ref().and_then(|handle| {
+                    handle
+                        .clear_with_completion()
+                        .and_then(|rx| {
+                            rx.recv().map_err(|_| {
+                                "編集プレビューキャッシュの消去完了を確認できませんでした"
+                                    .to_string()
+                            })?
+                        })
+                        .err()
+                });
                 let sidecar = load_current_sidecar_cache(&folder, families);
                 let recovered_db_state = matches!(mode, CacheRefreshMode::RecoverUnknownCommit)
                     .then(|| load_recovered_db_state(&data_dir, families, &tag_item_keys));
                 let _ = tx.send(CacheRefreshCompletion {
                     sidecar,
                     recovered_db_state,
+                    warning,
                 });
             });
         if let Err(error) = spawned {
@@ -2686,6 +2677,12 @@ impl App {
         common: &mut Common,
         completion: CacheRefreshCompletion,
     ) {
+        if let Some(warning) = completion.warning {
+            if matches!(common.continuation, ContinuationOwner::Discarded { .. }) {
+                self.show_feedback_warning(format!("サイドカー復元: {warning}"));
+            }
+            append_warning(&mut common.warning, warning);
+        }
         match completion.sidecar {
             CacheRefreshResult::Current(sidecar) => {
                 if let Some(warning) = self.install_sidecar_restore_cache_owner(sidecar) {
@@ -3168,7 +3165,7 @@ impl App {
                             } => {
                                 self.clear_sidecar_probe_reuse(&state.common.folder);
                                 RequiredAction::Import {
-                                    clear_preview: probe_requires_preview_clear(&result),
+                                    edits: result.edits == crate::sidecar_import::SidecarProbeFamilyOutcome::ImportRequired,
                                 }
                             }
                             crate::sidecar_import::SidecarImportProbe::MarkerClearRequired {
@@ -3210,13 +3207,7 @@ impl App {
                         self.retire_sidecar_probe_proofs(proof_candidate);
                         match action {
                             RequiredAction::Resume => Phase::Resuming,
-                            RequiredAction::Import {
-                                clear_preview: true,
-                            } => self.sidecar_restore_start_preview_clear(&mut state, action),
-                            RequiredAction::Import {
-                                clear_preview: false,
-                            }
-                            | RequiredAction::ClearMissingMarkers => {
+                            RequiredAction::Import { .. } | RequiredAction::ClearMissingMarkers => {
                                 self.sidecar_restore_start_running(&mut state, action)
                             }
                             RequiredAction::Reprobe => {
@@ -3354,6 +3345,7 @@ impl App {
                     self.sidecar_restore_start_unknown_commit_recovery(&mut state)
                 }
                 Ok(result) => {
+                    self.poll_edit_preview_cache(ctx);
                     let terminal = restore_terminal(result);
                     state.common.effects.merge(terminal.effects);
                     if let Some(warning) = terminal.warning {
@@ -3405,25 +3397,11 @@ impl App {
                     Phase::Resuming
                 }
                 Ok(result) => {
+                    self.poll_edit_preview_cache(ctx);
                     self.apply_sidecar_cache_refresh(&mut state.common, result);
                     Phase::Resuming
                 }
             },
-            Phase::InvalidatingPreview(invalidating) => {
-                match poll_preview_clear_completion(&invalidating.rx) {
-                    PreviewClearPoll::Pending => Phase::InvalidatingPreview(invalidating),
-                    PreviewClearPoll::Cleared => {
-                        // The service publishes Cleared before this ACK. Drain it now so no
-                        // continuation thumbnail can be installed and then evicted next frame.
-                        self.poll_edit_preview_cache(ctx);
-                        self.sidecar_restore_start_running(&mut state, invalidating.action)
-                    }
-                    PreviewClearPoll::Failed(error) => {
-                        append_warning(&mut state.common.warning, error);
-                        self.sidecar_restore_start_cache_refresh(&mut state)
-                    }
-                }
-            }
             Phase::Resuming => Phase::Resuming,
         };
         let mut keep = !matches!(state.phase, Phase::Resuming);
@@ -3681,6 +3659,10 @@ impl App {
                     false
                 }
                 Ok(result) => {
+                    self.poll_edit_preview_cache(ctx);
+                    if let RunningWorkerResult::Warning(_, warning) = &result {
+                        self.show_feedback_warning(format!("サイドカー復元: {warning}"));
+                    }
                     let result = restore_terminal(result);
                     state.common.effects.merge(result.effects);
                     // A Current snapshot is the folder-global sidecar cache owner even when its
@@ -3732,29 +3714,11 @@ impl App {
                     true
                 }
                 Ok(result) => {
+                    self.poll_edit_preview_cache(ctx);
                     self.apply_sidecar_cache_refresh(&mut state.common, result);
                     true
                 }
             },
-            Phase::InvalidatingPreview(invalidating) => {
-                match poll_preview_clear_completion(&invalidating.rx) {
-                    PreviewClearPoll::Pending => {
-                        state.phase = Phase::InvalidatingPreview(invalidating);
-                        false
-                    }
-                    PreviewClearPoll::Cleared => {
-                        // The clear ACK retires this discarded request. The shared Cleared
-                        // notification remains for the existing UI cache adoption checkpoint.
-                        state.phase = self.sidecar_restore_start_cache_refresh(&mut state);
-                        false
-                    }
-                    PreviewClearPoll::Failed(error) => {
-                        append_warning(&mut state.common.warning, error);
-                        state.phase = self.sidecar_restore_start_cache_refresh(&mut state);
-                        false
-                    }
-                }
-            }
         };
 
         if !terminal {
@@ -3820,6 +3784,10 @@ impl App {
             self.replace_rotation_page_owner(snapshot.rotated);
             self.export_crop_page_keys = snapshot.cropped;
         }
+        self.invalidate_thumb_adjust_for_page_keys(
+            &effects.edit_delta.adjusted.iter().cloned().collect(),
+        );
+        self.reconcile_pinned_adjustment_refreshes();
         self.adjusted_page_keys.extend(effects.edit_delta.adjusted);
         self.mask_page_keys.extend(effects.edit_delta.masked);
         self.conceal_page_keys.extend(effects.edit_delta.concealed);
@@ -3954,13 +3922,6 @@ fn probe_result_has_failure(result: &crate::sidecar_import::SidecarProbeResult) 
         )
 }
 
-fn probe_requires_preview_clear(result: &crate::sidecar_import::SidecarProbeResult) -> bool {
-    matches!(
-        result.edits,
-        crate::sidecar_import::SidecarProbeFamilyOutcome::ImportRequired
-    )
-}
-
 #[expect(
     deprecated,
     reason = "Retain the compatibility IME cancellation edge while discarding modal semantic input"
@@ -4091,6 +4052,11 @@ fn load_recovered_db_state(
 
 fn restore_terminal(result: RunningWorkerResult) -> RestoreTerminal {
     match result {
+        RunningWorkerResult::Warning(result, warning) => {
+            let mut terminal = restore_terminal(*result);
+            append_warning(&mut terminal.warning, warning);
+            terminal
+        }
         RunningWorkerResult::Import(Ok(
             crate::sidecar_import::SidecarImportCompletion::Current { sidecar, result },
         )) => {
@@ -4157,6 +4123,57 @@ fn restore_terminal(result: RunningWorkerResult) -> RestoreTerminal {
             source_changed: Some(error),
             warning: None,
         },
+    }
+}
+
+/// Worker-only boundary: even a partial commit must retire the inserted pages.
+fn invalidate_imported_previews(
+    result: RunningWorkerResult,
+    invalidator: Option<&crate::edit_preview_cache::EditPreviewInvalidator>,
+) -> RunningWorkerResult {
+    use crate::sidecar_import::{ImportFamilyOutcome, SidecarImportCompletion};
+    let report = match &result {
+        RunningWorkerResult::Import(Ok(
+            SidecarImportCompletion::Current { result, .. }
+            | SidecarImportCompletion::SourceChanged { result, .. }
+            | SidecarImportCompletion::Cancelled { result },
+        )) => match &result.edits {
+            ImportFamilyOutcome::Applied(report) => Some(report),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(report) = report else { return result };
+    let delta = &report.delta;
+    let mut keys: Vec<_> = delta
+        .masked
+        .iter()
+        .chain(&delta.concealed)
+        .chain(&delta.local_adjusted)
+        .chain(&delta.cropped)
+        .chain(&delta.comic)
+        .cloned()
+        .collect();
+    keys.sort();
+    keys.dedup();
+    if keys.is_empty() {
+        return result;
+    }
+    let completion = invalidator
+        .ok_or_else(|| "編集プレビューを消せませんでした: 編集プレビューDBを開けません".to_string())
+        .and_then(|invalidator| invalidator.delete_imported(keys))
+        .and_then(|rx| {
+            rx.recv().map_err(|_| {
+                "編集プレビューキャッシュの消去完了を確認できませんでした".to_string()
+            })?
+        });
+    if let Err(error) = completion {
+        crate::logger::log(format!(
+            "sidecar import preview invalidation failed: {error}"
+        ));
+        RunningWorkerResult::Warning(Box::new(result), error)
+    } else {
+        result
     }
 }
 
@@ -4434,7 +4451,6 @@ mod tests {
             (PhaseName::Quiescing, "保存中の設定を確定中"),
             (PhaseName::Running, "サイドカーから設定を復元中"),
             (PhaseName::CacheRefreshing, "保存されている設定を再確認中"),
-            (PhaseName::InvalidatingPreview, "表示を更新中"),
             (PhaseName::Resuming, "表示を準備中"),
         ];
         for (phase, expected_heading) in cases {
@@ -4490,20 +4506,6 @@ mod tests {
                 effects: RestoreEffects::default(),
             },
             phase: Phase::Resuming,
-        }
-    }
-
-    fn probe_result(
-        edits: crate::sidecar_import::SidecarProbeFamilyOutcome,
-        tags: crate::sidecar_import::SidecarProbeFamilyOutcome,
-    ) -> crate::sidecar_import::SidecarProbeResult {
-        crate::sidecar_import::SidecarProbeResult {
-            edits,
-            tags,
-            source_validation_error: None,
-            load_elapsed: std::time::Duration::ZERO,
-            prepare_elapsed: std::time::Duration::ZERO,
-            probe_elapsed: std::time::Duration::ZERO,
         }
     }
 
@@ -5766,24 +5768,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_clear_is_required_only_before_an_edit_import() {
-        use crate::sidecar_import::SidecarProbeFamilyOutcome as Outcome;
-
-        assert!(probe_requires_preview_clear(&probe_result(
-            Outcome::ImportRequired,
-            Outcome::AlreadySynchronized,
-        )));
-        assert!(!probe_requires_preview_clear(&probe_result(
-            Outcome::AlreadySynchronized,
-            Outcome::ImportRequired,
-        )));
-        assert!(!probe_requires_preview_clear(&probe_result(
-            Outcome::MarkerClearRequired,
-            Outcome::AlreadySynchronized,
-        )));
-    }
-
-    #[test]
     fn sidecar_folder_uses_captured_source_kind_instead_of_extension() {
         assert_eq!(
             App::sidecar_restore_folder(Path::new("C:/books/photos.zip"), true),
@@ -5804,28 +5788,6 @@ mod tests {
         assert!(!quiescence_barrier_ready(true, true, true, false));
         assert!(!quiescence_barrier_ready(true, true, false, true));
         assert!(quiescence_barrier_ready(true, true, false, false));
-    }
-
-    #[test]
-    fn preview_clear_completion_cannot_start_import_before_success_ack() {
-        let (tx, rx) = mpsc::channel();
-        assert_eq!(
-            poll_preview_clear_completion(&rx),
-            PreviewClearPoll::Pending
-        );
-
-        tx.send(Ok(())).unwrap();
-        assert_eq!(
-            poll_preview_clear_completion(&rx),
-            PreviewClearPoll::Cleared
-        );
-
-        let (tx, rx) = mpsc::channel();
-        tx.send(Err("delete failed".to_string())).unwrap();
-        assert_eq!(
-            poll_preview_clear_completion(&rx),
-            PreviewClearPoll::Failed("delete failed".to_string())
-        );
     }
 
     #[test]
@@ -5983,7 +5945,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_import_does_not_start_when_preview_db_service_is_unavailable() {
+    fn edit_preview_retention_d_edit_import_requires_preview_service() {
         let mut app = crate::app::setup_app_for_test();
         app.edit_preview_cache = None;
         let folder = app.tmp.path().join("book");
@@ -5992,12 +5954,8 @@ mod tests {
         state.common.data_dir = app.tmp.path().to_path_buf();
         state.common.families.tags = false;
 
-        let phase = app.sidecar_restore_start_preview_clear(
-            &mut state,
-            RequiredAction::Import {
-                clear_preview: true,
-            },
-        );
+        let phase =
+            app.sidecar_restore_start_running(&mut state, RequiredAction::Import { edits: true });
 
         assert!(matches!(phase, Phase::CacheRefreshing(_)));
         assert!(
@@ -6007,6 +5965,42 @@ mod tests {
                 .as_deref()
                 .is_some_and(|warning| warning.contains("復元を開始しませんでした"))
         );
+    }
+
+    #[test]
+    fn edit_preview_retention_d_tag_only_import_without_preview_service_starts() {
+        let mut app = crate::app::setup_app_for_test();
+        app.edit_preview_cache = None;
+        let folder = app.tmp.path().join("tag-only");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+        sidecar.set_tags("page.png", ["#retention"]);
+        assert!(sidecar.flush_blocking());
+        let mut state = discarded_restore_state(folder);
+        state.common.data_dir = app.tmp.path().to_path_buf();
+        state.common.families = crate::sidecar_import::ImportFamilies {
+            edits: false,
+            tags: true,
+        };
+        state
+            .common
+            .continuation
+            .cancel()
+            .store(false, Ordering::Relaxed);
+        let phase =
+            app.sidecar_restore_start_running(&mut state, RequiredAction::Import { edits: false });
+        let Phase::Running(running) = phase else {
+            panic!("tag-only import must start")
+        };
+        let terminal = restore_terminal(
+            running
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap(),
+        );
+        assert!(terminal.warning.is_none(), "{:?}", terminal.warning);
+        assert!(terminal.effects.tags_changed);
+        assert!(terminal.sidecar.is_some());
     }
 
     #[test]
@@ -7406,6 +7400,7 @@ mod tests {
                     error: "invalid source".into(),
                 },
                 recovered_db_state: None,
+                warning: None,
             },
         );
         assert!(state.common.warning.as_deref().is_some_and(|warning| {

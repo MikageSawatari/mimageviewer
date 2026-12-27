@@ -6685,10 +6685,27 @@ fn still_seek_source_position_at_pointer(
     layout: &StillSeekStripLayout,
     pointer: egui::Pos2,
 ) -> Option<usize> {
+    let first = layout.cells.first()?;
+    let last = layout.cells.last()?;
+    if pointer.x < first.rect.left()
+        || pointer.x > last.rect.right()
+        || pointer.y < first.rect.top()
+        || pointer.y > first.rect.bottom()
+    {
+        return None;
+    }
+    // Cells are in screen order. An exact gap midpoint belongs to the left cell.
     layout
         .cells
         .iter()
-        .find(|cell| cell.rect.contains(pointer))
+        .min_by(|a, b| {
+            let distance = |cell: &StillSeekStripCell| {
+                (cell.rect.left() - pointer.x)
+                    .max(0.0)
+                    .max(pointer.x - cell.rect.right())
+            };
+            distance(a).total_cmp(&distance(b))
+        })
         .map(|cell| cell.source_pos)
 }
 
@@ -6727,9 +6744,100 @@ fn fit_texture_rect(texture_size: egui::Vec2, bounds: egui::Rect) -> egui::Rect 
     egui::Rect::from_center_size(bounds.center(), size.min(bounds.size()))
 }
 
-struct StillSeekPreviewPage {
+#[derive(Clone)]
+pub(crate) struct StillSeekPreviewPage {
     texture: egui::TextureHandle,
     rotation: crate::rotation_db::Rotation,
+}
+
+/// Identity of the pass that actually painted this context's preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StillSeekPreviewOrigin {
+    viewport: egui::ViewportId,
+    pass: u64,
+    items_generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct StillSeekPreview {
+    origin: Option<StillSeekPreviewOrigin>,
+    pub(crate) state: StillSeekPreviewState,
+}
+
+impl StillSeekPreview {
+    fn into_previous(self, current: StillSeekPreviewOrigin) -> StillSeekPreviewState {
+        if self.origin.is_some_and(|previous| {
+            previous.viewport == current.viewport
+                && previous.items_generation == current.items_generation
+                && previous.pass.checked_add(1) == Some(current.pass)
+        }) {
+            self.state
+        } else {
+            StillSeekPreviewState::Empty
+        }
+    }
+}
+
+/// One context owns the last complete picture and the uninterrupted wait interval.
+#[derive(Default)]
+pub(crate) enum StillSeekPreviewState {
+    #[default]
+    Empty,
+    Initial(Vec<Option<StillSeekPreviewPage>>),
+    Ready(Vec<Option<StillSeekPreviewPage>>),
+    Waiting {
+        pages: Vec<Option<StillSeekPreviewPage>>,
+        since: f64,
+    },
+    Loading(Vec<Option<StillSeekPreviewPage>>),
+}
+
+impl StillSeekPreviewState {
+    fn pages(&self) -> &[Option<StillSeekPreviewPage>] {
+        match self {
+            Self::Empty => &[],
+            Self::Initial(pages)
+            | Self::Ready(pages)
+            | Self::Waiting { pages, .. }
+            | Self::Loading(pages) => pages,
+        }
+    }
+
+    fn shows_images(&self) -> bool {
+        matches!(
+            self,
+            Self::Initial(_) | Self::Ready(_) | Self::Waiting { .. }
+        )
+    }
+}
+
+/// Pure transition; every Waiting frame requests the remaining deadline delay.
+/// A shorter repaint can supersede it, so re-arm until Loading without requesting zero delay.
+fn advance_still_seek_preview(
+    previous: StillSeekPreviewState,
+    requested: Vec<Option<StillSeekPreviewPage>>,
+    now: f64,
+) -> (StillSeekPreviewState, Option<std::time::Duration>) {
+    if !requested.is_empty() && requested.iter().all(Option::is_some) {
+        return (StillSeekPreviewState::Ready(requested), None);
+    }
+    match previous {
+        StillSeekPreviewState::Ready(pages) => (
+            StillSeekPreviewState::Waiting { pages, since: now },
+            Some(std::time::Duration::from_secs_f64(0.3)),
+        ),
+        StillSeekPreviewState::Waiting { pages, since } if now >= since + 0.3 => {
+            (StillSeekPreviewState::Loading(pages), None)
+        }
+        StillSeekPreviewState::Waiting { pages, since } => (
+            StillSeekPreviewState::Waiting { pages, since },
+            Some(std::time::Duration::from_secs_f64(since + 0.3 - now)),
+        ),
+        StillSeekPreviewState::Loading(pages) => (StillSeekPreviewState::Loading(pages), None),
+        StillSeekPreviewState::Empty | StillSeekPreviewState::Initial(_) => {
+            (StillSeekPreviewState::Initial(requested), None)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -6847,6 +6955,22 @@ fn paint_still_seek_preview(
     size: crate::settings::StillSeekPreviewSize,
     values: crate::settings::StillSeekPreviewSizeValues,
 ) {
+    paint_still_seek_preview_picture(
+        painter, full_rect, panel_top, pointer_x, textures, label, size, values, true,
+    );
+}
+
+fn paint_still_seek_preview_picture(
+    painter: &egui::Painter,
+    full_rect: egui::Rect,
+    panel_top: f32,
+    pointer_x: f32,
+    textures: &[Option<StillSeekPreviewPage>],
+    label: &str,
+    size: crate::settings::StillSeekPreviewSize,
+    values: crate::settings::StillSeekPreviewSizeValues,
+    show_images: bool,
+) -> bool {
     let page_sizes: Vec<_> = textures
         .iter()
         .map(|page| {
@@ -6857,7 +6981,7 @@ fn paint_still_seek_preview(
     let Some(layout) =
         still_seek_preview_layout(full_rect, panel_top, pointer_x, &page_sizes, size, values)
     else {
-        return;
+        return false;
     };
     let bubble_rect = layout.bubble_rect;
     crate::cvd_sim::add_indicator_obstacle(
@@ -6884,7 +7008,7 @@ fn paint_still_seek_preview(
     ));
     let image_bounds = layout.image_bounds;
     let pane_width = layout.pane_width;
-    for (pane, texture) in textures.iter().enumerate() {
+    for (pane, texture) in textures.iter().enumerate().filter(|_| show_images) {
         let left = image_bounds.left() + (pane_width + STILL_SEEK_PREVIEW_PANE_GAP) * pane as f32;
         let pane_bounds = egui::Rect::from_min_size(
             egui::pos2(left, image_bounds.top()),
@@ -6913,7 +7037,7 @@ fn paint_still_seek_preview(
             }
         }
     }
-    if textures.is_empty() {
+    if !show_images || textures.is_empty() {
         painter.text(
             image_bounds.center(),
             egui::Align2::CENTER_CENTER,
@@ -6929,6 +7053,7 @@ fn paint_still_seek_preview(
         egui::FontId::monospace(13.0),
         FULLSCREEN_PAGE_NUMBER_TEXT_COLOR,
     );
+    true
 }
 /// ホイール感度（raw_scroll_delta の除数）
 const WHEEL_SENSITIVITY: f32 = 30.0;
@@ -19014,7 +19139,7 @@ impl SpreadDisplayComposition {
         }
     }
 
-    fn spread_pair(&self, spread_mode: SpreadMode) -> SpreadPair {
+    pub(crate) fn spread_pair(&self, spread_mode: SpreadMode) -> SpreadPair {
         let pages = self.pages_in_screen_order(spread_mode);
         match pages.as_slice() {
             [page] => {
@@ -28920,6 +29045,13 @@ impl App {
         overflow_pointer_input: FsFrontPointerFrameInput,
         frame_layout: Option<SidePanelLayout>,
     ) -> Option<usize> {
+        let preview_origin = StillSeekPreviewOrigin {
+            viewport: ctx.viewport_id(),
+            pass: ctx.cumulative_pass_nr(),
+            items_generation: self.items_generation,
+        };
+        let previous_preview =
+            std::mem::take(&mut self.fs_seek_preview).into_previous(preview_origin);
         self.fs_seek_overlay_visible = false;
         self.poll_still_seek_rotations();
         // 分析モード中は対象画像に集中するため、下端のページシークバーを出さない
@@ -29751,16 +29883,28 @@ impl App {
                     preview_units,
                 )
                 .unwrap_or_default();
-            paint_still_seek_preview(
+            let now = ctx.input(|input| input.time);
+            let (next_preview, repaint_after) =
+                advance_still_seek_preview(previous_preview, textures, now);
+            if paint_still_seek_preview_picture(
                 ui.painter(),
                 full_rect,
                 panel_rect.top(),
                 preview_pointer_x.unwrap_or(full_rect.center().x),
-                &textures,
+                next_preview.pages(),
                 &label,
                 self.settings.still_seek_preview_size,
                 self.settings.still_seek_preview_size_values,
-            );
+                next_preview.shows_images(),
+            ) {
+                self.fs_seek_preview = StillSeekPreview {
+                    origin: Some(preview_origin),
+                    state: next_preview,
+                };
+                if let Some(delay) = repaint_after {
+                    ctx.request_repaint_after(delay);
+                }
+            }
         }
         if !primary_down && self.fs_seek_drag_active {
             self.fs_seek_drag_active = false;
@@ -66120,6 +66264,9 @@ impl App {
         ctx: &egui::Context,
         book_name: String,
     ) {
+        if !self.admit_existing_book_name(&book_name) {
+            return;
+        }
         if self.book_op_pending.is_some() || self.book_video_append_confirmation.is_some() {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
@@ -69854,12 +70001,13 @@ impl App {
                 (pointer, events)
             })
         });
+        let playback_popup_open = self.music_playback_popup.is_open();
         let pointer_over_panel = |pos: Option<egui::Pos2>| {
             (left_hover && pos.is_some_and(|p| left_panel_rect.contains(p)))
                 || (right_hover && pos.is_some_and(|p| right_panel_rect.contains(p)))
                 || music_modal_open
                 || audio_track_popup_open
-                || self.music_playback_popup.is_open()
+                || playback_popup_open
         };
 
         let show_timeline = !music_shell_active
@@ -69926,7 +70074,7 @@ impl App {
                 hover_pos.is_some_and(|p| up_btn_rect.contains(p) || down_btn_rect.contains(p));
             // 前フレームのボタンクリックで保留したスクロール量を取り出し、下の ScrollArea 内で
             // 適用する (borrow 衝突回避のため analysis/cache/follow を借りる前に take)。
-            let mut pending_scroll = std::mem::take(&mut self.music_timeline_scroll_req);
+            let pending_scroll = std::mem::take(&mut self.music_timeline_scroll_req);
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(timeline_rect)
@@ -69936,39 +70084,45 @@ impl App {
             crate::os_theme::apply_dark_ui(&mut child);
             let row_secs = self.music_timeline_row_secs;
             let analysis_version = self.music_analysis_version;
-            let analysis = self.music_analysis.as_ref().unwrap();
-            if self.music_timeline_reanchor_playhead_once {
-                self.music_timeline_reanchor_playhead_once = false;
-                if let Some(target_offset) =
-                    crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
-                        pos,
-                        timeline_dur,
-                        row_secs,
-                        timeline_rect.height(),
-                    )
-                {
-                    let delta = self.music_timeline_last_scroll_offset - target_offset;
-                    if delta.abs() > 0.5 {
-                        pending_scroll = delta;
-                    }
-                }
+            // ScrollArea と同じ保存 ID で、スクロール位置の所有者の交代だけを検出する。
+            // ScrollArea は salt を IdSalt で包んでから ID を作るので、同じ形で計算する。
+            let timeline_salt = ("music_timeline", fs_idx);
+            let timeline_id = child.make_persistent_id(egui::IdSalt::new(timeline_salt));
+            // 最初の描画は交代ではない。開いた時の中央寄せは ensure_music_analysis が受け持つ。
+            // 印を使う側と同じ所有条件にする。別 context の解析を描いても、その ID と印は触らない。
+            if self.music_timeline_owns_source(fs_idx)
+                && self
+                    .music_timeline_last_scroll_id
+                    .replace(timeline_id)
+                    .is_some_and(|last| last != timeline_id)
+            {
+                self.music_timeline_reanchor_playhead_once = true;
             }
-            // 追従スクロールのクールダウン: now < until なら自動スクロールしない (手動閲覧中)。
+            // Sample movements only when metadata is ready; row reanchoring keeps its baseline behavior.
+            let center_sample = self.music_timeline_center_sample(
+                fs_idx,
+                timeline_dur,
+                row_secs,
+                timeline_rect.height(),
+            );
+            let center_offset = center_sample.and_then(|(_, offset)| offset);
             let now = std::time::Instant::now();
             let auto_scroll = self
                 .music_timeline_scroll_cooldown_until
                 .is_none_or(|t| now >= t);
+            let analysis = self.music_analysis.as_ref().unwrap();
             let cache = &mut self.music_timeline_cache;
             let mut outcome = crate::ui_music_timeline::MusicTimelineOutcome::default();
             #[cfg(test)]
             let mut pan_probe = None;
+            let mut centered_now = false;
             let sa_output = egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
                     ..Default::default()
                 })
                 .auto_shrink([false, false])
-                .id_salt(("music_timeline", fs_idx))
+                .id_salt(timeline_salt)
                 .show(&mut child, |ui| {
                     #[cfg(test)]
                     {
@@ -70005,14 +70159,34 @@ impl App {
                         timeline_dur,
                         pos,
                         playing,
-                        auto_scroll,
+                        auto_scroll && center_offset.is_none(),
                         cache,
                         row_secs,
                         dark,
                         left_gutter,
                         self.settings.music_note_color_scheme,
                     );
+                    if let Some(offset) = center_offset
+                        && outcome.seek_request.is_none()
+                    {
+                        let point = egui::pos2(
+                            ui.min_rect().left(),
+                            ui.min_rect().top() + offset + timeline_rect.height() * 0.5,
+                        );
+                        ui.scroll_to_rect_animation(
+                            egui::Rect::from_min_size(point, egui::Vec2::ZERO),
+                            Some(egui::Align::Center),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                        centered_now = true;
+                    }
                 });
+            debug_assert_eq!(sa_output.id, timeline_id);
+            if outcome.seek_request.is_none()
+                && let Some((moves, _)) = center_sample
+            {
+                self.music_timeline_consume_sample(fs_idx, moves);
+            }
             #[cfg(test)]
             if let Some(mut probe) = pan_probe {
                 probe.manual_scroll = outcome.manual_scroll;
@@ -70034,7 +70208,7 @@ impl App {
             // ScrollAnimation::none でも offset 反映が発行フレーム〜次フレームに跨り得るので、
             // 発行フレームだけ除外すると翌フレームの offset 変化を scrollbar ドラッグに誤検出して
             // 追従が stop-start する (Codex P2)。猶予期間中は offset 変化を無視する。
-            let programmatic_now = pending_scroll != 0.0 || outcome.auto_scrolled;
+            let programmatic_now = centered_now || pending_scroll != 0.0 || outcome.auto_scrolled;
             if programmatic_now {
                 self.music_timeline_programmatic_scroll_until =
                     Some(now + std::time::Duration::from_millis(150));
@@ -70052,7 +70226,7 @@ impl App {
                 && !pointer_over_scroll_btn
             {
                 // 全 seek を music_seek_to に集約 (ブックマーク区間ループ target 再計算のため)。
-                self.music_seek_to(fs_idx, s);
+                self.music_seek_waveform(fs_idx, s);
             }
             if outcome.background_clicked && music_background_click_allowed {
                 self.apply_fs_canvas_click(
@@ -70303,6 +70477,75 @@ impl App {
 #[cfg(all(test, windows))]
 mod music_full_width_hud_tests {
     use super::*;
+
+    #[test]
+    fn music_timeline_blocked_waveform_drag_does_not_consume_moves_or_open_reanchor() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx) = music_click_1211_fixture(false, false);
+        let size = egui::vec2(820.0, 600.0);
+        let probe = music_click_1211_frame(&mut app, &ctx, size, vec![]);
+        let (_, graph, clip, row_h, row_gap) = music_click_1211_geometry(&ctx);
+        let stride = row_h + row_gap;
+        // Content origin can be above the visible viewport after automatic follow.
+        let row = ((clip.top() - graph.top()).max(0.0) / stride).ceil();
+        let start = egui::pos2(graph.left() + 100.0, graph.top() + row * stride + 10.0);
+        assert!(clip.contains(start));
+        music_click_1211_frame(
+            &mut app,
+            &ctx,
+            size,
+            music_click_1211_button(start, true, false),
+        );
+        let press = ctx
+            .data(|data| {
+                data.get_temp::<(bool, bool, Option<f64>)>(egui::Id::unique(
+                    "music_timeline_primary_seek_probe",
+                ))
+            })
+            .unwrap();
+        assert!(
+            press.0,
+            "the waveform must own the press before testing a blocked drag"
+        );
+        app.music_seek_to(0, 1800.0);
+        app.music_timeline_reanchor_playhead_once = true;
+        let player = app.fs_video_player(0).unwrap();
+        let moves = player.playback_moves();
+        let serial = player.current_seek_serial();
+        let blocked = ctx
+            .read_response(probe.scope.with(("music_tl_scroll", true)))
+            .unwrap()
+            .rect
+            .center();
+        music_click_1211_frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(blocked)],
+        );
+        let drag = ctx
+            .data(|data| {
+                data.get_temp::<(bool, bool, Option<f64>)>(egui::Id::unique(
+                    "music_timeline_primary_seek_probe",
+                ))
+            })
+            .unwrap();
+        assert!(drag.1, "the waveform drag must actually be active");
+        assert!(
+            drag.2.is_some(),
+            "a waveform seek must exist before the overlaid button rejects it"
+        );
+        assert!(app.music_timeline_reanchor_playhead_once);
+        let sample = app
+            .music_timeline_center_sample(0, 3600.0, 30.0, clip.height())
+            .unwrap();
+        assert_eq!(sample.0, Some(moves));
+        assert!(sample.1.is_some());
+        assert_eq!(
+            app.fs_video_player(0).unwrap().current_seek_serial(),
+            serial
+        );
+    }
 
     include!("ui_fullscreen/music_click_1211_tests.rs");
     include!("ui_fullscreen/music_left_lock_1148_tests.rs");
@@ -98611,13 +98854,96 @@ mod tests {
                     layout,
                     egui::pos2(gap_x, layout.cells[0].rect.center().y),
                 ),
-                None
+                Some(layout.cells[0].source_pos)
             );
         }
 
         let track = egui::Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(110.0, 8.0));
         assert_eq!(fullscreen_seek_fraction_from_x(track, 10.0, false), 0.0);
         assert_eq!(fullscreen_seek_fraction_from_x(track, 10.0, true), 1.0);
+    }
+    #[test]
+    fn still_seek_gap_nearest_cell_and_vertical_bounds() {
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 20.0), egui::vec2(260.0, 40.0));
+        for rtl in [false, true] {
+            let layout = still_seek_strip_layout(&[10, 11, 12, 13], 1, row, 40.0, rtl, |_| {
+                loaded_still_seek_thumbnail(egui::vec2(1.0, 1.0))
+            });
+            let left = &layout.cells[0];
+            let right = &layout.cells[1];
+            let midpoint = (left.rect.right() + right.rect.left()) * 0.5;
+            for (x, expected) in [
+                (midpoint - 0.1, left.source_pos),
+                (midpoint, left.source_pos),
+                (midpoint + 0.1, right.source_pos),
+            ] {
+                assert_eq!(
+                    still_seek_source_position_at_pointer(&layout, egui::pos2(x, 40.0)),
+                    Some(expected)
+                );
+            }
+            for point in [
+                egui::pos2(left.rect.left() - 0.1, 40.0),
+                egui::pos2(layout.cells.last().unwrap().rect.right() + 0.1, 40.0),
+                egui::pos2(midpoint, row.top() - 0.1),
+                egui::pos2(midpoint, row.bottom() + 0.1),
+            ] {
+                assert_eq!(still_seek_source_position_at_pointer(&layout, point), None);
+            }
+        }
+    }
+
+    fn still_seek_test_preview_page(ctx: &egui::Context) -> StillSeekPreviewPage {
+        StillSeekPreviewPage {
+            texture: ctx.load_texture(
+                "seek-preview-test",
+                egui::ColorImage::filled([20, 40], egui::Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            ),
+            rotation: crate::rotation_db::Rotation::None,
+        }
+    }
+
+    #[test]
+    fn still_seek_preview_wait_deadline_spread_and_reopen() {
+        let ctx = egui::Context::default();
+        let page = still_seek_test_preview_page(&ctx);
+        let id = page.texture.id();
+        let (state, delay) =
+            advance_still_seek_preview(Default::default(), vec![Some(page.clone())], 1.0);
+        assert!(state.shows_images());
+        assert!(delay.is_none());
+        let (state, delay) = advance_still_seek_preview(state, vec![None], 2.0);
+        assert_eq!(delay, Some(std::time::Duration::from_millis(300)));
+        let (state, delay) = advance_still_seek_preview(state, vec![Some(page.clone()), None], 2.2);
+        let remaining = delay.expect("Waiting must re-arm the deadline after an earlier repaint");
+        assert!((remaining.as_secs_f64() - 0.1).abs() < 1e-9);
+        assert!(!remaining.is_zero());
+        assert!(state.shows_images());
+        assert_eq!(state.pages().len(), 1);
+        assert_eq!(state.pages()[0].as_ref().unwrap().texture.id(), id);
+        let (state, delay) = advance_still_seek_preview(state, vec![None, None], 2.3);
+        assert!(delay.is_none());
+        assert!(
+            !state.shows_images(),
+            "changing target must not restart the deadline"
+        );
+        assert_eq!(
+            state.pages()[0].as_ref().unwrap().texture.resolution_vec2(),
+            egui::vec2(20.0, 40.0)
+        );
+        let (state, delay) = advance_still_seek_preview(state, vec![None], 2.35);
+        assert!(matches!(state, StillSeekPreviewState::Loading(_)));
+        assert!(delay.is_none());
+        let (state, delay) =
+            advance_still_seek_preview(state, vec![Some(page.clone()), Some(page)], 2.4);
+        assert!(delay.is_none());
+        assert!(state.shows_images());
+        assert_eq!(state.pages().len(), 2);
+        let (state, delay) = advance_still_seek_preview(Default::default(), vec![None], 3.0);
+        assert!(matches!(state, StillSeekPreviewState::Initial(_)));
+        assert!(state.pages()[0].is_none());
+        assert!(delay.is_none());
     }
 
     /// **送る向きは並びの向きに従う。**
@@ -100845,6 +101171,17 @@ mod tests {
         native_pixels_per_point: f32,
         events: Vec<egui::Event>,
     ) -> StillSeekOverlayTestFrame {
+        still_seek_edge_frame_at_time(app, ctx, full, native_pixels_per_point, events, None)
+    }
+
+    fn still_seek_edge_frame_at_time(
+        app: &mut crate::app::App,
+        ctx: &egui::Context,
+        full: egui::Rect,
+        native_pixels_per_point: f32,
+        events: Vec<egui::Event>,
+        time: Option<f64>,
+    ) -> StillSeekOverlayTestFrame {
         let mut frame = StillSeekOverlayTestFrame {
             target: None,
             track: None,
@@ -100853,6 +101190,7 @@ mod tests {
         };
         let mut raw = egui::RawInput {
             screen_rect: Some(full),
+            time,
             events,
             ..Default::default()
         };
@@ -100898,6 +101236,377 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing overlay text: {expected}"))
+    }
+
+    fn still_seek_preview_bubble(frame: &StillSeekOverlayTestFrame) -> egui::Rect {
+        frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == egui::Color32::from_rgba_unmultiplied(12, 14, 18, 244) =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("preview bubble must be painted")
+    }
+
+    #[test]
+    fn still_seek_preview_origin_requires_consecutive_matching_pass() {
+        let ctx = egui::Context::default();
+        let origin = StillSeekPreviewOrigin {
+            viewport: egui::ViewportId::ROOT,
+            pass: 10,
+            items_generation: 4,
+        };
+        let owner = || StillSeekPreview {
+            origin: Some(origin),
+            state: StillSeekPreviewState::Ready(vec![Some(still_seek_test_preview_page(&ctx))]),
+        };
+        assert!(matches!(
+            owner().into_previous(StillSeekPreviewOrigin { pass: 11, ..origin }),
+            StillSeekPreviewState::Ready(_)
+        ));
+        for current in [
+            origin,
+            StillSeekPreviewOrigin { pass: 12, ..origin },
+            StillSeekPreviewOrigin { pass: 9, ..origin },
+            StillSeekPreviewOrigin {
+                pass: 11,
+                items_generation: 5,
+                ..origin
+            },
+            StillSeekPreviewOrigin {
+                pass: 11,
+                viewport: egui::ViewportId::from_hash_of("another-window"),
+                ..origin
+            },
+        ] {
+            assert!(matches!(
+                owner().into_previous(current),
+                StillSeekPreviewState::Empty
+            ));
+        }
+    }
+
+    fn still_seek_test_install_preview(app: &mut crate::app::App, page: &StillSeekPreviewPage) {
+        for idx in 0..app.items.len() {
+            app.thumbnails[idx] = ThumbnailState::loaded_raster(
+                page.texture.clone(),
+                crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+                    evaluated_display_px: 40,
+                },
+                true,
+                40,
+                crate::source_coverage::SourceCoverage::FullSource,
+                Some((20, 40)),
+                None,
+            );
+        }
+    }
+
+    fn still_seek_frame_has_picture(
+        frame: &StillSeekOverlayTestFrame,
+        texture: egui::TextureId,
+    ) -> bool {
+        let bubble = still_seek_preview_bubble(frame);
+        frame.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) => {
+                mesh.texture_id == texture && mesh.vertices.iter().any(|v| bubble.contains(v.pos))
+            }
+            _ => false,
+        })
+    }
+
+    fn still_seek_loading_text_count(frame: &StillSeekOverlayTestFrame) -> usize {
+        frame
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "読み込み中…")
+            })
+            .count()
+    }
+
+    fn still_seek_bubble_label(frame: &StillSeekOverlayTestFrame) -> String {
+        let bubble = still_seek_preview_bubble(frame);
+        frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if bubble.contains(text.pos) && text.galley.text().contains(" / ") =>
+                {
+                    Some(text.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .expect("preview page label")
+    }
+
+    #[test]
+    fn still_seek_real_overlay_gap_and_pending_keep_picture_size() {
+        for spread in [SpreadMode::Single, SpreadMode::Ltr] {
+            let mut app = still_seek_edge_test_app();
+            let ctx = egui::Context::default();
+            app.spread_mode = spread;
+            app.settings.still_seek_hover_preview_mode =
+                crate::settings::StillSeekHoverPreviewMode::Always;
+            app.settings.still_seek_bar_with_strip = crate::settings::StillSeekBarWithStrip::Show;
+            let page = still_seek_test_preview_page(&ctx);
+            still_seek_test_install_preview(&mut app, &page);
+            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = requests.clone();
+            ctx.set_repaint_observer(move |info| {
+                observed.lock().unwrap().push(info.delay);
+            });
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let frame_at = |app: &mut crate::app::App, events, time| {
+                requests.lock().unwrap().clear();
+                let frame = still_seek_edge_frame_at_time(app, &ctx, full, 1.0, events, Some(time));
+                let delayed: Vec<_> = requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .filter(|delay| {
+                        !delay.is_zero() && *delay <= std::time::Duration::from_millis(300)
+                    })
+                    .collect();
+                (frame, delayed)
+            };
+            let (initial, _) = frame_at(&mut app, vec![], 1.0);
+            let strip = initial.strip.as_ref().unwrap().rect;
+            let gap = egui::pos2(
+                full.center().x + strip.height() * 0.25 + STILL_SEEK_STRIP_CELL_GAP * 0.5,
+                strip.center().y,
+            );
+            let (frame, _) = frame_at(&mut app, vec![egui::Event::PointerMoved(gap)], 1.1);
+            let ready = still_seek_preview_bubble(&frame);
+            let old_label = still_seek_bubble_label(&frame);
+            assert!(still_seek_frame_has_picture(&frame, page.texture.id()));
+            if spread == SpreadMode::Ltr {
+                assert_eq!(app.fs_seek_preview.state.pages().len(), 2);
+            }
+            let track = frame.track.as_ref().unwrap().rect;
+            app.thumbnails.fill(ThumbnailState::Failed);
+            let pointer = egui::pos2(track.left() + track.width() * 0.8, track.center().y);
+            let (pending, delays) =
+                frame_at(&mut app, vec![egui::Event::PointerMoved(pointer)], 2.0);
+            let pending_rect = still_seek_preview_bubble(&pending);
+            // Moving the bubble only changes its position; the size may differ by float rounding.
+            assert!((pending_rect.size() - ready.size()).length() < 0.01);
+            assert_ne!(pending_rect.center().x, ready.center().x);
+            assert_ne!(still_seek_bubble_label(&pending), old_label);
+            assert!(still_seek_frame_has_picture(&pending, page.texture.id()));
+            assert_eq!(still_seek_loading_text_count(&pending), 0);
+            assert!(delays.iter().any(|d| (d.as_secs_f64() - 0.3).abs() < 1e-9));
+            let (pending, delays) = frame_at(&mut app, vec![], 2.2);
+            assert!(still_seek_frame_has_picture(&pending, page.texture.id()));
+            assert!(delays.iter().any(|d| (d.as_secs_f64() - 0.1).abs() < 1e-9));
+            let (loading, delays) = frame_at(&mut app, vec![], 2.31);
+            assert!((still_seek_preview_bubble(&loading).size() - ready.size()).length() < 0.01);
+            assert!(!still_seek_frame_has_picture(&loading, page.texture.id()));
+            assert_eq!(still_seek_loading_text_count(&loading), 1);
+            assert!(delays.is_empty());
+            let (hidden, delays) = frame_at(
+                &mut app,
+                vec![egui::Event::PointerMoved(full.center())],
+                2.4,
+            );
+            assert!(delays.is_empty());
+            assert!(matches!(
+                app.fs_seek_preview.state,
+                StillSeekPreviewState::Empty
+            ));
+            assert_eq!(still_seek_loading_text_count(&hidden), 0);
+            let (reopened, _) = frame_at(&mut app, vec![egui::Event::PointerMoved(pointer)], 2.5);
+            assert!(!still_seek_frame_has_picture(&reopened, page.texture.id()));
+        }
+    }
+
+    #[test]
+    fn still_seek_real_overlay_skipped_pass_and_generation_drop_picture() {
+        for change_generation in [false, true] {
+            let mut app = still_seek_edge_test_app();
+            let ctx = egui::Context::default();
+            app.settings.still_seek_hover_preview_mode =
+                crate::settings::StillSeekHoverPreviewMode::Always;
+            app.settings.still_seek_bar_with_strip = crate::settings::StillSeekBarWithStrip::Show;
+            let page = still_seek_test_preview_page(&ctx);
+            still_seek_test_install_preview(&mut app, &page);
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let warmup = still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+            let point = warmup.track.unwrap().rect.center();
+            let ready =
+                still_seek_edge_frame(&mut app, &ctx, full, vec![egui::Event::PointerMoved(point)]);
+            assert!(still_seek_frame_has_picture(&ready, page.texture.id()));
+            app.thumbnails.fill(ThumbnailState::Failed);
+            if change_generation {
+                app.bump_items_generation();
+            } else {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(full),
+                        ..Default::default()
+                    },
+                    |_| {},
+                )
+                .drop_without_applying_deltas();
+            }
+            if !change_generation {
+                // Hover uses the previous pass's widgets, so the popup stays hidden for one
+                // more pass after the empty one and must not keep the old picture.
+                still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+                assert!(matches!(
+                    app.fs_seek_preview.state,
+                    StillSeekPreviewState::Empty
+                ));
+            }
+            let reopened = still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+            assert!(matches!(
+                app.fs_seek_preview.state,
+                StillSeekPreviewState::Initial(_)
+            ));
+            assert!(!still_seek_frame_has_picture(&reopened, page.texture.id()));
+        }
+    }
+
+    #[test]
+    fn still_seek_real_overlay_discard_retry_inherits_previous_pass() {
+        let mut app = still_seek_edge_test_app();
+        let ctx = egui::Context::default();
+        app.settings.still_seek_hover_preview_mode =
+            crate::settings::StillSeekHoverPreviewMode::Always;
+        app.settings.still_seek_bar_with_strip = crate::settings::StillSeekBarWithStrip::Show;
+        let page = still_seek_test_preview_page(&ctx);
+        still_seek_test_install_preview(&mut app, &page);
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let warmup = still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+        let point = warmup.track.unwrap().rect.center();
+        let mut passes = 0;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(full),
+                time: Some(10.0),
+                events: vec![egui::Event::PointerMoved(point)],
+                ..Default::default()
+            },
+            |root_ui| {
+                let ctx = root_ui.ctx().clone();
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    app.draw_fullscreen_seek_overlay(ui, &ctx, full, 3, false, false);
+                });
+                passes += 1;
+                if passes == 1 {
+                    assert!(matches!(
+                        app.fs_seek_preview.state,
+                        StillSeekPreviewState::Ready(_)
+                    ));
+                    app.thumbnails.fill(ThumbnailState::Failed);
+                    ctx.request_discard("still seek preview consecutive pass regression");
+                } else {
+                    assert!(matches!(
+                        app.fs_seek_preview.state,
+                        StillSeekPreviewState::Waiting { .. }
+                    ));
+                }
+            },
+        );
+        output.drop_without_applying_deltas();
+        assert_eq!(passes, 2);
+    }
+
+    #[test]
+    fn still_seek_real_overlay_no_space_does_not_schedule_preview() {
+        let mut app = still_seek_edge_test_app();
+        let ctx = egui::Context::default();
+        app.settings.still_seek_hover_preview_mode =
+            crate::settings::StillSeekHoverPreviewMode::Always;
+        app.settings.still_seek_bar_with_strip = crate::settings::StillSeekBarWithStrip::Show;
+        let page = still_seek_test_preview_page(&ctx);
+        still_seek_test_install_preview(&mut app, &page);
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let warmup = still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+        let point = warmup.track.unwrap().rect.center();
+        still_seek_edge_frame(&mut app, &ctx, full, vec![egui::Event::PointerMoved(point)]);
+        app.thumbnails.fill(ThumbnailState::Failed);
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = delays.clone();
+        ctx.set_repaint_observer(move |info| {
+            observed.lock().unwrap().push(info.delay);
+        });
+        let tiny = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 100.0));
+        let geometry = app.still_seek_geometry_for_idx(tiny, 3, false);
+        let track_point = geometry.bar_rect(tiny).unwrap().center();
+        let frame = still_seek_edge_frame(
+            &mut app,
+            &ctx,
+            tiny,
+            vec![egui::Event::PointerMoved(track_point)],
+        );
+        assert!(matches!(
+            app.fs_seek_preview.state,
+            StillSeekPreviewState::Empty
+        ));
+        assert_eq!(still_seek_loading_text_count(&frame), 0);
+        assert!(
+            !delays
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| (*d).as_secs_f64() == 0.3)
+        );
+    }
+
+    #[test]
+    fn still_seek_real_overlay_gap_click_chooses_nearest_page() {
+        for rtl in [false, true] {
+            for right_half in [false, true] {
+                let mut app = still_seek_edge_test_app();
+                app.reading_direction = if rtl {
+                    ReadingDirection::Rtl
+                } else {
+                    ReadingDirection::Ltr
+                };
+                let ctx = egui::Context::default();
+                let page = still_seek_test_preview_page(&ctx);
+                still_seek_test_install_preview(&mut app, &page);
+                let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+                let frame = still_seek_edge_frame(&mut app, &ctx, full, vec![]);
+                let strip = frame.strip.unwrap().rect;
+                let point = egui::pos2(
+                    full.center().x
+                        + strip.height() * 0.25
+                        + STILL_SEEK_STRIP_CELL_GAP * if right_half { 0.75 } else { 0.25 },
+                    strip.center().y,
+                );
+                still_seek_edge_frame(&mut app, &ctx, full, vec![egui::Event::PointerMoved(point)]);
+                still_seek_edge_frame(
+                    &mut app,
+                    &ctx,
+                    full,
+                    vec![still_seek_pointer_button_event(point, true)],
+                );
+                let frame = still_seek_edge_frame(
+                    &mut app,
+                    &ctx,
+                    full,
+                    vec![still_seek_pointer_button_event(point, false)],
+                );
+                assert_eq!(
+                    frame.target,
+                    if right_half {
+                        Some(if rtl { 2 } else { 4 })
+                    } else {
+                        None
+                    }
+                );
+            }
+        }
     }
 
     fn choose_still_preview_size_from_hud(
@@ -116852,6 +117561,185 @@ mod music_overflow_tests {
             .collect();
         app.music_analysis = Some(std::sync::Arc::new(analysis));
     }
+
+    #[test]
+    fn music_timeline_center_row_duration_and_seek_render_once() {
+        let (mut app, ctx) = fixture();
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        assert!(app.set_music_timeline_row_secs_from_input(15.0));
+        assert!(app.music_timeline_reanchor_playhead_once);
+        app.music_seek_to(0, 1800.0);
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        assert!(!app.music_timeline_reanchor_playhead_once);
+        // egui applies the scroll target at the start of the following pass.
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        let first_offset = app.music_timeline_last_scroll_offset;
+        assert!(first_offset > 0.0);
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        assert!(!app.music_timeline_reanchor_playhead_once);
+        assert!((app.music_timeline_last_scroll_offset - first_offset).abs() < 1.0);
+        assert!(!app.set_music_timeline_row_secs_from_input(15.0));
+        assert!(!app.music_timeline_reanchor_playhead_once);
+    }
+
+    fn music_media_1295(app: &mut App, path: &std::path::Path, position: f64, load_seq: u64) {
+        std::fs::write(path, b"analysis source fixture").unwrap();
+        app.items[0] = GridItem::Audio(path.to_path_buf());
+        let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.into());
+        player.set_opened_audio_stream_for_test(2, 1);
+        player.set_opened_audio_stream_for_test(1, 1);
+        // A real audio file: a track switch reads the audio clock, not a displayed frame.
+        player.set_has_video_for_test(false);
+        player.set_duration_for_test(3600.0);
+        player.set_position_for_test(position);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq,
+            },
+        );
+    }
+
+    fn music_analysis_result_1295(app: &mut App, path: &std::path::Path) {
+        app.ensure_music_analysis(0, path, None);
+        // Keep the source selected by production ensure, but discard its worker inbox.
+        app.cancel_music_analysis();
+        assert!(app.music_analysis_pending.is_none());
+        let mut analysis = music_core::TimelineAnalysis::default();
+        analysis.stream.duration_secs = 3600.0;
+        analysis.bins = (0..120)
+            .map(|index| music_core::WaveformBin {
+                start_secs: index as f64 * 30.0,
+                duration_secs: 30.0,
+                peak: 0.5,
+                rms: 0.2,
+                ..Default::default()
+            })
+            .collect();
+        app.music_analysis = Some(std::sync::Arc::new(analysis));
+    }
+
+    fn music_render_1295(app: &mut App, ctx: &egui::Context) -> f32 {
+        // The first pass submits a scroll target; egui applies it on the next pass.
+        frame(app, ctx, Vec::new(), egui::Modifiers::NONE);
+        frame(app, ctx, Vec::new(), egui::Modifiers::NONE);
+        music_pan_probe(ctx).offset.y
+    }
+
+    fn music_browse_away_1295(app: &mut App, ctx: &egui::Context) -> f32 {
+        let before = music_pan_probe(ctx).offset.y;
+        app.music_timeline_scroll_req = -1400.0;
+        let after = music_render_1295(app, ctx);
+        assert!(
+            after > before + 1000.0,
+            "real timeline scrolling must move the visible rows"
+        );
+        assert!(!app.music_timeline_reanchor_playhead_once);
+        after
+    }
+
+    fn music_assert_centered_once_1295(app: &mut App, ctx: &egui::Context, position: f64) {
+        let offset = music_render_1295(app, ctx);
+        let probe = music_pan_probe(ctx);
+        let expected = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
+            position,
+            3600.0,
+            app.music_timeline_row_secs,
+            probe.clip.height(),
+        )
+        .unwrap();
+        assert!(
+            (offset - expected).abs() < 2.0,
+            "offset={offset} expected={expected}"
+        );
+        assert!(!app.music_timeline_reanchor_playhead_once);
+        frame(app, ctx, Vec::new(), egui::Modifiers::NONE);
+        assert!((music_pan_probe(ctx).offset.y - offset).abs() < 1.0);
+    }
+
+    fn music_switch_track_1295(app: &mut App, path: &std::path::Path) {
+        let player = app.fs_video_player(0).unwrap();
+        assert_eq!(
+            player.select_audio_track(2).outcome,
+            crate::video::AudioTrackSelectOutcome::Requested
+        );
+        // Merely selecting a track must retain the old analysis until the switch commits.
+        app.ensure_music_analysis(0, path, None);
+        assert_eq!(app.music_analysis_source.as_ref().unwrap().stream_index, 1);
+        app.fs_video_player(0)
+            .unwrap()
+            .apply_desired_audio_track_for_test();
+        music_analysis_result_1295(app, path);
+        assert_eq!(app.music_analysis_source.as_ref().unwrap().stream_index, 2);
+    }
+
+    #[test]
+    fn music_timeline_track_change_1295_preserves_browsed_rows_after_analysis_replacement() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx) = fixture();
+        let path = app.tmp.path().join("track-change-1295.flac");
+        music_media_1295(&mut app, &path, 30.0, 1);
+        music_analysis_result_1295(&mut app, &path);
+        music_assert_centered_once_1295(&mut app, &ctx, 30.0);
+        let browsed = music_browse_away_1295(&mut app, &ctx);
+        music_switch_track_1295(&mut app, &path);
+        let after = music_render_1295(&mut app, &ctx);
+        assert!(
+            (after - browsed).abs() < 1.0,
+            "track change moved browsing: {browsed} -> {after}"
+        );
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        assert!((music_pan_probe(&ctx).offset.y - browsed).abs() < 1.0);
+    }
+
+    #[test]
+    fn music_timeline_open_1295_different_file_centers_new_position_once() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx) = fixture();
+        let first = app.tmp.path().join("first-1295.flac");
+        music_media_1295(&mut app, &first, 30.0, 1);
+        music_analysis_result_1295(&mut app, &first);
+        music_assert_centered_once_1295(&mut app, &ctx, 30.0);
+        music_browse_away_1295(&mut app, &ctx);
+        let second = app.tmp.path().join("second-1295.flac");
+        music_media_1295(&mut app, &second, 1800.0, 2);
+        music_analysis_result_1295(&mut app, &second);
+        music_assert_centered_once_1295(&mut app, &ctx, 1800.0);
+    }
+
+    #[test]
+    fn music_timeline_open_1295_same_file_new_player_centers_once_then_allows_browsing() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx) = fixture();
+        let path = app.tmp.path().join("reopen-1295.flac");
+        music_media_1295(&mut app, &path, 30.0, 1);
+        music_analysis_result_1295(&mut app, &path);
+        music_assert_centered_once_1295(&mut app, &ctx, 30.0);
+        music_browse_away_1295(&mut app, &ctx);
+        app.clear_music_view_state();
+        music_media_1295(&mut app, &path, 1800.0, 2);
+        music_analysis_result_1295(&mut app, &path);
+        music_assert_centered_once_1295(&mut app, &ctx, 1800.0);
+        let browsed = music_browse_away_1295(&mut app, &ctx);
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        assert!((music_pan_probe(&ctx).offset.y - browsed).abs() < 1.0);
+    }
+
+    #[test]
+    fn music_timeline_open_1295_track_change_preserves_unconsumed_open_reanchor() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx) = fixture();
+        let path = app.tmp.path().join("pending-open-1295.flac");
+        music_media_1295(&mut app, &path, 1800.0, 1);
+        music_analysis_result_1295(&mut app, &path);
+        assert!(app.music_timeline_reanchor_playhead_once);
+        music_switch_track_1295(&mut app, &path);
+        music_assert_centered_once_1295(&mut app, &ctx, 1800.0);
+    }
+
+    // Keep the viewport regression cases beside the open/track ownership cases.
+    include!("ui_fullscreen/music_timeline_1325_tests.rs");
 
     fn fixture() -> (crate::app::AppTestEnvForTest, egui::Context) {
         let mut app = crate::app::setup_app_for_test();

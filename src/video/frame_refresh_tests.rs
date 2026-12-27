@@ -346,6 +346,7 @@ impl Harness {
         let source = PresenterSourceState::new(SwitchSourcePayload {
             video_rx,
             clock,
+            user_seek_coalesce: Arc::new(Mutex::new(UserSeekCoalesceState::default())),
             engine_event_tx: EngineEventSender::new(engine_tx, wake),
             displayed_frame_seq: Arc::new(AtomicU64::new(0)),
             last_displayed_pts_bits: Arc::new(AtomicU64::new(5.0_f64.to_bits())),
@@ -409,6 +410,7 @@ impl Harness {
         SwitchSourcePayload {
             video_rx: self.source.video_rx.clone(),
             clock: Arc::clone(&self.source.clock),
+            user_seek_coalesce: Arc::clone(&self.source.user_seek_coalesce),
             engine_event_tx: self.source.engine_event_tx.clone(),
             displayed_frame_seq: Arc::clone(&self.source.displayed_frame_seq),
             last_displayed_pts_bits: Arc::clone(&self.source.last_displayed_pts_bits),

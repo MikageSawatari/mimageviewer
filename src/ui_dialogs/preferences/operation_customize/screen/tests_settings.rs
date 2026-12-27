@@ -244,11 +244,22 @@ fn operation_screen_settings_left_click_and_video_combos_are_local() {
         expected.ring_shortcuts.video_normal_wheel_action = *action;
         assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
     }
-    click!(h, "シークバーの上のホイール");
-    h.run_steps(2);
-    click!(h, "上へ回すと左");
-    expected.ring_shortcuts.seekbar_wheel_reverse = true;
-    assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
+    // The closed list must name the saved direction, not only write it.
+    for (name, reverse) in [("上へ回すと右", false), ("上へ回すと左", true)] {
+        click!(h, "シークバーの上のホイール");
+        h.run_steps(2);
+        click!(h, name);
+        h.run_steps(3);
+        expected.ring_shortcuts.seekbar_wheel_reverse = reverse;
+        assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
+        assert_eq!(
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "シークバーの上のホイール")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some(name)
+        );
+    }
 }
 #[test]
 fn operation_screen_page_link_captions_and_commit_agree() {

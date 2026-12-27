@@ -503,6 +503,12 @@ thumbnail を含めない。
   Full は 0 秒、Chapter / Bookmark は現在区間の開始へ戻る。区間データが無い Chapter /
   Bookmark は本体と同じく Full へ降格する。スライドショーの終端動作は静止画専用で動画には
   適用しない。次動画は Web の既存 `renderVideoViewer` → `VideoStreamViewer.start` 経路で開く
+  - 新しい世代は起点から再生するため、`setTimelineAnchor` で起点・世代・最初の前回位置を一緒に設定する (§1.1323)。start 応答・start 内のシーク成功・remote シーク成功・`applyServerState` の世代変更で使い、同じ世代の状態通知では置き直さない。
+  - 前回位置は同じ世代の記録→local シーク目標→なしの順。前回なしは通常の判定を見送り、EOF は今の位置で区間を選ぶ。数値の 0 は前回位置として扱う。シーク要求中は記録を消し、判定時に起点を代わりに参照しない。ループ帰還の完了時は記録を残す。
+  - local だけ `currentTime` 代入前に目標を保持し、終端判定と前回位置の記録だけ「今の位置と目標の大きい方」を使う。前回位置の選択は目標を消す前に行い、区間は保存せず、許容幅は変えない。
+    目標は次のシーク・start・到達時と HLS waiting の強制再接続直前に消し、世代が違えば使わない。ループ帰還の完了時には消さない。
+    表示・進捗送信・画質や音声トラック切替の位置は従来どおり。Node テストで確認、ブラウザは未確認。
+  - 残る点: 一時停止中に区間の先頭へシークしてすぐ画質を替えると、丸めた位置が新しい世代の起点になり、前の区間へ移り得る (v6.6.0 と同じ、ブラウザは未確認)。
 - clockless worker は generation 開始 (origin / 先読み目標)、最初の映像 PTS、EOF から Finishing
   への遷移、先読み満杯の park / resume、最終 fragment 公開と ended、停止理由
   (complete / cancel / error) を `remote-stream clockless ...` の通常ログへ残す
@@ -831,8 +837,16 @@ guard で、動画処理開始後の timeout 9 個には数えない。
   video API は従来どおり認証 guard 下で、
   native video、playlist probe、hls.js XHR のすべてを同一 origin Cookie 経路にした
 - 初版の server position/live edge 差分 anchor は段 2 で廃止した。現在は generation の
-  `source_origin_secs` と media time 0 を一度だけ anchor にし、対象を `seekable` へ逆写像できる
-  場合は video 内だけで移動し、範囲外は `/api/video/seek` の新 generation / playlist へ差し替える
+  `source_origin_secs` と media time 0 を一度だけ anchor にし、対象を標準 HLS では `seekable`、
+  hls.js では現在位置を含む `buffered` の 1 範囲内へ逆写像できる場合だけ video 内で移動する。
+  hls.js の先頭範囲の開始が media time 0.1 秒以下なら 0 秒からとみなし、現在位置の包含判定にも使う
+  （両端を含む。途中の範囲には許容を付けない）。それ以外は `/api/video/seek` の新 generation /
+  playlist へ差し替え、未読への移動で手元の範囲を分断しない
+  取り直しの応答待ち中は標準 HLS も含め、範囲内の再シークも `/api/video/seek` へ送る。
+  プレビューとは別の最新取り直し要求 1 つで応答待ちを所有し、古い応答・失敗は採用しない。
+  応答採用時に要求を手放し、その後は既存の配信切替 owner に任せる。閉じる・start・restartAt
+  でも破棄し、古い動画の応答を新しい動画へ適用しない。プレビューは左右操作の入口で先に
+  作り直され、再生開始時にも解除されるため、応答待ちの所有には使わない。
 - `waiting` 継続 3 秒で 1 段下の画質と 1 時間あたり通信量を提示し、利用者がボタンを押した時だけ
   `media_quality` を送る。503 は `Retry-After` 後に再試行、410 は ring に追いつけなかった表示と
   明示再接続、generation mismatch の 409 は state の current generation から URL を組み直す。

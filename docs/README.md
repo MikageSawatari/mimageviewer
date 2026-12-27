@@ -5,6 +5,7 @@
 ## 設計ドキュメント (これから作業する前に)
 
 **迷ったらまず [architecture-overview.md](architecture-overview.md) から。**
+**動き (仕様) を決めるときは、先に [behavior-principles.md](behavior-principles.md) (判断基準) を読む。**
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
@@ -154,6 +155,7 @@
 | [web-remote-left-panel-plan.md](web-remote-left-panel-plan.md) | リモートの左パネル (場所 / 検索 / タグ / お気に入り / 本棚) の範囲と、本体一覧との差 |
 | [web-remote-ai-plan.md](web-remote-ai-plan.md) | **段 3b-0〜3b-2 実装・実機確認済み。JPEG 転送 / 端末別画質 mode は実装済み・実機確認待ち**。remote AI アップスケール / デノイズの PC modal 排他、共有 canonical decoder、接続取得 / 切断 drain barrier、App 所有 singleton Runtime、stable remote key、HTTP job、Web UI、画面消灯復帰、VRAM、撤退条件 |
 | [local-vlm-caption-plan.md](local-vlm-caption-plan.md) | ローカル AI 説明文の正本。V1-3 の独立レビュー済み設計は §21.7。V1-3b の worker 内包・protocol 2・source identity・分割モデル取得・GPU 判定・初回案内・設定ページの実装と検証記録は §21.8。作成ジョブ (V1-3c) の受付・進捗・中止と検証記録は §21.9。実モデルの公開、表紙 (V1-4)、検索/MCP は別段階 |
+| [video-caption-1154-research.md](video-caption-1154-research.md) | 動画の説明文と、言い回しに強い検索の調査と設計案 (§1.1154、着手は未定) |
 | [local-asr-transcript-plan.md](local-asr-transcript-plan.md) | ローカル文字起こし (whisper、動画・音声) の計画。worker・client・GPU・モデル取得の [区切り1](local-asr-t1-chunk1-report.md)、作成ジョブ・DB等の [区切り2](local-asr-t1-chunk2-report.md)、表示cache・動画/音楽panelの [区切り3](local-asr-t1-chunk3-report.md)。MCP・検索は後続 |
 | [local-vlm-v0-procedure.md](local-vlm-v0-procedure.md) | **手順の下書き (2026-11-02、未実行)**。ローカル AI 説明文の V0。Qwen3.5-4B/9B と Gemma 4 E4B の比較、VLM・AI 補正・表示用テクスチャの VRAM を同じ物差しで計測、利用者による目隠しの品質比較、4B 固定と U1 の判断基準 |
 | [mcp-integration-plan.md](mcp-integration-plan.md) | AI 連携 (MCP)。stdio の別 exe と本体の agent lane (Remote IPC とは別の pipe・版)、Remote 操作権との関係、安全性。§44 は動画・音声の埋め込み情報、画像・動画の投稿情報、横の JSON/TXT の独立許可、catalog 保存。§1.957 は実装済み・検証待ちで、記録と未実施事項は §44.17 |
@@ -204,6 +206,7 @@
 | [fullscreen-locked-chrome-suppression-plan.md](fullscreen-locked-chrome-suppression-plan.md) | §1.344 の決定仕様と実装記録。F11 の正確な表示先から導く実効ロック、native 動画・F12・描画/予約/hit の共通契約。2026-10-08に利用者判断・構造合意済み |
 | [fullscreen-specified-scale-plan.md](fullscreen-specified-scale-plan.md) | §1.342 の決定仕様と実装記録（2026-10-10の利用者改訂まで反映）。初期幅・高さ80％、表示領域％ / logical point相当のpx、AI前原寸の共通最大倍率（既定5倍）・OFF値保持・PDF需要の収束、連結の中央pair基準、favorite保存 / 共通値転送 |
 | [rename-stale-destination-plan.md](rename-stale-destination-plan.md) | **実装済み (v6.6.0)**。§1.1227 名前の変更で、変更先に残っていた別のファイルの★・タグ・編集と入れ替わる件。残った行を別の名前へよけてから移し、`mimageviewer.dat` の行も付け替える |
+| [collection-rename-merge-plan.md](collection-rename-merge-plan.md) | **§1.1228、実装済み (実機では未確認)**。名前の変更で、付け替え先と同じ参照がコレクションに残っているとき、1 つにまとめる。重なりで全体を断らず、起動のたびに失敗を繰り返さない |
 | [converted-archive-rename-keys-plan.md](converted-archive-rename-keys-plan.md) | §1.886 RAR・7z など変換して開く書庫を mIV の中で改名・移動したとき、変換キャッシュ ZIP のパスをキーにした行 (読書位置・ページの編集など) も同じ transaction で移す。改名の worker が配下を FS から列挙して journal に記録、移行 job がストアごとに `cache(old)` → `cache(new)` を移す |
 | [edit-content-identity-plan.md](edit-content-identity-plan.md) | **Phase 1 実装済み・実機確認済み (A1〜A6)**。OS 側でファイルを移動・コピーしたときに、内容ハッシュで編集内容 (補正 / 消しゴム / モザイク / 注釈 / トリミング / ★ / タグ) を再結合して復元する機能。size → 先頭 64KB → 全体の 3 段照合、`rename_key_migration::STORES` 駆動の batch copy、変換アーカイブの 4 面キー、モーダル確認ウィンドウ |
 | [next-release-backlog.md](next-release-backlog.md) | **次リリース検討バックログ**。いま着手できる未対応の P2/P3、ユーザー要望、依存ライブラリ更新、リリース手順の未解決点だけを恒久管理。完了した項目はこのファイルから削除する |

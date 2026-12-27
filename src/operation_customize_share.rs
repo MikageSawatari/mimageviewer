@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(old.ignored_items, 0);
         assert_eq!(
             old.bundle.ring_shortcuts.seekbar_wheel_settings(),
-            (false, 5)
+            (true, 5)
         );
         // Imported out-of-range widths remain lossless; input consumers clamp
         // their effective width, rather than mutating unrelated settings.

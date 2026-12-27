@@ -812,8 +812,9 @@ viewer-context 境界へ collection surface を追加する。
   `rename_migration_journal`のentryをtyped multi-map / scopeとgeneric-store / collection-actor各stageの完了状態まで
   拡張し、collection actorのexact batch ACKを受けるまで消し込まない。起動時は未完stageだけを冪等に再開する。
   journal writer / workerでI/Oし、UI threadで待たない。actor Ready前 / Busy / Unavailableはsource operationを
-  巻き戻さずjournalに保持する。duplicate / actor persistence failureも旧collection参照を勝手に消さず、missing表示と
-  errorを残して次回起動へ渡す。journal自体の保存失敗は後述のbounded自動retryとexit final attemptへ渡し、
+  巻き戻さずjournalに保持する。actor persistence failureは旧collection参照を勝手に消さず、missing表示と
+  errorを残して次回起動へ渡す。付け替え先と同じ参照が動いていない項目として残っている場合は失敗にせず、§1.1228のとおり
+  1つにまとめるか、どのcollectionも変えずに終える ([collection-rename-merge-plan.md](collection-rename-merge-plan.md))。journal自体の保存失敗は後述のbounded自動retryとexit final attemptへ渡し、
   恒久障害を次boot回復可能または保存成功と偽らない。generic metadata migrationが終わってもcollection stage未ACKなら
   durable entryを消さない。完全な現在queue snapshotの保存成功ACKを各stageの開始条件にし、保存失敗時は
   exact failed snapshotとApp queueを保持して100ms / 1s / 4sのbounded async retryを行う。retryはその時点の
@@ -825,7 +826,7 @@ viewer-context 境界へ collection surface を追加する。
 - 本名変更はbook rootのTree migration、book間Moveとpage reorderは`BookPathMapping`のExact集合を、各book
   operation成功結果からenqueueする。Copyはmigrationしない。複数mappingやswap / cycleを一件ずつcommitすると
   partial pathとUNIQUE衝突を作るため、actor APIを`CollectionSourceMigrationBatch`へ拡張し、一command / 一SQLite
-  transactionで全collectionの最終key集合を検証してから更新する。DB内の一時keyはtransaction外へ公開せず、
+  transactionで全collectionの最終key集合を検証してから更新する。動いてきた項目どうしの重なりは指定の誤りとして全体を断る。DB内の一時keyはtransaction外へ公開せず、
   rollback時は全旧参照を保つ。単一renameも同じbatch正本を使う。
 - migration commitはaffected collection revisionとcatalog revisionを同じtransactionで進め、既存fanout noticeを
   発行する。各viewer sessionは自分のwatchから最新snapshotを取り直す。filesystem cleanupやmissing pruningから

@@ -361,7 +361,7 @@ host の起動・終了コードや `job_process` は変更しない。以下の
     v0.14 にもある)。host の名前を変えても、この保存先は分けられない。そこで、**上流 v0.14.0 のソースに、F1 と同じ保存先の差し替え (§4.2 の 3 か所) と、WebView の破棄で
     コントローラの `Close()` を呼ぶ修正 (F1 と同じ CHOC の生成器の置換) だけを入れた検証用のビルド**を作る (Close() が無いと、素材作りの終了時にも
     WebView2 が残ってエラーのダイアログが出る経路が残る。第 7 回レビュー P2)。`G:\home\effetune-mixwright-trial` の worktree に版ごとの検証用ブランチを切る (v0.14 は `miv-v014-material`、
-    worktree `G:\home\effetune-mixwright-v014-material`、fb59044、ctest 111/111。手順と旧版の比較は同ブランチの `docs/miv-material.md`)。
+    worktree `G:\home\effetune-mixwright-v014-material` (2026-12-27 に撤去、ブランチは残す)、fb59044、ctest 111/111。手順と旧版の比較は同ブランチの `docs/miv-material.md`)。
     保存先の環境変数は `MIV_SOUND_MATERIAL_DIR` (mIV がユーザー VST の bridge から `MIV_SOUND_DATA_DIR` を除くので、ユーザー VST として読み込めるよう別の名前にした)。
     クラス ID とバンドル名は検証用のものに変える (出荷版と取り違えないため)。保存の形 (シリアライズ) は旧版のまま。
     このビルドを隔離した data-dir の確認用ビルドで動かし、設定・プリセット・SFZ の参照・Visualizer・IR・測定をすべて隔離した場所に作る。利用者の

@@ -352,7 +352,7 @@ fn video_wheel(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
     let label = ui.label(egui::RichText::new("シークバーの上").strong());
     let reverse = &mut settings.ring_shortcuts.seekbar_wheel_reverse;
     let combo = egui::ComboBox::from_id_salt("seekbar_wheel_reverse")
-        .selected_text(controls::SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(*reverse)].1)
+        .selected_text(controls::SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(!*reverse)].1)
         .show_ui(ui, |ui| {
             for (direction, label) in controls::SEEKBAR_WHEEL_DIRECTION_CHOICES {
                 ui.selectable_value(reverse, direction, label);

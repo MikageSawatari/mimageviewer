@@ -11682,6 +11682,7 @@ pub(crate) struct EditResultEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditPreviewCloseOutcome {
     SkipNoEdits,
+    SkipStaleContextEditingState,
     SkipEditResultNotResident {
         /// A matching downstream cache, job, failure, or drop record proves that this exact edit
         /// generation existed even though its direct `edit_result_cache` entry is no longer
@@ -11697,6 +11698,7 @@ impl EditPreviewCloseOutcome {
     fn as_str(self) -> &'static str {
         match self {
             Self::SkipNoEdits => "skip_no_edits",
+            Self::SkipStaleContextEditingState => "skip_stale_context_editing_state",
             Self::SkipEditResultNotResident { .. } => "skip_edit_result_not_resident",
             Self::SkipComicFontsUnavailable => "skip_comic_fonts_unavailable",
             Self::Save => "save",
@@ -11705,7 +11707,7 @@ impl EditPreviewCloseOutcome {
 
     fn edit_result_generation_observed(self) -> Option<bool> {
         match self {
-            Self::SkipNoEdits => None,
+            Self::SkipNoEdits | Self::SkipStaleContextEditingState => None,
             Self::SkipEditResultNotResident {
                 edit_result_generation_observed,
             } => Some(edit_result_generation_observed),
@@ -14438,6 +14440,12 @@ impl App {
         let Some(pivot) = pivot else {
             return;
         };
+        // The caller has already taken the pivot. Capture its outgoing pair before
+        // restoring the ordinary spread, which can exclude a stepped partner.
+        let updates = self.snapshot_edit_preview_close_updates(Some(pivot));
+        for update in updates {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
         self.cancel_superseded_fs_navigation_display_target(pivot.navigation_anchor_idx);
         self.spread_mode = pivot.saved_mode;
         self.fullscreen_idx = Some(pivot.navigation_anchor_idx);
@@ -16253,6 +16261,16 @@ pub(crate) struct MusicAnalysisSource {
     pub(crate) load_seq: u64,
     pub(crate) path: PathBuf,
     pub(crate) stream_index: usize,
+}
+
+impl MusicAnalysisSource {
+    fn same_media_instance(&self, other: &Self) -> bool {
+        self.owner_context_id == other.owner_context_id
+            && self.fs_idx == other.fs_idx
+            && self.player_addr == other.player_addr
+            && self.load_seq == other.load_seq
+            && self.path == other.path
+    }
 }
 
 /// in-memory LRU に載せる曲数の上限 (件数)。
@@ -20159,6 +20177,7 @@ pub struct App {
     /// gesture の途中で起きるため破棄してはならない。列 variant は開始時のレイアウト中心も
     /// 保持し、ページ切替で指の下の source page が変わらないようにする。
     pub(crate) fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture,
+    pub(crate) fs_seek_preview: crate::ui_fullscreen::StillSeekPreview,
     /// フルスクリーン下部シークバー / 混在サマリをこのフレームで表示しているか。
     /// 左下ステータスをバーの上へ逃がすために使う。
     pub(crate) fs_seek_overlay_visible: bool,
@@ -20943,6 +20962,8 @@ pub struct App {
     /// ▲▼ボタンでもない offset 変化) を検出してクールダウンを張るのに使う。プログラム起因
     /// (追従 `scroll_to_rect` / ▲▼ の `scroll_with_delta`) の変化は除外する。
     pub(crate) music_timeline_last_scroll_offset: f32,
+    /// 最後に描いた波形の ScrollArea ID。曲・トラック変更や close では消さない。
+    pub(crate) music_timeline_last_scroll_id: Option<egui::Id>,
     /// プログラム起因スクロール (追従 / ▲▼) を発行した猶予期限。egui は `ScrollAnimation::none`
     /// でも offset 反映が発行フレーム〜次フレームに跨り得るため、この期間 (150ms) は offset 変化を
     /// scrollbar ドラッグと誤検出しない (Codex P2、追従の stop-start 退行防止)。`None` = 猶予なし。
@@ -20952,9 +20973,9 @@ pub struct App {
     /// に適用してからクリアする。↓↑ をファイル移動に使うため (動画と統一)、タイムライン縦
     /// スクロールはこのボタン + ホイール + ドラッグで行う。
     pub(crate) music_timeline_scroll_req: f32,
-    /// Row 秒数の変更直後に、再生カーソル行が画面内に入るよう 1 回だけ ScrollArea を寄せる。
-    /// Row ± / Ctrl+ホイールは描画タイミングが異なるため、次の timeline 描画で消費する one-shot
-    /// にする。通常の追従・手動スクロール cooldown はこのフラグでは変更しない。
+    /// 行秒数変更・open・波形の保存 ID 変更の一度だけの中央寄せ。
+    /// 波形の描画領域が有効になるまで保持する。
+    /// 通常の位置移動は player の移動カウンターを timeline cache で比較する。
     pub(crate) music_timeline_reanchor_playhead_once: bool,
     /// 下段スペクトラム (Inc 4) 用の全尺デコード PCM。解析ワーカーが追送し、UI が再生位置
     /// 周辺 ±1 秒を切り出して `SpectrumAnalyzer` に食わせる。開くファイルが変わったら破棄。
@@ -23689,6 +23710,7 @@ impl App {
             fs_vertical_scroll: 0.0,
             fs_seek_drag_active: false,
             fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture::Idle,
+            fs_seek_preview: Default::default(),
             fs_seek_overlay_visible: false,
             fs_vertical_cache_keep_set: std::collections::HashSet::new(),
             pending_fs_page_turn_ready: None,
@@ -23971,6 +23993,7 @@ impl App {
             music_timeline_row_secs: crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT,
             music_timeline_scroll_cooldown_until: None,
             music_timeline_last_scroll_offset: 0.0,
+            music_timeline_last_scroll_id: None,
             music_timeline_programmatic_scroll_until: None,
             music_timeline_scroll_req: 0.0,
             music_timeline_reanchor_playhead_once: false,
@@ -47300,6 +47323,22 @@ impl App {
                 return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
             }
         };
+        // A prepared result can still be refused by the final installer. Prove its
+        // actual rows before changing the mounted session or committing credentials.
+        let prepared_install = if let Some(pages) = prepared_pages.as_ref() {
+            let (items, image_metas, existing_keys) =
+                book_materialization::materialize_document_rows(&pdf_path, &pages.pages);
+            let token = match self.prepare_visible_install(&pdf_path, &items, None) {
+                Ok(token) => token,
+                Err(reason) => {
+                    self.show_open_admission_refusal(reason);
+                    return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
+                }
+            };
+            Some((items, image_metas, existing_keys, token))
+        } else {
+            None
+        };
         self.retire_book_deferred_open();
         let mut previous_pdf_enumerate = self.pdf_enumerate_pending.take();
         let mut retained_source = None;
@@ -47487,12 +47526,14 @@ impl App {
             drop(previous_pdf_enumerate);
             self.address = pdf_path.to_string_lossy().into_owned();
             self.update_global_search_address();
-            let result = self.finish_pdf_enumerate_success_with_cause(
+            let result = self.finish_pdf_enumerate_success_inner(
                 pdf_path,
                 password,
                 pages,
                 restore_intent.clone(),
+                false,
                 auto_aspect_reset_cause,
+                prepared_install,
             );
             if !neighbor_pdf_paths.is_empty() {
                 self.spawn_neighbor_pdf_prefetch_tasks(neighbor_pdf_paths);
@@ -48249,6 +48290,7 @@ impl App {
             restore_intent,
             false,
             cause,
+            None,
         )
     }
 
@@ -48261,9 +48303,54 @@ impl App {
         restore_intent: crate::app::StartupListIntent,
         rows_already_installed: bool,
         auto_aspect_reset_cause: AutoAspectResetCause,
+        prepared_install: Option<(
+            Vec<GridItem>,
+            Vec<Option<(i64, i64)>>,
+            HashSet<String>,
+            PreparedVisibleInstall,
+        )>,
     ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
+        let placeholder_count = self.pdf_placeholder_count.take();
+        let need_rebuild = !rows_already_installed
+            && match placeholder_count {
+                Some(n) if n == actual_count => {
+                    crate::logger::log(format!(
+                        "  pdf meta cache verified: count={actual_count} (no grid rebuild)"
+                    ));
+                    false
+                }
+                Some(n) => {
+                    crate::logger::log(format!(
+                        "  pdf meta cache mismatch: cached={n} actual={actual_count} for {} (rebuilding grid)",
+                        pdf_path.display()
+                    ));
+                    true
+                }
+                None => true, // cache miss / placeholder 未作成
+            };
+
+        // Reuse a prepared caller's proof, or obtain it once for a warm-grid rebuild.
+        // Installed rows (including the sidecar tail) have already passed this boundary.
+        let prepared_install = if need_rebuild {
+            if let Some(prepared) = prepared_install {
+                Some(prepared)
+            } else {
+                let (items, image_metas, existing_keys) =
+                    book_materialization::materialize_document_rows(&pdf_path, &pages.pages);
+                let token = match self.prepare_visible_install(&pdf_path, &items, None) {
+                    Ok(token) => token,
+                    Err(reason) => {
+                        self.show_open_admission_refusal(reason);
+                        return Err(reason);
+                    }
+                };
+                Some((items, image_metas, existing_keys, token))
+            }
+        } else {
+            None
+        };
         self.pdf_current_password = password.as_ref().map(|password| password.value.clone());
 
         // ── パスワード保存 (placeholder hit/miss 共通の tail 処理) ──
@@ -48386,39 +48473,11 @@ impl App {
         // cache hit で N セル placeholder を立てていた場合、実 enumerate の
         // page_count と一致するか確認。完全一致なら grid 再構築は skip して
         // Ctrl+↑↓ deferred fullscreen 等の tail 処理だけ実行する。
-        let placeholder_count = self.pdf_placeholder_count.take();
-        let need_rebuild = !rows_already_installed
-            && match placeholder_count {
-                Some(n) if n == actual_count => {
-                    crate::logger::log(format!(
-                        "  pdf meta cache verified: count={actual_count} (no grid rebuild)"
-                    ));
-                    false
-                }
-                Some(n) => {
-                    crate::logger::log(format!(
-                        "  pdf meta cache mismatch: cached={n} actual={actual_count} for {} (rebuilding grid)",
-                        pdf_path.display()
-                    ));
-                    true
-                }
-                None => true, // cache miss / placeholder 未作成
-            };
-
-        if need_rebuild {
-            let (items, image_metas, existing_keys) =
-                book_materialization::materialize_document_rows(&pdf_path, &pages.pages);
-
-            let token = match self.prepare_visible_install(&pdf_path, &items, None) {
-                Ok(token) => token.with_install_boundary(
-                    MainListInstallBoundary::UseInstallerBoundary
-                        .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
-                ),
-                Err(reason) => {
-                    self.show_open_admission_refusal(reason);
-                    return Err(reason);
-                }
-            };
+        if let Some((items, image_metas, existing_keys, token)) = prepared_install {
+            let token = token.with_install_boundary(
+                MainListInstallBoundary::UseInstallerBoundary
+                    .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
+            );
             let hydration = self.install_loading_items_inner(
                 pdf_path.clone(),
                 items,
@@ -51435,6 +51494,7 @@ impl App {
                     restore_intent.clone(),
                     true,
                     AutoAspectResetCause::Reload,
+                    None,
                 );
             }
             _ => {}
@@ -57289,7 +57349,12 @@ impl App {
             }
         };
         match rx.recv() {
-            Ok(Ok(_)) => {}
+            Ok(Ok(outcome)) => {
+                crate::logger::log(format!(
+                    "[RENAME-MIG] collection exit drain merged={} kept={}",
+                    outcome.merged_entries, outcome.kept_entries
+                ));
+            }
             Ok(Err(error)) => {
                 crate::logger::log(format!(
                     "[RENAME-MIG] collection exit drain failed (boot retry): {error}"
@@ -57825,6 +57890,7 @@ impl App {
         );
         job.converted_archive_rels = converted_archive_rels;
         job.shell_memory_adopted = shell_memory_adopted;
+        job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -57834,11 +57900,13 @@ impl App {
         &mut self,
         mappings: Vec<crate::rename_key_migration::PathMigrationMapping>,
     ) {
-        let Some(job) = crate::rename_key_migration::PathMigrationJob::collection_only(mappings)
+        let Some(mut job) =
+            crate::rename_key_migration::PathMigrationJob::collection_only(mappings)
         else {
             return;
         };
         self.ensure_rename_migration_journal_loaded();
+        job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -58000,6 +58068,14 @@ impl App {
             return;
         }
 
+        // Only a current rename with no earlier failed migration establishes provenance.
+        // Its admission time also excludes registrations created after that rename.
+        let origin = match job.enqueued_at_ms {
+            Some(renamed_at_ms) if self.rename_migration_boot_retry.is_empty() => {
+                crate::collection_store::CollectionMigrationOrigin::CurrentRename { renamed_at_ms }
+            }
+            _ => crate::collection_store::CollectionMigrationOrigin::Replay,
+        };
         let batch =
             match crate::collection_store::CollectionSourceMigrationBatch::from_trusted_paths(
                 job.mappings.iter().map(|mapping| {
@@ -58013,6 +58089,7 @@ impl App {
                         },
                     )
                 }),
+                origin,
             ) {
                 Ok(batch) => batch,
                 Err(error) => {
@@ -58210,10 +58287,28 @@ impl App {
                 RenameMigrationInFlight::Collection { job, rx } => match rx.try_recv() {
                     Ok(Ok(outcome)) => {
                         crate::logger::log(format!(
-                            "[RENAME-MIG] collection done updated={} affected={}",
+                            "[RENAME-MIG] collection done updated={} affected={} merged={} kept={}",
                             outcome.updated_entries,
-                            outcome.affected.len()
+                            outcome.affected.len(),
+                            outcome.merged_entries,
+                            outcome.kept_entries
                         ));
+                        if outcome.merged_entries > 0 {
+                            self.show_feedback_toast(format!(
+                                "名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました ({} 件)",
+                                outcome.merged_entries
+                            ));
+                        }
+                        if outcome.kept_entries > 0 {
+                            // Queued renames assumed this migration had vacated its old paths.
+                            for waiting in &mut self.rename_migration_queue {
+                                waiting.enqueued_at_ms = None;
+                            }
+                            self.show_feedback_warning(
+                                "名前の変更を、コレクションに反映できませんでした。「見つかりません」の項目があれば、登録し直してください"
+                                    .to_string(),
+                            );
+                        }
                         self.persist_rename_migration_journal();
                     }
                     Ok(Err(error)) => {
@@ -61987,6 +62082,9 @@ impl App {
         old_name: String,
         new_name: String,
     ) {
+        if !self.admit_existing_book_name(&old_name) {
+            return;
+        }
         if !self.admit_rename_migration_source_change(ctx) {
             return;
         }
@@ -62000,6 +62098,9 @@ impl App {
     }
 
     pub(crate) fn start_book_delete(&mut self, ctx: &egui::Context, name: String) {
+        if !self.admit_existing_book_name(&name) {
+            return;
+        }
         if !self.admit_rename_migration_source_change(ctx) {
             return;
         }
@@ -62048,6 +62149,9 @@ impl App {
         sources: Vec<crate::books::BookPageSource>,
         skipped_containers: usize,
     ) -> bool {
+        if !self.admit_existing_book_name(&book_name) {
+            return false;
+        }
         if sources.is_empty() {
             self.show_feedback_warning("追加するページがありません".to_string());
             return false;
@@ -62147,6 +62251,9 @@ impl App {
         target_book_name: String,
         kind: crate::books::BookTransferKind,
     ) -> bool {
+        if !self.admit_existing_book_name(&target_book_name) {
+            return false;
+        }
         let root = self.book_root_path();
         self.request_book_structural_op(
             ctx,
@@ -89452,6 +89559,11 @@ impl App {
             return; // 同じ player / source / applied track: worker と結果を保持。
         }
 
+        let same_media_instance = self
+            .music_analysis_source
+            .as_ref()
+            .is_some_and(|current| current.same_media_instance(&source));
+
         // ── player / source / applied track が変わった: 旧状態を全て捨てる ──
         self.cancel_music_analysis();
         self.music_timeline_cache.clear();
@@ -89463,7 +89575,13 @@ impl App {
         // ▲▼ ボタンの保留スクロール量は前ファイル向けなので破棄する (Codex P3: クリック直後に
         // 別ファイルへ移動すると古い delta が次のタイムラインに適用されてしまう)。
         self.music_timeline_scroll_req = 0.0;
-        self.music_timeline_reanchor_playhead_once = false;
+        if !same_media_instance {
+            self.music_timeline_reanchor_playhead_once = true;
+        }
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            self.music_timeline_cache
+                .note_moves(player.playback_moves());
+        }
         self.set_music_analysis(None);
         self.music_bass = None;
         self.music_pcm = None;
@@ -89562,6 +89680,26 @@ impl App {
                 self.music_analysis_error = Some("解析ワーカーを起動できませんでした".to_string());
             }
         }
+    }
+
+    pub(crate) fn music_timeline_owns_source(&self, fs_idx: usize) -> bool {
+        let Some(source) = self.music_analysis_source.as_ref() else {
+            return self.fullscreen_idx == Some(fs_idx);
+        };
+        let Some(FsCacheEntry::Video { player, load_seq }) = self.fs_cache.get(&fs_idx) else {
+            return false;
+        };
+        source.owner_context_id == self.projected_viewer_context_id()
+            && source.fs_idx == fs_idx
+            && source.player_addr == player.as_ref() as *const crate::video::VideoPlayer as usize
+            && source.load_seq == *load_seq
+            && source.path == *player.path()
+    }
+
+    pub(crate) fn music_timeline_is_current_source(&self, fs_idx: usize) -> bool {
+        self.music_analysis_source.is_some()
+            && self.music_analysis_source_for_player(fs_idx).as_ref()
+                == self.music_analysis_source.as_ref()
     }
 
     fn music_analysis_source_for_player(&self, fs_idx: usize) -> Option<MusicAnalysisSource> {
@@ -92833,9 +92971,7 @@ impl App {
         // teardown で fullscreen_idx / edit_result_cache を落とす前に、現在見えている
         // 最新の edit-result を snapshot。実際の encode / 保存は reset 系の DB 更新
         // command より後へ enqueue し、旧 preview の invalidate が後着しない順序にする。
-        let edit_preview_close_update = self
-            .fullscreen_idx
-            .and_then(|idx| self.snapshot_edit_preview_close_update(idx));
+        let edit_preview_close_updates = self.snapshot_edit_preview_close_updates(None);
         if boundary == FsMetadataBoundary::Manual {
             self.restore_grid_cursor_to_fullscreen_item();
         }
@@ -93194,6 +93330,7 @@ impl App {
         self.mouse_middle_click_start = None;
         self.fs_seek_drag_active = false;
         self.fs_seek_gesture = crate::ui_fullscreen::StillSeekGesture::Idle;
+        self.fs_seek_preview = Default::default();
         self.fs_seek_overlay_visible = false;
         self.clear_still_seek_thumbnail_requests();
         self.fs_context_menu_idx = None;
@@ -93236,7 +93373,9 @@ impl App {
             // (review-v2.3.0 追補2 BA-7)。
             self.clear_mounted_native_video_pending();
         }
-        self.enqueue_edit_preview_close_update(edit_preview_close_update);
+        for update in edit_preview_close_updates {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
         self.erase_base_cache.clear();
         self.conceal_base_cache.clear();
         self.conceal_cache.clear();
@@ -95222,6 +95361,93 @@ impl App {
                 .any(|summary| summary.edit_key == edit_key)
     }
 
+    /// Resolve pages in the projected context, including a tool's collapsed spread.
+    fn edit_preview_page_indices(&self, departing: Option<PageEditSpreadPivot>) -> Vec<usize> {
+        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
+            return Vec::new();
+        }
+        let Some(current) = self.fullscreen_idx else {
+            return Vec::new();
+        };
+        let contains_current = |pair: &(usize, usize)| pair.0 == current || pair.1 == current;
+        let pair = departing
+            .filter(|_| self.page_edit_tools_owned_by_projected_context())
+            .map(|pivot| pivot.pair)
+            .filter(contains_current)
+            .or_else(|| {
+                self.page_edit_tools_owned_by_projected_context()
+                    .then(|| {
+                        [
+                            self.erase_spread_ctx,
+                            self.conceal_spread_ctx,
+                            self.text_spread_ctx,
+                            self.export_crop_spread_ctx,
+                            self.sns_split_spread_ctx,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|pivot| pivot.pair)
+                        .find(contains_current)
+                    })
+                    .flatten()
+            })
+            .or_else(|| {
+                self.local_adjust_spread_ctx
+                    .as_ref()
+                    .and_then(|pivot| pivot.pair())
+                    .filter(contains_current)
+            })
+            .or_else(|| {
+                if !self.viewer_unit_mode().is_spread() {
+                    return None;
+                }
+                self.fullscreen_page_layout
+                    .spread_pair()
+                    .filter(contains_current)
+                    .or_else(|| {
+                        match self
+                            .peek_spread_display_composition_for_anchor(current)?
+                            .spread_pair(self.viewer_unit_mode())
+                        {
+                            crate::ui_fullscreen::SpreadPair::Double { left, right } => {
+                                Some((left, right))
+                            }
+                            crate::ui_fullscreen::SpreadPair::Single => None,
+                        }
+                    })
+            });
+        let mut indices = Vec::with_capacity(3);
+        if let Some((left, right)) = pair {
+            indices.extend([left, right]);
+        }
+        indices.push(current);
+        let mut unique = Vec::with_capacity(indices.len());
+        for idx in indices {
+            if !unique.contains(&idx) {
+                unique.push(idx);
+            }
+        }
+        unique
+    }
+
+    fn snapshot_edit_preview_close_updates(
+        &mut self,
+        departing: Option<PageEditSpreadPivot>,
+    ) -> Vec<EditPreviewCloseUpdate> {
+        // Finish the live draft even with previews disabled, before resolving any pages.
+        if self.fullscreen_idx.is_some() {
+            self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
+            self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
+        }
+        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
+            return Vec::new();
+        }
+        self.edit_preview_page_indices(departing)
+            .into_iter()
+            .filter_map(|idx| self.snapshot_edit_preview_close_update(idx))
+            .collect()
+    }
+
     fn snapshot_edit_preview_close_update(&mut self, idx: usize) -> Option<EditPreviewCloseUpdate> {
         // Every close/page/tool/park preview must capture committed crop, never a live draft.
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
@@ -95256,6 +95482,23 @@ impl App {
             has_annotations,
             has_crop,
         };
+        // Do not resurrect previews from a context that has not adopted newly added edits.
+        if (self.comic_page_keys.contains(&item_key) && !self.comic_docs.contains_key(&item_key))
+            || (self.local_adjust_page_keys.contains(&item_key)
+                && !self.local_adjust_pages.contains(&idx))
+            || (self.mask_page_keys.contains(&item_key) && !self.mask_pages.contains(&idx))
+            || (self.conceal_page_keys.contains(&item_key) && !self.conceal_pages.contains(&idx))
+            || (self.export_crop_page_keys.contains(&item_key)
+                && !self.export_crop_pages.contains(&idx))
+        {
+            return Some(EditPreviewCloseUpdate::Skip {
+                observation: EditPreviewCloseObservation {
+                    outcome: EditPreviewCloseOutcome::SkipStaleContextEditingState,
+                    item_key,
+                    page,
+                },
+            });
+        }
         if !has_source_edits && !has_annotations && !has_crop {
             return Some(EditPreviewCloseUpdate::Skip {
                 observation: EditPreviewCloseObservation {
@@ -95292,7 +95535,20 @@ impl App {
         let layout_dims = matches!(self.items.get(idx), Some(GridItem::PdfPage { .. }))
             .then(|| self.page_dims_cache.get_layout(self.items_generation, idx))
             .flatten();
-        let crop = self.export_crop_rect_for_pixels(idx, pixels.resolution());
+        // Same basis as export_crop_rect_for_pixels, without adopting it: a grid preview
+        // must not write a crop row, and an unknown source size still bakes no crop.
+        let crop = self
+            .export_crop_page_settings
+            .get(&idx)
+            .copied()
+            .and_then(|settings| {
+                if settings.valid_source_size().is_some() {
+                    return Some(settings);
+                }
+                let source = self.canonical_source_dimensions(idx)?.as_size();
+                Some(settings.with_legacy_source_size(source))
+            })
+            .map(|settings| settings.scaled_to(pixels.resolution()).rect);
         let annotations = if let Some(objects) = annotation_objects {
             // fullscreen の comic 表示時に解決済みの FontSet を Arc clone する。close / page
             // navigation 境界で新しいフォント列挙やファイル読み込みを同期実行しない。
@@ -95380,32 +95636,40 @@ impl App {
     /// 補正レイヤーモード退出・別編集モードへの切替・ページ移動の境界で、現在ページの
     /// 完成済み edit-result を保存する。未完成なら共有 preview には触れない。
     pub(crate) fn cache_current_edit_preview_if_ready(&mut self) {
-        let update = self
-            .fullscreen_idx
-            .and_then(|idx| self.snapshot_edit_preview_close_update(idx));
-        self.enqueue_edit_preview_close_update(update);
+        for update in self.snapshot_edit_preview_close_updates(None) {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
     }
 
     /// Remove every queued/materialized form of one grid thumbnail and make it
     /// eligible for a fresh LoadRequest on the next keep-range update.
     fn evict_thumbnail_for_reload(&mut self, idx: usize) {
-        self.thumbnail_standins.remove(idx);
-        self.invalidate_color_representative(idx);
+        self.evict_thumbnails_for_reload(&std::collections::HashSet::from([idx]));
+    }
+
+    fn evict_thumbnails_for_reload(&mut self, indices: &std::collections::HashSet<usize>) {
+        if indices.is_empty() {
+            return;
+        }
         for queue in [&self.reload_queue, &self.heavy_io_queue]
             .into_iter()
             .flatten()
         {
             if let Ok(mut pending) = queue.0.lock() {
-                pending.retain(|req| req.grid_index() != Some(idx));
+                pending.retain(|req| !req.grid_index().is_some_and(|idx| indices.contains(&idx)));
             }
         }
-        self.requested.remove(&idx);
-        self.thumb_pixels.remove(&idx);
-        self.thumb_edit_preview_layers.remove(&idx);
-        self.thumb_adjust_tex.remove(&idx);
-        self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
-        if let Some(state) = self.thumbnails.get_mut(idx) {
-            *state = ThumbnailState::Evicted;
+        for &idx in indices {
+            self.thumbnail_standins.remove(idx);
+            self.invalidate_color_representative(idx);
+            self.requested.remove(&idx);
+            self.thumb_pixels.remove(&idx);
+            self.thumb_edit_preview_layers.remove(&idx);
+            self.thumb_adjust_tex.remove(&idx);
+            self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+            if let Some(state) = self.thumbnails.get_mut(idx) {
+                *state = ThumbnailState::Evicted;
+            }
         }
     }
 
@@ -95451,7 +95715,12 @@ impl App {
     /// 永続preview cacheはApp-globalなので、clear通知もmainだけでなく保持中の
     /// detached / paused contextへ同じ所有権境界で適用する。
     fn clear_all_edit_preview_materializations(&mut self) {
-        self.clear_current_edit_preview_materializations();
+        self.for_each_edit_preview_context(|app| app.clear_current_edit_preview_materializations());
+    }
+
+    /// Shared cache notifications visit the mounted owner and every retained payload.
+    fn for_each_edit_preview_context(&mut self, mut apply: impl FnMut(&mut App)) {
+        apply(self);
         #[cfg(windows)]
         {
             // `other_viewer_context_ids` enumerates every retained owner, including the AtRest
@@ -95459,7 +95728,7 @@ impl App {
             // that owner and can leave a stale preview materialized after the global DB clear.
             for id in self.other_viewer_context_ids() {
                 if let Err(error) = self.with_viewer_context(id, |app| {
-                    app.clear_current_edit_preview_materializations();
+                    apply(app);
                 }) {
                     crate::logger::log(format!(
                         "edit_preview_clear_mount_failed context={id:?} residence={:?} error={error:?}",
@@ -95509,6 +95778,31 @@ impl App {
                 }
                 crate::edit_preview_cache::EditPreviewEvent::Cleared => {
                     self.clear_all_edit_preview_materializations();
+                }
+                crate::edit_preview_cache::EditPreviewEvent::ImportedInvalidated { item_keys } => {
+                    let keys: std::collections::HashSet<_> = item_keys.into_iter().collect();
+                    self.for_each_edit_preview_context(|app| {
+                        let mut indices: std::collections::HashSet<_> = app
+                            .items
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, item)| {
+                                (item.has_page_data()
+                                    && app
+                                        .page_path_key(idx)
+                                        .is_some_and(|key| keys.contains(&key)))
+                                .then_some(idx)
+                            })
+                            .collect();
+                        indices.extend(app.thumb_edit_preview_keys.iter().filter_map(
+                            |(&idx, key)| {
+                                (idx < app.items.len() && keys.contains(key)).then_some(idx)
+                            },
+                        ));
+                        app.evict_thumbnails_for_reload(&indices);
+                        app.edit_preview_refresh_pending
+                            .retain(|key, _| !keys.contains(key));
+                    });
                 }
             }
         }
@@ -96425,8 +96719,12 @@ impl App {
         // (上記 set_export_crop_for_idx と同じ理由でキャッシュ無効化しない。Codex P2)
     }
 
-    /// legacy crop が基準寸法を持たない場合、最初に使える**矩形が収まる**ラスタ寸法を採用し、
-    /// 中央 DB と sidecar mirror へ書き戻す。clamp 後に full rect になっても行は削除しない。
+    /// legacy crop が基準寸法を持たない場合、最初に使える**矩形が収まる**ラスタ寸法を採用する。
+    /// PDF は窓・拡大・書き出しでラスタ寸法が変わるため、範囲がずれないよう基準寸法を保存する。
+    /// 読んだ行がそのまま残る時だけ DB へ補い、別窓の変更・削除を戻さない。
+    /// worker は DB だけを更新するため、sidecar には DB の現在の基準寸法付きの値を写す。
+    /// 更新が 0 行だった時だけ DB を一度読み、行が無い・基準寸法が無い場合は写さない。
+    /// clamp 後に full rect になっても行は削除しない。
     ///
     /// 矩形がはみ出す寸法は採用を見送る (採用すると矩形が切り落とされ、書き戻した時点で
     /// 元の選択領域が失われる)。見送った場合は legacy のまま返す。
@@ -96445,18 +96743,29 @@ impl App {
             // 書き戻さずに legacy のまま返し、表示側の clamp だけを従来どおり効かせる。
             return Some(settings);
         };
-        if let Some(key) = self.page_path_key(idx) {
-            if let Some(db) = &self.export_crop_db
-                && let Err(err) = db.set(&key, adopted)
-            {
-                crate::logger::log(format!(
+        if let Some(key) = self.page_path_key(idx)
+            && let Some(db) = &self.export_crop_db
+        {
+            match db.adopt_source_size(&key, settings, adopted) {
+                Ok(true) => {
+                    self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, adopted));
+                    crate::logger::log(format!(
+                        "export_crop: adopted legacy source size idx={idx} size={adopted_w}x{adopted_h}"
+                    ));
+                }
+                Ok(false) => match db.get_checked(&key) {
+                    Ok(Some(stored)) if stored.valid_source_size().is_some() => {
+                        self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, stored));
+                    }
+                    Ok(_) => {}
+                    Err(err) => crate::logger::log(format!(
+                        "export_crop: failed to read stored legacy source size idx={idx} error={err}"
+                    )),
+                },
+                Err(err) => crate::logger::log(format!(
                     "export_crop: failed to adopt legacy source size idx={idx} error={err}"
-                ));
+                )),
             }
-            self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, adopted));
-            crate::logger::log(format!(
-                "export_crop: adopted legacy source size idx={idx} size={adopted_w}x{adopted_h}"
-            ));
         }
         self.export_crop_page_settings.insert(idx, adopted);
         self.sync_prepared_page_edit_key_for_idx(idx);
@@ -111758,8 +112067,8 @@ impl App {
         let eff = crate::settings::effective_loop_mode(display_mode, false, has_bm);
         let (seek_base, pos, serial) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
-                player.user_seek_base_secs(),
-                player.position_secs(),
+                player.marker_selection_position_secs(),
+                player.loop_position_secs(),
                 player.current_seek_serial(),
             ),
             _ => return,
@@ -111797,9 +112106,16 @@ impl App {
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
+        // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
+        let ab = self.player_ab_repeat(fs_idx);
+        let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
         let (cur, serial, is_playing, speed) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
-                player.position_secs(),
+                if ab_active {
+                    player.position_secs()
+                } else {
+                    player.loop_position_secs()
+                },
                 player.current_seek_serial(),
                 player.is_playing(),
                 player.playback_speed(),
@@ -111810,7 +112126,7 @@ impl App {
             self.last_loop_pos.insert(fs_idx, (cur, serial));
             return None;
         }
-        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
+        if let crate::video::AbRepeatState::Active { a, b } = ab {
             return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
         }
         let starts = self.music_bookmark_starts_for(fs_idx);

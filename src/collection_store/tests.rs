@@ -7,11 +7,11 @@ use super::db::CollectionStoreDb;
 use super::*;
 use crate::settings::SortOrder;
 
-fn registration(path: &str, kind: CollectionResolvedKind) -> CollectionRegistration {
+pub(super) fn registration(path: &str, kind: CollectionResolvedKind) -> CollectionRegistration {
     CollectionRegistration::from_trusted_path(Path::new(path), kind).unwrap()
 }
 
-fn open_db(temp: &tempfile::TempDir) -> CollectionStoreDb {
+pub(super) fn open_db(temp: &tempfile::TempDir) -> CollectionStoreDb {
     CollectionStoreDb::open_at(&temp.path().join("collection.db")).unwrap()
 }
 
@@ -1019,6 +1019,9 @@ fn every_real_mutation_variant_backs_up_the_exact_prechange_database() {
                     CollectionSourceMigrationScope::Tree,
                 )
                 .unwrap(),
+                crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                    renamed_at_ms: i64::MAX,
+                },
             )
             .unwrap();
         },
@@ -1045,6 +1048,9 @@ fn every_real_mutation_variant_backs_up_the_exact_prechange_database() {
                         CollectionSourceMigrationScope::Exact,
                     )
                     .unwrap(),
+                    crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                        renamed_at_ms: i64::MAX,
+                    },
                 )
                 .unwrap();
             assert_eq!(outcome.updated_entries, 1);
@@ -1131,6 +1137,9 @@ fn noops_and_rejections_leave_the_backup_chain_unchanged() {
                 CollectionSourceMigrationScope::Tree,
             )
             .unwrap(),
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(migration.updated_entries, 0);
@@ -1143,6 +1152,9 @@ fn noops_and_rejections_leave_the_backup_chain_unchanged() {
                 CollectionSourceMigrationScope::Exact,
             )
             .unwrap(),
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(identity_migration.updated_entries, 0);
@@ -1884,35 +1896,26 @@ fn migration_is_atomic_across_collections_and_preserves_entry_ids() {
         CollectionSourceMigrationScope::Tree,
     )
     .unwrap();
-    assert!(matches!(
-        db.migrate_sources(migration.clone()),
-        Err(CollectionStoreError::DuplicateSource(_))
-    ));
-    assert_eq!(
-        db.snapshot(first.collection_id()).unwrap().entries[0].source_path,
-        PathBuf::from(r"C:\Old\Album\A.jpg")
-    );
-    assert_eq!(
-        db.snapshot(second.collection_id()).unwrap().entries[0].source_path,
-        PathBuf::from(r"C:\Old\Album\B.jpg")
-    );
-
-    let second = db
-        .remove_entries(
-            second.collection_id(),
-            second.revision(),
-            vec![second.entries[1].id],
-        )
-        .unwrap();
     let before_first_revision = first.revision();
     let before_second_revision = second.revision();
-    let outcome = db.migrate_sources(migration).unwrap();
+    let outcome = db
+        .migrate_sources(
+            migration,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
+        )
+        .unwrap();
     assert_eq!(outcome.updated_entries, 2);
+    assert_eq!(outcome.merged_entries, 1);
     assert_eq!(outcome.affected.len(), 2);
     let first_after = db.snapshot(first.collection_id()).unwrap();
     let second_after = db.snapshot(second.collection_id()).unwrap();
     assert_eq!(first_after.revision(), before_first_revision + 1);
     assert_eq!(second_after.revision(), before_second_revision + 1);
+    assert_eq!(first_after.entries.len(), 1);
+    assert_eq!(second_after.entries.len(), 1);
+    assert_eq!(second_after.entries[0].manual_position, 0);
     assert_eq!(first_after.entries[0].id, first_entry);
     assert_eq!(second_after.entries[0].id, second_entry);
     assert_eq!(
@@ -1946,21 +1949,27 @@ fn migration_batch_swaps_sources_in_one_transaction_and_rolls_back_duplicates() 
         .iter()
         .map(|entry| entry.id)
         .collect::<Vec<_>>();
-    let batch = CollectionSourceMigrationBatch::from_trusted_paths([
-        (
-            r"C:\Book\001.jpg",
-            r"C:\Book\002.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-        (
-            r"C:\Book\002.jpg",
-            r"C:\Book\001.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-    ])
+    let batch = CollectionSourceMigrationBatch::from_trusted_paths(
+        [
+            (
+                r"C:\Book\001.jpg",
+                r"C:\Book\002.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+            (
+                r"C:\Book\002.jpg",
+                r"C:\Book\001.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+        ],
+        crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+            renamed_at_ms: i64::MAX,
+        },
+    )
     .unwrap();
     let outcome = db.migrate_source_batch(batch).unwrap();
     assert_eq!(outcome.updated_entries, 2);
+    assert_eq!(outcome.merged_entries, 0);
     let swapped = db.snapshot(created.collection_id()).unwrap();
     assert_eq!(swapped.entries[0].id, ids[0]);
     assert_eq!(
@@ -1973,18 +1982,23 @@ fn migration_batch_swaps_sources_in_one_transaction_and_rolls_back_duplicates() 
         PathBuf::from(r"C:\Book\001.jpg")
     );
 
-    let duplicate = CollectionSourceMigrationBatch::from_trusted_paths([
-        (
-            r"C:\Book\001.jpg",
-            r"C:\Book\same.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-        (
-            r"C:\Book\002.jpg",
-            r"C:\Book\same.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-    ])
+    let duplicate = CollectionSourceMigrationBatch::from_trusted_paths(
+        [
+            (
+                r"C:\Book\001.jpg",
+                r"C:\Book\same.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+            (
+                r"C:\Book\002.jpg",
+                r"C:\Book\same.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+        ],
+        crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+            renamed_at_ms: i64::MAX,
+        },
+    )
     .unwrap();
     assert!(matches!(
         db.migrate_source_batch(duplicate),
