@@ -6593,26 +6593,16 @@ impl App {
         (epub, password)
     }
 
-    /// Reject drops during any main-window video handoff, or while the active independent
-    /// reader occupies the main window. Inactive snapshots may retain an old presentation.
-    pub(in crate::app) fn viewer_blocks_main_window_drop_in_any_context(&self) -> bool {
-        self.video_presentation_transition
-            .switch_involves_main_window()
-            || self.viewer_contexts.table.slots.values().any(|slot| {
-                let bundle = match slot {
-                    Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
-                };
-                bundle
-                    .video_presentation_transition
-                    .switch_involves_main_window()
-            })
-            || self.active_viewer_context_id().is_some_and(|id| {
-                id != self.viewer_context_main()
-                    && self.with_viewer_context_ref(id, |owner| {
-                        owner.fullscreen_idx().is_some()
-                            && owner.presentation() == ViewerPresentation::MainWindow
-                    }) == Some(true)
-            })
+    /// The active independent egui reader can cover the list without a native child window.
+    /// Inactive snapshots may retain an old presentation and do not reserve the list.
+    pub(in crate::app) fn active_independent_reader_occupies_main_window(&self) -> bool {
+        self.active_viewer_context_id().is_some_and(|id| {
+            id != self.viewer_context_main()
+                && self.with_viewer_context_ref(id, |owner| {
+                    owner.fullscreen_idx().is_some()
+                        && owner.presentation() == ViewerPresentation::MainWindow
+                }) == Some(true)
+        })
     }
 
     /// Every context except the one currently projected onto `App`. See `ContextTable::other_ids`.
@@ -11257,7 +11247,10 @@ mod tests {
         assert_ne!(active, main);
         assert_eq!(app.active_viewer_context_id(), Some(active));
         let check = |app: &App, blocked| {
-            assert_eq!(app.viewer_blocks_main_window_drop_in_any_context(), blocked);
+            assert_eq!(
+                app.active_independent_reader_occupies_main_window(),
+                blocked
+            );
             ctx.run_pass(Default::default(), |ctx| {
                 assert_eq!(
                     app.main_drop_geometry(
@@ -11327,7 +11320,7 @@ mod tests {
         app.last_active_detached_window_id = Some(1301);
         assert_eq!(app.active_viewer_context_id(), None);
         assert!(app.viewer_contexts.table.at_rest(passive).is_some());
-        assert!(!app.viewer_blocks_main_window_drop_in_any_context());
+        assert!(!app.active_independent_reader_occupies_main_window());
         ctx.run_pass(Default::default(), |ctx| {
             assert!(
                 app.main_drop_geometry(
@@ -11341,124 +11334,6 @@ mod tests {
             );
         })
         .drop_without_applying_deltas();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn viewer_drop_1301_independent_video_switch_is_read_only_across_contexts() {
-        use super::super::presentation_transition::PresentationTransitionOwner;
-        use ViewerPresentation::{DetachedWindow, Fullscreen, MainWindow};
-
-        let (mut app, a, b, _, _) = two_video_zoom_contexts();
-        let main = app.projected_viewer_context_id();
-        let ctx = egui::Context::default();
-        app.video_presentation_transition.reset_stable(MainWindow);
-        app.viewer_contexts
-            .table
-            .at_rest_mut(b)
-            .unwrap()
-            .video_presentation_transition
-            .reset_stable(MainWindow);
-        app.viewer_contexts
-            .table
-            .at_rest_mut(b)
-            .unwrap()
-            .viewer_session
-            .presentation = DetachedWindow;
-
-        let snapshot = |app: &App| {
-            let mut parked = app
-                .viewer_contexts
-                .table
-                .slots
-                .iter()
-                .map(|(id, slot)| {
-                    let bundle = match slot {
-                        Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
-                    };
-                    (
-                        *id,
-                        bundle.video_presentation_transition.state(),
-                        bundle.video_presentation_transition.has_pending_effects(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            parked.sort_by_key(|(id, _, _)| id.0);
-            (
-                app.projected_viewer_context_id(),
-                app.video_presentation_transition.state(),
-                app.video_presentation_transition.has_pending_effects(),
-                parked,
-            )
-        };
-        let check = |app: &App, blocked: bool| {
-            let before = snapshot(app);
-            assert!(
-                !app.viewer_contexts
-                    .table
-                    .slots
-                    .contains_key(&app.projected_viewer_context_id()),
-                "the mounted payload has no placeholder slot"
-            );
-            assert_eq!(app.viewer_blocks_main_window_drop_in_any_context(), blocked);
-            ctx.run_pass(Default::default(), |ctx| {
-                let geometry = app.main_drop_geometry(
-                    ctx,
-                    crate::main_drop_target::WindowMetrics {
-                        client_size_px: [640, 480],
-                        dpi: 96,
-                    },
-                );
-                assert_eq!(geometry.list_presented, !blocked);
-            })
-            .drop_without_applying_deltas();
-            assert_eq!(
-                snapshot(app),
-                before,
-                "reading must preserve every transition and its pending work"
-            );
-        };
-        for (from, target, blocked) in [
-            (DetachedWindow, MainWindow, true),
-            (MainWindow, DetachedWindow, true),
-            (Fullscreen, DetachedWindow, false),
-            (DetachedWindow, Fullscreen, false),
-        ] {
-            let bundle = app.viewer_contexts.table.at_rest_mut(a).unwrap();
-            bundle.viewer_session.presentation = from;
-            let owner = &mut bundle.video_presentation_transition;
-            *owner = PresentationTransitionOwner::stable(from);
-            owner.request_transition(target, false, false, 0, None, None);
-            assert!(!app.video_presentation_transition.is_transitioning());
-            check(&app, blocked); // A is independent and parked; main is Stable.
-            let before_mount = snapshot(&app);
-            app.with_viewer_context_state(a, |mounted| check(mounted, blocked))
-                .unwrap();
-            assert_eq!(app.projected_viewer_context_id(), main);
-            assert_eq!(snapshot(&app), before_mount);
-            check(&app, blocked);
-            app.with_viewer_context_state(b, |mounted| check(mounted, blocked))
-                .unwrap();
-            assert_eq!(snapshot(&app), before_mount);
-
-            // Retiring payloads also retain ownership until they are dropped.
-            let Slot::AtRest(bundle) = app.viewer_contexts.table.slots.remove(&a).unwrap() else {
-                panic!("expected parked video context")
-            };
-            app.viewer_contexts
-                .table
-                .slots
-                .insert(a, Slot::Retiring(bundle));
-            check(&app, blocked);
-            let Slot::Retiring(bundle) = app.viewer_contexts.table.slots.remove(&a).unwrap() else {
-                panic!("expected retiring video context")
-            };
-            app.viewer_contexts
-                .table
-                .slots
-                .insert(a, Slot::AtRest(bundle));
-            assert_eq!(snapshot(&app), before_mount);
-        }
     }
 
     #[cfg(windows)]

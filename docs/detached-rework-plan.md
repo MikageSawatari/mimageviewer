@@ -10659,25 +10659,16 @@ detachedの述語・viewport・窓の寿命・placementには触れず、新し�
 
 ### 2026-12-27: §1.1301 閲覧画面へのファイルドロップを受け付けない (合意待ち)
 
-本体の OLE 受け口は、`App::update` から `update_frame` の `main_chrome_drawn` を geometry の取得へ渡す。
-`DropGeometry::list_presented` は、その回に一覧を描き、次のどちらの占有もない場合だけ真になる。
+本体の OLE 受け口は、カーソルの下の窓 (`WindowFromPoint`) が本体そのものでない時と、見えている子窓 (`ChildWindowFromPointEx`) がある時を、geometry・presented pass・metrics より先に `ViewerNonTarget` とする。
+前者は、OLE が受け口の無い全画面の動画の窓や HUD (本体を持ち主にした popup) から持ち主の本体へたどった場合のため。App は読まず、待ちもしない。
 
-- 全コンテキストの動画切り替えで、最後の確定表示 (`last_committed_presentation`) か行き先 (`target`) が MainWindow。
-  式は `PresentationTransitionOwner::switch_involves_main_window` に集約する。
-- 前面の独立コンテキスト (`active_viewer_context_id()` が指す本体とは別のコンテキスト) が閲覧中 (`fullscreen_idx` あり) で、表示先が MainWindow。
-  切り替え完了後も占有として扱う。
+egui の閲覧・待機表示は、update_frame の main_chrome_drawn と、前面の独立コンテキストが閲覧中かつ MainWindow 表示かを geometry に記録する。
+後者は active_independent_reader_occupies_main_window で読み、passive・閉じた閲覧・非アクティブな bundle の古い表示先は占有に数えない。
+表示済みの描画回を選ぶ publish_geometry と、受理済み要求の実行経路は変えない。
 
-`viewer_blocks_main_window_drop_in_any_context` が、App 上と全 slot の AtRest / Retiring bundle の遷移、および前面の独立コンテキストの閲覧を読む。
-安定後の表示先は全 slot を見ない。閉じた閲覧は `fullscreen_idx` なし、並べた画像窓は active の選択から除外されるため、古い MainWindow が残っても一覧を塞がない。
-再開前や非アクティブの bundle も、前面として選ばれるまでは占有に数えない。
+動画の論理状態と子窓の表示は、コンテキスト交代や非同期の切り替えで一致しないため、状態の組み合わせを数えず、実際に落とす場所を覆う窓で決める。
+子窓が出る前や SW_HIDE 後は一覧へ落とせ、見えている間は断る。状態追加・mount 切り替え・待ちは行わない。
 
-独立動画を F12 で本体内へ戻してもコンテキストは本体へ合流しないため、この読み取りを使う。
-mount・状態追加・待ちは行わない。mount 中の bundle は slots から取り出され、空の bundle は残らない。追加の述語・横断関数は Windows 限定。
-本体へ戻す依頼の回から拒否し、本体から離れるときは NativeCommitted まで拒否する。RetiringCommitted の後続要求も同じ条件で読む。
-
-表示済みの描画回を選ぶ既存の `hit_test` は、偽なら座標に先行して拒否する。受理済み要求の実行経路と `publish_geometry` は変えない。
-
-`src/ui_fullscreen.rs` の使用中・並べた画像窓・全画面 (動画の黒い背景を含む) の3つの生成 builder と、非表示化・全画面待機の既定 builder に `with_drag_and_drop(false)` を揃える。位置・サイズ・表示・HWND 捕捉・状態フラグは変更しない。
-K1・K2 と利用者の決定に沿い、ドロップ先の可否を表示の所有境界と窓の生成属性で決める構造的修正であり、落下後の抑止・待機・再試行による症状パッチではない。付箋ボード・マウスを素通しするサムネイル小窓・一覧の既存操作は対象外。
-`update_frame` の `return false` 6か所はすべて一覧の描画前で、一覧が見えているのに偽を返す経路はなかった。ZIP/PDF の本体内待機と、描画後の開閉も描いた回の事実を保つ。動画の表示の持ち主は既存の NativeCommitted で移り、状態や移譲順序は変更しない。静止画の別 viewport による全画面表示中、本体が背後で一覧を描いた回は受け付ける。
-独立レビューの指摘で本体の判定根拠を上記へ改めたが、この修正の合意はまだなく、**合意待ち**。回帰テストを追加・更新したが、今回のビルド・テスト・実機確認は未実施。
+全画面・使用中と並べた閲覧窓の builder と、非表示化・待機の builder は with_drag_and_drop(false) を保つ。
+付箋ボード・素通しするサムネイル小窓・一覧のコピーや移動は対象外。
+子窓の実 HWND テストと egui の占有・passive テストを追加・維持した。独立レビューは**合意待ち**。今回のビルド・テスト・実機確認は未実施。

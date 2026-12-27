@@ -320,12 +320,6 @@ impl PresentationTransitionOwner {
         !matches!(self.state, PresentationTransitionState::Stable { .. })
     }
 
-    pub(crate) fn switch_involves_main_window(&self) -> bool {
-        self.is_transitioning()
-            && (self.last_committed_presentation() == ViewerPresentation::MainWindow
-                || self.target() == ViewerPresentation::MainWindow)
-    }
-
     /// Attach at the accepted User close, while its runtime still exists. No
     /// lookup at terminal execution can reconstruct this ownership after teardown.
     pub(crate) fn attach_terminal_close_owner(&mut self, owner: super::DetachedCloseOwner) {

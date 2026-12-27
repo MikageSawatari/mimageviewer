@@ -23,7 +23,10 @@ use windows::Win32::UI::Shell::{
     CFSTR_DROPDESCRIPTION, CLSID_DragDropHelper, DROPDESCRIPTION, DROPIMAGE_COPY,
     DROPIMAGE_INVALID, DROPIMAGE_MOVE, DROPIMAGE_NONE, DragQueryFileW, HDROP, IDropTargetHelper,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PostMessageW, WM_USER};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GetClientRect, PostMessageW,
+    WM_USER, WindowFromPoint,
+};
 use windows::core::{Ref, Result as WinResult};
 
 pub(crate) fn capture_window_metrics(hwnd: isize) -> Option<WindowMetrics> {
@@ -35,6 +38,18 @@ pub(crate) fn capture_window_metrics(hwnd: isize) -> Option<WindowMetrics> {
         client_size_px: [rect.right - rect.left, rect.bottom - rect.top],
         dpi,
     })
+}
+
+fn visible_child_covers_point(hwnd: HWND, point: POINT) -> bool {
+    // Read USER32 geometry only: no messages, waits, or App access.
+    let child =
+        unsafe { ChildWindowFromPointEx(hwnd, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT) };
+    !child.0.is_null() && child != hwnd
+}
+
+/// OLE may walk from an untargeted owned popup (fullscreen video, HUD) to this root.
+fn another_window_is_at_point(root: HWND, at_point: HWND) -> bool {
+    !at_point.0.is_null() && at_point != root
 }
 
 pub(crate) fn register_root_drop_target(
@@ -49,14 +64,20 @@ pub(crate) fn register_root_drop_target(
     let locate_ctx = ctx.clone();
     let locate_shared = shared.clone();
     let locate = Box::new(move |point: POINTL| {
-        let metrics = capture_window_metrics(hwnd.0 as isize)?;
         let mut point = POINT {
             x: point.x,
             y: point.y,
         };
+        if another_window_is_at_point(hwnd, unsafe { WindowFromPoint(point) }) {
+            return Some(Hit::ViewerNonTarget);
+        }
         if !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
             return None;
         }
+        if visible_child_covers_point(hwnd, point) {
+            return Some(Hit::ViewerNonTarget);
+        }
+        let metrics = capture_window_metrics(hwnd.0 as isize)?;
         // Exactly one Context data read; never nest a Context call inside it.
         let presented = egui_wgpu::last_presented_pass(&locate_ctx, egui::ViewportId::ROOT);
         hit_test(

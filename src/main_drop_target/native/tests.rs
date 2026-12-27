@@ -14,6 +14,81 @@ fn tree_hit(path: PathBuf) -> Hit {
 }
 
 #[test]
+fn viewer_drop_1301_visible_child_hit_tracks_real_windows_without_desktop_input() {
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SW_HIDE, ShowWindow, WS_CHILD, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::w;
+
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+    // Hidden parent, style-visible children: no foreground, input, message pump, or GPU.
+    let create = |parent: Option<HWND>, x, transparent| {
+        Window(unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW
+                    | if transparent {
+                        WS_EX_TRANSPARENT
+                    } else {
+                        Default::default()
+                    },
+                w!("STATIC"),
+                w!("main drop child hit test"),
+                if parent.is_some() {
+                    WS_CHILD | WS_VISIBLE
+                } else {
+                    WS_POPUP
+                },
+                x,
+                20,
+                if parent.is_some() { 60 } else { 240 },
+                160,
+                parent,
+                None,
+                Some(HINSTANCE(GetModuleHandleW(None).unwrap().0)),
+                None,
+            )
+            .unwrap()
+        })
+    };
+    let parent = create(None, 0, false);
+    let sibling = create(None, 0, false);
+    let child = create(Some(parent.0), 20, false);
+    let _sibling_child = create(Some(sibling.0), 20, false);
+    let _other_child = create(Some(parent.0), 120, false);
+    assert!(!another_window_is_at_point(parent.0, parent.0));
+    assert!(!another_window_is_at_point(parent.0, HWND::default()));
+    assert!(another_window_is_at_point(parent.0, child.0));
+    assert!(another_window_is_at_point(parent.0, sibling.0));
+    assert!(visible_child_covers_point(parent.0, POINT { x: 30, y: 30 }));
+    assert!(!visible_child_covers_point(
+        parent.0,
+        POINT { x: 100, y: 30 }
+    ));
+    assert!(visible_child_covers_point(
+        parent.0,
+        POINT { x: 130, y: 30 }
+    ));
+    let _ = unsafe { ShowWindow(child.0, SW_HIDE) };
+    assert!(
+        !visible_child_covers_point(parent.0, POINT { x: 30, y: 30 }),
+        "hidden children and a sibling window's visible child do not cover this parent"
+    );
+    let _transparent = create(Some(parent.0), 20, true);
+    assert!(!visible_child_covers_point(
+        parent.0,
+        POINT { x: 30, y: 30 }
+    ));
+}
+
+#[test]
 fn hover_860_own_outer_description_true_round_trip_and_replace() {
     let temp = tempfile::tempdir().unwrap();
     let paths = [
