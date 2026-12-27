@@ -73055,6 +73055,8 @@ mod tests {
             *captured.borrow_mut() = Some(viewport.builder.clone());
             let raw = egui::RawInput {
                 viewport_id: viewport.ids.this,
+                viewports: std::iter::once((viewport.ids.this, egui::ViewportInfo::default()))
+                    .collect(),
                 ..Default::default()
             };
             let output = ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui));
