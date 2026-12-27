@@ -3264,6 +3264,8 @@ struct NativeEguiOverlayState {
     started_at: Instant,
     pending_events: Vec<egui::Event>,
     pending_pointer_termination: Option<NativePointerTermination>,
+    /// Start by deferring to App; only this overlay's swallowed presses block a pair.
+    previous_primary_press_forwarded: bool,
     native_touch: crate::video::native_touch::NativeTouchAdapter,
     panorama_pose: Option<PanoPose>,
     video_zoom_scale: Option<f32>,
@@ -6738,7 +6740,8 @@ pub enum NativeOverlayInputDisposition {
     Routing(NativeOverlayInputRouting),
     /// The presenter converted this wheel into one semantic command.
     Command,
-    /// The presenter-local egui region received this wheel exactly once.
+    /// Presenter-local input (including the OS second press of an overlay-owned
+    /// left press) must not be forwarded to App. Local egui delivery is unchanged.
     OverlayRegion,
     /// No presenter owner accepted this wheel. The App may receive it only if
     /// the routing snapshot from the same logical segment permits forwarding.
@@ -6966,6 +6969,32 @@ impl Default for NativeOverlayInputDisposition {
 }
 
 impl NativeOverlayInputOutcome {
+    fn classify_primary_press_forwarding(
+        &mut self,
+        events: &[crate::video::native_window::NativeVideoWindowEvent],
+        previous_forwarded: &mut bool,
+    ) {
+        use crate::video::native_window::{NativeVideoMouseButton, NativeVideoWindowEvent};
+        for (index, event) in events.iter().enumerate() {
+            match event {
+                // App owns activation suppression and advances its own Spent state.
+                NativeVideoWindowEvent::MouseActivationEaten(_) => *previous_forwarded = true,
+                NativeVideoWindowEvent::MouseButton(button)
+                    if button.down && button.button == NativeVideoMouseButton::Left =>
+                {
+                    let forwarded = self.should_forward_to_ui(index, event)
+                        && (!button.double_click || *previous_forwarded);
+                    if !forwarded {
+                        self.event_dispositions[index] =
+                            NativeOverlayInputDisposition::OverlayRegion;
+                    }
+                    *previous_forwarded = forwarded;
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn should_forward_to_ui(
         &self,
         event_index: usize,
@@ -10759,7 +10788,12 @@ impl NativeRenderCore {
         events: &[crate::video::native_window::NativeVideoWindowEvent],
     ) -> Result<NativeOverlayInputOutcome, String> {
         let mut outcome = if let Some(overlay) = self.egui_overlay.as_mut() {
-            overlay.render_native_event_batch(events)?
+            let mut outcome = overlay.render_native_event_batch(events)?;
+            outcome.classify_primary_press_forwarding(
+                events,
+                &mut overlay.previous_primary_press_forwarded,
+            );
+            outcome
         } else {
             NativeOverlayInputOutcome::empty()
         };
@@ -13009,6 +13043,7 @@ impl NativeEguiOverlayState {
             started_at: Instant::now(),
             pending_events: Vec::new(),
             pending_pointer_termination: None,
+            previous_primary_press_forwarded: true,
             native_touch: crate::video::native_touch::NativeTouchAdapter::default(),
             panorama_pose: None,
             video_zoom_scale: None,
@@ -32242,7 +32277,8 @@ let ctx = &root_ui.ctx().clone();
                             egui::Pos2::ZERO,
                             egui::vec2(640.0, 360.0),
                         )),
-                        time: Some(0.0),
+                        // Continue from the previous batch; egui rejects a clock that goes back.
+                        time: Some(self.logical_passes as f64 / 60.0),
                         ..Default::default()
                     },
                     |root_ui| {
@@ -32622,6 +32658,107 @@ let ctx = &root_ui.ctx().clone();
             window_intents: Vec::new(),
             hud_regions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn overlay_primary_pair_forwarding_survives_batches_and_region_removal() {
+        let mut target = HeadlessNativeBatchTarget::default();
+        let mut previous_forwarded = true; // New output delegates opening suppression to App.
+        let press = |double_click, down| {
+            let NativeVideoWindowEvent::MouseButton(mut button) =
+                mouse_button(NativeVideoMouseButton::Left)
+            else {
+                unreachable!()
+            };
+            button.double_click = double_click;
+            button.down = down;
+            NativeVideoWindowEvent::MouseButton(button)
+        };
+        let batch = |target: &mut HeadlessNativeBatchTarget,
+                     previous: &mut bool,
+                     events: &[NativeVideoWindowEvent]| {
+            let run = run_native_event_batch(target, events).unwrap();
+            let mut outcome = input_outcome(run.event_dispositions);
+            outcome.classify_primary_press_forwarding(events, previous);
+            outcome
+        };
+        let second = press(true, true);
+        let outcome = batch(
+            &mut target,
+            &mut previous_forwarded,
+            &[second.clone(), press(false, false)],
+        );
+        assert!(
+            outcome.should_forward_to_ui(0, &second),
+            "new overlay defers to App"
+        );
+
+        target.shortcut_help_open = true;
+        let first = press(false, true);
+        let outcome = batch(
+            &mut target,
+            &mut previous_forwarded,
+            &[first.clone(), press(false, false)],
+        );
+        assert!(!outcome.should_forward_to_ui(0, &first));
+        assert!(!previous_forwarded);
+        // Close the help through the batch driver's real key path, then deliver
+        // the OS second press in another batch after the modal region is gone.
+        batch(
+            &mut target,
+            &mut previous_forwarded,
+            &[NativeVideoWindowEvent::KeyDown(key(0x1B))],
+        );
+        assert!(!target.shortcut_help_open);
+        let outcome = batch(
+            &mut target,
+            &mut previous_forwarded,
+            &[second.clone(), press(false, false)],
+        );
+        assert_eq!(
+            outcome.event_dispositions[0],
+            NativeOverlayInputDisposition::OverlayRegion
+        );
+        assert!(!outcome.should_forward_to_ui(0, &second));
+        assert!(
+            outcome.should_forward_to_ui(1, &press(false, false)),
+            "release routing is unchanged"
+        );
+        let outcome = batch(
+            &mut target,
+            &mut previous_forwarded,
+            &[first.clone(), press(false, false)],
+        );
+        assert!(
+            outcome.should_forward_to_ui(0, &first),
+            "first unpaired press works"
+        );
+        let outcome = batch(
+            &mut target,
+            &mut previous_forwarded,
+            &[second.clone(), press(false, false)],
+        );
+        assert!(
+            outcome.should_forward_to_ui(0, &second),
+            "ordinary pair counts twice"
+        );
+
+        // The activation notification replaces overlay suppression with App's
+        // Spent state even if the overlay swallowed the preceding press.
+        previous_forwarded = false;
+        let eaten = NativeVideoWindowEvent::MouseActivationEaten(
+            crate::video::native_window::NativeVideoMouseActivationEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(1292),
+                owner: crate::video::native_window::test_mouse_input_owner(),
+            },
+        );
+        let outcome = batch(
+            &mut target,
+            &mut previous_forwarded,
+            &[eaten.clone(), second.clone()],
+        );
+        assert!(outcome.should_forward_to_ui(0, &eaten));
+        assert!(outcome.should_forward_to_ui(1, &second));
     }
 
     #[test]

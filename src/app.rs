@@ -5821,10 +5821,14 @@ enum NativeVideoSecondaryPress {
 use crate::native_context_menu::NativeContextMenuTicks as NativeVideoContextMenuTicks;
 
 #[cfg(windows)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum NativeVideoPrimaryPressUse {
+    /// The previous left press was accepted as ordinary input; count its OS second press too.
     Idle,
+    /// Classify queued left presses against the cancelled native menu's display interval.
     CanceledMenu(NativeVideoContextMenuTicks),
+    /// The previous left press was used elsewhere, or this output has received none yet.
+    #[default]
     Spent,
 }
 
@@ -24446,7 +24450,7 @@ impl App {
             #[cfg(windows)]
             native_video_pointer_down: None,
             #[cfg(windows)]
-            native_video_primary_press_use: NativeVideoPrimaryPressUse::Idle,
+            native_video_primary_press_use: Default::default(),
             #[cfg(windows)]
             native_video_secondary_press_start: NativeVideoSecondaryPress::Idle,
             #[cfg(windows)]
