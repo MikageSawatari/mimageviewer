@@ -11882,6 +11882,19 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
 
 pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings) {
     ui.label("複数フレーム移動の数");
+    // The suffix is hidden while a field is edited. Reserve the widest count so the
+    // fields to its right stay where they are.
+    let widest = format!("{} フレーム", crate::settings::VIDEO_FRAME_JUMP_MAX);
+    let font = ui.style().drag_value_text_style.resolve(ui.style());
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(widest, font, egui::Color32::WHITE)
+        .size()
+        .x;
+    let field_size = egui::vec2(
+        text_width + 2.0 * ui.spacing().button_padding.x,
+        ui.spacing().interact_size.y,
+    );
     ui.horizontal_wrapped(|ui| {
         for (label, value) in [
             ("小", &mut s.video_frame_jump_small_frames),
@@ -11895,7 +11908,8 @@ pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings
                         crate::settings::VIDEO_FRAME_JUMP_MIN
                             ..=crate::settings::VIDEO_FRAME_JUMP_MAX,
                     )
-                    .suffix(" フレーム"),
+                    .suffix(" フレーム")
+                    .min_size(field_size),
             )
             .labelled_by(label.id);
         }
