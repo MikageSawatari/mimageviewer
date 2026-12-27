@@ -734,8 +734,7 @@ fn immutable_full_resumes_after_front_partial_and_publishes_only_when_all_work_f
     std::fs::create_dir(&fresh).unwrap();
     std::fs::write(fresh.join("a.jpg"), b"image").unwrap();
     r.command(Command::Walk(fresh.clone()));
-    r.command(Command::Full);
-    assert_eq!(r.work.len(), 3);
+    assert_eq!(r.work.len(), 2);
     assert!(db.walked(&root).unwrap().is_none());
     r.step(&sem, &stop);
     assert_eq!(r.io.reads.borrow().last(), Some(&fresh));
@@ -749,6 +748,7 @@ fn immutable_full_resumes_after_front_partial_and_publishes_only_when_all_work_f
             .count(),
         1
     );
+    r.command(Command::Full);
     drain(&mut r);
     let reads = r.io.reads.borrow();
     for p in [&root, &old, &fresh] {
@@ -794,27 +794,57 @@ fn queued_work_stop_keeps_mark_absent_and_partial_failure_does_not_restore_it() 
     assert_eq!(next.work.len(), 1);
 }
 #[test]
-fn a_request_leaves_only_when_repeated_or_actually_read() {
+fn unstarted_requests_merge_into_the_wider_one_in_either_order() {
+    for narrow_first in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        let mut r = review_runtime(&db, &root, Sink::default());
+        if narrow_first {
+            r.command(Command::Walk(child.clone()));
+        }
+        r.command(Command::Full);
+        r.command(Command::Full);
+        r.command(Command::Walk(child.clone()));
+        assert_eq!(r.work.len(), 1);
+        r.command(Command::Start(vec![]));
+        assert_eq!(r.work.len(), 1);
+        drain(&mut r);
+        assert_eq!(r.io.reads.borrow().as_slice(), &[root.clone(), child]);
+        assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    }
+}
+
+#[test]
+fn a_request_during_a_walk_is_always_read_afterwards_at_most_once_more() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");
-    let child = root.join("child");
-    std::fs::create_dir_all(&child).unwrap();
+    let unread = root.join("unread");
+    std::fs::create_dir_all(&unread).unwrap();
     let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
     let mut r = review_runtime(&db, &root, Sink::default());
-    r.command(Command::Full);
-    r.command(Command::Full);
-    r.command(Command::Walk(child.clone()));
-    r.command(Command::Walk(child.clone()));
-    assert_eq!(r.work.len(), 2);
     r.command(Command::Start(vec![]));
+    let sem = GlobalIoSemaphore::new(1);
+    let stop = AtomicBool::new(false);
+    r.step(&sem, &stop);
+    for _ in 0..5 {
+        r.command(Command::Walk(unread.clone()));
+    }
     assert_eq!(r.work.len(), 2);
+    r.step(&sem, &stop);
+    assert!(db.walked(&root).unwrap().is_none());
     drain(&mut r);
-    assert_eq!(r.io.reads.borrow().as_slice(), &[root.clone(), child]);
+    assert_eq!(
+        r.io.reads.borrow().as_slice(),
+        &[root.clone(), unread.clone(), unread]
+    );
     assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
 }
 
 #[test]
-fn an_added_folder_is_read_even_when_the_full_walk_cannot_get_there() {
+fn an_added_folder_is_read_even_when_the_running_walk_cannot_get_there() {
     for unreadable in [true, false] {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("root");
@@ -833,12 +863,53 @@ fn an_added_folder_is_read_even_when_the_full_walk_cannot_get_there() {
             r.io.fault = crate::file_list_scan::tests::Fault::Read(parent.clone());
         }
         r.command(Command::Start(vec![]));
+        r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
         r.change(fresh.clone(), ChangeKind::Upsert, true, true);
         assert_eq!(r.work.len(), 2);
         drain(&mut r);
         assert_eq!(db.directory_images(&fresh).unwrap().len(), 1);
         assert!(db.walked(&root).unwrap().is_none());
     }
+}
+
+#[test]
+fn a_long_copy_does_not_reread_folders_in_proportion_to_its_length() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let copy = root.join("copy");
+    std::fs::create_dir_all(&copy).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    let sem = GlobalIoSemaphore::new(1);
+    let stop = AtomicBool::new(false);
+    r.step(&sem, &stop);
+    for i in 0..30 {
+        let folder = copy.join(format!("{i:02}"));
+        std::fs::create_dir_all(folder.join("in")).unwrap();
+        std::fs::write(folder.join("in/a.jpg"), b"image").unwrap();
+        if i == 0 {
+            r.change(copy.clone(), ChangeKind::Upsert, true, true);
+        }
+        r.change(folder.clone(), ChangeKind::Upsert, true, true);
+        r.change(folder.join("in"), ChangeKind::Upsert, true, true);
+        r.step(&sem, &stop);
+    }
+    while !r.work.is_empty() {
+        r.step(&sem, &stop);
+    }
+    let mut counts = std::collections::HashMap::new();
+    for path in r.io.reads.borrow().iter() {
+        *counts.entry(root_key(path)).or_insert(0) += 1;
+    }
+    assert_eq!(counts.len(), 62);
+    // The full walk, the walk of the copied folder, and the folder's own.
+    assert!(counts.values().all(|n| *n <= 3), "{counts:?}");
+    for i in 0..30 {
+        let folder = copy.join(format!("{i:02}/in"));
+        assert_eq!(db.directory_images(&folder).unwrap().len(), 1);
+    }
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
 }
 
 #[test]
@@ -954,8 +1025,8 @@ fn an_added_folder_behind_a_visited_link_is_read_before_the_mark_is_published() 
         assert!(output.status.success(), "{output:?}");
         let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
         let mut r = review_runtime(&db, &root, Sink::default());
-        // Before the link is read nothing on the way is visited, yet the
-        // exclusion below the link keeps that walk away from the new folder.
+        // The exclusion below the link keeps the running walk away from the
+        // new folder, whether or not it has read the link yet.
         r.config.common_excluded = vec![root.join("alias").join("sub")];
         r.command(Command::Start(vec![]));
         let sem = GlobalIoSemaphore::new(1);
@@ -981,7 +1052,7 @@ fn an_added_folder_behind_a_visited_link_is_read_before_the_mark_is_published() 
 }
 
 #[test]
-fn a_nested_copy_below_an_unread_folder_is_read_once() {
+fn a_nested_copy_during_a_walk_adds_one_walk_of_the_copied_folder() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");
     let parent = root.join("parent");
@@ -995,9 +1066,10 @@ fn a_nested_copy_below_an_unread_folder_is_read_once() {
     std::fs::write(fresh.join("a.jpg"), b"image").unwrap();
     r.change(parent.join("a"), ChangeKind::Upsert, true, true);
     r.change(fresh.clone(), ChangeKind::Upsert, true, true);
-    assert_eq!(r.work.len(), 3);
+    assert_eq!(r.work.len(), 2);
     drain(&mut r);
-    assert_eq!(r.io.reads.borrow().len(), 4);
+    // The running walk reads four folders and the added one repeats two.
+    assert_eq!(r.io.reads.borrow().len(), 6);
     assert_eq!(db.directory_images(&fresh).unwrap().len(), 1);
 }
 

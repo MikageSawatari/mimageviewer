@@ -42,8 +42,6 @@ pub(crate) struct ScanSession<'a> {
 
 pub(crate) struct FolderStep {
     pub path: PathBuf,
-    /// The folder whose contents were read whole in this step.
-    pub read: Option<String>,
     #[cfg(test)]
     pub changed: usize,
 }
@@ -114,17 +112,6 @@ impl<'a> ScanSession<'a> {
             self.queue.clear();
         }
         result
-    }
-    /// The queue holds an ancestor. Only a guess: links and unreadable folders
-    /// can still keep the walk away, so it may order work but never drop it.
-    pub(crate) fn may_reach(&self, key: &str) -> bool {
-        self.queue
-            .iter()
-            .any(|e| contains(&e.key, key) && self.roots[e.origin].range.contains(key))
-    }
-    /// An origin that has not been read yet is always read.
-    pub(crate) fn will_start(&self, key: &str) -> bool {
-        self.queue.iter().any(|e| e.depth == 0 && e.key == key)
     }
     /// A folder renamed only in case keeps its place in the queue but not its spelling.
     pub(crate) fn respell(&mut self, path: &Path, key: &str) {
@@ -227,7 +214,6 @@ impl<'a> ScanSession<'a> {
             return Ok(None);
         };
         let mut _changed = 0;
-        let mut read = None;
         if depth > search_walker::MAX_DEPTH {
             self.diag.depth_limit_hits += 1;
             self.origin_stats[origin].1.depth_limit_hits += 1;
@@ -297,7 +283,6 @@ impl<'a> ScanSession<'a> {
                     &files,
                     &self.protected,
                 )?;
-                read = Some(key);
             }
             // Reverse insertion preserves read_dir order while finishing each
             // subtree before the next sibling or independent inner origin.
@@ -315,7 +300,6 @@ impl<'a> ScanSession<'a> {
         }
         Ok(Some(FolderStep {
             path,
-            read,
             #[cfg(test)]
             changed: _changed,
         }))
