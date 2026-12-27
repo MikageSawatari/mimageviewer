@@ -36,15 +36,18 @@ use mimageviewer::fts_meta::FtsMetaDb;
 use mimageviewer::global_search::{DoneReason, RejectReason, SearchStreamEvent};
 use std::fs;
 
+fn stop_before_list_restart(manager: mimageviewer::indexer_manager::IndexerManager) {
+    let writer=std::sync::Arc::downgrade(&manager.clone_shared_writer());
+    let fts=std::sync::Arc::downgrade(&manager.clone_fts_index());
+    drop(manager);
+    wait_until(||writer.strong_count()==0 && fts.strong_count()==0,FS_EVENT_TIMEOUT,"previous list index writer released");
+}
+
 #[test]
 fn nested_ownership_second_scan_is_unchanged_and_parent_filter_includes_inner_once() {
     use mimageviewer::fts_index::{Container, IndexDoc, IndexKind, find_doc_by_path};
     use mimageviewer::fts_writer_dispatcher::WriterPriority;
-    use mimageviewer::ingest_worker::IngestSession;
-    use mimageviewer::io_semaphore::{GlobalIoSemaphore, IoPriority};
     use mimageviewer::metadata_ownership::metadata_ownership;
-    use mimageviewer::search_walker::{ScanParams, scan};
-    use std::sync::{Arc, atomic::AtomicBool};
     let data = FixtureRoot::new();
     let fixture = FixtureRoot::new();
     let outer_root = fixture.mkdir("outer");
@@ -62,25 +65,14 @@ fn nested_ownership_second_scan_is_unchanged_and_parent_filter_includes_inner_on
     }
     let ownership = metadata_ownership(&favorites, &[]);
     let db = manager.clone_fts_meta();
-    let sem = GlobalIoSemaphore::new(1);
+    stop_before_list_restart(manager);
+    let manager=start_indexer_at(data.path(),&favorites);
     for favorite in &favorites {
-        let result = scan(
-            ScanParams {
-                favorite_id: favorite.id,
-                root: favorite.path.clone(),
-                excluded_roots: ownership.favorites[&favorite.id].excluded_roots.clone(),
-                cancel: Arc::new(AtomicBool::new(false)),
-                progress: None,
-            },
-            &db,
-            &sem,
-            IoPriority::Normal,
-            None,
-        )
-        .unwrap();
-        assert!(result.to_ingest.is_empty());
-        assert!(result.to_delete.is_empty());
-        assert_eq!(result.unchanged, 1);
+        wait_scan_done(&manager,favorite.id);
+        let stat=manager.all_stats().into_iter().find(|s|s.favorite_id==favorite.id).unwrap().stats;
+        assert_eq!(stat.ingested_ok,0);
+        assert_eq!(stat.deleted,0);
+        assert_eq!(db.list_range_files(&mimageviewer::metadata_ownership::OwnedRange {root:mimageviewer::metadata_ownership::root_key(&favorite.path),exclusions:ownership.favorites[&favorite.id].excluded_roots.iter().map(|p|mimageviewer::metadata_ownership::root_key(p)).collect()}).unwrap().len(),1);
     }
     assert_eq!(
         collect_search_hits(&manager, "dragon", &ownership.filter_set(favorites[0].id)).len(),
@@ -141,35 +133,12 @@ fn nested_ownership_second_scan_is_unchanged_and_parent_filter_includes_inner_on
     writer
         .batch(docs, Vec::new(), true, true, WriterPriority::Background)
         .unwrap();
-    for favorite in &favorites {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let result = scan(
-            ScanParams {
-                favorite_id: favorite.id,
-                root: favorite.path.clone(),
-                excluded_roots: ownership.favorites[&favorite.id].excluded_roots.clone(),
-                cancel: Arc::clone(&cancel),
-                progress: None,
-            },
-            &db,
-            &sem,
-            IoPriority::Normal,
-            None,
-        )
-        .unwrap();
-        assert_eq!(result.to_ingest.len(), 1);
-        IngestSession::new(favorite.id, favorite.path.clone(), &db, &fts)
-            .apply(
-                result.to_ingest,
-                result.to_delete,
-                &writer,
-                &sem,
-                IoPriority::Normal,
-                &cancel,
-                None,
-            )
-            .unwrap();
-    }
+    drop(writer);
+    drop(fts);
+    stop_before_list_restart(manager);
+    let manager=start_indexer_at(data.path(),&favorites);
+    for favorite in &favorites {wait_scan_done(&manager,favorite.id);}
+    let fts=manager.clone_fts_index();
     for (favorite, path) in favorites
         .iter()
         .zip([outer_root.join("one.png"), inner_root.join("two.png")])
@@ -197,107 +166,40 @@ fn nested_ownership_second_scan_is_unchanged_and_parent_filter_includes_inner_on
 /// 再び完全に観測できた Full では通常の新規取り込み・削除に戻る。
 #[test]
 fn incomplete_full_scan_preserves_both_stores_until_complete_observation() {
-    use mimageviewer::fts_index::{FtsIndex, find_doc_by_path};
-    use mimageviewer::fts_writer_dispatcher::FtsWriterDispatcher;
-    use mimageviewer::ingest_worker::IngestSession;
-    use mimageviewer::io_semaphore::{GlobalIoSemaphore, IoPriority};
-    use mimageviewer::search_walker::{ObservationCompleteness, ScanParams, scan};
-    use std::sync::{Arc, atomic::AtomicBool};
-
-    let data = FixtureRoot::new();
-    let fixture = FixtureRoot::new();
-    let root = fixture.mkdir("photos");
-    let old_path = root.join("old_image.png");
-    write_png_plain(&old_path);
-    let old_key = normalize_path(&old_path);
-    let fav = make_favorite("A", &root);
-    let meta = FtsMetaDb::open_at(&data.path().join("fts_meta.db")).unwrap();
-    let fts = Arc::new(FtsIndex::open_at(&data.path().join("fts_index")).unwrap());
-    let writer = FtsWriterDispatcher::start(fts.writer().unwrap(), Arc::clone(&fts));
-    let session = IngestSession::new(fav.id, root.clone(), &meta, &fts);
-    let io = GlobalIoSemaphore::new(2);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let observe = || {
-        scan(
-            ScanParams {
-                favorite_id: fav.id,
-                root: root.clone(),
-                excluded_roots: Vec::new(),
-                cancel: Arc::clone(&cancel),
-                progress: None,
-            },
-            &meta,
-            &io,
-            IoPriority::Normal,
-            None,
-        )
-        .unwrap()
-    };
-    let apply = |result: mimageviewer::search_walker::ScanResult| {
-        session
-            .apply(
-                result.to_ingest,
-                result.to_delete,
-                &writer,
-                &io,
-                IoPriority::Normal,
-                &cancel,
-                None,
-            )
-            .unwrap()
-    };
-
-    let initial = observe();
-    assert_eq!(initial.completeness, ObservationCompleteness::Complete);
-    assert_eq!(apply(initial).ingested_ok, 1);
+    use mimageviewer::fts_index::find_doc_by_path;
+    use mimageviewer::indexer_supervisor::FullScanOutcome;
+    let data=FixtureRoot::new();let fixture=FixtureRoot::new();let root=fixture.mkdir("photos");
+    let old_path=root.join("old_image.png");write_png_plain(&old_path);let old_key=normalize_path(&old_path);
+    let favorite=make_favorite("A",&root);
+    let manager=start_indexer_at(data.path(),&[favorite.clone()]);wait_scan_done(&manager,favorite.id);
+    let meta=manager.clone_fts_meta();let fts=manager.clone_fts_index();
     assert!(meta.get(&old_key).unwrap().is_some());
-    assert!(
-        find_doc_by_path(&fts.searcher(), fts.fields(), &old_key)
-            .unwrap()
-            .is_some()
-    );
-
-    // OS権限や待ち時間に依存せず read_dir 失敗を発生させる、使い捨てfixture内の移動。
-    let unavailable = fixture.path().join("unavailable");
-    fs::rename(&root, &unavailable).unwrap();
-    let incomplete = observe();
-    assert_eq!(incomplete.completeness, ObservationCompleteness::Incomplete);
-    assert_eq!(incomplete.diag.read_dir_errors, 1);
-    assert!(incomplete.to_delete.is_empty());
-    let kept = apply(incomplete);
-    assert_eq!(kept.deleted, 0);
-    assert!(!kept.cancelled);
+    assert!(find_doc_by_path(&fts.searcher(),fts.fields(),&old_key).unwrap().is_some());
+    drop(fts);
+    stop_before_list_restart(manager);
+    let unavailable=fixture.path().join("unavailable");fs::rename(&root,&unavailable).unwrap();
+    let manager=start_indexer_at(data.path(),&[favorite.clone()]);
+    wait_until(||manager.all_stats().iter().any(|s|s.favorite_id==favorite.id && s.stats.initial_scan_done),FS_EVENT_TIMEOUT,"unavailable root comparison");
+    let stats=manager.all_stats().into_iter().find(|s|s.favorite_id==favorite.id).unwrap().stats;
+    assert_eq!(stats.last_full_outcome,Some(FullScanOutcome::Incomplete));
+    assert_eq!(stats.last_scan_diag.read_dir_errors,1);
+    assert_eq!(stats.deleted,0);
+    let fts=manager.clone_fts_index();
     assert!(meta.get(&old_key).unwrap().is_some());
-    assert!(
-        find_doc_by_path(&fts.searcher(), fts.fields(), &old_key)
-            .unwrap()
-            .is_some()
-    );
+    assert!(find_doc_by_path(&fts.searcher(),fts.fields(),&old_key).unwrap().is_some());
+    drop(fts);
+    stop_before_list_restart(manager);
+    fs::rename(&unavailable,&root).unwrap();fs::remove_file(&old_path).unwrap();
+    let new_path=root.join("new_image.png");write_png_plain(&new_path);let new_key=normalize_path(&new_path);
+    let manager=start_indexer_at(data.path(),&[favorite.clone()]);wait_scan_done(&manager,favorite.id);
+    let stats=manager.all_stats().into_iter().find(|s|s.favorite_id==favorite.id).unwrap().stats;
+    assert_eq!(stats.last_full_outcome,Some(FullScanOutcome::Complete));
+    assert_eq!(stats.deleted,1);assert_eq!(stats.ingested_ok,1);
+    let fts=manager.clone_fts_index();
+    assert!(meta.get(&old_key).unwrap().is_none());assert!(meta.get(&new_key).unwrap().is_some());
+    assert!(find_doc_by_path(&fts.searcher(),fts.fields(),&old_key).unwrap().is_none());
+    assert!(find_doc_by_path(&fts.searcher(),fts.fields(),&new_key).unwrap().is_some());
 
-    fs::rename(&unavailable, &root).unwrap();
-    fs::remove_file(&old_path).unwrap();
-    let new_path = root.join("new_image.png");
-    write_png_plain(&new_path);
-    let new_key = normalize_path(&new_path);
-    let complete = observe();
-    assert_eq!(complete.completeness, ObservationCompleteness::Complete);
-    assert_eq!(complete.to_delete, vec![old_key.clone()]);
-    assert_eq!(complete.to_ingest.len(), 1);
-    let repaired = apply(complete);
-    assert_eq!(repaired.deleted, 1);
-    assert_eq!(repaired.ingested_ok, 1);
-    assert!(meta.get(&old_key).unwrap().is_none());
-    assert!(meta.get(&new_key).unwrap().is_some());
-    assert!(
-        find_doc_by_path(&fts.searcher(), fts.fields(), &old_key)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        find_doc_by_path(&fts.searcher(), fts.fields(), &new_key)
-            .unwrap()
-            .is_some()
-    );
 }
 
 // -----------------------------------------------------------------------

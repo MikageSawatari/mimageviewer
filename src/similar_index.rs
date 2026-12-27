@@ -11628,6 +11628,54 @@ mod tests {
     }
 
     #[test]
+    fn place_recovery_ready_reserves_full_for_changes_dropped_before_ready() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = SimilarIndexManager::new(temp.path().to_path_buf());
+        let id = Uuid::new_v4();
+        let root = temp.path().join("library");
+        *manager.scheduler.state.lock().unwrap() =
+            coordinator_state_with_watch(id, &root, WatchHealth::Ready);
+        manager.scheduler.state.lock().unwrap().phase =
+            SchedulerPhase::Running(RunningReconcileJob {
+                kind: ReconcileJobKind::Delta,
+                config_epoch: 7,
+                start_event_seq: 0,
+                repairs_watch_gap: false,
+                cancel: Arc::new(AtomicBool::new(false)),
+            });
+        let registration = manager.scheduler.begin_watch(id, &root).unwrap();
+        manager.scheduler.set_watch_health(
+            &registration,
+            WatchHealth::Unavailable,
+            Some("disconnected".into()),
+        );
+        manager.scheduler.request_change_observed(
+            &registration,
+            root.join("moved/photo.jpg"),
+            crate::search_watcher::ChangeKind::Upsert,
+            Some(ChangedPathObservation::File),
+        );
+        {
+            let state = manager.scheduler.state.lock().unwrap();
+            assert!(state.dirty.latest_by_scope.is_empty());
+            assert_eq!(state.next_event_seq, 0);
+        }
+        manager
+            .scheduler
+            .set_watch_health(&registration, WatchHealth::Ready, None);
+        let mut state = manager.scheduler.state.lock().unwrap();
+        let watch = state.watch_by_root.get(&id).unwrap();
+        let gap = watch.gap_epoch;
+        assert!(gap > watch.repaired_gap_epoch);
+        assert!(state.pending_full.unwrap().required_gap_epoch >= gap);
+        state.phase = SchedulerPhase::Idle;
+        let plan = state
+            .take_next_job()
+            .expect("recovery Full is actually reserved");
+        assert!(plan.running.repairs_watch_gap);
+    }
+
+    #[test]
     fn stopped_watch_handoff_waits_at_registration_barrier_and_repairs_one_gap() {
         // Exercise a long stopped/join interval from Idle, active reconciliation, and array ack.
         // Phase Starting below is a deterministic reservation gate; no real worker is launched.

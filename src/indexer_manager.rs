@@ -369,6 +369,25 @@ impl IndexerManager {
         activity_gate: Arc<ActivityGate>,
         excluded_roots: Vec<std::path::PathBuf>,
     ) -> Option<Self> {
+        Self::new_at_with_options(
+            data_dir,
+            favorites,
+            speed,
+            activity_gate,
+            excluded_roots,
+            false,
+        )
+    }
+
+    /// Same startup worker and migration ordering, with the released offline-scan option.
+    pub fn new_at_with_options(
+        data_dir: &std::path::Path,
+        favorites: &[FavoriteEntry],
+        speed: crate::settings::IndexerSpeedProfile,
+        activity_gate: Arc<ActivityGate>,
+        excluded_roots: Vec<std::path::PathBuf>,
+        skip_offline_change_scan: bool,
+    ) -> Option<Self> {
         std::fs::create_dir_all(data_dir).ok();
         let (meta_db, fts) =
             match open_stores_with_rebuild_sync(data_dir, "IndexerManager(test)", None) {
@@ -386,7 +405,7 @@ impl IndexerManager {
             None,
             None,
             None,
-            false,
+            skip_offline_change_scan,
             None,
         )
     }
@@ -584,9 +603,7 @@ impl IndexerManager {
             .collect()
     }
     pub fn request_full_rescan(&self, id: Uuid) {
-        if let Some(h) = self.runtime.shared.state.lock().unwrap().controls.get(&id) {
-            h.request_full_rescan();
-        }
+        self.runtime.request_favorite_check(id);
     }
     /// 全体確認は構成採用後に metadata Full と similar UserCheck 1回を owner から発行する。
     pub fn request_shared_full_check(&self) {
@@ -1856,10 +1873,10 @@ mod tests {
         manager.sync_with_favorites(&[favorite.clone()]);
 
         wait_until("supervisor configuration", || {
-            !manager.is_reconciling() && manager.supervisor_count() == 1
+            !manager.is_reconciling() && manager.supervisor_count() == 0
         });
         wait_until("similar-only watcher did not start", || {
-            manager.all_supervisors_idle()
+            similar.notifier().watch_is_ready_for_test(favorite.id)
         });
 
         // 締切が鳴ったときに**何を待っていたのか**が分かるようにする。この待ちは以前から
@@ -1942,7 +1959,7 @@ mod tests {
             "add/change/rename/remove should converge through one or more delta batches"
         );
 
-        // A metadata-only setting change replaces the shared supervisor while the Similar
+        // A metadata-only setting change replaces the shared place while the Similar
         // configuration remains identical. The registration handoff owns one repair gap rather
         // than silently accepting the new watcher as an uninterrupted lifecycle.
         favorite.auto_index_metadata = true;
@@ -2319,4 +2336,5 @@ mod tests {
             assert_eq!(text_for(key), "full-caption");
         }
     }
+    include!("indexer_manager_list_tests.rs");
 }

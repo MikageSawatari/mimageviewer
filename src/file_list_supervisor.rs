@@ -1,8 +1,4 @@
-//! Place worker, not connected to product consumers until T2.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "T1 place worker is connected in T2")
-)]
+//! Place worker; immutable routing sinks connect it to item and similar indexes.
 use crate::{
     file_list_db::FileListDb,
     file_list_places::{Place, WalkRoot},
@@ -34,6 +30,17 @@ pub(crate) enum WalkOutcome {
 pub(crate) enum PlaceEvent {
     /// Changes before Ready are covered by the full check after Ready (T2-b).
     WatchReady,
+    Initial {
+        range: OwnedRange,
+        walk: bool,
+        available: bool,
+    },
+    WalkObservation {
+        observations: Vec<(OwnedRange, usize, crate::search_walker::ScanDiag)>,
+        range: OwnedRange,
+        total_scanned: usize,
+        diag: crate::search_walker::ScanDiag,
+    },
     WatchUnavailable(String),
     Change {
         path: PathBuf,
@@ -147,6 +154,7 @@ struct Work<'a> {
 struct Runtime<'a, S, F, C, I> {
     db: Option<&'a FileListDb>,
     config: PlaceConfig,
+    unavailable: Vec<OwnedRange>,
     sink: S,
     factory: F,
     clock: C,
@@ -188,6 +196,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         Self {
             db,
             config,
+            unavailable: vec![],
             sink,
             factory,
             clock,
@@ -322,13 +331,39 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 else {
                     unreachable!()
                 };
+                for range in std::mem::take(&mut self.unavailable) {
+                    self.sink.event(PlaceEvent::Initial {
+                        range,
+                        walk: false,
+                        available: false,
+                    });
+                }
                 for plan in self.config.lists.clone() {
+                    let range = OwnedRange {
+                        root: plan.place.root.clone(),
+                        exclusions: plan.place.excluded_roots.clone(),
+                    };
                     match self.db.expect("list database").walked(&plan.place.path) {
-                        Ok(mark)
-                            if matches!(self.config.startup, Startup::SkipMatching)
-                                && mark.as_deref() == Some(plan.fingerprint.as_str()) => {}
-                        Ok(_) => self.request(&plan.place.path, true),
-                        Err(e) => self.failure(&plan.place, e),
+                        Ok(mark) => {
+                            let walk = !matches!(self.config.startup, Startup::SkipMatching)
+                                || mark.as_deref() != Some(plan.fingerprint.as_str());
+                            self.sink.event(PlaceEvent::Initial {
+                                range,
+                                walk,
+                                available: true,
+                            });
+                            if walk {
+                                self.request(&plan.place.path, true);
+                            }
+                        }
+                        Err(e) => {
+                            self.sink.event(PlaceEvent::Initial {
+                                range,
+                                walk: false,
+                                available: false,
+                            });
+                            self.failure(&plan.place, e);
+                        }
                     }
                 }
                 if matches!(self.watch, WatchState::Repairing(_)) {
@@ -347,7 +382,15 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     };
                 }
             }
-            Command::Walk(path) => self.request(&path, false),
+            Command::Walk(path) => {
+                self.request(&path, false);
+                if matches!(self.watch, WatchState::Offline { next: None, .. }) {
+                    self.watch = WatchState::Offline {
+                        attempt: 0,
+                        next: Some(self.clock.now() + Duration::from_secs(1)),
+                    };
+                }
+            }
             Command::Recheck(path) => {
                 self.casing = ExistingPathCasingCache::default();
                 self.change(path, ChangeKind::Upsert, false, false);
@@ -547,6 +590,12 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 }
             }
             for range in work.ranges {
+                self.sink.event(PlaceEvent::WalkObservation {
+                    observations: work.session.observations(),
+                    range: range.clone(),
+                    total_scanned: work.session.total_scanned,
+                    diag: work.session.diag,
+                });
                 self.sink.event(PlaceEvent::WalkFinished {
                     range,
                     outcome: outcome.clone(),
@@ -646,6 +695,9 @@ pub(crate) struct PlaceControl {
     handle: Option<std::thread::JoinHandle<()>>,
 }
 impl PlaceControl {
+    pub(crate) fn cancellation(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
     pub(crate) fn signal_stop(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         let _ = self.commands.send(Command::Stop);
@@ -708,18 +760,21 @@ fn spawn_using(
     let handle=std::thread::Builder::new().name("file-list-place".into()).spawn(move|| {
         let mut sink=sink;
         let mut config=config;
+        let mut unavailable=vec![];
         let db=if config.lists.is_empty() {None} else {
             match FileListDb::open_at(&db_path) {
                 Ok(db)=>Some(db),
                 Err(e)=>{
                     crate::logger::log(format!("file_list open: {e}"));
                     sink.event(PlaceEvent::WriteFailed {place:config.watch.path.clone(),error:e.to_string()});
+                    unavailable=config.lists.iter().map(|p|OwnedRange {root:p.place.root.clone(),exclusions:p.place.excluded_roots.clone()}).collect();
                     config.lists.clear();
                     None
                 }
             }
         };
         let mut runtime=Runtime::new(db.as_ref(),config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
+        runtime.unavailable=unavailable;
         let never=crossbeam_channel::never();
         loop {
             if stop.load(Ordering::SeqCst) {runtime.command(Command::Stop);break;}
@@ -750,7 +805,7 @@ fn spawn_using(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::file_list_scan::tests::CountingIo;
     use std::sync::{Mutex, atomic::AtomicU64};
@@ -1490,6 +1545,70 @@ mod tests {
                 ..
             })
         ));
+    }
+    #[test]
+    fn start_announces_exactly_one_initial_decision_before_walk_or_skip() {
+        for skip in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("root");
+            std::fs::create_dir(&root).unwrap();
+            let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+            db.mark_walked(&root, "f").unwrap();
+            let sink = Sink::default();
+            let (tx, _) = crossbeam_channel::unbounded();
+            let mut cfg = config(&root, true);
+            cfg.startup = if skip {
+                Startup::SkipMatching
+            } else {
+                Startup::Check
+            };
+            let mut runtime = Runtime::new(
+                &db,
+                cfg,
+                sink.clone(),
+                Factory::default(),
+                TestClock::default(),
+                CountingIo::default(),
+                tx,
+                (
+                    Arc::new(GlobalIoSemaphore::new(1)),
+                    Arc::new(AtomicBool::new(false)),
+                ),
+            );
+            runtime.command(Command::Start);
+            runtime.command(Command::Start);
+            let events = sink.0.lock().unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, PlaceEvent::Initial { .. }))
+                    .count(),
+                1
+            );
+            assert!(
+                matches!(&events[1],PlaceEvent::Initial {walk,available:true,..} if *walk==!skip)
+            );
+            assert_eq!(runtime.work.is_empty(), skip);
+        }
+    }
+    pub(crate) fn stop_held_sink_for_test(sink: impl PlaceSink) {
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            None::<&FileListDb>,
+            config(Path::new("D:/Photos"), false),
+            sink,
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        assert!(matches!(runtime.phase, Phase::Held(_)));
+        assert!(runtime.work.is_empty());
+        runtime.command(Command::Stop);
     }
     include!("file_list_supervisor_review_tests.rs");
 }

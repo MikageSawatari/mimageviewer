@@ -3280,3 +3280,9 @@ pub(crate) mod slideshow_shuffle;
 pub(crate) mod index_candidate;
 pub(crate) mod index_list_compare;
 pub(crate) mod index_reflection;
+
+pub(crate) mod file_list_runtime;
+pub(crate) mod index_list_feed;
+
+#[cfg(test)]
+pub(crate) mod file_list_test_probe;

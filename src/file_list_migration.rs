@@ -1,8 +1,4 @@
 //! One-time streaming import from the released, read-only FTS inventory.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "T1 migration is connected in T2")
-)]
 use crate::file_list_db::{FileListDb, ListFile, put_file};
 use crate::file_list_places::Places;
 use crate::metadata_ownership::{MetadataOwnership, contains};
@@ -11,6 +7,38 @@ use std::path::Path;
 
 const MIGRATED: &str = "fts_inventory_migrated_v1";
 const BATCH: usize = 256;
+
+#[cfg(test)]
+pub(crate) type CheckpointHook = std::sync::Arc<dyn Fn(usize) + Send + Sync>;
+#[cfg(test)]
+fn checkpoint_hooks() -> &'static std::sync::Mutex<std::collections::HashMap<String, CheckpointHook>>
+{
+    static HOOKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, CheckpointHook>>,
+    > = std::sync::OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn set_checkpoint_hook(source: std::path::PathBuf, hook: CheckpointHook) {
+    checkpoint_hooks()
+        .lock()
+        .unwrap()
+        .insert(crate::search_index_db::normalize_path(&source), hook);
+}
+#[cfg(test)]
+fn take_checkpoint_hook(source: &Connection) -> Option<CheckpointHook> {
+    let path: String = source
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name='main'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    checkpoint_hooks()
+        .lock()
+        .unwrap()
+        .remove(&crate::search_index_db::normalize_path(Path::new(&path)))
+}
 
 pub(crate) fn migrate(
     db: &FileListDb,
@@ -38,7 +66,7 @@ pub(crate) fn migrate_inner(
     ownership: &MetadataOwnership,
     extensions: &[String],
     fingerprint: impl Fn(&str) -> String,
-    mut checkpoint: impl FnMut(usize) -> rusqlite::Result<()>,
+    checkpoint: impl FnMut(usize) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<usize> {
     if db.state(MIGRATED)?.is_some() {
         return Ok(0);
@@ -47,6 +75,63 @@ pub(crate) fn migrate_inner(
         source,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    migrate_from_connection_inner(
+        db,
+        &source,
+        places,
+        ownership,
+        extensions,
+        fingerprint,
+        checkpoint,
+    )
+}
+
+/// Pin the pre-cleanup WAL view without holding the FtsMetaDb mutex or buffering rows.
+pub(crate) fn open_startup_snapshot(source: &Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(
+        source,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.execute_batch("BEGIN DEFERRED")?;
+    connection.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(connection)
+}
+
+pub(crate) fn migrate_from_connection(
+    db: &FileListDb,
+    source: &Connection,
+    places: &Places,
+    ownership: &MetadataOwnership,
+    extensions: &[String],
+    fingerprint: impl Fn(&str) -> String,
+) -> rusqlite::Result<usize> {
+    migrate_from_connection_inner(
+        db,
+        source,
+        places,
+        ownership,
+        extensions,
+        fingerprint,
+        |_| Ok(()),
+    )
+}
+
+fn migrate_from_connection_inner(
+    db: &FileListDb,
+    source: &Connection,
+    places: &Places,
+    ownership: &MetadataOwnership,
+    extensions: &[String],
+    fingerprint: impl Fn(&str) -> String,
+    mut checkpoint: impl FnMut(usize) -> rusqlite::Result<()>,
+) -> rusqlite::Result<usize> {
+    if db.state(MIGRATED)?.is_some() {
+        return Ok(0);
+    }
+    #[cfg(test)]
+    let checkpoint_hook = take_checkpoint_hook(source);
     let version: i64 = source.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let pending = if version == 12 {
         source
@@ -83,6 +168,8 @@ pub(crate) fn migrate_inner(
                 }
                 cursor = batch.last().expect("nonempty batch").0.clone();
                 checkpoint(copied)?;
+                #[cfg(test)]
+                if let Some(hook) = &checkpoint_hook { hook(copied); }
             }
             for place in &places.list {
                 let walks: Vec<_> = places.walks.iter().filter(|w| w.place == place.root).collect();
@@ -106,7 +193,7 @@ pub(crate) fn migrate_inner(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         file_list_places::{ListTarget, plan_places},
@@ -115,7 +202,7 @@ mod tests {
     };
     use uuid::Uuid;
     // Released v6.6.0 DDL; do not replace with today's FtsMetaDb::open_at.
-    const RELEASED: &str = "CREATE TABLE files(path TEXT PRIMARY KEY,favorite_id TEXT NOT NULL,favorite_root TEXT NOT NULL,kind INTEGER NOT NULL DEFAULT 1,mtime INTEGER NOT NULL,file_size INTEGER NOT NULL,indexed_at INTEGER NOT NULL,index_version INTEGER NOT NULL,index_generation INTEGER NOT NULL,status INTEGER NOT NULL);
+    pub(crate) const RELEASED: &str = "CREATE TABLE files(path TEXT PRIMARY KEY,favorite_id TEXT NOT NULL,favorite_root TEXT NOT NULL,kind INTEGER NOT NULL DEFAULT 1,mtime INTEGER NOT NULL,file_size INTEGER NOT NULL,indexed_at INTEGER NOT NULL,index_version INTEGER NOT NULL,index_generation INTEGER NOT NULL,status INTEGER NOT NULL);
         CREATE INDEX idx_files_fav ON files(favorite_id);
         CREATE INDEX idx_files_fav_path ON files(favorite_id,path);
         CREATE INDEX idx_files_fav_mtime ON files(favorite_id,mtime);
@@ -157,7 +244,12 @@ mod tests {
             metadata_ownership(favorites, excluded),
         )
     }
-    fn released_marker(conn: &Connection, o: &MetadataOwnership, id: Uuid, extensions: &[String]) {
+    pub(crate) fn released_marker(
+        conn: &Connection,
+        o: &MetadataOwnership,
+        id: Uuid,
+        extensions: &[String],
+    ) {
         let owner = &o.favorites[&id];
         let mut excluded: Vec<_> = owner
             .excluded_roots
@@ -626,5 +718,37 @@ mod tests {
         let mut count = 0;
         db.visit_range(&range("c:/photos"), |_| count += 1).unwrap();
         assert_eq!(count, 200_000);
+    }
+    #[test]
+    fn precleanup_snapshot_preserves_failed_rows_and_markers_after_live_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("fts.db");
+        let connection = Connection::open(&source).unwrap();
+        connection.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        connection.execute_batch(RELEASED).unwrap();
+        insert(&connection, "c:/photos/failed.jpg", 1, 1);
+        let (places, owners) = setup(&[favorite(1, "c:/photos")], &[]);
+        released_marker(&connection, &owners, Uuid::from_u128(1), &[]);
+        let snapshot = open_startup_snapshot(&source).unwrap();
+        connection
+            .execute_batch("DELETE FROM files; DELETE FROM scanned_once")
+            .unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        assert_eq!(
+            migrate_from_connection(&db, &snapshot, &places, &owners, &[], |_| "list".into())
+                .unwrap(),
+            1
+        );
+        assert_eq!(db.read_range(&range("c:/photos")).unwrap().len(), 1);
+        assert_eq!(
+            db.walked(Path::new("c:/photos")).unwrap().as_deref(),
+            Some("list")
+        );
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 }

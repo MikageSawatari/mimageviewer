@@ -1,33 +1,20 @@
-//! 起動時差分走査 (docs/archive/search-metadata/search-expansion-design.md §7.4)。
-//!
-//! お気に入りルートを再帰的に walk し、現在の FS 状態と `fts_meta.db` の
-//! 登録状態を FS/SQLite comparison して「ingest すべき path」「削除すべき path」を返す。
-//!
-//! ## 重要な制約 (CLAUDE.md §UI スレッド同期 I/O)
-//!
-//! - `entry.file_type()` を使う (`Path::is_dir()` / `is_file()` は `GetFileAttributes` syscall を
-//!   per-entry で呼ぶため数百ファイルで 500-1000ms ブロックになる)
-//! - UI スレッドから呼ばない。専用スレッドで実行する
-//! - `GlobalIoSemaphore` で read_dir の同時実行を制御する (§7.5)
-//! - キャンセルトークンで中断可能 (大量のお気に入り走査中に終了されても OK)
-//!
-//! ## 本モジュールのスコープ (§16 step 6)
-//!
-//! - FS walker + FS/SQLite comparison の計算のみ
-//! - メタ抽出・Tantivy commit は **このモジュールの責務外**
-//!   (Ingest Worker = §16 step 9 に切り出す)
-//! - 書庫・フォルダは成功した説明文のある本だけ候補に含める (U17)。
-//!   説明文がない本とZIP内部は従来どおり対象外 (§3.2 案B1)。
+//! Shared directory observation and candidate classification.
+//! Product traversal is owned by file_list_scan. Legacy scan entry points exist
+//! only in tests, as adapters over that traversal and index_list_compare.
 
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const MAX_DEPTH: u32 = 40;
+#[cfg(test)]
 use uuid::Uuid;
 
 use crate::folder_tree;
+#[cfg(test)]
 use crate::fts_meta::FtsMetaDb;
+#[cfg(test)]
 use crate::indexer_progress::ProgressReporter;
 use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
 use crate::search_index_db::normalize_path;
@@ -112,6 +99,7 @@ impl CandidateKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub enum BookCandidateDecision {
     Include(BookIndexKind),
     Exclude,
@@ -120,6 +108,7 @@ pub enum BookCandidateDecision {
 /// Worker-only eligibility boundary shared by Full, caption reflection and watcher.
 /// Directory identity takes precedence over its extension. Saved captions remain
 /// searchable when stale; only status, not the cover signature, controls admission.
+#[cfg(test)]
 pub fn caption_book_candidate(
     path: &Path,
     db: &crate::ai_caption_db::CaptionDb,
@@ -142,6 +131,7 @@ pub fn caption_book_candidate(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn book_candidate_file(path: &Path, kind: BookIndexKind) -> Option<CandidateFile> {
     let metadata = std::fs::metadata(path).ok()?;
     let mtime = metadata
@@ -167,6 +157,7 @@ pub(crate) fn book_candidate_file(path: &Path, kind: BookIndexKind) -> Option<Ca
 
 /// FS/SQLite comparison 結果。
 #[derive(Debug, Default)]
+#[cfg(test)]
 pub struct ScanResult {
     /// FS にあり DB に無い、または mtime/size が変化したもの → ingest キュー対象
     pub to_ingest: Vec<CandidateFile>,
@@ -193,7 +184,7 @@ pub enum ObservationCompleteness {
 }
 
 /// walker の診断統計。read_dir / file_type / metadata 失敗の件数を持つ。
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ScanDiag {
     /// std::fs::read_dir が失敗した回数 (典型例: アクセス拒否フォルダ)
     pub read_dir_errors: usize,
@@ -342,6 +333,7 @@ impl WalkerIo for FsWalkerIo {
 }
 
 /// 走査開始パラメータ。
+#[cfg(test)]
 pub struct ScanParams {
     pub favorite_id: Uuid,
     pub root: PathBuf,
@@ -353,6 +345,7 @@ pub struct ScanParams {
 }
 
 /// 進捗通知 (UI への stream)。Walker は I/O-bound なので頻繁に通知しすぎないこと。
+#[cfg(test)]
 pub enum WalkerEvent {
     /// 定期的な進捗
     Progress {
@@ -373,6 +366,7 @@ pub enum WalkerEvent {
 /// (2026-04 F: **Codex P2 対応**、walker phase も操作中停止の対象にする)。
 ///
 /// 呼び出し側は典型的に別スレッドで実行し、結果を mpsc で受け取る。
+#[cfg(test)]
 pub fn scan(
     params: ScanParams,
     db: &FtsMetaDb,
@@ -384,6 +378,7 @@ pub fn scan(
 }
 
 /// Production Full uses the session's published read-only caption connection.
+#[cfg(test)]
 pub fn scan_with_captions(
     params: ScanParams,
     db: &FtsMetaDb,
@@ -403,6 +398,7 @@ pub fn scan_with_captions(
     )
 }
 
+#[cfg(test)]
 fn scan_with_io(
     params: ScanParams,
     db: &FtsMetaDb,
@@ -414,217 +410,115 @@ fn scan_with_io(
     scan_with_io_and_captions(params, db, io_sem, priority, activity_gate, io, None)
 }
 
+#[cfg(test)]
 fn scan_with_io_and_captions(
     params: ScanParams,
     db: &FtsMetaDb,
     io_sem: &GlobalIoSemaphore,
-    priority: IoPriority,
+    _priority: IoPriority,
     activity_gate: Option<&crate::activity_gate::ActivityGate>,
     io: &impl WalkerIo,
     captions: Option<&crate::ai_caption_db::CaptionDb>,
 ) -> Result<ScanResult, ScanError> {
-    let ScanParams {
-        favorite_id,
-        root,
-        excluded_roots,
-        cancel,
-        progress,
-    } = params;
-
-    // 1. FS を walk して候補を集める
-    let mut fs_map = std::collections::HashMap::<String, CandidateFile>::new();
-    let mut diag = ScanDiag::default();
-    let mut visited = std::collections::HashSet::new();
-    walk_dir_recursive(
-        &root,
-        io_sem,
-        priority,
-        activity_gate,
-        &cancel,
-        progress.as_ref(),
-        &mut fs_map,
-        &mut diag,
-        0,
-        &mut visited,
-        &excluded_roots,
-        io,
-    )?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ScanError::Cancelled);
-    }
-
-    // 2. DB 側の登録一覧を取得
-    let t_query = std::time::Instant::now();
     let scope = crate::metadata_ownership::OwnedRange {
-        root: crate::metadata_ownership::root_key(&root),
-        exclusions: excluded_roots
+        root: crate::metadata_ownership::root_key(&params.root),
+        exclusions: params
+            .excluded_roots
             .iter()
             .map(|p| crate::metadata_ownership::root_key(p))
             .collect(),
     };
-    if let Some(captions) = captions {
-        let keys = captions
-            .ok_keys_in_ranges(&scope.sql_ranges())
-            .map_err(ScanError::Metadata)?;
-        let mut path_casing = crate::path_key::ExistingPathCasingCache::default();
-        for (index, key) in keys.into_iter().enumerate() {
-            if index % 500 == 0 {
-                path_casing = crate::path_key::ExistingPathCasingCache::default();
-            }
-            if crate::activity_gate::wait_and_check_cancel(activity_gate, &cancel) {
-                return Err(ScanError::Cancelled);
-            }
-            let Some(_permit) = io_sem.acquire_cancellable(priority, &cancel) else {
-                return Err(ScanError::Cancelled);
-            };
-            let restored = path_casing.restore(Path::new(&key));
-            let path = restored.as_deref().unwrap_or_else(|| Path::new(&key));
-            if folder_tree::is_apple_double(path) {
-                continue;
-            }
-            if let BookCandidateDecision::Include(kind) =
-                caption_book_candidate(path, captions).map_err(ScanError::Metadata)?
-                && let Some(candidate) = book_candidate_file(path, kind)
-            {
-                fs_map.insert(key, candidate);
-            }
-        }
-    }
-    let db_entries = db.list_range_files(&scope).map_err(ScanError::Metadata)?;
-    crate::perf::event(
-        "indexer",
-        "owned_range_query",
-        None,
-        0,
-        &[
-            ("rows", db_entries.len().into()),
-            ("ms", (t_query.elapsed().as_secs_f64() * 1000.0).into()),
-        ],
-    );
-    let db_map: std::collections::HashMap<_, _> = db_entries
-        .into_iter()
-        .map(|row| (row.path.clone(), row))
-        .collect();
-
-    // 3. FS/SQLite comparison
-    let mut result = ScanResult::default();
-    result.total_scanned = fs_map.len();
-    result.diag = diag;
-    result.completeness = diag.completeness();
-
-    for (key, cand) in &fs_map {
-        if cancel.load(Ordering::Relaxed) {
+    let temp = tempfile::tempdir().unwrap();
+    let list = crate::file_list_db::FileListDb::open_at(&temp.path().join("list.db"))
+        .map_err(ScanError::Metadata)?;
+    let mut walk = crate::file_list_scan::ScanSession::begin(
+        &list,
+        &params.root,
+        vec![crate::file_list_places::WalkRoot {
+            path: params.root.clone(),
+            place: scope.root.clone(),
+            range: scope.clone(),
+        }],
+        params.excluded_roots.clone(),
+        crate::file_list_scan::WalkExtent::Full {
+            fingerprint: "test".into(),
+        },
+    )
+    .map_err(ScanError::Metadata)?;
+    while !walk.is_finished() {
+        if crate::activity_gate::wait_and_check_cancel(activity_gate, &params.cancel) {
             return Err(ScanError::Cancelled);
         }
-        match db_map.get(key) {
-            None => {
-                // FS only → 新規 ingest
-                result.to_ingest.push(cand.clone());
+        walk.step(io, io_sem, &params.cancel)
+            .map_err(ScanError::Metadata)?;
+    }
+    let mut result = ScanResult {
+        diag: walk.diag,
+        total_scanned: walk.total_scanned,
+        completeness: if walk.failures == 0 {
+            ObservationCompleteness::Complete
+        } else {
+            ObservationCompleteness::Incomplete
+        },
+        ..Default::default()
+    };
+    let comparison = crate::index_list_compare::compare(
+        &list,
+        db,
+        crate::index_list_compare::CompareScope {
+            owned: &scope,
+            changed: &scope,
+            favorite_id: params.favorite_id,
+            favorite_root: &params.root,
+            captions,
+            cancel: &params.cancel,
+        },
+        io,
+        |c, d| {
+            let count = c.len();
+            result.to_ingest.extend(c);
+            if walk.failures == 0 {
+                result.to_delete.extend(d);
             }
-            Some(row) => {
-                // 差分判定は **差分用** 署名 (画像 + サイドカーを織り込んだ値) で行う。
-                // fts_meta には ingest_worker が diff_mtime/diff_size を保存している。
-                if crate::index_list_compare::stamp_matches(
-                    row,
-                    cand.kind.index_kind(),
-                    cand.diff_mtime,
-                    cand.diff_size,
-                    favorite_id,
-                    &scope.root,
-                ) {
-                    result.unchanged += 1;
-                } else {
-                    // 変化あり (本体 or サイドカーの追加/編集/削除) → 再 ingest
-                    result.to_ingest.push(cand.clone());
+            Ok::<_, String>(crate::ingest_worker::IngestStats {
+                ingested_ok: count,
+                ..Default::default()
+            })
+        },
+    )
+    .map_err(ScanError::Metadata)?;
+    if comparison.cancelled {
+        return Err(ScanError::Cancelled);
+    }
+    result.unchanged = result.total_scanned.saturating_sub(result.to_ingest.len());
+    if let Some(captions) = captions {
+        for key in captions
+            .ok_keys_in_ranges(&scope.sql_ranges())
+            .map_err(ScanError::Metadata)?
+        {
+            let path = Path::new(&key);
+            if let BookCandidateDecision::Include(kind) =
+                caption_book_candidate(path, captions).map_err(ScanError::Metadata)?
+            {
+                if let Some(c) = book_candidate_file(path, kind) {
+                    result.total_scanned += 1;
+                    if db.get(&key).map_err(ScanError::Metadata)?.is_some_and(|m| {
+                        crate::index_list_feed::matches_metadata(
+                            m,
+                            &c,
+                            params.favorite_id,
+                            &scope.root,
+                        )
+                    }) {
+                        result.unchanged += 1;
+                    } else {
+                        result.to_ingest.push(c);
+                    }
                 }
             }
         }
     }
-    // 不完全な観測は「FS に無い」証明にならない。取り込みは残し、削除だけ生成しない。
-    if result.completeness == ObservationCompleteness::Complete {
-        for key in db_map.keys() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(ScanError::Cancelled);
-            }
-            if !fs_map.contains_key(key) {
-                result.to_delete.push(key.clone());
-            }
-        }
-    }
-
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ScanError::Cancelled);
-    }
-
     Ok(result)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn walk_dir_recursive(
-    dir: &Path,
-    io_sem: &GlobalIoSemaphore,
-    priority: IoPriority,
-    activity_gate: Option<&crate::activity_gate::ActivityGate>,
-    cancel: &AtomicBool,
-    progress: Option<&ProgressReporter>,
-    out: &mut std::collections::HashMap<String, CandidateFile>,
-    diag: &mut ScanDiag,
-    depth: u32,
-    visited: &mut std::collections::HashSet<String>,
-    excluded_roots: &[PathBuf],
-    io: &impl WalkerIo,
-) -> Result<(), ScanError> {
-    // 安全策: シンボリックループ対策 (深さ制限)。通常フォルダは 20 階層あれば十分
-    if depth > MAX_DEPTH {
-        diag.depth_limit_hits += 1;
-        return Ok(());
-    }
-    if crate::books::path_is_under_any(dir, excluded_roots) {
-        return Ok(());
-    }
-    if !crate::fs_entry::mark_directory_visited(dir, visited) {
-        return Ok(());
-    }
-
-    // read_dir 1 回は通常 <10ms だが HDD/NAS で数百ディレクトリ連続すると操作中の
-    // サムネ I/O と競合する。ディレクトリ単位で ActivityGate を待てば操作中は walk
-    // が停止する。cancel check も兼ねる。
-    if crate::activity_gate::wait_and_check_cancel(activity_gate, cancel) {
-        return Ok(());
-    }
-
-    // このディレクトリに入る時点で UI に通知 (1 ディレクトリ 1 回なので mutex 競合は軽微)
-    if let Some(p) = progress {
-        p.set(format!("スキャン: {} ({} 件)", dir.display(), out.len()));
-    }
-
-    let listing = read_directory(dir, io_sem, priority, cancel, diag, excluded_roots, io)?;
-    for (candidate, _) in listing.files {
-        out.insert(candidate.key.clone(), candidate);
-    }
-    let subdirs = listing.subdirs;
-
-    // 子ディレクトリを再帰 (permit は再帰先で取り直す)
-    for sub in subdirs {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        walk_dir_recursive(
-            &sub,
-            io_sem,
-            priority,
-            activity_gate,
-            cancel,
-            progress,
-            out,
-            diag,
-            depth + 1,
-            visited,
-            excluded_roots,
-            io,
-        )?;
-    }
-    Ok(())
 }
 
 #[derive(Default)]
@@ -646,6 +540,8 @@ pub(crate) fn read_directory(
     let Some(_permit) = io_sem.acquire_cancellable(priority, cancel) else {
         return Ok(listing);
     };
+    #[cfg(test)]
+    crate::file_list_test_probe::record(dir);
     let rd = match io.read_dir(dir) {
         Ok(r) => r,
         Err(_) => {

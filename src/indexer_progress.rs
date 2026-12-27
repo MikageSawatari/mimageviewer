@@ -127,11 +127,19 @@ impl CountState {
 #[derive(Clone, Default)]
 pub struct ProgressReporter {
     inner: Arc<Mutex<Inner>>,
+    ingest_offset: Option<(u64, u64)>,
 }
 
 impl ProgressReporter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn with_offset(&self, offset: u64, total: u64) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            ingest_offset: Some((offset, total)),
+        }
     }
 
     /// 現在の作業メッセージを設定する (以前の値は上書き)。カウント情報は触らない。
@@ -154,8 +162,22 @@ impl ProgressReporter {
     /// ingest ループのように毎件呼ばれる場所で `set` + `set_count` を別々に呼ぶと
     /// Mutex を 2 回取るので、ここで 1 回にまとめる。
     pub fn set_msg_and_count<S: Into<String>>(&self, msg: S, current: u64, total: u64) {
+        let mut msg = msg.into();
+        let (current, total) = if let Some((offset, whole)) = self
+            .ingest_offset
+            .filter(|_| msg.starts_with("\u{53d6}\u{8fbc} ("))
+        {
+            msg = msg.replacen(
+                &format!("({current}/{total})"),
+                &format!("({}/{whole})", offset + current),
+                1,
+            );
+            (offset + current, whole)
+        } else {
+            (current, total)
+        };
         if let Ok(mut g) = self.inner.lock() {
-            g.msg = Some(msg.into());
+            g.msg = Some(msg);
             apply_count(&mut g, current, total);
         }
     }
@@ -225,6 +247,18 @@ pub fn format_eta_hms(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inventory_batches_keep_whole_ingest_progress_but_not_delete_offsets() {
+        let p = ProgressReporter::new();
+        let batch = p.with_offset(500, 1200);
+        batch.set_msg_and_count("取込 (1/500) a.jpg", 1, 500);
+        assert_eq!(p.snapshot().as_deref(), Some("取込 (501/1200) a.jpg"));
+        assert_eq!(p.snapshot_eta().unwrap().current, 501);
+        assert_eq!(p.snapshot_eta().unwrap().total, 1200);
+        batch.set_msg_and_count("削除 (1/2)", 1, 2);
+        assert_eq!(p.snapshot_eta().unwrap().current, 1);
+        assert_eq!(p.snapshot_eta().unwrap().total, 2);
+    }
     use std::thread::sleep;
 
     #[test]

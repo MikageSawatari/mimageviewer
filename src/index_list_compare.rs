@@ -1,8 +1,4 @@
 //! Bounded comparison of one index ownership scope with the independent inventory.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "list comparison is connected in T2-b")
-)]
 use crate::{
     ai_caption_db::CaptionDb,
     file_list_db::{FileListDb, ListStamp},
@@ -203,7 +199,16 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                 DeleteDecision::Delete => deletes.push(key),
                 DeleteDecision::Ingest(c) => {
                     result.recheck_paths.insert(c.abs_path.clone());
-                    candidates.push(c);
+                    if !stamp_matches(
+                        &row,
+                        c.kind.index_kind(),
+                        c.diff_mtime,
+                        c.diff_size,
+                        scope.favorite_id,
+                        &favorite_key,
+                    ) {
+                        candidates.push(c);
+                    }
                 }
                 DeleteDecision::Keep => {}
                 DeleteDecision::Uncertain => {
@@ -842,6 +847,37 @@ mod tests {
         assert!(io.reads.borrow().is_empty());
     }
 
+    #[test]
+    fn unchanged_index_only_file_requests_inventory_recheck_without_reingest() {
+        let (_t, root, list, meta) = fixture();
+        let path = root.join("present.jpg");
+        let c = listed(&list, &path);
+        list.delete_file(&path).unwrap();
+        meta.upsert_meta_ok(
+            &c.key,
+            uuid::Uuid::from_u128(1),
+            &root,
+            c.kind.index_kind(),
+            c.diff_mtime,
+            c.diff_size,
+        )
+        .unwrap();
+        let own = range(&root);
+        let cancel = AtomicBool::new(false);
+        let result = compare(
+            &list,
+            &meta,
+            context(&own, &own, &root, &cancel),
+            &FsWalkerIo,
+            |_, _| -> Result<IngestStats, String> {
+                panic!("unchanged file must not be reingested")
+            },
+        )
+        .unwrap();
+        assert_eq!(result.reread, 0);
+        assert_eq!(result.deleted, 0);
+        assert_eq!(result.recheck_paths.len(), 1);
+    }
     #[test]
     fn fallback_io_path_retains_registered_drive_root_and_spelling() {
         assert_eq!(

@@ -1,7 +1,10 @@
 //! Pure place planning. Filesystem link classification is supplied by the caller.
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "T1 place planning is connected in T2")
+    expect(
+        dead_code,
+        reason = "plan diff and selective watch reuse are connected in T3-a"
+    )
 )]
 
 use crate::metadata_ownership::{MetadataOwnership, OwnedRange, contains, overlaps, root_key};

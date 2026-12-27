@@ -1,9 +1,4 @@
 //! Worker-owned file inventory. No settings/profile access and no FTS invalidation.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "T1 inventory is connected in T2")
-)]
-
 use crate::fts_index::IndexKind;
 use crate::metadata_ownership::{OwnedRange, root_key};
 use crate::search_index_db::normalize_path;
@@ -184,6 +179,7 @@ impl FileListDb {
         tx.commit()?;
         Ok(result)
     }
+    #[cfg(test)]
     pub(crate) fn upsert_file(&self, file: &ListFile) -> rusqlite::Result<usize> {
         self.upsert_file_protected(file, &[])
     }
@@ -231,6 +227,14 @@ impl FileListDb {
             .optional().map(Option::flatten)
     }
 
+    pub(crate) fn contains_file(&self, key: &str) -> rusqlite::Result<bool> {
+        let Ok((folder, name)) = split_key(key) else {
+            return Ok(false);
+        };
+        self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM list_files l JOIN folders f ON f.id=l.folder_id WHERE f.path=?1 AND l.name=?2)")?
+            .query_row(params![folder,name],|r|r.get(0))
+    }
+
     pub(crate) fn delete_file(&self, path: &Path) -> rusqlite::Result<usize> {
         if path.parent().is_none() {
             return Ok(0);
@@ -244,6 +248,7 @@ impl FileListDb {
 
     /// Only call after a complete read of this directory. Children are direct
     /// folders, including empty ones. No disk I/O occurs inside the transaction.
+    #[cfg(test)]
     pub(crate) fn reconcile_directory(
         &self,
         directory: &Path,
@@ -305,6 +310,7 @@ impl FileListDb {
     }
 
     /// Stream comparison values once. Order is unspecified; no sorting is done.
+    #[cfg(test)]
     pub(crate) fn visit_range(
         &self,
         scope: &OwnedRange,
@@ -340,6 +346,7 @@ impl FileListDb {
     }
 
     /// All columns, using the same single-pass selection. Order is unspecified.
+    #[cfg(test)]
     pub(crate) fn read_range(&self, scope: &OwnedRange) -> rusqlite::Result<Vec<ListFile>> {
         self.read(|tx| {
             let mut out = Vec::new();

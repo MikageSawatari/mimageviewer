@@ -1,4 +1,58 @@
 // Included inside supervisor::tests to reuse the deterministic watcher and clock.
+#[test]
+fn unreadable_recheck_cannot_start_an_inventory_index_compare_loop() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos");
+    std::fs::create_dir(&root).unwrap();
+    let image = root.join("a.jpg");
+    std::fs::write(&image, b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    db.upsert_file(&crate::file_list_db::ListFile {
+        path: crate::search_index_db::normalize_path(&image),
+        real_path: Some(image.to_string_lossy().replace('\\', "/")),
+        kind: crate::fts_index::IndexKind::Image,
+        sig_mtime: 1,
+        sig_size: 1,
+        body_mtime_ms: None,
+        body_size: None,
+    })
+    .unwrap();
+    let meta = crate::fts_meta::FtsMetaDb::open_at(&t.path().join("fts.db")).unwrap();
+    let sink = Sink::default();
+    let mut runtime = review_runtime(&db, &root, sink.clone());
+    runtime.phase = Phase::Running;
+    runtime.io.fault = crate::file_list_scan::tests::Fault::Metadata(image.clone());
+    let scope = OwnedRange {
+        root: root_key(&root),
+        exclusions: vec![],
+    };
+    let cancel = AtomicBool::new(false);
+    let result = crate::index_list_compare::compare(
+        &db,
+        &meta,
+        crate::index_list_compare::CompareScope {
+            owned: &scope,
+            changed: &scope,
+            favorite_id: uuid::Uuid::nil(),
+            favorite_root: &root,
+            captions: None,
+            cancel: &cancel,
+        },
+        &runtime.io,
+        |_, _| -> Result<crate::ingest_worker::IngestStats, String> { panic!("unreadable file") },
+    )
+    .unwrap();
+    assert_eq!(result.recheck_paths.len(), 1);
+    sink.0.lock().unwrap().clear();
+    for path in result.recheck_paths {
+        runtime.command(Command::Recheck(path));
+    }
+    assert!(
+        sink.0.lock().unwrap().is_empty(),
+        "unchanged recheck must emit no index work"
+    );
+    assert!(runtime.work.is_empty());
+}
 fn review_runtime<'a>(
     db: &'a FileListDb,
     root: &Path,
@@ -186,6 +240,15 @@ fn watch_only_and_failed_database_workers_still_prepare_and_deliver_changes() {
             PlaceEvent::WatchReady
         );
         control.commands.send(Command::Start).unwrap();
+        if has_list {
+            assert!(matches!(
+                events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                PlaceEvent::Initial {
+                    available: false,
+                    ..
+                }
+            ));
+        }
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
             PlaceEvent::Change { .. }

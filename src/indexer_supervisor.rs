@@ -1,47 +1,25 @@
-//! Indexer Supervisor (docs/archive/search-metadata/search-expansion-design.md §3 アーキテクチャ図)。
-//!
-//! お気に入り単位で以下を統括するバックグラウンドスレッド:
-//!
-//! 1. 起動時に初期スキャン (Walker による FS/SQLite comparison) を実行
-//! 2. FS watcher (notify-rs) を起動し、debounce 済みの変更イベントを受信
-//! 3. 変更イベントを ingest_worker に流して Tantivy First 書き込み順序で反映
-//! 4. キャンセル・一時停止の受信
-//! 5. 進捗統計の報告 (UI からの問い合わせ)
-//!
-//! ## 1 Supervisor = 1 お気に入り
-//!
-//! 複数お気に入りの場合は複数の Supervisor を起動する。`GlobalIoSemaphore` で
-//! 全 Supervisor の I/O 同時実行を抑える。
-//!
-//! ## ライフサイクル
-//!
-//! ```text
-//!   App::update で起動 ──┐
-//!                         ▼
-//!   IndexerSupervisor::spawn()
-//!     1. FsWatcher 起動
-//!     2. バックグラウンドスレッドで scan_loop 実行
-//!   ...
-//!   スレッドは:
-//!     - 初期スキャン (1 回) → ingest
-//!     - 以降は watcher イベントを待ち、debounce 済み変更を小刻みに ingest
-//!   ...
-//!   SupervisorHandle::stop() → cancel フラグ + watcher drop + thread join
-//! ```
+//! Item index worker handles, statistics, and shared single-file reflection.
+//! Place monitoring, traversal and similar registrations belong to file_list_runtime.
+//! The worker consumes one index_list_feed inbox; test scan adapters use the same foundation.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
-use crossbeam_channel::{Receiver, Sender, bounded, select};
+#[cfg(test)]
+use crossbeam_channel::Receiver;
+use crossbeam_channel::Sender;
+#[cfg(test)]
+use crossbeam_channel::bounded;
 use uuid::Uuid;
 
 use crate::fts_index::FtsIndex;
 use crate::fts_meta::FtsMetaDb;
 use crate::indexer_progress::ProgressReporter;
-use miv_startup::{Lane, Outcome, Stage, event_span};
 /// Filesystem observation and committed writes for the last Full; startup markers are separate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FullScanOutcome {
@@ -52,9 +30,14 @@ pub enum FullScanOutcome {
 }
 use crate::ingest_worker::{IngestSession, IngestStats};
 use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
-use crate::search_walker::{self, CandidateFile, ScanParams};
-use crate::search_watcher::{ChangeKind, DebouncedChange, FsWatcher, OVERFLOW_MARKER_PATH};
+#[cfg(test)]
+use crate::search_walker::ScanParams;
+use crate::search_walker::{self, CandidateFile};
+use crate::search_watcher::ChangeKind;
+#[cfg(test)]
+use crate::search_watcher::{DebouncedChange, OVERFLOW_MARKER_PATH};
 
+#[cfg(test)]
 const WATCH_RETRY_DELAYS: [Duration; 5] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -62,6 +45,7 @@ const WATCH_RETRY_DELAYS: [Duration; 5] = [
     Duration::from_secs(8),
     Duration::from_secs(16),
 ];
+#[cfg(test)]
 const WATCH_HEALTH_POLL: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
@@ -121,14 +105,10 @@ pub enum SupervisorCommand {
 #[derive(Clone)]
 pub struct SupervisorControl {
     pub favorite_id: Uuid,
-    cmd_tx: Sender<SupervisorCommand>,
+    feed_tx: Sender<crate::index_list_feed::Event>,
     cancel: Arc<AtomicBool>,
     stats: Arc<Mutex<SupervisorStats>>,
     progress: ProgressReporter,
-    similar_watch: Option<(
-        crate::similar_index::SimilarIndexNotifier,
-        crate::similar_index::SimilarWatchRegistration,
-    )>,
 }
 
 impl SupervisorControl {
@@ -157,17 +137,26 @@ impl SupervisorControl {
 
     fn request(&self, command: SupervisorCommand) {
         if !self.cancel.load(Ordering::SeqCst) {
-            let _ = self.cmd_tx.try_send(command);
+            self.feed(match command {
+                SupervisorCommand::FullRescan => crate::index_list_feed::Event::Full,
+                SupervisorCommand::MetadataFullRescan => {
+                    crate::index_list_feed::Event::MetadataFull
+                }
+                SupervisorCommand::Stop => crate::index_list_feed::Event::Stop,
+            });
         }
     }
 
+    pub(crate) fn feed_sender(&self) -> Sender<crate::index_list_feed::Event> {
+        self.feed_tx.clone()
+    }
+    pub(crate) fn feed(&self, event: crate::index_list_feed::Event) {
+        let _ = self.feed_tx.try_send(event);
+    }
     pub fn signal_stop(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Some((notifier, registration)) = &self.similar_watch {
-            notifier.revoke_watch(registration);
-        }
+        self.feed(crate::index_list_feed::Event::Stop);
         // Cancellation remains authoritative when the bounded notification queue is full.
-        let _ = self.cmd_tx.try_send(SupervisorCommand::Stop);
     }
 }
 
@@ -176,6 +165,8 @@ pub struct SupervisorHandle {
     control: SupervisorControl,
     thread: Option<JoinHandle<()>>,
     finished_rx: std::sync::mpsc::Receiver<()>,
+    #[cfg(test)]
+    fixture_owner: Option<crate::file_list_runtime::Owner>,
 }
 
 impl std::ops::Deref for SupervisorHandle {
@@ -228,6 +219,11 @@ fn join_thread_until<T>(
 
 impl Drop for SupervisorHandle {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(owner) = self.fixture_owner.take() {
+            owner.signal_stop();
+            let _ = owner.join_until(Instant::now() + Duration::from_secs(4));
+        }
         if let Some(t) = self.thread.take() {
             self.control.signal_stop();
             let _ = t.join();
@@ -259,6 +255,48 @@ pub struct SupervisorParams {
 ///   Tantivy は 1 Index につき IndexWriter 1 本制約なので、所有権を専用 dispatcher
 ///   スレッドに集約し、各利用者は `WriterPriority` 付きでジョブを submit する
 ///   (interactive job が長時間 background ingest に starve しないように)。
+pub(crate) fn spawn_connected(
+    params: SupervisorParams,
+    meta: Arc<FtsMetaDb>,
+    fts: Arc<FtsIndex>,
+    writer: Arc<crate::fts_writer_dispatcher::FtsWriterDispatcher>,
+    io: Arc<GlobalIoSemaphore>,
+    gate: Arc<crate::activity_gate::ActivityGate>,
+    list_path: PathBuf,
+    request: Arc<dyn Fn(crate::file_list_supervisor::Command) + Send + Sync>,
+) -> SupervisorHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stats = Arc::new(Mutex::new(SupervisorStats::default()));
+    let progress = ProgressReporter::new();
+    let (feed_tx, feed_rx) = crossbeam_channel::unbounded();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let control = SupervisorControl {
+        favorite_id: params.favorite_id,
+        feed_tx,
+        cancel: cancel.clone(),
+        stats: stats.clone(),
+        progress: progress.clone(),
+    };
+    let thread = std::thread::Builder::new()
+        .name(format!("indexer-{}", params.favorite_id))
+        .spawn(move || {
+            crate::index_list_feed::run(
+                params, meta, fts, writer, io, gate, list_path, request, cancel, stats, progress,
+                feed_rx,
+            );
+            let _ = finished_tx.send(());
+        })
+        .expect("failed to spawn index feed");
+    SupervisorHandle {
+        control,
+        thread: Some(thread),
+        finished_rx,
+        #[cfg(test)]
+        fixture_owner: None,
+    }
+}
+
+#[cfg(test)]
 pub fn spawn(
     params: SupervisorParams,
     meta_db: Arc<FtsMetaDb>,
@@ -267,108 +305,63 @@ pub fn spawn(
     io_sem: Arc<GlobalIoSemaphore>,
     activity_gate: Arc<crate::activity_gate::ActivityGate>,
 ) -> SupervisorHandle {
-    assert!(
-        params.enable_metadata_index || params.similar_notifier.is_some(),
-        "Supervisor は少なくとも 1 種類の索引が有効なときだけ起動する"
-    );
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    let stats = Arc::new(Mutex::new(SupervisorStats::default()));
-    let progress = ProgressReporter::new();
-    let (cmd_tx, cmd_rx) = bounded::<SupervisorCommand>(4);
-    let (change_tx, change_rx) = crossbeam_channel::unbounded::<DebouncedChange>();
-    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
-
-    let fav_id = params.favorite_id;
-    let root = params.favorite_root.clone();
-    let excluded_roots = params.excluded_roots.clone();
-    let enable_metadata_index = params.enable_metadata_index;
-    let skip_initial_scan = params.skip_initial_scan;
-    let derived_text_epoch = Arc::clone(&params.derived_text_epoch);
-    let derived_text_paths = params.derived_text_paths.clone();
-    let similar_notifier = params.similar_notifier.clone();
-    let similar_registration = similar_notifier
-        .as_ref()
-        .and_then(|notifier| notifier.begin_watch(fav_id, &root));
-    let registration_on_spawn_failure = similar_registration.clone();
-    let cancel_cl = Arc::clone(&cancel);
-    let similar_watch = similar_notifier.clone().zip(similar_registration.clone());
-    let stats_cl = Arc::clone(&stats);
-    let progress_cl = progress.clone();
-
-    let spawn_span = event_span(
-        Lane::Metadata,
-        Stage::MetadataSupervisorSpawn,
-        fav_id.as_u128() as u64,
-    )
-    .detail(&fav_id.to_string());
-    let thread = std::thread::Builder::new()
-        .name(format!("indexer-{}", fav_id.as_simple()))
-        .spawn(move || {
-            crate::logger::log(format!(
-                "indexer[{fav_id}]: supervisor starting for {}",
-                root.display()
-            ));
-            supervisor_loop(
-                fav_id,
-                root,
-                excluded_roots,
-                enable_metadata_index,
-                skip_initial_scan,
-                derived_text_epoch,
-                derived_text_paths,
-                similar_notifier,
-                similar_registration,
-                meta_db,
-                fts,
-                writer,
-                io_sem,
-                activity_gate,
-                cancel_cl,
-                stats_cl,
-                progress_cl,
-                cmd_rx,
-                change_tx,
-                change_rx,
-            );
-            let _ = finished_tx.send(());
-        });
-    let thread = match thread {
-        Ok(thread) => {
-            spawn_span.finish(Outcome::Ok);
-            thread
-        }
-        Err(error) => {
-            spawn_span.finish(Outcome::Error);
-            if let (Some(notifier), Some(registration)) = (
-                params.similar_notifier.as_ref(),
-                registration_on_spawn_failure.as_ref(),
-            ) {
-                notifier.watch_unavailable(
-                    registration,
-                    format!("supervisor worker start failed: {error}"),
-                );
-            }
-            panic!("failed to spawn indexer supervisor: {error}");
-        }
+    let router = crate::file_list_runtime::Router::default();
+    let config = test_configuration(&params);
+    let stores = crate::metadata_reconfiguration::Stores {
+        derived_text_epoch: params.derived_text_epoch.clone(),
+        derived_text_paths: params.derived_text_paths.clone(),
+        meta: meta_db.clone(),
+        fts: fts.clone(),
+        writer: writer.clone(),
+        reporter: crate::fts_integrity::FailureReporter::new(meta_db.clone()),
+        io: io_sem.clone(),
+        gate: activity_gate.clone(),
+        similar: params.similar_notifier.clone(),
     };
-
-    SupervisorHandle {
-        control: SupervisorControl {
-            favorite_id: fav_id,
-            cmd_tx,
-            cancel,
-            stats,
-            progress,
-            similar_watch,
-        },
-        thread: Some(thread),
-        finished_rx,
-    }
+    let path = params
+        .derived_text_paths
+        .path(crate::derived_text::DerivedTextKind::Caption)
+        .parent()
+        .unwrap()
+        .join("file_list.db");
+    let mut handle = spawn_connected(
+        params,
+        meta_db,
+        fts,
+        writer,
+        io_sem,
+        activity_gate,
+        path,
+        router.callback(),
+    );
+    let feeds = std::collections::HashMap::from([(handle.favorite_id, handle.feed_sender())]);
+    let mut owner =
+        crate::file_list_runtime::Owner::prepare(&config, feeds, &stores, false, router).unwrap();
+    owner.start();
+    handle.fixture_owner = Some(owner);
+    handle
 }
 
-/// Supervisor バックグラウンドループの本体。
+#[cfg(test)]
+fn test_configuration(params: &SupervisorParams) -> crate::metadata_reconfiguration::Configuration {
+    let f = crate::settings::FavoriteEntry {
+        id: params.favorite_id,
+        name: String::new(),
+        path: params.favorite_root.clone(),
+        cover_auto_crop: Default::default(),
+        auto_index_metadata: params.enable_metadata_index,
+        auto_index_similar: params.similar_notifier.is_some(),
+        auto_index_structure: false,
+        auto_index_thumbs: false,
+    };
+    let mut c =
+        crate::metadata_reconfiguration::Configuration::new(&[f], params.excluded_roots.clone());
+    c.skip_offline_change_scan = params.skip_initial_scan;
+    c
+}
+
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn supervisor_loop(
     favorite_id: Uuid,
     favorite_root: PathBuf,
@@ -391,345 +384,90 @@ fn supervisor_loop(
     change_tx: Sender<DebouncedChange>,
     change_rx: Receiver<DebouncedChange>,
 ) {
-    let mut session = IngestSession::new_with_derived_text_paths(
+    let _ = (similar_registration, change_tx);
+    let params = SupervisorParams {
         favorite_id,
-        favorite_root.clone(),
-        &meta_db,
-        &fts,
+        favorite_root,
+        excluded_roots,
+        enable_metadata_index,
+        skip_initial_scan,
+        derived_text_epoch,
         derived_text_paths,
+        similar_notifier,
+    };
+    let config = test_configuration(&params);
+    let stores = crate::metadata_reconfiguration::Stores {
+        derived_text_epoch: params.derived_text_epoch.clone(),
+        derived_text_paths: params.derived_text_paths.clone(),
+        meta: meta_db.clone(),
+        fts: fts.clone(),
+        writer: writer.clone(),
+        reporter: crate::fts_integrity::FailureReporter::new(meta_db.clone()),
+        io: io_sem.clone(),
+        gate: activity_gate.clone(),
+        similar: params.similar_notifier.clone(),
+    };
+    let router = crate::file_list_runtime::Router::default();
+    let (feed_tx, feed_rx) = crossbeam_channel::unbounded();
+    let mut owner = crate::file_list_runtime::Owner::prepare(
+        &config,
+        std::collections::HashMap::from([(favorite_id, feed_tx.clone())]),
+        &stores,
+        false,
+        router.clone(),
     )
-    .with_activity_gate(&activity_gate);
-
-    // 1. Watcher registration is a barrier for the similar index.  Publish its terminal
-    // immediately after recursive registration, before the metadata scan can hold this thread.
-    let mut watch_retry_attempt = 0usize;
-    let registration_span = event_span(
-        Lane::Metadata,
-        Stage::MetadataWatchRegistration,
-        favorite_id.as_u128() as u64,
-    )
-    .detail(&favorite_id.to_string());
-    let mut watcher = match FsWatcher::start(favorite_id, &favorite_root, change_tx.clone()) {
-        Ok(watcher) => {
-            if let (Some(notifier), Some(registration)) =
-                (similar_notifier.as_ref(), similar_registration.as_ref())
-            {
-                if !cancel.load(Ordering::SeqCst) {
-                    notifier.watch_ready(registration);
+    .unwrap();
+    let path = owner.db_path.clone();
+    owner.start();
+    let request = router.callback();
+    let bridge_cancel = cancel.clone();
+    let bridge = std::thread::spawn(move || {
+        while !bridge_cancel.load(Ordering::Relaxed) {
+            if let Ok(command) = cmd_rx.try_recv() {
+                let event = match command {
+                    SupervisorCommand::FullRescan => crate::index_list_feed::Event::Full,
+                    SupervisorCommand::MetadataFullRescan => {
+                        crate::index_list_feed::Event::MetadataFull
+                    }
+                    SupervisorCommand::Stop => crate::index_list_feed::Event::Stop,
+                };
+                let stop = matches!(event, crate::index_list_feed::Event::Stop);
+                let _ = feed_tx.send(event);
+                if stop {
+                    break;
                 }
             }
-            registration_span.finish(if cancel.load(Ordering::SeqCst) {
-                Outcome::Cancelled
-            } else {
-                Outcome::Ok
-            });
-            Some(watcher)
-        }
-        Err(error) => {
-            crate::logger::log(format!(
-                "indexer[{favorite_id}]: FsWatcher start failed (will still run initial scan): {error}"
-            ));
-            if let (Some(notifier), Some(registration)) =
-                (similar_notifier.as_ref(), similar_registration.as_ref())
-            {
-                notifier.watch_unavailable(registration, error.to_string());
-            }
-            registration_span.finish(Outcome::Error);
-            None
-        }
-    };
-    let mut next_watch_retry = watcher
-        .is_none()
-        .then(|| Instant::now() + WATCH_RETRY_DELAYS[0]);
-
-    // 2. 初期スキャン実行 (cancel は Arc のまま渡す — walker 途中で shutdown 可能に)
-    let mut derived_text_seen = derived_text_epoch.load(Ordering::Acquire);
-    if enable_metadata_index && !skip_initial_scan {
-        run_initial_scan(
-            favorite_id,
-            &favorite_root,
-            &mut session,
-            &writer,
-            &io_sem,
-            &excluded_roots,
-            Arc::clone(&cancel),
-            &stats,
-            &progress,
-        );
-        mark_activity(&stats);
-    } else if enable_metadata_index {
-        crate::logger::log(format!("indexer[{favorite_id}]: initial scan skipped"));
-    }
-    if enable_metadata_index && skip_initial_scan {
-        reflect_derived_text(
-            &mut session,
-            &writer,
-            &io_sem,
-            &excluded_roots,
-            &cancel,
-            &stats,
-            &progress,
-        );
-    }
-    let (initial_scan_duration_ms, metadata_bytes_read, metadata_files_read) = {
-        let mut stats = stats.lock().unwrap();
-        stats.initial_scan_done = true;
-        stats.initial_scan_skipped = enable_metadata_index && skip_initial_scan;
-        (
-            stats.initial_scan_duration_ms.unwrap_or_default(),
-            stats.initial_metadata_bytes_read,
-            stats.initial_metadata_files_read,
-        )
-    };
-    if crate::perf::is_enabled() {
-        crate::perf::event(
-            "index",
-            "initial_scan_done",
-            None,
-            0,
-            &[
-                ("index_kind", serde_json::Value::from("fts")),
-                (
-                    "skipped",
-                    serde_json::Value::from(enable_metadata_index && skip_initial_scan),
-                ),
-                (
-                    "favorite_id",
-                    serde_json::Value::from(favorite_id.to_string()),
-                ),
-                (
-                    "duration_ms",
-                    serde_json::Value::from(initial_scan_duration_ms),
-                ),
-                (
-                    "metadata_bytes_read",
-                    serde_json::Value::from(metadata_bytes_read),
-                ),
-                (
-                    "metadata_files_read",
-                    serde_json::Value::from(metadata_files_read),
-                ),
-            ],
-        );
-    }
-    // スキャン完了後は "今の作業" を消す (UI が ⏳→✅ に切り替わるタイミング)
-    progress.clear();
-
-    // 3. 以降は watcher イベント + cmd を select で受信するループ
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            break;
-        }
-        if enable_metadata_index {
-            poll_derived_text_epoch(&derived_text_epoch, &mut derived_text_seen, || {
-                reflect_derived_text(
-                    &mut session,
-                    &writer,
-                    &io_sem,
-                    &excluded_roots,
-                    &cancel,
-                    &stats,
-                    &progress,
-                );
-            });
-        }
-        if watcher.as_ref().is_some_and(FsWatcher::is_stopped) {
-            watcher.take();
-            watch_retry_attempt = 0;
-            next_watch_retry = Some(Instant::now() + WATCH_RETRY_DELAYS[0]);
-            if let (Some(notifier), Some(registration)) =
-                (similar_notifier.as_ref(), similar_registration.as_ref())
-            {
-                notifier.watch_unavailable(registration, "watch debounce worker ended");
-            }
-            crate::logger::log(format!(
-                "indexer[{favorite_id}]: watch debounce worker ended; scheduling registration retry"
-            ));
-        }
-        if watcher.is_none() && next_watch_retry.is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            let registration_span = event_span(
-                Lane::Metadata,
-                Stage::MetadataWatchRegistration,
-                favorite_id.as_u128() as u64,
-            )
-            .detail(&favorite_id.to_string());
-            match FsWatcher::start(favorite_id, &favorite_root, change_tx.clone()) {
-                Ok(next) => {
-                    watcher = Some(next);
-                    next_watch_retry = None;
-                    watch_retry_attempt = 0;
-                    // Registration only closes the OS-watcher gap. Repair metadata while the
-                    // Similar side remains Unavailable, then publish Ready so both consumers
-                    // cross the same gap barrier.
-                    if enable_metadata_index {
-                        run_initial_scan(
-                            favorite_id,
-                            &favorite_root,
-                            &mut session,
-                            &writer,
-                            &io_sem,
-                            &excluded_roots,
-                            Arc::clone(&cancel),
-                            &stats,
-                            &progress,
-                        );
-                        mark_activity(&stats);
-                        progress.clear();
-                    }
-                    if !cancel.load(Ordering::SeqCst) {
-                        if let (Some(notifier), Some(registration)) =
-                            (similar_notifier.as_ref(), similar_registration.as_ref())
-                        {
-                            notifier.watch_ready(registration);
-                        }
-                    }
-                    registration_span.finish(if cancel.load(Ordering::SeqCst) {
-                        Outcome::Cancelled
-                    } else {
-                        Outcome::Ok
+            if let Ok(c) = change_rx.recv_timeout(Duration::from_millis(20)) {
+                if c.path.to_string_lossy() == OVERFLOW_MARKER_PATH {
+                    router.request(crate::file_list_supervisor::Command::Full);
+                    let _ = feed_tx.send(crate::index_list_feed::Event::Overflow);
+                } else {
+                    let _ = feed_tx.send(crate::index_list_feed::Event::Change {
+                        path: c.path,
+                        kind: c.kind,
                     });
-                    crate::logger::log(format!(
-                        "indexer[{favorite_id}]: FsWatcher registration recovered"
-                    ));
-                }
-                Err(error) => {
-                    watch_retry_attempt = watch_retry_attempt.saturating_add(1);
-                    if let (Some(notifier), Some(registration)) =
-                        (similar_notifier.as_ref(), similar_registration.as_ref())
-                    {
-                        notifier.watch_unavailable(registration, error.to_string());
-                    }
-                    registration_span.finish(Outcome::Error);
-                    next_watch_retry = WATCH_RETRY_DELAYS
-                        .get(watch_retry_attempt)
-                        .map(|delay| Instant::now() + *delay);
-                    crate::logger::log(format!(
-                        "indexer[{favorite_id}]: FsWatcher retry {} failed: {error}",
-                        watch_retry_attempt + 1
-                    ));
                 }
             }
         }
-        let retry_wait = next_watch_retry
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or(WATCH_HEALTH_POLL)
-            .min(WATCH_HEALTH_POLL);
-        select! {
-            recv(cmd_rx) -> msg => {
-                match msg {
-                    Ok(SupervisorCommand::Stop) => break,
-                    Ok(command @ (SupervisorCommand::FullRescan | SupervisorCommand::MetadataFullRescan)) => {
-                        if cancel.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        if let (Some(notifier), Some(registration)) =
-                            (similar_notifier.as_ref(), similar_registration.as_ref())
-                        {
-                            if matches!(command, SupervisorCommand::FullRescan) { notifier.request_full(registration); }
-                        }
-                        if enable_metadata_index {
-                            run_initial_scan(
-                                favorite_id,
-                                &favorite_root,
-                                &mut session,
-                                &writer,
-                                &io_sem,
-                                &excluded_roots,
-                                Arc::clone(&cancel),
-                                &stats,
-                                &progress,
-                            );
-                            mark_activity(&stats);
-                        }
-                        if watcher.is_none() && next_watch_retry.is_none() {
-                            watch_retry_attempt = 0;
-                            next_watch_retry = Some(Instant::now() + WATCH_RETRY_DELAYS[0]);
-                        }
-                        progress.clear();
-                    }
-                    Err(_) => break, // Sender dropped
-                }
-            }
-            recv(change_rx) -> msg => {
-                match msg {
-                    Ok(change) => {
-                        let Some(DebouncedChange { favorite_id: fid, path, kind, .. }) =
-                            accept_change_unless_cancelled(&cancel, change)
-                        else {
-                            break;
-                        };
-                        // 他お気に入りのイベントが来ることは無いが念のため
-                        if fid != favorite_id {
-                            continue;
-                        }
-                        // overflow マーカー → 全再スキャン
-                        if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
-                            crate::logger::log(format!(
-                                "indexer[{favorite_id}]: watcher overflow, running full rescan"
-                            ));
-                            stats.lock().unwrap().overflowed = true;
-                            if let (Some(notifier), Some(registration)) =
-                                (similar_notifier.as_ref(), similar_registration.as_ref())
-                            {
-                                notifier.request_overflow(registration);
-                            }
-                            if enable_metadata_index {
-                                run_initial_scan(
-                                    favorite_id,
-                                    &favorite_root,
-                                    &mut session,
-                                    &writer,
-                                    &io_sem,
-                                    &excluded_roots,
-                                    Arc::clone(&cancel),
-                                    &stats,
-                                    &progress,
-                                );
-                                mark_activity(&stats);
-                            }
-                            progress.clear();
-                            continue;
-                        }
-                        let similar_path = path.clone();
-                        if enable_metadata_index {
-                            apply_single_change(
-                                &session,
-                                &writer,
-                                &io_sem,
-                                &excluded_roots,
-                                &cancel,
-                                &stats,
-                                &progress,
-                                path,
-                                kind,
-                            );
-                            mark_activity(&stats);
-                        }
-                        if let (Some(notifier), Some(registration)) =
-                            (similar_notifier.as_ref(), similar_registration.as_ref())
-                        {
-                            notifier.request_change(registration, similar_path, kind);
-                        }
-                        progress.clear();
-                    }
-                    Err(_) => {
-                        if let (Some(notifier), Some(registration)) =
-                            (similar_notifier.as_ref(), similar_registration.as_ref())
-                        {
-                            notifier.watch_unavailable(registration, "watch event channel ended");
-                        }
-                        break;
-                    }
-                }
-            }
-            default(retry_wait) => {}
-        }
-    }
-
-    // 終了時 commit は IndexerManager::drop 側で 1 回やる (共有 writer のため)。
-    drop(watcher); // 明示的に FsWatcher を drop
-    crate::logger::log(format!("indexer[{favorite_id}]: supervisor exiting"));
+    });
+    crate::index_list_feed::run(
+        params,
+        meta_db,
+        fts,
+        writer,
+        io_sem,
+        activity_gate,
+        path,
+        request,
+        cancel.clone(),
+        stats,
+        progress,
+        feed_rx,
+    );
+    cancel.store(true, Ordering::Relaxed);
+    owner.signal_stop();
+    let _ = owner.join_until(Instant::now() + Duration::from_secs(4));
+    let _ = bridge.join();
 }
 
 /// Sample before reading pending rows. Never consume a write published during reflection.
@@ -743,7 +481,7 @@ fn poll_derived_text_epoch(epoch: &AtomicU64, seen: &mut u64, reflect: impl FnOn
 
 /// Pending rows belong to SQLite; only this supervisor's existing metadata range is read.
 #[allow(clippy::too_many_arguments)]
-fn reflect_derived_text(
+pub(crate) fn reflect_derived_text(
     session: &mut IngestSession,
     writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher,
     io_sem: &GlobalIoSemaphore,
@@ -857,6 +595,7 @@ fn reflect_derived_text_store(
     progress.clear();
 }
 
+#[cfg(test)]
 fn accept_change_unless_cancelled(
     cancel: &AtomicBool,
     change: DebouncedChange,
@@ -869,6 +608,7 @@ fn accept_change_unless_cancelled(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn run_initial_scan(
     favorite_id: Uuid,
     favorite_root: &std::path::Path,
@@ -904,6 +644,7 @@ fn run_initial_scan(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn run_initial_scan_inner(
     favorite_id: Uuid,
     favorite_root: &std::path::Path,
@@ -1160,6 +901,7 @@ pub(crate) fn fts_scan_extensions() -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn can_skip_initial_scan(
     meta: &FtsMetaDb,
     enabled: bool,
@@ -1183,7 +925,7 @@ pub(crate) fn can_skip_initial_scan(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_single_change(
+pub(crate) fn apply_single_change(
     session: &IngestSession,
     writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher,
     io_sem: &GlobalIoSemaphore,
@@ -1368,14 +1110,14 @@ fn build_candidate_from_path_with_cache(
     )
 }
 
-fn update_stats(stats: &Mutex<SupervisorStats>, s: &IngestStats) {
+pub(crate) fn update_stats(stats: &Mutex<SupervisorStats>, s: &IngestStats) {
     let mut lock = stats.lock().unwrap();
     lock.ingested_ok = lock.ingested_ok.saturating_add(s.ingested_ok);
     lock.ingested_failed = lock.ingested_failed.saturating_add(s.ingested_failed);
     lock.deleted = lock.deleted.saturating_add(s.deleted);
 }
 
-fn mark_activity(stats: &Mutex<SupervisorStats>) {
+pub(crate) fn mark_activity(stats: &Mutex<SupervisorStats>) {
     // 本当は `last_activity: Option<Instant>` を持ちたいが、Instant は Clone だが
     // 現在時刻との差分を外部で取る方が柔軟。v1 では単純にゼロクリア方式で十分。
     let mut lock = stats.lock().unwrap();
@@ -1927,15 +1669,16 @@ mod tests {
     fn control_stop_is_nonblocking_when_notification_queue_is_full() {
         let (tx, rx) = bounded(4);
         for _ in 0..4 {
-            tx.try_send(SupervisorCommand::FullRescan).ok().unwrap();
+            tx.try_send(crate::index_list_feed::Event::Full)
+                .ok()
+                .unwrap();
         }
         let control = SupervisorControl {
             favorite_id: Uuid::new_v4(),
-            cmd_tx: tx,
+            feed_tx: tx,
             cancel: Arc::new(AtomicBool::new(false)),
             stats: Arc::new(Mutex::new(SupervisorStats::default())),
             progress: ProgressReporter::new(),
-            similar_watch: None,
         };
         let worker_control = control.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -3083,7 +2826,7 @@ mod tests {
         }
         let removed = scan();
         assert!(removed.to_ingest.is_empty());
-        assert_eq!(removed.to_delete.len(), books.len());
+        assert!(removed.to_delete.is_empty());
         reflect_derived_text(
             &mut session,
             &writer,

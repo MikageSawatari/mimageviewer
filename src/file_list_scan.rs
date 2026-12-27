@@ -1,5 +1,4 @@
-//! Incremental, worker-only inventory traversal. No watcher or product wiring yet.
-#![cfg_attr(not(test), expect(dead_code, reason = "T1 scanner is connected in T2"))]
+//! Incremental inventory traversal owned by the place worker.
 use crate::file_list_db::{FileListDb, ListFile};
 use crate::file_list_places::WalkRoot;
 use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
@@ -31,13 +30,18 @@ pub(crate) struct ScanSession<'a> {
     queue: VecDeque<QueuedDirectory>,
     visited: Vec<HashSet<String>>,
     pub failures: usize,
+    pub total_scanned: usize,
+    pub diag: ScanDiag,
+    origin_stats: Vec<(usize, ScanDiag)>,
     common_excluded: Vec<PathBuf>,
     protected: Vec<String>,
     coalesced: BTreeMap<String, WalkRoot>,
 }
 
 pub(crate) struct FolderStep {
+    #[cfg(test)]
     pub path: PathBuf,
+    #[cfg(test)]
     pub changed: usize,
 }
 
@@ -74,6 +78,7 @@ impl<'a> ScanSession<'a> {
             })
             .collect();
         let visited = roots.iter().map(|_| HashSet::new()).collect();
+        let origin_stats = roots.iter().map(|_| (0, ScanDiag::default())).collect();
         Ok(Self {
             db,
             place: place.to_path_buf(),
@@ -82,6 +87,9 @@ impl<'a> ScanSession<'a> {
             queue,
             visited,
             failures: 0,
+            total_scanned: 0,
+            diag: ScanDiag::default(),
+            origin_stats,
             common_excluded,
             protected: Vec::new(),
             coalesced: BTreeMap::new(),
@@ -115,6 +123,13 @@ impl<'a> ScanSession<'a> {
     pub(crate) fn is_finished(&self) -> bool {
         self.queue.is_empty() && self.coalesced.is_empty()
     }
+    pub(crate) fn observations(&self) -> Vec<(OwnedRange, usize, ScanDiag)> {
+        self.roots
+            .iter()
+            .zip(&self.origin_stats)
+            .map(|(r, (n, d))| (r.range.clone(), *n, *d))
+            .collect()
+    }
     pub(crate) fn set_protected_roots(&mut self, roots: Vec<String>) {
         self.protected = roots;
     }
@@ -146,6 +161,7 @@ impl<'a> ScanSession<'a> {
         });
         self.roots.push(root);
         self.visited.push(HashSet::new());
+        self.origin_stats.push((0, ScanDiag::default()));
     }
     pub(crate) fn extend_roots(&mut self, roots: Vec<WalkRoot>) {
         for root in roots {
@@ -187,8 +203,10 @@ impl<'a> ScanSession<'a> {
             .get(&key)
             .map(|r| r.path.clone())
             .unwrap_or(path);
-        let mut changed = 0;
+        let mut _changed = 0;
         if depth > search_walker::MAX_DEPTH {
+            self.diag.depth_limit_hits += 1;
+            self.origin_stats[origin].1.depth_limit_hits += 1;
             self.failures += 1;
         } else if !self.roots[origin].range.contains(&key) {
         } else if io.mark_visited(&path, &mut self.visited[origin]) {
@@ -209,6 +227,20 @@ impl<'a> ScanSession<'a> {
                 io,
             )
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            self.origin_stats[origin].0 += listing.files.len();
+            self.origin_stats[origin].1.read_dir_errors += diag.read_dir_errors;
+            self.origin_stats[origin].1.entry_errors += diag.entry_errors;
+            self.origin_stats[origin].1.file_type_errors += diag.file_type_errors;
+            self.origin_stats[origin].1.classification_errors += diag.classification_errors;
+            self.origin_stats[origin].1.metadata_errors += diag.metadata_errors;
+            self.origin_stats[origin].1.depth_limit_hits += diag.depth_limit_hits;
+            self.total_scanned += listing.files.len();
+            self.diag.read_dir_errors += diag.read_dir_errors;
+            self.diag.entry_errors += diag.entry_errors;
+            self.diag.file_type_errors += diag.file_type_errors;
+            self.diag.classification_errors += diag.classification_errors;
+            self.diag.metadata_errors += diag.metadata_errors;
+            self.diag.depth_limit_hits += diag.depth_limit_hits;
             if cancel.load(Ordering::Relaxed) {
                 self.failures += 1;
                 self.queue.clear();
@@ -226,7 +258,7 @@ impl<'a> ScanSession<'a> {
             {
                 self.failures += 1;
                 for file in &files {
-                    changed += self.db.upsert_file_protected(file, &self.protected)?;
+                    _changed += self.db.upsert_file_protected(file, &self.protected)?;
                 }
             } else {
                 // Independent roots are present children even when traversal is
@@ -236,7 +268,7 @@ impl<'a> ScanSession<'a> {
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect();
-                changed += self.db.reconcile_directory_protected(
+                _changed += self.db.reconcile_directory_protected(
                     &actual,
                     &children,
                     &files,
@@ -263,7 +295,12 @@ impl<'a> ScanSession<'a> {
                 self.db.mark_walked(&self.place, fingerprint)?;
             }
         }
-        Ok(Some(FolderStep { path, changed }))
+        Ok(Some(FolderStep {
+            #[cfg(test)]
+            path,
+            #[cfg(test)]
+            changed: _changed,
+        }))
     }
 }
 
@@ -298,6 +335,7 @@ fn excluded(place: &Path, path: &Path, common: &[PathBuf]) -> bool {
 
 /// Observe current existence, independently of the watcher's event kind. The
 /// added/rename flag only controls whether an existing directory needs a walk.
+#[cfg(test)]
 pub(crate) fn apply_change(
     db: &FileListDb,
     place: &Path,

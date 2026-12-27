@@ -588,6 +588,15 @@ impl FtsMetaDb {
         self.rebuilt_on_open
     }
 
+    pub(crate) fn database_path(&self) -> rusqlite::Result<std::path::PathBuf> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA database_list", [], |row| {
+                row.get::<_, String>(2).map(std::path::PathBuf::from)
+            })
+    }
+
     /// Tantivy wipe が成功するまで残る durable state。`rebuilt_on_open` は直近 open の診断値、
     /// manager の再構築判断はこちらを正本にする。
     pub(crate) fn tantivy_rebuild_pending(&self) -> rusqlite::Result<bool> {
