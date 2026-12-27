@@ -669,7 +669,9 @@ impl App {
                 .into();
             }
             ToggleOtherMediaPlayback => {
-                if !self.cvd_sim_shortcuts_allowed(ctx) {
+                if !(remote_target || self.cvd_sim_shortcuts_allowed(ctx))
+                    || !self.saved_position_clear_shortcuts_allowed()
+                {
                     return ImageActionResult::Rejected;
                 }
                 self.toggle_other_media_playback(ctx);

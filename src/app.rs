@@ -114277,9 +114277,10 @@ impl App {
         if !self.cvd_sim_shortcuts_allowed(ctx) {
             return false;
         }
-        if self
-            .keymap
-            .consume_action_no_repeat(ctx, KeyAction::ToggleOtherMediaPlayback)
+        if self.saved_position_clear_shortcuts_allowed()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::ToggleOtherMediaPlayback)
         {
             self.toggle_other_media_playback(ctx);
             return true;

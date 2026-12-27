@@ -16,6 +16,10 @@ fn select_media_target<T: Copy>(owner: Option<u64>, candidates: &[(T, u64, bool)
 
 impl App {
     pub(crate) fn toggle_other_media_playback(&mut self, ctx: &egui::Context) {
+        // Shared by physical keys and every assigned input, including native ingress.
+        if !self.saved_position_clear_shortcuts_allowed() {
+            return;
+        }
         #[cfg(windows)]
         {
             let candidates: Vec<_> = self
@@ -39,7 +43,7 @@ impl App {
                         if player.local_now_playing_finished() {
                             return None;
                         }
-                        Some(((id, idx), player.media_identity(), player.is_playing()))
+                        Some(((id, idx), player.media_identity(), player.intent_playing()))
                     })
                     .flatten()
                 })
@@ -58,8 +62,16 @@ impl App {
                     if !app
                         .video_presentation_transition
                         .has_pending_terminal_close()
+                        && app.saved_position_clear_shortcuts_allowed()
                     {
+                        // Egui music's VideoPlayPause does not update the cursor timer.
+                        let music_cursor = (app.fs_music_view_active(idx)
+                            && !app.native_video_assigned_surface(idx))
+                        .then(|| app.fullscreen_cursor_state());
                         app.handle_native_video_toggle_play_command(ctx, idx);
+                        if let Some(cursor) = music_cursor {
+                            app.restore_fullscreen_cursor_state(ctx, cursor);
+                        }
                     }
                 });
                 if let Some(cursor) = cursor {
@@ -135,6 +147,9 @@ mod tests {
             let main = app.projected_viewer_context_id();
             let first = app.build_window_context_for_test(13361, |app| install(app, audio));
             let second = app.build_window_context_for_test(13362, |app| install(app, !audio));
+            let first_before = app
+                .with_viewer_context(first, |app| player(app).intent_playing())
+                .unwrap();
             app.with_viewer_context(second, |app| {
                 player(app)
                     .confirm_playback_start_for_test(crate::video::PlaybackStartOrigin::NewSource);
@@ -193,9 +208,10 @@ mod tests {
                         .unwrap(),
                     expected
                 );
-                assert!(
+                assert_eq!(
                     app.with_viewer_context(first, |app| player(app).intent_playing())
-                        .unwrap()
+                        .unwrap(),
+                    first_before
                 );
             }
         }
@@ -216,7 +232,25 @@ mod tests {
         })
         .unwrap();
         let ctx = egui::Context::default();
+        let before = app
+            .with_viewer_context(target, |app| {
+                (
+                    player(app).media_identity(),
+                    player(app).intent_playing(),
+                    player(app).current_seek_serial(),
+                )
+            })
+            .unwrap();
         app.toggle_other_media_playback(&ctx);
+        assert_eq!(
+            app.with_viewer_context(target, |app| (
+                player(app).media_identity(),
+                player(app).intent_playing(),
+                player(app).current_seek_serial()
+            ))
+            .unwrap(),
+            before
+        );
         assert!(app.fullscreen_idx.is_none());
         assert!(app.fs_cache.is_empty());
         app.retire_context(target, "shared_media_test", |_| ())
@@ -266,6 +300,330 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn shared_media_closing_target_keeps_transport() {
+        let mut app = setup_app_for_test();
+        let target = app.build_window_context_for_test(13365, |app| install(app, true));
+        app.update_detached_window_runtime_flags(13365, false, "shared_media_test");
+        app.transition_detached_window_state(
+            13365,
+            DetachedWindowState::Closing,
+            "shared_media_test",
+        );
+        assert_eq!(
+            app.detached_window_state(13365),
+            Some(DetachedWindowState::Closing)
+        );
+        let before = app
+            .with_viewer_context(target, |app| {
+                (
+                    player(app).intent_playing(),
+                    player(app).current_seek_serial(),
+                )
+            })
+            .unwrap();
+        app.toggle_other_media_playback(&egui::Context::default());
+        assert_eq!(
+            app.with_viewer_context(target, |app| (
+                player(app).intent_playing(),
+                player(app).current_seek_serial()
+            ))
+            .unwrap(),
+            before
+        );
+        assert!(app.fullscreen_idx.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_ring_grid_toggles_once() {
+        let mut app = setup_app_for_test();
+        let target = app.build_window_context_for_test(13366, |app| install(app, true));
+        let before = app
+            .with_viewer_context(target, |app| player(app).intent_playing())
+            .unwrap();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        for expected in [!before, before] {
+            app.apply_ring_action(
+                &ctx,
+                crate::ring_shortcut::RingShortcutContext::Grid,
+                crate::ring_shortcut::RingActionId::Key(KeyAction::ToggleOtherMediaPlayback),
+                "shared-media-ring",
+            );
+            assert_eq!(
+                app.with_viewer_context(target, |app| player(app).intent_playing())
+                    .unwrap(),
+                expected
+            );
+        }
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_prefers_play_intent_while_buffering() {
+        let mut app = setup_app_for_test();
+        let first = app.build_window_context_for_test(13368, |app| install(app, true));
+        let second = app.build_window_context_for_test(13369, |app| {
+            install(app, true);
+            player(app).set_playing_with_origin(true, crate::video::PlaybackStartOrigin::UserPlay);
+            assert!(player(app).intent_playing());
+            assert!(!player(app).is_playing());
+        });
+        assert!(app.effetune.now_playing_owner().is_none());
+        let first_before = app
+            .with_viewer_context(first, |app| player(app).intent_playing())
+            .unwrap();
+        app.toggle_other_media_playback(&egui::Context::default());
+        assert!(
+            !app.with_viewer_context(second, |app| player(app).intent_playing())
+                .unwrap()
+        );
+        assert_eq!(
+            app.with_viewer_context(first, |app| player(app).intent_playing())
+                .unwrap(),
+            first_before
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_remote_assignment_ignores_main_text_focus() {
+        use super::super::assigned_action::{
+            AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
+        };
+        let mut app = setup_app_for_test();
+        let target = app.build_window_context_for_test(13367, |app| {
+            install(app, true);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        });
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        let text = egui::Id::unique("main-text");
+        egui::text_edit::TextEditState::default().store(&ctx, text);
+        ctx.memory_mut(|m| m.request_focus(text));
+        let press = AssignedPress {
+            surface: AssignedSurface::Music,
+            screen: crate::keymap::OperationScreenId::Video,
+            action: KeyAction::ToggleOtherMediaPlayback,
+            operation_id: None,
+            repeat: false,
+            source: "shared-media-ring-remote",
+        };
+        app.with_viewer_context(target, |app| {
+            assert!(app.assigned_remote_target(&ctx, press).is_some());
+            assert!(ctx.text_edit_focused());
+            let before = player(app).intent_playing();
+            assert!(matches!(
+                app.run_assigned_action(&ctx, press, RingScriptPhase::BeforeRender),
+                AssignedOutcome::Executed { .. }
+            ));
+            assert_eq!(player(app).intent_playing(), !before);
+        })
+        .unwrap();
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_eof_replays_like_local_play_key() {
+        let mut app = setup_app_for_test();
+        install(&mut app, true);
+        let ctx = egui::Context::default();
+        for shared in [false, true] {
+            install(&mut app, true);
+            player(&app)
+                .confirm_playback_start_for_test(crate::video::PlaybackStartOrigin::NewSource);
+            let FsCacheEntry::Video {
+                player: eof_player, ..
+            } = app.fs_cache.get_mut(&0).unwrap()
+            else {
+                panic!()
+            };
+            eof_player.set_duration_for_test(30.0);
+            eof_player.set_position_for_test(30.0);
+            player(&app).set_loop_enabled(false);
+            player(&app).mark_eof_for_test(30.0);
+            assert!(player(&app).is_at_eof());
+            let serial = player(&app).current_seek_serial();
+            if shared {
+                app.toggle_other_media_playback(&ctx);
+            } else {
+                app.handle_native_video_toggle_play_command(&ctx, 0);
+            }
+            assert!(player(&app).intent_playing());
+            assert!(player(&app).current_seek_serial() > serial);
+            assert_eq!(player(&app).position_secs(), 0.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_cursor_matches_local_play_key() {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        for audio in [false, true] {
+            let mut expected = None;
+            for shared in [false, true] {
+                install(&mut app, audio);
+                app.cursor_last_activity = None;
+                app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+                if shared {
+                    app.toggle_other_media_playback(&ctx);
+                } else {
+                    let surface = if audio {
+                        VideoKeyActionSurface::EguiMusic
+                    } else {
+                        VideoKeyActionSurface::Native
+                    };
+                    assert!(matches!(
+                        app.execute_video_key_action(&ctx, 0, KeyAction::VideoPlayPause, surface),
+                        VideoKeyActionResult::Accepted(_)
+                    ));
+                }
+                let cursor = (app.cursor_last_activity.is_some(), app.cursor_hide_reason);
+                if shared {
+                    assert_eq!(Some(cursor), expected);
+                } else {
+                    expected = Some(cursor);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_music_modals_block_key_ring_assignment_and_native() {
+        use super::super::assigned_action::{AssignedPress, AssignedSurface, RingScriptPhase};
+        for modal in ["normalize", "rename", "bulk"] {
+            let mut app = setup_app_for_test();
+            install(&mut app, true);
+            let path = player(&app).path().clone();
+            match modal {
+                "rename" => {
+                    app.music_bookmark_title_edit =
+                        Some(crate::video::native_presenter::NativeBookmarkTitleEdit {
+                            id: 1,
+                            title: "bookmark".into(),
+                            request_focus: true,
+                        })
+                }
+                "bulk" => app.music_bulk_bookmark_dialog = Some(Default::default()),
+                _ => {
+                    let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&0).unwrap()
+                    else {
+                        panic!()
+                    };
+                    player.set_opened_audio_stream_for_test(1, 1);
+                    app.normalize_state = Some(super::super::normalize::NormalizeScanState {
+                        owner_context_id: app.projected_viewer_context_id(),
+                        fs_idx: 0,
+                        stream_index: 1,
+                        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        progress: Arc::new(
+                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                        ),
+                        rx: mpsc::channel().1,
+                        was_playing: false,
+                        file_path: path,
+                        target_lufs_milli: -14_000,
+                        provisional_applied: false,
+                        provisional_result: None,
+                        _join: std::thread::spawn(|| {}),
+                    });
+                }
+            }
+            assert!(!app.saved_position_clear_shortcuts_allowed(), "{modal}");
+            let ctx = egui::Context::default();
+            app.keymap =
+                crate::keymap::Keymap::from_ini_str("[Global]\nToggleOtherMediaPlayback = F16\n");
+            ctx.begin_pass(egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F16,
+                    physical_key: Some(egui::Key::F16),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            });
+            let before = (
+                player(&app).intent_playing(),
+                player(&app).current_seek_serial(),
+            );
+            assert!(!player(&app).local_now_playing_finished());
+            assert!(!app.consume_global_view_shortcuts(&ctx));
+            app.run_assigned_action(
+                &ctx,
+                AssignedPress {
+                    surface: AssignedSurface::Music,
+                    screen: crate::keymap::OperationScreenId::Video,
+                    action: KeyAction::ToggleOtherMediaPlayback,
+                    operation_id: None,
+                    repeat: false,
+                    source: "shared-media-modal",
+                },
+                RingScriptPhase::DrawOwned,
+            );
+            assert_eq!(
+                (
+                    player(&app).intent_playing(),
+                    player(&app).current_seek_serial()
+                ),
+                before,
+                "{modal}: assignment"
+            );
+            app.apply_ring_action(
+                &ctx,
+                crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
+                crate::ring_shortcut::RingActionId::Key(KeyAction::ToggleOtherMediaPlayback),
+                "shared-media-modal",
+            );
+            assert_eq!(
+                (
+                    player(&app).intent_playing(),
+                    player(&app).current_seek_serial()
+                ),
+                before,
+                "{modal}: ring"
+            );
+            app.handle_native_video_key_event(
+                &ctx,
+                0,
+                crate::video::native_window::NativeVideoKeyEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(1),
+                    virtual_key: 0x7f,
+                    scan_code: 0,
+                    extended: false,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    repeat: false,
+                },
+            );
+            assert_eq!(
+                (
+                    player(&app).intent_playing(),
+                    player(&app).current_seek_serial()
+                ),
+                before,
+                "{modal}: native"
+            );
+            app.toggle_other_media_playback(&ctx);
+            assert_eq!(
+                (
+                    player(&app).intent_playing(),
+                    player(&app).current_seek_serial()
+                ),
+                before,
+                "{modal}"
+            );
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn shared_media_global_input_blocks_text_modal_and_repeat() {
         use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
         let _input = crate::key_input::lock_test_input();
@@ -295,13 +653,27 @@ mod tests {
                     "[Global]\nToggleOtherMediaPlayback = F16\n",
                 );
                 let ctx = egui::Context::default();
+                if blocked == "repeat" {
+                    ctx.begin_pass(egui::RawInput {
+                        focused: true,
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::F16,
+                            physical_key: Some(egui::Key::F16),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    });
+                    ctx.end_pass().drop_without_applying_deltas();
+                }
                 ctx.begin_pass(egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
                         key: egui::Key::F16,
                         physical_key: Some(egui::Key::F16),
                         pressed: true,
-                        repeat: blocked == "repeat",
+                        repeat: false,
                         modifiers: egui::Modifiers::NONE,
                     }],
                     ..Default::default()

@@ -20446,6 +20446,16 @@ mod configurable_video_seek_dispatch_tests {
     #[test]
     fn shared_media_native_key_dispatches_and_rejects_repeat() {
         let (mut app, idx) = setup_seek_app();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        app.fs_cache.insert(
+            idx,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::local_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
         let ctx = egui::Context::default();
         app.keymap =
             crate::keymap::Keymap::from_ini_str("[Global]\nToggleOtherMediaPlayback = F16\n");

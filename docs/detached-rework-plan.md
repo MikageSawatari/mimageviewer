@@ -1466,14 +1466,19 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-27: §1.1336 既存メディア窓への共通再生操作 (実装、検証未実施)
 
+独立レビュー (Astra / high、2026-12-27) で「構造的な変更」であることに合意。
+判定は REVISE で直し中。音楽のモーダル抑止・remote_target の入力所有・intent による選択と回帰テストを修正。
+
 既存の viewer_context_ids / with_viewer_context_ref / with_viewer_context を使い、
 Local now-playing owner、再生中、一時停止中の順に既存の再生器を一つ選んで、
 その context 内の handle_native_video_toggle_play_command に配送する。
 ContextRef には terminal close の読取だけを追加し、監査の API 許可表も更新する。
-退役・消滅した context、Closing の窓、terminal close 中の presentation、終了した再生器は対象外。
+退役・消滅した context、Closing の窓、terminal close 中の presentation、shutdown/エラーの再生器は対象外。
+最終 EOF の生きた再生器は、その窓の再生キーと同じ先頭からの再生を行う (K1)。
 窓の activation・placement・viewport 生成や新しい所有状態には触れない。
 ハンドラーが更新する foreground 共通のカーソル状態は、別 context への配送時だけ
 既存の fullscreen_cursor_state / restore_fullscreen_cursor_state で保持する。
+egui 音楽の再生キーはカーソルタイマーを更新しないので、同じ context の音楽もその状態を保持する。
 待ち・再試行・追加 repaint による症状対応ではなく、既存の所有境界を使う新操作の接続。
 同期の一回の操作なので、新しい pending・モーダル化・対象記憶を設ける必要はない。
 cargo は fmt のみという実装依頼に従い、コンパイル・テスト・実機確認は未実施。

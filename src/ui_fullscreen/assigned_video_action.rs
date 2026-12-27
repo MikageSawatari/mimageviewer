@@ -171,7 +171,6 @@ impl App {
                 key,
                 ToggleAlwaysOnTop
                     | ToggleDetachedViewerMode
-                    | ToggleOtherMediaPlayback
                     | ClearVideoMediaMemory
                     | ClearBookResumePositions
                     | ViewCvdSimToggle
