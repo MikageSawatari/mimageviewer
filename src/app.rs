@@ -593,6 +593,7 @@ mod browser818_close_tests;
 #[cfg(windows)]
 mod browser_presentation;
 mod external_view_dialog;
+mod shared_media_playback;
 pub(crate) use external_view_dialog::MainContextDialog;
 #[cfg(all(test, windows))]
 pub(crate) use external_view_dialog::test_effects as root_dialog_test_effects;
@@ -114691,9 +114692,17 @@ impl App {
             && !self.any_modal_dialog_open_for_fullscreen_keys()
     }
 
-    pub(crate) fn consume_cvd_sim_shortcuts(&mut self, ctx: &egui::Context) -> bool {
+    pub(crate) fn consume_global_view_shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if !self.cvd_sim_shortcuts_allowed(ctx) {
             return false;
+        }
+        if self.saved_position_clear_shortcuts_allowed()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::ToggleOtherMediaPlayback)
+        {
+            self.toggle_other_media_playback(ctx);
+            return true;
         }
         for action in Self::CVD_SIM_ACTIONS {
             if self.keymap.consume_action_no_repeat(ctx, action) {

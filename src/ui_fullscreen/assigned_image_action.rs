@@ -27,6 +27,7 @@ fn image_action_rejects_repeat(key: KeyAction) -> bool {
     matches!(
         key,
         ToggleAlwaysOnTop
+            | ToggleOtherMediaPlayback
             | ViewCvdSimToggle
             | ViewCvdSimCycle
             | ViewCvdSimProtan
@@ -666,6 +667,14 @@ impl App {
                 return ((remote_target || self.cvd_sim_shortcuts_allowed(ctx))
                     && self.execute_cvd_sim_action(ctx, key))
                 .into();
+            }
+            ToggleOtherMediaPlayback => {
+                if !(remote_target || self.cvd_sim_shortcuts_allowed(ctx))
+                    || !self.saved_position_clear_shortcuts_allowed()
+                {
+                    return ImageActionResult::Rejected;
+                }
+                self.toggle_other_media_playback(ctx);
             }
             ClearVideoMediaMemory | ClearBookResumePositions => {
                 if !self.saved_position_clear_shortcuts_allowed() {

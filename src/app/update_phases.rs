@@ -1052,7 +1052,7 @@ impl App {
             && !self.any_dialog_open()
         {
             self.consume_saved_position_clear_shortcuts(ctx, ActionSurface::MainWindow);
-            self.consume_cvd_sim_shortcuts(ctx);
+            self.consume_global_view_shortcuts(ctx);
         }
 
         if !self.address_has_focus

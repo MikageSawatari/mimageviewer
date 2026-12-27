@@ -509,6 +509,7 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridDeleteConcealMask => &[Screen::Grid],
         ToggleDetachedViewerMode
         | ToggleAlwaysOnTop
+        | ToggleOtherMediaPlayback
         | ViewCvdSimToggle
         | ViewCvdSimCycle
         | ViewCvdSimProtan

@@ -92,6 +92,9 @@ impl App {
         }
     }
     pub(crate) fn assigned_press_repeat_allowed(&self, press: AssignedPress) -> bool {
+        if press.repeat && press.action == KeyAction::ToggleOtherMediaPlayback {
+            return false;
+        }
         if !press.repeat {
             return true;
         }
@@ -203,6 +206,7 @@ enum GridBody {
     DeleteConceal,
     DetachedMode,
     AlwaysOnTop,
+    SharedMedia,
     Cvd,
     ClearPosition,
     Undo,
@@ -296,6 +300,7 @@ fn grid_body(action: KeyAction) -> Option<GridBody> {
         ToggleAlwaysOnTop => AlwaysOnTop,
         ViewCvdSimToggle | ViewCvdSimCycle | ViewCvdSimProtan | ViewCvdSimDeutan
         | ViewCvdSimTritan | ViewCvdSimAchromat => Cvd,
+        ToggleOtherMediaPlayback => SharedMedia,
         ClearVideoMediaMemory | ClearBookResumePositions => ClearPosition,
         UndoLastAction => Undo,
         GridOpenExternalPlayer => ExternalPlayer,
@@ -332,6 +337,7 @@ fn grid_admission(action: KeyAction) -> GridAdmission {
                         | RefBoard
                         | RingCommand
                         | ContextCommand
+                        | SharedMedia
                         | Cvd
                         | ClearPosition
                         | Search(crate::ui_pinned_search::PinnedSearchKind::Everything)
@@ -347,6 +353,7 @@ fn grid_admission(action: KeyAction) -> GridAdmission {
                         | TagView
                         | AlwaysOnTop
                         | DetachedMode
+                        | SharedMedia
                         | Cvd
                         | ClearPosition
                         | Pane
@@ -366,6 +373,7 @@ fn grid_admission(action: KeyAction) -> GridAdmission {
                     | TagView
                     | AlwaysOnTop
                     | DetachedMode
+                    | SharedMedia
                     | Cvd
                     | ClearPosition
                     | Pane
@@ -739,6 +747,9 @@ impl App {
             AlwaysOnTop => {
                 self.toggle_always_on_top(ctx, ActionSurface::MainWindow);
             }
+            SharedMedia => {
+                self.toggle_other_media_playback(ctx);
+            }
             Cvd => {
                 self.execute_cvd_sim_action(ctx, action);
             }
@@ -1008,7 +1019,9 @@ impl App {
         if matches!(body, GridBody::Delete) && !self.grid_delete_action_allowed() {
             return AssignedOutcome::Rejected("delete admission");
         }
-        if matches!(body, GridBody::Cvd) && !self.cvd_sim_shortcuts_allowed(ctx) {
+        if matches!(body, GridBody::Cvd | GridBody::SharedMedia)
+            && !self.cvd_sim_shortcuts_allowed(ctx)
+        {
             return AssignedOutcome::Rejected("color simulation admission");
         }
         if matches!(body, GridBody::ClearPosition) && !self.saved_position_clear_shortcuts_allowed()

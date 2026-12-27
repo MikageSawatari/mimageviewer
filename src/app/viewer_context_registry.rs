@@ -3530,6 +3530,18 @@ impl<'a> ContextRef<'a> {
         }
     }
 
+    /// Terminal presentation closure excludes this player from shared transport commands.
+    pub(in crate::app) fn media_playback_closing(self) -> bool {
+        match self.source {
+            ContextRefSource::Mounted(app) => app
+                .video_presentation_transition
+                .has_pending_terminal_close(),
+            ContextRefSource::AtRest(bundle) => bundle
+                .video_presentation_transition
+                .has_pending_terminal_close(),
+        }
+    }
+
     pub(in crate::app) fn fullscreen_idx(self) -> Option<usize> {
         match self.source {
             ContextRefSource::Mounted(app) => app.fullscreen_idx,

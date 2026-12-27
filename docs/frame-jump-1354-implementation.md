@@ -33,7 +33,7 @@
 | `docs/video-architecture.md` | 接続前の見出しを改め、操作・設定・入力入口を追記 |
 | `docs/settings-export-import-plan.md` | 3 項目の転送・範囲・アンカー |
 | `docs/input-assignment-1212-a4-actions.md` | 6 行と件数・内訳 |
-| `docs/input-assignment-1212-a2-actions.md`, `docs/input-assignment-1212-a3-actions.md` | 行は増やさず、現行の公開 Press 総数の説明を 712 に更新 |
+| `docs/input-assignment-1212-a2-actions.md`, `docs/input-assignment-1212-a3-actions.md` | 行は増やさず、現行の公開 Press 総数の説明を更新 |
 | `docs/next-release-backlog.md` | 3 段目の実装と「テストは未実行」の 1 行 |
 | `htdocs/mimageviewer/manual/video.html`, `shortcuts.html`, `settings.html` | 操作・設定の短い案内。既定・範囲・割り当て・移動後の一時停止 |
 | この文書 | 差分の範囲・未確認事項の引き継ぎ |
@@ -62,16 +62,16 @@ Rust テストを実行した結果ではなく、ソースの表を数えた結
 
 | 対象 | 数え方・結果 |
 | --- | --- |
-| 公開 Press | ALL_ACTIONS と trigger の match を照合し、is_user_facing の除外 4 操作を除くと 712（従来 706） |
-| 動画 | a4 の実行表の操作行が 90（従来 84）。追加 6 行を VideoFrameStepForward の直後へ配置 |
+| 公開 Press | ALL_ACTIONS と trigger の match を照合し、is_user_facing の除外 4 操作を除くと 713（従来 706 + 6 + §1.1336 の 1） |
+| 動画 | a4 の実行表の操作行が 91（従来 84 + 6 + §1.1336 の 1）。追加 6 行を VideoFrameStepForward の直後へ配置 |
 | 一覧・画像 | a2 が 155 行、a3 が 186 行。c1 は 22 行で、いずれも行の追加なし |
-| 動画の内訳 | native の抽出本体 69（普通 44・評価 24・パネル 1）+ 既存入口 18 + help 1 + 本体なし 1 + D2 1 = 90 |
+| 動画の内訳 | native の抽出本体 69（普通 44・評価 24・パネル 1）+ 既存入口 18 + help 1 + 本体なし 1 + D2 1 = 90。§1.1336 の 1 操作はこの内訳に含まない |
 | 設定ポリシー | 通常 export と prefs_export の登録が 204、まとめる元の 3 項目、除外 369。全体 576、書き出し対象の元項目 207 |
 | 書き出し | 204 登録 + still_bottom_chrome の 1 行 = 205 |
 | アンカー | prefs_export と除外側の @prefs の対応が 78 件。新しい 3 項目は同じ 1 アンカーへ向かう |
 | MCP | 204 登録 + still_bottom_chrome 1 + 除外項目中の編集可能 60 = 265 行 |
 
-§1.1336 の追加操作は数えていない。指示と実際の操作数に相違はなかった。
+公開 Press と動画の行は、§1.1336 を含む master を取り込んだ後の数。内訳と、ほかの行は 6 操作だけの数。
 
 操作カスタマイズの新画面のテストも grep した。並びは ALL_ACTIONS から導出して比較しており、手書きの総操作数の更新箇所はなかった。230 の検査は 14 個の既存の番号付きファミリーの合計なので変更しない。新しい 6 操作はファミリーを増やしていない。
 

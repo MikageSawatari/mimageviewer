@@ -1502,6 +1502,7 @@ pub enum KeyAction {
     ViewCvdSimDeutan,
     ViewCvdSimTritan,
     ViewCvdSimAchromat,
+    ToggleOtherMediaPlayback,
     ClearVideoMediaMemory,
     ClearBookResumePositions,
     UndoLastAction,
@@ -2268,6 +2269,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::ViewCvdSimDeutan,
     KeyAction::ViewCvdSimTritan,
     KeyAction::ViewCvdSimAchromat,
+    KeyAction::ToggleOtherMediaPlayback,
     KeyAction::ClearVideoMediaMemory,
     KeyAction::ClearBookResumePositions,
     KeyAction::UndoLastAction,
@@ -4765,7 +4767,8 @@ impl KeyAction {
             | FsApplyErase2
             | FsApplyConceal1
             | FsApplyConceal2 => "表示",
-            ClearVideoMediaMemory
+            ToggleOtherMediaPlayback
+            | ClearVideoMediaMemory
             | GridOpenExternalPlayer
             | VideoExternalPlayer
             | VideoPlayPause
@@ -5479,6 +5482,7 @@ impl KeyAction {
             ViewCvdSimDeutan => "ViewCvdSimDeutan",
             ViewCvdSimTritan => "ViewCvdSimTritan",
             ViewCvdSimAchromat => "ViewCvdSimAchromat",
+            ToggleOtherMediaPlayback => "ToggleOtherMediaPlayback",
             ClearVideoMediaMemory => "ClearVideoMediaMemory",
             ClearBookResumePositions => "ClearBookResumePositions",
             UndoLastAction => "UndoLastAction",
@@ -6407,6 +6411,7 @@ impl KeyAction {
             ViewCvdSimDeutan => "色覚シミュレーションの2 型を切り替える",
             ViewCvdSimTritan => "色覚シミュレーションの3 型を切り替える",
             ViewCvdSimAchromat => "色覚シミュレーションの1 色覚を切り替える",
+            ToggleOtherMediaPlayback => "音楽・動画の再生 / 一時停止 (別ウィンドウも)",
             ClearVideoMediaMemory => "再生位置・視聴済み記録と音声トラックの選択をすべてクリア",
             ClearBookResumePositions => "本の読書位置をすべてクリア",
             UndoLastAction => "直前の操作を元に戻す",
@@ -7169,6 +7174,7 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
+            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -7848,6 +7854,7 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
+            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -8577,6 +8584,7 @@ impl KeyAction {
             GlobalEverythingSearch => ChordList::one(Chord::ctrl(R)),
             GlobalOpenFolder => ChordList::one(Chord::ctrl(O)),
             ToggleDetachedViewerMode => ChordList::one(Chord::key(F12)),
+            ToggleOtherMediaPlayback => ChordList::one(Chord::shift(Space)),
             ViewCvdSimToggle => ChordList::one(Chord::ctrl_alt(V)),
             ToggleAlwaysOnTop
             | ViewCvdSimCycle
@@ -9298,6 +9306,7 @@ impl KeyAction {
 #[derive(Clone, Debug)]
 pub struct Keymap {
     overrides: HashMap<KeyAction, Vec<Chord>>,
+    resolved_overrides: HashMap<KeyAction, Vec<Chord>>,
     warnings: Vec<String>,
     plain_arrow_candidates: [Vec<KeyAction>; 4],
 }
@@ -9584,6 +9593,7 @@ pub const FS_PAGE_OVERVIEW_ACTIVE_SCOPES: &[CommandScope] = &[
 /// navigation gates may remove actions, but must not add actions outside this set.
 /// Fixed Escape cancellation precedes this list; fixed cursor navigation follows it.
 pub const FS_PAGE_OVERVIEW_ACTION_PRIORITY: &[KeyAction] = &[
+    KeyAction::ToggleOtherMediaPlayback,
     KeyAction::HelpShowContextShortcuts,
     KeyAction::FsPageOverviewToggle,
     KeyAction::FsToggleWindowMode,
@@ -9634,6 +9644,7 @@ fn native_video_shortcut_action(action: KeyAction) -> bool {
                 | KeyAction::ViewCvdSimDeutan
                 | KeyAction::ViewCvdSimTritan
                 | KeyAction::ViewCvdSimAchromat
+                | KeyAction::ToggleOtherMediaPlayback
                 | KeyAction::ClearVideoMediaMemory
                 | KeyAction::ClearBookResumePositions
         ) || matches!(
@@ -10117,12 +10128,42 @@ pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
     }
 }
 
+// New defaults in this list yield to any explicit assignment, across all screens.
+// Raw overrides remain untouched: yielding is neither customization nor persistence.
+const YIELDING_DEFAULT_ACTIONS: &[KeyAction] = &[KeyAction::ToggleOtherMediaPlayback];
+
+#[cfg(test)]
+#[path = "keymap/yielding_defaults_tests.rs"]
+mod yielding_defaults_tests;
+
+fn resolve_yielding_defaults(
+    overrides: &HashMap<KeyAction, Vec<Chord>>,
+) -> HashMap<KeyAction, Vec<Chord>> {
+    let mut resolved = overrides.clone();
+    for &action in YIELDING_DEFAULT_ACTIONS {
+        if overrides.contains_key(&action) {
+            continue;
+        }
+        let defaults: Vec<_> = action.default_chords().iter().collect();
+        let retained: Vec<_> = defaults
+            .iter()
+            .copied()
+            .filter(|chord| !overrides.values().any(|custom| custom.contains(chord)))
+            .collect();
+        if retained != defaults {
+            resolved.insert(action, retained);
+        }
+    }
+    resolved
+}
+
 impl Keymap {
     fn with_arrow_candidates(
         overrides: HashMap<KeyAction, Vec<Chord>>,
         warnings: Vec<String>,
     ) -> Self {
         let mut result = Self {
+            resolved_overrides: resolve_yielding_defaults(&overrides),
             overrides,
             warnings,
             plain_arrow_candidates: Default::default(),
@@ -10426,8 +10467,15 @@ impl Keymap {
         self.overrides.get(&action).map(Vec::as_slice)
     }
 
+    /// Edit one assignment the way a rebuilt keymap would see it.
+    #[cfg(test)]
+    fn set_override_for_test(&mut self, action: KeyAction, chords: Vec<Chord>) {
+        self.overrides.insert(action, chords);
+        self.resolved_overrides = resolve_yielding_defaults(&self.overrides);
+    }
+
     pub fn effective_chords(&self, action: KeyAction) -> Vec<Chord> {
-        self.overrides
+        self.resolved_overrides
             .get(&action)
             .cloned()
             .unwrap_or_else(|| action.default_chords().iter().collect())
@@ -11385,7 +11433,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.consume_chord(ctx, chord) {
                     #[cfg(windows)]
@@ -11524,7 +11572,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.consume_chord_no_repeat(ctx, chord) {
                     #[cfg(windows)]
@@ -11573,7 +11621,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.pressed_chord(ctx, chord) {
                     #[cfg(windows)]
@@ -11615,7 +11663,7 @@ impl Keymap {
         action: KeyAction,
     ) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11639,7 +11687,7 @@ impl Keymap {
         if !permit.allows(ctx) || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11764,7 +11812,7 @@ impl Keymap {
         }
         #[cfg(windows)]
         if crate::key_input::is_frame_active(ctx.viewport_id()) {
-            let chords: Vec<Chord> = if let Some(chords) = self.overrides.get(&action) {
+            let chords: Vec<Chord> = if let Some(chords) = self.resolved_overrides.get(&action) {
                 chords.iter().copied().collect()
             } else {
                 action.default_chords().iter().collect()
@@ -11796,7 +11844,7 @@ impl Keymap {
         // Numpad0-9 は to_egui が上段 Num0-9 へ畳むため、ここで使うと「テンキー割当なのに
         // 上段数字キーのイベントを消費 / fast-tap 誤発火」になる。fast-tap 救済から除外し、
         // hold 判定は key_held_chord の OS 直読み (固有 VK) に任せる (review-v2.3.0 hunt P2)。
-        let keys: Vec<egui::Key> = if let Some(chords) = self.overrides.get(&action) {
+        let keys: Vec<egui::Key> = if let Some(chords) = self.resolved_overrides.get(&action) {
             chords
                 .iter()
                 .filter_map(|c| c.key_name().and_then(KeyName::egui_key_for_hold_edges))
@@ -11881,7 +11929,7 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11912,7 +11960,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "native_parts_match");
         }
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11943,7 +11991,7 @@ impl Keymap {
                 key.alt,
             )
         };
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             if let Some(chord) = chords.iter().copied().find(|chord| matches(*chord)) {
                 crate::key_debug::record_consumed_action(
                     action,
@@ -11986,7 +12034,7 @@ impl Keymap {
             .copied()
             .filter(|action| native_video_shortcut_action(*action))
         {
-            if let Some(override_chords) = self.overrides.get(&action) {
+            if let Some(override_chords) = self.resolved_overrides.get(&action) {
                 chords.extend(override_chords.iter().copied());
             } else {
                 chords.extend(action.default_chords().iter());
@@ -14339,7 +14387,7 @@ mod tests {
         }
     }
 
-    fn cache_test_keyboard_owner(ctx: &egui::Context) {
+    pub(super) fn cache_test_keyboard_owner(ctx: &egui::Context) {
         let focused_widget = ctx.memory(|memory| memory.focused());
         let owner = crate::keyboard_input::decide_keyboard_owner(
             crate::keyboard_input::KeyboardOwnershipSnapshot {
@@ -18905,9 +18953,7 @@ mod tests {
     #[cfg(windows)]
     fn page_turn_keymap_for_test() -> Keymap {
         let mut keymap = Keymap::empty();
-        keymap
-            .overrides
-            .insert(KeyAction::FsPageNext, vec![Chord::key(KeyName::Right)]);
+        keymap.set_override_for_test(KeyAction::FsPageNext, vec![Chord::key(KeyName::Right)]);
         keymap
     }
 
@@ -21994,12 +22040,13 @@ mod tests {
         let _guard = crate::key_input::lock_test_input();
         let _clear = ClearTestKeyFrame;
         let keymap = Keymap::from_ini_str(
-            "[Global]\nClearVideoMediaMemory = F16\nClearBookResumePositions = F17\n",
+            "[Global]\nClearVideoMediaMemory = F16\nClearBookResumePositions = F17\nToggleOtherMediaPlayback = F18\n",
         );
         keymap.install_global_native_video_shortcuts();
         for (action, key, vk) in [
             (KeyAction::ClearVideoMediaMemory, egui::Key::F16, 0x7f),
             (KeyAction::ClearBookResumePositions, egui::Key::F17, 0x80),
+            (KeyAction::ToggleOtherMediaPlayback, egui::Key::F18, 0x81),
         ] {
             let ctx = egui::Context::default();
             begin_key_pass(&ctx, key, egui::Modifiers::NONE);

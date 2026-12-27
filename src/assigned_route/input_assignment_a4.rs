@@ -26,7 +26,7 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
             .map(|action| action.ini_name())
             .collect();
         assert_eq!(actual, documented, "Video canonical input={input:?}");
-        assert_eq!(actual.len(), 90);
+        assert_eq!(actual.len(), 91);
         for key in KeyAction::all().iter().copied().filter(|key| {
             key.is_user_facing()
                 && key.trigger() == KeyTrigger::Press

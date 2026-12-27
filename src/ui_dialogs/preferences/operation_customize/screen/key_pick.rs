@@ -310,7 +310,11 @@ pub(super) fn result(ui: &mut egui::Ui, s: &Settings, k: &mut KeyPick) {
                     .find(|n| n.peer == Some(owner) && n.chord == addition.chord)
                     .map(|n| controls::binding_conflict_kind_label(n.kind));
                 let name = controls::contextual_key_action_label(owner);
-                let text = kind.map_or(name.clone(), |kind| format!("{name} - {kind}"));
+                let text = if p.relinquished_owners.contains(&owner) {
+                    format!("{name} (このキーは外れます)")
+                } else {
+                    kind.map_or(name.clone(), |kind| format!("{name} - {kind}"))
+                };
                 if kind.is_some() {
                     ui.colored_label(ui.visuals().warn_fg_color, text);
                 } else {
