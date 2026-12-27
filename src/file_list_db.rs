@@ -1,0 +1,792 @@
+//! Worker-owned file inventory. No settings/profile access and no FTS invalidation.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "T1 inventory is connected in T2")
+)]
+
+use crate::fts_index::IndexKind;
+use crate::metadata_ownership::{OwnedRange, root_key};
+use crate::search_index_db::normalize_path;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ListFile {
+    pub path: String,
+    pub real_path: Option<String>,
+    pub kind: IndexKind,
+    pub sig_mtime: i64,
+    pub sig_size: i64,
+    pub body_mtime_ms: Option<i64>,
+    pub body_size: Option<i64>,
+}
+
+/// Only the values used by the index comparison; no body or spelling columns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ListStamp {
+    pub path: String,
+    pub kind: IndexKind,
+    pub sig_mtime: i64,
+    pub sig_size: i64,
+}
+
+// The parent point permits a scope rooted at one file. Folder bounds use the
+// UNIQUE path index. Each query joins the candidate folders only once.
+const RANGE_FROM: &str = " FROM folders f JOIN list_files l ON l.folder_id=f.id
+    WHERE (f.path=?1 OR (f.path>=?2 AND f.path<?4))
+    AND (f.path || '/' || l.name=?2 OR
+        (f.path || '/' || l.name>=?3 AND f.path || '/' || l.name<?4))";
+
+/// No ORDER BY: visitation order is unspecified, with no sorting or row buffer.
+fn visit_rows<T>(
+    conn: &Connection,
+    scope: &OwnedRange,
+    columns: &str,
+    decode: impl Fn(&rusqlite::Row<'_>, String) -> rusqlite::Result<T>,
+    mut visit: impl FnMut(T),
+) -> rusqlite::Result<()> {
+    let parent = split_key(&scope.root).map_or(scope.root.as_str(), |(p, _)| p);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT f.path || '/' || l.name,{columns}{RANGE_FROM}"
+    ))?;
+    let mut rows = stmt.query(params![
+        parent,
+        scope.root,
+        format!("{}/", scope.root),
+        format!("{}0", scope.root)
+    ])?;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if scope.contains(&path) {
+            visit(decode(row, path)?);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct FileListDb {
+    conn: Connection,
+}
+
+// Split the normalized string, never Path::parent: Windows roots must round-trip
+// byte-for-byte (including the slash after a drive or UNC share).
+fn split_key(path: &str) -> rusqlite::Result<(&str, &str)> {
+    path.rsplit_once('/')
+        .filter(|(_, n)| !n.is_empty())
+        .ok_or(rusqlite::Error::InvalidQuery)
+}
+
+impl FileListDb {
+    pub(crate) fn open_at(path: &Path) -> rusqlite::Result<Self> {
+        Self::from_connection(Connection::open(path)?)
+    }
+
+    /// Preserve an unreadable inventory and its WAL before one fresh creation.
+    /// The worker supplies a notification sink; never use FailureReporter (FTS).
+    pub(crate) fn open_recovering(
+        path: &Path,
+        mut notify: impl FnMut(&str),
+    ) -> Result<Self, String> {
+        match Self::open_at(path).and_then(|db| {
+            let check: String = db.conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Ok(db)
+        }) {
+            Ok(db) => Ok(db),
+            Err(error) => {
+                crate::logger::log(format!("file_list: open failed: {error}"));
+                notify("ファイル一覧を開けませんでした。一覧を作り直します。");
+                let recreate = || -> Result<Self, String> {
+                    let suffix = format!(".unreadable-{}", uuid::Uuid::new_v4());
+                    for tail in ["", "-wal", "-shm"] {
+                        let source = path.with_file_name(format!(
+                            "{}{tail}",
+                            path.file_name().ok_or("missing DB name")?.to_string_lossy()
+                        ));
+                        if source.try_exists().map_err(|e| e.to_string())? {
+                            let destination = source.with_file_name(format!(
+                                "{}{suffix}",
+                                source
+                                    .file_name()
+                                    .ok_or("missing DB name")?
+                                    .to_string_lossy()
+                            ));
+                            std::fs::rename(&source, destination).map_err(|e| e.to_string())?;
+                        }
+                    }
+                    Self::open_at(path).map_err(|e| e.to_string())
+                };
+                recreate().inspect_err(|e| {
+                    crate::logger::log(format!("file_list: recreation failed: {e}"));
+                    notify("ファイル一覧を作成できませんでした。次回の起動時に確認し直します。");
+                })
+            }
+        }
+    }
+
+    fn from_connection(conn: Connection) -> rusqlite::Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version == 0 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch("CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, real_path TEXT);
+                CREATE TABLE list_files(folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL, real_name TEXT, kind INTEGER NOT NULL CHECK(kind IN (1,3,4,5)),
+                    sig_mtime INTEGER NOT NULL, sig_size INTEGER NOT NULL,
+                    body_mtime_ms INTEGER, body_size INTEGER, PRIMARY KEY(folder_id,name));
+                CREATE INDEX list_files_kind_mtime ON list_files(kind,sig_mtime);
+                CREATE TABLE walked(place TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL);
+                CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                PRAGMA user_version=1;")?;
+            tx.commit()?;
+        } else if version != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        // Validate only the published version and column shape. Startup's
+        // open_recovering performs the one inventory-wide integrity check.
+        conn.prepare("SELECT f.path,f.real_path,l.name,l.real_name,l.kind,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size FROM folders f JOIN list_files l ON l.folder_id=f.id")?;
+        conn.prepare("SELECT place,fingerprint FROM walked")?;
+        conn.prepare("SELECT key,value FROM state")?;
+        Ok(Self { conn })
+    }
+
+    /// One call, one transaction. Also serves the later atomic migration batch.
+    pub(crate) fn write<T>(
+        &self,
+        apply: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = apply(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn upsert_file(&self, file: &ListFile) -> rusqlite::Result<usize> {
+        self.write(|tx| put_file(tx, file))
+    }
+
+    pub(crate) fn delete_file(&self, path: &Path) -> rusqlite::Result<usize> {
+        let key = normalize_path(path);
+        let (folder, name) = split_key(&key)?;
+        self.write(|tx| tx.execute("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2", params![folder,name]))
+    }
+
+    /// Only call after a complete read of this directory. Children are direct
+    /// folders, including empty ones. No disk I/O occurs inside the transaction.
+    pub(crate) fn reconcile_directory(
+        &self,
+        directory: &Path,
+        children: &[String],
+        files: &[ListFile],
+    ) -> rusqlite::Result<usize> {
+        let root = root_key(directory);
+        let child_keys: BTreeSet<_> = children.iter().map(|p| root_key(Path::new(p))).collect();
+        if child_keys
+            .iter()
+            .any(|p| split_key(p).map_or(true, |(parent, _)| parent != root))
+            || files
+                .iter()
+                .any(|f| split_key(&f.path).map_or(true, |(parent, _)| parent != root))
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.write(|tx| {
+            let mut changed = put_folder(tx, &root, Some(directory.to_string_lossy().trim_end_matches(['/', '\\'])))?;
+            let old = {
+                let mut stmt = tx.prepare("SELECT path FROM folders WHERE path>=?1 AND path<?2")?;
+                let rows = stmt.query_map(params![format!("{root}/"),format!("{root}0")], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            // Migration may have stored only a deep folder containing files,
+            // without its empty ancestors. Infer the direct child in that case.
+            let prefix = format!("{root}/");
+            let old_children: BTreeSet<_> = old.iter().filter_map(|p| p.strip_prefix(prefix.as_str())).map(|rest| format!("{root}/{}", rest.split('/').next().unwrap_or(rest))).collect();
+            for child in old_children {
+                if !child_keys.contains(&child) { changed += delete_scope(tx, &OwnedRange { root: child, exclusions: vec![] })?; }
+            }
+            for child in children { changed += put_folder(tx, &root_key(Path::new(child)), Some(child.trim_end_matches(['/', '\\'])))?; }
+            let old_names = {
+                let mut stmt = tx.prepare("SELECT name FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1)")?;
+                let rows = stmt.query_map([&root], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            let names: BTreeSet<_> = files.iter().map(|f| split_key(&f.path).map(|(_,n)| n)).collect::<rusqlite::Result<_>>()?;
+            for name in old_names { if !names.contains(name.as_str()) {
+                changed += tx.execute("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2", params![root,name])?;
+            } }
+            for file in files { changed += put_file(tx, file)?; }
+            Ok(changed)
+        })
+    }
+
+    /// Remove rows and walked marks only within this range, preserving exclusions.
+    pub(crate) fn delete_range(&self, scope: &OwnedRange) -> rusqlite::Result<usize> {
+        self.write(|tx| delete_scope(tx, scope))
+    }
+
+    /// Stream comparison values once. Order is unspecified; no sorting is done.
+    pub(crate) fn visit_range(
+        &self,
+        scope: &OwnedRange,
+        visit: impl FnMut(ListStamp),
+    ) -> rusqlite::Result<()> {
+        self.write(|tx| {
+            visit_rows(
+                tx,
+                scope,
+                "l.kind,l.sig_mtime,l.sig_size",
+                |r, path| {
+                    Ok(ListStamp {
+                        path,
+                        kind: IndexKind::from_i64(r.get(1)?),
+                        sig_mtime: r.get(2)?,
+                        sig_size: r.get(3)?,
+                    })
+                },
+                visit,
+            )
+        })
+    }
+
+    /// All columns, using the same single-pass selection. Order is unspecified.
+    pub(crate) fn read_range(&self, scope: &OwnedRange) -> rusqlite::Result<Vec<ListFile>> {
+        self.write(|tx| {
+            let mut out = Vec::new();
+            visit_rows(tx, scope, "CASE WHEN f.real_path IS NOT NULL AND l.real_name IS NOT NULL THEN f.real_path || '/' || l.real_name END,l.kind,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size", |r,path| Ok(ListFile {
+                    path, real_path: r.get(1)?, kind: IndexKind::from_i64(r.get(2)?),
+                    sig_mtime: r.get(3)?, sig_size: r.get(4)?, body_mtime_ms: r.get(5)?, body_size: r.get(6)?,
+                }), |file| out.push(file))?;
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn walked(&self, place: &Path) -> rusqlite::Result<Option<String>> {
+        self.write(|tx| {
+            tx.query_row(
+                "SELECT fingerprint FROM walked WHERE place=?1",
+                [root_key(place)],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+    pub(crate) fn mark_walked(&self, place: &Path, fingerprint: &str) -> rusqlite::Result<usize> {
+        self.write(|tx| tx.execute("INSERT INTO walked VALUES(?1,?2) ON CONFLICT(place) DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint IS NOT excluded.fingerprint", params![root_key(place),fingerprint]))
+    }
+    pub(crate) fn clear_walked(&self, place: &Path) -> rusqlite::Result<usize> {
+        self.write(|tx| tx.execute("DELETE FROM walked WHERE place=?1", [root_key(place)]))
+    }
+    pub(crate) fn state(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.write(|tx| {
+            tx.query_row("SELECT value FROM state WHERE key=?1", [key], |r| r.get(0))
+                .optional()
+        })
+    }
+    pub(crate) fn set_state(&self, key: &str, value: &str) -> rusqlite::Result<usize> {
+        self.write(|tx| tx.execute("INSERT INTO state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value", params![key,value]))
+    }
+}
+
+fn put_folder(tx: &Transaction<'_>, path: &str, real: Option<&str>) -> rusqlite::Result<usize> {
+    tx.execute("INSERT INTO folders(path,real_path) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET real_path=excluded.real_path WHERE excluded.real_path IS NOT NULL AND real_path IS NOT excluded.real_path", params![path,real])
+}
+
+fn put_file(tx: &Transaction<'_>, file: &ListFile) -> rusqlite::Result<usize> {
+    if normalize_path(Path::new(&file.path)) != file.path {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let (folder, name) = split_key(&file.path)?;
+    let real = file
+        .real_path
+        .as_deref()
+        .map(|p| {
+            p.rsplit_once(['/', '\\'])
+                .ok_or(rusqlite::Error::InvalidQuery)
+        })
+        .transpose()?;
+    if file
+        .real_path
+        .as_ref()
+        .is_some_and(|p| normalize_path(Path::new(p)) != file.path)
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let mut changed = put_folder(tx, folder, real.map(|(p, _)| p))?;
+    changed += tx.execute("INSERT INTO list_files VALUES((SELECT id FROM folders WHERE path=?1),?2,?3,?4,?5,?6,?7,?8)
+        ON CONFLICT(folder_id,name) DO UPDATE SET real_name=excluded.real_name,kind=excluded.kind,sig_mtime=excluded.sig_mtime,sig_size=excluded.sig_size,body_mtime_ms=excluded.body_mtime_ms,body_size=excluded.body_size
+        WHERE real_name IS NOT excluded.real_name OR kind IS NOT excluded.kind OR sig_mtime IS NOT excluded.sig_mtime OR sig_size IS NOT excluded.sig_size OR body_mtime_ms IS NOT excluded.body_mtime_ms OR body_size IS NOT excluded.body_size",
+        params![folder,name,real.map(|(_,n)| n),file.kind.to_i64(),file.sig_mtime,file.sig_size,file.body_mtime_ms,file.body_size])?;
+    Ok(changed)
+}
+
+fn delete_scope(tx: &Transaction<'_>, scope: &OwnedRange) -> rusqlite::Result<usize> {
+    let parent = split_key(&scope.root).map_or(scope.root.as_str(), |(p, _)| p);
+    // Bind the small interval list once, rather than repeating the folder join
+    // for each interval. JSON1 is included in the existing bundled SQLite (also
+    // used by adjustment_db). No per-file key buffer or parameter-count limit.
+    let ranges: Vec<_> = scope
+        .sql_ranges()
+        .into_iter()
+        .map(|r| [r.start, r.end])
+        .collect();
+    let ranges = serde_json::to_string(&ranges)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    // Decode interval bounds once per statement, not once per candidate row.
+    let bounds = "WITH included_ranges AS MATERIALIZED (SELECT json_extract(value,'$[0]') AS lo,json_extract(value,'$[1]') AS hi FROM json_each(?5)) ";
+    let included = |path: &str| {
+        format!("EXISTS(SELECT 1 FROM included_ranges WHERE {path}>=lo AND {path}<hi)")
+    };
+    let prefix = format!("{}/", scope.root);
+    let end = format!("{}0", scope.root);
+    let values = params![parent, scope.root, prefix, end, ranges];
+    let mut changed = tx.execute(&format!("{bounds}DELETE FROM list_files WHERE (folder_id,name) IN (SELECT l.folder_id,l.name{RANGE_FROM} AND {})", included("f.path || '/' || l.name")), values)?;
+    changed += tx.execute(&format!("{bounds}DELETE FROM folders WHERE path>=?2 AND path<?4 AND {} AND NOT EXISTS(SELECT 1 FROM list_files WHERE folder_id=folders.id)", included("folders.path")), values)?;
+    changed += tx.execute(
+        &format!(
+            "{bounds}DELETE FROM walked WHERE place>=?2 AND place<?4 AND {}",
+            included("walked.place")
+        ),
+        values,
+    )?;
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn db() -> FileListDb {
+        FileListDb::from_connection(Connection::open_in_memory().unwrap()).unwrap()
+    }
+    fn scope(root: &str) -> OwnedRange {
+        OwnedRange {
+            root: root_key(Path::new(root)),
+            exclusions: vec![],
+        }
+    }
+    fn file(path: &str) -> ListFile {
+        ListFile {
+            path: normalize_path(Path::new(path)),
+            real_path: Some(path.replace('\\', "/")),
+            kind: IndexKind::Image,
+            sig_mtime: 7,
+            sig_size: 8,
+            body_mtime_ms: Some(7001),
+            body_size: Some(8),
+        }
+    }
+
+    #[test]
+    fn schema_wal_version_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let db = FileListDb::open_at(&path).unwrap();
+        assert_eq!(
+            db.conn
+                .pragma_query_value::<String, _>(None, "journal_mode", |r| r.get(0))
+                .unwrap(),
+            "wal"
+        );
+        assert_eq!(
+            db.conn
+                .pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+                .unwrap(),
+            1
+        );
+        let count: i64 = db
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 4);
+        db.upsert_file(&file("C:/Photos/A.jpg")).unwrap();
+        db.set_state("migrated", "1").unwrap();
+        drop(db);
+        let reopened = FileListDb::open_at(&path).unwrap();
+        assert_eq!(reopened.read_range(&scope("c:/photos")).unwrap().len(), 1);
+        assert_eq!(reopened.state("migrated").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn keys_roundtrip_drive_unc_special_unicode_and_nullable_migration() {
+        let db = db();
+        for path in [
+            r"C:\A.JPG",
+            r"\\Server\Share\A.JPG",
+            "C:/photos/%_!😀全角İ.JPG",
+        ] {
+            let f = file(path);
+            let (folder, name) = split_key(&f.path).unwrap();
+            assert_eq!(format!("{folder}/{name}"), normalize_path(Path::new(path)));
+            assert!(db.upsert_file(&f).unwrap() > 0);
+            assert_eq!(db.upsert_file(&f).unwrap(), 0);
+            assert_eq!(db.read_range(&scope(folder)).unwrap(), vec![f]);
+        }
+        let mut migrated = file("c:/old/a.epub");
+        migrated.kind = IndexKind::Pdf;
+        migrated.real_path = None;
+        migrated.body_mtime_ms = None;
+        migrated.body_size = None;
+        db.upsert_file(&migrated).unwrap();
+        assert_eq!(db.read_range(&scope("c:/old")).unwrap(), vec![migrated]);
+    }
+
+    #[test]
+    fn reconcile_direct_children_prunes_missing_subtrees_but_not_neighbors() {
+        let db = db();
+        let a = file("c:/photos/a.jpg");
+        let b = file("c:/photos/b.jpg");
+        db.reconcile_directory(
+            Path::new("c:/photos"),
+            &["c:/photos/sub".into(), "c:/photos/empty".into()],
+            &[a.clone(), b],
+        )
+        .unwrap();
+        db.upsert_file(&file("c:/photos/sub/deep/a.jpg")).unwrap();
+        let neighbor = file("c:/photos2/a.jpg");
+        db.upsert_file(&neighbor).unwrap();
+        let mut changed = a.clone();
+        changed.sig_size = 9;
+        assert!(
+            db.reconcile_directory(
+                Path::new("c:/photos"),
+                &["c:/photos/empty".into()],
+                &[changed.clone()]
+            )
+            .unwrap()
+                > 0
+        );
+        assert_eq!(
+            db.read_range(&scope("c:/photos")).unwrap(),
+            vec![changed.clone()]
+        );
+        assert_eq!(
+            db.reconcile_directory(
+                Path::new("c:/photos"),
+                &["c:/photos/empty".into()],
+                &[changed]
+            )
+            .unwrap(),
+            0
+        );
+        let empty: i64 = db
+            .conn
+            .query_row(
+                "SELECT count(*) FROM folders WHERE path='c:/photos/empty'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(empty, 1);
+        assert_eq!(db.read_range(&scope("c:/photos2")).unwrap(), vec![neighbor]);
+        assert!(db.delete_file(Path::new(&a.path)).unwrap() > 0);
+        assert_eq!(db.delete_file(Path::new(&a.path)).unwrap(), 0);
+    }
+
+    #[test]
+    fn reconcile_prunes_migrated_deep_folder_without_ancestors() {
+        let db = db();
+        db.upsert_file(&file("c:/photos/sub/deep/a.jpg")).unwrap();
+        db.reconcile_directory(Path::new("c:/photos"), &[], &[])
+            .unwrap();
+        assert!(db.read_range(&scope("c:/photos")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn range_exclusions_signatures_kinds_and_marks_are_exact() {
+        let db = db();
+        for (i, path) in [
+            "c:/photos/a.jpg",
+            "c:/photos/sub/a.pdf",
+            "c:/photos/sub2/a.mp4",
+            "c:/photos/%_!/a.mp3",
+            "c:/photos2/a.jpg",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut f = file(path);
+            f.kind = [
+                IndexKind::Image,
+                IndexKind::Pdf,
+                IndexKind::Video,
+                IndexKind::Audio,
+                IndexKind::Image,
+            ][i];
+            db.upsert_file(&f).unwrap();
+        }
+        let r = OwnedRange {
+            root: "c:/photos".into(),
+            exclusions: vec!["c:/photos/sub".into()],
+        };
+        let rows = db.read_range(&r).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|f| f.sig_mtime == 7 && f.sig_size == 8));
+        assert!(db.mark_walked(Path::new("C:/Photos/"), "v1").unwrap() > 0);
+        assert_eq!(db.mark_walked(Path::new("c:/photos"), "v1").unwrap(), 0);
+        assert_eq!(
+            db.walked(Path::new("c:/photos")).unwrap().as_deref(),
+            Some("v1")
+        );
+        db.mark_walked(Path::new("c:/photos/sub"), "v1").unwrap();
+        db.mark_walked(Path::new("c:/photos2"), "v1").unwrap();
+        assert!(db.delete_range(&r).unwrap() > 0);
+        assert!(db.read_range(&r).unwrap().is_empty());
+        assert_eq!(db.read_range(&scope("c:/photos/sub")).unwrap().len(), 1);
+        assert_eq!(db.read_range(&scope("c:/photos2")).unwrap().len(), 1);
+        assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
+        assert!(db.walked(Path::new("c:/photos/sub")).unwrap().is_some());
+        assert!(db.walked(Path::new("c:/photos2")).unwrap().is_some());
+        assert_eq!(db.clear_walked(Path::new("c:/photos2")).unwrap(), 1);
+        assert_eq!(db.clear_walked(Path::new("c:/photos2")).unwrap(), 0);
+        assert_eq!(db.set_state("migration", "done").unwrap(), 1);
+        assert_eq!(db.set_state("migration", "done").unwrap(), 0);
+        assert_eq!(db.set_state("migration", "again").unwrap(), 1);
+        assert_eq!(db.state("migration").unwrap().as_deref(), Some("again"));
+    }
+
+    #[test]
+    fn mutations_and_schema_publication_rollback_atomically() {
+        let db = db();
+        let a = file("c:/photos/a.jpg");
+        let result: rusqlite::Result<()> = db.write(|tx| {
+            put_file(tx, &a)?;
+            tx.execute("INSERT INTO state VALUES('migration','1')", [])?;
+            Err(rusqlite::Error::InvalidQuery)
+        });
+        assert!(result.is_err());
+        assert!(db.read_range(&scope("c:/photos")).unwrap().is_empty());
+        assert!(db.state("migration").unwrap().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interrupted.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE state(key TEXT);").unwrap();
+        drop(conn);
+        // Fail the real initializer after its first tables were created.
+        assert!(FileListDb::open_at(&path).is_err());
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+                .unwrap(),
+            0
+        );
+        assert!(conn.prepare("SELECT * FROM folders").is_err());
+        let mut bad = a.clone();
+        bad.kind = IndexKind::Zip;
+        assert!(
+            db.reconcile_directory(Path::new("c:/photos"), &[], &[a, bad])
+                .is_err()
+        );
+        assert!(db.read_range(&scope("c:/photos")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unreadable_inventory_preserved_and_recreated_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let bytes = b"broken sqlite inventory";
+        std::fs::write(&path, bytes).unwrap();
+        let mut notices = Vec::new();
+        let db = FileListDb::open_recovering(&path, |n| notices.push(n.to_owned())).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(db.state("migration").unwrap().is_none());
+        let saved: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".unreadable-"))
+            .collect();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(std::fs::read(&saved[0]).unwrap(), bytes);
+        drop(db);
+        let missing = dir.path().join("missing").join("file_list.db");
+        notices.clear();
+        assert!(FileListDb::open_recovering(&missing, |n| notices.push(n.to_owned())).is_err());
+        assert_eq!(notices.len(), 2);
+    }
+
+    #[test]
+    fn file_updates_include_real_spelling_body_kind_and_special_range_boundaries() {
+        let db = db();
+        let mut f = file("C:/Photos/%_!/A.JPG");
+        let neighbor = file("C:/Photos/%xx!/B.JPG");
+        db.upsert_file(&f).unwrap();
+        db.upsert_file(&neighbor).unwrap();
+        f.real_path = Some("C:/Photos/%_!/a.jpg".into());
+        f.body_mtime_ms = Some(8009);
+        f.body_size = Some(100);
+        f.kind = IndexKind::Video;
+        assert_eq!(db.upsert_file(&f).unwrap(), 1);
+        assert_eq!(
+            db.read_range(&scope("c:/photos/%_!")).unwrap(),
+            vec![f.clone()]
+        );
+        // A point range is supported as well as a directory range.
+        assert_eq!(db.read_range(&scope(&f.path)).unwrap(), vec![f]);
+        db.delete_range(&scope("c:/photos/%_!")).unwrap();
+        assert_eq!(db.read_range(&scope("c:/photos")).unwrap(), vec![neighbor]);
+    }
+
+    #[test]
+    fn published_but_unreadable_schema_is_preserved_without_touching_other_databases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let fts = dir.path().join("fts_meta.db");
+        std::fs::write(&fts, b"untouched FTS fixture").unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE state(key TEXT); PRAGMA user_version=1;")
+            .unwrap();
+        drop(conn);
+        let mut notifications = 0;
+        let db = FileListDb::open_recovering(&path, |_| notifications += 1).unwrap();
+        assert_eq!(notifications, 1);
+        assert!(db.state("migration").unwrap().is_none());
+        assert_eq!(std::fs::read(&fts).unwrap(), b"untouched FTS fixture");
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn streaming_visit_and_delete_with_multiple_exclusions() {
+        let db = db();
+        let paths = [
+            "c:/photos/a.jpg",
+            "c:/photos/b/b.jpg",
+            "c:/photos/b/deeper/c.jpg",
+            "c:/photos/b2/d.jpg",
+            "c:/photos/d/e.jpg",
+            "c:/photos/%_!/f.jpg",
+            "c:/photos/😀全角/g.jpg",
+            "c:/photos2/h.jpg",
+        ];
+        for path in paths {
+            db.upsert_file(&file(path)).unwrap();
+            db.mark_walked(Path::new(split_key(path).unwrap().0), "done")
+                .unwrap();
+        }
+        let range = OwnedRange {
+            root: "c:/photos".into(),
+            exclusions: vec![
+                "c:/photos/b".into(),
+                "c:/photos/b/deeper".into(),
+                "c:/photos/d".into(),
+                "c:/photos/%_!".into(),
+            ],
+        };
+        let mut visited = Vec::new();
+        db.visit_range(&range, |row| visited.push(row)).unwrap();
+        // Order is explicitly unspecified; compare content as a set.
+        let expected: BTreeSet<_> = [
+            "c:/photos/a.jpg",
+            "c:/photos/b2/d.jpg",
+            "c:/photos/😀全角/g.jpg",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(
+            visited
+                .iter()
+                .map(|s| s.path.clone())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert!(
+            visited
+                .iter()
+                .all(|s| s.kind == IndexKind::Image && s.sig_mtime == 7 && s.sig_size == 8)
+        );
+        assert_eq!(
+            db.read_range(&range)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert!(db.delete_range(&range).unwrap() > 0);
+        assert_eq!(db.delete_range(&range).unwrap(), 0);
+        let mut count = 0;
+        db.visit_range(&range, |_| count += 1).unwrap();
+        assert_eq!(count, 0);
+        let remaining: BTreeSet<_> = db
+            .read_range(&scope("c:"))
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(
+            remaining,
+            paths
+                .into_iter()
+                .filter(|p| !expected.contains(*p))
+                .map(str::to_owned)
+                .collect()
+        );
+        for excluded in [
+            "c:/photos/b",
+            "c:/photos/b/deeper",
+            "c:/photos/d",
+            "c:/photos/%_!",
+            "c:/photos2",
+        ] {
+            assert_eq!(
+                db.walked(Path::new(excluded)).unwrap().as_deref(),
+                Some("done")
+            );
+        }
+        assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
+        let blocked = OwnedRange {
+            root: "c:/photos".into(),
+            exclusions: vec!["c:".into()],
+        };
+        db.visit_range(&blocked, |_| panic!("excluded root must not be delivered"))
+            .unwrap();
+        assert_eq!(db.delete_range(&blocked).unwrap(), 0);
+    }
+
+    #[test]
+    fn open_at_checks_schema_but_only_open_recovering_checks_all_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let db = FileListDb::open_at(&path).unwrap();
+        db.upsert_file(&file("c:/photos/a.jpg")).unwrap();
+        db.set_state("migration", "done").unwrap();
+        // A CHECK violation has intact SQLite pages and valid column shape.
+        // quick_check detects it, while opening a consumer connection must not
+        // scan the stored rows merely to validate their constraints.
+        db.conn
+            .execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE list_files SET kind=2;")
+            .unwrap();
+        drop(db);
+        let consumer = FileListDb::open_at(&path).unwrap();
+        assert_eq!(
+            consumer.state("migration").unwrap().as_deref(),
+            Some("done")
+        );
+        drop(consumer);
+        let mut notices = 0;
+        let startup = FileListDb::open_recovering(&path, |_| notices += 1).unwrap();
+        assert_eq!(notices, 1);
+        assert!(startup.state("migration").unwrap().is_none());
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
+                .count(),
+            1
+        );
+    }
+}
