@@ -737,6 +737,10 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 
 **入力 3 層化**:
 
+動画の native メニューが `Canceled` で戻った場合、`TrackPopupMenuEx` の呼出直前から戻った直後までの `GetTickCount` を結果の `shown_ticks` で返す。組み立て・Shell 問い合わせ・後片付けを範囲に含めず、表示せず取り消した結果には範囲を付けない。左押下の `GetMessageTime` が両端を含む範囲内なら捨てる（32 bit の折り返し対応、§1.1335）。閉じた直後の同じ tick の押下は区別しない。物理ボタン状態・処理時点の経過時間には依存しない。
+`NativeVideoPrimaryPressUse` は「空／取り消したメニューの tick 範囲／直前の左押下は他の役目」の一つを持つ。左押下を一つの判定へ渡し、範囲内なら、または直前が他の役目で OS の `double_click` なら、押下を捨てて「他の役目」に進める。範囲より前の押下は通常のクリックとして離しまで数え、範囲は残す。組み立て中の古い押下が先に届いても、後から届くメニュー閉鎖の押下を判定できるようにするためで、前後は符号付きの32 bit折り返し差で判断する。範囲より後の押下・時刻なしの押下は空に戻して通常処理へ渡す。前面化の `MouseActivationEaten`、ParkedLive の左押下、egui 代替メニューを閉じた左押下、右ドラッグの取り消しに使った左押下も同じ状態を進める。1 打目が再生なら 2 打目も数える（§1.1292、K1・K5）。範囲を持つ押下判定だけ `[native-video] menu dismiss press: time=.. opened=.. closed=.. spent=..` を一行記録し、通常のクリックでは記録しない。
+対応する離しは押下記録が無いため再生・ズーム・パノラマ操作を起こさない。状態は `MouseLeave` では消さず、出力破棄では消す。同じ出力の復帰・移譲では保持し、兄弟 context の開閉では変えない。復帰要求・右ドラッグ取消・Remote の受付は変えない。
+
 native 出力の実破棄では `reset_native_video_input_press_state` が押下・メニュー閉鎖相関・last_move・前面復旧状態を終える。close は入口で捕捉した所有事実を渡して1回だけ呼び、同じ reader の動画→静止画ホスト交換でも出力を捨てる前に呼ぶ。同じ presenter を移譲する source swap と ParkedLive の移行・復帰では呼ばない。破棄／移譲の棚卸しは [§1.1149 設計書 §3.2](activate-click-1149-plan.md) を参照。
 
 native の右ドラッグ取消後の右離しは、既存フィールドを型置換した `NativeVideoSecondaryPress::Consumed` が所有する。一覧の egui idle で消える抑止印には依存せず、ParkedLive の復帰をまたいでも native の右離しを消費する。通常の左押下と前面化クリックは同じ取消関数を通し、所有する player または source-swap pending 出力の ring/gesture ガイドも消す。
@@ -1049,6 +1053,10 @@ raise 経路で **allowlist 判定**):
   (`GA_ROOT` で正規化、`IsWindow` + `IsWindowVisible` で stale 排除)
 - **skip**: VST plugin の右クリックメニュー / file dialog / 独自 popup (`GetLastActivePopup(editor)`
   で検出)、mIV の設定ダイアログ等の未登録 mIV HWND、別 process
+
+mIV の UI スレッドが OS のメニューモード (`GUI_INMENUMODE` / `GUI_POPUPMENUMODE`) の間は、前面判定を通っても `try_raise_hud_to_top` だけで `raise_menu_open` を返して前面化を抑止する。
+拒否した burst slot は消費し、閉じた後の次の Hover / WindowPos / VstHook 要求で通常どおり前面化する (K5: メニュー状態や保留要求を増やさない)。
+region と共有する前面判定には含めない。含めると `apply_latest_visual` が全画面 overlay の region を空にし、固定 HUD まで消えてしまう。
 
 背景クリックの VST による抑止は静止画と native 動画の両方で `DspBridge::has_visible_editor()` を使う (§1.901、未取り込み・実行未確認)。
 保存トグルでなく、既存 snapshot の全登録 container HWND→PID と OS の現在の可視・非最小化を読む。
@@ -4466,6 +4474,10 @@ VRAM 診断は最初に return して、どちらにも入らない。比べる�
 `gpu_memory/video_surface_swap` までの差を除く。cloak 中に見えるのは `show_native_video_black_backdrop` の黒い全画面 viewport で、
 一覧ではない (main は描かない)。サブ PC の数値と読みは backlog §1.916 の「サブ PC の確認 2026-12-07」。録画が無く、黒一色の長さは未確認。
 
+Standalone 全画面の taskbar は作成時だけ決める (動画の黒い覆いは false、画像・音楽は true)。
+覆いは直前の画像・音楽の窓をそのまま引き継ぎ、既存窓への builder では taskbar を省く。
+逆向きの画像・音楽への移行、待機・非表示でも同じ属性を保ち、隠れた窓の再生成を防ぐ (§1.1309)。
+
 窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
 一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
 
@@ -5194,6 +5206,34 @@ codex exec --sandbox read-only -o /tmp/codex-video.txt \
 
 ### 複数トラックと狭いnative動画HUD（2026-10-09）
 
+§1.1354 の小数秒表示は `Settings::video_time_show_millis`（既定 false）で指定する。
+`native_chrome_snapshot_for_generation` → `NativeChromePolicy` → 既存の
+`SetChromeSnapshot` → `set_chrome_state` で native HUD に渡す。生成時と更新時、別窓・
+待機中の出力も同じ policy を使用し、値が変われば既存 dirty 通知で停止中も描き直す。
+オンかつ停止中は表示ミリ秒の変化でも dirty にする。再生中の位置変化 0.25 秒・
+シーク世代などの dirty 条件、オフ時の動き、再描画の予約は変更しない。
+動画下段の `LabelKey::Time` / `Position` は有効フラグと、オンなら四捨五入した
+位置のミリ秒、オフなら従来の丸め秒を含む。
+
+動画下段（全体 / 現在位置へ短縮した表示）・動画上段2行目・音楽下段（同2種類）・
+待機窓の「クリックで操作に戻る」の位置にだけ適用する。音楽の `MusicChromeViewState`
+にも現在の設定を投影し、待機窓も描画時の共有設定を使う。オン時は共通の
+`video_jump::format_time_millis` で3桁にする。位置の総ミリ秒を四捨五入し、
+秒 / 分 / 時の繰り上がりを扱う。記録された長さが実際より短い動画でも位置が止まって
+見えないように、長さでの上限は設けない。長さが分からない場合の分岐も設けない。
+長さとオフ時の文字列は各表示箇所の従来の関数を使う。AB・ブックマーク / チャプター・
+シークプレビュー・タイル・音楽タイムライン・一覧の長さ・文字起こし・Remote は対象外。
+
+オン時の下段時間枠は動画・音楽共通の `playback_time_widths` で予約する。
+現在の HUD フォントの `glyph_width` から最も広い数字を選び、位置と長さの長い方の
+時刻の数字をすべてその数字へ置き換える。全体・短縮を1回ずつ計測する。長さの表示部分も
+同じ数字へ置き換える。桁数が同じ間は同じ文字列となり egui のキャッシュを使えるので、
+動画独自の幅保持は不要。長さが分からない場合や位置の桁が長さより多い場合も幅を確保し、
+桁数が同じなら位置の数字が変わっても隣の部品は動かない。既存の省略順序に渡した実測幅で
+狭幅へ切り替える（K1・K4）。新しい compact 状態・同期 owner・周期 repaint は足さない（K5）。
+ウィンドウ所有・detached 述語・viewport 経路は変更しない。
+回帰テストは `time_millis_1354_`。結果はバックログの §1.1354。実機は未確認。
+
 利用者がeef62147fの約820px窓で、3音声トラックの動画の時間とループ / 連続再生が
 重なり、「音声 N」も消えることを実機確認した。これは音楽ビューとは別のnative動画HUD。
 `v4.4.0`の`render_core.rs:12973`は時間132pt、速度43.4ptなどを固定予約し、
@@ -5560,6 +5600,43 @@ egui の FirstFrameReady は lane を通さず engine に直接渡し、世代�
 step_frame は境界・表示待ちで拒否する判定の後に、再生開始通知・保留 seek・DSP 取得待ちを取り消す。
 presenter の時計書き込みの競合など、変更しない経路は [設計書 §8](framestep-1151-plan.md#8-割り切りと残件-統括へ報告)、
 音楽ビュー切替は同 §5 を参照。実装後のビルド・テスト・実機確認は設計担当へ引き継ぐ。
+
+## N コマ移動の基盤 (§1.1354、4版・操作接続前)
+
+`step_frames` は N≤1 を既存 `step_frame` へ渡し、N≥2 は `frame_jump` の補助入力で
+パケット PTS を数える。表示順に重複を除き、discard・VP8 非表示・H.264 の対のフィールドを
+扱う。DTSは使わず、戻る時の基準・進む時の現在のN番目の候補以上の表示コマを17枚見たら止める。
+候補が小さくなれば観測済み時刻から枚数を数え直す。重複・非表示・discard・対の2フィールド目は枚数に入れない。
+先頭からでも最初のキーを待ち、キー前はPTS検査・フィールドの組にも使わない。
+キーのPTS欠落・キーなしの終端は未確定。headは探索幅を広げられないことだけを表し、戻る候補なしなら基準に留まる。
+逆方向で不足すると探索幅を倍にする。映像ストリームは本体と共通の `decoder::select_video_stream` で添付画像を除く。
+要求全体の128 MB判定は AVIO の累積 `bytes_read` を使い、open/probe・`PacketReader::seek` の
+確認読み出し・探索幅の拡大を合算する。確認中も既存の取消コールバックで上限を確認する。
+`pb` は各観測時に生存中のInputのformat contextから取り直す。
+FFmpeg の1回の open/seek/read 内の読み出しは途中で分割せず、戻った境界で上限を検出する。
+`video/frame_jump` perf は open/count 時間・読み出し量・パケット数・確定可否を記録し、失敗理由は通常ログへ残す。
+
+player は受信口・取消印・基準・方向・N・開始時のseek世代を1つの `Option` に持つ。
+数えている間は停止以外の時計・音声・seek世代を変更せず、連打を捨てる (K1/K5)。
+再生開始・位置変更の受付で所有値を破棄し、Dropで裏の仕事を取り消す。
+要求ロックを保持して他のplayerメソッドを呼ばない。完了は既存 root wake、回収は `tick` の DSP 回収の隣。
+tickでも結果未着のまま世代違い・再生意図・DSP取得待ちを検出して破棄する。開始時と同じ世代で停止意図なら
+確定PTSへ停止シークを1回発行し、未確定なら平均fpsの概算を使う。丸め後に方向を逆転させない。
+確定Pは `clamp_exact_frame_target`、未確定の概算は通常の `clamp_seek_target` で丸める。
+durationを越える実在Pも、engineの `handle_seek_request` の丸めと行き先をそろえるため [0,duration] に丸める。
+この時はPより手前の絵で止まることがある。外すにはengineとの整合が別途必要。通常の `seek_paused` と発行後の処理を共用し、
+発行時に、既存の `frame_step_base` へ**動く前の位置** (1コマと同じ。行き先ではない) を、あわせて表示seqを登録する。
+絵が出ないまま待ちが解けた時は、次の押下がまだ表示中の絵から始まる。1コマ・Nコマ双方を絵が来るまで拒否し、
+override解除で待ちも解ける点は既存1コマと同じ。UIでjoin・待機・再試行はしない。
+demux/clock/engine/audio/decoderの動作は変更せず、decoderでは映像ストリーム選択関数だけを切り出す。
+
+通常は `poll_main_video_context`、active detached は mounted context の `poll_video`、
+ParkedLive は `poll_parked_live_detached_windows` から各playerをtickする。
+`LogicOnly` はtickしない。非表示rootの停止中playerは常駐メディアwakeの対象外で、
+vendorの無い作業場所では完了時のroot wakeが描画パスへ届くかまでは未確認。
+実装時の確認はソースのみ。`frame_jump_1354_` テストは純粋なパケット列、既存playerの接続道具、
+既存TS/MP4素材の連続復号PTS正解列・本体復号出力の画素番号を使用する。結果はバックログの §1.1354。
+操作・設定・小数秒表示は後段。HEVC非表示指定・不対フィールド等による数コマの差は設計の許容範囲。
 
 ## 音響調整の FX (§1.1142)
 

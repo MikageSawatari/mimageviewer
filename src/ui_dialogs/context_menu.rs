@@ -35,12 +35,16 @@ use crate::native_context_menu::{
     NativeContextMenuRequest, NativeContextMenuResult, ShellMenuPlacement,
 };
 
+/// Adopt only a canceled video menu's interval; no desktop menu is needed here.
 #[cfg(windows)]
-fn primary_mouse_button_physically_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-
-    // Mouse state is outside the keyboard-only synthetic timeline.
-    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+fn canceled_video_menu_ticks(
+    is_video: bool,
+    result: &NativeContextMenuResult,
+) -> Option<crate::native_context_menu::NativeContextMenuTicks> {
+    match (is_video, result) {
+        (true, NativeContextMenuResult::Canceled { shown_ticks }) => *shown_ticks,
+        _ => None,
+    }
 }
 
 /// `show_context_menu` の戻り値。単なる `Option<PathBuf>` ではなくアクション種別を
@@ -1522,17 +1526,12 @@ impl crate::app::App {
         let native_result = crate::native_context_menu::show_native_context_menu(request, || {
             self.admit_book_append_followup_mutation()
         });
-        Self::resync_egui_modifiers_from_os(ctx);
         #[cfg(windows)]
-        if matches!(&native_result, NativeContextMenuResult::Canceled)
-            && target.is_fullscreen_video()
-            && primary_mouse_button_physically_down()
+        if let Some(ticks) = canceled_video_menu_ticks(target.is_fullscreen_video(), &native_result)
         {
-            // TrackPopupMenuEx を動画 HWND 上の左クリックで閉じると、その同じ click
-            // sequence が presenter に遅れて届く。menu dismissal の down 時刻を所有し、
-            // native video input 側で対応する down/up だけを消費する。
-            self.begin_native_video_context_menu_dismiss_click();
+            self.record_native_video_context_menu_ticks(ticks);
         }
+        Self::resync_egui_modifiers_from_os(ctx);
         self.dispatch_native_context_menu_result(ctx, native_result, &target)
     }
 
@@ -1545,7 +1544,8 @@ impl crate::app::App {
         target: &NativeGridContextMenuTarget,
     ) -> NativeGridContextMenuOutcome {
         match native_result {
-            NativeContextMenuResult::Canceled | NativeContextMenuResult::ShellCommandInvoked => {
+            NativeContextMenuResult::Canceled { .. }
+            | NativeContextMenuResult::ShellCommandInvoked => {
                 NativeGridContextMenuOutcome::Consumed {
                     nav: None,
                     close_fullscreen: false,
@@ -9764,6 +9764,53 @@ mod search_by_name_menu_tests {
                     assert!(harness.state().context_menu_idx.is_some());
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod menu_dismiss_1335_tests {
+    use super::*;
+
+    #[test]
+    fn menu_dismiss_1335_only_canceled_video_records_interval() {
+        let ticks = crate::native_context_menu::NativeContextMenuTicks {
+            opened: u32::MAX - 5,
+            closed: 10,
+        };
+        let canceled = NativeContextMenuResult::Canceled {
+            shown_ticks: Some(ticks),
+        };
+        assert_eq!(canceled_video_menu_ticks(true, &canceled), Some(ticks));
+        assert_eq!(canceled_video_menu_ticks(false, &canceled), None);
+        for is_video in [false, true] {
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::Canceled { shown_ticks: None }
+                ),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(is_video, &NativeContextMenuResult::ShellCommandInvoked),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::MivCommand(MenuCommand::ToggleDisplayMirror)
+                ),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::Fallback {
+                        reason: String::from("test")
+                    }
+                ),
+                None
+            );
         }
     }
 }

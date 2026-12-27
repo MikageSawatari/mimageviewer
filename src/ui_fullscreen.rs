@@ -12471,6 +12471,7 @@ struct ParkedLiveMusicWindowLayout {
 // からも参照されるため cfg(windows) を付けない。review-v2.3.0 P3)。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MusicChromeViewState {
+    pub(crate) video_time_show_millis: bool,
     pub(crate) title: String,
     pub(crate) position_secs: f64,
     pub(crate) duration_secs: f64,
@@ -12503,6 +12504,22 @@ impl MusicChromeViewState {
         self.show_back_to_video = false;
         self.show_vst = false;
         self.show_row_stepper = false;
+    }
+}
+
+#[cfg(test)]
+mod time_millis_1354_active_music_tests {
+    #[test]
+    fn time_millis_1354_active_music_chrome_receives_setting() {
+        let mut app = crate::app::setup_app_for_test();
+        for enabled in [false, true] {
+            app.settings.video_time_show_millis = enabled;
+            let chrome =
+                app.active_music_chrome_view_state(0, "Music".into(), 83.678, 30.0, false, true);
+            assert_eq!(chrome.video_time_show_millis, enabled);
+            assert_eq!(chrome.position_secs, 83.678);
+            assert_eq!(chrome.duration_secs, 30.0);
+        }
     }
 }
 
@@ -26159,6 +26176,7 @@ impl App {
         let normalize_ui_state = self.normalize_ui_state_for_player(fs_idx);
         let bookmark_secs: Vec<f64> = self.music_bookmarks.iter().map(|b| b.pts_secs).collect();
         MusicChromeViewState {
+            video_time_show_millis: self.settings.video_time_show_millis,
             title,
             position_secs,
             duration_secs,
@@ -26198,6 +26216,7 @@ impl App {
         info: &crate::app::ParkedLiveMusicWindowInfo,
     ) -> MusicChromeViewState {
         MusicChromeViewState {
+            video_time_show_millis: false,
             title: info.title.clone(),
             position_secs: info.position_secs,
             duration_secs: info.duration_secs,
@@ -26356,6 +26375,7 @@ impl App {
             return;
         };
         let mut chrome = Self::parked_live_music_chrome_view_state(info);
+        chrome.video_time_show_millis = self.settings.video_time_show_millis;
         chrome.audio_effects = self.audio_effects_hud_state();
         chrome.continuous_mode = self.video_continuous_mode;
         let chrome_response = self.draw_music_top_chrome(
@@ -26395,7 +26415,11 @@ impl App {
                 egui::Color32::from_gray(168),
             );
             if info.duration_secs > 0.0 {
-                let position = format_duration_mm_ss(info.position_secs);
+                let position = crate::video_jump::format_playback_position(
+                    info.position_secs,
+                    self.settings.video_time_show_millis,
+                    format_duration_mm_ss,
+                );
                 let duration = format_duration_mm_ss(info.duration_secs);
                 painter.text(
                     egui::pos2(central_rect.center().x, icon_rect.bottom() + 50.0),
@@ -31020,6 +31044,9 @@ impl App {
             // builder に寄せる (taskbar 属性を音声ファイルと揃える、Codex 7d 検証)。
             self.build_still_fullscreen_viewport_builder()
         };
+        if !detached && !embedded {
+            fs_builder = Self::standalone_fullscreen_taskbar_on_create(fs_builder, need_show);
+        }
         if !detached && !embedded && (need_show || !self.window_visible) {
             // 新規 viewport と tray residency 中の内部 recreate は hidden で作り、
             // DWM transition 抑止属性を当ててから
@@ -36459,7 +36486,12 @@ impl App {
         };
         let fs_id = output.viewport_id();
         let builder = match output {
-            ShownViewportOutput::Standalone { .. } => self.build_fullscreen_viewport_builder(),
+            ShownViewportOutput::Standalone { .. } => {
+                Self::standalone_fullscreen_taskbar_on_create(
+                    self.build_fullscreen_viewport_builder(),
+                    false,
+                )
+            }
             // Preserve this existing window's geometry and decoration. The active runtime
             // may already describe its replacement, so never build from that runtime here.
             ShownViewportOutput::Detached { .. } => egui::ViewportBuilder::default(),
@@ -36522,7 +36554,10 @@ impl App {
         let need_show = !self
             .fs_viewport_output
             .is_some_and(|shown| shown.same_output(&output));
-        let fs_builder = self.build_fullscreen_viewport_builder_with_transparency(false);
+        let fs_builder = Self::standalone_fullscreen_taskbar_on_create(
+            self.build_fullscreen_viewport_builder_with_transparency(false),
+            need_show,
+        );
         let fs_builder = if need_show || !self.window_visible {
             // Create the fullscreen backdrop HWND hidden first. The DWM
             // transition flag can only be applied after the HWND exists, so a
@@ -36639,8 +36674,20 @@ impl App {
         self.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, false)
     }
 
-    fn build_still_fullscreen_viewport_builder(&self) -> egui::ViewportBuilder {
+    pub(crate) fn build_still_fullscreen_viewport_builder(&self) -> egui::ViewportBuilder {
         self.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, true)
+    }
+
+    fn standalone_fullscreen_taskbar_on_create(
+        mut builder: egui::ViewportBuilder,
+        need_show: bool,
+    ) -> egui::ViewportBuilder {
+        // taskbar changes recreate the HWND from its saved hidden builder. Preserve it when
+        // still/audio and the black video backdrop reuse the same Standalone viewport.
+        if !need_show {
+            builder.taskbar = None;
+        }
+        builder
     }
 
     #[cfg(all(windows, test))]
@@ -36697,14 +36744,22 @@ impl App {
                 // を維持する内部遷移。待機描画中に位置・サイズを再指定すると
                 // OS 側で既存ウィンドウが一瞬別サイズへ寄ることがあるため、
                 // 静止画 fullscreen の属性だけを合わせ、geometry は触らない。
-                egui::ViewportBuilder::default()
-                    .with_decorations(false)
-                    .with_window_level(crate::settings::viewer_window_level(
-                        self.settings.always_on_top,
-                    ))
-                    .with_transparent(true)
-                    .with_taskbar(true)
+                Self::standalone_fullscreen_taskbar_on_create(
+                    egui::ViewportBuilder::default()
+                        .with_decorations(false)
+                        .with_window_level(crate::settings::viewer_window_level(
+                            self.settings.always_on_top,
+                        ))
+                        .with_transparent(true)
+                        .with_taskbar(true),
+                    false,
+                )
             }
+            // Recreate-after-hide still owns the live window while enumeration is pending.
+            Some(ViewerPresentation::Fullscreen) => Self::standalone_fullscreen_taskbar_on_create(
+                self.build_fullscreen_viewport_builder(),
+                false,
+            ),
             _ => self.build_fullscreen_viewport_builder(),
         }
     }
@@ -71488,6 +71543,296 @@ mod music_full_width_hud_tests {
                 assert!(app.fs_info_panel.locked);
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod standalone_taskbar_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct Backend {
+        saved: Option<(egui::ViewportId, egui::ViewportBuilder)>,
+        builders: Vec<egui::ViewportBuilder>,
+        commands: Vec<egui::ViewportCommand>,
+        recreations: usize,
+    }
+
+    fn renderer(ctx: &egui::Context) -> Rc<RefCell<Backend>> {
+        let backend = Rc::new(RefCell::new(Backend::default()));
+        let captured = backend.clone();
+        ctx.set_embed_viewports(false);
+        install_fs_navigator_input_tracking(ctx);
+        ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            {
+                let mut backend = captured.borrow_mut();
+                backend.builders.push(viewport.builder.clone());
+                if let Some((id, saved)) = &mut backend.saved {
+                    assert_eq!(*id, viewport.ids.this, "must reuse the same viewport");
+                    let (commands, recreate) = saved.patch(viewport.builder.clone());
+                    backend.commands.extend(commands);
+                    backend.recreations += usize::from(recreate);
+                } else {
+                    backend.saved = Some((viewport.ids.this, viewport.builder.clone()));
+                }
+            }
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    viewport_id: viewport.ids.this,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 480.0),
+                    )),
+                    viewports: [
+                        (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                        (
+                            viewport.ids.this,
+                            egui::ViewportInfo {
+                                parent: Some(egui::ViewportId::ROOT),
+                                focused: Some(true),
+                                ..Default::default()
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+                |ui| (viewport.viewport_ui_cb)(ui),
+            );
+            output.drop_without_applying_deltas();
+        });
+        backend
+    }
+
+    fn image_app(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        page_turn_submission_tests::install_ready_pages(&mut app, ctx, SpreadMode::Single);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.window_visible = true;
+        app.native_video_in_window_active = false;
+        assert!(app.main_hwnd.is_none());
+        assert!(app.fs_viewport_output.is_none());
+        app
+    }
+
+    fn collect_outer_commands(backend: &Rc<RefCell<Backend>>, output: egui::FullOutput) {
+        let mut backend = backend.borrow_mut();
+        let id = backend.saved.as_ref().expect("viewport was rendered").0;
+        // Child end_pass leaves commands queued until the outermost immediate pass ends.
+        backend
+            .commands
+            .extend(output.viewport_output[&id].commands.iter().cloned());
+        output.drop_without_applying_deltas();
+    }
+
+    fn still_frame(ctx: &egui::Context, app: &mut App, backend: &Rc<RefCell<Backend>>) {
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.render_fullscreen_viewport_with_outcome(ui);
+        });
+        collect_outer_commands(backend, output);
+    }
+
+    fn backdrop_frame(ctx: &egui::Context, app: &mut App, backend: &Rc<RefCell<Backend>>) {
+        // Enter the production cover renderer directly: no native player/GPU is needed
+        // to model the interval before the presenter's HWND becomes available.
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.show_native_video_black_backdrop(ui.ctx(), 0);
+        });
+        collect_outer_commands(backend, output);
+    }
+
+    #[test]
+    fn image_to_video_backdrop_two_frames_preserves_window() {
+        std::thread::spawn(|| {
+            let ctx = egui::Context::default();
+            let mut app = image_app(&ctx);
+            let backend = renderer(&ctx);
+            still_frame(&ctx, &mut app, &backend);
+            assert_eq!(backend.borrow().builders[0].taskbar, Some(true));
+            backend.borrow_mut().builders.clear();
+            backend.borrow_mut().commands.clear();
+            app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
+            backdrop_frame(&ctx, &mut app, &backend);
+            backdrop_frame(&ctx, &mut app, &backend);
+            let backend = backend.borrow();
+            assert!(backend.builders.len() >= 2);
+            assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
+            assert_eq!(
+                backend.recreations, 0,
+                "taskbar true -> false recreated a hidden HWND"
+            );
+            assert!(
+                !backend
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn fresh_video_backdrop_then_image_preserves_window() {
+        std::thread::spawn(|| {
+            let ctx = egui::Context::default();
+            let mut app = image_app(&ctx);
+            let backend = renderer(&ctx);
+            let image = app.items[0].clone();
+            app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
+            backdrop_frame(&ctx, &mut app, &backend);
+            {
+                let backend = backend.borrow();
+                assert_eq!(backend.builders[0].taskbar, Some(false));
+                assert_eq!(backend.builders[0].visible, Some(false));
+                assert!(
+                    backend
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+                );
+            }
+            backend.borrow_mut().builders.clear();
+            backend.borrow_mut().commands.clear();
+            app.items[0] = image;
+            still_frame(&ctx, &mut app, &backend);
+            let backend = backend.borrow();
+            assert!(!backend.builders.is_empty());
+            assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
+            assert_eq!(
+                backend.recreations, 0,
+                "taskbar false -> true recreated the backdrop HWND"
+            );
+            assert!(
+                !backend
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn inactive_and_hide_preserve_standalone_taskbar() {
+        std::thread::spawn(|| {
+            for from_video in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = image_app(&ctx);
+                let backend = renderer(&ctx);
+                if from_video {
+                    backdrop_frame(&ctx, &mut app, &backend);
+                } else {
+                    still_frame(&ctx, &mut app, &backend);
+                    assert_eq!(backend.borrow().builders[0].taskbar, Some(true));
+                    assert_eq!(backend.borrow().builders[0].visible, Some(false));
+                    assert!(
+                        backend
+                            .borrow()
+                            .commands
+                            .iter()
+                            .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+                    );
+                }
+                backend.borrow_mut().builders.clear();
+                backend.borrow_mut().commands.clear();
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let builder = app.build_inactive_fullscreen_viewport_builder(0);
+                    ui.ctx().show_viewport_immediate(
+                        app.fs_viewport_output.unwrap().viewport_id(),
+                        builder,
+                        |_, _| {},
+                    );
+                    app.hide_owned_viewport_output(ui.ctx(), "taskbar_test", false);
+                });
+                collect_outer_commands(&backend, output);
+                let backend = backend.borrow();
+                assert_eq!(backend.builders.len(), 2);
+                assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
+                assert_eq!(
+                    backend.recreations, 0,
+                    "inactive/hide must preserve either creation policy"
+                );
+                assert!(
+                    backend
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Visible(false)))
+                );
+                assert!(
+                    !backend
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+                );
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn image_backdrop_then_recreate_after_hide_wait_preserves_window() {
+        std::thread::spawn(|| {
+            let ctx = egui::Context::default();
+            let mut app = image_app(&ctx);
+            let backend = renderer(&ctx);
+            still_frame(&ctx, &mut app, &backend);
+            app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
+            backdrop_frame(&ctx, &mut app, &backend);
+            let output = app.fs_viewport_output.as_mut().unwrap();
+            let crate::app::ShownViewportOutput::Standalone {
+                recreate_after_hide,
+                ..
+            } = output
+            else {
+                panic!("expected Standalone backdrop");
+            };
+            *recreate_after_hide = true;
+            app.fullscreen_idx = None;
+            backend.borrow_mut().builders.clear();
+            backend.borrow_mut().commands.clear();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let builder = app.build_inactive_fullscreen_viewport_builder_with_source(
+                    0,
+                    "keep_alive_holdover",
+                );
+                ui.ctx().show_viewport_immediate(
+                    app.fs_viewport_output.unwrap().viewport_id(),
+                    builder,
+                    |_, _| {},
+                );
+            });
+            collect_outer_commands(&backend, output);
+            let backend = backend.borrow();
+            assert_eq!(backend.builders.len(), 1);
+            assert_eq!(
+                backend.recreations, 0,
+                "waiting before hide must not change the inherited taskbar=true"
+            );
+            assert_eq!(backend.builders[0].taskbar, None);
+            assert_eq!(backend.saved.as_ref().unwrap().1.taskbar, Some(true));
+            assert!(
+                !backend
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Visible(_)))
+            );
+            assert!(matches!(
+                app.fs_viewport_output,
+                Some(crate::app::ShownViewportOutput::Standalone {
+                    recreate_after_hide: true,
+                    ..
+                })
+            ));
+        })
+        .join()
+        .unwrap();
     }
 }
 
@@ -117071,6 +117416,7 @@ mod music_overflow_tests {
 
     fn chrome() -> MusicChromeViewState {
         MusicChromeViewState {
+            video_time_show_millis: false,
             title: "音楽の配色・長いタイトル.flac".to_owned(),
             position_secs: 30.0,
             duration_secs: 120.0,

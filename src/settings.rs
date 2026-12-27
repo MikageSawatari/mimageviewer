@@ -7327,6 +7327,8 @@ pub struct Settings {
     /// every consumer resolves them through `video_seek_seconds`.
     #[serde(default = "default_video_seek_small_secs")]
     pub video_seek_small_secs: u32,
+    #[serde(default)]
+    pub video_time_show_millis: bool,
     #[serde(default = "default_video_seek_medium_secs")]
     pub video_seek_medium_secs: u32,
     #[serde(default = "default_video_seek_large_secs")]
@@ -9684,6 +9686,7 @@ impl Default for Settings {
             video_playback_speed: default_video_playback_speed(),
             video_speed_cycle: default_video_speed_cycle(),
             video_seek_small_secs: default_video_seek_small_secs(),
+            video_time_show_millis: false,
             video_seek_medium_secs: default_video_seek_medium_secs(),
             video_seek_large_secs: default_video_seek_large_secs(),
             video_seek_thumbnail_tolerance_secs: default_video_seek_thumbnail_tolerance_secs(),
@@ -24244,6 +24247,31 @@ mod tests {
             drop(conn);
             reset_backup_state_for_test();
             assert_eq!(Settings::load().slideshow_order, SlideshowOrder::List);
+        }
+
+        #[test]
+        fn time_millis_1354_settings_kv_roundtrip_and_missing_default() {
+            assert!(!Settings::default().video_time_show_millis);
+            let missing: Settings = serde_json::from_str("{}").unwrap();
+            assert!(!missing.video_time_show_millis);
+
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let mut settings = Settings::default();
+            settings.video_time_show_millis = true;
+            settings.save();
+            reset_backup_state_for_test();
+            assert!(Settings::load().video_time_show_millis);
+
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key='video_time_show_millis'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            assert!(!Settings::load().video_time_show_millis);
         }
 
         #[test]

@@ -5812,6 +5812,52 @@ enum NativeVideoSecondaryPress {
 }
 
 #[cfg(windows)]
+use crate::native_context_menu::NativeContextMenuTicks as NativeVideoContextMenuTicks;
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeVideoPrimaryPressUse {
+    Idle,
+    CanceledMenu(NativeVideoContextMenuTicks),
+    Spent,
+}
+
+#[cfg(windows)]
+impl NativeVideoPrimaryPressUse {
+    fn is_spent(
+        &mut self,
+        press: &crate::video::native_window::NativeVideoMouseButtonEvent,
+    ) -> bool {
+        debug_assert!(
+            press.down && press.button == crate::video::native_window::NativeVideoMouseButton::Left
+        );
+        let spent = match *self {
+            Self::CanceledMenu(ticks) => {
+                let time = press.receipt.mouse_button_message_time;
+                let spent = time.is_some_and(|time| ticks.contains(time));
+                crate::logger::log(format!(
+                    "[native-video] menu dismiss press: time={} opened={} closed={} spent={spent}",
+                    time.map_or_else(|| "none".to_owned(), |time| time.to_string()),
+                    ticks.opened,
+                    ticks.closed,
+                ));
+                // An older queued press is ordinary input, but must not erase
+                // the interval needed by the later menu-closing press. Signed
+                // wrapping differences order nearby OS ticks across u32 wrap.
+                if !spent && time.is_some_and(|time| (time.wrapping_sub(ticks.opened) as i32) < 0) {
+                    return false;
+                }
+                spent
+            }
+            Self::Spent => press.double_click,
+            Self::Idle => false,
+        };
+        *self = if spent { Self::Spent } else { Self::Idle };
+        spent
+    }
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 enum NativeVideoPointerDown {
     PlaybackClick {
@@ -21899,10 +21945,8 @@ pub struct App {
     /// 暫定 transport 操作用で、drag と click を release 時に分ける。
     native_video_pointer_down: Option<NativeVideoPointerDown>,
     #[cfg(windows)]
-    /// Win32 context menu を動画上の左クリックで閉じたとき、その click sequence が
-    /// presenter の再生トグルへ遅延配送されるのを弾く。時刻は menu close 時に記録し、
-    /// 対応する left up または短い stale 上限で破棄する。
-    native_video_context_menu_dismiss_click_started_at: Option<std::time::Instant>,
+    /// The single owner of canceled-menu presses and their OS double-click continuation.
+    native_video_primary_press_use: NativeVideoPrimaryPressUse,
     #[cfg(windows)]
     /// Native presenter の右押下。長押し候補と左押下による取消の終端を所有し、
     /// egui の idle や ParkedLive 復帰をまたいでも native の右離しで終える。
@@ -24388,7 +24432,7 @@ impl App {
             #[cfg(windows)]
             native_video_pointer_down: None,
             #[cfg(windows)]
-            native_video_context_menu_dismiss_click_started_at: None,
+            native_video_primary_press_use: NativeVideoPrimaryPressUse::Idle,
             #[cfg(windows)]
             native_video_secondary_press_start: NativeVideoSecondaryPress::Idle,
             #[cfg(windows)]

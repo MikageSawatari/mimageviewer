@@ -5183,7 +5183,7 @@ impl App {
         self.native_video_front_last_raise = None;
         self.native_video_front_recover_after_external_foreground = false;
         self.native_video_pointer_down = None;
-        self.native_video_context_menu_dismiss_click_started_at = None;
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Idle;
         self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
         self.native_video_middle_press_start = None;
         self.native_video_last_move_client = None;
@@ -5909,7 +5909,6 @@ impl App {
             Ev::Window(WinEv::MouseButton(button))
                 if button.button == NativeVideoMouseButton::Left
                     && button.down == down
-                    && !button.double_click
         )
     }
 
@@ -6088,9 +6087,7 @@ impl App {
         let parked = self.native_video_parked_live_input_window_id;
         let eaten = matches!(event, WinEv::MouseActivationEaten(_));
         let left = match event {
-            WinEv::MouseButton(button)
-                if button.button == NativeVideoMouseButton::Left && !button.double_click =>
-            {
+            WinEv::MouseButton(button) if button.button == NativeVideoMouseButton::Left => {
                 Some(button.down)
             }
             _ => None,
@@ -6105,7 +6102,9 @@ impl App {
             let owner = parked
                 .map(RightDragOwner::DetachedWindow)
                 .unwrap_or(RightDragOwner::Root);
-            self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner);
+            if !self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner) {
+                self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
+            }
         }
         if let Some(window_id) = parked {
             if eaten {
@@ -6149,6 +6148,7 @@ impl App {
         {
             return false;
         }
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
         // Native release ownership survives egui idle and ParkedLive restoration.
         self.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
         if let Some(pending) = self
@@ -7750,7 +7750,6 @@ impl App {
             }
             crate::video::native_window::NativeVideoWindowEvent::MouseLeave => {
                 self.native_video_pointer_down = None;
-                self.native_video_context_menu_dismiss_click_started_at = None;
                 if matches!(
                     self.native_video_secondary_press_start,
                     NativeVideoSecondaryPress::Pending { .. }
@@ -10294,6 +10293,7 @@ impl App {
             });
         crate::video::NativeChromeSnapshot {
             policy: crate::video::NativeChromePolicy {
+                video_time_show_millis: self.settings.video_time_show_millis,
                 seekbar_wheel_reverse: self.settings.ring_shortcuts.seekbar_wheel_reverse,
                 seekbar_wheel_pixels: self.settings.ring_shortcuts.seekbar_wheel_pixels,
                 bars: self.native_bar_lock_state(),
@@ -12882,8 +12882,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn begin_native_video_context_menu_dismiss_click(&mut self) {
-        self.native_video_context_menu_dismiss_click_started_at = Some(std::time::Instant::now());
+    pub(crate) fn record_native_video_context_menu_ticks(
+        &mut self,
+        ticks: NativeVideoContextMenuTicks,
+    ) {
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::CanceledMenu(ticks);
     }
 
     #[cfg(windows)]
@@ -18180,7 +18183,6 @@ impl App {
             return None;
         }
         if event.button == NativeVideoMouseButton::Left
-            && !event.double_click
             && event.down
             && self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, right_drag_owner)
         {
@@ -18282,28 +18284,15 @@ impl App {
             // egui fallback menu の外側を動画上でクリックした場合。その click は menu を
             // 閉じるためだけの入力であり、背面 presenter の再生トグルへ渡さない。
             self.native_video_pointer_down = None;
-            self.native_video_context_menu_dismiss_click_started_at = None;
             if event.down {
+                self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
                 self.fs_context_menu_idx = None;
                 ctx.request_repaint();
             }
             return None;
         }
 
-        if let Some(started_at) = self.native_video_context_menu_dismiss_click_started_at {
-            // Win32 TrackPopupMenuEx を閉じたクリックは presenter の queue に遅れて届く。
-            // 500ms は click sequence の相関上限で、時間経過による挙動変更ではない。
-            if started_at.elapsed() <= std::time::Duration::from_millis(500) {
-                self.native_video_pointer_down = None;
-                if !event.down {
-                    self.native_video_context_menu_dismiss_click_started_at = None;
-                }
-                return None;
-            }
-            self.native_video_context_menu_dismiss_click_started_at = None;
-        }
-
-        if event.double_click {
+        if event.down && self.native_video_primary_press_use.is_spent(&event) {
             self.native_video_pointer_down = None;
             return None;
         }

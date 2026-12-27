@@ -10,14 +10,14 @@
 
 | 入口 | 場所 | 判定 |
 | --- | --- | --- |
-| native presenter (Windows の動画。フルスクリーン・窓の中・F12・複数ウィンドウ) | `src/app/native_video.rs` の `handle_native_video_mouse_button` 末尾。押下で `NativeVideoPointerDown::PlaybackClick` を記録し、離したとき 6 px 以内・500 ms 以内なら `handle_native_video_toggle_play_command` | VST3 の編集画面が見えている間 (`dsp_bridge.has_visible_editor()`)、右クリックメニュー表示中・閉じた直後、360 度・拡大のドラッグ中は除く。`event.double_click` (`WM_LBUTTONDBLCLK`) は捨てる |
+| native presenter (Windows の動画。フルスクリーン・窓の中・F12・複数ウィンドウ) | `src/app/native_video.rs` の `handle_native_video_mouse_button` 末尾。押下で `NativeVideoPointerDown::PlaybackClick` を記録し、離したとき 6 px 以内・500 ms 以内なら `handle_native_video_toggle_play_command` | VST3 の編集画面が見えている間 (`dsp_bridge.has_visible_editor()`)、右クリックメニュー表示中・閉じた直後、360 度・拡大のドラッグ中は除く。§1.1292 で `event.double_click` (`WM_LBUTTONDBLCLK`) も通常の押下と同じ扱いにそろえた |
 | egui の動画 (native presenter を使わない経路、動画→音声モードなど) | `src/ui_fullscreen.rs` の `plan_fs_canvas_click` の `is_video` 分岐が `FsCanvasClickAction::ToggleVideo`、`apply_fs_canvas_click` で `player.toggle_play()` | タイル表示中・左右 25% のパネル帯は除く |
 
 音楽の画面 (`GridItem::Audio` と動画→音声モード) は中央のタイムラインがクリックでシーク (`src/ui_music_timeline.rs`) で、操作バーの再生ボタン (`src/ui_music_panels.rs` の `MusicHudItem::Play`) は明示の操作。純粋な音声 (`GridItem::Audio`) の画面には背景のクリックで再生・停止する経路は無い。動画→音声モードは `FsFrameState.is_video` が true なので、egui の `ToggleVideo` に入る (Astra 設計レビュー 1・3 回目の確認。§4.1)。
 
 ### 1.2 報告の「間隔」
 
-待ち時間は無い。2 回目の速いクリックは `WM_LBUTTONDBLCLK` になり捨てられるので、「止めてすぐもう一度クリックで再生」が効かない (推測。報告者には未確認)。今回の設定で「クリックでは操作しない」を選べば関係しなくなるので、ダブルクリックの扱いは変えない。
+待ち時間は無い。§1.1147 当時は、2 回目の速いクリック (`WM_LBUTTONDBLCLK`) を捨てており、「止めてすぐもう一度クリックで再生」が効かない原因の候補だった (報告者には未確認)。§1.1147 では変えなかったが、§1.1292 で音楽の画面にそろえ、素早い 2 回目も 1 回のクリックとして数えるようにした。ダブルクリックは 2 回切り替わって元に戻る ([music-click-1211-plan.md](music-click-1211-plan.md) §3.4)。
 
 ### 1.3 報告の「アクティブ化のために再生される」(リリース済みの不具合)
 

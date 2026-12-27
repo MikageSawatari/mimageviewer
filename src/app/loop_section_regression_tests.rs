@@ -265,3 +265,54 @@ fn loop_section_1290_ab_repeat_keeps_raw_baseline_when_paused_at_b() {
         assert_eq!(player.position_secs(), 10.0, "{route:?}");
     }
 }
+
+#[test]
+fn frame_jump_1354_app_repeat_boundaries_match_ordinary_seek_after_play() {
+    // Each app holds the shared test environment until it is dropped, so the two
+    // moves run one after the other and only their results are compared.
+    let settle = |route, ab, target: f64, jump: bool| {
+        let (mut app, idx) = fixture(route, 15.0);
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_ab_repeat(ab);
+        player.set_last_displayed_pts_for_test(15.0);
+        let serial = player.current_seek_serial();
+        if jump {
+            player.complete_frame_jump_for_test(if target < 15.0 { -1 } else { 1 }, 30, target);
+        } else {
+            player.seek_paused(target);
+        }
+        assert_eq!(player.current_seek_serial(), serial + 1);
+        assert_eq!(player.user_seek_base_secs_for_test(), target);
+        land(&app, idx, target);
+        apply(&mut app, idx, route);
+        tick(&mut app, idx, route);
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+        player.set_frozen_position_for_test(target);
+        apply(&mut app, idx, route);
+        tick(&mut app, idx, route);
+        let player = app.fs_video_player(idx).unwrap();
+        (
+            player.loop_target_secs(),
+            player.ab_repeat(),
+            player.intent_playing(),
+            player.position_secs(),
+        )
+    };
+    for route in [Route::VideoBookmark, Route::VideoChapter] {
+        for ab in [
+            crate::video::AbRepeatState::Off,
+            crate::video::AbRepeatState::Active { a: 12.0, b: 18.0 },
+        ] {
+            for target in [6.0, 24.0] {
+                let jumped = settle(route, ab, target, true);
+                let ordinary = settle(route, ab, target, false);
+                let case = format!("{route:?} {ab:?} {target}");
+                assert_eq!(jumped.0, ordinary.0, "loop target: {case}");
+                assert_eq!(jumped.1, ordinary.1, "A-B repeat: {case}");
+                assert_eq!(jumped.2, ordinary.2, "play intent: {case}");
+                assert!((jumped.3 - ordinary.3).abs() < 0.01, "position: {case}");
+            }
+        }
+    }
+}

@@ -5763,6 +5763,14 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui.small("キー、リング、マウスジェスチャ、ゲームパッド、動画の左右タップで選んだ小・中・大シークに共通です。");
         });
         ui.add_space(8.0);
+        anchored(ui, state, "video/time-millis", |ui, state| {
+            ui.checkbox(
+                &mut state.settings.video_time_show_millis,
+                "再生時間を小数点以下 3 桁まで表示する",
+            );
+            ui.small("動画と音楽の再生位置に効きます。長さの表示は変わりません。");
+        });
+        ui.add_space(8.0);
         anchored(ui, state, "video/normal-wheel", |ui, state| {
             draw_video_normal_wheel_action_settings(ui, &mut state.settings);
         });
