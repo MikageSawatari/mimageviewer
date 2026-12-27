@@ -144,6 +144,18 @@ pub struct AudioOutputRequest {
 
 impl AudioOutputRequest {
     #[cfg(test)]
+    pub(super) fn selected_joinable_for_test(
+        wake: super::EngineEventSender,
+        selection: OutputSelection,
+    ) -> (Arc<Self>, std::thread::JoinHandle<()>) {
+        let service = AudioDeviceService::spawn();
+        let worker = service.worker_for_test.lock().unwrap().take().unwrap();
+        (
+            Self::with_selection(wake, false, service, selection),
+            worker,
+        )
+    }
+    #[cfg(test)]
     pub(super) fn isolated_for_test(wake: super::EngineEventSender) -> Arc<Self> {
         Self::with_service(wake, false, AudioDeviceService::spawn())
     }
@@ -456,6 +468,8 @@ enum Command {
     WarmUp(OpenJob, Duration),
 }
 pub struct AudioDeviceService {
+    #[cfg(test)]
+    worker_for_test: Mutex<Option<std::thread::JoinHandle<()>>>,
     // Production shares one service; isolated tests own their own notice history.
     notices: Mutex<std::collections::HashSet<(Option<String>, String)>>,
     tx: Sender<Command>,
@@ -669,6 +683,8 @@ impl AudioDeviceService {
             crate::logger::log("audio-device thread unavailable; using 48000 Hz");
         }
         Arc::new(Self {
+            #[cfg(test)]
+            worker_for_test: Mutex::new(spawned.ok()),
             notices: Mutex::new(Default::default()),
             tx,
             rate,
