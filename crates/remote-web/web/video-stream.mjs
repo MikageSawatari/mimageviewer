@@ -843,6 +843,10 @@ export async function resolveVideoPlaylist({
     onDecision(decision, detail);
     if (decision.kind === "generation_mismatch") {
       latestState = await fetchState(session, signal);
+      const stateAt = now();
+      if (playlistRecoveryRemainingMs(recoveryBudget, stateAt) <= 0) {
+        return playlistRecoveryExhausted(recoveryBudget, attempts, stateAt);
+      }
       const currentSession = Number(latestState?.session ?? session);
       const generation = Number(latestState?.generation);
       if (!Number.isFinite(currentSession) || !Number.isFinite(generation)) {
@@ -2450,13 +2454,14 @@ export class VideoStreamViewer {
           error?.code
         );
         if (decision.kind !== "waiting") throw error;
+        const remainingMs = budget
+          ? playlistRecoveryRemainingMs(budget, performance.now())
+          : Infinity;
+        if (remainingMs <= 0) return null;
         this.showNotice(decision.message, "waiting");
         const retryDelayMs = budget
           ? videoWaitingRetryDelayMs(error?.status, error?.code, decision.retryDelayMs)
           : decision.retryDelayMs;
-        const remainingMs = budget
-          ? playlistRecoveryRemainingMs(budget, performance.now())
-          : Infinity;
         await abortableDelay(Math.min(retryDelayMs, remainingMs), signal);
       }
     }
@@ -2476,6 +2481,18 @@ export class VideoStreamViewer {
       generation: null,
       url: "",
     });
+  }
+
+  async fetchGenerationState(operation) {
+    return this.requestWithWaiting(
+      () => this.apiJson(
+        "/api/video/state",
+        { session: this.session },
+        operation.signal
+      ),
+      () => operation.isCurrent(),
+      { signal: operation.signal, budget: operation.budget }
+    );
   }
 
   async performGenerationSwitch(operation) {
@@ -2500,15 +2517,7 @@ export class VideoStreamViewer {
       }
       let mediaState;
       try {
-        mediaState = await this.requestWithWaiting(
-          () => this.apiJson(
-            "/api/video/state",
-            { session: this.session },
-            operation.signal
-          ),
-          () => operation.isCurrent(),
-          { signal: operation.signal, budget: operation.budget }
-        );
+        mediaState = await this.fetchGenerationState(operation);
       } catch (error) {
         if (
           operation.isCurrent() &&
@@ -2600,11 +2609,7 @@ export class VideoStreamViewer {
         headers: { Accept: HLS_MIME },
         signal,
       }),
-      fetchState: (session, signal) => this.apiJson(
-        "/api/video/state",
-        { session },
-        signal
-      ),
+      fetchState: () => this.fetchGenerationState(operation),
       onDecision: (decision) => {
         if (operation.isCurrent() && decision.retry) {
           this.showNotice(decision.message, "waiting");

@@ -3288,3 +3288,110 @@ for (const failure of [
     assert.deepEqual(f.attachments, []);
   });
 }
+
+
+async function probeStateReadinessViewer(t, { failures = 1, holdPlaylist = false } = {}) {
+  const f = await stateReadinessViewer(t, { failures: 0 });
+  let stateFailures = 0;
+  let releasePlaylist;
+  const playlistGate = holdPlaylist ? new Promise((resolve) => { releasePlaylist = resolve; }) : null;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.signal.aborted, false);
+    if (String(url).startsWith("/api/video/state")) {
+      f.stateTimes.push(performance.now());
+      if (f.playlistUrls.length === 0) return jsonResponse(200, f.mediaState);
+      if (stateFailures++ < failures) return jsonResponse(503, { error: "stream_not_ready" });
+      return jsonResponse(200, { ...f.mediaState, generation: 3 });
+    }
+    f.playlistUrls.push(url);
+    if (url.includes("/2/")) {
+      if (playlistGate) await playlistGate;
+      return jsonResponse(409, { error: "stream_generation_mismatch" });
+    }
+    return new Response("#EXTM3U", { status: 200 });
+  });
+  return { ...f, releasePlaylist };
+}
+
+for (const failures of [1, 3]) {
+  test(`playlist mismatch state readiness retries ${failures} times without leaking an operational error`, async (t) => {
+    const f = await probeStateReadinessViewer(t, { failures });
+    const switching = f.start();
+    await f.flush();
+    for (let i = 0; i < failures; i++) {
+      assert.equal(f.viewer.noticeKind, "waiting");
+      assert.equal(f.viewer.notice.hidden, false);
+      assert.deepEqual(f.errors, []);
+      await f.advance(249);
+      assert.equal(f.stateTimes.length, i + 2);
+      await f.advance(1);
+    }
+    // The resolver retains its existing 409 playlist retry interval.
+    await f.advance(1000);
+    await switching;
+    await f.flush();
+    assert.deepEqual(f.stateTimes, [0, ...Array.from({ length: failures + 1 }, (_, i) => i * 250)]);
+    assert.deepEqual(f.playlistUrls, [
+      `/stream/${f.viewer.session}/2/index.m3u8`,
+      `/stream/${f.viewer.session}/3/index.m3u8`,
+    ]);
+    assert.deepEqual(f.attachments, [f.playlistUrls[1]]);
+    assert.ok(f.notices.every((notice) => notice[1] === "waiting"));
+    assert.equal(f.viewer.notice.hidden, true);
+    assert.deepEqual(f.errors, []);
+  });
+}
+
+test("two quality changes during playlist probing share state readiness recovery", async (t) => {
+  const f = await probeStateReadinessViewer(t, { holdPlaylist: true });
+  const first = f.start();
+  await f.flush();
+  const operation = f.viewer.generationSwitch.state.operation;
+  assert.equal(operation.target.generation, 2);
+  const second = f.viewer.setQuality("standard").catch((error) => f.viewer.showOperationalError(error));
+  await f.flush();
+  assert.equal(f.viewer.quality, "standard");
+  assert.strictEqual(f.viewer.generationSwitch.state.operation, operation);
+  f.releasePlaylist();
+  await f.flush();
+  assert.equal(f.viewer.noticeKind, "waiting");
+  assert.deepEqual(f.errors, []);
+  await f.advance(250);
+  await f.advance(1000);
+  await Promise.all([first, second]);
+  await f.flush();
+  assert.deepEqual(f.attachments, [`/stream/${f.viewer.session}/3/index.m3u8`]);
+  assert.equal(f.viewer.notice.hidden, true);
+  assert.deepEqual(f.errors, []);
+});
+
+test("playlist mismatch state readiness returns the existing failure when its wait exhausts the budget", async (t) => {
+  const f = await probeStateReadinessViewer(t, { failures: Infinity });
+  const switching = f.start();
+  await f.flush();
+  f.elapse(15000);
+  await f.advance(250);
+  await switching;
+  assert.deepEqual(f.stateTimes, [0, 0]);
+  assert.equal(f.viewer.noticeKind, "error");
+  assert.equal(f.viewer.notice.firstElementChild.textContent, "動画の再生を続けられませんでした。");
+  assert.deepEqual(f.attachments, []);
+  assert.deepEqual(f.errors, []);
+});
+
+test("requestWithWaiting returns immediately without a notice for a 503 received after budget expiry", async (t) => {
+  const f = await stateReadinessViewer(t, { failures: 0 });
+  const budget = { startedAtMs: 0, deadlineMs: 625, timeoutMs: 625 };
+  let settled = false;
+  const request = f.viewer.requestWithWaiting(async () => {
+    f.elapse(625);
+    throw Object.assign(new Error("late state"), { status: 503, code: "stream_not_ready" });
+  }, () => true, { signal: f.viewer.abortController.signal, budget }).then((result) => {
+    settled = true;
+    return result;
+  });
+  await f.flush();
+  assert.equal(settled, true, "must not schedule even a zero-delay wait after expiry");
+  assert.equal(await request, null);
+  assert.deepEqual(f.notices, []);
+});
