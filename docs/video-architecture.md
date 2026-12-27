@@ -2343,6 +2343,12 @@ IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以�
 失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
 service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
 共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
+**止める前に無音を流し切る (§1.1351)。** `AudioBuffer` は「最後に音を書いてから続いた無音」と「1 回で書いた最大量」を、`fill_output` の
+どの出口でも同じ lock の中で数える (書いた列が全部ゼロのときだけ足す)。`audio-device` スレッドは `Release` で、機器のバッファ + 50 ms の
+無音が書かれるまで `Condvar` で待ってから物理 stream を破棄する。共有・排他とも同じ経路で、足りていれば待たない。
+書き込みが来なくなれば必要量 + 500 ms で打ち切ってログに残す。待たないのは機器の喪失と service の停止だけで、閉じる途中に先に届く
+`Lost(DecodeEnded)` では待つ。旧 player を捨てる入口は `request.close()` に揃え、先に物理 stream だけを止める命令は持たない。
+設計: [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md)。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
 設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
@@ -4296,8 +4302,9 @@ clock に追従しているが (= pacing は 0)、audio は clock より数秒�
 
 ### `AudioOutput::drop` の pump join は UI thread をブロックしない
 
-`AudioOutput::drop` は (a) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、
-(b) cpal `Stream` を pause + drop、(c) pump thread を join、の 3 段で終了する。
+`AudioOutput::drop` は (a) 要求を `close()` して source を失効させ (以後の callback は無音だけを書く)、`audio-device` スレッドへ
+`Release` を送る、(b) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、(c) pump thread を join、の 3 段で終了する。
+物理 stream は service が無音を流し切ってから破棄する (§1.1351)。UI はその待ちに関わらない。
 
 (c) を **同期 join** で行うと、pump 自身が back-pressure deadlock (decoder/engine
 side の停滞で `audio_tx` を drain できず、demux も詰まる連鎖) に陥っていた場合に
@@ -4316,13 +4323,13 @@ if let Some(p) = self.pump.take() {
 ```
 
 `NativeVideoOutput::drop` で先行採用していたパターンと揃える。万一 pump が exit
-できなくても join thread が park 状態で残るだけで UI には影響しない。pause + drop
-で cpal callback は確実に止まっているので音は二重再生されない。
+できなくても join thread が park 状態で残るだけで UI には影響しない。callback は (a) の失効の後は
+無音しか書かないので、流し切りの間に次の動画が始まっても旧い音は加わらない。
 
 ### audio buffer clear の atomic 整合性
 
-`AudioOutput::clear_buffer` は seek / Norm / fast-swap / shutdown で呼ばれる。
-clear 直後は **新しい audio frame が届くまで `audio_audible_pts` の旧値を残してはいけない**
+`AudioOutput::clear_buffer` は seek など、player を使い続けるときに呼ばれる。player を捨てる fast-swap / shutdown は
+`request.close()` による失効を使い、キューと残量は pump の終了処理が片付ける。どちらでも、音を捨てた直後は **新しい audio frame が届くまで `audio_audible_pts` の旧値を残してはいけない**
 (さもないと次の present が旧 audio_pts と新 video_pts を比較して偽の巨大 offset を
 出す)。`AudioDiagnostics::clear_audio_position()` で
 `audio_audible_pts_valid=false` / `audio_audible_pts=NaN` / `av_offset_ms=NaN` /
@@ -4526,7 +4533,7 @@ r4 を cargo fmt した 0100f5814 は、設計担当が関連 nextest 52 件成�
 | `underrun_begin` | pump (callback edge) | silence 出力開始 (active false → true) | `edge_wall_ns`, `edge_age_ms` |
 | `underrun_end` | pump (callback edge) | silence 出力終了 (active true → false) | `edge_wall_ns`, `edge_age_ms` |
 | `audio_pts_jump` | pump (callback edge) | `set_audio_pts` 大ジャンプ (\|requested\|>5ms or cap 乖離) | `requested_pts`, `prev_now`, `after_now`, `requested_delta_ms`, `applied_delta_ms`, `edge_wall_ns`, `edge_age_ms` |
-| `buffer_clear` | UI スレッド (`clear_audio_output_buffer`) | seek / fast-swap / shutdown 共通の汎用名。旧版では Norm でも発火していたが 2026-05-11 に削除 (= 5+ 秒 A/V offset バグの直接原因だったため) | `processed_secs_before`, `raw_pending_secs_before`, `audio_tx_queued_before`, `now_secs_at_clear` |
+| `buffer_clear` | UI スレッド (`clear_audio_output_buffer`) | player を使い続ける seek など共通の汎用名 (player を捨てる fast-swap / shutdown は失効で止め、この event は出ない。§1.1351)。旧版では Norm でも発火していたが 2026-05-11 に削除 (= 5+ 秒 A/V offset バグの直接原因だったため) | `processed_secs_before`, `raw_pending_secs_before`, `audio_tx_queued_before`, `now_secs_at_clear` |
 
 ### 音声途切れの診断追補 (dupe / 2026-09-09)
 
