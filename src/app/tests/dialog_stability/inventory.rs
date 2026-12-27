@@ -920,7 +920,7 @@ fn dialog_stability_inventory_matches_source() {
     // Only inventory declarations must be unique; source coverage is a set.
     assert_eq!(
         scanned.len(),
-        116,
+        114,
         "modal reason universe changed; review scope"
     );
 

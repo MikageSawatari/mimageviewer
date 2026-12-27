@@ -138,6 +138,10 @@ impl SettingsRestoreState {
         state
     }
 
+    pub(crate) fn operation_task_running(&self) -> bool {
+        self.operation_task_rx.is_some()
+    }
+
     fn blocks_parent(&self) -> bool {
         self.preferences_transfer.is_some()
             || self.pending.is_some()
@@ -1869,7 +1873,7 @@ fn begin_operation_apply_backup(
     }
 }
 
-fn normalize_operation_bundle(
+pub(crate) fn normalize_operation_bundle(
     bundle: crate::operation_customize_share::OperationCustomizeBundle,
 ) -> Result<crate::operation_customize_share::ParsedImport, String> {
     crate::operation_customize_share::to_json(&bundle)
@@ -1923,8 +1927,9 @@ fn load_previous_operation_bundle(
     }
     let label = previous.label();
     settings_restore::load_operation_customize(&crate::data_dir::get(), &previous)
-        .map(|bundle| (label, bundle))
         .map_err(|error| format!("前世代を読み込めませんでした: {error}"))
+        .and_then(normalize_operation_bundle)
+        .map(|parsed| (label, parsed.bundle))
 }
 
 fn draw_operation_modal_scroll_body(
@@ -2094,6 +2099,119 @@ fn format_relative_time(mtime: SystemTime, now: SystemTime) -> String {
 mod tests {
     use super::*;
     use crate::keymap::KeyBindingOverride;
+
+    #[test]
+    fn operation_screen_processing_rejects_open_once_and_reopens_after_apply_or_close() {
+        const MESSAGE: &str = "操作の設定を処理しています。終わってから開いてください";
+        for complete in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::ime_focus::install_ime_input_policy(&ctx);
+            let mut imported =
+                crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+                    &app.settings,
+                );
+            imported.gamepad_enabled = !app.settings.gamepad_enabled;
+            let original = app.settings.gamepad_enabled;
+            let (send, receive) = std::sync::mpsc::channel();
+            app.settings_restore_state.operation_task_rx = Some(receive);
+            app.show_settings_restore = true;
+            app.show_operation_customize = true;
+            assert!(app.operation_customize_state.is_none());
+            let frame = |app: &mut App, events: Vec<egui::Event>| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400.0, 900.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.update_ime_state(ui.ctx());
+                        app.show_operation_customize_dialog(ui.ctx());
+                        app.show_settings_restore_dialog(ui.ctx());
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            frame(&mut app, vec![]);
+            assert!(!app.show_operation_customize);
+            assert!(app.operation_customize_state.is_none());
+            assert!(app.settings_restore_state.operation_task_running());
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            let warnings: Vec<_> = app
+                .feedback_toasts_for_test
+                .iter()
+                .filter(|(text, _)| text == MESSAGE)
+                .collect();
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].1, crate::feedback::FeedbackKind::Warning);
+            let prepared = OperationTaskResult::PreparedApply {
+                kind: OperationApplyKind::Import {
+                    source_label: "prepared fixture".into(),
+                },
+                bundle: imported.clone(),
+                result: Ok(app.tmp.path().join("prepared-operation-backup.db")),
+            };
+            if complete {
+                assert!(send.send(prepared).is_ok());
+                frame(&mut app, vec![]);
+                assert!(!app.settings_restore_state.operation_task_running());
+                assert_eq!(app.settings.gamepad_enabled, imported.gamepad_enabled);
+                assert!(app.operation_customize_state.is_none());
+                assert!(!app.show_operation_customize);
+            } else {
+                frame(
+                    &mut app,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                assert!(!app.show_settings_restore);
+                assert!(!app.settings_restore_state.operation_task_running());
+                assert!(send.send(prepared).is_err());
+                assert_eq!(app.settings.gamepad_enabled, original);
+                frame(
+                    &mut app,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: false,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            app.show_operation_customize = true;
+            frame(&mut app, vec![]);
+            assert!(app.show_operation_customize);
+            let draft = app.operation_customize_state.as_ref().unwrap();
+            assert_eq!(
+                draft.settings.gamepad_enabled,
+                if complete {
+                    imported.gamepad_enabled
+                } else {
+                    original
+                }
+            );
+            assert_eq!(
+                app.feedback_toasts_for_test
+                    .iter()
+                    .filter(|(text, _)| text == MESSAGE)
+                    .count(),
+                1
+            );
+        }
+    }
 
     #[test]
     fn agent_operations_closed_restore_drops_import_worker_receiver_before_ai_commit() {

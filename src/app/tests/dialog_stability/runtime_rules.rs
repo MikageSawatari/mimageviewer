@@ -123,7 +123,7 @@ pub(super) fn report_row_families(
             family.prefix,
             family.reason
         );
-        if names.is_empty() {
+        if names.is_empty() && !family.may_be_absent {
             report.issue(
                 case.name,
                 screen,
@@ -259,7 +259,7 @@ pub(super) fn anchor_widget<'a>(
         .iter()
         .find(|widget| widget.role == role && widget.text == text)
         .or_else(|| {
-            // by_operation::draw appends key_status::description to the same logical row.
+            // screen::table adds conflict and assignment descriptions to the same logical row.
             snapshot.widgets.iter().find(|widget| {
                 role == accesskit::Role::Button
                     && widget.role == role
@@ -354,4 +354,20 @@ pub(super) fn position_owner_error(case: &Case, origins: &[(&str, &str)]) -> Opt
                 .any(|&(name, origin)| name == *owner && origin == case.origin)
         })
         .map(|owner| format!("unrelated position owner {owner}"))
+}
+
+// The App scenes below complement the screen-level geometry and ownership contracts.
+#[test]
+fn dialog_stability_operation_screen_modal_ownership() {
+    crate::ui_dialogs::preferences::operation_customize::screen::assert_dialog_ownership();
+}
+
+#[test]
+fn dialog_stability_operation_screen_layout_contract() {
+    crate::ui_dialogs::preferences::operation_customize::screen::layout_contract();
+}
+
+#[test]
+fn dialog_stability_operation_screen_input_contract() {
+    crate::ui_dialogs::preferences::operation_customize::screen::stage3_contract();
 }

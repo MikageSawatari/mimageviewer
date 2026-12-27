@@ -43,6 +43,30 @@ const fn exempt(
 // address field. Their separate adapters exercise its callers through App frames.
 const INPUT_TESTS: &[Entry] = &[
     tested(
+        "src/ui_dialogs/preferences/operation_customize/screen/action_pick.rs",
+        "&mut d.search",
+        1,
+        "typing_operation_screen_input_fields",
+    ),
+    tested(
+        "src/ui_dialogs/preferences/operation_customize/screen/table.rs",
+        "&mut state.filters.name",
+        1,
+        "typing_operation_screen_fields",
+    ),
+    tested(
+        "src/ui_dialogs/preferences/operation_customize/screen/table.rs",
+        "&mut state.filters.key",
+        1,
+        "typing_operation_screen_fields",
+    ),
+    tested(
+        "src/ui_dialogs/preferences/operation_customize/screen/key_pick.rs",
+        "k.text_mut()",
+        1,
+        "typing_operation_screen_fields",
+    ),
+    tested(
         "src/ui_dialogs/user_upscale_models.rs",
         "show_singleline(ui, name,",
         1,
@@ -105,6 +129,12 @@ const INPUT_TESTS: &[Entry] = &[
 ];
 
 const EXEMPTIONS: &[Entry] = &[
+    exempt(
+        "src/ui_dialogs/preferences/operation_customize/screen/tests_app.rs",
+        "add_singleline(ui, text, None",
+        1,
+        "Direct comparison field in operation_screen_app_text_entry_matches_a_direct_field_each_frame; not a product input",
+    ),
     exempt(
         "src/ui_dialogs/help_ask.rs",
         "show_singleline(ui, input,",
@@ -386,48 +416,6 @@ const EXEMPTIONS: &[Entry] = &[
         "&mut state.capture_output_dir_input",
         1,
         "設定画面のキャプチャ先",
-    ),
-    exempt(
-        "src/ui_dialogs/preferences/operation_customize/by_input.rs",
-        "&mut key_input",
-        1,
-        "操作カスタマイズのキー欄。キー名を解釈するだけで、割り当ては OK で確定する。写しを同じコマで戻すことは operation_customize/tests.rs の typing_operation_key_field_copy_matches_a_directly_bound_field で確かめる",
-    ),
-    exempt(
-        "src/ui_dialogs/preferences/operation_customize/tests.rs",
-        "add_singleline(ui, value, None",
-        1,
-        "写しの欄と比べるための、試験の中だけの欄",
-    ),
-    exempt(
-        "src/ui_dialogs/preferences/operation_customize/by_operation.rs",
-        "&mut state.operation_view.filters.command_filter",
-        1,
-        "操作カスタマイズの操作一覧フィルタ。画面内の一覧だけを絞り込む",
-    ),
-    exempt(
-        "src/ui_dialogs/preferences/operation_customize/by_operation.rs",
-        "&mut state.operation_view.filters.command_key_filter",
-        1,
-        "操作カスタマイズのキー名フィルタ。画面内の一覧だけを絞り込む",
-    ),
-    exempt(
-        "src/ui_dialogs/preferences/operation_customize/candidates.rs",
-        "&mut state.operation_view.filters.candidate_search",
-        2,
-        "操作カスタマイズの候補フィルタ。画面内の一覧だけを絞り込む",
-    ),
-    exempt(
-        "src/ui_dialogs/preferences/operation_customize/candidates.rs",
-        "&mut state.operation_view.filters.candidate_key_search",
-        1,
-        "操作カスタマイズの候補のキー名フィルタ。画面内の一覧だけを絞り込む",
-    ),
-    exempt(
-        "src/ui_dialogs/preferences/operation_customize/controls.rs",
-        "add_singleline(ui, input, None, |edit|",
-        1,
-        "操作カスタマイズのキー割り当て欄。キー名を解釈するだけで、割り当ては OK で確定する",
     ),
     exempt(
         "src/ui_dialogs/preferences/pages.rs",
@@ -994,5 +982,47 @@ fn typing_singleline_helpers_have_exactly_one_test_or_reason() {
             .iter()
             .map(|e| e.expected_occurrences)
             .sum::<usize>()
+    );
+}
+
+#[test]
+fn typing_operation_screen_fields() {
+    crate::ui_dialogs::preferences::operation_customize::screen::typing_fields();
+}
+
+#[test]
+fn typing_operation_screen_input_fields() {
+    crate::ui_dialogs::preferences::operation_customize::screen::typing_input_fields();
+}
+
+#[test]
+fn typing_operation_screen_inventory_names_every_current_input_once() {
+    let entries: Vec<_> = INPUT_TESTS
+        .iter()
+        .filter(|e| e.path.contains("/operation_customize/"))
+        .collect();
+    let actual: BTreeSet<_> = entries.iter().map(|e| (e.path, e.line_anchor)).collect();
+    let root = "src/ui_dialogs/preferences/operation_customize/screen/";
+    let expected: BTreeSet<_> = [
+        ("action_pick.rs", "&mut d.search"),
+        ("table.rs", "&mut state.filters.name"),
+        ("table.rs", "&mut state.filters.key"),
+        ("key_pick.rs", "k.text_mut()"),
+    ]
+    .into_iter()
+    .map(|(p, a)| (format!("{root}{p}"), a))
+    .collect();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        actual
+            .iter()
+            .map(|(p, a)| (p.to_string(), *a))
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.expected_occurrences == 1 && e.test.is_some())
     );
 }

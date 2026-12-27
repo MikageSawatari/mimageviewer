@@ -264,6 +264,17 @@ impl App {
         // End the RefCell borrow before handlers enter Shell message loops.
         let drops = std::mem::take(&mut self.main_drop.borrow_mut().drops);
         for request in drops {
+            if self.show_operation_customize
+                && matches!(
+                    &request,
+                    DropRequest::GridFiles(_) | DropRequest::FolderTransfer(_, _)
+                )
+            {
+                self.show_feedback_warning(
+                    "操作カスタマイズを閉じてから操作してください".to_owned(),
+                );
+                continue;
+            }
             match request {
                 DropRequest::GridInputBlocked(message) => {
                     if message == crate::filename_stack_ui::DETACHED_VIEWER_EDITING_GRID_NOTICE {

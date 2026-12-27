@@ -1812,8 +1812,11 @@ export class VideoStreamViewer {
     this.audioProcessing = videoAudioProcessingPresentation();
     this.lastAnnouncedAudioWarning = "";
     this.lastState = null;
-    this.timelineAnchor = { sourcePositionSecs: 0, mediaTimeSecs: 0 };
-    this.timelineAnchorGeneration = null;
+    this.timelineAnchor = {
+      session: null, generation: null,
+      sourcePositionSecs: 0, mediaTimeSecs: 0, pendingPositionSecs: 0,
+    };
+    this.attachedMedia = null;
     this.playbackControlState = videoPlaybackControlTransition(
       VideoPlaybackControlState.STOPPED,
       { type: "reset", playRequested: true }
@@ -2378,7 +2381,9 @@ export class VideoStreamViewer {
     this.generation = started.generation;
     this.audioTracks = Array.isArray(started.audio_tracks) ? started.audio_tracks : [];
     this.audioTrack = started.audio_track ?? null;
-    let playlistUrl = started.playlist;
+    let playlistTarget = {
+      session: this.session, generation: this.generation, url: started.playlist,
+    };
     this.duration = Math.max(0, Number(started.duration_secs) || 0);
     this.bufferTargetSecs = hlsBufferConfig(started.buffer_target_secs).maxBufferLength;
     this.encoder = String(started.encoder ?? "");
@@ -2388,15 +2393,18 @@ export class VideoStreamViewer {
     this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.seekInput.max = String(this.duration);
-    this.setTimelineAnchor(this.generation, Math.max(0, Number(started.source_origin_secs) || 0));
-    this.updateDiagnostics(started);
-    this.menu.setMediaState(this.menuState());
-
     const startSeekTarget = videoStartSeekTarget({
       requestedPositionSecs: positionSecs,
       sourceOriginSecs: started.source_origin_secs,
       durationSecs: this.duration,
     });
+    this.setTimelineAnchor(
+      this.generation,
+      Math.max(0, Number(started.source_origin_secs) || 0),
+      startSeekTarget ?? Math.max(0, Number(started.source_origin_secs) || 0)
+    );
+    this.updateDiagnostics(started);
+    this.menu.setMediaState(this.menuState());
     if (startSeekTarget !== null) {
       try {
         const sought = await this.requestWithWaiting(() => this.apiPostJson(
@@ -2404,9 +2412,15 @@ export class VideoStreamViewer {
           { session: this.session, position_secs: startSeekTarget },
           this.abortController.signal
         ));
-        this.generation = sought.generation;
-        playlistUrl = sought.playlist;
-        this.setTimelineAnchor(this.generation, startSeekTarget);
+        if (this.adoptSeekResponse(started.session, sought, startSeekTarget)) {
+          playlistTarget = {
+            session: this.session, generation: sought.generation, url: sought.playlist,
+          };
+        } else {
+          // Quality/state may already own a newer stream. Join that attachment
+          // before completing start's progress owner and playback restoration.
+          playlistTarget = this.generationSwitch.currentTarget();
+        }
       } catch (error) {
         if (error?.name === "AbortError" || this.destroyed) return;
         this.showOperationalError(error, "同じ位置から再開できませんでした");
@@ -2414,11 +2428,7 @@ export class VideoStreamViewer {
       }
     }
 
-    const attached = await this.switchGeneration({
-      session: this.session,
-      generation: this.generation,
-      url: playlistUrl,
-    });
+    const attached = playlistTarget && await this.switchGeneration(playlistTarget);
     if (!attached || this.destroyed) return;
     // This is the owner attested by the successful stream start, not the app's current
     // session at report time. Keep the previous owner until the new stream is attached.
@@ -2663,6 +2673,7 @@ export class VideoStreamViewer {
       this.beginPlaybackStartupWatch("native");
       this.video.src = url;
       this.video.load();
+      this.attachedMedia = { session: operation.target.session, generation: operation.target.generation };
       return true;
     }
 
@@ -2687,6 +2698,7 @@ export class VideoStreamViewer {
     this.beginPlaybackStartupWatch("hls_js");
     hls.loadSource(url);
     hls.attachMedia(this.video);
+    this.attachedMedia = { session: operation.target.session, generation: operation.target.generation };
     return true;
   }
 
@@ -2983,6 +2995,12 @@ export class VideoStreamViewer {
   }
 
   currentPosition() {
+    if (this.destroyed) return 0;
+    if (!this.attachedMedia ||
+        this.attachedMedia.session !== this.timelineAnchor.session ||
+        this.attachedMedia.generation !== this.timelineAnchor.generation) {
+      return this.timelineAnchor.pendingPositionSecs;
+    }
     return videoTimelinePosition({
       anchorSourcePositionSecs: this.timelineAnchor.sourcePositionSecs,
       anchorMediaTimeSecs: this.timelineAnchor.mediaTimeSecs,
@@ -3116,6 +3134,12 @@ export class VideoStreamViewer {
   }
 
   finishSeekPreviewForAttachedGeneration() {
+    // Both readiness events and a late seek response use the same media-state
+    // check. A fresh attachment has no frame yet; keep its cover until ready.
+    const ready = this.playRequested
+      ? this.video.readyState >= 3 && !this.video.paused && !this.awaitingUserActivation
+      : this.video.readyState >= 2;
+    if (!ready) return;
     const generation = this.generationSwitch.attachedTarget()?.generation;
     this.releaseSeekPreview(
       this.seekPreviewOwner.playbackGenerationStarted(generation)
@@ -3216,9 +3240,11 @@ export class VideoStreamViewer {
     }
     if (this.destroyed || this.pendingRemoteSeek !== pending) return;
     this.pendingRemoteSeek = null;
-    this.generation = sought.generation;
+    if (!this.adoptSeekResponse(pending.session, sought, plan.positionSecs)) {
+      this.cancelSeekPreview(request);
+      return;
+    }
     this.seekPreviewOwner.bindGeneration(request, sought.generation);
-    this.setTimelineAnchor(sought.generation, plan.positionSecs);
     try {
       const attached = await this.switchGeneration({
         session: this.session,
@@ -3226,7 +3252,10 @@ export class VideoStreamViewer {
         url: sought.playlist,
       });
       if (!attached) this.cancelSeekPreview(request);
-      else this.emitProgress();
+      else {
+        this.finishSeekPreviewForAttachedGeneration();
+        this.emitProgress();
+      }
     } catch (error) {
       this.cancelSeekPreview(request);
       throw error;
@@ -3343,9 +3372,20 @@ export class VideoStreamViewer {
     await this.refreshGeneration();
   }
 
-  setTimelineAnchor(generation, sourcePositionSecs) {
-    this.timelineAnchor = { sourcePositionSecs, mediaTimeSecs: 0 };
-    this.timelineAnchorGeneration = generation;
+  adoptSeekResponse(session, sought, positionSecs) {
+    if (session === this.session && Number(sought.generation) < Number(this.generation)) return false;
+    this.generation = sought.generation;
+    this.setTimelineAnchor(sought.generation, positionSecs);
+    return true;
+  }
+
+  setTimelineAnchor(generation, sourcePositionSecs, pendingPositionSecs = sourcePositionSecs) {
+    // Only the media identity decides whether its clock belongs to this anchor.
+    // Until it does, show the intended position even during start's internal seek.
+    this.timelineAnchor = {
+      session: this.session, generation,
+      sourcePositionSecs, mediaTimeSecs: 0, pendingPositionSecs,
+    };
     // A new generation starts at its origin, which is its first previous position.
     this.endPositionSample = { generation, positionSecs: sourcePositionSecs };
   }
@@ -3378,7 +3418,7 @@ export class VideoStreamViewer {
     this.seekInput.max = String(this.duration);
     if (
       shouldReanchorVideoTimeline({
-        anchoredGeneration: this.timelineAnchorGeneration,
+        anchoredGeneration: this.timelineAnchor.generation,
         stateGeneration: mediaState.generation,
       })
     ) {
@@ -4156,6 +4196,10 @@ export class VideoStreamViewer {
   }
 
   stopPlaylistPlayback() {
+    // Capture before destroy/load can reset currentTime. Never rewrite the origin:
+    // force reattachment of the same generation retains its original media mapping.
+    this.timelineAnchor.pendingPositionSecs = this.currentPosition();
+    this.attachedMedia = null;
     this.destroyHls();
     this.video.pause();
     this.video.removeAttribute("src");

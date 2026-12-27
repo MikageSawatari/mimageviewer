@@ -21,7 +21,6 @@ pub(super) const GEOMETRIES: [([u32; 2], f32); 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scene {
     Preferences,
-    Keyboard,
     Chrome,
     Thumbnails,
     ChromeOnly,
@@ -29,18 +28,12 @@ pub(super) enum Scene {
 }
 
 impl Scene {
-    pub(super) const ALL: [Self; 4] = [
-        Self::Preferences,
-        Self::Keyboard,
-        Self::Chrome,
-        Self::Thumbnails,
-    ];
+    pub(super) const ALL: [Self; 3] = [Self::Preferences, Self::Chrome, Self::Thumbnails];
     pub(super) const COMPONENTS: [Self; 2] = [Self::ChromeOnly, Self::ThumbnailsOnly];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Preferences => "preferences_tree_full",
-            Self::Keyboard => "keyboard_full",
             Self::Chrome => "menu_toolbar_full",
             Self::Thumbnails => "thumbnails_full",
             Self::ChromeOnly => "menu_toolbar_only",
@@ -51,22 +44,14 @@ impl Scene {
     fn paints_chrome(self) -> bool {
         match self {
             Self::ThumbnailsOnly => false,
-            Self::Preferences
-            | Self::Keyboard
-            | Self::Chrome
-            | Self::Thumbnails
-            | Self::ChromeOnly => true,
+            Self::Preferences | Self::Chrome | Self::Thumbnails | Self::ChromeOnly => true,
         }
     }
 
     fn paints_grid(self) -> bool {
         match self {
             Self::ChromeOnly => false,
-            Self::Preferences
-            | Self::Keyboard
-            | Self::Chrome
-            | Self::Thumbnails
-            | Self::ThumbnailsOnly => true,
+            Self::Preferences | Self::Chrome | Self::Thumbnails | Self::ThumbnailsOnly => true,
         }
     }
 }
@@ -133,7 +118,6 @@ impl Fixture {
         env.details_order = env.visible_indices.clone();
         env.image_metas = vec![Some((0, 64 * 48 * 4)); 96];
         env.show_preferences = scene == Scene::Preferences;
-        env.show_operation_customize = scene == Scene::Keyboard;
         env.ensure_book_list_loaded();
         let deadline = Instant::now() + Duration::from_secs(10);
         while env.book_op_pending.is_some() {
@@ -145,8 +129,7 @@ impl Fixture {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(env.book_shelf.snapshot.is_some());
-        let mut state = hover_perf::state(false);
-        state.operation_view.keyboard_diagram_open = scene == Scene::Keyboard;
+        let state = hover_perf::state();
         Self {
             env,
             state,
@@ -193,8 +176,8 @@ impl Fixture {
                 let (nav, changed) = self.env.render_menubar(ui);
                 assert!(nav.is_none() && !changed);
             }
-            if matches!(self.scene, Scene::Preferences | Scene::Keyboard) {
-                hover_perf::draw_809(ui.ctx(), &mut self.state, self.scene == Scene::Keyboard);
+            if self.scene == Scene::Preferences {
+                hover_perf::draw_809(ui.ctx(), &mut self.state);
             }
             if self.scene.paints_chrome() {
                 let (nav, address) = self.env.render_toolbar(ui);
@@ -267,14 +250,6 @@ impl Fixture {
                     .expect("preferences tree label visible");
                 rect.center() + egui::vec2(0.0, 55.0)
             }
-            Scene::Keyboard => {
-                let interactive = self.ctx.interactive_rects_last_pass();
-                let g = text_widget_rect(&shapes, &interactive, "G").expect("keyboard G visible");
-                let h = text_widget_rect(&shapes, &interactive, "H").expect("keyboard H visible");
-                // A circle about one narrow key can run almost entirely through
-                // gaps. Use the middle of two real caps in the main keyboard.
-                egui::pos2((g.center().x + h.center().x) * 0.5, g.center().y)
-            }
             // The circle can extend below the bars; hit evidence uses actual chrome bounds.
             Scene::Chrome | Scene::ChromeOnly => egui::pos2(180.0, 45.0),
             Scene::Thumbnails | Scene::ThumbnailsOnly => {
@@ -336,13 +311,8 @@ impl Fixture {
                 })
                 .map(|(i, r)| (format!("bar_control_{i}"), r))
                 .collect(),
-            Scene::Preferences | Scene::Keyboard => {
-                let labels: Vec<String> = if self.scene == Scene::Keyboard {
-                    (1..=24)
-                        .map(|n| format!("F{n}"))
-                        .chain(('A'..='Z').map(|c| c.to_string()))
-                        .collect()
-                } else {
+            Scene::Preferences => {
+                let labels: Vec<String> = {
                     super::TREE
                         .iter()
                         .map(|c| {

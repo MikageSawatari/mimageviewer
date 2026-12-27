@@ -1,21 +1,15 @@
 use super::*;
 use crate::assigned_route::{AssignmentInput, Unavailable};
-use std::sync::Arc;
-pub(crate) struct Cache {
-    screen: Screen,
-    input: AssignmentInput,
-    opened: &'static [Screen],
-    grouped: bool,
-    edit_common: bool,
-    rows: Arc<Vec<CachedRow>>,
-}
+
 pub(super) struct CachedRow {
     pub(super) action: RingActionId,
     pub(super) result: Result<String, Unavailable>,
     label: String,
+    #[cfg(test)]
     search: String,
     place: String,
     pub(super) accessible: String,
+    #[cfg(test)]
     category: &'static str,
     screen: Screen,
     equivalents: Vec<RingActionId>,
@@ -25,53 +19,6 @@ impl CachedRow {
         current.is_some_and(|a| self.equivalents.contains(a))
     }
 }
-/// Ordering belongs to the selected input and destination, not the settings revision.
-/// A changed current value moves only the marker until the destination changes.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct CandidateOrder {
-    target: model::CandidateTarget,
-    input: Input,
-    first: Option<RingActionId>,
-}
-pub(super) fn remember_target(
-    state: &mut PreferencesState,
-    target: model::CandidateTarget,
-    input: &Input,
-    current: Option<&RingActionId>,
-) {
-    if state
-        .operation_view
-        .candidate_order
-        .as_ref()
-        .is_some_and(|order| order.target == target && order.input == *input)
-    {
-        return;
-    }
-    let inherited = match target {
-        model::CandidateTarget::Screen(screen)
-            if screen.is_added()
-                && matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) =>
-        {
-            model::resolved(
-                &state.settings.ring_shortcuts,
-                screen,
-                input,
-                state.assignment_screens,
-            )
-            .source
-                != route::AssignmentSource::Screen
-        }
-        _ => false,
-    };
-    state.operation_view.candidate_order = Some(CandidateOrder {
-        target,
-        input: input.clone(),
-        first: current
-            .filter(|a| **a != RingActionId::None && !inherited)
-            .cloned(),
-    });
-}
-
 pub const CATEGORIES: &[&str] = &[
     "移動",
     "表示",
@@ -113,26 +60,33 @@ pub(super) fn category_width(ui: &egui::Ui) -> f32 {
 }
 pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
     let width = category_width(ui);
-    let combo = filter_slot(ui, width, |ui| {
-        egui::ComboBox::from_id_salt(id)
-            .width(width)
-            .truncate()
-            .selected_text(format!(
-                "分類: {}",
-                if value.is_empty() {
-                    "すべて"
-                } else {
-                    value.as_str()
-                }
-            ))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(value, String::new(), "すべて");
-                for &c in CATEGORIES {
-                    ui.selectable_value(value, c.into(), c);
-                }
-            })
-    })
-    .inner;
+    let combo = ui
+        .allocate_ui_with_layout(
+            egui::vec2(width, 32.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(egui::vec2(width, 32.0));
+                ui.set_max_width(width);
+                egui::ComboBox::from_id_salt(id)
+                    .width(width)
+                    .truncate()
+                    .selected_text(format!(
+                        "分類: {}",
+                        if value.is_empty() {
+                            "すべて"
+                        } else {
+                            value.as_str()
+                        }
+                    ))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(value, String::new(), "すべて");
+                        for &c in CATEGORIES {
+                            ui.selectable_value(value, c.into(), c);
+                        }
+                    })
+            },
+        )
+        .inner;
     crate::ui_helpers::set_accessibility_label_with(&combo.response, || {
         "分類で絞り込む".to_owned()
     });
@@ -164,10 +118,10 @@ pub fn inventory(
         ) {
             continue;
         }
-        let reason = r.selectable.map(|()| {
-            r.execution
-                .map(|r| r.condition.inline_message().to_owned())
-                .unwrap_or_else(|r| r.message())
+        let reason = r.selectable.and_then(|()| match r.execution {
+            Ok(execution) => Ok(execution.condition.inline_message().to_owned()),
+            Err(Unavailable::Unconnected) => Ok(String::new()),
+            Err(reason) => Err(reason),
         });
         result.push((action, reason));
     }
@@ -190,479 +144,8 @@ pub fn inventory(
     });
     result
 }
-pub fn draw(
-    ui: &mut egui::Ui,
-    state: &mut PreferencesState,
-    target: impl Into<model::CandidateTarget>,
-    input: &Input,
-    current: Option<&RingActionId>,
-    inherit: Option<String>,
-) -> Option<Option<RingActionId>> {
-    let target = target.into();
-    remember_target(state, target, input, current);
-    ui.push_id(
-        (
-            "assignment_candidates",
-            target.screen(),
-            target == model::CandidateTarget::Grouped,
-            target == model::CandidateTarget::EditCommon,
-            input.label(),
-        ),
-        |ui| draw_target(ui, state, target, input, current, inherit),
-    )
-    .inner
-}
-fn draw_target(
-    ui: &mut egui::Ui,
-    state: &mut PreferencesState,
-    target: model::CandidateTarget,
-    input: &Input,
-    current: Option<&RingActionId>,
-    inherit: Option<String>,
-) -> Option<Option<RingActionId>> {
-    let screen = target.screen();
-    let assignment_name = |screen, grouped, action: &str| {
-        if target == model::CandidateTarget::EditCommon {
-            format!("編集画面で共通に割り当てる: {action}")
-        } else {
-            self::assignment_name(screen, grouped, action)
-        }
-    };
-    let grouped = target == model::CandidateTarget::Grouped;
-    let edit_common = target == model::CandidateTarget::EditCommon;
-    let cached = state.operation_view.candidates.as_ref().filter(|c| {
-        c.screen == screen
-            && c.input == input.kind()
-            && c.opened == state.assignment_screens
-            && c.grouped == grouped
-            && c.edit_common == edit_common
-    });
-    let candidates = if let Some(c) = cached {
-        Arc::clone(&c.rows)
-    } else {
-        let rows = Arc::new(build_rows(target, input.kind(), state.assignment_screens));
-        state.operation_view.candidates = Some(Cache {
-            screen,
-            input: input.kind(),
-            opened: state.assignment_screens,
-            grouped,
-            edit_common,
-            rows: Arc::clone(&rows),
-        });
-        rows
-    };
-    ui.horizontal_wrapped(|ui| {
-        let response = filter_slot(ui, 190.0, |ui| {
-            crate::ime_focus::add_singleline(
-                ui,
-                &mut state.operation_view.filters.candidate_search,
-                None,
-                |edit| edit.desired_width(190.0).hint_text("操作の名前で検索"),
-            )
-        })
-        .inner;
-        access(&response, "割り当て候補を検索");
-        category_filter(
-            ui,
-            &mut state.operation_view.filters.candidate_category,
-            "assignment_candidate_category",
-        );
-        ui.menu_button("選べない操作と理由", |ui| {
-            let query = state
-                .operation_view
-                .filters
-                .candidate_search
-                .trim()
-                .to_lowercase();
-            let category_query = &state.operation_view.filters.candidate_category;
-            for row in candidates
-                .iter()
-                .filter(|row| row.result.is_err() && candidate_matches(row, &query, category_query))
-            {
-                if let Err(reason) = &row.result {
-                    ui.weak(format!("{}: {}", row.accessible, reason.message()));
-                }
-            }
-        });
-    });
-    let mut selected = None;
-    if let Some(label) = inherit {
-        if ui.button(format!("元の動作 ({label})")).clicked() {
-            selected = Some(None);
-        }
-    }
-    table_header_cells(
-        ui,
-        &[
-            Cell::new("操作", 0.54).inset(16.0),
-            Cell::new("分類", 0.24),
-            Cell::new("今のキー", 0.22),
-        ],
-    );
-    if target.allows(&RingActionId::None, input, state.assignment_screens) {
-        let registered = model::accepts_none(&state.settings.ring_shortcuts, target, input);
-        let response = ui
-            .add_enabled_ui(registered, |ui| {
-                candidate_row(
-                    ui,
-                    "none",
-                    current == Some(&RingActionId::None),
-                    &assignment_name(screen, grouped, "なし"),
-                    None,
-                    if current == Some(&RingActionId::None) {
-                        "今の設定: なし"
-                    } else {
-                        "なし"
-                    },
-                    "",
-                    "",
-                )
-            })
-            .inner;
-        if response.clicked() && registered {
-            selected = Some(Some(RingActionId::None));
-        }
-        response.on_disabled_hover_text(
-            "登録した行がない形には「なし」を設定できません。操作を選んで登録してください",
-        );
-    }
-    let keymap = state.command_keymap();
-    let query = state
-        .operation_view
-        .filters
-        .candidate_search
-        .trim()
-        .to_lowercase();
-    let category_query = &state.operation_view.filters.candidate_category;
-    let mut available: Vec<_> = candidates
-        .iter()
-        .filter(|row| {
-            row.action != RingActionId::None
-                && ((row.result.is_ok()
-                    && target.allows(&row.action, input, state.assignment_screens))
-                    || !query.is_empty())
-                && candidate_matches(row, &query, category_query)
-        })
-        .collect();
-    let first = state
-        .operation_view
-        .candidate_order
-        .as_ref()
-        .and_then(|order| order.first.as_ref());
-    available.sort_by_key(|row| !row.matches(first));
-    virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
-        for index in range {
-            let row = available[index];
-            let row_screen = row.screen;
-            let action = &row.action;
-            let result = &row.result;
-            let reason = result.as_ref().err().map(|r| r.message());
-            let condition = result
-                .as_ref()
-                .map(|s| s.as_str())
-                .unwrap_or_else(|_| reason.as_deref().unwrap_or_default());
-            let label = &row.label;
-            let label = if row.matches(current) {
-                format!("今の設定: {label}")
-            } else {
-                row.label.clone()
-            };
-            let keys = if grouped {
-                // The row stands for three screens, whose keys can differ.
-                let mut labels: Vec<String> = Vec::new();
-                for key in model::PRIMARY
-                    .iter()
-                    .filter_map(|&s| row_owner::key(action, s))
-                {
-                    for label in keymap.keymap.chord_labels(key) {
-                        if !labels.contains(&label) {
-                            labels.push(label);
-                        }
-                    }
-                }
-                labels.join(" / ")
-            } else {
-                row_owner::key(action, row_screen)
-                    .map(|k| keymap.keymap.chord_labels(k).join(" / "))
-                    .unwrap_or_default()
-            };
-            let place = row.place.as_str();
-            let condition = if (grouped && result.is_ok()) || condition.is_empty() {
-                place.to_owned()
-            } else if place.is_empty() {
-                condition.to_owned()
-            } else {
-                format!("{place} / {condition}")
-            };
-            let selectable =
-                result.is_ok() && target.allows(action, input, state.assignment_screens);
-            let response = ui
-                .add_enabled_ui(selectable, |ui| {
-                    candidate_row(
-                        ui,
-                        action.as_str(),
-                        row.matches(current),
-                        &assignment_name(screen, grouped, &row.accessible),
-                        (!condition.is_empty()).then_some(condition.as_str()),
-                        &label,
-                        row.category,
-                        &keys,
-                    )
-                })
-                .inner;
-            let clicked = response.clicked() && selectable;
-            let hover = if grouped {
-                model::PRIMARY
-                    .iter()
-                    .map(|&s| {
-                        let a = route::canonical(action.clone(), s, input.kind());
-                        let r =
-                            route::assigned_route(&a, s, input.kind(), state.assignment_screens);
-                        let detail = match r.selectable {
-                            Err(e) => e.message(),
-                            Ok(()) => r
-                                .execution
-                                .map(|r| r.condition.message().to_owned())
-                                .unwrap_or_else(|e| e.message()),
-                        };
-                        format!(
-                            "{}: {}",
-                            s.label(),
-                            if detail.is_empty() {
-                                "使えます"
-                            } else {
-                                &detail
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            } else {
-                format!("{} / {}", label, condition)
-            };
-            let tooltip = format!(
-                "{}\n{}",
-                hover,
-                controls::ring_action_detail_label(action, route::legacy_context(row_screen))
-            );
-            if selectable {
-                response.on_hover_text(tooltip);
-            } else {
-                response.on_disabled_hover_text(tooltip);
-            }
-            if clicked {
-                selected = Some(Some(action.clone()));
-            }
-        }
-    });
-    selected
-}
-
-pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyAction> {
-    ui.horizontal_wrapped(|ui| {
-        let response = filter_slot(ui, 190.0, |ui| {
-            crate::ime_focus::add_singleline(
-                ui,
-                &mut state.operation_view.filters.candidate_search,
-                None,
-                |e| e.desired_width(190.0).hint_text("操作の名前で検索"),
-            )
-        })
-        .inner;
-        access(&response, "キーに追加する操作を検索");
-        let key = crate::ime_focus::add_singleline(
-            ui,
-            &mut state.operation_view.filters.candidate_key_search,
-            None,
-            |e| e.desired_width(145.0).hint_text("今のキーで検索"),
-        );
-        access(&key, "候補を今のキーで検索");
-        if ui.button("候補の検索をクリア").clicked() {
-            state.operation_view.filters.candidate_search.clear();
-            state.operation_view.filters.candidate_key_search.clear();
-            state.operation_view.filters.candidate_category.clear();
-        }
-
-        category_filter(
-            ui,
-            &mut state.operation_view.filters.candidate_category,
-            "key_candidate_category",
-        );
-        let combo = egui::ComboBox::from_id_salt("key_candidate_context")
-            .selected_text(format!(
-                "場所: {}",
-                operation_keyboard_context_filter_label(
-                    state.operation_view.filters.candidate_context
-                )
-            ))
-            .show_ui(ui, |ui| {
-                for c in controls::key_assignment_context_filters() {
-                    ui.selectable_value(
-                        &mut state.operation_view.filters.candidate_context,
-                        c,
-                        operation_keyboard_context_filter_label(c),
-                    );
-                }
-            })
-            .response;
-        crate::ui_helpers::set_accessibility_label_with(&combo, || {
-            "キーを割り当てる場所".to_owned()
-        });
-    });
-    let cache = state.command_keymap();
-    let query = state
-        .operation_view
-        .filters
-        .candidate_search
-        .trim()
-        .to_lowercase();
-    let actions: Vec<_> = KeyAction::all()
-        .iter()
-        .copied()
-        .filter(|a| {
-            a.is_user_facing()
-                && (state
-                    .operation_view
-                    .filters
-                    .candidate_key_search
-                    .trim()
-                    .is_empty()
-                    || cache.keymap.chord_labels(*a).iter().any(|k| {
-                        k.to_lowercase().contains(
-                            &state
-                                .operation_view
-                                .filters
-                                .candidate_key_search
-                                .trim()
-                                .to_lowercase(),
-                        )
-                    }))
-                && operation_keyboard_context_filter_matches(
-                    state.operation_view.filters.candidate_context,
-                    a.context(),
-                )
-                && (state.operation_view.filters.candidate_category.is_empty()
-                    || a.assignment_category() == state.operation_view.filters.candidate_category)
-                && controls::command_matches_query(*a, &query)
-        })
-        .collect();
-    let mut selected = None;
-    table_header(ui, &[("操作", 0.54), ("分類", 0.24), ("今のキー", 0.22)]);
-    virtual_rows(ui, actions.len(), row_step(ui), |ui, range| {
-        for index in range {
-            let a = actions[index];
-            let label = row_owner::key_label(a);
-            let keys = cache.keymap.chord_labels(a).join(" / ");
-            let chord = crate::keymap::parse_chord_for_action(
-                KeyAction::GlobalOpenFolder,
-                &state.operation_view.key_input,
-            )
-            .ok()
-            .flatten();
-            let status = key_status::candidate_state(&cache.keymap, a, chord);
-            let suffix = format!(
-                "{}{}",
-                a.context().description(),
-                status
-                    .map(|s| format!(" / {}", s.label()))
-                    .unwrap_or_default()
-            );
-            let response = table_row(
-                ui,
-                ("key_candidate", a),
-                &format!(
-                    "キーに追加: {} / {}{}",
-                    a.context().description(),
-                    row_owner::key_label(a),
-                    status
-                        .map(|s| format!(" / {}", s.label()))
-                        .unwrap_or_default()
-                ),
-                false,
-                index % 2 == 1,
-                &[
-                    Cell::new(&label, 0.54).suffix(Some(&suffix)),
-                    Cell::new(a.assignment_category(), 0.24),
-                    Cell::new(&keys, 0.22),
-                ],
-            );
-            if response
-                .on_hover_text(format!(
-                    "{} / {}",
-                    a.description(),
-                    status.map_or("", |s| s.label())
-                ))
-                .clicked()
-                && status != Some(key_status::CandidateState::Assigned)
-            {
-                selected = Some(a);
-            }
-        }
-    });
-    selected
-}
 
 /// Virtual rows inside the owning pane's single ScrollArea.
-fn virtual_rows(
-    ui: &mut egui::Ui,
-    len: usize,
-    height: f32,
-    draw: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>),
-) {
-    let top = ui.cursor().min.y;
-    let start = (((ui.clip_rect().top() - top) / height).floor().max(0.0) as usize).min(len);
-    let end = (((ui.clip_rect().bottom() - top) / height).ceil().max(0.0) as usize + 1)
-        .min(len)
-        .max(start);
-    ui.add_space(start as f32 * height);
-    draw(ui, start..end);
-    ui.add_space((top + len as f32 * height - ui.cursor().min.y).max(0.0));
-}
-
-fn candidate_row(
-    ui: &mut egui::Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    selected: bool,
-    name: &str,
-    suffix: Option<&str>,
-    label: &str,
-    category: &str,
-    keys: &str,
-) -> egui::Response {
-    let response = table_row(
-        ui,
-        id,
-        name,
-        selected,
-        false,
-        &[
-            Cell::new(label, 0.54).suffix(suffix).inset(16.0),
-            Cell::new(category, 0.24),
-            Cell::new(keys, 0.22),
-        ],
-    );
-    let center = egui::pos2(response.rect.left() + 10.0, response.rect.center().y);
-    let color = if selected {
-        ui.visuals().selection.stroke.color
-    } else {
-        ui.visuals().text_color()
-    };
-    ui.painter()
-        .circle_stroke(center, 4.0, egui::Stroke::new(1.0, color));
-    if selected {
-        ui.painter().circle_filled(center, 2.0, color);
-    }
-    response
-}
-
-pub(super) fn assignment_name(screen: Screen, grouped: bool, action: impl AsRef<str>) -> String {
-    let action = action.as_ref();
-    if grouped {
-        format!("まとめて割り当てる: {action}")
-    } else {
-        format!("{}に割り当てる: {action}", screen.label())
-    }
-}
 
 pub(super) fn build_rows(
     target: model::CandidateTarget,
@@ -677,19 +160,10 @@ pub(super) fn build_rows(
         let legacy = RingActionId::available_for_right_drag_context(RightDragContext::EditMode);
         values.retain(|(a, _)| legacy.contains(a));
         for (a, result) in &mut values {
-            if result.is_ok() {
-                let r = route::inherited_route(
-                    a,
-                    Screen::Erase,
-                    route::AssignmentInput::Gesture,
-                    opened,
-                );
-                if let Err(reason) = r.execution {
-                    if reason != Unavailable::Unconnected {
-                        *result = Ok(reason.message());
-                    }
-                }
-            }
+            *result = match row_owner::common_execution(a, input, opened) {
+                Err(Unavailable::Unconnected) => Ok(String::new()),
+                result => result,
+            };
         }
     }
     if grouped {
@@ -718,9 +192,13 @@ fn cache_rows(
         .map(|(action, result)| {
             let screen = row_owner::label_screen(&action, target, input, opened);
             let label = row_owner::label(&action, screen);
+            #[cfg(test)]
             let owner = row_owner::key(&action, screen);
+            #[cfg(test)]
             let alias = owner.map(|k| k.menu_search_alias()).unwrap_or("");
+            #[cfg(test)]
             let description = owner.map(KeyAction::description).unwrap_or("");
+            #[cfg(test)]
             let search = format!(
                 "{} {} {} {}",
                 label,
@@ -729,6 +207,7 @@ fn cache_rows(
                 description
             )
             .to_lowercase();
+            #[cfg(test)]
             let category = category(&action, screen);
             CachedRow {
                 equivalents: vec![action.clone()],
@@ -737,8 +216,10 @@ fn cache_rows(
                 result,
                 accessible: label.clone(),
                 label,
+                #[cfg(test)]
                 search,
                 place: String::new(),
+                #[cfg(test)]
                 category,
             }
         })
@@ -762,93 +243,9 @@ fn cache_rows(
     }
     rows
 }
+#[cfg(test)]
 fn candidate_matches(row: &CachedRow, query: &str, category_query: &str) -> bool {
     row.search.contains(query) && (category_query.is_empty() || row.category == category_query)
-}
-
-#[cfg(test)]
-mod order_tests {
-    use super::*;
-
-    #[test]
-    fn order_tracks_full_destinations_and_keeps_none_mixed_and_inherited_values_unpromoted() {
-        let mut s = PreferencesState::for_commit(
-            &Settings::default(),
-            #[cfg(windows)]
-            &[],
-        );
-        s.assignment_screens = route::NEW_ASSIGNMENT_SCREENS;
-        for input in [
-            Input::Button(MouseButtonSlot::Back),
-            Input::Button(MouseButtonSlot::Middle),
-            Input::Ring(RingDirection::Up),
-            Input::Ring(RingDirection::Down),
-            Input::Gesture(vec![MouseGestureDirection::Up]),
-            Input::Gesture(vec![MouseGestureDirection::Down]),
-            Input::EditCommon(vec![MouseGestureDirection::Up]),
-            Input::EditCommon(vec![MouseGestureDirection::Down]),
-        ] {
-            let target = if matches!(input, Input::EditCommon(_)) {
-                model::CandidateTarget::EditCommon
-            } else {
-                Screen::Grid.into()
-            };
-            remember_target(&mut s, target, &input, Some(&RingActionId::MinimizeWindow));
-            remember_target(&mut s, target, &input, Some(&RingActionId::ToggleMaximize));
-            let order = s.operation_view.candidate_order.as_ref().unwrap();
-            assert_eq!(order.target, target);
-            assert_eq!(order.input, input);
-            assert_eq!(order.first, Some(RingActionId::MinimizeWindow));
-        }
-        for (input, current) in [
-            (Input::Button(MouseButtonSlot::Back), None),
-            (
-                Input::Button(MouseButtonSlot::Middle),
-                Some(&RingActionId::None),
-            ),
-        ] {
-            remember_target(&mut s, model::CandidateTarget::Grouped, &input, current);
-            remember_target(
-                &mut s,
-                model::CandidateTarget::Grouped,
-                &input,
-                Some(&RingActionId::MinimizeWindow),
-            );
-            assert_eq!(
-                s.operation_view.candidate_order.as_ref().unwrap().first,
-                None
-            );
-        }
-        for input in [
-            Input::Button(MouseButtonSlot::Middle),
-            Input::Gesture(vec![MouseGestureDirection::Up]),
-        ] {
-            let target = model::CandidateTarget::Screen(Screen::Crop);
-            remember_target(&mut s, target, &input, Some(&RingActionId::ImageCopyPath));
-            assert_eq!(
-                s.operation_view.candidate_order.as_ref().unwrap().first,
-                None
-            );
-            model::write(
-                &mut s.settings.ring_shortcuts,
-                Screen::Crop,
-                &input,
-                Some(RingActionId::ImageCopyPath),
-            );
-            s.refresh_operation_revision();
-            remember_target(&mut s, target, &input, Some(&RingActionId::ImageCopyPath));
-            assert_eq!(
-                s.operation_view.candidate_order.as_ref().unwrap().first,
-                None
-            );
-            remember_target(&mut s, model::CandidateTarget::Grouped, &input, None);
-            remember_target(&mut s, target, &input, Some(&RingActionId::ImageCopyPath));
-            assert_eq!(
-                s.operation_view.candidate_order.as_ref().unwrap().first,
-                Some(RingActionId::ImageCopyPath)
-            );
-        }
-    }
 }
 
 #[cfg(test)]

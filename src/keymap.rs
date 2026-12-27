@@ -1180,7 +1180,7 @@ impl Chord {
         }
     }
 
-    const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
+    pub(crate) const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
         match self {
             Self::Key {
                 ctrl, shift, alt, ..
@@ -13241,7 +13241,9 @@ fn parse_setting_chords(
                     ));
                     continue;
                 }
-                chords.push(chord);
+                if !chords.contains(&chord) {
+                    chords.push(chord);
+                }
             }
             Err(msg) => warnings.push(format!(
                 "settings: '{}'.{} ignored: {}",
@@ -22658,4 +22660,326 @@ mod d2_context_command_tests {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
+}
+
+/// Numbered operation families used only by the customization UI.
+pub struct OperationFamily {
+    pub title: &'static str,
+    pub actions: &'static [KeyAction],
+}
+pub const OPERATION_FAMILIES: &[OperationFamily] = &[
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::ScriptSlot1,
+            KeyAction::ScriptSlot2,
+            KeyAction::ScriptSlot3,
+            KeyAction::ScriptSlot4,
+            KeyAction::ScriptSlot5,
+            KeyAction::ScriptSlot6,
+            KeyAction::ScriptSlot7,
+            KeyAction::ScriptSlot8,
+            KeyAction::ScriptSlot9,
+            KeyAction::ScriptSlot10,
+            KeyAction::ScriptSlot11,
+            KeyAction::ScriptSlot12,
+            KeyAction::ScriptSlot13,
+            KeyAction::ScriptSlot14,
+            KeyAction::ScriptSlot15,
+            KeyAction::ScriptSlot16,
+            KeyAction::ScriptSlot17,
+            KeyAction::ScriptSlot18,
+            KeyAction::ScriptSlot19,
+            KeyAction::ScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::GridScriptSlot1,
+            KeyAction::GridScriptSlot2,
+            KeyAction::GridScriptSlot3,
+            KeyAction::GridScriptSlot4,
+            KeyAction::GridScriptSlot5,
+            KeyAction::GridScriptSlot6,
+            KeyAction::GridScriptSlot7,
+            KeyAction::GridScriptSlot8,
+            KeyAction::GridScriptSlot9,
+            KeyAction::GridScriptSlot10,
+            KeyAction::GridScriptSlot11,
+            KeyAction::GridScriptSlot12,
+            KeyAction::GridScriptSlot13,
+            KeyAction::GridScriptSlot14,
+            KeyAction::GridScriptSlot15,
+            KeyAction::GridScriptSlot16,
+            KeyAction::GridScriptSlot17,
+            KeyAction::GridScriptSlot18,
+            KeyAction::GridScriptSlot19,
+            KeyAction::GridScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::FsImageScriptSlot1,
+            KeyAction::FsImageScriptSlot2,
+            KeyAction::FsImageScriptSlot3,
+            KeyAction::FsImageScriptSlot4,
+            KeyAction::FsImageScriptSlot5,
+            KeyAction::FsImageScriptSlot6,
+            KeyAction::FsImageScriptSlot7,
+            KeyAction::FsImageScriptSlot8,
+            KeyAction::FsImageScriptSlot9,
+            KeyAction::FsImageScriptSlot10,
+            KeyAction::FsImageScriptSlot11,
+            KeyAction::FsImageScriptSlot12,
+            KeyAction::FsImageScriptSlot13,
+            KeyAction::FsImageScriptSlot14,
+            KeyAction::FsImageScriptSlot15,
+            KeyAction::FsImageScriptSlot16,
+            KeyAction::FsImageScriptSlot17,
+            KeyAction::FsImageScriptSlot18,
+            KeyAction::FsImageScriptSlot19,
+            KeyAction::FsImageScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "スクリプト操作 1〜20",
+        actions: &[
+            KeyAction::FsVideoScriptSlot1,
+            KeyAction::FsVideoScriptSlot2,
+            KeyAction::FsVideoScriptSlot3,
+            KeyAction::FsVideoScriptSlot4,
+            KeyAction::FsVideoScriptSlot5,
+            KeyAction::FsVideoScriptSlot6,
+            KeyAction::FsVideoScriptSlot7,
+            KeyAction::FsVideoScriptSlot8,
+            KeyAction::FsVideoScriptSlot9,
+            KeyAction::FsVideoScriptSlot10,
+            KeyAction::FsVideoScriptSlot11,
+            KeyAction::FsVideoScriptSlot12,
+            KeyAction::FsVideoScriptSlot13,
+            KeyAction::FsVideoScriptSlot14,
+            KeyAction::FsVideoScriptSlot15,
+            KeyAction::FsVideoScriptSlot16,
+            KeyAction::FsVideoScriptSlot17,
+            KeyAction::FsVideoScriptSlot18,
+            KeyAction::FsVideoScriptSlot19,
+            KeyAction::FsVideoScriptSlot20,
+        ],
+    },
+    OperationFamily {
+        title: "お気に入り 1〜20 を開く",
+        actions: &[
+            KeyAction::GridOpenFavorite1,
+            KeyAction::GridOpenFavorite2,
+            KeyAction::GridOpenFavorite3,
+            KeyAction::GridOpenFavorite4,
+            KeyAction::GridOpenFavorite5,
+            KeyAction::GridOpenFavorite6,
+            KeyAction::GridOpenFavorite7,
+            KeyAction::GridOpenFavorite8,
+            KeyAction::GridOpenFavorite9,
+            KeyAction::GridOpenFavorite10,
+            KeyAction::GridOpenFavorite11,
+            KeyAction::GridOpenFavorite12,
+            KeyAction::GridOpenFavorite13,
+            KeyAction::GridOpenFavorite14,
+            KeyAction::GridOpenFavorite15,
+            KeyAction::GridOpenFavorite16,
+            KeyAction::GridOpenFavorite17,
+            KeyAction::GridOpenFavorite18,
+            KeyAction::GridOpenFavorite19,
+            KeyAction::GridOpenFavorite20,
+        ],
+    },
+    OperationFamily {
+        title: "本 1〜20 を開く",
+        actions: &[
+            KeyAction::GridOpenBook1,
+            KeyAction::GridOpenBook2,
+            KeyAction::GridOpenBook3,
+            KeyAction::GridOpenBook4,
+            KeyAction::GridOpenBook5,
+            KeyAction::GridOpenBook6,
+            KeyAction::GridOpenBook7,
+            KeyAction::GridOpenBook8,
+            KeyAction::GridOpenBook9,
+            KeyAction::GridOpenBook10,
+            KeyAction::GridOpenBook11,
+            KeyAction::GridOpenBook12,
+            KeyAction::GridOpenBook13,
+            KeyAction::GridOpenBook14,
+            KeyAction::GridOpenBook15,
+            KeyAction::GridOpenBook16,
+            KeyAction::GridOpenBook17,
+            KeyAction::GridOpenBook18,
+            KeyAction::GridOpenBook19,
+            KeyAction::GridOpenBook20,
+        ],
+    },
+    OperationFamily {
+        title: "コレクション 1〜20 を開く",
+        actions: &[
+            KeyAction::GridOpenCollection1,
+            KeyAction::GridOpenCollection2,
+            KeyAction::GridOpenCollection3,
+            KeyAction::GridOpenCollection4,
+            KeyAction::GridOpenCollection5,
+            KeyAction::GridOpenCollection6,
+            KeyAction::GridOpenCollection7,
+            KeyAction::GridOpenCollection8,
+            KeyAction::GridOpenCollection9,
+            KeyAction::GridOpenCollection10,
+            KeyAction::GridOpenCollection11,
+            KeyAction::GridOpenCollection12,
+            KeyAction::GridOpenCollection13,
+            KeyAction::GridOpenCollection14,
+            KeyAction::GridOpenCollection15,
+            KeyAction::GridOpenCollection16,
+            KeyAction::GridOpenCollection17,
+            KeyAction::GridOpenCollection18,
+            KeyAction::GridOpenCollection19,
+            KeyAction::GridOpenCollection20,
+        ],
+    },
+    OperationFamily {
+        title: "ピン留めタグ 1〜20 を切り替える",
+        actions: &[
+            KeyAction::GridTogglePinnedTag1,
+            KeyAction::GridTogglePinnedTag2,
+            KeyAction::GridTogglePinnedTag3,
+            KeyAction::GridTogglePinnedTag4,
+            KeyAction::GridTogglePinnedTag5,
+            KeyAction::GridTogglePinnedTag6,
+            KeyAction::GridTogglePinnedTag7,
+            KeyAction::GridTogglePinnedTag8,
+            KeyAction::GridTogglePinnedTag9,
+            KeyAction::GridTogglePinnedTag10,
+            KeyAction::GridTogglePinnedTag11,
+            KeyAction::GridTogglePinnedTag12,
+            KeyAction::GridTogglePinnedTag13,
+            KeyAction::GridTogglePinnedTag14,
+            KeyAction::GridTogglePinnedTag15,
+            KeyAction::GridTogglePinnedTag16,
+            KeyAction::GridTogglePinnedTag17,
+            KeyAction::GridTogglePinnedTag18,
+            KeyAction::GridTogglePinnedTag19,
+            KeyAction::GridTogglePinnedTag20,
+        ],
+    },
+    OperationFamily {
+        title: "サムネイル列数を 1〜20 列にする",
+        actions: &[
+            KeyAction::GridColumnCount1,
+            KeyAction::GridColumnCount2,
+            KeyAction::GridColumnCount3,
+            KeyAction::GridColumnCount4,
+            KeyAction::GridColumnCount5,
+            KeyAction::GridColumnCount6,
+            KeyAction::GridColumnCount7,
+            KeyAction::GridColumnCount8,
+            KeyAction::GridColumnCount9,
+            KeyAction::GridColumnCount10,
+            KeyAction::GridColumnCount11,
+            KeyAction::GridColumnCount12,
+            KeyAction::GridColumnCount13,
+            KeyAction::GridColumnCount14,
+            KeyAction::GridColumnCount15,
+            KeyAction::GridColumnCount16,
+            KeyAction::GridColumnCount17,
+            KeyAction::GridColumnCount18,
+            KeyAction::GridColumnCount19,
+            KeyAction::GridColumnCount20,
+        ],
+    },
+    OperationFamily {
+        title: "外部ツール 1〜10 を実行する",
+        actions: &[
+            KeyAction::ExternalTool1,
+            KeyAction::ExternalTool2,
+            KeyAction::ExternalTool3,
+            KeyAction::ExternalTool4,
+            KeyAction::ExternalTool5,
+            KeyAction::ExternalTool6,
+            KeyAction::ExternalTool7,
+            KeyAction::ExternalTool8,
+            KeyAction::ExternalTool9,
+            KeyAction::ExternalTool10,
+        ],
+    },
+    OperationFamily {
+        title: "補正プリセットスロット 1〜10 を適用する",
+        actions: &[
+            KeyAction::GridAdjustSlot1,
+            KeyAction::GridAdjustSlot2,
+            KeyAction::GridAdjustSlot3,
+            KeyAction::GridAdjustSlot4,
+            KeyAction::GridAdjustSlot5,
+            KeyAction::GridAdjustSlot6,
+            KeyAction::GridAdjustSlot7,
+            KeyAction::GridAdjustSlot8,
+            KeyAction::GridAdjustSlot9,
+            KeyAction::GridAdjustSlot10,
+        ],
+    },
+    OperationFamily {
+        title: "補正プリセットスロット 1〜10 を適用する",
+        actions: &[
+            KeyAction::FsAdjustSlot1,
+            KeyAction::FsAdjustSlot2,
+            KeyAction::FsAdjustSlot3,
+            KeyAction::FsAdjustSlot4,
+            KeyAction::FsAdjustSlot5,
+            KeyAction::FsAdjustSlot6,
+            KeyAction::FsAdjustSlot7,
+            KeyAction::FsAdjustSlot8,
+            KeyAction::FsAdjustSlot9,
+            KeyAction::FsAdjustSlot10,
+        ],
+    },
+    OperationFamily {
+        title: "補正プリセットスロット 1〜10 を標準設定へ読み込む",
+        actions: &[
+            KeyAction::FsAdjustSlotDefault1,
+            KeyAction::FsAdjustSlotDefault2,
+            KeyAction::FsAdjustSlotDefault3,
+            KeyAction::FsAdjustSlotDefault4,
+            KeyAction::FsAdjustSlotDefault5,
+            KeyAction::FsAdjustSlotDefault6,
+            KeyAction::FsAdjustSlotDefault7,
+            KeyAction::FsAdjustSlotDefault8,
+            KeyAction::FsAdjustSlotDefault9,
+            KeyAction::FsAdjustSlotDefault10,
+        ],
+    },
+    OperationFamily {
+        title: "動画補正スロット 1〜10 を読み込む",
+        actions: &[
+            KeyAction::VideoAdjustSlot1,
+            KeyAction::VideoAdjustSlot2,
+            KeyAction::VideoAdjustSlot3,
+            KeyAction::VideoAdjustSlot4,
+            KeyAction::VideoAdjustSlot5,
+            KeyAction::VideoAdjustSlot6,
+            KeyAction::VideoAdjustSlot7,
+            KeyAction::VideoAdjustSlot8,
+            KeyAction::VideoAdjustSlot9,
+            KeyAction::VideoAdjustSlot10,
+        ],
+    },
+];
+pub fn operation_family(action: KeyAction) -> Option<usize> {
+    static INDEX: std::sync::OnceLock<std::collections::HashMap<KeyAction, usize>> =
+        std::sync::OnceLock::new();
+    INDEX
+        .get_or_init(|| {
+            OPERATION_FAMILIES
+                .iter()
+                .enumerate()
+                .flat_map(|(id, family)| family.actions.iter().map(move |&action| (action, id)))
+                .collect()
+        })
+        .get(&action)
+        .copied()
 }
