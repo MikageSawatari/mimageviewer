@@ -838,8 +838,10 @@ guard で、動画処理開始後の timeout 9 個には数えない。
   native video、playlist probe、hls.js XHR のすべてを同一 origin Cookie 経路にした
 - 初版の server position/live edge 差分 anchor は段 2 で廃止した。現在は generation の
   `source_origin_secs` と media time 0 を一度だけ anchor にし、対象を標準 HLS では `seekable`、
-  hls.js では `buffered` と現在位置以降の `seekable` の和集合へ逆写像できる場合は video 内だけで
-  移動し、範囲外は `/api/video/seek` の新 generation / playlist へ差し替える
+  hls.js では現在位置を含む `buffered` の 1 範囲内へ逆写像できる場合だけ video 内で移動する。
+  hls.js の先頭範囲の開始が media time 0.1 秒以下なら 0 秒からとみなし、現在位置の包含判定にも使う
+  （両端を含む。途中の範囲には許容を付けない）。それ以外は `/api/video/seek` の新 generation /
+  playlist へ差し替え、未読への移動で手元の範囲を分断しない
 - `waiting` 継続 3 秒で 1 段下の画質と 1 時間あたり通信量を提示し、利用者がボタンを押した時だけ
   `media_quality` を送る。503 は `Retry-After` 後に再試行、410 は ring に追いつけなかった表示と
   明示再接続、generation mismatch の 409 は state の current generation から URL を組み直す。
