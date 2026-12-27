@@ -882,6 +882,12 @@ mod pinned_search;
 pub(crate) mod root_lifecycle;
 mod search_request;
 mod startup_ops;
+mod viewer_drop_open;
+#[cfg(test)]
+mod viewer_drop_probe_tests;
+#[cfg(test)]
+mod viewer_drop_routing_tests;
+mod viewer_drop_startup;
 pub(crate) use external_open::{
     ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenDisplayPolicy, ViewerOpenIntent,
     ViewerOpenNavigation, ViewerOpenRequest,
@@ -21763,8 +21769,9 @@ pub struct App {
     /// `ViewportCommand::Visible(false)` を使うと eframe が update を呼ばなくなり
     /// トレイメニューから復帰できなくなるため、Win32 直叩きに切り替えた。
     pub(crate) main_hwnd: Option<isize>,
-    /// ROOT-only OLE snapshots and requests; callbacks never borrow App.
+    /// ROOT geometry and shared OLE requests; callbacks never borrow App.
     pub(crate) main_drop: crate::main_drop_target::SharedMainDrop,
+    viewer_drop_open: viewer_drop_open::ViewerDropOpen,
     /// フレーム末尾で実行する native ファイル D&D の予約 (`docs/file-drag-drop-design.md`)。
     pub(crate) pending_native_drag: Option<PendingNativeDrag>,
     /// 直前フレームで native ドラッグ (`SHDoDragDrop`) を実行したか。
@@ -24297,6 +24304,7 @@ impl App {
             show_update_dialog: false,
             main_hwnd: None,
             main_drop: Default::default(),
+            viewer_drop_open: Default::default(),
             pending_native_drag: None,
             native_drag_just_finished: false,
             #[cfg(windows)]

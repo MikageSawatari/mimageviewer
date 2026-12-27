@@ -653,6 +653,12 @@ impl App {
             path: requested,
             request: open_request,
         } = explicit;
+        if let ViewerOpenIntent::ViewerDrop = open_request.intent
+            && let Err(reason) = self.viewer_drop_open_admission(ctx)
+        {
+            self.notify_viewer_drop(reason);
+            return StartupOpenAdmission::Refused(ActivationOpenRefusal::DocumentModal);
+        }
         if self.remote_session_blocks_local_control() {
             if matches!(source, StartupOpenPathSource::InitialStartup) {
                 self.startup_open_path = Some(ExplicitOpenPath::new(requested, open_request));
@@ -746,6 +752,10 @@ impl App {
         let requested_owner = match crate::pdf_loader::LeasedEpubPath::try_new(requested.clone()) {
             Ok(owner) => owner,
             Err(reason) => {
+                if let ViewerOpenIntent::ViewerDrop = open_request.intent {
+                    self.notify_viewer_drop("削除中のため開けません");
+                    return StartupOpenAdmission::Refused(ActivationOpenRefusal::EpubDeleting);
+                }
                 match source {
                     StartupOpenPathSource::Agent => {
                         return StartupOpenAdmission::Refused(ActivationOpenRefusal::EpubDeleting);
@@ -898,6 +908,10 @@ impl App {
         let policy = self.folder_scan_policy();
         let folder_order_handle = self.folder_order_handle();
         let scan_main = unresolved_open_owner_is_main(&owner);
+        let viewer_drop = owner
+            .viewer_open_adoption()
+            .request()
+            .is_some_and(|request| matches!(request.intent, ViewerOpenIntent::ViewerDrop));
         let repaint_ctx = ctx.clone();
         let perf_seq = self.input_seq;
         #[cfg(test)]
@@ -960,6 +974,9 @@ impl App {
                 perf_seq,
                 resolve_ms,
             );
+            if viewer_drop {
+                super::viewer_drop_startup::discard_missing_viewer_drop_target(&mut result);
+            }
             if !cancel_w.load(Ordering::Relaxed) {
                 let _ = tx.send(result);
             }
@@ -1079,6 +1096,9 @@ impl App {
     fn poll_startup_open_path_resolve_at(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         if self.remote_session_blocks_local_control() {
             self.cancel_unresolved_open_for_remote_session();
+            return;
+        }
+        if self.cancel_blocked_viewer_drop_startup(ctx) {
             return;
         }
         // This request was accepted before the restore modal started. Keep the receiver and its
@@ -1338,6 +1358,14 @@ impl App {
             }
             return;
         }
+        if let Some(reason) = self.viewer_drop_startup_refusal(&owner, &result, ctx) {
+            self.resume_activation_held_open(held, held_duration);
+            if let Some(diagnostic) = diagnostic {
+                diagnostic.finish(Outcome::Cancelled);
+            }
+            self.notify_viewer_drop(reason);
+            return;
+        }
         let source = owner.source();
         let is_default = result.default_target.is_some();
         // Default restoration retains the owned loader's archive error/dialog contract.
@@ -1496,7 +1524,7 @@ impl App {
             .is_some_and(|pending| matches!(pending.owner, StartupOpenPathOwner::Activation(_)))
     }
 
-    fn resume_activation_held_open(
+    pub(super) fn resume_activation_held_open(
         &mut self,
         held: Option<Box<StartupOpenPathResolvePending>>,
         held_duration: std::time::Duration,
@@ -3581,6 +3609,10 @@ fn scan_startup_resolved_target(
 #[cfg(test)]
 #[path = "agent_open_tests.rs"]
 mod agent_open_tests;
+
+#[cfg(test)]
+#[path = "viewer_drop_startup_tests.rs"]
+mod viewer_drop_startup_tests;
 
 #[cfg(test)]
 #[path = "startup_scan_tests.rs"]

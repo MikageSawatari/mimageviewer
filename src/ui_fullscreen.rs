@@ -27597,6 +27597,7 @@ impl App {
                     vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             });
+            self.register_viewer_drop_viewport(ctx, viewport_id);
             self.capture_detached_viewport_registration(ctx, window.id);
             if apply_initial_placement {
                 render_batch.initial_placement_applied_ids.push(window.id);
@@ -27831,6 +27832,7 @@ impl App {
                     );
                 }
             });
+            self.register_viewer_drop_viewport(ctx, viewport_id);
             #[cfg(windows)]
             self.register_detached_window_hwnd_after_show(ctx, window.id, "passive", viewport_id);
             if apply_initial_placement && self.window_visible {
@@ -30033,6 +30035,7 @@ impl App {
                 self.show_sidecar_restore_dialog(vp_ctx);
                 self.service_mounted_document_open_dialogs(vp_ctx);
             });
+            self.register_viewer_drop_viewport(ctx, fs_id);
             self.register_detached_window_hwnd_after_show(
                 ctx,
                 window_id,
@@ -30156,6 +30159,7 @@ impl App {
                 self.show_sidecar_restore_dialog(ctx);
                 self.service_mounted_document_open_dialogs(ctx);
             });
+            self.register_viewer_drop_viewport(ctx, fs_id);
             #[cfg(windows)]
             if let Some(window_id) = keep_alive_window_id {
                 self.register_detached_window_hwnd_after_show(
@@ -30484,6 +30488,7 @@ impl App {
             self.service_mounted_document_open_dialogs(vp_ctx);
             inner_t0.elapsed().as_secs_f64() * 1000.0
         });
+        self.register_viewer_drop_viewport(ctx, viewport_id);
         let show_ms = show_t0.elapsed().as_secs_f64() * 1000.0;
         if crate::perf::is_enabled() && show_ms >= 20.0 {
             crate::perf::event(
@@ -33802,6 +33807,7 @@ impl App {
                 main_ctx.show_viewport_immediate(fs_id, fs_builder, |vp_ctx_ui, _class| {
                     render_fs_body(vp_ctx_ui, false);
                 });
+                self.register_viewer_drop_viewport(main_ctx, fs_id);
                 #[cfg(all(windows, feature = "test-script"))]
                 {
                     test_script_pointer_show_output = Some(test_script_pointer_show.finish());
@@ -36620,6 +36626,7 @@ impl App {
                 });
             self.show_sidecar_restore_dialog(ctx);
         });
+        self.register_viewer_drop_viewport(ctx, fs_id);
         if self.native_video_presenter_hwnd_for_fs(fs_idx).is_none()
             && let (Some(main_hwnd), Some(expected)) = (self.main_hwnd, expected_physical_rect)
         {
