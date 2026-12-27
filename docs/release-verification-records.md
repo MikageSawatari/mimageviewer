@@ -12,8 +12,17 @@
 
 ---
 
-## v6.7.0 (公開準備中)
+## v6.7.0 (公開作業 2026-12-27)
 
+- **配布ビルドの入力**: `release/v6.7` の `ecf0da647`。`v6.6.0` から分かれた `master` を取り込み、操作カスタマイズの作り直し (§1.1212) を外したもの。1 回目の配布ビルドは `3b80ef603`。利用者がインストーラ版で、動画のシークバーの上のホイールの既定の向きが画像と逆だと気づき (12-27)、既定を「上へ回すと左」に変えて (`eeb23bb73`) 作り直した。`ecf0da647` の後に足したのは、設定画面の見本の画像 2 枚と記録だけ。
+- **自動テスト**: 1 回目の入力の test-full は 31,994 件成功。作り直しは、サブ PC で `eeb23bb73` の全件 29,126 件を流し、29,121 件成功・5 件失敗 (向きの文言が変わった設定画面の見本の画像 5 枚だけ。画像を更新し、3 枚は通ることを確かめた。残る 2 枚は差が「右」→「左」の 1 文字だけなのを見て更新し、更新後の再実行はしていない)。配布ビルドは `-SkipRustTests` で流した。独立レビュー (Sol / xhigh) は ACCEPT。
+- **ReleaseChecks (サブ PC の Claude が実行、2026-12-16 の常設の了承)**: 作り直しの版のキット `relcheck-ecf0da647-20261227-075906` (manifest `737059c19eff32a9a93627b5acdeacd1fceebc7604ee44d2515fa085bb78e985`)、run `release-checks-20261227-080109-3317ddd9`、PASS_WITH_WARNINGS (11 ケース、失敗 0)。警告は最初のフレームの間隔 192 ms / 176 ms (上限 500 ms) と、RDP の下での描画 16 ms 未満の割合。メイン PC の受け取りの検査も通過。1 回目の版 (`relcheck-3b80ef603-20261227-063605`、run `release-checks-20261227-063848-57f553b7`) も PASS_WITH_WARNINGS で、警告の種類は同じ (171 ms / 177 ms)。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge -SkipRustTests`、2026-12-27 17:35 完了): 単体 exe・setup.exe・portable の exe は Authenticode の署名が Valid でタイムスタンプ付き。PE 依存の閉包 (portable 36・installer 1)、app icon、vst3-identity・vlm-identity の照合も通過。SHA-256: `mimageviewer.exe` `08673c3a054900ddd58e8236ff91d22d145b998d8b3f21c742b069f7fdc05287` (544,136,280 bytes)、`mImageViewer_setup.exe` `35ec594600fc505bdfdaf37080296f593a5e71b9cc3b0d874edbf3d5fceadf07` (177,140,272 bytes)、`mImageViewer_portable_v6.7.0.zip` `b40e94fbe109c38d538e51f9c52ae761cf70c1a6b01b5d7317ed86030446f30a` (207,955,544 bytes)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は、署名を除いた中身が v6.6.0 の配布物と同じ (SHA-256 の先頭 `f2408478…` / `3ba75b26…`)。再署名のみ。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-27)。1 回目の版で「それ以外の確認は大丈夫そうです」、作り直しの版で向きについて「なおっていました。大丈夫そうです。」。同じ確認で、別の動画を再生した始まりに前の音やノイズが入ることがある件が見つかり、音のコードは v6.6.0 から変わっていないので v6.8 で直す (§1.1351)。
+- **公開 (2026-12-27 17:44)**: 利用者の了承「公開する」。タグ `v6.7.0` と `main` を 1 回の push で `f8593893d` へ (`ecf0da647` の後は設定画面の見本の画像 2 枚と記録だけ)。`master` には v6.8 の作り直しが入っているので、`main` は `release/v6.7` から送った。push 前の検査 (fmt) は通過。GitHub Release は下書きで作り、添付 4 点の SHA-256 が手元と一致するのを見てから公開し、latest。本文は CHANGELOG の v6.7.0 の節 (6,811 bytes)。`releases/latest/download/` の 3 点は 200 で大きさも一致。Vector 用の `mImageViewer_installer_v6.7.0.zip` は 176,675,189 bytes、SHA-256 `9661ce5bb038bda66b01f91e528fe11b974ad230f139f205537207ff1e96634a`。
+- **mikage.to**: `release/v6.7` の作業場所から `deploy-site.ps1 -Apply` で 42 ファイル (サーバ側の SHA-256 一致)。`verify-site.py` は 438 件中 437 件一致 (`.htaccess` の 403 は想定どおり)。上げる前に、公開中のページにだけある文が無いことを照合した。
+- **§1.1262 タスクバーのピン留め (サブ PC2 の Claude が 1 回目の版で確認)**: 6.4.0 → 6.7.0 の更新で、2 つのショートカットの ID が `MikageSawatari.mImageViewer` になった (6.4.0 では空)。スタートメニュー・デスクトップ・動いている窓のどこからピン留めしてもアイコンは 1 個。上書きインストールの後もピンは残る。アイコンの色をピンク以外に変えると 2 個になる (想定どおり)。見ていないもの: 古いピンがある状態での更新、まっさらな PC への新規インストール、色を変えた後のピン留めのし直し。
 ### mIV Remote のシークの仕上げ (§1.1347) と「.旅行」の削除 (サブ PC2、2026-12-27)
 
 - 観測者: サブ PC2 の Claude。core は release/v6.7 `e0cad09e9`、remote は SHA256 `FB012F98…3F96B4`。依頼と結果は `mimageviewer-subpc\v670-w`。
