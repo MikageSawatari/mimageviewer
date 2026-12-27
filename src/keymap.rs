@@ -10419,6 +10419,13 @@ impl Keymap {
         self.overrides.get(&action).map(Vec::as_slice)
     }
 
+    /// Edit one assignment the way a rebuilt keymap would see it.
+    #[cfg(test)]
+    fn set_override_for_test(&mut self, action: KeyAction, chords: Vec<Chord>) {
+        self.overrides.insert(action, chords);
+        self.resolved_overrides = resolve_yielding_defaults(&self.overrides);
+    }
+
     pub fn effective_chords(&self, action: KeyAction) -> Vec<Chord> {
         self.resolved_overrides
             .get(&action)
@@ -18896,9 +18903,7 @@ mod tests {
     #[cfg(windows)]
     fn page_turn_keymap_for_test() -> Keymap {
         let mut keymap = Keymap::empty();
-        keymap
-            .overrides
-            .insert(KeyAction::FsPageNext, vec![Chord::key(KeyName::Right)]);
+        keymap.set_override_for_test(KeyAction::FsPageNext, vec![Chord::key(KeyName::Right)]);
         keymap
     }
 

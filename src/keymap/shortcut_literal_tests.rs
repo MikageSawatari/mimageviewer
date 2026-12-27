@@ -311,7 +311,7 @@ fn unassigned_hints_preserve_sentences_and_fixed_escape() {
     );
     let mut empty = Keymap::default();
     for action in super::KeyAction::all() {
-        empty.overrides.insert(*action, vec![]);
+        empty.set_override_for_test(*action, vec![]);
     }
     assert_eq!(empty.container_rating_phrase(), "への");
     assert!(empty.folder_advance_hint().starts_with("次のフォルダ"));
@@ -373,7 +373,7 @@ fn saved_mask_slot_hints_keep_keys_and_slot_numbers_paired() {
             (false, false, ""),
         ] {
             let mut map = Keymap::default();
-            map.overrides.insert(
+            map.set_override_for_test(
                 actions[0],
                 if first {
                     vec![super::Chord::key(super::KeyName::F13)]
@@ -381,7 +381,7 @@ fn saved_mask_slot_hints_keep_keys_and_slot_numbers_paired() {
                     vec![]
                 },
             );
-            map.overrides.insert(
+            map.set_override_for_test(
                 actions[1],
                 if second {
                     vec![super::Chord::key(super::KeyName::F14)]
