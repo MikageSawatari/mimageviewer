@@ -877,25 +877,31 @@ pub(crate) fn gamepad_right_stick_tooltip(context: RingShortcutContext) -> &'sta
     }
 }
 
-pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    [
+/// Shared searchable vocabulary; candidate rows store this once when built.
+pub(crate) fn command_search_text(action: KeyAction) -> String {
+    let mut terms = vec![
         row_owner::key_label(action),
         action.description().into(),
         action.menu_search_alias().into(),
         key_action_detail_label(action).into(),
         key_action_context_label(action).into(),
         keyboard_context_label(Some(action.context())).into(),
-    ]
-    .iter()
-    .any(|s| s.to_lowercase().contains(&query))
-        || crate::ring_shortcut::ring_bindings_for_key_action(action)
+    ];
+    terms.extend(
+        crate::ring_shortcut::ring_bindings_for_key_action(action)
             .iter()
-            .any(|(context, ring)| {
-                ring.label_for_context(*context)
-                    .to_lowercase()
-                    .contains(&query)
-            })
+            .map(|(context, ring)| ring.label_for_context(*context).to_owned()),
+    );
+    terms.join("\n").to_lowercase()
+}
+pub(crate) fn command_query(query: &str) -> String {
+    query.trim().to_lowercase()
+}
+pub(crate) fn search_matches(text: &str, normalized_query: &str) -> bool {
+    text.contains(normalized_query)
+}
+pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
+    search_matches(&command_search_text(action), &command_query(query))
 }
 
 pub(super) fn keyboard_context_label(context: Option<crate::keymap::KeyContext>) -> &'static str {

@@ -294,6 +294,10 @@ fn operation_screen_app_share_closes_parent_and_its_draft() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn operation_screen_app_ime_parent_and_small_window_keep_their_owner() {
     for child in [false, true] {
         let mut h = app_harness(if child { "key_unused" } else { "detail" });
@@ -641,6 +645,10 @@ fn operation_screen_app_idle_tabs_and_small_windows_do_not_request_continuous_re
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn operation_screen_app_text_entry_matches_a_direct_field_each_frame() {
     let mut h = app_harness("key_before");
     click(&mut h, "文字で入力");

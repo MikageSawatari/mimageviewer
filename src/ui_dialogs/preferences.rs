@@ -4796,6 +4796,16 @@ impl App {
             return;
         }
 
+        if self.operation_customize_state.is_none()
+            && self.settings_restore_state.operation_task_running()
+        {
+            self.show_operation_customize = false;
+            self.show_feedback_warning(
+                "操作の設定を処理しています。終わってから開いてください".into(),
+            );
+            return;
+        }
+
         if self.operation_customize_state.is_none() {
             let ai_runtime = self.ai_runtime_init.ready_runtime();
             let trt_worker_snapshot = self.ai_runtime_init.trt_worker_lifecycle().snapshot();

@@ -6,7 +6,7 @@ pub(super) fn error(e: &change::KeyError) -> String {
         change::KeyError::Peer { reason, .. } => controls::key_input_error_message(reason).into(),
     }
 }
-pub(super) fn body(ui: &mut egui::Ui, used: &std::collections::HashSet<Chord>, k: &mut KeyPick) {
+pub(super) fn body(ui: &mut egui::Ui, key_owners: &KeyOwners, k: &mut KeyPick) {
     ui.horizontal(|ui| {
         let width = (ui.available_width() * 0.28).floor();
         if k.mode == EntryMode::Text {
@@ -113,7 +113,7 @@ pub(super) fn body(ui: &mut egui::Ui, used: &std::collections::HashSet<Chord>, k
                 );
             });
         });
-        diagram(ui, k, used);
+        diagram(ui, k, key_owners);
     }
 }
 fn short(key: crate::keymap::KeyName, label: Option<&str>) -> String {
@@ -134,7 +134,7 @@ fn short(key: crate::keymap::KeyName, label: Option<&str>) -> String {
     }
     .into()
 }
-fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<Chord>) {
+fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, key_owners: &KeyOwners) {
     let padding = ui.spacing().button_padding;
     ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
     let gap = 4.0;
@@ -159,7 +159,7 @@ fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<
                     key_button(
                         ui,
                         k,
-                        used,
+                        key_owners,
                         key,
                         label,
                         egui::Rect::from_min_size(
@@ -191,7 +191,7 @@ fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<
             );
             match *cell {
                 controls::KeyboardPickerCell::Key(key, label) => {
-                    key_button(ui, k, used, key, label, rect)
+                    key_button(ui, k, key_owners, key, label, rect)
                 }
                 controls::KeyboardPickerCell::Disabled(_) => {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -217,7 +217,7 @@ fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<
             );
             match *cell {
                 controls::KeyboardPickerCell::Key(key, label) => {
-                    key_button(ui, k, used, key, label, rect)
+                    key_button(ui, k, key_owners, key, label, rect)
                 }
                 controls::KeyboardPickerCell::Disabled(label) => {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -236,7 +236,7 @@ fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<
 fn key_button(
     ui: &mut egui::Ui,
     k: &mut KeyPick,
-    used: &std::collections::HashSet<Chord>,
+    key_owners: &KeyOwners,
     key: crate::keymap::KeyName,
     label: Option<&str>,
     rect: egui::Rect,
@@ -246,10 +246,15 @@ fn key_button(
     let mut button = egui::Button::new("")
         .min_size(rect.size())
         .selected(selected);
-    if used.contains(&chord) && !selected {
+    if key_owners.contains_key(&chord) && !selected {
         button = button.fill(used_color(ui));
     }
-    let response = ui.put(rect, button).on_hover_text(chord.display_name());
+    let response = ui.put(rect, button).on_hover_ui(|ui| {
+        ui.label(key_description(key_owners, chord));
+    });
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_description(key_description(key_owners, chord))
+    });
     super::super::access(&response, key.display_name());
     paint_key(
         ui,
@@ -268,7 +273,7 @@ fn key_button(
 
 pub(super) fn result(ui: &mut egui::Ui, s: &Settings, k: &mut KeyPick) {
     if let KeyValue::Rejected(message) = &k.value {
-        ui.label(message);
+        ui.colored_label(ui.visuals().warn_fg_color, message);
         return;
     }
     if k.display().is_empty() {
@@ -280,11 +285,11 @@ pub(super) fn result(ui: &mut egui::Ui, s: &Settings, k: &mut KeyPick) {
     let p = k.preview.as_ref().unwrap();
     match &p.addition {
         Err(e) => {
-            ui.label(error(e));
+            ui.colored_label(ui.visuals().warn_fg_color, error(e));
         }
         Ok(addition) => {
             if p.owners.contains(&k.action) {
-                ui.label("この操作にもう入っています");
+                ui.colored_label(ui.visuals().warn_fg_color, "この操作にもう入っています");
                 return;
             }
             if p.owners.is_empty() {
@@ -297,14 +302,19 @@ pub(super) fn result(ui: &mut egui::Ui, s: &Settings, k: &mut KeyPick) {
                     .find(|n| n.peer == Some(owner) && n.chord == addition.chord)
                     .map(|n| controls::binding_conflict_kind_label(n.kind));
                 let name = controls::contextual_key_action_label(owner);
-                ui.label(kind.map_or(name.clone(), |kind| format!("{name} - {kind}")));
+                let text = kind.map_or(name.clone(), |kind| format!("{name} - {kind}"));
+                if kind.is_some() {
+                    ui.colored_label(ui.visuals().warn_fg_color, text);
+                } else {
+                    ui.label(text);
+                }
             }
             for n in p
                 .notices
                 .iter()
                 .filter(|n| n.peer.is_none() && n.chord == addition.chord)
             {
-                ui.label(&n.label);
+                ui.colored_label(ui.visuals().warn_fg_color, &n.label);
             }
             if !addition.peers.is_empty() {
                 ui.checkbox(&mut k.remove_peers, "重なるほかの操作から外す");
@@ -320,13 +330,13 @@ pub(super) fn result(ui: &mut egui::Ui, s: &Settings, k: &mut KeyPick) {
             }
             if !k.remove_peers {
                 if let Some(message) = &p.overlap {
-                    ui.label(message);
+                    ui.colored_label(ui.visuals().warn_fg_color, message);
                 } else if let Some(message) = &p.slot_message {
                     ui.label(message);
                 }
             }
             if let Some(e) = &addition.blocked_peer {
-                ui.label(error(e));
+                ui.colored_label(ui.visuals().warn_fg_color, error(e));
             }
         }
     }
@@ -352,7 +362,10 @@ pub(super) fn inspect_result(ui: &mut egui::Ui, map: &Keymap, k: &KeyPick) {
             }
         }
         Err(e) => {
-            ui.label(controls::key_input_error_message(&e));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                controls::key_input_error_message(&e),
+            );
         }
     }
 }
@@ -375,4 +388,31 @@ fn paint_key(ui: &egui::Ui, rect: egui::Rect, text: &str, color: egui::Color32) 
     let galley = ui.painter().layout_no_wrap(text.into(), font, color);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, color);
+}
+
+fn key_description(key_owners: &KeyOwners, chord: Chord) -> String {
+    let owners = key_owners
+        .get(&chord)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let destinations = owners
+        .iter()
+        .filter(|a| a.is_user_facing())
+        .map(|&a| {
+            format!(
+                "{} / {}",
+                controls::key_action_context_label(a),
+                row_owner::key_label(a)
+            )
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "{}\n{}",
+        chord.display_name(),
+        if destinations.is_empty() {
+            "割り当てなし".into()
+        } else {
+            destinations.join("\n")
+        }
+    )
 }

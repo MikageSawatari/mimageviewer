@@ -63,7 +63,7 @@ fn operation_screen_settings_choices_write_only_the_target() {
             &mut s.gamepad_enabled
         }),
         (
-            "一覧: ファイルの上で右ドラッグを始めたら、そのファイルを選択する",
+            "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う",
             |s| &mut s.ring_shortcuts.select_grid_item_on_right_drag_start,
         ),
     ];
@@ -590,19 +590,56 @@ fn operation_screen_settings_grid_explanation_keeps_its_height_when_enabled_chan
         let guide = text_rect!(h, "右ドラッグ中と実行後の案内");
         let before = text_rect!(h, "一覧の右ドラッグが未使用の間は使えません");
         assert!(
-            h.get_by_label("一覧: ファイルの上で右ドラッグを始めたら、そのファイルを選択する")
-                .accesskit_node()
-                .is_disabled()
+            h.get_by_label(
+                "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う"
+            )
+            .accesskit_node()
+            .is_disabled()
         );
         click!(h, "一覧 / 右ドラッグ: ジェスチャ");
-        let after = text_rect!(h, "一覧の空き位置から始めた時は、今の選択のままです");
+        let after = text_rect!(h, "(オフのときは、選択中のファイルに行います)");
         assert_eq!(before.top(), after.top());
         assert_eq!(text_rect!(h, "右ドラッグ中と実行後の案内"), guide);
         assert!(
-            !h.get_by_label("一覧: ファイルの上で右ドラッグを始めたら、そのファイルを選択する")
-                .accesskit_node()
-                .is_disabled()
+            !h.get_by_label(
+                "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う"
+            )
+            .accesskit_node()
+            .is_disabled()
         );
+        let label = "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う";
+        let checkbox = h
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+            .rect();
+        assert!(
+            h.ctx.content_rect().contains_rect(checkbox),
+            "{size:?}/{scale}: {checkbox:?}"
+        );
+        let painted = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text == label => {
+                    Some((s.clip_rect, t))
+                }
+                _ => None,
+            })
+            .expect("the complete checkbox caption must be painted");
+        let glyphs = painted.1.galley.rect.translate(painted.1.pos.to_vec2());
+        assert!(
+            painted.0.contains_rect(glyphs),
+            "caption is clipped: {glyphs:?}"
+        );
+        assert!(
+            checkbox.contains_rect(glyphs),
+            "caption must fit its clickable checkbox"
+        );
+        let mut expected = h.state().0.settings.ring_shortcuts.clone();
+        expected.select_grid_item_on_right_drag_start =
+            !expected.select_grid_item_on_right_drag_start;
+        click!(h, label);
+        assert_eq!(h.state().0.settings.ring_shortcuts, expected);
     }
 }
 #[test]

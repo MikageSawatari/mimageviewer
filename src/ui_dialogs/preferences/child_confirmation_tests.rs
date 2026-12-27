@@ -484,6 +484,10 @@ fn operation_customize_always_reopens_on_the_first_tab() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn operation_screen_app_ime_preedit_does_not_accept_or_cancel_the_small_window() {
     use operation_customize::screen::{KeyPick, SmallWindow};
     let mut h = harness(true);

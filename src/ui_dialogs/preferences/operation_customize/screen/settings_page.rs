@@ -200,7 +200,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) -> bo
             enabled,
             egui::Checkbox::new(
                 &mut s.ring_shortcuts.select_grid_item_on_right_drag_start,
-                "一覧: ファイルの上で右ドラッグを始めたら、そのファイルを選択する",
+                "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う",
             ),
         )
         .on_disabled_hover_text(GRID_DISABLED);
@@ -380,7 +380,7 @@ fn video_wheel(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
     ui.weak("シークバーの上では、ホイールで前後のファイルへは移れません。");
 }
 
-const GRID_ENABLED: &str = "一覧の空き位置から始めた時は、今の選択のままです";
+const GRID_ENABLED: &str = "(オフのときは、選択中のファイルに行います)";
 const GRID_DISABLED: &str = "一覧の右ドラッグが未使用の間は使えません";
 fn grid_help(ui: &mut egui::Ui, enabled: bool) {
     let width = ui.available_width().floor();

@@ -197,6 +197,8 @@ pub(crate) enum Confirm {
         request: change::Request,
     },
 }
+pub(crate) type KeyOwners = std::collections::HashMap<Chord, Vec<KeyAction>>;
+
 pub(crate) struct Cache {
     pub resets: [std::sync::Arc<super::settings_page::ResetDraft>; 2],
     pub input_summaries: std::collections::HashMap<String, String>,
@@ -204,7 +206,7 @@ pub(crate) struct Cache {
     pub rows: std::sync::Arc<Vec<super::super::catalog::Row>>,
     pub categories: Vec<&'static str>,
     pub overlaps: std::sync::Arc<std::collections::HashMap<(KeyAction, Chord), String>>,
-    pub used: std::sync::Arc<std::collections::HashSet<Chord>>,
+    pub key_owners: std::sync::Arc<KeyOwners>,
     pub keymap: std::sync::Arc<Keymap>,
     pub conflicts: std::sync::Arc<Vec<crate::keymap::BindingConflict>>,
 }
@@ -233,10 +235,12 @@ pub(crate) fn cache(s: &Settings, state: &mut State) {
                 });
             }
         }
-        let used = KeyAction::all()
-            .iter()
-            .flat_map(|&a| keymap.effective_chords(a))
-            .collect();
+        let mut key_owners = KeyOwners::new();
+        for &action in KeyAction::all() {
+            for chord in keymap.effective_chords(action) {
+                key_owners.entry(chord).or_default().push(action);
+            }
+        }
         let patterns = change::gesture_patterns(&s.ring_shortcuts, OPEN);
         let input_summaries = super::input::summaries(s, &patterns);
         state.cache = Some(Cache {
@@ -249,7 +253,7 @@ pub(crate) fn cache(s: &Settings, state: &mut State) {
             rows,
             categories,
             overlaps: std::sync::Arc::new(overlaps),
-            used: std::sync::Arc::new(used),
+            key_owners: std::sync::Arc::new(key_owners),
             keymap: std::sync::Arc::new(keymap),
             conflicts: std::sync::Arc::new(conflicts),
         });

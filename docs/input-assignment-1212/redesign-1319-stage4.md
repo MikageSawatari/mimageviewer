@@ -835,3 +835,47 @@ footer_state_testsは環境設定のCreative LUT入力待ちだけを扱い、op
 - 安定性の場面の段は 2 つ (選んだ後・別の値) に減らした。中身の変わらない確認 3 つ (外す・既定に戻す・破棄) には段が無い。
 - 設定の取り込みの説明の窓では、試験から Enter を送らない (本物のファイル選択が開き、人を待って止まる)。
 - 外側の変更が残らない場合がある件は v6.6.0 と同じ動きで、§1.1340 としてバックログに載った。
+
+
+## 段5・1回目 (未検証)
+
+- 候補と親の検索語・説明・別名・画面名・リング名を controls の語彙へ集約し、候補では構築時に保存する。前後の空白を無視する。
+- 番号の行の説明を1回にし重なりを保つ。キーの結果の競合・誤りは詳細と同じ警告色、選んだキーに重なりが無い時の知らせは、別のキーの重なりにかかわらず普通の色。
+- 受付の理由を具体的に表示し、同じ理由は1回。キー図の色と説明は、画面のキャッシュを作る時に一度だけ作ったキー別の操作一覧を読む（段5・3回目でHashSetを置き換え）。並びはKeyAction::all()順。hoverと読み上げは同じ関数を使い、全操作の再走査をしない。窓が持つのはArcの参照だけ。表の全文には画面ごとの非動作理由を含める。表の描画用の色・幅・並びは変更しない。
+- 取り込み待ち（指摘7）はこの回では見送り（段5・2回目で、処理中の開く要求を断る形に変更して実装）。閉じる時は SettingsRestoreState の置き換えで受信口を破棄し、処理中は poll が50msの再描画を予約する。読み込み・比較・書き出しも同じ受信口で待てる。ただし update_phases.rs では操作画面の後に復元窓を描き、PreparedApply の完了側とそのworkerには再描画要求がない。受信したフレームで先に操作画面を待機させると、次の描画を保証できない。新しい待機を入れる前提が足りないため、製品とchannel試験は今回足していない。完了時の再描画の扱いを決めてから実装する。
+- 試験（実行は未実施）:
+  - `operation_screen_candidate_vocabulary_and_trim_match_the_parent_search`
+  - `operation_screen_family_description_keeps_conflict_and_assignment_details`
+  - `operation_screen_key_result_paints_conflicts_and_errors_in_warning_color`
+  - `operation_screen_held_input_reason_is_specific_and_painted_once`
+  - `operation_screen_diagram_descriptions_follow_modifiers_and_empty_keys`
+  - `operation_screen_mixed_assignment_full_text_names_inactive_screens_and_reasons`
+  - `operation_screen_raw_changed_keys_filter_restores_only_its_operation`
+  - `operation_screen_grouped_aliases_mark_old_and_new_values_and_write_canonical_ids`
+  - `operation_screen_direct_unavailable_saved_button_can_be_removed`
+  - `operation_screen_play_pause_default_and_manual_image_condition_survive_decision`
+  - `operation_screen_unchanged_frames_reuse_rows_conflicts_and_keymap`
+  - `operation_screen_plain_arrow_notice_keeps_ordinary_text_color`
+
+コンパイル・試験・画像生成・実機は未実施。保存・実行の変更と新しい永続状態はない。
+
+
+## 段5・2回目 (未検証)
+
+- 右ドラッグ開始位置のチェックを「一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う」、有効時の説明を「(オフのときは、選択中のファイルに行います)」へ変更。MCP の項目名と試験の文字もそろえた。有効条件・保存項目・既定・無効時の文は変更しない。
+- `operation_screen_settings_grid_explanation_keeps_its_height_when_enabled_changes` に1093×614と960×540（2.0）で全文の描画・クリップ・クリック範囲と変更値の検査を追加。`select_grid_option_label_describes_the_operation_target` で案内の項目名を見る。
+- 操作設定の処理中で下書きが無い時は、開く要求を取り消し、既存の警告を1回だけ出す。状態や再描画の予約は追加しない。`operation_screen_processing_rejects_open_once_and_reopens_after_apply_or_close` は拒否・PreparedApply の反映後の再試行・Escで閉じ受信口を捨てた後の再試行をAppの入口で見る。
+- 終了経路: 通常の閉じる/Esc、復元結果の回復可能な失敗で閉じる、成功/終了失敗から終了、Remoteの終了はSettingsRestoreStateを初期値へ置き換える。開き直す入口も受信口を破棄する。環境設定取り込み完了（preferences/transfer.rs）は受信口を直接消さないが、操作処理中は取り込み入口が無効で、取り込み中は親が無効になるため同時開始できない。テストによるflagの直接変更は製品の終了経路に含めない。この経路は変更しない。
+- Enabled/Disabled を使う4試験だけに、egui-winit の実入力を再現する旨の `expect(deprecated)` を付けた。
+
+コンパイル・試験・画像生成・実機は未実施。指定済みのspec・keymap-spec・redesign本体・マニュアル、過去の変更履歴は変更しない。
+
+
+段5・3回目（未検証）: `used` は `key_owners: Arc<HashMap<Chord, Vec<KeyAction>>>` に置き換え、別の所有物は足さない。色はキーの有無、説明は値の一覧から作る。従来と同じく、利用者向けでない操作は説明には含めない。選んだ1キーの結果などの逆引きはそのまま。`operation_screen_diagram_descriptions_follow_modifiers_and_empty_keys` を、0件・1件・複数件・順序・hoverとの一致・繰り返し描画でのmap/keymapのArc同一性まで拡張した。`operation_screen_unchanged_frames_reuse_rows_conflicts_and_keymap` にもmapの同一性を含めた。コンパイル・試験は未実施。
+
+## 段5 のコードの結果 (2026-12-27)
+
+- 関連テスト 2799 件・画像 127 件がすべて成功。実機は未確認。上の「未検証」「未実施」は書いた時点の記録。
+- 画像の変化は 13 枚で、キーの重なり・使えないキーの文の警告色と、右ドラッグ開始時の選択の文言だけ。
+- 流して見つかった製品側の誤りは 1 件: 同じ操作の別のキーに重なりがあると、関係のない矢印の説明まで警告色になっていた。色分けを無くした。
+- §1.1340 は「操作の設定の処理中は開かずに知らせを出す」形で防いだ。新しい状態は足していない。

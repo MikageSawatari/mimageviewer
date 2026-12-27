@@ -311,7 +311,9 @@ impl Slot {
             Self::RightDrag(context) => format!("右ドラッグ ({})", context.label()),
             Self::ShortClick(context) => format!("短い右クリック ({})", context.label()),
             Self::Option(option) => match option {
-                OptionSlot::SelectGrid => "右ドラッグ開始時に一覧の項目を選ぶ",
+                OptionSlot::SelectGrid => {
+                    "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う"
+                }
                 OptionSlot::RingHelp => "リングの案内を表示",
                 OptionSlot::GestureHelp => "ジェスチャーの案内を表示",
                 OptionSlot::GestureToast => "ジェスチャーの結果を通知",

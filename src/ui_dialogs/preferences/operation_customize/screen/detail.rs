@@ -228,6 +228,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
             return;
         }
 
+        let mut shown_reasons = Vec::new();
         for (title, kind) in [
             ("マウスのボタン", route::AssignmentInput::MouseButton),
             ("ジェスチャ", route::AssignmentInput::Gesture),
@@ -242,11 +243,12 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                     } else {
                         "追加…"
                     };
+                    let reason = unavailable_reason(&target, kind);
                     let available =
                         Screen::all().any(|screen| row_owner::accepts(&target, screen, kind, OPEN));
                     let response = ui
                         .add_enabled(available, egui::Button::new(caption))
-                        .on_disabled_hover_text("この入力には割り当てられません");
+                        .on_disabled_hover_text(reason.clone().unwrap_or_default());
                     super::super::access(&response, format!("{}に{}を追加", label(&target), title));
                     if response.clicked() {
                         let a = add(s, state, &target, kind);
@@ -274,7 +276,22 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
             } else {
                 vec![]
             };
-            if groups.is_empty() {
+            if let Some(reason) = unavailable_reason(&target, kind) {
+                if !shown_reasons.contains(&reason) {
+                    shown_reasons.push(reason.clone());
+                    let response = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(&reason).color(ui.visuals().weak_text_color()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&reason);
+                    response.ctx.accesskit_node_builder(response.id, |node| {
+                        node.set_description(reason.clone())
+                    });
+                }
+            } else if groups.is_empty() {
                 ui.weak("なし");
             }
             for row in assignment::rows(s, groups) {
@@ -341,4 +358,15 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
             }
         }
     });
+}
+
+fn unavailable_reason(target: &Target, kind: route::AssignmentInput) -> Option<String> {
+    if Screen::all().any(|s| row_owner::accepts(target, s, kind, OPEN)) {
+        return None;
+    }
+    let screen = screen_of(target);
+    route::assigned_route(&action(target), screen, kind, OPEN)
+        .selectable
+        .err()
+        .map(|e| e.message())
 }

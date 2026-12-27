@@ -95,7 +95,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &Settings, state: &mut State) {
         }
     });
     let rows = state.cache.as_ref().unwrap().rows.clone();
-    let query = state.filters.name.to_lowercase();
+    let query = controls::command_query(&state.filters.name);
     let key = state.filters.key.to_lowercase();
     let visible: Vec<_> = rows
         .iter()
@@ -353,18 +353,6 @@ fn draw_row(
         &cells,
     );
     if group {
-        response.ctx.accesskit_node_builder(response.id, |node| {
-            node.set_description(format!(
-                "キー: {keys} / マウス: {mouse} / ジェスチャ: {} / リング: {}{}",
-                gestures.iter().map(|p| p.0.as_str()).collect::<String>(),
-                rings.iter().map(|p| p.0.as_str()).collect::<String>(),
-                if members.iter().any(|&n| visible[n].conflict) {
-                    " / 重なりあり"
-                } else {
-                    ""
-                }
-            ))
-        });
         let total = if compact { 5.5 } else { 6.5 };
         let x = response.rect.left() + response.rect.width() * 2.5 / total + 4.0;
         let mut job = egui::text::LayoutJob::default();
@@ -425,13 +413,28 @@ fn draw_row(
         Target::Key(action) => controls::key_action_detail_label(*action),
         Target::Ring { action, context } => controls::ring_action_detail_label(action, *context),
     };
-    let description = format!(
+    let mut description = format!(
         "{title} ({})\n{explanation}\nキー: {keys}\nマウス: {}\nジェスチャ: {}\nリング: {}",
         row.place,
-        full_groups(&row.mouse),
-        full_groups(&row.gestures),
-        full_groups(&row.ring)
+        if group {
+            mouse.clone()
+        } else {
+            full_groups(s, &row.mouse)
+        },
+        if group {
+            gestures.iter().map(|p| p.0.as_str()).collect::<String>()
+        } else {
+            full_groups(s, &row.gestures)
+        },
+        if group {
+            rings.iter().map(|p| p.0.as_str()).collect::<String>()
+        } else {
+            full_groups(s, &row.ring)
+        }
     );
+    if group && members.iter().any(|&n| visible[n].conflict) {
+        description.push_str("\n重なりあり");
+    }
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_description(description.clone());
     });
@@ -448,7 +451,7 @@ fn draw_row(
     }
 }
 
-fn full_groups(rows: &[super::super::catalog::InputGroup]) -> String {
+fn full_groups(s: &Settings, rows: &[super::super::catalog::InputGroup]) -> String {
     if rows.is_empty() {
         "-".into()
     } else {
@@ -459,7 +462,15 @@ fn full_groups(rows: &[super::super::catalog::InputGroup]) -> String {
                     g.input.label(),
                     g.screens
                         .iter()
-                        .map(|s| s.label())
+                        .map(|&screen| {
+                            model::resolved(&s.ring_shortcuts, screen, &g.input, OPEN)
+                                .unavailable_message(screen, g.input.kind(), OPEN)
+                                .or_else(|| assignment::reason(s, screen, &g.input, true))
+                                .map_or_else(
+                                    || screen.label().to_owned(),
+                                    |reason| format!("{}: {reason}", screen.label()),
+                                )
+                        })
                         .collect::<Vec<_>>()
                         .join("、")
                 )

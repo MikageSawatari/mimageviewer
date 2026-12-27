@@ -139,7 +139,7 @@ pub(super) fn show(
         state.small = SmallWindow::None;
         return None;
     }
-    let used = state.cache.as_ref().unwrap().used.clone();
+    let key_owners = state.cache.as_ref().unwrap().key_owners.clone();
     let keymap = state.cache.as_ref().unwrap().keymap.clone();
     let mut small = std::mem::replace(&mut state.small, SmallWindow::None);
     let mut outcome = None;
@@ -298,7 +298,7 @@ pub(super) fn show(
                         "operation_screen_small_body",
                         body_rect.height(),
                         |ui| match &mut small {
-                            SmallWindow::KeyPick(k) => key_pick::body(ui, &used, k),
+                            SmallWindow::KeyPick(k) => key_pick::body(ui, &key_owners, k),
                             SmallWindow::InputAdd(a) => input_add::body(ui, s, a),
                             SmallWindow::GestureDraw(g) => {
                                 gesture::body(ui, s, g, body_rect.height())

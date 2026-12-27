@@ -355,6 +355,10 @@ fn operation_screen_key_peer_removal_reservations_and_three_key_limit_use_the_ex
     );
 }
 #[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
 fn operation_screen_ime_preedit_does_not_cancel_or_commit_a_key_draft() {
     let mut h = harness!("key_unused", egui::vec2(1093.0, 614.0), 1.0);
     h.get_by_label("文字で入力").click();
@@ -1796,3 +1800,6 @@ mod settings_tests;
 
 #[path = "tests_app.rs"]
 mod app_tests;
+
+#[path = "tests_stage5.rs"]
+mod stage5;

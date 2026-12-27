@@ -1383,3 +1383,11 @@ fn redesign_1319_agent_rejects_duplicate_shapes_and_accepts_base_none_as_absence
         RingActionId::None
     );
 }
+
+#[test]
+fn select_grid_option_label_describes_the_operation_target() {
+    assert_eq!(
+        Slot::Option(OptionSlot::SelectGrid).label(),
+        "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う"
+    );
+}

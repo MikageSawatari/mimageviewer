@@ -49,17 +49,19 @@ impl Draft {
             }
         };
         let map = Keymap::for_assignment_preview(&s.keymap);
+        let screens = model::screens(OPEN);
         let mut rows: Vec<_> = super::super::candidates::build_rows(target, input.kind(), OPEN)
             .into_iter()
             .map(|r| {
                 let screen = row_owner::label_screen(&r.action, target, input.kind(), OPEN);
                 let owner = row_owner::key(&r.action, screen);
+                let place = row_owner::place(&row_owner::target(&r.action, screen), &screens, OPEN);
                 let search = format!(
-                    "{} {} {} {}",
+                    "{}\n{}\n{}\n{}",
                     r.accessible,
+                    place,
                     r.action.label_for_context(route::legacy_context(screen)),
-                    owner.map(KeyAction::description).unwrap_or(""),
-                    owner.map(KeyAction::menu_search_alias).unwrap_or("")
+                    owner.map(controls::command_search_text).unwrap_or_default()
                 )
                 .to_lowercase();
                 Row {
@@ -166,13 +168,7 @@ impl Draft {
                     label: controls::contextual_key_action_label(a),
                     category: a.assignment_category(),
                     reason,
-                    search: format!(
-                        "{} {} {}",
-                        controls::contextual_key_action_label(a),
-                        a.description(),
-                        a.menu_search_alias()
-                    )
-                    .to_lowercase(),
+                    search: controls::command_search_text(a),
                 }
             })
             .collect();
@@ -322,7 +318,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
             ui.checkbox(&mut d.unavailable, "選べない操作と理由")
         });
     });
-    let query = d.search.to_lowercase();
+    let query = controls::command_query(&d.search);
     let mut special = Vec::new();
     if !d.unavailable {
         if let Use::Assignment(target, input) = &d.usage {
@@ -374,7 +370,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
         .filter(|row| {
             if row.action == RingActionId::None
                 || row.reason.is_some() != d.unavailable
-                || (!query.is_empty() && !row.search.contains(&query))
+                || (!query.is_empty() && !controls::search_matches(&row.search, &query))
                 || (!d.category.is_empty() && row.category != d.category)
             {
                 return false;
