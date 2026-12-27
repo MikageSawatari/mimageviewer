@@ -1970,6 +1970,12 @@ fn preferences_video_case() -> Case {
         choice.occurrence = 0;
         case.choices.push(choice);
     }
+    // preferences/pages.rs:5765: uncommitted draft only.
+    {
+        let mut choice = Choice::click(Role::CheckBox, "再生時間を小数点以下 3 桁まで表示する");
+        choice.occurrence = 0;
+        case.choices.push(choice);
+    }
     // preferences/pages.rs:10395: uncommitted draft only.
     {
         let mut choice = Choice::click(
