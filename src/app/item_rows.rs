@@ -3,6 +3,7 @@ use super::*;
 use page_edit_snapshot::PageEditProjection;
 
 pub(super) enum RowPageEdits {
+    /// Keep a row's accepted values only while the same page stays on that row.
     Reset,
     Carry(Box<CarriedPageEdits>),
 }
@@ -26,30 +27,75 @@ impl App {
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.persist_pending_view_trim_state();
         // 2. Discard without projecting back into the departing index space.
+        let edits = match edits {
+            RowPageEdits::Reset => CarriedPageEdits {
+                projection: self.take_unchanged_row_page_edits(&items),
+                // Loaded documents are a cache of `local_adjust_pages`; they reload on demand.
+                local_documents: Default::default(),
+                selected_layers: Default::default(),
+            },
+            RowPageEdits::Carry(edits) => *edits,
+        };
         self.discard_row_page_edits();
-        // 3. Publish rows, then install explicitly carried values.
+        // 3. Publish rows, then install the values that belong to them.
         let previous = std::mem::replace(&mut self.items, items);
         self.bump_items_generation();
-        if let RowPageEdits::Carry(edits) = edits {
-            let CarriedPageEdits {
-                projection,
-                local_documents,
-                selected_layers,
-            } = *edits;
-            self.adjustment_page_params = projection.adjustment;
-            self.export_crop_page_settings = projection.export_crop;
-            self.export_crop_pages = projection.export_crop_pages;
-            self.view_trim_page_overrides = projection.view_trim;
-            self.mask_pages = projection.mask;
-            self.conceal_pages = projection.conceal;
-            self.comic_pages = projection.comic;
-            self.local_adjust_pages = projection.local_adjust;
-            self.local_adjust_page_layers = local_documents;
-            self.local_adjust_selected_layers = selected_layers;
-        }
+        let CarriedPageEdits {
+            projection,
+            local_documents,
+            selected_layers,
+        } = edits;
+        self.adjustment_page_params = projection.adjustment;
+        self.export_crop_page_settings = projection.export_crop;
+        self.export_crop_pages = projection.export_crop_pages;
+        self.view_trim_page_overrides = projection.view_trim;
+        self.mask_pages = projection.mask;
+        self.conceal_pages = projection.conceal;
+        self.comic_pages = projection.comic;
+        self.local_adjust_pages = projection.local_adjust;
+        self.local_adjust_page_layers = local_documents;
+        self.local_adjust_selected_layers = selected_layers;
         // 4. Live owners and pending writes take precedence over carried/DB values.
         self.reproject_page_edit_owners();
         previous
+    }
+
+    /// Readers take a missing value as "not edited", so a row that keeps its page keeps its
+    /// values even when the caller does not reread them. Only edited rows compare keys.
+    fn take_unchanged_row_page_edits(&mut self, items: &[GridItem]) -> PageEditProjection {
+        let mut taken = PageEditProjection {
+            adjustment: std::mem::take(&mut self.adjustment_page_params),
+            export_crop: std::mem::take(&mut self.export_crop_page_settings),
+            export_crop_pages: std::mem::take(&mut self.export_crop_pages),
+            view_trim: std::mem::take(&mut self.view_trim_page_overrides),
+            mask: std::mem::take(&mut self.mask_pages),
+            conceal: std::mem::take(&mut self.conceal_pages),
+            comic: std::mem::take(&mut self.comic_pages),
+            local_adjust: std::mem::take(&mut self.local_adjust_pages),
+        };
+        let mut unchanged = std::collections::HashMap::<usize, bool>::new();
+        let mut keep = |idx: usize| {
+            *unchanged.entry(idx).or_insert_with(|| {
+                let (Some(old), Some(new)) = (self.items.get(idx), items.get(idx)) else {
+                    return false;
+                };
+                let key = crate::edit_source::page_key_for_grid_item;
+                old == new || key(old).is_some_and(|old| key(new) == Some(old))
+            })
+        };
+        taken.adjustment.retain(|&idx, _| keep(idx));
+        taken.export_crop.retain(|&idx, _| keep(idx));
+        taken.view_trim.retain(|&idx, _| keep(idx));
+        for pages in [
+            &mut taken.export_crop_pages,
+            &mut taken.mask,
+            &mut taken.conceal,
+            &mut taken.comic,
+            &mut taken.local_adjust,
+        ] {
+            pages.retain(|&idx| keep(idx));
+        }
+        taken
     }
 
     pub(super) fn discard_row_page_edits(&mut self) {

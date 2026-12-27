@@ -852,6 +852,11 @@ fn unreadable_edit_record_1330_same_page_erase_switch_drops_the_uncommitted_draf
         .unwrap();
     env.enter_erase_mode(0);
     assert!(env.erase_mode);
+    env.erase_spread_ctx = Some(PageEditSpreadPivot {
+        saved_mode: crate::settings::SpreadMode::Rtl,
+        pair: (0, 1),
+        navigation_anchor_idx: 0,
+    });
     // An empty composite is not committed, so its draft must not reach the other side.
     env.erase_mask = Some(vec![false; 24]);
     env.erase_shapes.clear();

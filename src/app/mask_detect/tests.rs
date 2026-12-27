@@ -298,7 +298,7 @@ fn mask_detect_page_edit_920_continuing_local_adoption_discards_old_result() {
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
         );
-        // Replacing the rows drops every row-numbered value; publish the reread layers too.
+        // Replacing the rows drops the loaded layers; publish the reread ones too.
         assert!(app.local_adjust_page_layers.is_empty());
         app.adopt_materialized_local_layers(idx, materialized);
         app.local_adjust_selected_layers.insert(idx, 0);

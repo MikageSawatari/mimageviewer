@@ -84,17 +84,14 @@ fn stale_context_edit_1321_rating_refresh_and_snapshot_roundtrip_reproject_pendi
     }
 }
 
-#[test]
-fn stale_context_edit_1321_replace_discards_every_positional_owner_before_reprojecting() {
-    let mut app = crate::app::setup_app_for_test();
-    let rows = seed(&mut app);
-    app.local_adjust_page_layers.insert(0, document("stale"));
-    app.local_adjust_selected_layers.insert(0, 3);
+fn seed_every_positional_owner(app: &mut App, idx: usize) {
+    app.local_adjust_page_layers.insert(idx, document("stale"));
+    app.local_adjust_selected_layers.insert(idx, 3);
     app.local_adjust_load_states
         .insert("stale".into(), LocalAdjustLoadState::Requested);
-    app.adjustment_page_params.insert(0, Default::default());
+    app.adjustment_page_params.insert(idx, Default::default());
     app.export_crop_page_settings.insert(
-        0,
+        idx,
         crate::export_crop::CropSettings {
             rect: crate::export_crop::CropRect {
                 min_x: 0.0,
@@ -106,13 +103,59 @@ fn stale_context_edit_1321_replace_discards_every_positional_owner_before_reproj
             source_size: Some([2, 2]),
         },
     );
-    app.export_crop_pages.insert(0);
-    app.view_trim_page_overrides.insert(0, Default::default());
-    app.view_trim_dirty_page_overrides.insert(0);
-    app.local_adjust_pages.insert(0);
-    app.mask_pages.insert(0);
-    app.conceal_pages.insert(0);
-    app.comic_pages.insert(0);
+    app.export_crop_pages.insert(idx);
+    app.view_trim_page_overrides.insert(idx, Default::default());
+    app.view_trim_dirty_page_overrides.insert(idx);
+    app.local_adjust_pages.insert(idx);
+    app.mask_pages.insert(idx);
+    app.conceal_pages.insert(idx);
+    app.comic_pages.insert(idx);
+}
+
+#[test]
+fn stale_context_edit_1321_replace_keeps_values_only_where_the_same_page_stays() {
+    let mut app = crate::app::setup_app_for_test();
+    let rows = seed(&mut app);
+    seed_every_positional_owner(&mut app, 0);
+    seed_every_positional_owner(&mut app, 1);
+    let crop = app.export_crop_page_settings[&0];
+    // Row 0 keeps its page; row 1 becomes a different page on the same index.
+    let replacement = GridItem::Image(app.current_folder.clone().unwrap().join("new.png"));
+    app.replace_item_rows(vec![rows[0].clone(), replacement], RowPageEdits::Reset);
+    let only_first = std::collections::HashSet::from([0]);
+    assert_eq!(app.export_crop_page_settings.get(&0), Some(&crop));
+    assert!(!app.export_crop_page_settings.contains_key(&1));
+    assert!(app.adjustment_page_params.contains_key(&0));
+    assert!(!app.adjustment_page_params.contains_key(&1));
+    assert!(app.view_trim_page_overrides.contains_key(&0));
+    assert!(!app.view_trim_page_overrides.contains_key(&1));
+    for pages in [
+        &app.export_crop_pages,
+        &app.mask_pages,
+        &app.conceal_pages,
+        &app.comic_pages,
+        &app.local_adjust_pages,
+    ] {
+        assert_eq!(pages, &only_first);
+    }
+    // The page is still marked, so its layers reload from the database when needed.
+    assert!(app.local_adjust_page_layers.is_empty());
+    assert!(app.local_adjust_load_states.is_empty());
+    assert!(app.view_trim_dirty_page_overrides.is_empty());
+    assert!(app.page_edit_snapshot.is_none());
+
+    // The same pages on exchanged rows must not hand a value to the other page.
+    app.replace_item_rows(vec![rows[1].clone(), rows[0].clone()], RowPageEdits::Reset);
+    assert!(app.export_crop_page_settings.is_empty());
+    assert!(app.adjustment_page_params.is_empty());
+    assert!(app.mask_pages.is_empty());
+}
+
+#[test]
+fn stale_context_edit_1321_replace_discards_every_positional_owner_before_reprojecting() {
+    let mut app = crate::app::setup_app_for_test();
+    let rows = seed(&mut app);
+    seed_every_positional_owner(&mut app, 0);
     app.schedule_row_page_edit_prepare(0, None);
     let generation = app.items_generation;
     let old = app.replace_item_rows(vec![rows[1].clone()], RowPageEdits::Reset);
