@@ -43,14 +43,15 @@ fn left_press(double_click: bool) -> WinEv {
 }
 
 fn deliver(app: &mut App, ctx: &egui::Context, event: WinEv) {
+    let idx = app.fullscreen_idx.unwrap();
+    // The presenter stamps the current source; a completed swap advances it past 0.
+    let source_epoch = match app.fs_cache.get(&idx) {
+        Some(FsCacheEntry::Video { player, .. }) => player.native_source_epoch().unwrap_or(0),
+        _ => 0,
+    };
     assert!(
-        app.handle_native_video_output_event(
-            ctx,
-            app.fullscreen_idx.unwrap(),
-            0,
-            Ev::Window(event),
-        )
-        .is_none()
+        app.handle_native_video_output_event(ctx, idx, source_epoch, Ev::Window(event),)
+            .is_none()
     );
 }
 
@@ -1734,6 +1735,11 @@ fn spent_press_1335_parked_pending_restore_double_then_unpaired_press() {
             assert!(active.native_video_source_swap_pending.is_none());
             let idx = active.fullscreen_idx.unwrap();
             let before = active.fs_video_player(idx).unwrap().intent_playing();
+            assert_ne!(
+                active.fs_video_player(idx).unwrap().native_source_epoch(),
+                Some(0),
+                "completed swap advances the accepted source: eat={eat}"
+            );
             // The same spent sequence also survives completion of the pending
             // output transfer, when a real player can now toggle playback.
             deliver(active, &ctx, left_press(true));
@@ -1748,6 +1754,16 @@ fn spent_press_1335_parked_pending_restore_double_then_unpaired_press() {
                 NativeVideoPrimaryPressUse::Spent
             );
             deliver(active, &ctx, left_press(false));
+            assert!(
+                matches!(
+                    active.native_video_pointer_down,
+                    Some(NativeVideoPointerDown::PlaybackClick { .. })
+                ),
+                "unpaired press after a spent sequence is a playback click: eat={eat} \
+                 down={:?} press_use={:?}",
+                active.native_video_pointer_down,
+                active.native_video_primary_press_use
+            );
             let _clock = super::context_menu_tests::freeze_press_elapsed(
                 active,
                 NativeVideoMouseButton::Left,
@@ -1756,7 +1772,8 @@ fn spent_press_1335_parked_pending_restore_double_then_unpaired_press() {
             deliver(active, &ctx, button(NativeVideoMouseButton::Left, false));
             assert_eq!(
                 active.fs_video_player(idx).unwrap().intent_playing(),
-                !before
+                !before,
+                "eat={eat}"
             );
         })
         .unwrap();
