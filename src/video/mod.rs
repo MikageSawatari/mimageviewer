@@ -677,8 +677,8 @@ pub struct NativeChromePolicy {
 impl Default for NativeChromePolicy {
     fn default() -> Self {
         Self {
-            seekbar_wheel_reverse: false,
-            seekbar_wheel_pixels: 5,
+            seekbar_wheel_reverse: crate::ring_shortcut::default_seekbar_wheel_reverse(),
+            seekbar_wheel_pixels: crate::ring_shortcut::SEEKBAR_WHEEL_DEFAULT_PIXELS,
             progress_style: Default::default(),
             bars: Default::default(),
             side_panel_mode: Default::default(),

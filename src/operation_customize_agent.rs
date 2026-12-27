@@ -474,7 +474,7 @@ impl Slot {
                     label: format!("{value} ピクセル"),
                 })
                 .collect(),
-            Self::Option(OptionSlot::SeekbarWheelReverse) => [false, true]
+            Self::Option(OptionSlot::SeekbarWheelReverse) => [true, false]
                 .into_iter()
                 .map(|value| OperationChoice {
                     value: json!(value),
