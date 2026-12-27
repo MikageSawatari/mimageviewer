@@ -458,7 +458,8 @@ fn section1886_handler_delete_waits_for_rename_and_suppresses_cache_stage() {
         rx: rx.into(),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
     });
-    app.start_delete_files(
+    let mut delete_calls = 0;
+    app.start_delete_files_with(
         &egui::Context::default(),
         vec![
             crate::ui_dialogs::context_menu::DeleteTarget::from_grid_item(&GridItem::Folder(
@@ -466,7 +467,12 @@ fn section1886_handler_delete_waits_for_rename_and_suppresses_cache_stage() {
             ))
             .unwrap(),
         ],
+        |paths, scopes, _, _| {
+            delete_calls += 1;
+            crate::app::drive_root_898_tests::fake_delete_pending(paths, scopes)
+        },
     );
+    assert_eq!(delete_calls, 0);
     assert!(app.delete_pending.is_none());
     std::fs::rename(&a, &b).unwrap();
     adopt_rename(app, &a, &b, true);

@@ -766,6 +766,11 @@ fn run_transfer_items(
     request: ValidatedTransfer,
     requested: ShellTransferOperation,
 ) -> ShellTransferResult {
+    #[cfg(test)]
+    if let Some(calls) = BLOCKED_TRANSFER_CALLS.get() {
+        BLOCKED_TRANSFER_CALLS.set(Some(calls + 1));
+        return Err("blocked Shell transfer was called".into());
+    }
     run_transfer_items_with_flags(
         hwnd,
         request,
@@ -792,7 +797,18 @@ fn transfer_flags() -> windows::Win32::UI::Shell::FILEOPERATION_FLAGS {
 
 #[cfg(all(windows, test))]
 thread_local! {
+    /// Some(n): refuse the Shell step on this thread and count the calls.
+    static BLOCKED_TRANSFER_CALLS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FENCE_TEST_QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run the real entry and its checks, but never the Shell. Only covers calls made
+/// on this thread. Returns how many times the Shell step was reached.
+#[cfg(all(windows, test))]
+pub(crate) fn with_transfer_shell_blocked_for_test<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    assert_eq!(BLOCKED_TRANSFER_CALLS.replace(Some(0)), None);
+    let result = run();
+    (result, BLOCKED_TRANSFER_CALLS.take().unwrap())
 }
 
 #[cfg(all(windows, test))]

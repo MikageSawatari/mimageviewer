@@ -47368,10 +47368,16 @@ mod favorite_adjustment_defaults_tests {
             true,
         );
         assert!(app.rename_pending.is_none());
-        app.start_delete_files(
+        let mut delete_calls = 0;
+        app.start_delete_files_with(
             &ctx,
             vec![DeleteTarget::from_grid_item(&GridItem::Image(old.clone())).unwrap()],
+            |paths, scopes, _, _| {
+                delete_calls += 1;
+                crate::app::drive_root_898_tests::fake_delete_pending(paths, scopes)
+            },
         );
+        assert_eq!(delete_calls, 0);
         assert!(app.delete_pending.is_none());
         app.start_book_rename(&ctx, "Before".into(), "After".into());
         app.start_book_delete(&ctx, "Before".into());
