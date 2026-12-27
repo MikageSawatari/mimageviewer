@@ -567,7 +567,7 @@ function roundedLoopViewer(behavior = { kind: "loop", boundary_starts_secs: roun
       seeks.push(target);
       return VideoStreamViewer.prototype.seekTo.call(this, target, preview);
     },
-    finishSeekPreview() {}, updateProgress() {}, emitProgress() {},
+    finishSeekPreview() {}, finishSeekPreviewForAttachedGeneration() {}, updateProgress() {}, emitProgress() {},
     transitionPlaybackControl() {}, playIfRequested: async () => {},
     showOperationalError(error) { throw error; },
     setPlaying: async (playing) => actions.push({ playing }),
@@ -2378,6 +2378,8 @@ test("viewer clears seek preview when playlist 409 advances the switching genera
     seekInput: { setAttribute() {} },
     counter: {},
     currentPosition: () => 544.5,
+    video: { readyState: 3, paused: false },
+    playbackControlState: VideoPlaybackControlState.PLAY_REQUESTED,
   });
   const request = viewer.seekPreviewOwner.request(544);
   viewer.seekPreviewOwner.acceptThumbnail(request, {
@@ -2757,7 +2759,7 @@ class SeekTestElement extends EventTarget {
     this.children = []; this.dataset = {};
     this.style = { setProperty() {} };
     this.classList = { toggle() {}, add() {}, remove() {} };
-    this.currentTime = 0; this.paused = false;
+    this.currentTime = 0; this.paused = false; this.readyState = 0;
     this.seekable = this.buffered = { length: 1, start: () => 0, end: () => 10 };
   }
   append(...nodes) { this.children.push(...nodes); }
@@ -2766,6 +2768,9 @@ class SeekTestElement extends EventTarget {
   get lastElementChild() { return this.children.at(-1); }
   removeChild(node) { this.children = this.children.filter((child) => child !== node); }
   dispatchEvent(event) {
+    // Model the browser state carried by media readiness events.
+    if (event.type === "playing") { this.readyState = 3; this.paused = false; }
+    if (event.type === "loadeddata") this.readyState = Math.max(this.readyState, 2);
     const result = super.dispatchEvent(event);
     this[`on${event.type}`]?.(event);
     return result;
@@ -2814,6 +2819,7 @@ async function seekLifecycleViewer(t, hls = false) {
   viewer.generationSwitch = new VideoGenerationSwitchOwner({
     stopCurrent() {},
     runSwitch: async () => {
+      viewer.video.readyState = 0;
       viewer.video.currentTime = 0;
       viewer.video.seekable = viewer.video.buffered = { length: 0 };
       viewer.attachedMedia = { session: viewer.session, generation: viewer.generation };
@@ -2837,6 +2843,7 @@ async function switchingPositionViewer(t) {
   viewer.menu.destroy = () => {};
   viewer.video.pause = () => { viewer.video.paused = true; };
   viewer.video.load = () => {
+    viewer.video.readyState = 0;
     viewer.video.currentTime = 0;
     viewer.video.seekable = viewer.video.buffered = { length: 0 };
   };
@@ -3090,45 +3097,71 @@ for (const phase of ["attached", "switching"]) {
   }
 }
 
-test("switch position: late seek reply after poll attachment keeps playback advancing", async (t) => {
+for (const playing of [true, false]) {
+  test(`switch position: late seek reply after poll attachment keeps playback advancing${playing ? "" : " while paused"}`, async (t) => {
+    const f = await switchingPositionViewer(t);
+    let reply;
+    f.viewer.apiPostJson = (path) => {
+      assert.equal(path, "/api/video/seek");
+      return new Promise((resolve) => { reply = resolve; });
+    };
+    const seeking = f.viewer.seekTo(400);
+    await f.flush();
+    f.viewer.apiJson = async () => ({ ...f.state(2, 400), play_intent: playing });
+    const polling = f.viewer.pollState();
+    await f.attach();
+    await polling;
+    const attached = f.viewer.generationSwitch.attachedTarget();
+    assert.equal(attached.generation, 2);
+    f.viewer.video.currentTime = 2;
+    assert.equal(f.viewer.currentPosition(), 402);
+
+    assert.equal(f.viewer.seekPreviewOwner.current().expectedGeneration, undefined);
+    f.viewer.video.dispatchEvent(new Event(playing ? "playing" : "loadeddata"));
+    assert.notEqual(f.viewer.seekPreviewOwner.current().kind, "playback");
+    assert.equal(f.viewer.seekPreview.hidden, false);
+
+    reply({ generation: 2, playlist: attached.url });
+    await seeking;
+    assert.deepEqual(f.viewer.generationSwitch.attachedTarget(), attached);
+    assert.equal(f.playlists.length, 0, "late reply needs no reattachment");
+    assert.equal(f.viewer.video.currentTime, 2);
+    assert.equal(f.viewer.currentPosition(), 402);
+
+    assert.equal(f.viewer.seekPreviewOwner.current().kind, "playback");
+    assert.equal(f.viewer.seekPreview.hidden, true);
+    assert.equal(Number(f.viewer.seekInput.value), 402);
+    f.viewer.video.paused = false;
+    f.viewer.endBehavior = { kind: "loop", boundary_starts_secs: [0, 410, 800] };
+    for (const mediaTime of [3, 4]) {
+      f.viewer.video.currentTime = mediaTime;
+      const position = 400 + mediaTime;
+      assert.equal(f.viewer.currentPosition(), position);
+      f.viewer.updateProgress();
+      assert.equal(Number(f.viewer.seekInput.value), position);
+      assert.equal(f.viewer.snapshotProgress().positionSecs, position);
+      f.viewer.handlePlaybackBoundary(false);
+      assert.equal(f.viewer.endPositionSample.positionSecs, position);
+      assert.equal(f.viewer.endTransitionPending, false);
+    }
+  });
+}
+
+test("switch position: normal seek retains its cover until playing after attachment", async (t) => {
   const f = await switchingPositionViewer(t);
-  let reply;
-  f.viewer.apiPostJson = (path) => {
-    assert.equal(path, "/api/video/seek");
-    return new Promise((resolve) => { reply = resolve; });
-  };
   const seeking = f.viewer.seekTo(400);
-  await f.flush();
-  f.viewer.apiJson = async () => f.state(2, 400);
-  const polling = f.viewer.pollState();
   await f.attach();
-  await polling;
-  const attached = f.viewer.generationSwitch.attachedTarget();
-  assert.equal(attached.generation, 2);
-  f.viewer.video.currentTime = 2;
-  assert.equal(f.viewer.currentPosition(), 402);
-
-  reply({ generation: 2, playlist: attached.url });
   await seeking;
-  assert.deepEqual(f.viewer.generationSwitch.attachedTarget(), attached);
-  assert.equal(f.playlists.length, 0, "late reply needs no reattachment");
-  assert.equal(f.viewer.video.currentTime, 2);
-  assert.equal(f.viewer.currentPosition(), 402);
-
-  f.viewer.finishSeekPreviewForAttachedGeneration();
-  f.viewer.video.paused = false;
-  f.viewer.endBehavior = { kind: "loop", boundary_starts_secs: [0, 410, 800] };
-  for (const mediaTime of [3, 4]) {
-    f.viewer.video.currentTime = mediaTime;
-    const position = 400 + mediaTime;
-    assert.equal(f.viewer.currentPosition(), position);
-    f.viewer.updateProgress();
-    assert.equal(Number(f.viewer.seekInput.value), position);
-    assert.equal(f.viewer.snapshotProgress().positionSecs, position);
-    f.viewer.handlePlaybackBoundary(false);
-    assert.equal(f.viewer.endPositionSample.positionSecs, position);
-    assert.equal(f.viewer.endTransitionPending, false);
-  }
+  assert.equal(f.viewer.video.readyState, 0);
+  assert.notEqual(f.viewer.seekPreviewOwner.current().kind, "playback");
+  assert.equal(f.viewer.seekPreview.hidden, false);
+  f.viewer.video.dispatchEvent(new Event("loadeddata"));
+  assert.equal(f.viewer.video.readyState, 2);
+  assert.notEqual(f.viewer.seekPreviewOwner.current().kind, "playback");
+  assert.equal(f.viewer.seekPreview.hidden, false);
+  f.viewer.video.dispatchEvent(new Event("playing"));
+  assert.equal(f.viewer.seekPreviewOwner.current().kind, "playback");
+  assert.equal(f.viewer.seekPreview.hidden, true);
 });
 
 test("switch position: start with a new session and reused generation holds its destination", async (t) => {

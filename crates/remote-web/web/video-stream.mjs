@@ -3134,6 +3134,12 @@ export class VideoStreamViewer {
   }
 
   finishSeekPreviewForAttachedGeneration() {
+    // Both readiness events and a late seek response use the same media-state
+    // check. A fresh attachment has no frame yet; keep its cover until ready.
+    const ready = this.playRequested
+      ? this.video.readyState >= 3 && !this.video.paused && !this.awaitingUserActivation
+      : this.video.readyState >= 2;
+    if (!ready) return;
     const generation = this.generationSwitch.attachedTarget()?.generation;
     this.releaseSeekPreview(
       this.seekPreviewOwner.playbackGenerationStarted(generation)
@@ -3246,7 +3252,10 @@ export class VideoStreamViewer {
         url: sought.playlist,
       });
       if (!attached) this.cancelSeekPreview(request);
-      else this.emitProgress();
+      else {
+        this.finishSeekPreviewForAttachedGeneration();
+        this.emitProgress();
+      }
     } catch (error) {
       this.cancelSeekPreview(request);
       throw error;
