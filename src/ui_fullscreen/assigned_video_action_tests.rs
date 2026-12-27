@@ -1277,7 +1277,7 @@ fn frame_jump_egui_part(part: usize, parts: usize) {
                     });
                     assert_eq!(
                         moves,
-                        if surface == 0 {
+                        if surface == 0 && !matches!(route, 6 | 7) {
                             vec![(direction, count)]
                         } else {
                             vec![]
@@ -1303,18 +1303,55 @@ fn frame_jump_1354_egui_single_frame_preserved_and_seconds_suppressed() {
         app.settings.video_frame_jump_small_frames = 7;
         app.settings.video_frame_jump_medium_frames = 300;
         app.settings.video_frame_jump_large_frames = 300;
-        app.keymap.set_override_chords(
+        let mut settings = crate::keymap::KeymapSettings::from_keymap(&app.keymap);
+        settings.set_override_chords(
             KeyAction::VideoSeekForwardSmall,
-            vec![crate::keymap::Chord::key(crate::keymap::KeyName::F16)],
+            vec![crate::keymap::Chord::key(crate::keymap::KeyName::F17)],
         );
+        app.keymap = crate::keymap::Keymap::from_settings(&settings);
         let serial = app.fs_video_player(1).unwrap().current_seek_serial();
         let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
-            public_entry(&mut app, &ctx, 0);
+            let mut seek = key_event(false);
+            if let egui::Event::Key { key, .. } = &mut seek {
+                *key = egui::Key::F17;
+            }
+            public_frame(&mut app, &ctx, vec![key_event(false), seek]);
         });
         assert_eq!(moves, vec![(direction, count)]);
         assert_eq!(
             app.fs_video_player(1).unwrap().current_seek_serial(),
             serial
         );
+    }
+}
+
+#[test]
+fn frame_jump_1354_egui_single_frame_wins_shared_key_press_and_repeat() {
+    let _serial = crate::key_input::lock_test_input();
+    for (single, jump, direction) in [
+        (
+            KeyAction::VideoFrameStepBack,
+            KeyAction::VideoFrameJumpBackSmall,
+            -1,
+        ),
+        (
+            KeyAction::VideoFrameStepForward,
+            KeyAction::VideoFrameJumpForwardSmall,
+            1,
+        ),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, single, 0);
+        app.settings.video_frame_jump_small_frames = 7;
+        let mut settings = crate::keymap::KeymapSettings::from_keymap(&app.keymap);
+        settings.set_override_chords(
+            jump,
+            vec![crate::keymap::Chord::key(crate::keymap::KeyName::F16)],
+        );
+        app.keymap = crate::keymap::Keymap::from_settings(&settings);
+        let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+            public_frame(&mut app, &ctx, vec![key_event(false), key_event(true)]);
+        });
+        assert_eq!(moves, vec![(direction, 1)]);
     }
 }

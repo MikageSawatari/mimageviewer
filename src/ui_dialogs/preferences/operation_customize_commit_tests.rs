@@ -538,3 +538,41 @@ fn frame_jump_1354_edit_ok_and_execute() {
     });
     assert_eq!(moves, vec![(1, 17)]);
 }
+
+#[test]
+fn frame_jump_1354_draw_preserves_out_of_range_draft_and_edits_clamp() {
+    use egui_kittest::kittest::Queryable;
+    let app = crate::app::setup_app_for_test();
+    let mut state = preferences_state_for_test(&app.settings);
+    state.settings.video_frame_jump_small_frames = 0;
+    state.settings.video_frame_jump_large_frames = 301;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(800.0, 400.0))
+        .build_ui_state(
+            |ui, state: &mut PreferencesState| {
+                pages::draw_video_frame_jump_settings(ui, &mut state.settings);
+            },
+            state,
+        );
+    for _ in 0..2 {
+        h.run();
+        assert_eq!(h.state().settings.video_frame_jump_small_frames, 0);
+        assert_eq!(h.state().settings.video_frame_jump_large_frames, 301);
+    }
+    for (label, text) in [("小", "0"), ("大", "301")] {
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+            .focus();
+        h.run();
+        h.get_by_label(label).type_text(text);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        if label == "小" {
+            assert_eq!(h.state().settings.video_frame_jump_small_frames, 1);
+            assert_eq!(h.state().settings.video_frame_jump_large_frames, 301);
+        } else {
+            assert_eq!(h.state().settings.video_frame_jump_large_frames, 300);
+        }
+    }
+}

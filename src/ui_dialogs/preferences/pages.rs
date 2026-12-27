@@ -11895,6 +11895,7 @@ pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings
                         crate::settings::VIDEO_FRAME_JUMP_MIN
                             ..=crate::settings::VIDEO_FRAME_JUMP_MAX,
                     )
+                    .clamp_existing_to_range(false)
                     .suffix(" フレーム"),
             )
             .labelled_by(label.id);

@@ -135,7 +135,7 @@ discard draw requests execute viewer Key actions BeforeRender.
 Image and Video LegacyLocation are Connected. Opened-screen mouse validation,
 persistence and runtime use the same route table; closed-screen legacy behavior is
 unchanged. Browser A6/A7 retain the 48c24aa2c navigation-only wrapper for legacy IDs.
-None of the 83 canonical Key actions returns DetachedCloseOwner; the separate
+None of the 90 canonical Key actions returns DetachedCloseOwner; the separate
 legacy close ID remains the responsibility of browse-nav-bundle.
 
 ## Written tests (not executed)

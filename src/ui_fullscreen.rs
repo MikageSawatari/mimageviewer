@@ -68807,7 +68807,11 @@ impl App {
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::VideoFrameStepForward);
-        let frame_jump_action = if tile_left_ctrl.is_none() && tile_right_ctrl.is_none() {
+        let frame_jump_action = if !ctrl_shift_left
+            && !ctrl_shift_right
+            && tile_left_ctrl.is_none()
+            && tile_right_ctrl.is_none()
+        {
             [
                 KeyAction::VideoFrameJumpBackSmall,
                 KeyAction::VideoFrameJumpForwardSmall,
