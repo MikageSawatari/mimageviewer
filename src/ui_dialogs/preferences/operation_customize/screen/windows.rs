@@ -20,6 +20,11 @@ pub(super) fn keyboard(ctx: &egui::Context, small: &mut SmallWindow) -> Command 
     if egui::Popup::is_any_open(ctx) {
         return Command::Popup;
     }
+    if let SmallWindow::KeyPick(k) = small {
+        if k.mode == EntryMode::Capture {
+            return super::key_press::capture(ctx, k);
+        }
+    }
     for key in [egui::Key::Enter, egui::Key::Escape] {
         if ctx.input(|i| {
             i.events
@@ -53,104 +58,19 @@ pub(super) fn keyboard(ctx: &egui::Context, small: &mut SmallWindow) -> Command 
         crate::app::App::consume_dialog_key(ctx, egui::Key::Escape);
         return Command::Cancel;
     }
-    let (enter_modifiers, earlier_key) = ctx.input(|i| {
-        let mut earlier = false;
-        for event in &i.events {
-            if let egui::Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-                modifiers,
-                ..
-            } = event
-            {
-                if *key == egui::Key::Enter {
-                    return (Some(*modifiers), earlier);
+    let enter = ctx.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    repeat: false,
+                    ..
                 }
-                earlier = true;
-            }
-        }
-        (None, earlier)
+            )
+        })
     });
-    let enter = enter_modifiers.is_some();
-    let modified_enter = enter_modifiers.is_some_and(|m| m.ctrl || m.shift || m.alt);
-    let capture = matches!(small,SmallWindow::KeyPick(k) if k.mode==EntryMode::Capture && (k.key_text().is_empty() || !enter || modified_enter || earlier_key));
-    if capture {
-        if let SmallWindow::KeyPick(k) = small {
-            let event_modifiers = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .find_map(|event| match event {
-                        egui::Event::Key {
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                            ..
-                        } => Some([modifiers.ctrl, modifiers.shift, modifiers.alt]),
-                        _ => None,
-                    })
-                    .unwrap_or([i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt])
-            });
-            if let Some(value) = controls::poll_command_chord_capture(ctx, k.action, false) {
-                k.modifiers = match &value {
-                    controls::CommandChordCapture::Captured(text) => {
-                        crate::keymap::parse_operation_chord(text)
-                            .ok()
-                            .and_then(|c| c.key_modifiers())
-                            .map(|(c, s, a)| [c, s, a])
-                            .unwrap_or(event_modifiers)
-                    }
-                    _ => event_modifiers,
-                };
-                match value {
-                    controls::CommandChordCapture::Captured(t) => k.select(t),
-                    controls::CommandChordCapture::Cancelled => return Command::Cancel,
-                    controls::CommandChordCapture::Rejected(t) => k.reject(t),
-                }
-                return Command::None;
-            }
-            if k.purpose == KeyPurpose::Inspect {
-                if capture_modifier(ctx, k) {
-                    return Command::None;
-                }
-                let mods = ctx.input(|i| [i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt]);
-                if mods != k.modifiers && mods.iter().any(|v| *v) {
-                    k.modifiers = mods;
-                    k.select(
-                        ["Ctrl", "Shift", "Alt"]
-                            .into_iter()
-                            .zip(mods)
-                            .filter_map(|(s, on)| on.then_some(s))
-                            .collect::<Vec<_>>()
-                            .join("+"),
-                    );
-                    return Command::None;
-                }
-            }
-            if k.action.binding_policy() == crate::keymap::BindingPolicy::SingleModifier {
-                if capture_modifier(ctx, k) {
-                    return Command::None;
-                }
-                let modifiers =
-                    ctx.input(|i| [i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt]);
-                if modifiers != k.modifiers {
-                    k.modifiers = modifiers;
-                    let names = ["Ctrl", "Shift", "Alt"];
-                    let text = names
-                        .into_iter()
-                        .zip(modifiers)
-                        .filter_map(|(name, on)| on.then_some(name))
-                        .collect::<Vec<_>>()
-                        .join("+");
-                    if !text.is_empty() {
-                        k.select(text);
-                        return Command::None;
-                    }
-                }
-            }
-        }
-        return Command::None;
-    }
     if enter {
         crate::app::App::consume_dialog_key(ctx, egui::Key::Enter);
         if !matches!(small, SmallWindow::Confirm(_)) {
@@ -833,44 +753,6 @@ fn title(small: &SmallWindow, settings: &Settings) -> String {
         SmallWindow::None => String::new(),
     }
 }
-fn capture_modifier(ctx: &egui::Context, k: &mut KeyPick) -> bool {
-    #[cfg(windows)]
-    if crate::key_input::is_frame_active(ctx.viewport_id()) {
-        let mut selected = None;
-        crate::key_input::consume_key_down(ctx.viewport_id(), false, |edge| {
-            use crate::keymap::ModKind;
-            let kind = match edge.virtual_key {
-                0x11 | 0xA2 => ModKind::Ctrl,
-                0x10 | 0xA0 => ModKind::Shift,
-                0x12 | 0xA4 => ModKind::Alt,
-                0xA3 => ModKind::RightCtrl,
-                0xA1 => ModKind::RightShift,
-                0xA5 => ModKind::RightAlt,
-                _ => return false,
-            };
-            selected = Some((kind, [edge.ctrl, edge.shift, edge.alt]));
-            true
-        });
-        if let Some((kind, modifiers)) = selected {
-            k.modifiers = modifiers;
-            let text = if modifiers.into_iter().filter(|v| *v).count() > 1 {
-                ["Ctrl", "Shift", "Alt"]
-                    .into_iter()
-                    .zip(modifiers)
-                    .filter_map(|(name, on)| on.then_some(name))
-                    .collect::<Vec<_>>()
-                    .join("+")
-            } else {
-                kind.settings_name().into()
-            };
-            k.select(text);
-            return true;
-        }
-    }
-    let _ = (ctx, k);
-    false
-}
-
 fn disabled_reason(s: &Settings, small: &SmallWindow) -> String {
     match small {
         SmallWindow::GestureDraw(g) if !matches!(g.purpose, GestureUse::Assign) => {

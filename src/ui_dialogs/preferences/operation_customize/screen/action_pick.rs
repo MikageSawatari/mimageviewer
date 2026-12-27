@@ -258,22 +258,6 @@ fn filter_control<R>(ui: &mut egui::Ui, width: f32, draw: impl FnOnce(&mut egui:
 fn family(row: &Row) -> Option<usize> {
     row.owner.and_then(crate::keymap::operation_family)
 }
-fn same_choice(
-    a: &change::Choice,
-    b: &change::Choice,
-    a_family: Option<usize>,
-    b_family: Option<usize>,
-) -> bool {
-    match (a, b) {
-        (change::Choice::None, change::Choice::None)
-        | (change::Choice::Inherit, change::Choice::Inherit) => true,
-        (change::Choice::Action(a), change::Choice::Action(b)) => {
-            a == b || a_family.is_some_and(|f| Some(f) == b_family)
-        }
-        _ => false,
-    }
-}
-
 pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: f32) {
     let top = ui.cursor().min.y;
     let category_width = super::super::candidates::category_width(ui).ceil();
@@ -407,24 +391,35 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
         Some(change::Choice::Action(a)) => d.rows.iter().find(|r| r.action == *a).and_then(family),
         _ => None,
     };
-    if d.choice.as_ref().is_some_and(|choice| {
-        !special
+    let selected_row = d.choice.as_ref().and_then(|choice| {
+        if let Some(index) = special.iter().position(|(_, candidate)| {
+            matches!(
+                (choice, candidate),
+                (change::Choice::None, change::Choice::None)
+                    | (change::Choice::Inherit, change::Choice::Inherit)
+            )
+        }) {
+            return Some((true, index));
+        }
+        let change::Choice::Action(action) = choice else {
+            return None;
+        };
+        visible
             .iter()
-            .any(|(_, c)| same_choice(choice, c, selected_family, None))
-            && !visible.iter().any(|r| {
-                r.reason.is_none()
-                    && same_choice(
-                        choice,
-                        &change::Choice::Action(r.action.clone()),
-                        selected_family,
-                        family(r),
-                    )
+            .position(|r| r.reason.is_none() && r.action == *action)
+            .or_else(|| {
+                visible.iter().position(|r| {
+                    !r.current
+                        && r.reason.is_none()
+                        && selected_family.is_some_and(|f| family(r) == Some(f))
+                })
             })
-    }) {
+            .map(|index| (false, index))
+    });
+    if selected_row.is_none() {
         d.choice = None;
         d.key = None;
     }
-    let exact_visible = matches!(&d.choice, Some(change::Choice::Action(a)) if visible.iter().any(|r| r.action == *a));
     let current_count = visible.iter().take_while(|r| r.current).count();
     let width = super::super::scroll_content_width(ui);
     let columns = if matches!(d.usage, Use::Assignment(model::CandidateTarget::Grouped, _)) {
@@ -472,11 +467,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
                 for i in range {
                     if i >= current_count && i < current_count + special.len() {
                         let (text, choice) = &special[i - current_count];
-                        let selected = matches!(
-                            (&d.choice, choice),
-                            (Some(change::Choice::None), change::Choice::None)
-                                | (Some(change::Choice::Inherit), change::Choice::Inherit)
-                        );
+                        let selected = selected_row == Some((true, i - current_count));
                         if super::super::table_row(
                             ui,
                             ("special", i),
@@ -529,15 +520,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
                         } else {
                             &row.keys
                         };
-                    let selected = d.choice.as_ref().is_some_and(|c| {
-                        same_choice(
-                            c,
-                            &change::Choice::Action(row.action.clone()),
-                            selected_family,
-                            family,
-                        ) && (!exact_visible
-                            || matches!(c, change::Choice::Action(a) if *a == row.action))
-                    });
+                    let selected = selected_row == Some((false, index));
                     let response = ui
                         .add_enabled_ui(row.reason.is_none(), |ui| {
                             super::super::table_row(

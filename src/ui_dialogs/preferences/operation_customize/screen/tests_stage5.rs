@@ -938,52 +938,6 @@ fn operation_screen_review_saved_conditions_and_inactive_filter_have_separate_me
     assert!(assignment::reason(&s, Screen::Image, &model::Input::Ring(direction), true).is_none());
 }
 #[test]
-fn operation_screen_review_modified_enter_and_simultaneous_key_edges_are_captured() {
-    let mut h = harness!("key_before", egui::vec2(1400.0, 900.0), 1.0);
-    for key in [egui::Key::F5, egui::Key::Enter] {
-        h.event(egui::Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::CTRL,
-        });
-        h.run_steps(1);
-        let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
-            panic!("modified key must not accept")
-        };
-        let name = crate::keymap::KeyName::from_egui(key).unwrap();
-        assert_eq!(
-            k.key_text(),
-            Chord::new(true, false, false, name).display_name()
-        );
-        h.event(egui::Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed: false,
-            repeat: false,
-            modifiers: egui::Modifiers::CTRL,
-        });
-        h.run_steps(1);
-    }
-    let before = h.state().0.settings.keymap.clone();
-    let SmallWindow::KeyPick(k) = &mut h.state_mut().0.state.small else {
-        panic!("key picker must remain open")
-    };
-    k.reject("使えないキーの名前です".into());
-    h.event(key_event(egui::Key::Enter, false));
-    h.run_steps(1);
-    let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
-        panic!("Enter after a rejection must be captured")
-    };
-    assert_eq!(
-        k.key_text(),
-        Chord::key(crate::keymap::KeyName::Enter).display_name()
-    );
-    assert_eq!(h.state().0.settings.keymap, before);
-}
-
-#[test]
 fn operation_screen_review_redraw_names_the_shape_once_and_preserves_none_rows() {
     let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
     let from = vec![MouseGestureDirection::Up];
@@ -1235,188 +1189,114 @@ fn operation_screen_recheck_native_families_keep_third_number_and_commit_for_eac
 }
 #[test]
 fn operation_screen_recheck_mixed_image_inheritance_uses_exact_edit_names() {
-    for own in [
-        None,
-        Some(Screen::Erase),
-        Screen::all().find(|s| s.is_edit() && *s != Screen::Erase),
+    for action in [
+        RingActionId::GridHistoryBack,
+        RingActionId::ImageRotateRight,
     ] {
-        let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
-        // Location moves on mouse buttons are not inherited by edit screens; rotation is.
-        let action = RingActionId::ImageRotateRight;
-        h.state_mut()
-            .0
-            .settings
-            .ring_shortcuts
-            .mouse_buttons_image
-            .middle = action.clone();
-        if let Some(screen) = own {
-            h.state_mut().0.settings.ring_shortcuts = change::calculate(
-                &h.state().0.settings.ring_shortcuts,
-                &change::Request::Assign(vec![change::Assignment {
-                    destination: change::Destination::Screen(screen),
-                    input: change::Input::Button(MouseButtonSlot::Middle),
-                    choice: change::Choice::Action(action),
-                }]),
-                OPEN,
-            )
-            .unwrap()
-            .settings;
-        }
-        h.state_mut().0.state.changed();
-        h.run_steps(2);
-        let resolved = model::resolved(
-            &h.state().0.settings.ring_shortcuts,
-            Screen::Image,
-            &model::Input::Button(MouseButtonSlot::Middle),
-            OPEN,
-        );
-        let target = row_owner::resolved_target(
-            &resolved,
-            Screen::Image,
-            route::AssignmentInput::MouseButton,
-        );
-        let row = h
-            .state()
-            .0
-            .state
-            .cache
-            .as_ref()
-            .unwrap()
-            .rows
-            .iter()
-            .find(|r| r.target == target)
-            .unwrap();
-        let rows = assignment::rows(&h.state().0.settings, row.mouse.clone());
-        let row = rows
-            .iter()
-            .find(|r| {
-                r.destinations
-                    .contains(&change::Destination::Screen(Screen::Image))
-            })
-            .unwrap();
-        let name = assignment::screens(row);
-        assert_eq!(
-            name.contains("編集画面 (画像と同じ)"),
-            own.is_none(),
-            "{own:?}: {name}"
-        );
-        if let Some(own) = own {
-            // The edit screen's own assignment of an image action has its own operation row.
-            assert!(!row.screens.contains(&own), "{own:?}: {name}");
-            let edits = || Screen::all().filter(|s| s.is_edit() && *s != own);
-            let mixed = assignment::screens(&assignment::Row {
-                input: model::Input::Button(MouseButtonSlot::Middle),
-                screens: Screen::all()
-                    .filter(|s| *s == Screen::Image || s.is_edit())
-                    .collect(),
-                destinations: vec![
-                    change::Destination::Screen(Screen::Image),
-                    change::Destination::Screen(own),
-                ],
-            });
-            for name in [&name, &mixed] {
-                let parts: Vec<_> = name.split('、').collect();
-                for screen in edits() {
-                    let inherited = format!("{} (画像と同じ)", screen.label());
-                    assert!(parts.contains(&inherited.as_str()), "{own:?}: {name}");
-                }
-                assert!(!name.contains("編集画面 (画像と同じ)"), "{own:?}: {name}");
+        for own in [
+            None,
+            Some(Screen::Erase),
+            Screen::all().find(|s| s.is_edit() && *s != Screen::Erase),
+        ] {
+            let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
+            h.state_mut()
+                .0
+                .settings
+                .ring_shortcuts
+                .mouse_buttons_image
+                .middle = action.clone();
+            if let Some(screen) = own {
+                h.state_mut().0.settings.ring_shortcuts = change::calculate(
+                    &h.state().0.settings.ring_shortcuts,
+                    &change::Request::Assign(vec![change::Assignment {
+                        destination: change::Destination::Screen(screen),
+                        input: change::Input::Button(MouseButtonSlot::Middle),
+                        choice: change::Choice::Action(action.clone()),
+                    }]),
+                    OPEN,
+                )
+                .unwrap()
+                .settings;
             }
-            assert!(
-                mixed.split('、').any(|part| part == own.label()),
-                "{own:?}: {mixed}"
+            h.state_mut().0.state.changed();
+            h.run_steps(2);
+            let input = model::Input::Button(MouseButtonSlot::Middle);
+            let resolved = model::resolved(
+                &h.state().0.settings.ring_shortcuts,
+                Screen::Image,
+                &input,
+                OPEN,
             );
-        }
-        let request = change::Request::Assign(
-            row.destinations
+            let target = row_owner::resolved_target(&resolved, Screen::Image, input.kind());
+            let operation = h
+                .state()
+                .0
+                .state
+                .cache
+                .as_ref()
+                .unwrap()
+                .rows
                 .iter()
-                .map(|&destination| change::Assignment {
-                    destination,
-                    input: change::Input::Button(MouseButtonSlot::Middle),
-                    choice: change::Choice::None,
+                .find(|r| r.target == target)
+                .unwrap();
+            let rows = assignment::rows(&h.state().0.settings, operation.mouse.clone());
+            let row = rows
+                .iter()
+                .find(|r| {
+                    r.input == input
+                        && r.destinations
+                            .contains(&change::Destination::Screen(Screen::Image))
                 })
-                .collect(),
-        );
-        let screens = row.screens.clone();
-        h.state_mut().0.state.small = SmallWindow::Confirm(Confirm::Remove(request));
-        h.run_steps(2);
-        let painted = text(&h).join(" ");
-        for screen in screens {
-            assert!(
-                painted.contains(screen.label())
-                    || (screen.is_edit()
-                        && own.is_none()
-                        && painted.contains("編集画面 (画像と同じ)"))
+                .unwrap();
+            let name = assignment::screens(row);
+            assert_eq!(
+                name.contains("編集画面 (画像と同じ)"),
+                own.is_none(),
+                "{action:?} {own:?}: {name}"
             );
+            if let Some(own) = own {
+                assert_eq!(
+                    row.screens.contains(&own),
+                    action == RingActionId::GridHistoryBack
+                );
+                let parts: Vec<_> = name.split('、').collect();
+                if action == RingActionId::GridHistoryBack {
+                    assert!(parts.contains(&own.label()));
+                }
+                for screen in Screen::all().filter(|s| s.is_edit() && *s != own) {
+                    let expected = format!("{} (画像と同じ)", screen.label());
+                    assert!(
+                        parts.contains(&expected.as_str()),
+                        "{action:?} {own:?}: {name}"
+                    );
+                }
+            }
+            let request = change::Request::Assign(
+                row.destinations
+                    .iter()
+                    .map(|&destination| change::Assignment {
+                        destination,
+                        input: change::Input::Button(MouseButtonSlot::Middle),
+                        choice: change::Choice::None,
+                    })
+                    .collect(),
+            );
+            let screens = row.screens.clone();
+            h.state_mut().0.state.small = SmallWindow::Confirm(Confirm::Remove(request));
+            h.run_steps(2);
+            let painted = text(&h).join(" ");
+            for screen in screens {
+                assert!(
+                    painted.contains(screen.label())
+                        || (screen.is_edit()
+                            && own.is_none()
+                            && painted.contains("編集画面 (画像と同じ)"))
+                );
+            }
         }
     }
 }
-#[test]
-fn operation_screen_recheck_inspect_keeps_simultaneous_chords_and_earlier_key_wins() {
-    let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
-    for key in [egui::Key::F5, egui::Key::Enter] {
-        let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);
-        k.purpose = KeyPurpose::Inspect;
-        h.state_mut().0.state.small = SmallWindow::KeyPick(k);
-        // Harness::event gives every event its own frame, so push the pair directly.
-        h.input_mut().events.extend([
-            egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
-            egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::CTRL,
-            },
-        ]);
-        h.run_steps(1);
-        h.run_steps(2);
-        let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
-            panic!("inspect")
-        };
-        let expected = Chord::new(
-            true,
-            false,
-            false,
-            crate::keymap::KeyName::from_egui(key).unwrap(),
-        )
-        .display_name();
-        assert_eq!(k.key_text(), expected);
-        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        h.event(key_release_event(key));
-        h.run_steps(2);
-        let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
-            panic!("inspect")
-        };
-        assert_eq!(k.key_text(), expected);
-    }
-    let SmallWindow::KeyPick(k) = &mut h.state_mut().0.state.small else {
-        panic!("inspect")
-    };
-    k.select(Chord::key(crate::keymap::KeyName::F13).display_name());
-    h.input_mut().events.extend([
-        key_event(egui::Key::F14, false),
-        key_event(egui::Key::Enter, false),
-    ]);
-    h.run_steps(1);
-    let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
-        panic!("inspect")
-    };
-    assert_eq!(
-        k.key_text(),
-        Chord::key(crate::keymap::KeyName::F14).display_name()
-    );
-    h.event(key_release_event(egui::Key::F14));
-    h.run_steps(1);
-    h.event(key_release_event(egui::Key::Enter));
-    h.run_steps(1);
-    h.event(egui::Event::ModifiersChanged(egui::Modifiers::CTRL));
-    h.run_steps(1);
-    let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
-        panic!("inspect")
-    };
-    assert_eq!(k.key_text(), "Ctrl");
-}
+
 #[test]
 fn operation_screen_recheck_shadowed_common_is_visible_inactive_and_removable() {
     for (common, own) in [
@@ -1495,7 +1375,7 @@ fn operation_screen_recheck_shadowed_common_is_visible_inactive_and_removable() 
         let reason = if common == RingActionId::ImageSlideshow {
             "この画面では使えません"
         } else {
-            "どの編集画面も個別の設定を使っています"
+            "各画面の設定が優先"
         };
         assert!(text(&h).iter().any(|s| s.contains(reason)));
         press(
@@ -1560,4 +1440,327 @@ fn operation_screen_recheck_screen_filter_includes_inherited_mouse_assignments()
     h.state_mut().0.state.changed();
     h.run_steps(2);
     assert!(h.query_by_label(&name).is_none());
+}
+
+#[test]
+fn operation_screen_recheck_current_number_never_represents_a_different_selection() {
+    for filter in [false, true] {
+        let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
+        h.state_mut()
+            .0
+            .settings
+            .ring_shortcuts
+            .mouse_buttons_grid
+            .middle = RingActionId::ScriptSlot20;
+        let mut d = action_pick::Draft::assignment(
+            &h.state().0.settings,
+            model::CandidateTarget::Screen(Screen::Grid),
+            change::Input::Button(MouseButtonSlot::Middle),
+        );
+        let first = d
+            .rows
+            .iter()
+            .find(|r| r.owner == Some(KeyAction::ScriptSlot1))
+            .unwrap();
+        let name = format!("操作の候補: {}", first.label);
+        d.category = first.category.into();
+        d.choice = Some(change::Choice::Action(first.action.clone()));
+        let current = d.rows.iter().find(|r| r.current).unwrap().label.clone();
+        h.state_mut().0.state.small = SmallWindow::ActionPick(d);
+        h.state_mut().0.state.changed();
+        h.run_steps(2);
+        press(&mut h, "候補の番号");
+        press(&mut h, "候補の番号: 3");
+        h.run_steps(2);
+        assert_eq!(
+            h.get_by_label(&name).accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert_ne!(
+            h.get_by_label(&format!("今の設定: {current}"))
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        if filter {
+            let before = h.state().0.settings.ring_shortcuts.clone();
+            let SmallWindow::ActionPick(d) = &mut h.state_mut().0.state.small else {
+                panic!("picker")
+            };
+            d.search = current;
+            h.run_steps(2);
+            let SmallWindow::ActionPick(d) = &h.state().0.state.small else {
+                panic!("picker")
+            };
+            assert!(d.choice.is_none() && d.key.is_none());
+            assert!(h.get_by_label("変更").accesskit_node().is_disabled());
+            h.event(key_event(egui::Key::Enter, false));
+            h.run_steps(1);
+            assert_eq!(h.state().0.settings.ring_shortcuts, before);
+        } else {
+            press(&mut h, "変更");
+            assert_eq!(
+                h.state()
+                    .0
+                    .settings
+                    .ring_shortcuts
+                    .mouse_buttons_grid
+                    .middle,
+                RingActionId::ScriptSlot3
+            );
+        }
+    }
+}
+#[test]
+fn operation_screen_recheck_modifier_releases_preserve_the_chord_until_a_new_press() {
+    let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
+    let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);
+    k.purpose = KeyPurpose::Inspect;
+    h.state_mut().0.state.small = SmallWindow::KeyPick(k);
+    let mods = egui::Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    h.event(egui::Event::ModifiersChanged(mods));
+    h.run_steps(1);
+    h.event(egui::Event::Key {
+        key: egui::Key::F5,
+        physical_key: Some(egui::Key::F5),
+        pressed: true,
+        repeat: false,
+        modifiers: mods,
+    });
+    h.run_steps(1);
+    h.event(egui::Event::Key {
+        key: egui::Key::F5,
+        physical_key: Some(egui::Key::F5),
+        pressed: false,
+        repeat: false,
+        modifiers: mods,
+    });
+    h.run_steps(1);
+    for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::NONE] {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.run_steps(1);
+        h.run_steps(2);
+        let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
+            panic!("inspect")
+        };
+        assert_eq!(
+            k.key_text(),
+            Chord::new(true, true, false, crate::keymap::KeyName::F5).display_name()
+        );
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::CTRL));
+    h.run_steps(1);
+    h.run_steps(1);
+    let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
+        panic!("inspect")
+    };
+    assert_eq!(k.key_text(), "Ctrl");
+}
+#[cfg(windows)]
+#[test]
+fn operation_screen_recheck_windows_capture_uses_first_nonrepeat_edge_and_native_order() {
+    let _guard = crate::key_input::lock_test_input();
+    let edge = |virtual_key, repeat, ctrl, shift| crate::key_input::KeyEdge {
+        operation_id: crate::key_input::KeyOperationId::unassigned(),
+        source_hwnd: 1,
+        source_viewport: egui::ViewportId::ROOT,
+        virtual_key,
+        scan_code: 0,
+        extended: false,
+        pressed: true,
+        repeat,
+        ctrl,
+        shift,
+        alt: false,
+    };
+    for (edges, expected) in [
+        (
+            vec![
+                edge(0x7D, false, false, false),
+                edge(0x0D, false, false, false),
+            ],
+            Some(Chord::key(crate::keymap::KeyName::F14)),
+        ),
+        (
+            vec![
+                edge(0x7D, false, false, false),
+                edge(0x7D, true, false, false),
+            ],
+            Some(Chord::key(crate::keymap::KeyName::F14)),
+        ),
+        (vec![edge(0x0D, false, false, false)], None),
+        (
+            vec![
+                edge(0x2E, false, false, true),
+                edge(0x0D, false, false, false),
+            ],
+            Some(Chord::new(
+                false,
+                true,
+                false,
+                crate::keymap::KeyName::Delete,
+            )),
+        ),
+        (
+            vec![edge(0x0D, false, true, false)],
+            Some(Chord::new(
+                true,
+                false,
+                false,
+                crate::keymap::KeyName::Enter,
+            )),
+        ),
+    ] {
+        let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
+        let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);
+        k.purpose = KeyPurpose::Inspect;
+        k.select(Chord::key(crate::keymap::KeyName::F13).display_name());
+        h.state_mut().0.state.small = SmallWindow::KeyPick(k);
+        crate::key_input::set_test_frame_for_viewport(h.ctx.viewport_id(), edges);
+        h.run_steps(1);
+        crate::key_input::clear_test_frame();
+        if let Some(expected) = expected {
+            let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
+                panic!("capture must not decide")
+            };
+            assert_eq!(k.key_text(), expected.display_name());
+        } else {
+            assert!(matches!(h.state().0.state.small, SmallWindow::None));
+        }
+    }
+    let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
+    let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);
+    k.purpose = KeyPurpose::Inspect;
+    h.state_mut().0.state.small = SmallWindow::KeyPick(k);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::CTRL));
+    h.run_steps(1);
+    crate::key_input::set_test_frame_for_viewport(
+        h.ctx.viewport_id(),
+        vec![crate::key_input::KeyEdge {
+            extended: true,
+            ..edge(0x11, false, true, false)
+        }],
+    );
+    h.run_steps(1);
+    crate::key_input::clear_test_frame();
+    h.run_steps(2);
+    let SmallWindow::KeyPick(k) = &h.state().0.state.small else {
+        panic!("inspect")
+    };
+    assert_eq!(
+        k.key_text(),
+        crate::keymap::ModKind::RightCtrl.settings_name()
+    );
+    crate::key_input::clear_test_frame();
+    let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);
+    k.purpose = KeyPurpose::Inspect;
+    k.select(Chord::key(crate::keymap::KeyName::F13).display_name());
+    h.state_mut().0.state.small = SmallWindow::KeyPick(k);
+    crate::key_input::set_test_frame_for_viewport(h.ctx.viewport_id(), Vec::new());
+    h.event(key_event(egui::Key::Enter, false));
+    h.run_steps(1);
+    crate::key_input::clear_test_frame();
+    assert!(matches!(h.state().0.state.small, SmallWindow::None));
+    h.run_steps(2);
+    assert!(matches!(h.state().0.state.small, SmallWindow::None));
+}
+
+#[test]
+fn operation_screen_recheck_shadowed_common_description_names_the_source_and_reason() {
+    let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
+    let pattern = vec![MouseGestureDirection::Up];
+    h.state_mut()
+        .0
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_edit
+        .bindings = vec![MouseGestureBinding {
+        pattern: pattern.clone(),
+        action: RingActionId::ImageRotateRight,
+    }];
+    let assignments = Screen::all()
+        .filter(|s| s.is_edit())
+        .map(|screen| change::Assignment {
+            destination: change::Destination::Screen(screen),
+            input: change::Input::Gesture(pattern.clone()),
+            choice: change::Choice::None,
+        })
+        .collect();
+    h.state_mut().0.settings.ring_shortcuts = change::calculate(
+        &h.state().0.settings.ring_shortcuts,
+        &change::Request::Assign(assignments),
+        OPEN,
+    )
+    .unwrap()
+    .settings;
+    h.state_mut().0.state.changed();
+    h.run_steps(2);
+    let row = h
+        .state()
+        .0
+        .state
+        .cache
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|r| r.gestures.iter().any(|g| g.screens.is_empty()))
+        .unwrap();
+    let name = format!("操作を選ぶ: {} / {}", row.place, row.label);
+    let filter = row.label.clone();
+    h.state_mut().0.state.filters.name = filter;
+    h.state_mut().0.state.filters.assignment = AssignmentFilter::Inactive;
+    h.run_steps(2);
+    let description = h
+        .get_by_label(&name)
+        .accesskit_node()
+        .description()
+        .unwrap();
+    assert!(description.contains("編集画面で共通: どの編集画面も個別の設定を使っています"));
+    assert!(!description.contains("↑ ()"));
+    let pos = h.get_by_label(&name).rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(40);
+    assert!(text(&h).iter().any(|s| s.contains(&description)));
+}
+
+#[test]
+fn operation_screen_recheck_inspect_and_assign_prompts_name_their_purpose() {
+    for inspect in [false, true] {
+        let mut h = harness!("key_before", egui::vec2(1400.0, 900.0), 1.0);
+        let SmallWindow::KeyPick(k) = &mut h.state_mut().0.state.small else {
+            panic!("picker")
+        };
+        if inspect {
+            k.purpose = KeyPurpose::Inspect;
+        }
+        h.run_steps(2);
+        let expected = if inspect {
+            "調べたいキーを押すか、下の図から選びます"
+        } else {
+            "追加したいキーを押すか、下の図から選びます"
+        };
+        assert!(text(&h).iter().any(|s| s == expected));
+        press(&mut h, "文字で入力");
+        assert!(
+            h.query_by_label(if inspect {
+                "調べるキー"
+            } else {
+                "追加するキー"
+            })
+            .is_some()
+        );
+        assert!(
+            h.query_by_label(if inspect {
+                "追加するキー"
+            } else {
+                "調べるキー"
+            })
+            .is_none()
+        );
+    }
 }

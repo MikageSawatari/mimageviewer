@@ -115,6 +115,7 @@ pub(crate) struct KeyPick {
     pub value: KeyValue,
     pub remove_peers: bool,
     pub modifiers: [bool; 3],
+    pub(super) egui_held: [bool; 3],
     pub(crate) preview: Option<KeyPreview>,
 }
 #[derive(Clone, PartialEq)]
@@ -131,6 +132,7 @@ impl KeyPick {
             value: KeyValue::Chosen(String::new()),
             remove_peers: false,
             modifiers: [false; 3],
+            egui_held: [false; 3],
             preview: None,
         }
     }

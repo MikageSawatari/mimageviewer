@@ -17,6 +17,7 @@ mod input;
 mod input_add;
 mod input_windows;
 mod key_pick;
+mod key_press;
 mod settings_page;
 mod state;
 mod table;

@@ -187,6 +187,13 @@ pub(super) fn reason_for(
     let mode = settings.right_drag_mode(super::super::right_drag::right_drag_context(screen));
     mode_reason(&mode, kind, gamepad_enabled, wide)
 }
+fn overridden_common_reason(wide: bool) -> &'static str {
+    if wide {
+        "どの編集画面も個別の設定を使っています"
+    } else {
+        "各画面の設定が優先"
+    }
+}
 pub(crate) fn common_reason(s: &Settings, input: &model::Input, wide: bool) -> Option<String> {
     let value = change::saved_value(
         &s.ring_shortcuts,
@@ -204,7 +211,7 @@ pub(crate) fn common_reason(s: &Settings, input: &model::Input, wide: bool) -> O
                     == route::AssignmentSource::EditCommon
             })
         {
-            return Some("どの編集画面も個別の設定を使っています".into());
+            return Some(overridden_common_reason(wide).into());
         }
     }
     mode_reason(
@@ -276,6 +283,10 @@ pub(super) fn note_width(
     .iter()
     .filter_map(|m| mode_reason(m, kind, pad, wide))
     .chain(std::iter::once("この画面では使えません".into()))
+    .chain(
+        (kind == route::AssignmentInput::Gesture)
+            .then(|| overridden_common_reason(wide).to_owned()),
+    )
     .chain(
         [
             route::Condition::Animation,

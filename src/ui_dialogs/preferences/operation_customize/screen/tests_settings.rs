@@ -851,3 +851,59 @@ fn operation_screen_settings_legacy_markers_are_not_keys_but_follow_the_old_rese
     assert_eq!(h.state().0.settings.keymap, expected.keymap);
     assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
 }
+
+#[test]
+fn operation_screen_settings_reset_omits_inert_keys_and_names_empty_and_unreadable_values() {
+    let default_action = KeyAction::GridToggleDetailsView;
+    assert_eq!(
+        Keymap::default().chord_labels(default_action),
+        vec!["Alt+-".to_owned()]
+    );
+    for case in 0..3 {
+        let mut s = Settings::default();
+        OperationCustomizeBundle::defaults().apply_to(&mut s);
+        let action = if case == 1 {
+            default_action
+        } else {
+            KeyAction::ScriptSlot1
+        };
+        s.keymap.overrides.push(crate::keymap::KeyBindingOverride {
+            action: action.ini_name().into(),
+            chords: if case == 2 {
+                vec!["not-a-key".into()]
+            } else {
+                Vec::new()
+            },
+        });
+        let keys = settings_page::reset(&s, true);
+        let all = settings_page::reset(&s, false);
+        assert_eq!(keys.changed, case != 0);
+        assert_eq!(all.changed, case != 0);
+        assert_eq!(
+            all.rows.iter().find(|(name, _)| name == "キー").unwrap().1,
+            if case == 0 { "0" } else { "1" }
+        );
+        if case == 0 {
+            assert_eq!(keys.rows.len(), 1);
+            assert_eq!(keys.after.keymap, s.keymap);
+            continue;
+        }
+        assert_eq!(keys.rows.len(), 2);
+        let expected = if case == 1 {
+            "なし → Alt+-"
+        } else {
+            "not-a-key → なし"
+        };
+        assert_eq!(keys.rows[1].1, expected);
+        let mut h = harness!("empty", egui::vec2(1093.0, 614.0), 1.0);
+        h.state_mut().0.settings = s;
+        h.state_mut().0.state.small =
+            SmallWindow::Confirm(Confirm::Reset(std::sync::Arc::new(keys)));
+        h.run_steps(3);
+        assert!(
+            h.query_all_by_role(egui::accesskit::Role::Label)
+                .any(|n| !n.accesskit_node().is_disabled()
+                    && n.accesskit_node().value().as_deref() == Some(expected))
+        );
+    }
+}

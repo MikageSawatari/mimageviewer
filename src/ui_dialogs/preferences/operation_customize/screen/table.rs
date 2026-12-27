@@ -458,6 +458,10 @@ fn full_groups(s: &Settings, rows: &[super::super::catalog::InputGroup]) -> Stri
     } else {
         rows.iter()
             .map(|g| {
+                if g.screens.is_empty() {
+                    let reason = assignment::common_reason(s, &g.input, true).unwrap_or_default();
+                    return format!("{} (編集画面で共通: {reason})", g.input.label());
+                }
                 format!(
                     "{} ({})",
                     g.input.label(),

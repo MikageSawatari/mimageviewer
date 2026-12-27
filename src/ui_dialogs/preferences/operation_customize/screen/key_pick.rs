@@ -14,7 +14,14 @@ pub(super) fn body(ui: &mut egui::Ui, key_owners: &KeyOwners, k: &mut KeyPick) {
                     .desired_width(width)
                     .align(egui::Align2::LEFT_CENTER)
             });
-            super::super::access(&response, "追加するキー");
+            super::super::access(
+                &response,
+                if k.purpose == KeyPurpose::Inspect {
+                    "調べるキー"
+                } else {
+                    "追加するキー"
+                },
+            );
             if response.changed() {
                 k.remove_peers = false;
                 k.preview = None;
@@ -35,6 +42,8 @@ pub(super) fn body(ui: &mut egui::Ui, key_owners: &KeyOwners, k: &mut KeyPick) {
         ui.add(
             egui::Label::new(if k.mode == EntryMode::Text {
                 "使えるキーの名前を入力します (例: Ctrl+K)"
+            } else if k.purpose == KeyPurpose::Inspect {
+                "調べたいキーを押すか、下の図から選びます"
             } else {
                 "追加したいキーを押すか、下の図から選びます"
             })
