@@ -58,6 +58,25 @@ fn identity(item: &GridItem) -> Option<[u64; 2]> {
     Some(hashes.map(mix))
 }
 
+/// Listing paths have a separate identity domain. The existing slideshow
+/// identities and occurrence numbering remain unchanged.
+pub(crate) fn path_rank(seed: u64, normalized_path: &str) -> u64 {
+    let mut hashes = [0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4];
+    for bytes in [&[3u8][..], normalized_path.as_bytes()] {
+        for byte in (bytes.len() as u64).to_le_bytes().iter().chain(bytes) {
+            hashes[0] = (hashes[0] ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+            hashes[1] = (hashes[1] ^ u64::from(*byte)).wrapping_mul(0x9e37_79b1_85eb_ca87);
+        }
+    }
+    rank(
+        seed,
+        Key {
+            identity: hashes.map(mix),
+            occurrence: 0,
+        },
+    )
+}
+
 /// Use the same original order for the viewer and prepared Collection entries.
 /// Unsupported kinds are skipped; repeated source identities remain separate rows.
 pub fn keyed_entries<'a>(
@@ -161,6 +180,26 @@ pub fn next_round_keyed_with_order(
 }
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn listing_path_rank_is_deterministic_and_seeded() {
+        assert_eq!(
+            path_rank(5, "c:/books/a.jpg"),
+            path_rank(5, "c:/books/a.jpg")
+        );
+        assert_ne!(
+            path_rank(5, "c:/books/a.jpg"),
+            path_rank(6, "c:/books/a.jpg")
+        );
+        assert_ne!(
+            path_rank(5, "c:/books/a.jpg"),
+            path_rank(5, "c:/other/a.jpg")
+        );
+        let item = GridItem::Image("c:/books/a.jpg".into());
+        let key = keyed_items(&[item], &[0])[0].1;
+        assert_ne!(rank(5, key), path_rank(5, "c:/books/a.jpg"));
+    }
+
     use super::*;
     #[test]
     fn slideshow_shuffle_scalar_rounds_cover_all_rows_without_boundary_repeat() {

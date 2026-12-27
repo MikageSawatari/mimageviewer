@@ -721,6 +721,7 @@ preferences_policy! {
         prefetch_back => @prefs("画像の後方先読み枚数", "prefetch/full-image", |v, _| *v <= PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         prefetch_forward => @prefs("画像の前方先読み枚数", "prefetch/full-image", |v, _| *v <= PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         sort_order => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        listing_shuffle_seed => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         rating_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         tag_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         facet_tag_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -888,6 +889,7 @@ preferences_policy! {
         toolbar_sort_rating_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_sort_duration_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_sort_page_count_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        toolbar_sort_shuffle_option_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_duration_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_page_count_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_filter_items => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -3622,7 +3624,7 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 573); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(entries.len(), 575); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314).
         assert_eq!(
             entries
                 .iter()
@@ -3635,7 +3637,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            369 // Includes the four PC-local audio output fields (§1.1114).
+            371 // Includes the listing shuffle seed and migration marker (§1.1314).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -3663,6 +3665,8 @@ mod tests {
             "show_toolbar_physical_parent_button",
             "show_grid_edge_buttons",
             "toolbar_sort_page_count_options_migrated",
+            "toolbar_sort_shuffle_option_migrated",
+            "listing_shuffle_seed",
         ] {
             assert!(
                 entries

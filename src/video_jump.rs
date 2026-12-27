@@ -1,3 +1,7 @@
+// Shared by the native seek bar and music timeline overlays.
+pub(crate) const BOOKMARK_MARKER_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 220, 82);
+pub(crate) const CHAPTER_MARKER_COLOR: egui::Color32 = egui::Color32::from_rgb(115, 210, 255);
+
 fn finite_nonnegative(value: f64) -> f64 {
     if value.is_finite() && value >= 0.0 {
         value

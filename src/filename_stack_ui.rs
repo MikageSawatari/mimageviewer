@@ -956,6 +956,10 @@ impl crate::app::App {
         debug_assert!(
             matches!(order, crate::rating_sort::ListingOrderRequest::Standard(sort) if !sort.is_rating())
                 || matches!(
+                    order,
+                    crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                )
+                || matches!(
                     &listing,
                     StackListingSource::Normal(_, StackRatingSource::Prepared(_))
                         | StackListingSource::Subfolder(_, StackRatingSource::Prepared(_))
@@ -3715,6 +3719,7 @@ mod tests {
                 crate::rating_sort::ListingOrderRequest::from_sort(
                     initial,
                     app.settings.rating_sort_unrated_position,
+                    app.settings.listing_shuffle_seed,
                 )
             );
             app.settings.sort_order = changed;

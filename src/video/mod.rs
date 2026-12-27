@@ -14332,6 +14332,28 @@ impl VideoPlayer {
         self.position()
     }
 
+    /// マーカー移動用の直近の行き先。新しい状態は持たず、内部 seek で中断された要求は除く。
+    pub(crate) fn marker_landed_secs(&self) -> Option<f64> {
+        let (pending, issued) = {
+            let state = self.user_seek_coalesce.lock().ok()?;
+            (state.pending_target_secs, state.last_issued)
+        };
+        if let Some(target) = pending {
+            return Some(target);
+        }
+        #[cfg(windows)]
+        if let Some(LocalDspPosition::Exact(target)) = self.dsp_requested_position() {
+            return Some(target);
+        }
+        issued
+            .filter(|issued| {
+                !self.is_at_eof()
+                    && issued.serial == self.clock.current_seek_serial()
+                    && !self.clock.seek_was_interrupted(issued.serial)
+            })
+            .map(|issued| issued.target_secs)
+    }
+
     /// Position of the frame the user is marking. Keep click-time fallbacks for
     /// snapshot commands, but frame stepping always follows the published picture.
     pub(crate) fn current_marker_secs(&self) -> f64 {
@@ -15181,7 +15203,7 @@ impl VideoPlayer {
 
     /// シーク target を `[0, duration - 0.1s)` にクランプする。duration が
     /// 不明な (= info まだ来ていない) 場合は target をそのまま通す。
-    fn clamp_seek_target(&self, target_secs: f64) -> f64 {
+    pub(crate) fn clamp_seek_target(&self, target_secs: f64) -> f64 {
         let lower = target_secs.max(0.0);
         if let Some(info) = &self.info {
             if info.duration_secs > 0.2 {
@@ -18286,6 +18308,50 @@ mod tests {
                 .target_secs,
             11.04
         );
+    }
+
+    #[test]
+    fn near_marker_1359_eof_ignores_issued_but_keeps_pending_target() {
+        let player = super::VideoPlayer::stream_ready_disconnected_for_test("near-eof.mp4".into());
+        player.seek(29.6, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        player.complete_seek_for_test(29.6);
+        assert_eq!(player.marker_landed_secs(), Some(29.6));
+        player.mark_eof_for_test(30.0);
+        assert!(player.is_at_eof());
+        assert_eq!(player.marker_landed_secs(), None);
+        assert_eq!(
+            crate::video_bookmarks::marker_target(
+                &[10.0, 29.6, 29.8],
+                30.0,
+                player.marker_landed_secs(),
+                false
+            ),
+            Some(crate::video_bookmarks::MarkerTarget::Marker(1))
+        );
+        player
+            .user_seek_coalesce
+            .lock()
+            .unwrap()
+            .pending_target_secs = Some(10.0);
+        assert_eq!(player.marker_landed_secs(), Some(10.0));
+    }
+
+    #[test]
+    fn near_marker_1359_landed_reads_pending_and_rejects_superseded_serial() {
+        let player = super::VideoPlayer::stream_ready_disconnected_for_test("near.mp4".into());
+        assert_eq!(player.marker_landed_secs(), None);
+        player.seek(10.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        assert_eq!(player.marker_landed_secs(), Some(10.0));
+        player.seek(10.2, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        assert_eq!(player.marker_landed_secs(), Some(10.2));
+        assert_eq!(player.user_seek_base_secs(), 10.2);
+        player
+            .user_seek_coalesce
+            .lock()
+            .unwrap()
+            .pending_target_secs = None;
+        player.clock.request_seek(20.0);
+        assert_eq!(player.marker_landed_secs(), None);
     }
 
     #[test]

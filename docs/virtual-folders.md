@@ -1555,11 +1555,11 @@ PDF/EPUBの論理ページキー、変換元と読取先の区別、画像フォ
   preview を表示する（代表専用の範囲がある場合は元画像の切り出しと個別色調補正）。子側に pin がなければ従来どおり ZIP / 変換済み archive の先頭画像、
   PDF のページ 0 へフォールバックする。ZIP 内でも、外側 root + ZipDir prefix を合成した仮想 container
   key で lookup し、子の `ZipEntry` / `ZipDir` pin を同じ規則で辿る。
-  cascade の段数上限は `Settings.folder_thumb_depth` (規定 3、範囲 0〜10) に揃える
-  (= `resolve_folder_thumb_image` のサブフォルダ探索深度と同じ仕様)。
+  cascade の追加段数上限は `PIN_CHAIN_LIMIT = 64` とし、`Settings.folder_thumb_depth` による
+  `resolve_folder_thumb_image` のサブフォルダ探索深度とは独立させる。
   - サイクル検出: `visited` HashSet で normalize_keep_drive 済みパスを記録。A↔B 循環は
     2 周目で検知して停止し、その時点の Folder を `FolderRepresentative` で auto-pick する。
-  - 0 を指定すると cascade は無効化される (= 旧 Phase B 互換挙動)。
+  - `Settings.folder_thumb_depth` が 0 のときは cascade を無効化する (リリース済みの動作を維持)。
   - `pinned_key` は **cascade 経路 hash + leaf source_id** を埋める。連鎖途中のコンテナや
     pin が書き換わっても cache key が変わるので、stale cache を catch しない。
   - `folder_thumb_existing_keys_for` も同じ cascade を実行して existing_keys に leaf

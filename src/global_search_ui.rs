@@ -1483,8 +1483,9 @@ pub(crate) fn build_flat_items(
     state: &GlobalSearchState,
     sort_order: crate::settings::SortOrder,
     rating_filter: &[bool; 6],
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
-    build_flat_items_with_recipe(state, sort_order, rating_filter, &Default::default())
+    build_flat_items_with_recipe(state, sort_order, rating_filter, &Default::default(), seed)
 }
 
 fn build_flat_items_with_recipe(
@@ -1492,8 +1493,11 @@ fn build_flat_items_with_recipe(
     sort_order: crate::settings::SortOrder,
     rating_filter: &[bool; 6],
     recipe: &crate::rating_membership::RatingPreviewRecipe,
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
     let sort_order = without_lazy_metric_order(sort_order);
+    let request =
+        crate::rating_sort::ListingOrderRequest::from_sort(sort_order, Default::default(), seed);
     let rf_active = !rating_filter.iter().all(|&b| b);
     // (GridItem, basename, sort metadata) を集めてからまとめてソートする。
     let mut rows: Vec<(GridItem, String, crate::settings::ListingSortMetadata)> =
@@ -1524,12 +1528,21 @@ fn build_flat_items_with_recipe(
     let mut keyed_rows: Vec<_> = rows
         .into_iter()
         .map(|row| {
-            let key = sort_order.name_key(&row.1);
-            (row, key)
+            let path =
+                (sort_order == crate::settings::SortOrder::Shuffle).then(|| row.0.display_path());
+            let key = match path.as_deref() {
+                Some(path) => request.row_key(&row.1, Path::new(path)),
+                None => sort_order.row_key_without_shuffle(&row.1),
+            };
+            (row, key, path)
         })
         .collect();
-    keyed_rows.sort_by(|(a, ak), (b, bk)| sort_order.compare_listing_keys(ak, a.2, bk, b.2));
-    rows = keyed_rows.into_iter().map(|(row, _)| row).collect();
+    keyed_rows.sort_by(|(a, ak, a_path), (b, bk, b_path)| {
+        sort_order
+            .compare_listing_keys(ak, a.2, bk, b.2)
+            .then_with(|| a_path.cmp(b_path))
+    });
+    rows = keyed_rows.into_iter().map(|(row, _, _)| row).collect();
     let image_metas = rows
         .iter()
         .map(|(item, _, meta)| fs_hit_thumbnail_meta(item, *meta))
@@ -1553,6 +1566,7 @@ pub(crate) fn build_drilled_items(
     is_zip: bool,
     sort_order: crate::settings::SortOrder,
     rating_filter: &[bool; 6],
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
     let (items, metas, _) = build_drilled_items_with_recipe(
         state,
@@ -1561,6 +1575,7 @@ pub(crate) fn build_drilled_items(
         sort_order,
         rating_filter,
         &Default::default(),
+        seed,
     );
     (items, metas)
 }
@@ -1572,8 +1587,11 @@ fn build_drilled_items_with_recipe(
     sort_order: crate::settings::SortOrder,
     rating_filter: &[bool; 6],
     recipe: &crate::rating_membership::RatingPreviewRecipe,
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>, HashSet<PathBuf>) {
     let sort_order = without_lazy_metric_order(sort_order);
+    let request =
+        crate::rating_sort::ListingOrderRequest::from_sort(sort_order, Default::default(), seed);
     if is_zip {
         let (items, metas) =
             build_drilled_zip_items_with_recipe(state, current_path, rating_filter, recipe);
@@ -1636,38 +1654,62 @@ fn build_drilled_items_with_recipe(
     let drill_branches = sub_counts.values().map(|(path, _)| path.clone()).collect();
     // サブフォルダ (Folder) を名前昇順 → 続いて直下ファイル (Image) を名前昇順
     let mut sub_vec: Vec<(PathBuf, usize)> = sub_counts.into_values().collect();
-    if sort_order.is_size() {
-        sub_vec.sort_by(|a, b| {
-            let a_name = a.0.file_name().and_then(|name| name.to_str()).unwrap_or("");
-            let b_name = b.0.file_name().and_then(|name| name.to_str()).unwrap_or("");
-            let a_key = sort_order.name_key(a_name);
-            let b_key = sort_order.name_key(b_name);
+    if sort_order.is_size() || sort_order == crate::settings::SortOrder::Shuffle {
+        let mut keyed = sub_vec
+            .into_iter()
+            .map(|row| {
+                let name = row
+                    .0
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                let key = if sort_order == crate::settings::SortOrder::Shuffle {
+                    request.row_key(name, &row.0)
+                } else {
+                    sort_order.row_key_without_shuffle(name)
+                };
+                (row, key)
+            })
+            .collect::<Vec<_>>();
+        keyed.sort_by(|(a, ak), (b, bk)| {
+            let meta = crate::settings::ListingSortMetadata::new(0, None);
             sort_order
-                .compare_listing_keys(
-                    &a_key,
-                    crate::settings::ListingSortMetadata::new(0, None),
-                    &b_key,
-                    crate::settings::ListingSortMetadata::new(0, None),
-                )
+                .compare_listing_keys(ak, meta, bk, meta)
                 .then_with(|| a.0.cmp(&b.0))
         });
+        sub_vec = keyed.into_iter().map(|(row, _)| row).collect();
     } else {
         // 非サイズ順は従来のPathBuf順をexact維持する。
         sub_vec.sort_by(|a, b| a.0.cmp(&b.0));
     }
-    direct_files.sort_by(|(a_path, _, a_meta), (b_path, _, b_meta)| {
-        let a_name = a_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("");
-        let b_name = b_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("");
-        let a_key = sort_order.name_key(a_name);
-        let b_key = sort_order.name_key(b_name);
-        sort_order.compare_listing_keys(&a_key, *a_meta, &b_key, *b_meta)
+    let mut keyed = direct_files
+        .into_iter()
+        .map(|row| {
+            let name = row
+                .0
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let key = if sort_order == crate::settings::SortOrder::Shuffle {
+                request.row_key(name, &row.0)
+            } else {
+                sort_order.row_key_without_shuffle(name)
+            };
+            (row, key)
+        })
+        .collect::<Vec<_>>();
+    keyed.sort_by(|(a, ak), (b, bk)| {
+        sort_order
+            .compare_listing_keys(ak, a.2, bk, b.2)
+            .then_with(|| {
+                if sort_order == crate::settings::SortOrder::Shuffle {
+                    a.0.cmp(&b.0)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
     });
+    let direct_files = keyed.into_iter().map(|(row, _)| row).collect::<Vec<_>>();
 
     let mut items: Vec<GridItem> = Vec::with_capacity(sub_vec.len() + direct_files.len());
     let mut image_metas: Vec<Option<(i64, i64)>> = Vec::with_capacity(items.capacity());
@@ -2311,6 +2353,10 @@ fn search_prepare_worker(
                 }
                 let rating_sort_failed = rating_order_applies && !complete;
                 let sort = wish.order_request.standard_fallback();
+                let seed = match wish.order_request {
+                    crate::rating_sort::ListingOrderRequest::Shuffle { seed } => seed,
+                    _ => 0,
+                };
                 let (mut items, mut image_metas, drilled_counts, drill_branches) =
                     if let SearchProjection::Everything { dataset, .. } = &wish.source {
                         let (items, metas) = everything::project_dataset(
@@ -2319,6 +2365,7 @@ fn search_prepare_worker(
                             &rating_values,
                             &wish.rating_filter,
                             &wish.rating_preview,
+                            seed,
                         );
                         (items, metas, HashMap::new(), HashSet::new())
                     } else {
@@ -2329,6 +2376,7 @@ fn search_prepare_worker(
                                     sort,
                                     &wish.rating_filter,
                                     &wish.rating_preview,
+                                    seed,
                                 );
                                 (items, metas, HashMap::new(), HashSet::new())
                             }
@@ -2350,6 +2398,7 @@ fn search_prepare_worker(
                                     sort,
                                     &wish.rating_filter,
                                     &wish.rating_preview,
+                                    seed,
                                 );
                                 (items, metas, counts, branches)
                             }
@@ -4414,8 +4463,12 @@ impl App {
         };
         let (items, image_metas, drill_branches) = match self.global_search.view() {
             GlobalSearchView::Flat => {
-                let (items, metas) =
-                    build_flat_items(&self.global_search, sort_order, &rating_filter);
+                let (items, metas) = build_flat_items(
+                    &self.global_search,
+                    sort_order,
+                    &rating_filter,
+                    self.settings.listing_shuffle_seed,
+                );
                 (items, metas, HashSet::new())
             }
             GlobalSearchView::Aggregated => {
@@ -4433,6 +4486,7 @@ impl App {
                 sort_order,
                 &rating_filter,
                 &Default::default(),
+                self.settings.listing_shuffle_seed,
             ),
         };
         if !self.adopt_prepared_search_view(adoption, |app| {
@@ -5318,6 +5372,123 @@ impl App {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn non_shuffle_flat_equal_keys_keep_stream_order() {
+        let mut state = GlobalSearchState::default();
+        for path in ["c:/z/same.jpg", "c:/a/same.jpg"] {
+            state.accumulate_hit(&GlobalHit {
+                kind: IndexKind::Image,
+                path: path.into(),
+                score: 1.0,
+                mtime: 11,
+                file_size: Some(19),
+                stars: 0,
+            });
+        }
+        for sort in [
+            crate::settings::SortOrder::FileName,
+            crate::settings::SortOrder::DateDesc,
+            crate::settings::SortOrder::SizeAsc,
+        ] {
+            let (items, _) = build_flat_items(&state, sort, &[true; 6], 17);
+            assert_eq!(
+                items,
+                vec![
+                    GridItem::Image(PathBuf::from("c:/z/same.jpg")),
+                    GridItem::Image(PathBuf::from("c:/a/same.jpg"))
+                ],
+                "{sort:?}"
+            );
+            state.all_hits.reverse();
+            let (items, _) = build_flat_items(&state, sort, &[true; 6], 17);
+            assert_eq!(
+                items,
+                vec![
+                    GridItem::Image(PathBuf::from("c:/a/same.jpg")),
+                    GridItem::Image(PathBuf::from("c:/z/same.jpg"))
+                ],
+                "{sort:?}"
+            );
+            state.all_hits.reverse();
+        }
+    }
+
+    #[test]
+    fn non_shuffle_drilled_equal_keys_keep_stream_metadata_order() {
+        let mut state = GlobalSearchState::default();
+        for size in [19, 7] {
+            state.accumulate_hit(&GlobalHit {
+                kind: IndexKind::Image,
+                path: "c:/root/same.jpg".into(),
+                score: 1.0,
+                mtime: 11,
+                file_size: Some(size),
+                stars: 0,
+            });
+        }
+        for sort in [
+            crate::settings::SortOrder::FileName,
+            crate::settings::SortOrder::DateDesc,
+        ] {
+            let (_, metas) =
+                build_drilled_items(&state, Path::new("c:/root"), false, sort, &[true; 6], 17);
+            assert_eq!(metas, vec![Some((11, 19)), Some((11, 7))], "{sort:?}");
+        }
+    }
+
+    #[test]
+    fn shuffle_search_flat_and_counted_branches_use_same_path_request() {
+        let mut state = GlobalSearchState::default();
+        for path in ["c:/root/a/a.jpg", "c:/root/b/b.jpg", "c:/root/c/c.jpg"] {
+            state.accumulate_hit(&GlobalHit {
+                kind: IndexKind::Image,
+                path: path.into(),
+                score: 1.0,
+                mtime: 0,
+                file_size: None,
+                stars: 0,
+            });
+        }
+        let sort = crate::settings::SortOrder::Shuffle;
+        let (branches, _) =
+            build_drilled_items(&state, Path::new("c:/root"), false, sort, &[true; 6], 17);
+        let request = crate::rating_sort::ListingOrderRequest::Shuffle { seed: 17 };
+        let mut expected = vec![
+            PathBuf::from("c:/root/a"),
+            PathBuf::from("c:/root/b"),
+            PathBuf::from("c:/root/c"),
+        ];
+        expected.sort_by(|a, b| {
+            sort.compare_listing_keys(
+                &request.row_key(a.file_name().unwrap().to_str().unwrap(), a),
+                crate::settings::ListingSortMetadata::new(0, None),
+                &request.row_key(b.file_name().unwrap().to_str().unwrap(), b),
+                crate::settings::ListingSortMetadata::new(0, None),
+            )
+            .then_with(|| a.cmp(b))
+        });
+        assert_eq!(
+            branches
+                .iter()
+                .map(|item| crate::adjustment_db::normalize_path(Path::new(&item.display_path())))
+                .collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|path| crate::adjustment_db::normalize_path(path))
+                .collect::<Vec<_>>()
+        );
+        let (flat, _) = build_flat_items(&state, sort, &[true; 6], 17);
+        state.all_hits.reverse();
+        let (reload, _) = build_flat_items(&state, sort, &[true; 6], 17);
+        assert_eq!(
+            flat.iter().map(GridItem::display_path).collect::<Vec<_>>(),
+            reload
+                .iter()
+                .map(GridItem::display_path)
+                .collect::<Vec<_>>()
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -5740,6 +5911,7 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileName,
             &[true; 6],
             &Default::default(),
+            0,
         );
         assert_eq!(rows.len(), 3, "two images and one search branch");
         assert_eq!(branches.len(), 1);
@@ -5753,6 +5925,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert_eq!(pages.len(), 2);
         assert_eq!(collect_hit_folders_dfs(&state.all_hits, root).len(), 2);
@@ -5770,7 +5943,8 @@ pub(crate) mod tests {
         for (path, kind) in &paths {
             state.accumulate_hit(&caption_book_hit(path, *kind, 0));
         }
-        let (flat, _) = build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6]);
+        let (flat, _) =
+            build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6], 0);
         let (drill, _, _) = build_drilled_items_with_recipe(
             &state,
             root,
@@ -5778,6 +5952,7 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileName,
             &[true; 6],
             &Default::default(),
+            0,
         );
         assert_eq!(flat, drill);
         for (path, _) in &paths {
@@ -5825,7 +6000,8 @@ pub(crate) mod tests {
                 0,
             ));
         }
-        let (flat, _) = build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6]);
+        let (flat, _) =
+            build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6], 0);
         let (drill, _, branches) = build_drilled_items_with_recipe(
             &state,
             Path::new("C:/books"),
@@ -5833,6 +6009,7 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileName,
             &[true; 6],
             &Default::default(),
+            0,
         );
         assert_eq!(flat, drill);
         assert!(branches.is_empty());
@@ -5893,8 +6070,9 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileNameDesc,
             crate::settings::SortOrder::SizeAsc,
         ] {
-            let (flat, flat_metas) = build_flat_items(&state, order, &[true; 6]);
-            let (drill, drill_metas) = build_drilled_items(&state, root, false, order, &[true; 6]);
+            let (flat, flat_metas) = build_flat_items(&state, order, &[true; 6], 0);
+            let (drill, drill_metas) =
+                build_drilled_items(&state, root, false, order, &[true; 6], 0);
             assert_eq!(flat, drill);
             assert_eq!(flat_metas, drill_metas);
             for (item, meta) in flat.iter().zip(&flat_metas) {
@@ -5921,6 +6099,7 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileName,
             &[true; 6],
             &Default::default(),
+            0,
         );
         let idx = rows
             .iter()
@@ -5976,6 +6155,7 @@ pub(crate) mod tests {
                 crate::settings::SortOrder::FileName,
                 filter,
                 &Default::default(),
+                0,
             )
         };
         let (items, _, branches) = build(&[true; 6]);
@@ -7712,6 +7892,7 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileName,
             &filter,
             &Default::default(),
+            0,
         );
         assert_eq!(
             items.len(),
@@ -7735,6 +7916,7 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileName,
             &filter,
             &recipe,
+            0,
         );
         assert_eq!(items.len(), 3);
         assert_eq!(items[0], GridItem::Image(PathBuf::from(&a.path)));
@@ -7745,7 +7927,8 @@ pub(crate) mod tests {
             "held row has its true latest star value"
         );
         assert_eq!(counts[&key][3], 2);
-        let (closed, _) = build_flat_items(&state, crate::settings::SortOrder::FileName, &filter);
+        let (closed, _) =
+            build_flat_items(&state, crate::settings::SortOrder::FileName, &filter, 0);
         assert_eq!(closed.len(), 2);
         assert!(!closed.contains(&GridItem::Image(PathBuf::from(&a.path))));
         let (drilled, _, _) = build_drilled_items_with_recipe(
@@ -7755,6 +7938,7 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileName,
             &filter,
             &recipe,
+            0,
         );
         assert_eq!(drilled, items);
     }
@@ -9187,6 +9371,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert_eq!(items.len(), metas.len());
         // 期待: Folder("C:/root/sub") + Image("C:/root/a.jpg") + Image("C:/root/b.jpg")
@@ -9242,6 +9427,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         // 期待: 名前昇順で a.pdf → b.zip → c.png → d.jpg
         let kinds: Vec<&'static str> = items
@@ -9298,7 +9484,7 @@ pub(crate) mod tests {
             stars: 0,
         });
         let (items, metas) =
-            build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6]);
+            build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6], 0);
         assert_eq!(items.len(), 6, "ZIP 内エントリだけを除外する");
         assert_eq!(items.len(), metas.len());
         // ファイル名順: 1.png → 2.jpg → clip.mp4 → doc.pdf
@@ -9342,9 +9528,9 @@ pub(crate) mod tests {
             crate::settings::SortOrder::FileNameDesc,
             crate::settings::SortOrder::NumericDesc,
         ] {
-            let (flat, _) = build_flat_items(&state, order, &[true; 6]);
+            let (flat, _) = build_flat_items(&state, order, &[true; 6], 0);
             let (drilled, _) =
-                build_drilled_items(&state, Path::new("c:/results"), false, order, &[true; 6]);
+                build_drilled_items(&state, Path::new("c:/results"), false, order, &[true; 6], 0);
             assert_eq!(names(&flat), ["page10.jpg", "page2.jpg"], "{order:?}");
             assert_eq!(names(&drilled), names(&flat), "{order:?}");
         }
@@ -9372,7 +9558,7 @@ pub(crate) mod tests {
         });
         let mut rf = [false; 6];
         rf[3] = true;
-        let (items, _) = build_flat_items(&state, crate::settings::SortOrder::FileName, &rf);
+        let (items, _) = build_flat_items(&state, crate::settings::SortOrder::FileName, &rf, 0);
         assert_eq!(items.len(), 1);
         assert!(matches!(&items[0], GridItem::Image(p) if p.ends_with("keep.jpg")));
     }
@@ -9419,9 +9605,10 @@ pub(crate) mod tests {
                 })
                 .collect()
         };
-        let (desc, _) = build_flat_items(&state, crate::settings::SortOrder::DateDesc, &[true; 6]);
+        let (desc, _) =
+            build_flat_items(&state, crate::settings::SortOrder::DateDesc, &[true; 6], 0);
         assert_eq!(names(&desc), vec!["new.jpg", "mid.jpg", "old.jpg"]);
-        let (asc, _) = build_flat_items(&state, crate::settings::SortOrder::DateAsc, &[true; 6]);
+        let (asc, _) = build_flat_items(&state, crate::settings::SortOrder::DateAsc, &[true; 6], 0);
         assert_eq!(names(&asc), vec!["old.jpg", "mid.jpg", "new.jpg"]);
     }
 
@@ -9450,9 +9637,9 @@ pub(crate) mod tests {
         };
 
         let (flat_asc, _) =
-            build_flat_items(&state, crate::settings::SortOrder::SizeAsc, &[true; 6]);
+            build_flat_items(&state, crate::settings::SortOrder::SizeAsc, &[true; 6], 0);
         let (flat_desc, _) =
-            build_flat_items(&state, crate::settings::SortOrder::SizeDesc, &[true; 6]);
+            build_flat_items(&state, crate::settings::SortOrder::SizeDesc, &[true; 6], 0);
         assert_eq!(names(&flat_asc), ["zero.jpg", "ten.jpg", "unknown.jpg"]);
         assert_eq!(names(&flat_desc), ["ten.jpg", "zero.jpg", "unknown.jpg"]);
 
@@ -9462,6 +9649,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::SizeAsc,
             &[true; 6],
+            0,
         );
         let (drill_desc, _) = build_drilled_items(
             &state,
@@ -9469,6 +9657,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::SizeDesc,
             &[true; 6],
+            0,
         );
         assert_eq!(names(&drill_asc), names(&flat_asc));
         assert_eq!(names(&drill_desc), names(&flat_desc));
@@ -9492,6 +9681,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::SizeAsc,
             &[true; 6],
+            0,
         );
         assert_eq!(names(&folders), ["alpha", "Zebra"]);
     }
@@ -9508,7 +9698,8 @@ pub(crate) mod tests {
             stars: 0,
         });
 
-        let (flat, _) = build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6]);
+        let (flat, _) =
+            build_flat_items(&state, crate::settings::SortOrder::FileName, &[true; 6], 0);
         assert!(matches!(&flat[..], [GridItem::Audio(p)] if p.ends_with("MixedCase.FLAC")));
 
         let (drilled, _) = build_drilled_items(
@@ -9517,6 +9708,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert!(matches!(&drilled[..], [GridItem::Audio(p)] if p.ends_with("MixedCase.FLAC")));
         assert!(is_fullscreen_target(drilled.first()));
@@ -9566,6 +9758,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert_eq!(l1.len(), 1, "level1 item count");
         assert!(matches!(&l1[0], GridItem::Folder(p) if p == &PathBuf::from("C:/root/year2024")));
@@ -9577,6 +9770,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert_eq!(l2.len(), 1, "level2 item count");
         assert!(
@@ -9590,6 +9784,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert_eq!(l3.len(), 1, "level3 item count");
         assert!(matches!(&l3[0],
@@ -9602,6 +9797,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert_eq!(l4.len(), 2, "level4 item count");
         for it in &l4 {
@@ -9637,6 +9833,7 @@ pub(crate) mod tests {
             /*is_zip=*/ true,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         assert_eq!(items.len(), 2, "target.zip のエントリ数");
         for it in &items {
@@ -9722,6 +9919,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &rf,
+            0,
         );
         // 期待: Folder("sub_keep") + Image("keep.jpg") のみ
         assert_eq!(items.len(), 2, "items 数");
@@ -9751,6 +9949,7 @@ pub(crate) mod tests {
             false,
             crate::settings::SortOrder::FileName,
             &[true; 6],
+            0,
         );
         // sub フォルダ + 直下 2 件 = 3
         assert_eq!(items_all_on.len(), 3);
@@ -9785,6 +9984,7 @@ pub(crate) mod tests {
             /*is_zip=*/ true,
             crate::settings::SortOrder::FileName,
             &rf,
+            0,
         );
         assert_eq!(items.len(), 1);
         if let GridItem::ZipImage { entry_name, .. } = &items[0] {

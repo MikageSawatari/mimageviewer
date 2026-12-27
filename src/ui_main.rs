@@ -41,6 +41,45 @@ mod folder_order_drag_tests;
 #[cfg(test)]
 mod standard_sort_entry_tests {
     #[test]
+    fn bookmark_menu_equivalent_choice_reseeds_and_saves_once_per_selection() {
+        use crate::bookmark_browser::BookmarkViewSort;
+        use crate::settings::SortOrder;
+        let mut app = crate::app::setup_app_for_test();
+        // The first list install hides the plug-in windows and saves that once.
+        app.settings.vst3_gui_visible = false;
+        app.items_are_bookmark_view = true;
+        app.bookmark_view_sort = BookmarkViewSort::CreatedAtDesc;
+        app.settings.listing_shuffle_seed = 17;
+        let before = crate::settings::save_generation();
+        app.choose_bookmark_view_sort(SortOrder::Shuffle);
+        let seed = app.settings.listing_shuffle_seed;
+        assert_ne!(seed, 17);
+        assert_eq!(
+            app.bookmark_view_sort,
+            BookmarkViewSort::Normal(SortOrder::Shuffle)
+        );
+        assert_eq!(crate::settings::save_generation(), before + 1);
+        let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert_eq!(saved.sort_order, SortOrder::Shuffle);
+        assert_eq!(saved.listing_shuffle_seed, seed);
+        app.choose_bookmark_view_sort(SortOrder::Shuffle);
+        assert_ne!(app.settings.listing_shuffle_seed, seed);
+        assert_eq!(crate::settings::save_generation(), before + 2);
+        let seed = app.settings.listing_shuffle_seed;
+        app.choose_bookmark_view_sort(SortOrder::FileName);
+        assert_eq!(
+            app.bookmark_view_sort,
+            BookmarkViewSort::Normal(SortOrder::FileName)
+        );
+        assert_eq!(app.settings.sort_order, SortOrder::FileName);
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        assert_eq!(crate::settings::save_generation(), before + 3);
+    }
+
+    #[test]
     fn folder_standard_sort_1206_ui_sort_entry_retains_color_after_scan_adoption() {
         crate::app::folder_manual_filter_tests::assert_standard_sort_entry_retains_color(|app| {
             app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
@@ -266,7 +305,10 @@ fn sort_control_decision(
 ) -> SortControlDecision {
     if !clicked {
         SortControlDecision::None
-    } else if folder_manual_active || !selected_before_click {
+    } else if folder_manual_active
+        || !selected_before_click
+        || order == crate::settings::SortOrder::Shuffle
+    {
         SortControlDecision::Change
     } else if order.is_rating() || order.lazy_metric().is_some() {
         SortControlDecision::Reload
@@ -4747,7 +4789,7 @@ fn draw_rating_filter_button(
     let mut changed = false;
     let mut assign: Option<RatingAssign> = None;
     if enabled && resp.clicked() {
-        let mods = ui.input(|i| i.modifiers);
+        let mods = crate::ui_helpers::click_modifiers(&resp, egui::PointerButton::Primary);
         apply_rating_filter_op(rf, rating_filter_op_for_click(rf, idx, mods), idx);
         changed = true;
     }
@@ -4863,7 +4905,7 @@ fn draw_content_category_facet_menu(
                         "内容の区分 (AI が推定した区分): {label}\nクリック: 切り替え / Ctrl: この区分のみ / Shift: この区分以上\nCtrl+Shift: この区分と未判定 / 同じ状態を選ぶとすべて表示"
                     ));
                 if response.clicked() {
-                    let modifiers = ui.input(|input| input.modifiers);
+                    let modifiers = crate::ui_helpers::click_modifiers(&response, egui::PointerButton::Primary);
                     let op = category_filter_op_for_click(filter, idx, modifiers.ctrl, modifiers.shift);
                     apply_category_filter_op(filter, op, idx);
                     changed = true;
@@ -10138,6 +10180,19 @@ mod fixed_sort_control_tests {
     }
 
     #[test]
+    fn shuffle_sort_controls_reselect_to_change_without_manual_mode() {
+        use crate::settings::SortOrder;
+        assert_eq!(
+            sort_control_decision(true, true, SortOrder::Shuffle, false),
+            SortControlDecision::Change
+        );
+        assert_eq!(
+            sort_control_decision(false, true, SortOrder::Shuffle, false),
+            SortControlDecision::None
+        );
+    }
+
+    #[test]
     fn folder_manual_sort_standard_same_value_is_a_change_even_when_stack_suppresses_display() {
         use crate::settings::SortOrder;
         for order in SortOrder::all() {
@@ -11246,7 +11301,7 @@ mod fixed_sort_control_tests {
                 assert!(popup.open);
                 assert!(!popup.needs_scrolling);
                 assert!(popup.within_screen);
-                assert_eq!(popup.rows.len(), SortOrder::all().len() + 2);
+                assert_eq!(popup.rows.len(), SortOrder::all().len() + 1);
                 assert!(popup.rows.iter().all(|row| row.visible));
                 assert_eq!(popup.rows[0].label, "手動");
                 assert_eq!(popup.rows[1].label, "シャッフル（再選択で並べ直す）");
@@ -11261,7 +11316,10 @@ mod fixed_sort_control_tests {
                 assert!(popup.rows[..10].iter().all(|row| !row.disabled));
                 assert!(popup.rows[10..].iter().all(|row| row.disabled));
             }
-            for &candidate in SortOrder::all() {
+            for &candidate in SortOrder::all()
+                .iter()
+                .filter(|&&order| order != SortOrder::Shuffle)
+            {
                 let row = harness.get_by_label(candidate.short_label());
                 assert!(harness.ctx.content_rect().contains_rect(row.rect()));
                 assert_eq!(
@@ -12302,7 +12360,7 @@ impl App {
                                                         ui.close();
                                                     }
                                                     ui.menu_button("通常ソート", |ui| {
-                                                        for &sort in crate::settings::SortOrder::all() {
+                                                        for &sort in crate::settings::SortOrder::all().iter().filter(|&&sort| sort != crate::settings::SortOrder::Shuffle) {
                                                             let checked = current.is_some_and(|d| d.mode == crate::collection_store::CollectionOrderMode::Standard && d.standard_sort == sort);
                                                             let disabled_reason = self.collection_sort_capabilities().disabled_reason(sort);
                                                             let resp = ui.add_enabled(
@@ -12678,7 +12736,7 @@ impl App {
                                                 ui.close();
                                             }
                                         } else {
-                                        for &order in crate::settings::SortOrder::all() {
+                                        for &order in crate::settings::SortOrder::all().iter().filter(|&&order| root_order.is_none() || order != crate::settings::SortOrder::Shuffle) {
                                             let checked = if let Some(root) = root_order {
                                                 root.mode == crate::collection_store::CollectionOrderMode::Standard && root.standard_sort == order
                                             } else if self.items_are_bookmark_view {
@@ -12714,6 +12772,8 @@ impl App {
                                                         order,
                                                         crate::app::collection_grid::CollectionGridSetOrderRoute::StandardControl,
                                                     );
+                                                } else if self.items_are_bookmark_view {
+                                                    self.choose_bookmark_view_sort(order);
                                                 } else if self.items_are_rating_view {
                                                     self.set_rating_view_sort(
                                                         crate::rating_view::RatingViewSort::Normal(order),
@@ -13138,7 +13198,7 @@ impl App {
         let mut keyed = entries
             .into_iter()
             .map(|entry| {
-                let key = sort.name_key(&entry.display_name);
+                let key = sort.row_key_without_shuffle(&entry.display_name);
                 (entry, key)
             })
             .collect::<Vec<_>>();
@@ -13947,13 +14007,17 @@ impl App {
                                                     }
                                                 });
                                                 if !busy && response.clicked() {
-                                                    let (ctrl, shift) = ui.input(|input| {
+                                                    let (ctrl, shift) = {
+                                                        let modifiers =
+                                                            crate::ui_helpers::click_modifiers(
+                                                                &response,
+                                                                egui::PointerButton::Primary,
+                                                            );
                                                         (
-                                                            input.modifiers.ctrl
-                                                                || input.modifiers.command,
-                                                            input.modifiers.shift,
+                                                            modifiers.ctrl || modifiers.command,
+                                                            modifiers.shift,
                                                         )
-                                                    });
+                                                    };
                                                     if shift {
                                                         book_reorder_select_range(state, i);
                                                     } else if ctrl {
@@ -15135,7 +15199,7 @@ egui::ComboBox::from_id_salt("toolbar_aspect_combo")
                                     self.set_tag_view_sort(sort);
                                 }
                             } else {
-                            for &order in &tb_sorts {
+                            for &order in tb_sorts.iter().filter(|&&order| root_order.is_none() || order != crate::settings::SortOrder::Shuffle) {
                                 let selected = if sort_disabled {
                                     false
                                 } else if let Some(root) = root_order {
@@ -15173,11 +15237,7 @@ egui::ComboBox::from_id_salt("toolbar_aspect_combo")
                                             crate::app::collection_grid::CollectionGridSetOrderRoute::StandardControl,
                                         );
                                     } else if self.items_are_bookmark_view {
-                                        self.settings.sort_order = order;
-                                        self.settings.save();
-                                        self.set_bookmark_view_sort(
-                                            crate::bookmark_browser::BookmarkViewSort::Normal(order),
-                                        );
+                                        self.choose_bookmark_view_sort(order);
                                     } else if self.items_are_rating_view {
                                         self.set_rating_view_sort(
                                             crate::rating_view::RatingViewSort::Normal(order),
@@ -15687,7 +15747,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 toolbar_tag_search = Some(name.clone());
                             }
                             if resp.secondary_clicked() {
-                                if ui.input(|i| i.modifiers.shift) {
+                                if crate::ui_helpers::click_modifiers(&resp, egui::PointerButton::Secondary).shift {
                                     toolbar_tag_container = Some(name.clone());
                                 } else if has_target {
                                     toolbar_tag_click = Some(name.clone());
@@ -16935,7 +16995,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             ui.close();
                         }
                     } else {
-                    for &order in &tb_sorts {
+                    for &order in tb_sorts.iter().filter(|&&order| root_order.is_none() || order != crate::settings::SortOrder::Shuffle) {
                         let selected = if let Some(root) = root_order {
                             root.mode == crate::collection_store::CollectionOrderMode::Standard
                                 && root.standard_sort == order
@@ -16995,11 +17055,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                             crate::app::collection_grid::CollectionGridSetOrderRoute::StandardControl,
                                                         );
                                 } else if self.items_are_bookmark_view {
-                                    self.settings.sort_order = order;
-                                    self.settings.save();
-                                    self.set_bookmark_view_sort(
-                                        crate::bookmark_browser::BookmarkViewSort::Normal(order),
-                                    );
+                                    self.choose_bookmark_view_sort(order);
                                 } else if self.items_are_rating_view {
                                     self.set_rating_view_sort(
                                         crate::rating_view::RatingViewSort::Normal(order),
@@ -18036,7 +18092,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .checkbox(&mut selected, text)
                             .on_hover_text(rating_tooltip(&self.keymap, idx));
                         if resp.clicked() {
-                            let mods = ui.input(|i| i.modifiers);
+                            let mods = crate::ui_helpers::click_modifiers(
+                                &resp,
+                                egui::PointerButton::Primary,
+                            );
                             let op =
                                 rating_filter_op_for_click(&self.settings.rating_filter, idx, mods);
                             apply_rating_filter_op(&mut self.settings.rating_filter, op, idx);
@@ -26692,62 +26751,67 @@ mod content_category_facet_tests {
 
     #[test]
     fn content_category_menu_routes_modifiers_and_all_on() {
-        for (ctrl, shift, expected) in [
-            (false, false, [true, true, true, false, true]),
-            (true, false, [false, false, false, true, false]),
-            (false, true, [false, false, false, true, true]),
-            (true, true, [true, false, false, true, false]),
-        ] {
-            let state = Rc::new(RefCell::new(([true; 5], false)));
-            let render = Rc::clone(&state);
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(600.0, 300.0))
-                .build_ui(move |root| {
-                    egui::CentralPanel::default().show(root, |ui| {
-                        let mut state = render.borrow_mut();
-                        let (changed, _, _) =
-                            draw_content_category_facet_menu(ui, &mut state.0, true, || {
-                                [3, 12, 5, 2, 1]
-                            });
-                        state.1 |= changed;
+        for overwrite_modifiers in [false, true] {
+            for (ctrl, shift, expected) in [
+                (false, false, [true, true, true, false, true]),
+                (true, false, [false, false, false, true, false]),
+                (false, true, [false, false, false, true, true]),
+                (true, true, [true, false, false, true, false]),
+            ] {
+                let state = Rc::new(RefCell::new(([true; 5], false)));
+                let render = Rc::clone(&state);
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(600.0, 300.0))
+                    .build_ui(move |root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            let mut state = render.borrow_mut();
+                            if overwrite_modifiers {
+                                ui.ctx().input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                            }
+                            let (changed, _, _) =
+                                draw_content_category_facet_menu(ui, &mut state.0, true, || {
+                                    [3, 12, 5, 2, 1]
+                                });
+                            state.1 |= changed;
+                        });
                     });
-                });
-            harness.run();
-            harness.get_by_label("内容の区分").click();
-            harness.run();
-            let modifiers = egui::Modifiers {
-                ctrl,
-                shift,
-                ..Default::default()
-            };
-            for expected in [expected, [true; 5]] {
-                state.borrow_mut().1 = false;
-                let pos = harness.get_by_label("成人向け寄り (2)").rect().center();
-                harness.hover_at(pos);
-                for pressed in [true, false] {
-                    harness.event_modifiers(
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers,
-                        },
-                        modifiers,
-                    );
-                }
                 harness.run();
-                assert_eq!(state.borrow().0, expected, "Ctrl={ctrl} Shift={shift}");
+                harness.get_by_label("内容の区分").click();
+                harness.run();
+                let modifiers = egui::Modifiers {
+                    ctrl,
+                    shift,
+                    ..Default::default()
+                };
+                for expected in [expected, [true; 5]] {
+                    state.borrow_mut().1 = false;
+                    let pos = harness.get_by_label("成人向け寄り (2)").rect().center();
+                    harness.hover_at(pos);
+                    for pressed in [true, false] {
+                        harness.event_modifiers(
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers,
+                            },
+                            modifiers,
+                        );
+                    }
+                    harness.run();
+                    assert_eq!(state.borrow().0, expected, "Ctrl={ctrl} Shift={shift}");
+                    assert!(state.borrow().1);
+                }
+                state.borrow_mut().0 = [false; 5];
+                state.borrow_mut().1 = false;
+                harness.run();
+                harness.get_by_label("すべて表示").click();
+                harness.run();
+                assert_eq!(state.borrow().0, [true; 5]);
                 assert!(state.borrow().1);
+                assert!(harness.query_by_label("成人向け寄り (2)").is_none());
             }
-            state.borrow_mut().0 = [false; 5];
-            state.borrow_mut().1 = false;
-            harness.run();
-            harness.get_by_label("すべて表示").click();
-            harness.run();
-            assert_eq!(state.borrow().0, [true; 5]);
-            assert!(state.borrow().1);
-            assert!(harness.query_by_label("成人向け寄り (2)").is_none());
         }
     }
 
@@ -29426,6 +29490,48 @@ mod rating_filter_op_tests {
     use super::*;
 
     #[test]
+    fn rating_toolbar_click_uses_release_modifiers_after_resync() {
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+        let state = Rc::new(RefCell::new([true; 6]));
+        let render = Rc::clone(&state);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    ui.ctx().input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                    draw_rating_filter_button(
+                        ui,
+                        &Keymap::default(),
+                        &mut render.borrow_mut(),
+                        5,
+                        true,
+                        false,
+                    );
+                });
+            });
+        harness.run();
+        let pos = harness
+            .get_by_label(&rating_button_label(5))
+            .rect()
+            .center();
+        harness.hover_at(pos);
+        for pressed in [true, false] {
+            harness.event_modifiers(
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+                egui::Modifiers::CTRL,
+            );
+        }
+        harness.run();
+        assert_eq!(*state.borrow(), [false, false, false, false, false, true]);
+    }
+
+    #[test]
     fn thumbnail_count_label_pads_visible_to_total_digits() {
         assert_eq!(thumbnail_count_label(100, 20), "( 20/100)");
     }
@@ -30383,6 +30489,53 @@ mod book_reorder_drag_tests {
         assert_eq!(state.selection_anchor, Some(0));
         assert_eq!(state.dragging, Some(0));
         assert!(state.drag_auto_scroll_enabled);
+    }
+
+    #[test]
+    fn book_reorder_click_uses_release_modifiers_after_resync() {
+        let mut app = crate::app::setup_app_for_test();
+        app.book_reorder = Some(Box::new(reorder_state(&["A", "B", "C"], &["A"])));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut crate::app::App, events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                    app.draw_book_reorder(ctx);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let pos = ctx.data(|data| {
+            data.get_temp::<egui::Rect>(egui::Id::unique(("book_reorder_test_rect", 1usize)))
+                .unwrap()
+                .center()
+        });
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+            );
+        }
+        let state = app.book_reorder.as_ref().unwrap();
+        assert_eq!(state.selected_keys.len(), 2);
+        assert_eq!(state.selected, Some(1));
     }
 
     #[test]
@@ -40087,7 +40240,11 @@ mod toolbar_wrap_tests {
                             egui::TextStyle::Button,
                             egui::FontId::proportional(font_size),
                         );
-                        let orders = crate::settings::SortOrder::all();
+                        let orders: Vec<_> = crate::settings::SortOrder::all()
+                            .iter()
+                            .copied()
+                            .filter(|&order| order != crate::settings::SortOrder::Shuffle)
+                            .collect();
                         let height =
                             sort_combo_popup_height(ui, orders.len(), true, false, false, 0, 0);
                         let combo = grid_sort_combo(
@@ -40112,7 +40269,7 @@ mod toolbar_wrap_tests {
                                         .push((row.rect, ui.clip_rect()));
                                 }
                                 ui.separator();
-                                for &order in orders {
+                                for &order in &orders {
                                     let row = ui.add_enabled(
                                         !order.is_rating() && order.lazy_metric().is_none(),
                                         egui::Button::selectable(false, order.short_label()),
@@ -40157,7 +40314,7 @@ mod toolbar_wrap_tests {
                 "popup below screen: {popup_rect:?} / {screen_size:?}"
             );
             let geometry = row_geometry.lock().unwrap().clone();
-            assert_eq!(geometry.len(), crate::settings::SortOrder::all().len() + 2);
+            assert_eq!(geometry.len(), crate::settings::SortOrder::all().len() + 1);
             if all_rows_expected {
                 assert!(
                     geometry
@@ -40169,7 +40326,10 @@ mod toolbar_wrap_tests {
                     geometry.last().unwrap().0.bottom() <= popup_rect.bottom(),
                     "last row is clipped by popup: {geometry:?} / {popup_rect:?}"
                 );
-                for &order in crate::settings::SortOrder::all() {
+                for &order in crate::settings::SortOrder::all()
+                    .iter()
+                    .filter(|&&order| order != crate::settings::SortOrder::Shuffle)
+                {
                     let node = harness.get_by_label(order.short_label());
                     assert_eq!(
                         node.accesskit_node().is_disabled(),
@@ -40238,7 +40398,7 @@ mod toolbar_wrap_tests {
                         ui.add_space(screen_size.x - 153.0);
                         let h = sort_combo_popup_height(
                             ui,
-                            crate::settings::SortOrder::all().len(),
+                            crate::settings::SortOrder::all().len() - 1,
                             true,
                             false,
                             false,
@@ -40270,7 +40430,10 @@ mod toolbar_wrap_tests {
                                     ));
                                 }
                                 ui.separator();
-                                for &order in crate::settings::SortOrder::all() {
+                                for &order in crate::settings::SortOrder::all()
+                                    .iter()
+                                    .filter(|&&order| order != crate::settings::SortOrder::Shuffle)
+                                {
                                     let r = ui.add_enabled(
                                         !order.is_rating() && order.lazy_metric().is_none(),
                                         egui::Button::selectable(false, order.short_label()),
@@ -40329,7 +40492,7 @@ mod toolbar_wrap_tests {
                 "popup outside minimum logical screen: {rect:?} / {screen_size:?}"
             );
             let rows = rows.lock().unwrap();
-            assert_eq!(rows.len(), crate::settings::SortOrder::all().len() + 2);
+            assert_eq!(rows.len(), crate::settings::SortOrder::all().len() + 1);
             for (index, (label, row, clip, enabled)) in rows.iter().enumerate() {
                 assert!(
                     row.left() >= clip.left() - 1.0

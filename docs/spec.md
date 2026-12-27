@@ -2492,7 +2492,7 @@ Ctrl / Shift / Alt / 割り当て解除のボタンで選ぶ。
 | Ctrl + X | `GridCutFiles`。選択/チェック済みの実ファイル / 実フォルダを Windows Shell のカット verb へ渡す。ZIP/PDF 内ページなど仮想項目が含まれる場合はファイルカットを実行せずトーストで通知する。現在の Windows file clipboard が cut として保持する実項目はサムネイル / 詳細一覧の内容だけを半透明にし、詳細一覧の名前は不透明のままにする。選択・チェック・hoverは通常表示のままにする。copy、別clipboard内容、確定したmove完了で表示を更新し、paste verbの受付だけでは解除しない |
 | Ctrl + V | ファイル類は Windows Shell の背景ペースト verb、画像データは現在の実フォルダへ PNG 保存、HTML は画像の選択ダイアログから現在の実フォルダへ保存。それ以外は Shell 貼り付け。従来無効な一覧では無効。固定入力。詳細は [keymap-spec.md](keymap-spec.md) と §8.11 |
 | マウス左ドラッグ | グリッドのセルを掴んでエクスプローラ等へファイルをドラッグ＆ドロップでコピー送出。複数チェック選択中はその実パス群をまとめて送出。フォルダ / ZIP・PDF 本体 / 変換前アーカイブも対象。ZIP/PDF 内画像 (仮想フォルダ) とドライブ一覧は対象外。操作はコピーのみ (移動はしない) |
-| エクスプローラ等からのドロップ | mIV の一覧へファイルやフォルダをドロップすると、現在表示中の実フォルダへコピー。ZIP / PDF / 検索結果・タグ表示・本棚配下などは拒否。フォルダ自身・配下へのコピーが混ざると全件拒否。同名の衝突・進捗・取消・エラーは Windows の画面に委ねる。操作はコピーのみ |
+| エクスプローラ等からのドロップ | mIV の一覧へファイルやフォルダをドロップすると、現在表示中の実フォルダへコピー。画像・動画・音楽・本などの閲覧画面では、本体の窓の中・全画面・別ウィンドウのいずれもドロップを受け付けない。ZIP / PDF / 検索結果・タグ表示・本棚配下などは拒否。フォルダ自身・配下へのコピーが混ざると全件拒否。同名の衝突・進捗・取消・エラーは Windows の画面に委ねる。操作はコピーのみ |
 | フォルダツリーへのドロップ | 一覧の実ファイル／実フォルダを表示済みのツリー行へ移動／コピー。修飾なしは同じドライブで移動、別ドライブでコピー。Ctrl でコピー、Shift で移動、Ctrl+Shift / Alt は拒否。外部からは Shift でもコピーのみ。空白・見出しは対象外で、ドラッグ中の自動展開・自動スクロール・強調表示はしない。整理先と要求 owner・Shell 転送・受付・完了処理を共有し、Windows の確認画面と取り消し履歴を使う。詳細は [設計](folder-tree-dnd-plan.md) |
 | フォルダツリーの右クリック | 行の選択・表示中の場所を変えず「貼り付け」1 項目を表示。ファイルのクリップボードと転送受付が有効なとき、その行へ Ctrl+V と共通の同期 Shell 貼り付けを行う。現在表示中の実フォルダのときだけ追加項目の選択要求を作る。転送投入時とツリーの貼り付け実行時だけ `book_root_path()` を一回呼び、本棚自身・配下なら「本棚の中へは移動・コピーできません」と通知して拒否。毎 pass の受付・行の形・メニュー有効判定では解決せず、Ctrl+V の既存の確認にも重ねない |
 | Ctrl + F | 現在地フィルタを表示 (現グリッドの表示中アイテムを絞り込み。PDF ページ表示中は無効) |
@@ -3031,7 +3031,8 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `thumb_tooltip_show_full_location` | bool | false | 選択情報に場所をフルパスで表示するか。スマートフィルタの場所表示と同じラベルを使う |
 | `thumb_tooltip_show_reading_history_last_read` | bool | true | 閲覧履歴ビューの選択情報に最終閲覧日時を表示するか |
 | `thumb_tooltip_show_reading_history_progress` | bool | true | 閲覧履歴ビューの選択情報に閲覧位置を表示するか |
-| `sort_order` | SortOrder | FileName | 通常一覧のソート順（FileName / FileNameDesc / Numeric / NumericDesc / DateAsc / DateDesc / SizeAsc / SizeDesc / DurationAsc / DurationDesc / RatingAsc / RatingDesc）。番号順は記号・空白などの区切りを無視する。サイズ・長さ不明は両方向とも同じカテゴリ行の末尾。長さ順は PC 本体の物理フォルダだけで使え、後着の値では自動整列せず更新・再選択・開き直しで並べ直す。非対応一覧と Remote では長さ順を名前昇順として扱う。本として表示中や閲覧履歴では UI を無効化し、文脈ごとのページ順に固定 |
+| `sort_order` | SortOrder | FileName | 通常一覧のソート順（FileName / FileNameDesc / Numeric / NumericDesc / DateAsc / DateDesc / SizeAsc / SizeDesc / DurationAsc / DurationDesc / RatingAsc / RatingDesc / PageCountAsc / PageCountDesc / Shuffle）。シャッフルは選択時だけ混ぜ直し、更新・再起動・項目の増減で残りの相対順を保つ。番号順は記号・空白などの区切りを無視する。サイズ・長さ不明は両方向とも同じカテゴリ行の末尾。長さ順は PC 本体の物理フォルダだけで使え、後着の値では自動整列せず更新・再選択・開き直しで並べ直す。非対応一覧と Remote では長さ順を名前昇順として扱う。本として表示中や閲覧履歴では UI を無効化し、文脈ごとのページ順に固定 |
+| `listing_shuffle_seed` | u64 | 0 | 一覧のシャッフルの種。アプリ全体で共有し、利用者がシャッフルを選んだときだけ更新する。お気に入り別の表示状態には含めず、環境設定の書き出し・読み込みでも変更しない |
 | `rating_sort_unrated_position` | RatingSortUnratedPosition | BetweenThreeAndTwo | 評価順での未評価位置。`BelowAll` は評価可能な行の末尾。昇順は降順の逆順 |
 | `subfolder_expansion_max_depth` | u32 | 40 | サブ展開で各走査起点から読む最大階層。0 は起点ディレクトリだけ、1 は起点と直下 1 階層。UI は 0 / 1 / 2 / 3 / 4 / 5 / 10 / 40 を「起点のみ」〜「無制限」として選ばせ、40 は従来どおり reparse point ループ対策を兼ねる実効上限。実行前のダイアログで選んで保存し、次回ダイアログの初期値と走査に適用する。スマートフォルダは参照しない |
 | `subfolder_expansion_filter_kinds` | BTreeSet\<FacetItemKind\> | [] | サブ展開の走査時に snapshot へ入れる種類。空は全種類。UI は Folder / Image / Video / Zip / Pdf だけを表示する |
@@ -3239,7 +3240,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 | `skip_offline_change_scan` | bool | false | 起動時に mIV を終了していた間の変更を確認しない。完全に作成した索引と対象条件が同じ場合だけ初回確認を省く。終了中の追加・削除・移動等は [今すぐ確認] の差分確認で反映する。ただし SQLite の署名が変わらない Ok に対応する全文文書の欠落は Full で検出できない。お気に入り編集とライブラリ > 検索インデックスページが同じ値を編集し、次回起動から有効 |
 | `pause_indexer_while_minimized` | bool | false | タスクトレイ常駐中にファイル監視 / インデックス更新を一時停止する。OFF でも常駐中は I/O 並列度を絞る |
 | `folder_thumb_sort` | SortOrder | FileName | フォルダ代表画像の自動選定順。通常一覧の `sort_order` とは独立して設定できる。FileName / Numeric / DateAsc / DateDesc |
-| `folder_thumb_depth` | u32 | 3 | フォルダ代表画像の探索最大階層数（0 で直接の子のみ） |
+| `folder_thumb_depth` | u32 | 3 | フォルダ代表画像の自動探索最大階層数（0 で直接の子のみ、固定の連鎖も無効）。1 以上では固定の連鎖にこの階層数を使わず、独立した上限までたどる |
 | `edit_restore_prompt_enabled` | bool | true | 通常の物理フォルダを開いたとき、コピー・移動元と同じ内容のファイルを検出する。OFF では size のメモリ照合を含む検出経路を開始せず、照合目的のファイル読み取りも行わない。編集確定時の台帳記録は設定にかかわらず継続する |
 | `sidecar_backup_enabled` | bool | true | フォルダ直下に `mimageviewer.dat` (Hidden+System 属性の JSON) を作り、補正・消しゴムマスクの設定をバックアップする。フォルダ丸ごと別ドライブへ移動しても設定が保持される。OFF 時は読み書き両方スキップ |
 | `tag_sidecar_backup_enabled` | bool | false | タグをフォルダ直下の `mimageviewer.dat` にもバックアップする。`tags.db` が正本で、この設定は移動時復元用の opt-in。フォルダタグは対象外。OFF 時はタグバックアップの読み書きをスキップ |

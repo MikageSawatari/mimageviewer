@@ -721,7 +721,11 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "ファイル",
             "表示",
             "非表示",
-            "並べ替え"
+            "並べ替え",
+            "シャッフル",
+            "ランダム",
+            "shuffle",
+            "random"
         ]
     ),
     entry!(
@@ -3044,6 +3048,17 @@ mod tests {
                 .find(|entry| entry.anchor == anchor)
                 .expect("ページ内スクロール設定が検索できる");
             assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn listing_shuffle_is_searchable_in_context_menu_configuration() {
+        for query in ["ランダム", "シャッフル", "並べ替え random", "shuffle"] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "context-menu/layout")
+                .expect("shuffle menu configuration is searchable");
+            assert_eq!(entry.page, PreferencesPage::ContextMenuLayout);
         }
     }
 

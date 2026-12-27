@@ -11163,6 +11163,32 @@ mod route_generation_tests;
 
 #[cfg(test)]
 pub(super) mod tests {
+    #[test]
+    fn remote_physical_folder_reuses_local_shuffle_seed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("favorite");
+        let folder = root.join("shuffled");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..20 {
+            std::fs::write(folder.join(format!("{i}.jpg")), [0_u8]).unwrap();
+        }
+        let favorite = FavoriteEntry::new("test".to_owned(), root);
+        let engine = ContainerEngine::new(crate::settings::Settings {
+            favorites: vec![favorite.clone()],
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: 17,
+            auto_fullscreen_image_folders: false,
+            ..Default::default()
+        });
+        let remote = assert_local_remote_folder_listing_match(&engine, &favorite, "shuffled");
+        assert_eq!(remote.sort_state.selected, "Shuffle");
+        let reloaded = assert_local_remote_folder_listing_match(&engine, &favorite, "shuffled");
+        assert_eq!(
+            remote.entries.iter().map(|e| &e.name).collect::<Vec<_>>(),
+            reloaded.entries.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
+    }
+
     include!("browser870_container_tests.rs");
     include!("resume1084_container_tests.rs");
 

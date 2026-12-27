@@ -889,6 +889,12 @@ mod pinned_search;
 pub(crate) mod root_lifecycle;
 mod search_request;
 mod startup_ops;
+mod viewer_drop_open;
+#[cfg(test)]
+mod viewer_drop_probe_tests;
+#[cfg(test)]
+mod viewer_drop_routing_tests;
+mod viewer_drop_startup;
 pub(crate) use external_open::{
     ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenDisplayPolicy, ViewerOpenIntent,
     ViewerOpenNavigation, ViewerOpenRequest,
@@ -1142,7 +1148,7 @@ enum RatingNavigationIntent {
 pub(crate) struct RatingNavigationTransition {
     navigation: MainListNavigation,
     target_stars: u8,
-    target_sort: crate::rating_view::RatingViewSort,
+    target_sort: crate::rating_view::RatingViewOrderRequest,
     target_display_order: crate::settings::GridDisplayOrder,
     return_to: Option<Box<top_level_grid_view::TopLevelGridOrigin>>,
     select_opened_path: Option<PathBuf>,
@@ -6005,8 +6011,14 @@ fn folder_projection_key_with_presentation(
     // Facets project visible_indices after physical rows have been recorded.
     // rebuild_visible_indices applies the current facets; including them here
     // would reload an unchanged listing on every filter edit.
+    let sort = presentation.map_or(settings.sort_order, |state| state.sort_order);
+    let sort = if sort == crate::settings::SortOrder::Shuffle {
+        serde_json::json!([sort, settings.listing_shuffle_seed])
+    } else {
+        serde_json::json!(sort)
+    };
     let value = serde_json::json!({
-        "sort": presentation.map_or(settings.sort_order, |state| state.sort_order),
+        "sort": sort,
         "order": presentation.map_or(&settings.grid_display_order, |state| &state.grid_display_order),
         "visibility": settings.file_type_visibility,
         "same_name_folder_book": settings.same_name_folder_book,
@@ -7675,7 +7687,7 @@ impl FolderPaneOpenPending {
 
 #[derive(Clone)]
 pub(crate) struct CurrentViewOrderSnapshot {
-    sort_order: crate::settings::SortOrder,
+    listing_order: crate::rating_sort::ListingOrderRequest,
     grid_display_order: crate::settings::GridDisplayOrder,
     order_revision: u64,
 }
@@ -7683,14 +7695,14 @@ pub(crate) struct CurrentViewOrderSnapshot {
 impl CurrentViewOrderSnapshot {
     fn from_settings(settings: &crate::settings::Settings) -> Self {
         Self {
-            sort_order: settings.sort_order,
+            listing_order: crate::rating_sort::ListingOrderRequest::from_settings(settings),
             grid_display_order: settings.grid_display_order.clone(),
             order_revision: 0,
         }
     }
 
     fn matches(&self, settings: &crate::settings::Settings) -> bool {
-        self.sort_order == settings.sort_order
+        self.listing_order == crate::rating_sort::ListingOrderRequest::from_settings(settings)
             && self.grid_display_order == settings.grid_display_order
     }
 }
@@ -21865,8 +21877,9 @@ pub struct App {
     /// `ViewportCommand::Visible(false)` を使うと eframe が update を呼ばなくなり
     /// トレイメニューから復帰できなくなるため、Win32 直叩きに切り替えた。
     pub(crate) main_hwnd: Option<isize>,
-    /// ROOT-only OLE snapshots and requests; callbacks never borrow App.
+    /// ROOT geometry and shared OLE requests; callbacks never borrow App.
     pub(crate) main_drop: crate::main_drop_target::SharedMainDrop,
+    viewer_drop_open: viewer_drop_open::ViewerDropOpen,
     /// フレーム末尾で実行する native ファイル D&D の予約 (`docs/file-drag-drop-design.md`)。
     pub(crate) pending_native_drag: Option<PendingNativeDrag>,
     /// 直前フレームで native ドラッグ (`SHDoDragDrop`) を実行したか。
@@ -24398,6 +24411,7 @@ impl App {
             show_update_dialog: false,
             main_hwnd: None,
             main_drop: Default::default(),
+            viewer_drop_open: Default::default(),
             pending_native_drag: None,
             native_drag_just_finished: false,
             #[cfg(windows)]
@@ -31860,11 +31874,12 @@ impl App {
                 self.bookmark_view_sort,
                 crate::bookmark_browser::BookmarkViewSort::Normal(_)
             ) {
-                if let crate::rating_sort::ListingOrderRequest::Standard(sort) =
-                    crate::rating_sort::ListingOrderRequest::from_settings(&self.settings)
-                {
-                    self.bookmark_view_sort =
-                        crate::bookmark_browser::BookmarkViewSort::Normal(sort);
+                let request =
+                    crate::rating_sort::ListingOrderRequest::from_settings(&self.settings);
+                if !matches!(request, crate::rating_sort::ListingOrderRequest::Rating(_)) {
+                    self.bookmark_view_sort = crate::bookmark_browser::BookmarkViewSort::Normal(
+                        request.standard_fallback(),
+                    );
                 }
             }
             self.install_bookmark_view_rows();
@@ -36671,7 +36686,11 @@ impl App {
         ) {
             order_request
         } else {
-            crate::rating_sort::ListingOrderRequest::Standard(folder_sort)
+            crate::rating_sort::ListingOrderRequest::from_sort(
+                folder_sort,
+                self.settings.rating_sort_unrated_position,
+                self.settings.listing_shuffle_seed,
+            )
         };
         let stack_async_prep = if stack_on {
             // スクリプト本文の読み込み (ファイル I/O) はワーカー側で行うので、ここでは
@@ -44086,7 +44105,11 @@ impl App {
             }
             return;
         }
-        let chosen_sort = self.settings.rating_view_sort.normalized_for_rating_view();
+        let chosen_sort = self
+            .settings
+            .rating_view_sort
+            .normalized_for_rating_view()
+            .order_request(self.settings.listing_shuffle_seed);
         let chosen_display_order = self.rating_view_destination_display_order();
         if chosen_sort != transition.target_sort
             || chosen_display_order != transition.target_display_order
@@ -44095,7 +44118,7 @@ impl App {
             transition.target_display_order = chosen_display_order;
             self.start_rating_build(
                 transition.target_stars,
-                chosen_sort,
+                chosen_sort.sort(),
                 crate::rating_view::RatingViewBuildIntent::Reorder,
                 Some(transition),
             );
@@ -44125,7 +44148,7 @@ impl App {
                 } else {
                     self.start_rating_build(
                         transition.target_stars,
-                        transition.target_sort,
+                        transition.target_sort.sort(),
                         crate::rating_view::RatingViewBuildIntent::Reorder,
                         Some(transition),
                     );
@@ -44139,7 +44162,7 @@ impl App {
                 {
                     self.start_rating_build(
                         transition.target_stars,
-                        transition.target_sort,
+                        transition.target_sort.sort(),
                         crate::rating_view::RatingViewBuildIntent::Reorder,
                         Some(transition),
                     );
@@ -44221,7 +44244,7 @@ impl App {
                 }
                 app.gamepad_location_picker = None;
                 app.rating_view_stars = transition.target_stars;
-                app.rating_view_sort = transition.target_sort;
+                app.rating_view_sort = transition.target_sort.sort();
                 app.rating_view_return_to = transition.return_to;
                 app.rating_view_nav_stack.clear();
                 app.pending_rating_view_zipdir_open = None;
@@ -44284,7 +44307,10 @@ impl App {
             return;
         }
         let stale = pending.sequence != self.rating_view_request_sequence
-            || pending.sort != self.rating_view_sort
+            || pending.sort
+                != self
+                    .rating_view_sort
+                    .order_request(self.settings.listing_shuffle_seed)
             || pending.stars != self.rating_view_stars
             || pending.source_generation != self.items_generation
             || pending.rating_write_generation != self.rating_session_write_generation
@@ -44524,14 +44550,18 @@ impl App {
         let transition = RatingNavigationTransition {
             navigation,
             target_stars: stars,
-            target_sort: self.settings.rating_view_sort.normalized_for_rating_view(),
+            target_sort: self
+                .settings
+                .rating_view_sort
+                .normalized_for_rating_view()
+                .order_request(self.settings.listing_shuffle_seed),
             target_display_order: self.rating_view_destination_display_order(),
             return_to,
             select_opened_path,
         };
         self.start_rating_build(
             transition.target_stars,
-            transition.target_sort,
+            transition.target_sort.sort(),
             crate::rating_view::RatingViewBuildIntent::Reorder,
             Some(transition),
         );
@@ -44564,6 +44594,7 @@ impl App {
             self.projected_viewer_context_id(),
             self.rating_session_write_generation,
             crate::rating_view::RatingViewPrepareOptions {
+                listing_shuffle_seed: self.settings.listing_shuffle_seed,
                 rating_preview: self.rating_preview_recipe(),
                 visibility: self.settings.file_type_visibility.clone(),
                 sidecar_settings: self.settings.thumbnail_source_discovery_snapshot(),
@@ -44618,13 +44649,15 @@ impl App {
             _ => None,
         };
         let sort = sort.normalized_for_rating_view();
-        let effective_changed = self.rating_view_sort != sort;
-        let persisted_changed = self.settings.rating_view_sort != sort
+        let reshuffle = requested_normal == Some(crate::settings::SortOrder::Shuffle);
+        let effective_changed = self.rating_view_sort != sort || reshuffle;
+        let persisted_changed = reshuffle
+            || self.settings.rating_view_sort != sort
             || requested_normal.is_some_and(|order| self.settings.sort_order != order);
         self.rating_view_sort = sort;
         self.settings.rating_view_sort = sort;
         if let Some(order) = requested_normal {
-            self.settings.sort_order = order;
+            self.settings.choose_sort_order(order);
         }
         if persisted_changed {
             self.settings.save();
@@ -44739,6 +44772,7 @@ impl App {
             &mut self.rating_view_rows,
             self.rating_view_sort.normalized_for_rating_view(),
             &destination_display_order,
+            self.settings.listing_shuffle_seed,
         );
         let video_items: Vec<(usize, PathBuf, u64)> = items
             .iter()
@@ -61170,6 +61204,12 @@ impl App {
             .flatten()
     }
 
+    pub(crate) fn choose_bookmark_view_sort(&mut self, order: crate::settings::SortOrder) {
+        self.settings.choose_sort_order(order);
+        self.settings.save();
+        self.set_bookmark_view_sort(crate::bookmark_browser::BookmarkViewSort::Normal(order));
+    }
+
     pub(crate) fn set_bookmark_view_sort(
         &mut self,
         sort: crate::bookmark_browser::BookmarkViewSort,
@@ -61200,6 +61240,7 @@ impl App {
                 self.bookmark_view_sort,
                 &self.settings.grid_display_order,
                 &self.settings.file_type_visibility,
+                self.settings.listing_shuffle_seed,
             );
         let Ok(token) = self.prepare_visible_install(&bookmark_view_synthetic_path(), &items, None)
         else {
@@ -115739,7 +115780,7 @@ impl eframe::App for App {
             &mut self.breadcrumb_listings,
             ctx.cumulative_pass_nr(),
         );
-        let main_drop_geometry = self.capture_main_drop_geometry(ctx);
+        let main_drop_geometry = self.capture_main_drop_geometry(ctx, main_chrome_drawn);
         self.finish_folder_pane_presentation(ctx, main_chrome_drawn);
         self.render_update_after_frame(ctx);
         self.render_update_owner_dialogs(ctx);
@@ -117760,12 +117801,11 @@ fn pin_source_compatible_with_container(
 /// - 1 段目: `pin_map` 由来の immediate_source を使う (UI スレッドで lookup 済み)
 /// - 2 段目以降: `pin_db` で直接 DB lookup (cheap single-row)
 /// - 終了条件: 非コンテナ kind に到達 / pin 無しコンテナに到達 / サイクル検出 /
-///   `max_depth` 超過
+///   固定連鎖専用の上限超過
 /// - サイクル A↔B の場合は visited HashSet で 2 周目を検知して停止
 ///
-/// `max_depth` は `Settings.folder_thumb_depth` (規定 3、範囲 0〜10) と揃える。
-/// pin が無いときに `resolve_folder_thumb_image` がサブフォルダを何階層まで辿るかと
-/// 同じ上限。0 のとき cascade は完全に無効化される (= 旧 Phase B 互換挙動)。
+/// `max_depth` は `Settings.folder_thumb_depth` を受け取り、0 のときだけ cascade を無効化する。
+/// それ以外は、サブフォルダ探索深度と独立した固定連鎖専用の上限まで辿る。
 ///
 /// 返値: 最終 leaf の `ResolvedPinTarget`。
 /// - 固定 leaf (Image / Video / ZipEntry / PdfPage):
@@ -117892,8 +117932,8 @@ fn apply_folder_thumb_pin(
         return base_req;
     }
     // cascade 解決: Folder / ZipFile / PdfFile / ZipDir の pin 連鎖を leaf まで辿る。
-    // max_depth は base_req の folder_thumb_depth (= Settings.folder_thumb_depth) に揃える。
-    // pin 無し時の `resolve_folder_thumb_image` のサブフォルダ探索上限と同じ仕様にする。
+    // max_depth には base_req の folder_thumb_depth (= Settings.folder_thumb_depth) を渡す。
+    // 0 で連鎖を無効化し、それ以外は探索深度と独立した固定連鎖専用の上限を使う。
     let resolved = if matches!(container_kind, ContainerKindForPin::ConvertibleArchive) {
         resolve_pin_target_cascaded_with_root_metadata(
             container,
@@ -120423,6 +120463,23 @@ mod favorite_view_state_tests {
         settings.grid_cols = grid_cols;
         settings.sort_order = sort_order;
         FavoriteViewState::from_settings(&settings)
+    }
+
+    #[test]
+    fn listing_shuffle_favorite_restore_preserves_global_seed() {
+        let mut app = setup_app_for_test();
+        app.settings.remember_favorite_view_state = true;
+        app.settings.choose_sort_order(SortOrder::Shuffle);
+        let seed = app.settings.listing_shuffle_seed;
+        let favorite = FavoriteEntry::new("shuffle".to_owned(), PathBuf::from(r"C:\shuffle"));
+        let id = favorite.id;
+        app.settings.favorites.push(favorite);
+        app.favorite_view_states
+            .insert(id, state(4, SortOrder::Shuffle));
+        app.transition_favorite_view_for_path(Some(Path::new(r"C:\shuffle")));
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        app.transition_favorite_view_for_path(Some(Path::new(r"C:\outside")));
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
     }
 
     #[test]

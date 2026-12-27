@@ -134,6 +134,8 @@ impl ViewerOpenNavigation {
 pub(crate) enum ViewerOpenIntent {
     #[default]
     Preferences,
+    /// Viewer drops use preferences; refusals notify all displayed surfaces without deferral.
+    ViewerDrop,
     /// Received requests have no authority to return main until admission commits.
     ExternalViewReceived {
         placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,

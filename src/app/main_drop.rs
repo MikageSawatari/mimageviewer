@@ -106,6 +106,20 @@ fn grid_drop_display_id() -> egui::Id {
     egui::Id::unique("main_drop_grid_display")
 }
 
+pub(crate) fn record_main_window_viewer_drawn(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("main_drop_main_window_viewer_drawn"), pass);
+    });
+}
+
+fn main_window_viewer_drawn_this_pass(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| {
+        data.get_temp::<u64>(egui::Id::unique("main_drop_main_window_viewer_drawn")) == Some(pass)
+    })
+}
+
 impl App {
     pub(crate) fn grid_drop_hover(&self, idx: usize) -> bool {
         matches!(self.items.get(idx), Some(crate::grid_item::GridItem::Folder(path))
@@ -153,7 +167,10 @@ impl App {
     }
 
     /// Read-only: publishing cursor eligibility must never invalidate an undo receipt.
-    pub(crate) fn shell_transfer_admission(&self, ctx: &egui::Context) -> Result<(), String> {
+    pub(super) fn shell_transfer_common_admission(
+        &self,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
         let reason = if self.shell_paste_request.is_some() {
             Some(SHELL_PASTE_BUSY_MESSAGE)
         } else if !matches!(self.file_organize_request, FileOrganizeRequest::Hidden) {
@@ -181,12 +198,19 @@ impl App {
             || self.common_modal_dialog_open()
         {
             Some("ダイアログを閉じてから操作してください")
-        } else if self.folder_pane_disabled() {
-            Some("固定表示中は整理操作を開始できません")
         } else {
             None
         };
         reason.map_or(Ok(()), |reason| Err(reason.to_owned()))
+    }
+
+    pub(crate) fn shell_transfer_admission(&self, ctx: &egui::Context) -> Result<(), String> {
+        self.shell_transfer_common_admission(ctx)?;
+        if self.folder_pane_disabled() {
+            Err("固定表示中は整理操作を開始できません".to_owned())
+        } else {
+            Ok(())
+        }
     }
 
     /// Operation-time only: the existing default root resolver must not run while drawing.
@@ -207,7 +231,10 @@ impl App {
 
     pub(crate) fn refresh_main_drop_admission(&self, ctx: &egui::Context) {
         let admission = self.shell_transfer_admission(ctx);
-        self.main_drop.borrow_mut().admission = admission;
+        let viewer_admission = self.viewer_drop_open_admission(ctx);
+        let mut shared = self.main_drop.borrow_mut();
+        shared.admission = admission;
+        shared.viewer_admission = viewer_admission;
     }
 
     pub(crate) fn submit_shell_transfer(
@@ -250,6 +277,11 @@ impl App {
         self.file_organize_request =
             FileOrganizeRequest::Running(Box::new(FileOrganizeRunning { request, rx }));
         self.refresh_main_drop_admission(ctx);
+    }
+
+    pub(crate) fn consume_main_drops_at_frame_start(&mut self, ctx: &egui::Context) {
+        self.consume_viewer_drops(ctx);
+        self.consume_main_drops(ctx);
     }
 
     pub(crate) fn consume_main_drops(&mut self, ctx: &egui::Context) {
@@ -301,6 +333,7 @@ impl App {
     pub(crate) fn capture_main_drop_geometry(
         &self,
         ctx: &egui::Context,
+        main_chrome_drawn: bool,
     ) -> Option<CapturedMainDropGeometry> {
         if ctx.viewport_id() != egui::ViewportId::ROOT {
             return None;
@@ -308,7 +341,7 @@ impl App {
         let metrics = self
             .main_hwnd
             .and_then(crate::main_drop_target::capture_window_metrics)?;
-        Some(self.capture_main_drop_geometry_with_metrics(ctx, metrics))
+        Some(self.capture_main_drop_geometry_with_metrics(ctx, metrics, main_chrome_drawn))
     }
 
     /// Finalize only after later dialogs/areas have drawn, using the shape captured before retirement.
@@ -330,8 +363,12 @@ impl App {
         &self,
         ctx: &egui::Context,
         metrics: crate::main_drop_target::WindowMetrics,
+        main_chrome_drawn: bool,
     ) -> CapturedMainDropGeometry {
+        let list_presented = main_chrome_drawn && !main_window_viewer_drawn_this_pass(ctx);
         let mut geometry = DropGeometry {
+            list_presented,
+            viewer_presented: main_window_viewer_drawn_this_pass(ctx),
             pane_rect: egui::Rect::NOTHING,
             tree_clip: egui::Rect::NOTHING,
             rows: Vec::new(),
@@ -390,7 +427,7 @@ impl App {
     ) -> DropGeometry {
         finalize_main_drop_geometry(
             ctx,
-            self.capture_main_drop_geometry_with_metrics(ctx, metrics),
+            self.capture_main_drop_geometry_with_metrics(ctx, metrics, true),
         )
     }
 

@@ -7652,8 +7652,10 @@ pub(super) fn draw_timeline_marker(
     let x = bar_rect.min.x + bar_rect.width() * frac;
     let (height, color) = match marker.kind {
         NativeOverlayTimelineMarkerKind::Pin => (30.0, egui::Color32::from_rgb(140, 245, 170)),
-        NativeOverlayTimelineMarkerKind::Bookmark => (28.0, egui::Color32::from_rgb(255, 220, 82)),
-        NativeOverlayTimelineMarkerKind::Chapter => (24.0, egui::Color32::from_rgb(115, 210, 255)),
+        NativeOverlayTimelineMarkerKind::Bookmark => {
+            (28.0, crate::video_jump::BOOKMARK_MARKER_COLOR)
+        }
+        NativeOverlayTimelineMarkerKind::Chapter => (24.0, crate::video_jump::CHAPTER_MARKER_COLOR),
     };
     let top = bar_rect.center().y - height * 0.5;
     let bottom = bar_rect.center().y + height * 0.5;

@@ -2,6 +2,39 @@
 // before paint so widget ownership spans the same passes as the application.
 use crate::settings::FullscreenPrimaryClickMode;
 
+#[test]
+fn timeline_marker_1360_actual_music_view_sources() {
+    use crate::ui_music_timeline::TimelineMarkerKind;
+    let _input = crate::key_input::lock_test_input();
+    for video_audio in [false,true] {
+        let (mut app,ctx) = music_click_1211_fixture(video_audio,false);
+        let path = app.fs_video_player(0).unwrap().path().clone();
+        app.music_bookmarks_loaded_for = Some(path.clone());
+        app.music_bookmarks = vec![crate::video_bookmarks::VideoBookmarkMeta {
+            id:1,pts_secs:40.0,title:Some("current bookmark".into()),
+        }];
+        if let Some(FsCacheEntry::Video { player,.. }) = app.fs_cache.get_mut(&0) {
+            player.set_chapters_for_test(&[60.0]);
+        }
+        let read = || ctx.data(|d| d.get_temp::<Vec<(f64,TimelineMarkerKind,Option<String>)>>(
+            egui::Id::unique("timeline_marker_1360_input"))).unwrap();
+        music_click_1211_frame(&mut app,&ctx,egui::vec2(820.0,600.0),vec![]);
+        let markers = read();
+        assert!(markers.contains(&(40.0,TimelineMarkerKind::Bookmark,Some("current bookmark".into()))));
+        assert!(markers.contains(&(60.0,TimelineMarkerKind::Chapter,None)));
+        // Directly exercise the production source gate: the actual draw would
+        // reload bookmarks before reaching it and could hide a missing check.
+        app.music_bookmarks_loaded_for = Some(path.with_extension("old"));
+        let player = app.fs_video_player(0).unwrap();
+        let stale: Vec<_> = crate::ui_music_timeline::music_timeline_markers_for_source(
+            Some(player.path().as_path()), app.music_bookmarks_loaded_for.as_deref(),
+            &app.music_bookmarks, &player.info().unwrap().chapters,
+        ).collect();
+        assert!(!stale.iter().any(|m| m.kind == TimelineMarkerKind::Bookmark));
+        assert!(stale.iter().any(|m| m.kind == TimelineMarkerKind::Chapter));
+    }
+}
+
 fn music_click_1211_button(pos: egui::Pos2, down: bool, touch: bool) -> Vec<egui::Event> {
     if !touch {
         return button(pos, down, false);

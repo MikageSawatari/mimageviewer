@@ -264,7 +264,8 @@ fn thumbnail_standins_rejected_adoption_preserves_loaded_and_existing_standins()
     let generation = app.items_generation;
     let mut order = CurrentViewOrderSnapshot::from_settings(&app.settings);
     order.order_revision = app.folder_order.order_revision;
-    order.sort_order = crate::settings::SortOrder::FileNameDesc;
+    order.listing_order =
+        crate::rating_sort::ListingOrderRequest::Standard(crate::settings::SortOrder::FileNameDesc);
     let scan = app.folder_scan_policy().scan(&folder, None).unwrap();
     let owner = app.current_folder_reload_owner(&folder);
     assert!(!app.apply_current_view_order_refresh(

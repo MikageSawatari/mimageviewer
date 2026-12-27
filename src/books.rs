@@ -2625,7 +2625,7 @@ fn enumerate_book_page_paths_numeric_with_names(
         if !is_book_page_entry(&entry).map_err(read_error)? {
             continue;
         }
-        let key = sort.name_key(
+        let key = sort.row_key_without_shuffle(
             path.file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or(""),

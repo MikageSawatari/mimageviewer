@@ -13171,7 +13171,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn add_native_video_bookmark(&mut self, fs_idx: usize, target_secs: Option<f64>) {
+    pub(crate) fn add_native_video_bookmark(&mut self, fs_idx: usize, target_secs: Option<f64>) {
         let snapshot = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
                 if player.error().is_some() || player.info().is_none() {
@@ -13187,13 +13187,28 @@ impl App {
             _ => None,
         };
         let Some((path, pts)) = snapshot else { return };
+        if self.video_bookmark_db.is_none() {
+            crate::logger::log("bookmark add failed: DB not open".to_string());
+            self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+            return;
+        }
         let Some(db) = self.user_video_bookmark_db() else {
             return;
         };
         {
-            if let Err(e) = db.add(&path, pts, None, &[]) {
-                crate::logger::log(format!("video bookmark add failed: {e}"));
-            } else {
+            match db.add_unless_same_position(&path, pts) {
+                Ok(None) => {
+                    self.show_feedback_warning("同じ位置にブックマークがあります".to_string());
+                    return;
+                }
+                Err(e) => {
+                    crate::logger::log(format!("video bookmark add failed: {e}"));
+                    self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+                    return;
+                }
+                Ok(Some(_)) => {}
+            }
+            {
                 crate::logger::log(format!(
                     "video bookmark added: pts={pts:.2}s {}",
                     path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
@@ -15416,26 +15431,18 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn jump_native_video_marker(&mut self, fs_idx: usize, next: bool) {
-        const NAV_MARKER_EPSILON: f64 = 0.5;
-        // 「すでに先頭」と判定する閾値。マーカースキップ用 NAV_MARKER_EPSILON (0.5s) とは別に
-        // ここを小さく取ることで、現在位置 0.1s〜0.5s で J を押しても先頭へジャンプできる。
-        const ALREADY_AT_START_TOL: f64 = 0.05;
         let markers = self.collect_video_nav_markers(fs_idx);
-        let current = self
-            .fs_video_player(fs_idx)
-            .map(|p| p.user_seek_base_secs())
-            .unwrap_or(0.0);
-        let target = if next {
-            markers
-                .iter()
-                .find(|marker| marker.pts > current + NAV_MARKER_EPSILON)
-                .cloned()
-        } else {
-            markers
-                .iter()
-                .rev()
-                .find(|marker| marker.pts < current - NAV_MARKER_EPSILON)
-                .cloned()
+        let player = self.fs_video_player(fs_idx);
+        let current = player.map_or(0.0, |p| p.user_seek_base_secs());
+        let landed = player.and_then(|p| p.marker_landed_secs());
+        let starts: Vec<_> = markers
+            .iter()
+            .map(|m| player.map_or(m.pts, |p| p.clamp_seek_target(m.pts)))
+            .collect();
+        let decision = crate::video_bookmarks::marker_target(&starts, current, landed, next);
+        let target = match decision {
+            Some(crate::video_bookmarks::MarkerTarget::Marker(i)) => Some(markers[i].clone()),
+            _ => None,
         };
         match target {
             Some(marker) => {
@@ -15477,7 +15484,7 @@ impl App {
                 };
                 self.show_feedback_toast(toast);
             }
-            None if !next && current > ALREADY_AT_START_TOL => {
+            None if decision == Some(crate::video_bookmarks::MarkerTarget::Start) => {
                 // J キーで前のマーカーが見つからない (= 最初のマーカー手前または空) かつ
                 // 既に先頭に居なければ動画先頭へ seek。
                 if let Some(player) = self.fs_video_player(fs_idx) {
@@ -20545,6 +20552,145 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn near_marker_1359_egui_b_twice_rejects_same_position_with_feedback() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+        for press in 0..2 {
+            app.fs_feedback_toast = None;
+            for pressed in [true, false] {
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::B,
+                            physical_key: Some(egui::Key::B),
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let _ = app.keyboard_owner_for_pass(ctx);
+                        let _ = app.handle_video_input(ctx, idx, Some(&path));
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 1);
+            assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+            if press == 1 {
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+                    Some("同じ位置にブックマークがあります")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn near_marker_1359_dsp_wait_j_walks_close_markers() {
+        use crate::video::{PlaybackStartOrigin, SeekOrigin, SeekPlayback};
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_chapters_for_test(&[10.0, 10.2, 10.4]);
+            // Leave an issued seek behind, then move through the DSP handoff owner.
+            player.seek(10.8, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+            player.take_playback_success();
+            player.enable_dsp_acquisition_for_test();
+            player.seek(10.7, SeekPlayback::PreserveIntent, SeekOrigin::User);
+        }
+        let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().user_seek_base_secs(),
+            10.7
+        );
+        assert!(!app.fs_video_player(idx).unwrap().is_playing());
+        for target in [10.4, 10.2, 10.0] {
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4a, false, false));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.user_seek_base_secs(), target);
+            assert_eq!(player.marker_landed_secs(), Some(target));
+            assert_eq!(
+                player.current_seek_serial(),
+                serial,
+                "seek stays in DSP handoff"
+            );
+            assert!(!player.is_playing());
+        }
+    }
+
+    #[test]
+    fn near_marker_1359_video_add_and_duplicate_feedback() {
+        let (mut app, idx) = setup_seek_app();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        app.add_native_video_bookmark(idx, Some(10.0));
+        app.add_native_video_bookmark(idx, Some(10.3));
+        assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 2);
+        assert!(app.fs_feedback_toast.is_none());
+        app.fs_feedback_toast = None;
+        app.add_native_video_bookmark(idx, Some(10.3));
+        assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 2);
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+            Some("同じ位置にブックマークがあります")
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_native_jk_walk_close_markers_and_clamped_end() {
+        for end in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            let path = app.fs_video_player(idx).unwrap().path().clone();
+            let starts = if end {
+                vec![299.6, 299.8, 299.95]
+            } else {
+                vec![10.0, 10.2, 10.4, 10.6]
+            };
+            for t in &starts {
+                app.add_native_video_bookmark(idx, Some(*t));
+            }
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_position_for_test(starts[0] - 1.0);
+            for t in &starts {
+                app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4b, false, false));
+                let expected = t.min(299.9);
+                assert_eq!(
+                    app.fs_video_player(idx).unwrap().user_seek_base_secs(),
+                    expected
+                );
+            }
+            let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            let moves = app.fs_video_player(idx).unwrap().playback_moves();
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4b, false, false));
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_moves(), moves);
+            assert_eq!(
+                app.fs_video_player(idx).unwrap().current_seek_serial(),
+                serial
+            );
+            assert_eq!(
+                app.fs_video_player(idx).unwrap().user_seek_base_secs(),
+                starts.last().unwrap().min(299.9)
+            );
+            for t in starts.iter().rev().skip(1) {
+                app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4a, false, false));
+                assert_eq!(app.fs_video_player(idx).unwrap().user_seek_base_secs(), *t);
+            }
+            assert_eq!(
+                app.video_bookmark_db.as_ref().unwrap().list(&path).len(),
+                starts.len()
+            );
+        }
+    }
+
+    #[test]
     fn playback_speed_native_steps_use_current_player_and_reject_old_epoch_or_parked_input() {
         use crate::video::NativeVideoOutputEvent as Ev;
         let (mut app, idx) = setup_seek_app();
@@ -21497,7 +21643,7 @@ mod configurable_video_seek_dispatch_tests {
     fn paused_seek_marker_requested_position_preserves_epsilon_and_start_tolerance() {
         use crate::video::{SeekOrigin, SeekPlayback};
         for (clock, requested, next, markers, expected) in [
-            (10.0, 11.7, true, vec![12.0, 20.0], 20.0),
+            (10.0, 11.7, true, vec![12.0, 20.0], 12.0),
             (10.0, 20.0, true, vec![12.0, 20.0, 25.0], 25.0),
             (10.0, 12.0, false, vec![6.0, 12.0, 20.0], 6.0),
             (10.0, 0.0, false, vec![6.0, 12.0], 0.0),

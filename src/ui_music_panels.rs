@@ -825,30 +825,16 @@ enum MusicMarkerJump {
     Start,
 }
 
-/// J/K マーカーナビの seek 先を決める純関数 (副作用なし・テスト用)。`starts` は昇順・filter/dedup
-/// 済みのブックマーク秒。現在位置 `pos` の ± epsilon を境にした最近接探索で「現在マーカーで足踏み」
-/// を防ぐ (動画 J/K と同じ規約)。返り値 `None` は no-op。
-/// - `forward=true` (K): 次ブックマーク (pos+EPS 超)、無ければ `None`。
-/// - `forward=false` (J): 前ブックマーク (pos-EPS 未満)、無ければ、まだ先頭でなければ `Start`
-///   (= 先頭 0.0 へ)、既に先頭なら `None`。
-fn music_marker_target(starts: &[f64], pos: f64, forward: bool) -> Option<MusicMarkerJump> {
-    // 「現在マーカーで足踏み」を防ぐ許容。音声は下 HUD の前後ブックマークボタン (0.3s) と
-    // 揃える (= J/K キーとボタンで同じジャンプ挙動)。動画 J/K は NAV_MARKER_EPSILON=0.5 だが、
-    // 音声は HUD との内部一貫性を優先して 0.3 にする (0.3-0.5s の差は実用上ほぼ不可視、Codex P3)。
-    const EPSILON: f64 = 0.3;
-    const ALREADY_AT_START_TOL: f64 = 0.05;
-    if forward {
-        starts
-            .iter()
-            .copied()
-            .find(|&s| s > pos + EPSILON)
-            .map(MusicMarkerJump::Marker)
-    } else if let Some(t) = starts.iter().copied().rev().find(|&s| s < pos - EPSILON) {
-        Some(MusicMarkerJump::Marker(t))
-    } else if pos > ALREADY_AT_START_TOL {
-        Some(MusicMarkerJump::Start)
-    } else {
-        None
+/// 音楽の表示用の秒へ変換する薄い入口。移動判断は動画と共有する。
+fn music_marker_target(
+    starts: &[f64],
+    pos: f64,
+    landed: Option<f64>,
+    forward: bool,
+) -> Option<MusicMarkerJump> {
+    match crate::video_bookmarks::marker_target(starts, pos, landed, forward)? {
+        crate::video_bookmarks::MarkerTarget::Marker(i) => Some(MusicMarkerJump::Marker(starts[i])),
+        crate::video_bookmarks::MarkerTarget::Start => Some(MusicMarkerJump::Start),
     }
 }
 
@@ -1546,7 +1532,17 @@ impl App {
             .fs_video_player(fs_idx)
             .map(|player| player.user_seek_base_secs().max(0.0))
             .unwrap_or(0.0);
-        match music_marker_target(&starts, pos, forward) {
+        let landed = self
+            .fs_video_player(fs_idx)
+            .and_then(|p| p.marker_landed_secs());
+        let starts: Vec<_> = starts
+            .into_iter()
+            .map(|t| {
+                self.fs_video_player(fs_idx)
+                    .map_or(t, |p| p.clamp_seek_target(t))
+            })
+            .collect();
+        match music_marker_target(&starts, pos, landed, forward) {
             Some(MusicMarkerJump::Marker(t)) => {
                 self.music_seek_to(fs_idx, t);
                 let dir = if forward { "次の" } else { "前の" };
@@ -1580,7 +1576,7 @@ impl App {
         }
     }
 
-    /// 現在の再生位置にブックマークを追加する (B キー)。近接重複 (±1s) は避ける。
+    /// 現在の再生位置にブックマークを追加する (B キー)。同じ位置には重ねない。
     pub(crate) fn add_music_bookmark_at_current(&mut self, fs_idx: usize) {
         let Some(player) = self.fs_video_player(fs_idx) else {
             return;
@@ -1589,28 +1585,39 @@ impl App {
         self.add_music_bookmark_at(fs_idx, pos);
     }
 
-    /// 指定秒にブックマークを追加する。近接重複 (±1s) は避ける。パネルヘッダの
+    /// 指定秒にブックマークを追加する。同じ位置には重ねない。パネルヘッダの
     /// 任意位置を指定する `AddBookmarkAt { target_secs }` コマンドからも使う。
     fn add_music_bookmark_at(&mut self, fs_idx: usize, secs: f64) {
         let Some(path) = self.fs_music_source_for_idx(fs_idx) else {
             return;
         };
         let pos = secs.max(0.0);
+        if self.video_bookmark_db.is_none() {
+            crate::logger::log("bookmark add failed: DB not open".to_string());
+            self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+            return;
+        }
         let Some(db) = self.user_video_bookmark_db() else {
             return;
         };
-        let added = db.add_if_no_duplicate(&path, pos, None, 1.0).ok().flatten();
+        match db.add_unless_same_position(&path, pos) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                self.show_feedback_warning("同じ位置にブックマークがあります".to_string());
+                return;
+            }
+            Err(e) => {
+                crate::logger::log(format!("music bookmark add failed: {e}"));
+                self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+                return;
+            }
+        };
         self.reload_music_bookmarks(&path);
         // 境界集合が変わったのでブックマーク区間ループの target / baseline を再計算する
         // (でないと初回ブックマーク追加時に stale baseline で誤ループする、Codex P2)。
         self.apply_music_loop_mode(fs_idx);
-        if added.is_some() {
-            self.notify_bookmarks_changed();
-        }
-        match added {
-            Some(_) => self.show_feedback_toast(format!("ブックマークを追加: {}", format_hms(pos))),
-            None => self.show_feedback_warning("既存のブックマークと近すぎます".to_string()),
-        }
+        self.notify_bookmarks_changed();
+        self.show_feedback_toast(format!("ブックマークを追加: {}", format_hms(pos)));
     }
 
     fn delete_music_bookmark(&mut self, fs_idx: usize, id: i64) {
@@ -2590,6 +2597,7 @@ impl App {
         let navigation_rects = layout.navigation();
         let MusicHudRowActions {
             seek_to: row_seek_to,
+            marker_jump,
             seek_start,
             toggle_play,
             cycle_loop,
@@ -2691,6 +2699,9 @@ impl App {
         }
         if cycle_loop {
             self.cycle_music_loop_mode(&ctx, fs_idx);
+        }
+        if let Some(forward) = marker_jump {
+            self.music_marker_jump(fs_idx, forward);
         }
         if cycle_continuous {
             self.cycle_music_continuous_mode(&ctx, fs_idx);
@@ -2805,6 +2816,7 @@ impl App {
 #[derive(Default)]
 struct MusicHudRowActions {
     seek_to: Option<f64>,
+    marker_jump: Option<bool>,
     seek_start: bool,
     toggle_play: bool,
     cycle_loop: bool,
@@ -3034,6 +3046,7 @@ fn music_speed_wheel(
 impl MusicHudRowActions {
     fn merge(&mut self, other: Self) {
         self.seek_to = other.seek_to.or(self.seek_to);
+        self.marker_jump = other.marker_jump.or(self.marker_jump);
         self.set_vol = other.set_vol.or(self.set_vol);
         self.set_speed = other.set_speed.or(self.set_speed);
         self.selected_audio_track = other.selected_audio_track.or(self.selected_audio_track);
@@ -3887,6 +3900,7 @@ fn draw_music_playback_row_with_popup(
     }
     let mut actions = MusicHudRowActions {
         seek_to,
+        marker_jump: None,
         seek_start,
         toggle_play,
         cycle_loop,
@@ -3974,7 +3988,6 @@ fn draw_music_falling_control(
     let controls_cy = rect.center().y;
     let text_center_y = controls_cy + 4.0;
     let bsz = 28.0;
-    let pos = chrome.position_secs;
     let cur_vol = chrome.volume;
     let speed = chrome.playback_speed;
     let continuous_mode = chrome.continuous_mode;
@@ -3990,7 +4003,8 @@ fn draw_music_falling_control(
     } else {
         egui::Sense::hover()
     };
-    let mut seek_to = None;
+    let seek_to = None;
+    let mut marker_jump = None;
     let mut seek_start = false;
     let toggle_play = false;
     let mut cycle_loop = false;
@@ -4165,12 +4179,8 @@ fn draw_music_falling_control(
                 ));
             draw_overlay_button_bg(&painter, r, resp.hovered(), false);
             draw_overlay_skip_to_marker_icon(&painter, r, -1, markers_present);
-            if resp.clicked() {
-                if let Some(&t) = marker_secs.iter().rev().find(|&&s| s < pos - 0.3) {
-                    seek_to = Some(t);
-                } else if markers_present {
-                    seek_to = Some(0.0);
-                }
+            if resp.clicked() && markers_present {
+                marker_jump = Some(false);
             }
         }
         MusicHudItem::NextMarker => {
@@ -4189,10 +4199,8 @@ fn draw_music_falling_control(
                 ));
             draw_overlay_button_bg(&painter, r, resp.hovered(), false);
             draw_overlay_skip_to_marker_icon(&painter, r, 1, markers_present);
-            if resp.clicked()
-                && let Some(&t) = marker_secs.iter().find(|&&s| s > pos + 0.3)
-            {
-                seek_to = Some(t);
+            if resp.clicked() && markers_present {
+                marker_jump = Some(true);
             }
         }
         MusicHudItem::Db => {
@@ -4462,6 +4470,7 @@ fn draw_music_falling_control(
     }
     MusicHudRowActions {
         seek_to,
+        marker_jump,
         seek_start,
         toggle_play,
         cycle_loop,
@@ -4832,6 +4841,142 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn near_marker_1359_music_add_and_duplicate_feedback() {
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("near.flac");
+        app.items = vec![GridItem::Audio(path.clone())];
+        app.fullscreen_idx = Some(0);
+        app.add_music_bookmark_at(0, 10.0);
+        app.add_music_bookmark_at(0, 10.3);
+        assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 2);
+        app.fs_feedback_toast = None;
+        app.add_music_bookmark_at(0, 10.3);
+        assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 2);
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+            Some("同じ位置にブックマークがあります")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn near_marker_1359_music_jk_and_hud_walk_every_bookmark() {
+        let _input = crate::key_input::lock_test_input();
+        for hud_button in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let path = app.tmp.path().join("near.flac");
+            app.items = vec![GridItem::Audio(path.clone())];
+            app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+            app.visible_indices = vec![0];
+            app.fullscreen_idx = Some(0);
+            let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+            player.set_position_for_test(9.0);
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            let starts = [10.0, 10.2, 10.4, 10.6];
+            for t in starts {
+                app.add_music_bookmark_at(0, t);
+            }
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 360.0));
+            let hud = egui::Rect::from_min_max(egui::pos2(0.0, 260.0), full.max);
+            let mut time = 0.0;
+            for (forward, expected) in [
+                (true, 10.0),
+                (true, 10.2),
+                (true, 10.4),
+                (true, 10.6),
+                (false, 10.4),
+                (false, 10.2),
+                (false, 10.0),
+            ] {
+                let mut center = egui::Pos2::ZERO;
+                // Warm layout, press, release. Run the real HUD application path.
+                for pass in 0..3 {
+                    let mut chrome = music_hud_snapshot_chrome();
+                    chrome.position_secs = app.fs_video_player(0).unwrap().user_seek_base_secs();
+                    chrome.bookmark_secs = starts.to_vec();
+                    chrome.bookmarks_loaded = true;
+                    chrome.normalize_ui_state =
+                        crate::video::normalize_types::NormalizeUiState::Off;
+                    let events = if hud_button && pass > 0 {
+                        vec![
+                            egui::Event::PointerMoved(center),
+                            egui::Event::PointerButton {
+                                pos: center,
+                                button: egui::PointerButton::Primary,
+                                pressed: pass == 1,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]
+                    } else if !hud_button && pass > 0 {
+                        vec![egui::Event::Key {
+                            key: if forward { egui::Key::K } else { egui::Key::J },
+                            physical_key: None,
+                            pressed: pass == 1,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]
+                    } else {
+                        vec![]
+                    };
+                    time += 1.0 / 60.0;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(full),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if hud_button {
+                                let layout = music_hud_row_layout(
+                                    hud,
+                                    measure_music_hud_row(ui, &chrome, &[]),
+                                );
+                                center = layout.rects[if forward {
+                                    MusicHudItem::NextMarker
+                                } else {
+                                    MusicHudItem::PrevMarker
+                                } as usize]
+                                    .unwrap()
+                                    .center();
+                                app.draw_music_bottom_hud(
+                                    ui,
+                                    hud,
+                                    0,
+                                    &chrome,
+                                    true,
+                                    MusicHudPresentation::Interactive,
+                                );
+                            } else {
+                                app.handle_fs_key_input(ui.ctx(), 0, false);
+                            }
+                        },
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                }
+                assert_eq!(
+                    app.fs_video_player(0).unwrap().user_seek_base_secs(),
+                    expected,
+                    "hud={hud_button}"
+                );
+                assert!(
+                    app.fs_feedback_toast
+                        .as_ref()
+                        .is_some_and(|t| t.0.contains("ブックマーク"))
+                );
+            }
+        }
+    }
+
     #[test]
     fn music_speed_tooltip_bracket_keys_are_readable() {
         assert_eq!(label_with_shortcut("speed", Some("M / N")), "speed [M / N]");
@@ -6392,17 +6537,17 @@ mod tests {
         let starts = [10.0, 30.0, 60.0];
         // 15s から K → 次は 30s
         assert_eq!(
-            music_marker_target(&starts, 15.0, true),
+            music_marker_target(&starts, 15.0, None, true),
             Some(MusicMarkerJump::Marker(30.0))
         );
         // 直前 (epsilon 内) のマーカーでは足踏みしない: 30.0 ちょうどから K → 60s
         assert_eq!(
-            music_marker_target(&starts, 30.0, true),
+            music_marker_target(&starts, 30.0, None, true),
             Some(MusicMarkerJump::Marker(60.0))
         );
         // 末尾以降は no-op
-        assert_eq!(music_marker_target(&starts, 60.0, true), None);
-        assert_eq!(music_marker_target(&starts, 100.0, true), None);
+        assert_eq!(music_marker_target(&starts, 60.0, None, true), None);
+        assert_eq!(music_marker_target(&starts, 100.0, None, true), None);
     }
 
     #[test]
@@ -6410,12 +6555,12 @@ mod tests {
         let starts = [10.0, 30.0, 60.0];
         // 45s から J → 前は 30s
         assert_eq!(
-            music_marker_target(&starts, 45.0, false),
+            music_marker_target(&starts, 45.0, None, false),
             Some(MusicMarkerJump::Marker(30.0))
         );
         // 30.0 ちょうどから J → 足踏みせず 10s
         assert_eq!(
-            music_marker_target(&starts, 30.0, false),
+            music_marker_target(&starts, 30.0, None, false),
             Some(MusicMarkerJump::Marker(10.0))
         );
     }
@@ -6425,19 +6570,19 @@ mod tests {
         let starts = [10.0, 30.0];
         // 最初のマーカーより手前 (かつ先頭でない) → 先頭へ
         assert_eq!(
-            music_marker_target(&starts, 5.0, false),
+            music_marker_target(&starts, 5.0, None, false),
             Some(MusicMarkerJump::Start)
         );
         // 既に先頭 (許容 0.05 以内) → no-op
-        assert_eq!(music_marker_target(&starts, 0.0, false), None);
-        assert_eq!(music_marker_target(&starts, 0.02, false), None);
+        assert_eq!(music_marker_target(&starts, 0.0, None, false), None);
+        assert_eq!(music_marker_target(&starts, 0.02, None, false), None);
         // ブックマーク皆無 + 先頭でない → 先頭へ
         assert_eq!(
-            music_marker_target(&[], 42.0, false),
+            music_marker_target(&[], 42.0, None, false),
             Some(MusicMarkerJump::Start)
         );
         // ブックマーク皆無 + 先頭 → no-op
-        assert_eq!(music_marker_target(&[], 0.0, false), None);
+        assert_eq!(music_marker_target(&[], 0.0, None, false), None);
     }
 
     #[test]

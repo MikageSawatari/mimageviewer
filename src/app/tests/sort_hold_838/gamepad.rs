@@ -121,7 +121,10 @@ fn sort_hold_838_picker_descending_replaces_ascending_request_and_order() {
     else {
         panic!("replacement sort")
     };
-    assert_eq!(order.sort_order, SortOrder::DurationDesc);
+    assert_eq!(
+        order.listing_order,
+        crate::rating_sort::ListingOrderRequest::Standard(SortOrder::DurationDesc)
+    );
     h.pad(&[PadEvent::ButtonReleased(PadButton::DPadRight)]);
     assert_eq!(
         h.env.items_generation, generation,

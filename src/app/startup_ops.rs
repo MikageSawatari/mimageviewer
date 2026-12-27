@@ -653,6 +653,12 @@ impl App {
             path: requested,
             request: open_request,
         } = explicit;
+        if let ViewerOpenIntent::ViewerDrop = open_request.intent
+            && let Err(reason) = self.viewer_drop_open_admission(ctx)
+        {
+            self.notify_viewer_drop(reason);
+            return StartupOpenAdmission::Refused(ActivationOpenRefusal::DocumentModal);
+        }
         if self.remote_session_blocks_local_control() {
             if matches!(source, StartupOpenPathSource::InitialStartup) {
                 self.startup_open_path = Some(ExplicitOpenPath::new(requested, open_request));
@@ -746,6 +752,10 @@ impl App {
         let requested_owner = match crate::pdf_loader::LeasedEpubPath::try_new(requested.clone()) {
             Ok(owner) => owner,
             Err(reason) => {
+                if let ViewerOpenIntent::ViewerDrop = open_request.intent {
+                    self.notify_viewer_drop("削除中のため開けません");
+                    return StartupOpenAdmission::Refused(ActivationOpenRefusal::EpubDeleting);
+                }
                 match source {
                     StartupOpenPathSource::Agent => {
                         return StartupOpenAdmission::Refused(ActivationOpenRefusal::EpubDeleting);
@@ -898,6 +908,10 @@ impl App {
         let policy = self.folder_scan_policy();
         let folder_order_handle = self.folder_order_handle();
         let scan_main = unresolved_open_owner_is_main(&owner);
+        let viewer_drop = owner
+            .viewer_open_adoption()
+            .request()
+            .is_some_and(|request| matches!(request.intent, ViewerOpenIntent::ViewerDrop));
         let repaint_ctx = ctx.clone();
         let perf_seq = self.input_seq;
         #[cfg(test)]
@@ -960,6 +974,9 @@ impl App {
                 perf_seq,
                 resolve_ms,
             );
+            if viewer_drop {
+                super::viewer_drop_startup::discard_missing_viewer_drop_target(&mut result);
+            }
             if !cancel_w.load(Ordering::Relaxed) {
                 let _ = tx.send(result);
             }
@@ -1079,6 +1096,9 @@ impl App {
     fn poll_startup_open_path_resolve_at(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         if self.remote_session_blocks_local_control() {
             self.cancel_unresolved_open_for_remote_session();
+            return;
+        }
+        if self.cancel_blocked_viewer_drop_startup(ctx) {
             return;
         }
         // This request was accepted before the restore modal started. Keep the receiver and its
@@ -1338,6 +1358,14 @@ impl App {
             }
             return;
         }
+        if let Some(reason) = self.viewer_drop_startup_refusal(&owner, &result, ctx) {
+            self.resume_activation_held_open(held, held_duration);
+            if let Some(diagnostic) = diagnostic {
+                diagnostic.finish(Outcome::Cancelled);
+            }
+            self.notify_viewer_drop(reason);
+            return;
+        }
         let source = owner.source();
         let is_default = result.default_target.is_some();
         // Default restoration retains the owned loader's archive error/dialog contract.
@@ -1496,7 +1524,7 @@ impl App {
             .is_some_and(|pending| matches!(pending.owner, StartupOpenPathOwner::Activation(_)))
     }
 
-    fn resume_activation_held_open(
+    pub(super) fn resume_activation_held_open(
         &mut self,
         held: Option<Box<StartupOpenPathResolvePending>>,
         held_duration: std::time::Duration,
@@ -3143,7 +3171,13 @@ fn direct_media_insertion_index(
     } else {
         crate::rating_sort::ListingOrderRequest::from_settings(settings)
     };
-    let target_name = sort.standard_fallback().name_key(&target.item.name());
+    let target_name = sort.row_key(
+        &target.item.name(),
+        target
+            .item
+            .drag_source_path()
+            .expect("physical startup target"),
+    );
     let listing_meta = |meta: Option<(i64, i64)>| match meta {
         Some((mtime, size)) => crate::settings::ListingSortMetadata::new(mtime, Some(size)),
         None => crate::settings::ListingSortMetadata::new(0, None),
@@ -3156,26 +3190,52 @@ fn direct_media_insertion_index(
             if item_row != target_row {
                 return item_row > target_row;
             }
-            let name = sort.standard_fallback().name_key(&item.name());
+            let name = match item.drag_source_path() {
+                Some(path) => sort.row_key(&item.name(), path),
+                // An accepted physical listing may already contain collapsed filename stacks.
+                None if matches!(
+                    sort,
+                    crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                ) =>
+                {
+                    sort.row_key(&item.name(), Path::new(&item.display_path()))
+                }
+                None => sort
+                    .standard_fallback()
+                    .row_key_without_shuffle(&item.name()),
+            };
             let comparison = match sort {
-                crate::rating_sort::ListingOrderRequest::Standard(sort) => sort
-                    .compare_listing_keys(
+                crate::rating_sort::ListingOrderRequest::Standard(_)
+                | crate::rating_sort::ListingOrderRequest::Shuffle { .. } => {
+                    sort.standard_fallback().compare_listing_keys(
                         &target_name,
                         listing_meta(target.metadata),
                         &name,
                         listing_meta(metadata.get(index).copied().flatten()),
-                    ),
+                    )
+                }
                 crate::rating_sort::ListingOrderRequest::Rating(spec) => spec.compare(
                     target.rating,
-                    &target_name,
+                    &target_name.name,
                     crate::rating_sort::physical_item_key(item)
                         .map(|_| ratings.get(&index).copied().unwrap_or(0))
                         .and_then(crate::rating_sort::RatingSortKey::supported)
                         .unwrap_or(crate::rating_sort::RatingSortKey::Unsupported),
-                    &name,
+                    &name.name,
                 ),
             };
-            comparison.is_lt()
+            comparison
+                .then_with(|| {
+                    if matches!(
+                        sort,
+                        crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                    ) {
+                        target.item.display_path().cmp(&item.display_path())
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .is_lt()
         })
         .unwrap_or(items.len())
 }
@@ -3551,6 +3611,10 @@ fn scan_startup_resolved_target(
 mod agent_open_tests;
 
 #[cfg(test)]
+#[path = "viewer_drop_startup_tests.rs"]
+mod viewer_drop_startup_tests;
+
+#[cfg(test)]
 #[path = "startup_scan_tests.rs"]
 mod startup_scan_tests;
 
@@ -3564,6 +3628,39 @@ mod startup_default_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn direct_media_shuffle_insertion_accepts_collapsed_stack_sibling() {
+        let settings = crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: 71,
+            ..Default::default()
+        };
+        let siblings = vec![GridItem::Stack {
+            key: "group".into(),
+            representative: "c:/images/group1.jpg".into(),
+            count: 2,
+        }];
+        let prepared = DirectMediaPrepared {
+            item: GridItem::Image("c:/images/hidden.jpg".into()),
+            metadata: None,
+            rating: crate::rating_sort::RatingSortKey::supported(0).unwrap(),
+            rating_generation: 0,
+            rotation: crate::rotation_db::Rotation::None,
+            tags: Default::default(),
+        };
+        let rank = |item: &GridItem| {
+            crate::slideshow_shuffle::path_rank(
+                71,
+                &crate::adjustment_db::normalize_path(Path::new(&item.display_path())),
+            )
+        };
+        let expected = usize::from(rank(&siblings[0]) < rank(&prepared.item));
+        assert_eq!(
+            direct_media_insertion_index(&siblings, &[None], &HashMap::new(), &settings, &prepared),
+            expected
+        );
+    }
+
     use super::*;
 
     // A controlled resolver completion must include the same directory scan as
@@ -5644,6 +5741,51 @@ mod tests {
             .direct_media
             .is_none()
         );
+    }
+
+    #[test]
+    fn shuffle_startup_insertion_matches_rebuilt_listing() {
+        let settings = crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: 59,
+            ..Default::default()
+        };
+        let request = crate::rating_sort::ListingOrderRequest::from_settings(&settings);
+        let mut rows = (0..24)
+            .map(|i| {
+                let path = PathBuf::from(format!("c:/shuffle/{i}.jpg"));
+                let key = request.row_key(path.file_name().unwrap().to_str().unwrap(), &path);
+                (GridItem::Image(path), key)
+            })
+            .collect::<Vec<_>>();
+        let meta = crate::settings::ListingSortMetadata::new(0, None);
+        rows.sort_by(|a, b| {
+            settings
+                .sort_order
+                .compare_listing_keys(&a.1, meta, &b.1, meta)
+        });
+        let complete = rows.into_iter().map(|(item, _)| item).collect::<Vec<_>>();
+        for expected in 0..complete.len() {
+            let mut siblings = complete.clone();
+            let prepared = DirectMediaPrepared {
+                item: siblings.remove(expected),
+                metadata: None,
+                rating: crate::rating_sort::RatingSortKey::Unsupported,
+                rating_generation: 0,
+                rotation: crate::rotation_db::Rotation::None,
+                tags: Default::default(),
+            };
+            assert_eq!(
+                direct_media_insertion_index(
+                    &siblings,
+                    &vec![None; siblings.len()],
+                    &HashMap::new(),
+                    &settings,
+                    &prepared,
+                ),
+                expected
+            );
+        }
     }
 
     #[test]

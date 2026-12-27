@@ -12436,10 +12436,6 @@ const BOUNDARY_HINT_DURATION: f32 = 2.5;
 /// 境界ヒントより長めに取る。
 const NO_IMAGE_FOLDER_HINT_DURATION: f32 = 4.0;
 
-/// J/K でマーカー間ジャンプするときの「現在位置とみなす許容幅」(秒)。
-/// 現在位置とほぼ同じマーカーをスキップして次のマーカーへ進めるための余裕。
-const NAV_MARKER_EPSILON: f64 = 0.5;
-
 /// フルスクリーンで上部ホバーバーが表示される画面上端からの距離 (ピクセル)。
 /// `draw_fs_hover_bar` の hover 判定と、`fs_ui_is_clean` のクリーン判定で共有する。
 const TOP_BAR_HOVER_Y: f32 = 60.0;
@@ -25078,6 +25074,7 @@ impl App {
     ) -> egui::ViewportBuilder {
         let builder = egui::ViewportBuilder::default()
             .with_title(window.title.clone())
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(always_on_top))
             .with_decorations(true)
             .with_transparent(false)
@@ -27620,6 +27617,7 @@ impl App {
                     vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             });
+            self.register_viewer_drop_viewport(ctx, viewport_id);
             self.capture_detached_viewport_registration(ctx, window.id);
             if apply_initial_placement {
                 render_batch.initial_placement_applied_ids.push(window.id);
@@ -27854,6 +27852,7 @@ impl App {
                     );
                 }
             });
+            self.register_viewer_drop_viewport(ctx, viewport_id);
             #[cfg(windows)]
             self.register_detached_window_hwnd_after_show(ctx, window.id, "passive", viewport_id);
             if apply_initial_placement && self.window_visible {
@@ -30056,6 +30055,7 @@ impl App {
                 self.show_sidecar_restore_dialog(vp_ctx);
                 self.service_mounted_document_open_dialogs(vp_ctx);
             });
+            self.register_viewer_drop_viewport(ctx, fs_id);
             self.register_detached_window_hwnd_after_show(
                 ctx,
                 window_id,
@@ -30179,6 +30179,7 @@ impl App {
                 self.show_sidecar_restore_dialog(ctx);
                 self.service_mounted_document_open_dialogs(ctx);
             });
+            self.register_viewer_drop_viewport(ctx, fs_id);
             #[cfg(windows)]
             if let Some(window_id) = keep_alive_window_id {
                 self.register_detached_window_hwnd_after_show(
@@ -30507,6 +30508,7 @@ impl App {
             self.service_mounted_document_open_dialogs(vp_ctx);
             inner_t0.elapsed().as_secs_f64() * 1000.0
         });
+        self.register_viewer_drop_viewport(ctx, viewport_id);
         let show_ms = show_t0.elapsed().as_secs_f64() * 1000.0;
         if crate::perf::is_enabled() && show_ms >= 20.0 {
             crate::perf::event(
@@ -30788,6 +30790,7 @@ impl App {
             // `native_video_in_window_active` で gate する。
             #[cfg(windows)]
             if self.main_embedded_fullscreen_reopen_pending() {
+                crate::app::main_drop::record_main_window_viewer_drawn(ctx);
                 self.render_embedded_fs_nav_holdover(root_ui);
             }
             finish_fs_render_perf(
@@ -31239,6 +31242,10 @@ impl App {
                         frame_exited = true;
                         return;
                     };
+                    // Nothing is painted before this point, so an earlier return leaves the list.
+                    if embedded {
+                        crate::app::main_drop::record_main_window_viewer_drawn(ctx);
+                    }
                     let (
                         mut state,
                         _page_turn_decision,
@@ -33823,6 +33830,7 @@ impl App {
                 main_ctx.show_viewport_immediate(fs_id, fs_builder, |vp_ctx_ui, _class| {
                     render_fs_body(vp_ctx_ui, false);
                 });
+                self.register_viewer_drop_viewport(main_ctx, fs_id);
                 #[cfg(all(windows, feature = "test-script"))]
                 {
                     test_script_pointer_show_output = Some(test_script_pointer_show.finish());
@@ -36494,7 +36502,9 @@ impl App {
             }
             // Preserve this existing window's geometry and decoration. The active runtime
             // may already describe its replacement, so never build from that runtime here.
-            ShownViewportOutput::Detached { .. } => egui::ViewportBuilder::default(),
+            ShownViewportOutput::Detached { .. } => {
+                egui::ViewportBuilder::default().with_drag_and_drop(false)
+            }
         }
         .with_visible(false);
         ctx.show_viewport_immediate(fs_id, builder, |_ctx_ui, _class| {});
@@ -36647,6 +36657,7 @@ impl App {
                 });
             self.show_sidecar_restore_dialog(ctx);
         });
+        self.register_viewer_drop_viewport(ctx, fs_id);
         if self.native_video_presenter_hwnd_for_fs(fs_idx).is_none()
             && let (Some(main_hwnd), Some(expected)) = (self.main_hwnd, expected_physical_rect)
         {
@@ -36747,6 +36758,7 @@ impl App {
                 Self::standalone_fullscreen_taskbar_on_create(
                     egui::ViewportBuilder::default()
                         .with_decorations(false)
+                        .with_drag_and_drop(false)
                         .with_window_level(crate::settings::viewer_window_level(
                             self.settings.always_on_top,
                         ))
@@ -36794,6 +36806,7 @@ impl App {
 
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(
                 self.settings.always_on_top,
             ))
@@ -36904,6 +36917,7 @@ impl App {
 
         egui::ViewportBuilder::default()
             .with_decorations(false)
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(
                 self.settings.always_on_top,
             ))
@@ -62003,9 +62017,9 @@ impl App {
             }
             let camera_resp = camera_resp.hover_tip_dark(camera_tip);
             if camera_resp.clicked() {
-                let ctrl_held = crate::keyboard_input::focused_key_state_permit(ctx)
-                    .is_some_and(ctrl_held_via_os);
-                if ctx.input(|i| i.modifiers.ctrl) || ctrl_held {
+                if crate::ui_helpers::click_modifiers(&camera_resp, egui::PointerButton::Primary)
+                    .ctrl
+                {
                     *copy_capture_region_pressed = true;
                 } else {
                     *copy_capture_pressed = true;
@@ -69319,27 +69333,20 @@ impl App {
         // 何らかの動画ショートカット入力があれば HUD のフェードタイマをリセット
         // (= HUD を再表示)。マウス活動と同様の扱い。
         // J/K: マーカー (チャプター/ブックマーク/ピン) 間の前後ジャンプ。
-        // 現在再生位置 ± epsilon を境にした最近接探索で「現在マーカーで足踏み」を防ぐ。
-        // J で前のマーカーが見つからないときは動画先頭 (0.0) へ seek (= 既に先頭に
-        // 居る場合だけ何もしない、閾値は ALREADY_AT_START_TOL)。K のときは何もしない。
-        const ALREADY_AT_START_TOL: f64 = 0.05;
         if prev_marker_key || next_marker_key {
             let markers = self.collect_video_nav_markers(fs_idx);
-            let current = self
-                .fs_video_player(fs_idx)
-                .map(|p| p.user_seek_base_secs())
-                .unwrap_or(0.0);
-            let target: Option<NavMarker> = if next_marker_key {
-                markers
-                    .iter()
-                    .find(|m| m.pts > current + NAV_MARKER_EPSILON)
-                    .cloned()
-            } else {
-                markers
-                    .iter()
-                    .rev()
-                    .find(|m| m.pts < current - NAV_MARKER_EPSILON)
-                    .cloned()
+            let player = self.fs_video_player(fs_idx);
+            let current = player.map_or(0.0, |p| p.user_seek_base_secs());
+            let landed = player.and_then(|p| p.marker_landed_secs());
+            let starts: Vec<_> = markers
+                .iter()
+                .map(|m| player.map_or(m.pts, |p| p.clamp_seek_target(m.pts)))
+                .collect();
+            let decision =
+                crate::video_bookmarks::marker_target(&starts, current, landed, next_marker_key);
+            let target = match decision {
+                Some(crate::video_bookmarks::MarkerTarget::Marker(i)) => Some(markers[i].clone()),
+                _ => None,
             };
             match target {
                 Some(m) => {
@@ -69380,7 +69387,7 @@ impl App {
                     };
                     self.show_feedback_toast(toast);
                 }
-                None if !next_marker_key && current > ALREADY_AT_START_TOL => {
+                None if decision == Some(crate::video_bookmarks::MarkerTarget::Start) => {
                     // J キーで前のマーカーが見つからない (= 最初のマーカー手前または空) かつ
                     // 既に先頭に居なければ動画先頭へ seek。
                     if let Some(p) = self.fs_video_player(fs_idx) {
@@ -69413,39 +69420,10 @@ impl App {
             self.close_video_tile_mode();
         }
 
-        // Phase 5.4.1: ブックマーク追加。現在位置 + 動画パスを取得して DB に挿入。
-        // 借用衝突を避けるため `if let Some(player)` 短いスコープで pos / path を抜く。
-        // Codex P5.4 M2 反映: Loading / エラー状態では追加させない (= 0.0s に
-        // ゴミブックマークが入るのを防ぐ)。info() が来ている = duration / has_audio が
-        // 確定 = 1 フレーム以上は decoder が動いている前提。
+        // B キーも他の追加入口と同じ重複判定・通知を使う。
         if bookmark_key {
-            let snapshot = match self.fs_cache.get(&fs_idx) {
-                Some(FsCacheEntry::Video { player, .. }) => {
-                    if player.error().is_some() || player.info().is_none() {
-                        None
-                    } else {
-                        Some((player.path().clone(), player.current_marker_secs()))
-                    }
-                }
-                _ => None,
-            };
-            if let Some((path, pts)) = snapshot {
-                let Some(db) = self.user_video_bookmark_db() else {
-                    return key_action;
-                };
-                if let Err(e) = db.add(&path, pts, None, &[]) {
-                    crate::logger::log(format!("video bookmark add failed: {e}"));
-                } else {
-                    crate::logger::log(format!(
-                        "video bookmark added: pts={pts:.2}s {}",
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                    ));
-                    self.notify_bookmarks_changed();
-                    self.refresh_fullscreen_video_marker_cache(fs_idx);
-                    #[cfg(windows)]
-                    self.sync_native_video_timeline_markers(fs_idx);
-                }
-            }
+            #[cfg(windows)]
+            self.add_native_video_bookmark(fs_idx, None);
         }
         key_action
     }
@@ -70166,6 +70144,23 @@ impl App {
                 .music_timeline_scroll_cooldown_until
                 .is_none_or(|t| now >= t);
             let analysis = self.music_analysis.as_ref().unwrap();
+            // Borrow metadata; use the source match from music_bookmark_starts_for.
+            let marker_player = match self.fs_cache.get(&fs_idx) {
+                Some(FsCacheEntry::Video { player, .. }) if self.fullscreen_idx == Some(fs_idx) => {
+                    Some(player)
+                }
+                _ => None,
+            };
+            let chapters = marker_player
+                .and_then(|p| p.info())
+                .map(|i| i.chapters.as_slice())
+                .unwrap_or(&[]);
+            let markers = crate::ui_music_timeline::music_timeline_markers_for_source(
+                marker_player.map(|p| p.path().as_path()),
+                self.music_bookmarks_loaded_for.as_deref(),
+                &self.music_bookmarks,
+                chapters,
+            );
             let cache = &mut self.music_timeline_cache;
             let mut outcome = crate::ui_music_timeline::MusicTimelineOutcome::default();
             #[cfg(test)]
@@ -70220,6 +70215,7 @@ impl App {
                         dark,
                         left_gutter,
                         self.settings.music_note_color_scheme,
+                        markers,
                     );
                     if let Some(offset) = center_offset
                         && outcome.seek_request.is_none()
@@ -73373,6 +73369,87 @@ mod tests {
                     }
                 })
                 .unwrap();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn viewer_drop_1301_active_inactive_and_hidden_builders_keep_drop_disabled() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let hidden = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured = hidden.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            *captured.borrow_mut() = Some(viewport.builder.clone());
+            let raw = egui::RawInput {
+                viewport_id: viewport.ids.this,
+                viewports: std::iter::once((viewport.ids.this, egui::ViewportInfo::default()))
+                    .collect(),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui));
+            crate::egui_output::discard_headless_output(output);
+        });
+        for detached in [false, true] {
+            let output = if detached {
+                crate::app::ShownViewportOutput::Detached { window_id: 1301 }
+            } else {
+                crate::app::ShownViewportOutput::Standalone {
+                    owner: app.projected_viewer_context_id_for_test(),
+                    generation: app.fs_viewport_generation,
+                    recreate_after_hide: false,
+                }
+            };
+            app.fs_viewport_output = Some(output);
+            let active = if detached {
+                app.build_detached_viewer_viewport_builder(
+                    0,
+                    None,
+                    DetachedViewportBuilderVisibility::Preserve,
+                    false,
+                    None,
+                    "drop_1301_test",
+                )
+            } else {
+                app.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, false)
+            };
+            assert_eq!(active.drag_and_drop, Some(false));
+            let inactive =
+                app.build_inactive_fullscreen_viewport_builder_with_source(0, "drop_1301_test");
+            assert_eq!(inactive.drag_and_drop, Some(false));
+            let frame = ctx.run_ui(Default::default(), |ui| {
+                app.hide_owned_viewport_output(ui.ctx(), "drop_1301_test", false)
+            });
+            crate::egui_output::discard_headless_output(frame);
+            let hidden = hidden
+                .borrow_mut()
+                .take()
+                .expect("hide uses the existing viewport builder");
+            assert_eq!(hidden.drag_and_drop, Some(false));
+            let mut previous = active.clone();
+            for next in [inactive, hidden, active] {
+                // Other creation-only attributes can legitimately differ between these paths.
+                // Compare against the identical patch with D&D left unchanged to isolate its cause.
+                let mut without_drop = next.clone();
+                without_drop.drag_and_drop = None;
+                let mut baseline = previous.clone();
+                let expected = baseline.patch(without_drop).1;
+                assert_eq!(previous.patch(next).1, expected);
+                assert_eq!(previous.drag_and_drop, Some(false));
+            }
+        }
+        for transparent in [false, true] {
+            for taskbar in [false, true] {
+                assert_eq!(
+                    app.build_fullscreen_viewport_builder_with_transparency_and_taskbar(
+                        transparent,
+                        taskbar
+                    )
+                    .drag_and_drop,
+                    Some(false)
+                );
             }
         }
     }

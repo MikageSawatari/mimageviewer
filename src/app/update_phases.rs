@@ -555,7 +555,7 @@ impl App {
                 .push(crate::main_drop_target::DropRequest::GridFiles(paths));
         }
         self.refresh_main_drop_admission(ctx);
-        self.consume_main_drops(ctx);
+        self.consume_main_drops_at_frame_start(ctx);
 
         // 入力があればバックグラウンドインデクサを一時停止させる。
         // `keys_down` は「今押されている」セットなので、Ctrl や Shift を指で押しっぱなしに

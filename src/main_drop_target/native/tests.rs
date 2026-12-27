@@ -14,6 +14,81 @@ fn tree_hit(path: PathBuf) -> Hit {
 }
 
 #[test]
+fn viewer_drop_1301_visible_child_hit_tracks_real_windows_without_desktop_input() {
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SW_HIDE, ShowWindow, WS_CHILD, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::w;
+
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+    // Hidden parent, style-visible children: no foreground, input, message pump, or GPU.
+    let create = |parent: Option<HWND>, x, transparent| {
+        Window(unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW
+                    | if transparent {
+                        WS_EX_TRANSPARENT
+                    } else {
+                        Default::default()
+                    },
+                w!("STATIC"),
+                w!("main drop child hit test"),
+                if parent.is_some() {
+                    WS_CHILD | WS_VISIBLE
+                } else {
+                    WS_POPUP
+                },
+                x,
+                20,
+                if parent.is_some() { 60 } else { 240 },
+                160,
+                parent,
+                None,
+                Some(HINSTANCE(GetModuleHandleW(None).unwrap().0)),
+                None,
+            )
+            .unwrap()
+        })
+    };
+    let parent = create(None, 0, false);
+    let sibling = create(None, 0, false);
+    let child = create(Some(parent.0), 20, false);
+    let _sibling_child = create(Some(sibling.0), 20, false);
+    let _other_child = create(Some(parent.0), 120, false);
+    assert!(!another_window_is_at_point(parent.0, parent.0));
+    assert!(!another_window_is_at_point(parent.0, HWND::default()));
+    assert!(another_window_is_at_point(parent.0, child.0));
+    assert!(another_window_is_at_point(parent.0, sibling.0));
+    assert!(visible_child_covers_point(parent.0, POINT { x: 30, y: 30 }));
+    assert!(!visible_child_covers_point(
+        parent.0,
+        POINT { x: 100, y: 30 }
+    ));
+    assert!(visible_child_covers_point(
+        parent.0,
+        POINT { x: 130, y: 30 }
+    ));
+    let _ = unsafe { ShowWindow(child.0, SW_HIDE) };
+    assert!(
+        !visible_child_covers_point(parent.0, POINT { x: 30, y: 30 }),
+        "hidden children and a sibling window's visible child do not cover this parent"
+    );
+    let _transparent = create(Some(parent.0), 20, true);
+    assert!(!visible_child_covers_point(
+        parent.0,
+        POINT { x: 30, y: 30 }
+    ));
+}
+
+#[test]
 fn hover_860_own_outer_description_true_round_trip_and_replace() {
     let temp = tempfile::tempdir().unwrap();
     let paths = [
@@ -185,6 +260,7 @@ struct Observed {
     queries: Cell<usize>,
     reads: Cell<usize>,
     writes: RefCell<Vec<(u16, i32)>>,
+    messages: RefCell<Vec<String>>,
     visual: RefCell<Vec<(&'static str, u32)>>,
 }
 
@@ -296,6 +372,16 @@ impl IDataObject_Impl for FakeDataObject_Impl {
         let ptr = unsafe { GlobalLock(memory) };
         assert!(!ptr.is_null());
         let image_type = unsafe { ptr.cast::<i32>().read_unaligned() };
+        let description = unsafe { ptr.cast::<DROPDESCRIPTION>().read_unaligned() };
+        let message = description.szMessage;
+        let length = message
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(message.len());
+        self.observed
+            .messages
+            .borrow_mut()
+            .push(String::from_utf16_lossy(&message[..length]));
         let _ = unsafe { GlobalUnlock(memory) };
         self.observed
             .writes
@@ -339,6 +425,15 @@ fn fixture_with_paths(
     fail_paths: bool,
     has_paths: bool,
 ) -> Fixture {
+    fixture_with_scope(internal, fail_paths, has_paths, true)
+}
+
+fn fixture_with_scope(
+    internal: Option<InternalDrag>,
+    fail_paths: bool,
+    has_paths: bool,
+    root_target: bool,
+) -> Fixture {
     let shared = Rc::new(RefCell::new(MainDropShared {
         admission: Ok(()),
         internal,
@@ -358,6 +453,7 @@ fn fixture_with_paths(
             observed: observed.clone(),
         }),
         session: RefCell::new(None),
+        root_target,
     }
     .into();
     let data = FakeDataObject {
@@ -380,6 +476,53 @@ fn fixture_with_paths(
 
 fn point() -> POINTL {
     POINTL { x: 100, y: 50 }
+}
+
+#[test]
+fn viewer_drop_1301_native_enter_over_drop_reject_without_requests() {
+    for internal in [
+        None,
+        Some(InternalDrag {
+            paths: vec![r"C:\src\a".into()],
+            excluded_virtual: false,
+            failed_paths: 0,
+        }),
+    ] {
+        let fixture = fixture(internal, false);
+        *fixture.hit.borrow_mut() = Some(Hit::ViewerNonTarget);
+        let mut output = DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert!(fixture.shared.borrow().drops.is_empty());
+        output = DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .DragOver(MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert!(fixture.shared.borrow().drops.is_empty());
+        output = DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .Drop(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert!(fixture.shared.borrow().drops.is_empty());
+        assert_eq!(fixture.observed.reads.get(), 0);
+        assert_eq!(
+            fixture.observed.visual.borrow().as_slice(),
+            &[("enter", 0), ("over", 0), ("drop", 0)]
+        );
+    }
 }
 
 #[test]
@@ -1146,4 +1289,201 @@ fn hover_860_raw_shell_description_true_round_trip() {
             assert_eq!(actual_type, image);
         }
     });
+}
+
+#[test]
+fn viewer_drop_1294_native_callbacks_open_with_link_or_copy_without_com_borrows() {
+    use windows::Win32::System::Ole::DROPEFFECT_MOVE;
+    for (allowed, expected) in [
+        (DROPEFFECT_LINK, DROPEFFECT_LINK),
+        (DROPEFFECT_COPY, DROPEFFECT_COPY),
+        (DROPEFFECT_LINK | DROPEFFECT_COPY, DROPEFFECT_LINK),
+        (DROPEFFECT_MOVE, DROPEFFECT_NONE),
+    ] {
+        let fixture = fixture(None, false);
+        fixture.shared.borrow_mut().viewer_admission = Ok(());
+        *fixture.hit.borrow_mut() = Some(Hit::ViewerOpen);
+        let mut output = allowed;
+        unsafe {
+            fixture
+                .target
+                .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, expected);
+        assert!(fixture.shared.borrow().viewer_drops.is_empty());
+        unsafe {
+            fixture
+                .target
+                .DragOver(MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, expected);
+        if expected != DROPEFFECT_NONE {
+            assert_eq!(
+                fixture.observed.writes.borrow().last().unwrap().1,
+                DROPIMAGE_LINK.0
+            );
+            assert_eq!(fixture.observed.messages.borrow().last().unwrap(), "開く");
+        }
+        unsafe {
+            fixture
+                .target
+                .Drop(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, expected);
+        let shared = fixture.shared.borrow();
+        assert!(shared.drops.is_empty());
+        if expected == DROPEFFECT_NONE {
+            assert!(shared.viewer_drops.is_empty());
+            assert_eq!(fixture.observed.reads.get(), 0);
+        } else {
+            assert_eq!(shared.viewer_drops.len(), 1);
+            assert_eq!(
+                shared.viewer_drops[0].as_ref().unwrap(),
+                &[PathBuf::from(r"C:\external\visible.txt")]
+            );
+            assert_eq!(fixture.observed.reads.get(), 1);
+        }
+    }
+}
+
+#[test]
+fn viewer_drop_1294_native_edit_and_modal_decline_without_reading_paths() {
+    for reason in ["編集中のため開けません", "確認中のため開けません"] {
+        let fixture = fixture(None, false);
+        fixture.shared.borrow_mut().viewer_admission = Err(reason.into());
+        *fixture.hit.borrow_mut() = Some(Hit::ViewerOpen);
+        let mut output = DROPEFFECT_LINK;
+        unsafe {
+            fixture
+                .target
+                .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        unsafe {
+            fixture
+                .target
+                .Drop(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert_eq!(fixture.observed.reads.get(), 0);
+        assert_eq!(
+            fixture.shared.borrow().viewer_drops[0]
+                .as_ref()
+                .unwrap_err(),
+            reason
+        );
+    }
+}
+
+#[test]
+fn viewer_drop_1294_viewport_locator_rejects_hidden_and_retired_allocations() {
+    use eframe::native_window_input::*;
+    let ctx = egui::Context::default();
+    let allocation = NativeWindowAllocation {
+        viewport_id: egui::ViewportId::ROOT,
+        registration: ctx.viewport_registration(egui::ViewportId::ROOT).unwrap(),
+        window_id: NativeWindowId::from(1294u64),
+        windows_hwnd: Some(1294),
+    };
+    let lease = register_native_window_allocation(&ctx, allocation);
+    let witness = native_window_allocation_witness(&ctx, egui::ViewportId::ROOT).unwrap();
+    let visible = Rc::new(Cell::new(true));
+    let visible_snapshot = visible.clone();
+    let locator = viewer_locator(witness.clone(), move || visible_snapshot.get());
+    assert_eq!(locator(point()), Some(Hit::ViewerOpen));
+    visible.set(false);
+    assert_eq!(locator(point()), Some(Hit::ViewerNonTarget));
+    visible.set(true);
+    drop(lease);
+    assert_eq!(locator(point()), Some(Hit::ViewerNonTarget));
+    let successor = register_native_window_allocation(&ctx, allocation);
+    let successor_witness = native_window_allocation_witness(&ctx, egui::ViewportId::ROOT).unwrap();
+    assert_ne!(witness, successor_witness);
+    assert_eq!(locator(point()), Some(Hit::ViewerNonTarget));
+    let successor_locator = viewer_locator(successor_witness, || true);
+    assert_eq!(successor_locator(point()), Some(Hit::ViewerOpen));
+    drop(successor);
+    assert_eq!(successor_locator(point()), Some(Hit::ViewerNonTarget));
+}
+
+#[test]
+fn viewer_drop_1294_child_target_never_changes_list_hover_or_external_drag() {
+    let fixture = fixture_with_scope(None, false, true, false);
+    *fixture.hit.borrow_mut() = Some(Hit::ViewerOpen);
+    let hover = DropHover {
+        path: "unchanged".into(),
+        place: DropPlace::Tree,
+    };
+    {
+        let mut shared = fixture.shared.borrow_mut();
+        shared.viewer_admission = Ok(());
+        shared.hover = Some(hover.clone());
+        shared.external_drag_active = true;
+    }
+    let mut output = DROPEFFECT_LINK;
+    unsafe {
+        fixture
+            .target
+            .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    unsafe {
+        fixture
+            .target
+            .DragOver(MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    unsafe {
+        fixture
+            .target
+            .Drop(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    unsafe { fixture.target.DragLeave() }.unwrap();
+    let shared = fixture.shared.borrow();
+    assert!(shared.external_drag_active);
+    assert_eq!(shared.hover, Some(hover));
+    assert_eq!(shared.viewer_drops.len(), 1);
+}
+
+#[test]
+fn viewer_drop_1294_native_internal_or_pathless_sources_never_open() {
+    for (internal, paths) in [
+        (
+            Some(InternalDrag {
+                paths: vec!["internal".into()],
+                excluded_virtual: false,
+                failed_paths: 0,
+            }),
+            true,
+        ),
+        (None, false),
+    ] {
+        let fixture = fixture_with_paths(internal, false, paths);
+        fixture.shared.borrow_mut().viewer_admission = Ok(());
+        *fixture.hit.borrow_mut() = Some(Hit::ViewerOpen);
+        let mut output = DROPEFFECT_LINK | DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        unsafe {
+            fixture
+                .target
+                .Drop(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert!(fixture.shared.borrow().viewer_drops.is_empty());
+        assert!(fixture.shared.borrow().drops.is_empty());
+        assert_eq!(fixture.observed.reads.get(), 0);
+    }
 }
