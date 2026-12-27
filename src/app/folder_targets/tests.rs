@@ -1253,6 +1253,46 @@ mod gpu_tests {
 }
 
 #[test]
+fn folder_empty_result_keeps_disabled_start_and_counting_cancel_position() {
+    for purpose in [FolderTargetPurpose::AutoTag, FolderTargetPurpose::Caption] {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                move |ui, (confirm, action): &mut (bool, DialogAction)| {
+                    let mut request =
+                        FolderTargetRequest::dialog_stability_fixture(ui.ctx(), *confirm);
+                    request.purpose = purpose;
+                    if let FolderTargetState::Confirm { targets, summary } = &mut request.state {
+                        targets.paths.clear();
+                        *summary = FolderCountSummary::default();
+                    }
+                    let next = draw_folder_targets(ui.ctx(), &request, false, false, false);
+                    if next != DialogAction::None {
+                        *action = next;
+                    }
+                },
+                (false, DialogAction::None),
+            );
+        harness.run_steps(4);
+        let cancel = harness.get_by_label("キャンセル").rect();
+        harness.state_mut().0 = true;
+        harness.run_steps(4);
+        let close = harness.get_by_label("閉じる").rect();
+        assert_eq!(cancel.min, close.min);
+        let label = if purpose == FolderTargetPurpose::Caption {
+            "説明文を作る"
+        } else {
+            "タグを付ける"
+        };
+        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+        harness.get_by_label(label).click();
+        harness.run_steps(2);
+        assert!(harness.state().1 == DialogAction::None);
+    }
+}
+
+#[test]
 fn folder_unreadable_result_keeps_counting_cancel_row() {
     for screen in [egui::vec2(1093.0, 614.0), egui::vec2(1600.0, 900.0)] {
         let mut harness = crate::test_ui::builder()

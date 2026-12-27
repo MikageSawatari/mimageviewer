@@ -980,12 +980,53 @@ fn draw_export_phases(
             .sizing_pass(),
     );
     draw_export_options(&mut options_measure, &mut false);
-    let height = measure.min_size().y.max(options_measure.min_size().y);
+    let mut footer_measure = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("export_footer_measure")
+            .max_rect(ui.available_rect_before_wrap())
+            .invisible()
+            .sizing_pass(),
+    );
+    footer_measure.horizontal(|ui| {
+        let _ = ui.button("エクスポート");
+        let _ = ui.button("キャンセル");
+        let _ = ui.button("閉じる");
+        ui.label("キャンセル処理中…");
+    });
+    let footer_height = footer_measure
+        .min_size()
+        .y
+        .max(ui.spacing().interact_size.y);
+    let frame_margin = ui
+        .stack()
+        .iter()
+        .find(|stack| stack.kind() == Some(egui::UiKind::Frame))
+        .map_or(egui::epaint::MarginF32::ZERO, |stack| {
+            stack.frame().total_margin()
+        });
+    // The header already laid out the heading, path and their spacing. Use its
+    // actual height rather than the modal's remaining rectangle from the last pass.
+    let header_height = ui.cursor().top() - ui.min_rect().top();
+    let max_height = (ui.ctx().content_rect().height()
+        - frame_margin.sum().y
+        - header_height
+        - ui.spacing().item_spacing.y
+        - 10.0
+        - footer_height)
+        .max(0.0);
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let max_height = (max_height * pixels_per_point).floor() / pixels_per_point;
+    let height = measure
+        .min_size()
+        .y
+        .max(options_measure.min_size().y)
+        .min(max_height);
     ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
         ui.set_min_height(height);
         egui::ScrollArea::vertical()
             .id_salt("export_phase_body")
             .max_height(height)
+            .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .show(ui, |ui| match &state.stage {
                 Stage::ExportOptions => {
@@ -1859,6 +1900,78 @@ mod tests {
         assert!(!app.metadata_transfer_book_append_writers_busy());
     }
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn export_small_screens_keep_all_phase_buttons_inside_and_at_the_same_height() {
+        for size in [egui::vec2(546.0, 307.0), egui::vec2(480.0, 240.0)] {
+            let state = MetadataTransferState::export(
+                PathBuf::from("C:/Pictures"),
+                &crate::settings::Settings::default(),
+            );
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .build_ui_state(
+                    |ui, state| {
+                        let _ = draw_dialog(ui.ctx(), state, false);
+                    },
+                    state,
+                );
+            harness.run_steps(4);
+            let start = harness.get_by_label("エクスポート").rect();
+            let cancel = harness.get_by_label("キャンセル").rect();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            assert!(
+                screen.contains_rect(start),
+                "size={size:?}, start={start:?}"
+            );
+            assert!(
+                screen.contains_rect(cancel),
+                "size={size:?}, cancel={cancel:?}"
+            );
+            for stage in [
+                Stage::Running,
+                Stage::Result(ResultState::Export(Ok(ExportSummary {
+                    entries: 999999,
+                    ratings: 999999,
+                    tagged_items: 999999,
+                    timed_bookmarks: 999999,
+                    book_bookmarks: 999999,
+                    page_states: 999999,
+                    container_states: 999999,
+                    spread_shifts: 999999,
+                    compositions: 999999,
+                    auto_tags: 999999,
+                    ai_captions: 999999,
+                    transcripts: 999999,
+                    thumbnail_pins: 999999,
+                    skipped_reparse_directories: 1,
+                    skipped_reparse_paths: vec!["C:/Pictures/long-folder/".repeat(20)],
+                    ..Default::default()
+                }))),
+            ] {
+                harness.state_mut().stage = stage;
+                harness.run_steps(4);
+                let actual_start = harness.get_by_label("エクスポート").rect();
+                assert_eq!(actual_start, start, "size={size:?}");
+                let label = if matches!(harness.state().stage, Stage::Result(_)) {
+                    "閉じる"
+                } else {
+                    "キャンセル"
+                };
+                let actual_cancel = harness.get_by_label(label).rect();
+                assert_eq!(actual_cancel.top(), cancel.top(), "size={size:?}");
+                assert_eq!(actual_cancel.bottom(), cancel.bottom(), "size={size:?}");
+                for button in harness.get_all_by_role(egui::accesskit::Role::Button) {
+                    assert!(
+                        screen.contains_rect(button.rect()),
+                        "size={size:?}, button={:?}",
+                        button.rect()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn export_second_click_on_start_never_cancels_or_closes() {

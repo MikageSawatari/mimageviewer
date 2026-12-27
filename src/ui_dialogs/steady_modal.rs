@@ -45,7 +45,11 @@ pub(crate) fn steady_modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
         });
         if state.screen != screen {
             if let Some(rect) = rect {
-                state.position = Position::Provisional(screen.center() - rect.size() * 0.5);
+                // Measure with the full new screen height, not only the space below the old center.
+                state.position = Position::Provisional(egui::pos2(
+                    screen.center().x - rect.width() * 0.5,
+                    screen.top(),
+                ));
                 state.screen = screen;
                 ctx.request_discard("steady modal screen changed; measure before recentering");
             }
@@ -179,6 +183,57 @@ mod tests {
         let after = settled(&ctx, root, screen, size);
         near(before.min.to_vec2(), after.min.to_vec2());
         near(before.size(), after.size());
+    }
+
+    #[test]
+    fn steady_modal_screen_expansion_matches_opening_on_large_screen() {
+        let draw = |ctx: &egui::Context, screen: egui::Vec2| {
+            let mut rect = Rect::NOTHING;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                    ..Default::default()
+                },
+                |root| {
+                    rect = steady_modal(root.ctx(), egui::Id::unique("expanding_scroll_modal"))
+                        .show(root.ctx(), |ui| {
+                            ui.set_width(300.0);
+                            let bottom_margin =
+                                egui::Frame::popup(ui.style()).total_margin().bottom;
+                            // Like screen-bounded dialog bodies, the scroller also respects
+                            // the space left below its current position.
+                            ui.set_max_height(
+                                (screen.y - ui.cursor().top() - bottom_margin).max(1.0),
+                            );
+                            egui::ScrollArea::vertical()
+                                .max_height(ui.ctx().content_rect().height() - 120.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_min_height(2000.0);
+                                });
+                        })
+                        .response
+                        .rect;
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+            rect
+        };
+        let grown = egui::Context::default();
+        let fresh = egui::Context::default();
+        for _ in 0..4 {
+            draw(&grown, egui::vec2(1093.0, 614.0));
+        }
+        let screen = egui::vec2(1600.0, 900.0);
+        let mut after_expansion = Rect::NOTHING;
+        let mut opened_large = Rect::NOTHING;
+        for _ in 0..4 {
+            after_expansion = draw(&grown, screen);
+            opened_large = draw(&fresh, screen);
+        }
+        near(after_expansion.size(), opened_large.size());
+        near(after_expansion.min.to_vec2(), opened_large.min.to_vec2());
+        near(after_expansion.center().to_vec2(), screen * 0.5);
     }
 
     #[test]

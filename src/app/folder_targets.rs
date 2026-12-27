@@ -554,6 +554,14 @@ fn draw_folder_targets(
                 }
             }
             FolderTargetState::Confirm { targets, .. } if targets.paths.is_empty() => {
+                ui.add_enabled(
+                    false,
+                    egui::Button::new(if caption {
+                        "説明文を作る"
+                    } else {
+                        "タグを付ける"
+                    }),
+                );
                 if ui.button("閉じる").clicked() {
                     action = DialogAction::Cancel;
                 }

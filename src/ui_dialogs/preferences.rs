@@ -9357,6 +9357,54 @@ mod tests {
     }
 
     #[test]
+    fn preferences_page_switches_at_large_scale_restore_default_at_100_percent() {
+        for zoom in [1.5, 2.0] {
+            let mut app = crate::app::setup_app_for_test();
+            app.open_preferences_page(PreferencesPage::General);
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Dark);
+            let draw = |app: &mut App, zoom: f32| {
+                ctx.set_zoom_factor(zoom);
+                for _ in 0..10 {
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1093.0, 614.0) / ctx.zoom_factor(),
+                            )),
+                            ..Default::default()
+                        },
+                        |root| app.show_preferences_dialog(root.ctx()),
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                }
+                ctx.memory(|memory| {
+                    memory
+                        .area_rect(preferences_window_id_for_test())
+                        .unwrap()
+                        .size()
+                })
+            };
+            draw(&mut app, zoom);
+            for page in [
+                PreferencesPage::Thumbnail,
+                PreferencesPage::Slideshow,
+                PreferencesPage::Folder,
+            ] {
+                app.open_preferences_page(page);
+                draw(&mut app, zoom);
+                assert_eq!(app.pref_state.as_ref().unwrap().selected, page);
+            }
+            let restored = draw(&mut app, 1.0);
+            assert!(
+                restored.x >= 720.0 && restored.y >= 520.0,
+                "opened at {zoom}: restored outer size={restored:?}"
+            );
+        }
+    }
+
+    #[test]
     fn preferences_user_resized_window_survives_screen_clamp_and_reopen() {
         let mut harness = preferences_view_harness(PreferencesPage::General);
         let screen = egui::vec2(1400.0, 1000.0);
