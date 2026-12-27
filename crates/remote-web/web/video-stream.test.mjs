@@ -621,12 +621,86 @@ test("hls backward seek inside buffered history stays local", async () => {
   assert.deepEqual(requests, []);
 });
 
-test("hls forward seek into unbuffered seekable media stays local", async () => {
+test("hls forward seek into unbuffered seekable media requests the API", async () => {
   const { viewer, requests } = rangeAwareSeekViewer({ buffered: [[5, 70]] });
   await viewer.seekTo(100);
-  assert.equal(viewer.video.currentTime, 100);
-  assert.deepEqual(requests, []);
+  assert.equal(viewer.video.currentTime, 65);
+  assert.deepEqual(requests, [{
+    path: "/api/video/seek", body: { session: viewer.session, position_secs: 100 },
+  }]);
 });
+
+for (const { name, buffered, current, target, local } of [
+  { name: "forward within current range", buffered: [[5, 130]], current: 65, target: 100, local: true },
+  { name: "empty buffer", buffered: [], current: 65, target: 100, local: false },
+  { name: "current position before buffer", buffered: [[5, 130]], current: 4.95, target: 50, local: false },
+  { name: "current position after buffer", buffered: [[5, 60]], current: 65, target: 50, local: false },
+  { name: "later island", buffered: [[5, 70], [90, 130]], current: 65, target: 100, local: false },
+  { name: "earlier island", buffered: [[5, 70], [90, 130]], current: 100, target: 50, local: false },
+  { name: "forward hole", buffered: [[5, 70], [90, 130]], current: 65, target: 80, local: false },
+  { name: "backward hole", buffered: [[5, 70], [90, 130]], current: 100, target: 80, local: false },
+  { name: "current position in hole", buffered: [[5, 70], [90, 130]], current: 80, target: 100, local: false },
+  { name: "within second island", buffered: [[5, 70], [90, 130]], current: 100, target: 120, local: true },
+  { name: "small origin offset", buffered: [[0.033, 130]], current: 65, target: 0, local: true },
+  { name: "origin tolerance limit", buffered: [[0.1, 130]], current: 65, target: 0, local: true },
+  { name: "beyond origin tolerance", buffered: [[0.100001, 130]], current: 65, target: 0, local: false },
+  { name: "large origin offset", buffered: [[0.2, 130]], current: 65, target: 0, local: false },
+  { name: "current position at origin", buffered: [[0.033, 130]], current: 0, target: 50, local: true },
+  { name: "current origin beyond tolerance", buffered: [[0.2, 130]], current: 0, target: 50, local: false },
+  { name: "no tolerance on discarded start", buffered: [[5, 130]], current: 65, target: 4.95, local: false },
+  { name: "no tolerance on later island", buffered: [[0, 0.01], [0.08, 130]], current: 65, target: 0.05, local: false },
+  { name: "current range end is inclusive", buffered: [[5, 70]], current: 70, target: 5, local: true },
+  { name: "current range start is inclusive", buffered: [[5, 70]], current: 5, target: 70, local: true },
+]) {
+  test(`hls range ownership: ${name}`, async () => {
+    const { viewer, requests } = rangeAwareSeekViewer({ buffered });
+    viewer.video.currentTime = current;
+    await viewer.seekTo(target);
+    assert.equal(viewer.video.currentTime, local ? target : current);
+    assert.deepEqual(requests, local ? [] : [{
+      path: "/api/video/seek", body: { session: viewer.session, position_secs: target },
+    }]);
+  });
+}
+
+test("hls short chapter loop with origin offset stays local over two laps", async () => {
+  const { viewer, requests, seeks } = rangeAwareSeekViewer({ buffered: [[0.033, 20]] });
+  viewer.setTimelineAnchor(viewer.generation, 50);
+  viewer.endBehavior = { kind: "loop", boundary_starts_secs: [0, 50, 70, 200] };
+  for (let lap = 1; lap <= 2; lap += 1) {
+    viewer.video.currentTime = 19;
+    viewer.handlePlaybackBoundary(false);
+    viewer.video.currentTime = 20;
+    viewer.handlePlaybackBoundary(false);
+    await settleLoop(viewer);
+    assert.deepEqual(seeks, Array(lap).fill(50));
+    assert.deepEqual(requests, []);
+    assert.equal(viewer.video.currentTime, 0);
+    viewer.handlePlaybackBoundary(false);
+    assert.equal(viewer.endPositionSample.positionSecs, 50);
+  }
+});
+
+for (const { name, duration, buffered, local } of [
+  { name: "long", duration: 130, buffered: [[70, 130]], local: false },
+  { name: "short", duration: 20, buffered: [[0.033, 20]], local: true },
+]) {
+  test(`hls ${name} whole-video EOF loop ${local ? "stays local" : "requests the API"}`, async () => {
+    const { viewer, requests, seeks } = rangeAwareSeekViewer({ buffered });
+    viewer.duration = duration;
+    viewer.endBehavior = { kind: "loop", boundary_starts_secs: [0] };
+    viewer.video.currentTime = duration - 1;
+    viewer.handlePlaybackBoundary(false);
+    viewer.video.currentTime = duration;
+    viewer.handlePlaybackBoundary(true);
+    await settleLoop(viewer);
+    assert.deepEqual(seeks, [0]);
+    assert.equal(viewer.video.currentTime, local ? 0 : duration);
+    assert.deepEqual(requests, local ? [] : [{
+      path: "/api/video/seek", body: { session: viewer.session, position_secs: 0 },
+    }]);
+  });
+}
 
 test("native HLS seeks use seekable regardless of buffered history", async () => {
   const { viewer, requests } = rangeAwareSeekViewer({ hls: false });

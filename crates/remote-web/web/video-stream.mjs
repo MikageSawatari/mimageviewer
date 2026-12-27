@@ -3115,16 +3115,22 @@ export class VideoStreamViewer {
     // seek across a chapter boundary is not normal playback crossing that boundary.
     this.endPositionSample = null;
     this.seekTargetSample = null;
-    let localRanges = seekableRanges(this.video);
+    const localRanges = [];
     if (this.hls) {
-      // MSE seekable starts at zero even for discarded history; only buffered history is local.
+      // MSE seekable includes discarded media; stay in the current buffered range to avoid islands.
       const currentTime = this.video.currentTime;
-      localRanges = localRanges
-        .filter(([, end]) => end >= currentTime)
-        .map(([start, end]) => [Math.max(start, currentTime), end]);
       for (let index = 0; index < this.video.buffered.length; index += 1) {
-        localRanges.push([this.video.buffered.start(index), this.video.buffered.end(index)]);
+        const bufferedStart = this.video.buffered.start(index);
+        // Allow initial frame offset only at media origin, never at a later range's start.
+        const start = index === 0 && bufferedStart <= 0.1 ? 0 : bufferedStart;
+        const end = this.video.buffered.end(index);
+        if (currentTime >= start && currentTime <= end) {
+          localRanges.push([start, end]);
+          break;
+        }
       }
+    } else {
+      localRanges.push(...seekableRanges(this.video));
     }
     const plan = videoSeekPlan({
       targetPositionSecs,
