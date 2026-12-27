@@ -407,9 +407,6 @@ fn scan_with_io_and_captions(
             range: scope.clone(),
         }],
         params.excluded_roots.clone(),
-        crate::file_list_scan::WalkExtent::Full {
-            fingerprint: "test".into(),
-        },
     )
     .map_err(ScanError::Metadata)?;
     while !walk.is_finished() {
@@ -458,7 +455,7 @@ fn scan_with_io_and_captions(
             list_place: &params.root,
             gate: activity_gate,
             captions,
-            keep_existing_books: captions.is_none(),
+            keep_existing_books: false,
             observed_books: Some(&books.eligible),
             cancel: &params.cancel,
         },
@@ -1335,6 +1332,13 @@ mod tests {
 
     #[test]
     fn existing_zip_with_stale_db_row_goes_to_delete() {
+        assert_stale_zip_deleted(false);
+    }
+    #[test]
+    fn existing_zip_with_empty_caption_database_goes_to_delete() {
+        assert_stale_zip_deleted(true);
+    }
+    fn assert_stale_zip_deleted(empty_database: bool) {
         // 移行シナリオ: 旧版が索引した ZIP の fts_meta 行が残った状態で、ZIP ファイル
         // 自体は FS に存在し続ける。walker は ZIP を候補にしないので FS/SQLite comparison で
         // to_delete に落ち、ingest worker が Tantivy から掃除する (§3.2、Codex P3)。
@@ -1348,8 +1352,9 @@ mod tests {
         db.upsert_meta_ok(&zip_key, fav, &root, IndexKind::Zip, 1, 1)
             .unwrap();
 
-        let captions =
-            crate::ai_caption_db::CaptionDb::open_at(&tmp.path().join("captions.db")).unwrap();
+        let captions = empty_database.then(|| {
+            crate::ai_caption_db::CaptionDb::open_at(&tmp.path().join("captions.db")).unwrap()
+        });
         let r = scan_with_captions(
             ScanParams {
                 favorite_id: fav,
@@ -1362,7 +1367,7 @@ mod tests {
             &GlobalIoSemaphore::new(2),
             IoPriority::Normal,
             None,
-            Some(&captions),
+            captions.as_ref(),
         )
         .unwrap();
         assert_eq!(r.total_scanned, 0, "ZIP は候補にならない");

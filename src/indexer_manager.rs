@@ -2397,5 +2397,7 @@ mod tests {
         }
     }
     include!("indexer_manager_list_tests.rs");
+    include!("index_internal_place_tests.rs");
+    include!("index_list_migration_simplify_tests.rs");
     include!("index_list_failure_restart_tests.rs");
 }

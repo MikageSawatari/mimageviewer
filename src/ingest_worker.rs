@@ -196,6 +196,12 @@ impl<'a> IngestSession<'a> {
         self.reopen_derived_text_connection(crate::derived_text::DerivedTextKind::Caption)
     }
 
+    pub(crate) fn caption_reader_failed(&self) -> bool {
+        self.derived_readers.iter().any(|(kind, reader)| {
+            *kind == crate::derived_text::DerivedTextKind::Caption && reader.is_err()
+        })
+    }
+
     pub(crate) fn caption_db(&self) -> Option<&CaptionDb> {
         self.derived_readers
             .iter()

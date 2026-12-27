@@ -275,6 +275,8 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                         scope.favorite_id,
                         &favorite_key,
                     ) {
+                        result.total_reread += 1;
+                        total(result.total_reread);
                         candidates.push(c);
                     }
                 }

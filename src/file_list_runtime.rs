@@ -56,7 +56,7 @@ impl Router {
                 Command::Recheck(p) => Command::Recheck(p.clone()),
                 Command::Full => Command::Full,
                 Command::Stop => Command::Stop,
-                Command::Start => Command::Start,
+                Command::Start(hints) => Command::Start(hints.clone()),
                 Command::Pulse => continue,
             };
             if matches!(&command, Command::Stop) {
@@ -87,6 +87,7 @@ pub(crate) struct Owner {
     notifier: Option<SimilarIndexNotifier>,
     empty: Vec<Registration>,
     empty_initial: Vec<(Sender<Event>, crate::metadata_ownership::OwnedRange)>,
+    handoffs: Vec<(String, String)>,
 }
 fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).map_or(true, |m| {
@@ -209,19 +210,11 @@ impl Owner {
         if selected.is_none() && !plan(config).list.is_empty() {
             let _ = migration_needed(stores);
         }
-        Self::prepare_group_cancellable(
-            config,
-            feeds,
-            stores,
-            force_walk,
-            router,
-            selected,
-            source,
-            false,
-            || false,
+        Self::prepare_group(
+            config, feeds, stores, force_walk, router, selected, source, false,
         )
     }
-    pub(crate) fn prepare_group_cancellable(
+    pub(crate) fn prepare_group(
         config: &Configuration,
         feeds: HashMap<Uuid, Sender<Event>>,
         stores: &Stores,
@@ -230,7 +223,6 @@ impl Owner {
         selected: Option<&HashSet<Uuid>>,
         source: Option<&rusqlite::Connection>,
         source_failed: bool,
-        cancelled: impl Fn() -> bool,
     ) -> Result<Self, String> {
         let places = plan(config);
         for (id, feed) in &feeds {
@@ -273,6 +265,7 @@ impl Owner {
             notifier: stores.similar.clone(),
             empty: vec![],
             empty_initial: vec![],
+            handoffs: vec![],
         };
         let similar = if stores.similar.is_some() {
             config
@@ -425,15 +418,10 @@ impl Owner {
                 }
             }
         }
-        for entry in &owner.entries {
-            if !entry.control.wait_registered(&cancelled) {
-                owner.signal_stop();
-                return Err("place registration cancelled".into());
-            }
-        }
         if let Some(db) = db {
             let migration = if source_failed {
-                Err(rusqlite::Error::InvalidQuery)
+                db.set_state(crate::file_list_migration::MIGRATED, "1")
+                    .and_then(|_| Err(rusqlite::Error::InvalidQuery))
             } else if let Some(source) = source {
                 crate::file_list_migration::migrate_from_connection(
                     &db,
@@ -455,15 +443,16 @@ impl Owner {
                     )
                 })
             };
-            if let Err(e) = migration {
-                crate::logger::log(format!("file list migration failed; walking instead: {e}"));
-                for place in &places.list {
-                    if let Err(error) = db.clear_walked(&place.path) {
-                        crate::logger::log(format!("file list migration invalidation: {error}"));
-                    }
+            match migration {
+                Ok(result) => {
+                    crate::logger::log(format!(
+                        "file list migration copied {} rows",
+                        result.copied
+                    ));
+                    owner.handoffs = result.handoffs;
                 }
-                if let Err(error) = db.set_state(crate::file_list_migration::MIGRATED, "1") {
-                    crate::logger::log(format!("file list migration marker: {error}"));
+                Err(e) => {
+                    crate::logger::log(format!("file list migration failed; walking instead: {e}"));
                 }
             }
         }
@@ -498,8 +487,18 @@ impl Owner {
             });
         }
         for e in &self.entries {
-            let _ = e.control.commands.send(Command::Start);
+            let _ = e.control.commands.send(Command::Start(
+                self.handoffs
+                    .iter()
+                    .filter(|(root, _)| {
+                        contains(&e.place.root, root)
+                            && !e.place.excluded_roots.iter().any(|x| contains(x, root))
+                    })
+                    .cloned()
+                    .collect(),
+            ));
         }
+        self.handoffs.clear();
     }
     pub(crate) fn signal_stop(&self) {
         if let Some(n) = &self.notifier {
@@ -640,7 +639,14 @@ impl PlaceSink for RoutingSink {
                     &path,
                     directory,
                 );
-                for d in recipients.metadata {
+                // The recursive watch also sees into an inner place it does not own;
+                // that place reports its own contents.
+                let foreign = self
+                    .watch
+                    .excluded_roots
+                    .iter()
+                    .any(|x| *x != root_key(&path) && contains(x, &root_key(&path)));
+                for d in recipients.metadata.into_iter().filter(|_| !foreign) {
                     if let Some(f) = self.feeds.get(&d.favorite_id) {
                         let p = PathBuf::from(d.path);
                         let message = if directory {
@@ -682,11 +688,7 @@ impl PlaceSink for RoutingSink {
             PlaceEvent::WalkStarted(range) => {
                 self.broadcast(&range, || Event::WalkStarted(range.clone()))
             }
-            PlaceEvent::RangeFinished {
-                range,
-                origins,
-                requested,
-            } => {
+            PlaceEvent::RangeFinished { range, origins } => {
                 for owner in self
                     .ownership
                     .favorites
@@ -728,18 +730,10 @@ impl PlaceSink for RoutingSink {
                             diag.metadata_errors += o.diag.metadata_errors;
                             diag.depth_limit_hits += o.diag.depth_limit_hits;
                         }
-                        let full = requested.iter().any(|r| {
-                            contains(&r.root, &own.root)
-                                && !r
-                                    .exclusions
-                                    .iter()
-                                    .any(|e| own.contains(e) || contains(e, &own.root))
-                        });
                         Some(crate::index_list_feed::OwnerFinish {
                             outcome,
                             total_scanned,
                             diag,
-                            full,
                         })
                     };
                     if let Some(feed) = self.feeds.get(&owner.id) {
@@ -749,6 +743,9 @@ impl PlaceSink for RoutingSink {
                         });
                     }
                 }
+            }
+            PlaceEvent::PartialFinished(range) => {
+                self.broadcast(&range, || Event::CompareRange(range.clone()))
             }
             PlaceEvent::WalkProgress { path, origins } => {
                 let key = root_key(&path);

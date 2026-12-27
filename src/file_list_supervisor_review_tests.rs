@@ -37,7 +37,7 @@ fn held_offline_or_repairing_start_forces_one_walk_despite_matching_mark() {
         } else {
             assert!(matches!(runtime.watch, WatchState::Offline { .. }));
         }
-        runtime.command(Command::Start);
+        runtime.command(Command::Start(vec![]));
         assert_eq!(runtime.work.len(), 1);
         assert!(db.walked(&root).unwrap().is_none());
         {
@@ -135,7 +135,7 @@ fn inner_origin_finishes_before_the_outer_origin_starts_reading() {
                 Arc::new(AtomicBool::new(false)),
             ),
         );
-        runtime.command(Command::Start);
+        runtime.command(Command::Start(vec![]));
         runtime.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
         assert_eq!(runtime.io.reads.borrow().as_slice(), &[inner.clone()]);
         assert_eq!(runtime.work.len(), 1);
@@ -276,7 +276,7 @@ fn ancestor_notice_never_deletes_an_unavailable_list_place() {
     let mut r = review_runtime(&db, &root, Sink::default());
     r.config.watch.path = t.path().join("outer");
     r.config.watch.root = root_key(&r.config.watch.path);
-    r.command(Command::Start);
+    r.command(Command::Start(vec![]));
     drain(&mut r);
     std::fs::rename(root.parent().unwrap(), t.path().join("moved")).unwrap();
     r.change(
@@ -314,7 +314,7 @@ fn single_write_failure_during_walk_cannot_restore_the_mark() {
     let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
     let sink = Sink::default();
     let mut r = review_runtime(&db, &root, sink.clone());
-    r.command(Command::Start);
+    r.command(Command::Start(vec![]));
     r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
     db.write(|tx| tx.execute_batch("CREATE TRIGGER reject_single BEFORE INSERT ON list_files BEGIN SELECT RAISE(FAIL,'test'); END;")).unwrap();
     let image = root.join("late.jpg");
@@ -331,7 +331,7 @@ fn single_write_failure_during_walk_cannot_restore_the_mark() {
 }
 
 #[test]
-fn stopping_held_walk_invalidates_overlapping_marks_but_full_keeps_them() {
+fn queued_full_or_partial_invalidates_the_mark_before_held_stop() {
     for walk in [false, true] {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("root");
@@ -345,7 +345,7 @@ fn stopping_held_walk_invalidates_overlapping_marks_but_full_keeps_them() {
             Command::Full
         });
         r.command(Command::Stop);
-        assert_eq!(db.walked(&root).unwrap().is_none(), walk);
+        assert!(db.walked(&root).unwrap().is_none());
     }
 }
 
@@ -360,7 +360,7 @@ fn removed_sidecar_delivers_folder_change_so_consumers_apply_single_then_compare
     let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
     let sink = Sink::default();
     let mut r = review_runtime(&db, &root, sink.clone());
-    r.command(Command::Start);
+    r.command(Command::Start(vec![]));
     drain(&mut r);
     std::fs::remove_file(&sidecar).unwrap();
     r.change(sidecar.clone(), ChangeKind::Remove, false, true);
@@ -437,7 +437,7 @@ fn notification_backlog_is_bounded_and_does_not_starve_a_walk_or_stop() {
     std::fs::create_dir(&root).unwrap();
     let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
     let mut r = review_runtime(&db, &root, Sink::default());
-    r.command(Command::Start);
+    r.command(Command::Start(vec![]));
     let (tx, events) = crossbeam_channel::unbounded();
     let (_commands, rx) = crossbeam_channel::unbounded();
     for _ in 0..100 {
@@ -493,7 +493,7 @@ fn watch_only_and_failed_database_workers_still_prepare_and_deliver_changes() {
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
             PlaceEvent::WatchReady
         );
-        control.commands.send(Command::Start).unwrap();
+        control.commands.send(Command::Start(vec![])).unwrap();
         let change = events.recv_timeout(Duration::from_secs(5)).unwrap();
         if present {
             assert!(matches!(change,PlaceEvent::Change {path:p,..} if p==path));
@@ -618,7 +618,7 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
         ),
     );
     let mut checkpoints = 0;
-    crate::file_list_migration::migrate_inner(
+    let migration = crate::file_list_migration::migrate_inner(
         &db,
         &source,
         &places,
@@ -643,7 +643,7 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
                     })
                     .unwrap();
             }
-            assert!(matches!(r.phase, Phase::Held(_)));
+            assert!(matches!(r.phase, Phase::Held));
             Ok(())
         },
     )
@@ -651,78 +651,13 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
     assert_eq!(checkpoints, 1);
     assert_eq!(events.len(), 3);
     assert!(r.io.reads.borrow().is_empty());
-    r.command_with_events(Command::Start, &events);
+    r.command_with_events(Command::Start(migration.handoffs), &events);
     assert!(events.is_empty());
     drain(&mut r);
     assert!(db.directory_images(&old).unwrap().is_empty());
     assert_eq!(db.directory_images(&new).unwrap().len(), 1);
     assert_eq!(db.directory_images(&root).unwrap()[0].sig_size, 5);
     assert_eq!(r.io.reads.borrow().as_slice(), &[new]);
-}
-
-#[test]
-fn initial_registration_waits_for_factory_and_can_be_cancelled() {
-    struct Blocked {
-        entered: Sender<()>,
-        release: Receiver<()>,
-    }
-    impl WatchFactory for Blocked {
-        fn start(
-            &mut self,
-            _: &Path,
-            _: Sender<DebouncedChange>,
-        ) -> Result<Box<dyn WatchHandle>, String> {
-            self.entered.send(()).unwrap();
-            self.release.recv().unwrap();
-            Err("blocked registration failed".into())
-        }
-    }
-    for cancel in [false, true] {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("root");
-        std::fs::create_dir(&root).unwrap();
-        let (entered, ready) = crossbeam_channel::bounded(1);
-        let (release, wait) = crossbeam_channel::bounded(1);
-        let (sink, _) = crossbeam_channel::unbounded::<PlaceEvent>();
-        let control = spawn_using(
-            t.path().join("list.db"),
-            config(&root, false),
-            sink,
-            Arc::new(GlobalIoSemaphore::new(1)),
-            || false,
-            Blocked {
-                entered,
-                release: wait,
-            },
-            TestClock::default(),
-            CountingIo::default(),
-        )
-        .unwrap();
-        ready.recv_timeout(Duration::from_secs(5)).unwrap();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let signal = cancelled.clone();
-        let (done, result) = crossbeam_channel::bounded(1);
-        let waiter = std::thread::spawn(move || {
-            let registered = control.wait_registered(|| signal.load(Ordering::SeqCst));
-            done.send(registered).unwrap();
-            control
-        });
-        assert!(result.try_recv().is_err());
-        if cancel {
-            cancelled.store(true, Ordering::SeqCst);
-            assert!(!result.recv_timeout(Duration::from_secs(5)).unwrap());
-        }
-        release.send(()).unwrap();
-        if !cancel {
-            assert!(result.recv_timeout(Duration::from_secs(5)).unwrap());
-        }
-        assert!(
-            waiter
-                .join()
-                .unwrap()
-                .join_until(Instant::now() + Duration::from_secs(4))
-        );
-    }
 }
 
 #[test]
@@ -767,7 +702,7 @@ fn start_drains_accepted_notifications_before_initial_decision() {
         added_or_renamed: false,
     })
     .unwrap();
-    r.command_with_events(Command::Start, &rx);
+    r.command_with_events(Command::Start(vec![]), &rx);
     let e = sink.0.lock().unwrap();
     let change = e
         .iter()
@@ -779,4 +714,191 @@ fn start_drains_accepted_notifications_before_initial_decision() {
         .unwrap();
     assert!(change < initial);
     assert_eq!(db.directory_images(&root).unwrap().len(), 1);
+}
+
+#[test]
+fn immutable_full_resumes_after_front_partial_and_publishes_only_when_all_work_finishes() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let old = root.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let sink = Sink::default();
+    let mut r = review_runtime(&db, &root, sink.clone());
+    r.command(Command::Start(vec![]));
+    let sem = GlobalIoSemaphore::new(1);
+    let stop = AtomicBool::new(false);
+    r.step(&sem, &stop);
+    assert_eq!(r.io.reads.borrow().as_slice(), &[root.clone()]);
+    let fresh = root.join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    std::fs::write(fresh.join("a.jpg"), b"image").unwrap();
+    r.command(Command::Walk(fresh.clone()));
+    r.command(Command::Full);
+    assert_eq!(r.work.len(), 3);
+    assert!(db.walked(&root).unwrap().is_none());
+    r.step(&sem, &stop);
+    assert_eq!(r.io.reads.borrow().last(), Some(&fresh));
+    assert!(db.walked(&root).unwrap().is_none());
+    assert_eq!(
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlaceEvent::PartialFinished(_)))
+            .count(),
+        1
+    );
+    drain(&mut r);
+    let reads = r.io.reads.borrow();
+    for p in [&root, &old, &fresh] {
+        assert_eq!(
+            reads.iter().filter(|r| *r == p).count(),
+            2,
+            "{}",
+            p.display()
+        );
+    }
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    assert_eq!(db.directory_images(&fresh).unwrap().len(), 1);
+}
+#[test]
+fn queued_work_stop_keeps_mark_absent_and_partial_failure_does_not_restore_it() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let child = root.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    db.mark_walked(&root, "f").unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.config.startup = Startup::SkipMatching;
+    r.command(Command::Start(vec![]));
+    assert!(r.work.is_empty());
+    r.command(Command::Walk(child.clone()));
+    assert!(db.walked(&root).unwrap().is_none());
+    r.command(Command::Stop);
+    assert!(db.walked(&root).unwrap().is_none());
+    let mut restarted = review_runtime(&db, &root, Sink::default());
+    restarted.config.startup = Startup::SkipMatching;
+    restarted.command(Command::Start(vec![]));
+    assert_eq!(restarted.work.len(), 1);
+    drain(&mut restarted);
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    restarted.io.fault = crate::file_list_scan::tests::Fault::Read(child.clone());
+    restarted.command(Command::Walk(child));
+    drain(&mut restarted);
+    assert!(db.walked(&root).unwrap().is_none());
+    let mut next = review_runtime(&db, &root, Sink::default());
+    next.config.startup = Startup::SkipMatching;
+    next.command(Command::Start(vec![]));
+    assert_eq!(next.work.len(), 1);
+}
+#[test]
+fn immutable_work_deduplicates_only_unstarted_or_unread_requests() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Full);
+    r.command(Command::Walk(root.join("child")));
+    assert_eq!(r.work.len(), 1);
+    r.command(Command::Start(vec![]));
+    drain(&mut r);
+    r.command(Command::Full);
+    r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+    r.command(Command::Full);
+    assert_eq!(r.work.len(), 1);
+}
+
+#[test]
+fn a_front_partial_does_not_restart_the_paused_full_and_idle_marks_skip_the_next_start() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let remaining = root.join("remaining");
+    std::fs::create_dir_all(&remaining).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    let sem = GlobalIoSemaphore::new(1);
+    let stop = AtomicBool::new(false);
+    r.step(&sem, &stop);
+    let fresh = root.join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    r.command(Command::Walk(fresh.clone()));
+    r.step(&sem, &stop);
+    assert_eq!(
+        r.io.reads.borrow().as_slice(),
+        &[root.clone(), fresh.clone()]
+    );
+    drain(&mut r);
+    assert_eq!(
+        r.io.reads.borrow().as_slice(),
+        &[root.clone(), fresh, remaining]
+    );
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    r.command(Command::Stop);
+    let mut next = review_runtime(&db, &root, Sink::default());
+    next.config.startup = Startup::SkipMatching;
+    next.command(Command::Start(vec![]));
+    assert!(next.work.is_empty());
+    assert!(next.io.reads.borrow().is_empty());
+}
+
+#[test]
+fn a_folder_gone_before_its_partial_is_read_keeps_the_mark() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    drain(&mut r);
+    let gone = root.join("new folder");
+    r.command(Command::Walk(gone));
+    assert!(db.walked(&root).unwrap().is_none());
+    let reads = r.io.reads.borrow().len();
+    drain(&mut r);
+    assert_eq!(r.io.reads.borrow().len(), reads);
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+}
+
+#[test]
+fn a_running_full_cannot_prove_completeness_after_a_failed_partial() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir_all(root.join("old")).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+    let fresh = root.join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    r.io.fault = crate::file_list_scan::tests::Fault::Read(fresh.clone());
+    r.command(Command::Walk(fresh));
+    drain(&mut r);
+    assert!(db.walked(&root).unwrap().is_none());
+    r.io.fault = Default::default();
+    r.command(Command::Full);
+    drain(&mut r);
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+}
+
+#[test]
+fn a_full_that_cannot_be_queued_still_reports_its_end() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    db.mark_walked(&root, "stale").unwrap();
+    db.write(|tx| tx.execute_batch("CREATE TRIGGER keep_mark BEFORE DELETE ON walked BEGIN SELECT RAISE(FAIL,'test'); END;")).unwrap();
+    let sink = Sink::default();
+    let mut r = review_runtime(&db, &root, sink.clone());
+    r.command(Command::Start(vec![]));
+    assert!(r.work.is_empty());
+    assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
+        e,
+        PlaceEvent::RangeFinished { origins, .. }
+            if origins.iter().all(|o| o.outcome == Some(WalkOutcome::Incomplete))
+    )));
 }

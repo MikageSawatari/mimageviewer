@@ -772,7 +772,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             let mut place_config = next.clone();
             place_config.skip_offline_change_scan =
                 initial_configuration && startup_skip_offline_change_scan;
-            match crate::file_list_runtime::Owner::prepare_group_cancellable(
+            match crate::file_list_runtime::Owner::prepare_group(
                 &place_config,
                 feeds,
                 &stores,
@@ -785,7 +785,6 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                 },
                 migration_source.as_ref(),
                 migration_source_failed,
-                || shared.state.lock().unwrap().shutdown.is_some(),
             ) {
                 Ok(mut owner) => {
                     if shared.state.lock().unwrap().shutdown.is_some() {

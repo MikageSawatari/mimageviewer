@@ -11,18 +11,6 @@ fn malformed_migration_source_keeps_held_monitor_and_walks_after_publishing_mark
     let id = favorite.id;
     let mut config = Configuration::new(&[favorite], vec![]);
     config.skip_offline_change_scan = true;
-    let previous = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
-    previous
-        .mark_walked(
-            &root,
-            &fingerprint(
-                &root_key(&root),
-                &config,
-                &crate::indexer_supervisor::fts_scan_extensions(),
-            ),
-        )
-        .unwrap();
-    drop(previous);
     let source = rusqlite::Connection::open(t.path().join("malformed.db")).unwrap();
     source
         .execute_batch(
@@ -271,65 +259,6 @@ fn mixed_excluded_and_normal_registrations_receive_one_initial_and_can_start_sim
 }
 
 #[test]
-fn owner_does_not_begin_migration_until_initial_watch_registration_returns() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    std::fs::create_dir(&root).unwrap();
-    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    stores
-        .meta
-        .upsert_meta_ok(
-            &crate::search_index_db::normalize_path(&root.join("a.jpg")),
-            Uuid::nil(),
-            &root,
-            crate::fts_index::IndexKind::Image,
-            1,
-            1,
-        )
-        .unwrap();
-    let mut favorite = crate::settings::FavoriteEntry::new("photos".into(), root.clone());
-    favorite.auto_index_metadata = true;
-    let config = Configuration::new(&[favorite], vec![]);
-    let (entered, ready) = crossbeam_channel::bounded(1);
-    let (release, wait) = crossbeam_channel::bounded(1);
-    crate::file_list_supervisor::set_watch_start_hook(
-        &root,
-        Arc::new(move || {
-            entered.send(()).unwrap();
-            wait.recv().unwrap();
-        }),
-    );
-    let (copied, checkpoint) = crossbeam_channel::unbounded();
-    crate::file_list_migration::set_checkpoint_hook(
-        stores.meta.database_path().unwrap(),
-        Arc::new(move |_| {
-            copied.send(()).unwrap();
-        }),
-    );
-    let worker = std::thread::spawn(move || {
-        Owner::prepare_group_with_source(
-            &config,
-            HashMap::new(),
-            &stores,
-            false,
-            Router::default(),
-            None,
-            None,
-        )
-        .unwrap()
-    });
-    ready
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    assert!(checkpoint.try_recv().is_err());
-    release.send(()).unwrap();
-    checkpoint
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    let owner = worker.join().unwrap();
-    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
-}
-#[test]
 fn failed_source_snapshot_publishes_migration_mark_and_walks_without_recopying() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("photos");
@@ -340,7 +269,7 @@ fn failed_source_snapshot_publishes_migration_mark_and_walks_without_recopying()
     let mut config = Configuration::new(&[f.clone()], vec![]);
     config.skip_offline_change_scan = true;
     let (tx, rx) = crossbeam_channel::unbounded();
-    let mut owner = Owner::prepare_group_cancellable(
+    let mut owner = Owner::prepare_group(
         &config,
         HashMap::from([(f.id, tx)]),
         &stores,
@@ -349,7 +278,6 @@ fn failed_source_snapshot_publishes_migration_mark_and_walks_without_recopying()
         None,
         None,
         true,
-        || false,
     )
     .unwrap();
     let db = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();

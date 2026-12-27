@@ -40,6 +40,43 @@ fn take_checkpoint_hook(source: &Connection) -> Option<CheckpointHook> {
         .remove(&crate::search_index_db::normalize_path(Path::new(&path)))
 }
 
+#[derive(Default, Debug)]
+pub(crate) struct Migration {
+    pub copied: usize,
+    pub handoffs: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+pub(crate) type StageHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+#[cfg(test)]
+fn stage_hooks() -> &'static std::sync::Mutex<std::collections::HashMap<String, StageHook>> {
+    static HOOKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, StageHook>>,
+    > = std::sync::OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn set_stage_hook(path: &Path, hook: StageHook) {
+    stage_hooks()
+        .lock()
+        .unwrap()
+        .insert(crate::search_index_db::normalize_path(path), hook);
+}
+#[cfg(test)]
+fn take_stage_hook(source: &Connection) -> Option<StageHook> {
+    let path: String = source
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name='main'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    stage_hooks()
+        .lock()
+        .unwrap()
+        .remove(&crate::search_index_db::normalize_path(Path::new(&path)))
+}
+
 pub(crate) fn migrate(
     db: &FileListDb,
     source: &Path,
@@ -47,7 +84,7 @@ pub(crate) fn migrate(
     ownership: &MetadataOwnership,
     extensions: &[String],
     fingerprint: impl Fn(&str) -> String,
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<Migration> {
     migrate_inner(
         db,
         source,
@@ -67,10 +104,11 @@ pub(crate) fn migrate_inner(
     extensions: &[String],
     fingerprint: impl Fn(&str) -> String,
     checkpoint: impl FnMut(usize) -> rusqlite::Result<()>,
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<Migration> {
     if db.state(MIGRATED)?.is_some() {
-        return Ok(0);
+        return Ok(Migration::default());
     }
+    db.set_state(MIGRATED, "1")?;
     let source = Connection::open_with_flags(
         source,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -106,7 +144,11 @@ pub(crate) fn migrate_from_connection(
     ownership: &MetadataOwnership,
     extensions: &[String],
     fingerprint: impl Fn(&str) -> String,
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<Migration> {
+    if db.state(MIGRATED)?.is_some() {
+        return Ok(Migration::default());
+    }
+    db.set_state(MIGRATED, "1")?;
     migrate_from_connection_inner(
         db,
         source,
@@ -126,12 +168,15 @@ fn migrate_from_connection_inner(
     extensions: &[String],
     fingerprint: impl Fn(&str) -> String,
     mut checkpoint: impl FnMut(usize) -> rusqlite::Result<()>,
-) -> rusqlite::Result<usize> {
-    if db.state(MIGRATED)?.is_some() {
-        return Ok(0);
-    }
+) -> rusqlite::Result<Migration> {
     #[cfg(test)]
     let checkpoint_hook = take_checkpoint_hook(source);
+    #[cfg(test)]
+    let stage_hook = take_stage_hook(source);
+    #[cfg(test)]
+    if let Some(h) = &stage_hook {
+        h("before_copy");
+    }
     let version: i64 = source.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let pending = if version == 12 {
         source
@@ -146,8 +191,9 @@ fn migrate_from_connection_inner(
     } else {
         false
     };
-    db.write(|tx| {
+    let result=db.write(|tx| {
         let mut copied = 0;
+        let mut handoffs=Vec::new();
         let mut skipped = 0;
         if version == 12 && !pending {
             let mut cursor = String::new();
@@ -169,6 +215,8 @@ fn migrate_from_connection_inner(
                 cursor = batch.last().expect("nonempty batch").0.clone();
                 checkpoint(copied)?;
                 #[cfg(test)]
+                if let Some(h)=&stage_hook {h("copying");}
+                #[cfg(test)]
                 if let Some(hook) = &checkpoint_hook { hook(copied); }
             }
             for place in &places.list {
@@ -183,13 +231,19 @@ fn migrate_from_connection_inner(
                     let actual: Option<String> = source.query_row("SELECT fingerprint FROM scanned_once WHERE root=?1",[&owner.root],|r|r.get(0)).optional()?;
                     complete &= actual.as_deref() == Some(expected.as_str());
                 }
-                if complete { tx.execute("INSERT INTO walked(place,fingerprint) VALUES(?1,?2) ON CONFLICT(place) DO UPDATE SET fingerprint=excluded.fingerprint",params![place.root,fingerprint(&place.root)])?; }
+                if complete { handoffs.push((place.root.clone(),fingerprint(&place.root))); }
             }
         }
         if skipped > 0 {crate::logger::log(format!("file_list migration: skipped {skipped} invalid path rows"));}
-        tx.execute("INSERT INTO state(key,value) VALUES(?1,'1')",[MIGRATED])?;
-        Ok(copied)
-    })
+        Ok(Migration {copied,handoffs})
+    });
+    #[cfg(test)]
+    if result.is_ok() {
+        if let Some(h) = &stage_hook {
+            h("copied");
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -306,14 +360,41 @@ pub(crate) mod tests {
         let (places, owners) = setup(&[favorite(1, "c:/photos")], &[]);
         let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
         assert_eq!(
-            migrate(&db, &src, &places, &owners, &[], |_| "f".into()).unwrap(),
+            migrate(&db, &src, &places, &owners, &[], |_| "f".into())
+                .unwrap()
+                .copied,
             1
         );
         assert_eq!(
-            migrate(&db, &src, &places, &owners, &[], |_| "f".into()).unwrap(),
+            migrate(&db, &src, &places, &owners, &[], |_| "f".into())
+                .unwrap()
+                .copied,
             0
         );
         assert_eq!(db.read_range(&range("c:/photos")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn matching_legacy_completion_returns_a_handoff_without_publishing_walked() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("fts.db");
+        let conn = Connection::open(&src).unwrap();
+        conn.execute_batch(RELEASED).unwrap();
+        let favorites = [favorite(1, "c:/photos")];
+        let (places, owners) = setup(&favorites, &[]);
+        released_marker(&conn, &owners, favorites[0].id, &[]);
+        insert(&conn, "c:/photos/a.jpg", 1, 0);
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let result = migrate(&db, &src, &places, &owners, &[], |_| "f".into()).unwrap();
+        assert_eq!(result.copied, 1);
+        assert_eq!(result.handoffs, vec![("c:/photos".into(), "f".into())]);
+        assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
+        assert!(
+            migrate(&db, &src, &places, &owners, &[], |_| "f".into())
+                .unwrap()
+                .handoffs
+                .is_empty()
+        );
     }
 
     #[test]
@@ -345,7 +426,8 @@ pub(crate) mod tests {
         assert_eq!(
             migrate(&db, &src, &places, &owners, &extensions, |_| "inventory-v1"
                 .into())
-            .unwrap(),
+            .unwrap()
+            .copied,
             5
         );
         let rows = db.read_range(&range("c:/photos")).unwrap();
@@ -355,10 +437,7 @@ pub(crate) mod tests {
             && r.real_path.is_none()
             && r.body_mtime_ms.is_none()
             && r.body_size.is_none()));
-        assert_eq!(
-            db.walked(Path::new("c:/photos")).unwrap().as_deref(),
-            Some("inventory-v1")
-        );
+        assert_eq!(db.walked(Path::new("c:/photos")).unwrap().as_deref(), None);
         assert_eq!(std::fs::read(&src).unwrap(), before);
         let legacy = Connection::open_with_flags(&src, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_eq!(
@@ -376,7 +455,9 @@ pub(crate) mod tests {
         );
         db.delete_file(Path::new("c:/photos/a.jpg")).unwrap();
         assert_eq!(
-            migrate(&db, &src, &places, &owners, &extensions, |_| "new".into()).unwrap(),
+            migrate(&db, &src, &places, &owners, &extensions, |_| "new".into())
+                .unwrap()
+                .copied,
             0
         );
         assert_eq!(db.read_range(&range("c:/photos")).unwrap().len(), 4);
@@ -413,16 +494,16 @@ pub(crate) mod tests {
                 extensions
             };
             let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
-            migrate(&db, &src, &new_places, &new_owners, &new_extensions, |_| {
+            let result = migrate(&db, &src, &new_places, &new_owners, &new_extensions, |_| {
                 "f".into()
             })
             .unwrap();
             assert_eq!(
-                db.walked(Path::new("c:/photos")).unwrap().is_some(),
+                result.handoffs.iter().any(|(p, _)| p == "c:/photos"),
                 mode == 0
             );
             assert_eq!(
-                db.walked(Path::new("d:/other")).unwrap().is_some(),
+                result.handoffs.iter().any(|(p, _)| p == "d:/other"),
                 mode < 2
             );
             assert_eq!(places.list.len(), 2);
@@ -446,14 +527,15 @@ pub(crate) mod tests {
             let owner = fs.iter().find(|f| f.auto_index_metadata).unwrap();
             released_marker(&conn, &owners, owner.id, &[]);
             let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
-            migrate(&db, &source, &places, &owners, &[], |_| "f".into()).unwrap();
+            let migration = migrate(&db, &source, &places, &owners, &[], |_| "f".into()).unwrap();
+            assert!(migration.handoffs.is_empty());
             assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
             assert_eq!(db.state(MIGRATED).unwrap().as_deref(), Some("1"));
         }
     }
 
     #[test]
-    fn bounded_batches_release_source_reader_and_rollback_rows_marks_and_state() {
+    fn bounded_batches_rollback_rows_but_keep_attempt_marker_and_never_retry() {
         let temp = tempfile::tempdir().unwrap();
         let src = temp.path().join("fts_meta.db");
         let conn = Connection::open(&src).unwrap();
@@ -483,17 +565,16 @@ pub(crate) mod tests {
             .is_err()
         );
         assert_eq!(checkpoints, vec![BATCH]);
-        assert!(db.state(MIGRATED).unwrap().is_none());
+        assert_eq!(db.state(MIGRATED).unwrap().as_deref(), Some("1"));
         assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
         assert!(db.read_range(&range("c:/photos")).unwrap().is_empty());
         assert_eq!(
-            migrate(&db, &src, &places, &owners, &[], |_| "f".into()).unwrap(),
-            BATCH + 3
+            migrate(&db, &src, &places, &owners, &[], |_| "f".into())
+                .unwrap()
+                .copied,
+            0
         );
-        assert_eq!(
-            db.walked(Path::new("c:/photos")).unwrap().as_deref(),
-            Some("f")
-        );
+        assert_eq!(db.walked(Path::new("c:/photos")).unwrap().as_deref(), None);
     }
 
     #[test]
@@ -515,7 +596,9 @@ pub(crate) mod tests {
             let (places, owners) = setup(&[favorite(1, "c:/photos")], &[]);
             let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
             assert_eq!(
-                migrate(&db, &src, &places, &owners, &[], |_| "f".into()).unwrap(),
+                migrate(&db, &src, &places, &owners, &[], |_| "f".into())
+                    .unwrap()
+                    .copied,
                 0
             );
             assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
@@ -550,18 +633,20 @@ pub(crate) mod tests {
         std::fs::write(&path, b"broken inventory").unwrap();
         let db = FileListDb::open_recovering(&path, |_| {}).unwrap();
         assert_eq!(
-            migrate(&db, &src, &places, &owners, &[], |_| "f".into()).unwrap(),
+            migrate(&db, &src, &places, &owners, &[], |_| "f".into())
+                .unwrap()
+                .copied,
             1
         );
         assert_eq!(std::fs::read(&src).unwrap(), before);
         assert_eq!(
             db.walked(Path::new("z:/unavailable")).unwrap().as_deref(),
-            Some("f")
+            None
         );
     }
     #[test]
     fn migrated_signature_matches_walk_and_body_values_are_filled_once() {
-        use crate::file_list_scan::{ScanSession, WalkExtent, tests::CountingIo};
+        use crate::file_list_scan::{ScanSession, tests::CountingIo};
         use crate::search_walker::{self, WalkerIo};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("photos");
@@ -599,16 +684,7 @@ pub(crate) mod tests {
             .pop()
             .unwrap();
         assert!(before.body_mtime_ms.is_none());
-        let mut session = ScanSession::begin(
-            &db,
-            &root,
-            places.walks,
-            vec![],
-            WalkExtent::Full {
-                fingerprint: "f".into(),
-            },
-        )
-        .unwrap();
+        let mut session = ScanSession::begin(&db, &root, places.walks, vec![]).unwrap();
         let sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
         let cancel = std::sync::atomic::AtomicBool::new(false);
         while session.step(&io, &sem, &cancel).unwrap().is_some() {}
@@ -712,7 +788,8 @@ pub(crate) mod tests {
                     Ok(())
                 }
             )
-            .unwrap(),
+            .unwrap()
+            .copied,
             200_000
         );
         let mut count = 0;
@@ -736,14 +813,12 @@ pub(crate) mod tests {
         let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
         assert_eq!(
             migrate_from_connection(&db, &snapshot, &places, &owners, &[], |_| "list".into())
-                .unwrap(),
+                .unwrap()
+                .copied,
             1
         );
         assert_eq!(db.read_range(&range("c:/photos")).unwrap().len(), 1);
-        assert_eq!(
-            db.walked(Path::new("c:/photos")).unwrap().as_deref(),
-            Some("list")
-        );
+        assert_eq!(db.walked(Path::new("c:/photos")).unwrap().as_deref(), None);
         assert_eq!(
             connection
                 .query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0))

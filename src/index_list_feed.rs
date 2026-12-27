@@ -37,6 +37,7 @@ pub(crate) enum Event {
         walk: bool,
         available: bool,
     },
+    CompareRange(OwnedRange),
     WalkStarted(OwnedRange),
     RangeFinished {
         range: OwnedRange,
@@ -55,13 +56,13 @@ pub(crate) struct OwnerFinish {
     pub outcome: WalkOutcome,
     pub total_scanned: usize,
     pub diag: crate::search_walker::ScanDiag,
-    pub full: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompareReason {
     InitialSkipped,
     FolderChanged,
+    Partial,
     OriginFinished(WalkOutcome),
 }
 impl CompareReason {
@@ -88,6 +89,8 @@ fn covers(range: &OwnedRange, own: &OwnedRange) -> bool {
             .iter()
             .any(|e| own.contains(e) || contains(e, &own.root))
 }
+#[cfg(test)]
+thread_local! {static COMPARISON_COUNT:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
 struct ListConnection {
     path: PathBuf,
     db: Option<FileListDb>,
@@ -206,9 +209,10 @@ pub(crate) fn run_session(
                     Event::Overflow=>{stats.lock().unwrap().overflowed=true;},
                     Event::Change {path,kind}=>{
                         let descendants=session.meta_db.has_descendants(&root_key(&path)).unwrap_or_else(|e|{writer.report_failure("index descendants",&e);false});
+                        let compare_descendants=descendants && !std::fs::metadata(&path).is_ok_and(|m|m.is_dir());
                         supervisor::apply_single_change(&session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress,path.clone(),kind);
                         supervisor::mark_activity(&stats);progress.clear();
-                        if descendants {let range=OwnedRange {root:root_key(&path),exclusions:vec![]};
+                        if compare_descendants {let range=OwnedRange {root:root_key(&path),exclusions:vec![]};
                             compare(&mut list,session,&params,&own,&range,CompareReason::FolderChanged,&writer,&io,&cancel,&stats,&progress,&request);}
                     },
                     Event::FolderChange {path,kind,range}=>{
@@ -230,6 +234,10 @@ pub(crate) fn run_session(
                             finish_initial(&stats,&params,outcome,started);
                         }
                     },
+                    Event::CompareRange(range)=>{
+                        let quiet = ProgressReporter::new();
+                        compare(&mut list,session,params,&own,&range,CompareReason::Partial,writer,io,cancel,stats,&quiet,request);
+                    },
                     Event::WalkStarted(range)=>{
                         let beginning=!stats.lock().unwrap().in_full_scan;
                         if beginning {started=Instant::now();walk_result=FullScanOutcome::Complete;books_scanned=0;}
@@ -243,11 +251,9 @@ pub(crate) fn run_session(
                         if let Some(finish)=finish {
                             supervisor::reflect_derived_text(session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress);
                             if cancel.load(Ordering::Relaxed) {walk_result=FullScanOutcome::Stopped;}
-                            if finish.full {
-                                if walk_result==FullScanOutcome::Complete && finish.outcome==WalkOutcome::Complete && !mark_complete(&session,&params,&own,&writer) {walk_result=FullScanOutcome::Failed;}
-                                let mut s=stats.lock().unwrap();s.last_scan_total_scanned=finish.total_scanned+books_scanned;s.last_scan_diag=finish.diag;drop(s);
-                                finish_initial(&stats,&params,walk_result,started);
-                            } else {stats.lock().unwrap().in_full_scan=false;}
+                            if walk_result==FullScanOutcome::Complete && finish.outcome==WalkOutcome::Complete && !mark_complete(&session,&params,&own,&writer) {walk_result=FullScanOutcome::Failed;}
+                            let mut s=stats.lock().unwrap();s.last_scan_total_scanned=finish.total_scanned+books_scanned;s.last_scan_diag=finish.diag;drop(s);
+                            finish_initial(&stats,&params,walk_result,started);
                         }
                     },
                 }
@@ -328,6 +334,8 @@ fn compare(
 ) -> (FullScanOutcome, usize) {
     let _clear = ClearProgress(progress);
     #[cfg(test)]
+    COMPARISON_COUNT.with(|n| n.set(n.get() + 1));
+    #[cfg(test)]
     supervisor::test_before_compare();
     session.reopen_derived_text_connections();
     let mut books_scanned = 0;
@@ -346,7 +354,7 @@ fn compare(
         let list = cache
             .get()
             .map_err(crate::index_list_compare::CompareError::Inventory)?;
-        let mut books = if walked.is_some() || skipped_initial {
+        let mut books = if walked.is_some() || skipped_initial || reason == CompareReason::Partial {
             crate::index_book_candidates::collect(
                 list,
                 session.meta_db,
@@ -401,7 +409,7 @@ fn compare(
                 list_place: &session.list_place,
                 gate: session.activity_gate,
                 captions: session.caption_db(),
-                keep_existing_books: skipped_initial || session.caption_db().is_none(),
+                keep_existing_books: skipped_initial || session.caption_reader_failed(),
                 observed_books: Some(&books.eligible),
                 cancel,
             },
@@ -636,7 +644,6 @@ mod tests {
                 range: own.clone(),
             }],
             vec![],
-            crate::file_list_scan::WalkExtent::Partial,
         )
         .unwrap();
         scan.step(
@@ -735,7 +742,6 @@ mod tests {
                 outcome: WalkOutcome::Complete,
                 total_scanned: 0,
                 diag: Default::default(),
-                full: true,
             }),
         })
         .unwrap();
@@ -856,7 +862,6 @@ mod tests {
                             outcome: WalkOutcome::Cancelled,
                             total_scanned: 0,
                             diag: Default::default(),
-                            full: true,
                         }),
                     },
                 ],
@@ -945,7 +950,6 @@ mod tests {
                 },
             }],
             vec![],
-            crate::file_list_scan::WalkExtent::Partial,
         )
         .unwrap();
         while !scan.is_finished() {
@@ -956,6 +960,20 @@ mod tests {
             )
             .unwrap();
         }
+        // An existing physical image missing only from the inventory also needs ingestion.
+        let index_only = root.join("index-only.png");
+        image::RgbImage::new(1, 1).save(&index_only).unwrap();
+        stores
+            .meta
+            .upsert_meta_ok(
+                &crate::search_index_db::normalize_path(&index_only),
+                p.favorite_id,
+                &root,
+                crate::fts_index::IndexKind::Image,
+                0,
+                0,
+            )
+            .unwrap();
         let mut session = IngestSession::new_with_derived_text_paths(
             p.favorite_id,
             root.clone(),
@@ -971,7 +989,7 @@ mod tests {
         let observer = std::thread::spawn(move || {
             ready.recv_timeout(Duration::from_secs(10)).unwrap();
             let eta = observed.snapshot_eta().unwrap();
-            assert_eq!((eta.current, eta.total), (2, 2));
+            assert_eq!((eta.current, eta.total), (3, 3));
             release.send(()).unwrap();
         });
         let own = OwnedRange {
@@ -997,7 +1015,7 @@ mod tests {
         observer.join().unwrap();
         assert_eq!(outcome, FullScanOutcome::Complete);
         assert_eq!(books, 1);
-        assert_eq!(stats.lock().unwrap().ingested_ok, 2);
+        assert_eq!(stats.lock().unwrap().ingested_ok, 3);
         assert!(progress.snapshot_eta().is_none());
     }
 
@@ -1052,7 +1070,6 @@ mod tests {
                         outcome: WalkOutcome::Complete,
                         total_scanned: 0,
                         diag: Default::default(),
-                        full: true,
                     }),
                 },
             ],
@@ -1067,6 +1084,226 @@ mod tests {
             stores.meta.get(&key).unwrap().unwrap().kind,
             crate::fts_index::IndexKind::Folder
         );
+    }
+
+    #[test]
+    fn absent_caption_database_removes_old_books_but_unreadable_database_preserves_them() {
+        for unreadable in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("photos");
+            std::fs::create_dir(&root).unwrap();
+            let book = root.join("old.zip");
+            std::fs::write(&book, b"zip").unwrap();
+            let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+            let p = params(&root);
+            if unreadable {
+                std::fs::create_dir(
+                    stores
+                        .derived_text_paths
+                        .path(crate::derived_text::DerivedTextKind::Caption),
+                )
+                .unwrap();
+            }
+            let key = crate::search_index_db::normalize_path(&book);
+            stores
+                .meta
+                .upsert_meta_ok(
+                    &key,
+                    p.favorite_id,
+                    &root,
+                    crate::fts_index::IndexKind::Zip,
+                    1,
+                    1,
+                )
+                .unwrap();
+            let mut session = IngestSession::new_with_derived_text_paths(
+                p.favorite_id,
+                root.clone(),
+                &stores.meta,
+                &stores.fts,
+                stores.derived_text_paths.clone(),
+            );
+            let own = OwnedRange {
+                root: root_key(&root),
+                exclusions: vec![],
+            };
+            let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(|_| {});
+            compare(
+                &mut ListConnection::new(t.path().join("list.db")),
+                &mut session,
+                &p,
+                &own,
+                &own,
+                CompareReason::OriginFinished(WalkOutcome::Complete),
+                &stores.writer,
+                &stores.io,
+                &AtomicBool::new(false),
+                &Mutex::new(SupervisorStats::default()),
+                &ProgressReporter::new(),
+                &request,
+            );
+            assert_eq!(stores.meta.get(&key).unwrap().is_some(), unreadable);
+            stores
+                .meta
+                .upsert_meta_ok(
+                    &key,
+                    p.favorite_id,
+                    &root,
+                    crate::fts_index::IndexKind::Zip,
+                    1,
+                    1,
+                )
+                .unwrap();
+            run_fixture_events(
+                &stores,
+                &p,
+                vec![Event::Change {
+                    path: book,
+                    kind: ChangeKind::Upsert,
+                }],
+                &Mutex::new(SupervisorStats {
+                    initial_scan_done: true,
+                    ..Default::default()
+                }),
+            );
+            assert_eq!(stores.meta.get(&key).unwrap().is_some(), unreadable);
+        }
+    }
+
+    #[test]
+    fn timestamp_only_directory_change_does_not_compare_but_file_replacement_does() {
+        for replacement in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("photos");
+            let folder = root.join("folder.txt");
+            std::fs::create_dir_all(&folder).unwrap();
+            let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+            let p = params(&root);
+            let child = crate::search_index_db::normalize_path(&folder.join("old.jpg"));
+            stores
+                .meta
+                .upsert_meta_ok(
+                    &child,
+                    p.favorite_id,
+                    &root,
+                    crate::fts_index::IndexKind::Image,
+                    1,
+                    1,
+                )
+                .unwrap();
+            if replacement {
+                std::fs::remove_dir(&folder).unwrap();
+                std::fs::write(&folder, b"sidecar").unwrap();
+            }
+            let stats = Mutex::new(SupervisorStats {
+                initial_scan_done: true,
+                ..Default::default()
+            });
+            COMPARISON_COUNT.with(|n| n.set(0));
+            run_fixture_events(
+                &stores,
+                &p,
+                vec![Event::Change {
+                    path: folder,
+                    kind: ChangeKind::Upsert,
+                }],
+                &stats,
+            );
+            assert_eq!(COMPARISON_COUNT.with(|n| n.get()), usize::from(replacement));
+            assert_eq!(stores.meta.get(&child).unwrap().is_some(), !replacement);
+        }
+    }
+
+    #[test]
+    fn partial_after_completed_full_keeps_all_full_statistics_and_marker_even_after_failure() {
+        for failed in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("photos");
+            let partial = root.join("new");
+            std::fs::create_dir_all(&partial).unwrap();
+            let image = partial.join("a.png");
+            image::RgbImage::new(1, 1).save(&image).unwrap();
+            let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+            let p = params(&root);
+            let own = OwnedRange {
+                root: root_key(&root),
+                exclusions: vec![],
+            };
+            let fingerprint = fingerprint(&p);
+            if !failed {
+                stores
+                    .meta
+                    .mark_scanned_once(&own.root, &fingerprint)
+                    .unwrap();
+            }
+            let before = SupervisorStats {
+                initial_scan_done: true,
+                last_full_outcome: Some(if failed {
+                    FullScanOutcome::Failed
+                } else {
+                    FullScanOutcome::Complete
+                }),
+                last_scan_total_scanned: 17,
+                last_scan_duration_ms: Some(42),
+                last_scan_diag: crate::search_walker::ScanDiag {
+                    read_dir_errors: 3,
+                    ..Default::default()
+                },
+                ingested_ok: 4,
+                ..Default::default()
+            };
+            let stats = Mutex::new(before.clone());
+            let list = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
+            let mut scan = crate::file_list_scan::ScanSession::begin(
+                &list,
+                &root,
+                vec![crate::file_list_places::WalkRoot {
+                    place: own.root.clone(),
+                    path: partial.clone(),
+                    range: OwnedRange {
+                        root: root_key(&partial),
+                        exclusions: vec![],
+                    },
+                }],
+                vec![],
+            )
+            .unwrap();
+            while !scan.is_finished() {
+                scan.step(
+                    &crate::search_walker::FsWalkerIo,
+                    &stores.io,
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+            }
+            run_fixture_events(
+                &stores,
+                &p,
+                vec![Event::CompareRange(OwnedRange {
+                    root: root_key(&partial),
+                    exclusions: vec![],
+                })],
+                &stats,
+            );
+            let after = stats.lock().unwrap();
+            assert!(!after.in_full_scan);
+            assert_eq!(after.last_full_outcome, before.last_full_outcome);
+            assert_eq!(after.last_scan_total_scanned, 17);
+            assert_eq!(after.last_scan_duration_ms, Some(42));
+            assert_eq!(after.last_scan_diag.read_dir_errors, 3);
+            assert_eq!(after.ingested_ok, 5);
+            assert_eq!(
+                stores.meta.scanned_once(&own.root).unwrap().as_deref(),
+                (!failed).then_some(fingerprint.as_str())
+            );
+            assert!(
+                stores
+                    .meta
+                    .get(&crate::search_index_db::normalize_path(&image))
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 
     #[test]

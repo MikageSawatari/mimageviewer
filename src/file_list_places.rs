@@ -101,7 +101,11 @@ fn between_has_link(outer: &str, inner: &Path, is_link: &impl Fn(&Path) -> bool)
         if key == outer || !contains(outer, &key) {
             break;
         }
-        if is_link(path) {
+        if path
+            .file_name()
+            .is_some_and(crate::file_list_eligibility::is_excluded_name)
+            || is_link(path)
+        {
             return true;
         }
         current = path.parent();
@@ -394,16 +398,6 @@ pub(crate) fn route_change(
     directory: bool,
 ) -> ChangeRecipients {
     let key = root_key(path);
-    // A strict ancestor of a registered root is a directory by containment
-    // alone, including events forwarded by a watch-only place without stat.
-    let ancestor = |root: &str| key != root && contains(&key, root);
-    let directory = directory
-        || ownership
-            .favorites
-            .values()
-            .any(|owner| owner.effective_metadata && ancestor(&owner.root))
-        || similar.iter().any(|(_, root)| ancestor(&root_key(root)))
-        || places.list.iter().any(|place| ancestor(&place.root));
     let original_root = |id, root: &str| {
         places
             .targets
@@ -536,7 +530,51 @@ mod tests {
         assert_eq!(new.list[0].path, PathBuf::from("D:\\"));
     }
     #[test]
-    fn ancestor_without_directory_flag_routes_to_all_overlapping_registrations() {
+    fn ancestor_timestamp_only_change_does_not_route_to_inner_registrations() {
+        let targets = [
+            target(1, "c:/photos", true, true),
+            target(2, "c:/photos/inner", true, true),
+        ];
+        let places = plan(&targets);
+        let favorites = targets.iter().map(favorite).collect::<Vec<_>>();
+        let ownership = metadata_ownership(&favorites, &[]);
+        let similar = targets
+            .iter()
+            .map(|t| (t.favorite_id, t.path.clone()))
+            .collect::<Vec<_>>();
+        let routes = route_change(&places, &ownership, &similar, Path::new("c:/photos"), false);
+        assert_eq!(routes.metadata.len(), 1);
+        assert_eq!(routes.metadata[0].favorite_id, Uuid::from_u128(1));
+        assert_eq!(routes.similar.len(), 1);
+        assert_eq!(routes.similar[0].favorite_id, Uuid::from_u128(1));
+    }
+    #[test]
+    fn internal_names_between_explicit_roots_split_list_and_watch_places_without_io() {
+        for inner in [
+            "c:/photos/._work/inner",
+            "c:/photos/mimageviewer.meta.miv/inner",
+            "c:/photos/._inner",
+        ] {
+            let targets = [
+                target(1, "c:/photos", true, true),
+                target(2, inner, true, true),
+            ];
+            let places = plan_places(&targets, &[], |_| false);
+            assert_eq!(places.list.len(), 2);
+            assert_eq!(places.watches.len(), 2);
+            assert_eq!(
+                places
+                    .walks
+                    .iter()
+                    .find(|w| w.range.root == inner)
+                    .unwrap()
+                    .place,
+                inner
+            );
+        }
+    }
+    #[test]
+    fn ancestor_directory_changes_route_to_all_overlapping_registrations() {
         let targets = [
             target(1, "c:/photos", true, true),
             target(2, "c:/photos/inner", true, true),
@@ -550,13 +588,12 @@ mod tests {
             .map(|t| (t.favorite_id, t.path.clone()))
             .collect::<Vec<_>>();
         for path in ["c:", "c:/photos"] {
-            let implicit = route_change(&places, &ownership, &similar, Path::new(path), false);
             let explicit = route_change(&places, &ownership, &similar, Path::new(path), true);
-            assert_eq!(implicit, explicit);
-            assert!(implicit.notify_list);
-            assert!(implicit.metadata.len() >= 2);
-            assert!(implicit.similar.len() >= 2);
-            assert!(implicit.similar.iter().all(|d| {
+
+            assert!(explicit.notify_list);
+            assert!(explicit.metadata.len() >= 2);
+            assert!(explicit.similar.len() >= 2);
+            assert!(explicit.similar.iter().all(|d| {
                 contains(
                     &root_key(
                         &similar
@@ -579,7 +616,7 @@ mod tests {
             &MetadataOwnership::default(),
             &[(Uuid::from_u128(4), "d:/outer/inner".into())],
             Path::new("d:/outer"),
-            false,
+            true,
         );
         assert_eq!(
             recipients.similar,

@@ -1,6 +1,10 @@
 //! The same name boundary for inventory traversal and every index producer.
 use std::path::{Path, PathBuf};
 
+pub(crate) fn is_excluded_name(name: &std::ffi::OsStr) -> bool {
+    crate::fs_entry::is_internal_app_entry_name(name) || name.to_string_lossy().starts_with("._")
+}
+
 pub(crate) fn is_excluded(place: &Path, path: &Path, common: &[PathBuf]) -> bool {
     if crate::books::path_is_under_any(path, common) {
         return true;
@@ -11,10 +15,9 @@ pub(crate) fn is_excluded(place: &Path, path: &Path, common: &[PathBuf]) -> bool
     ) {
         return false;
     }
-    path.components().skip(place.components().count()).any(|c| {
-        crate::fs_entry::is_internal_app_entry_name(c.as_os_str())
-            || c.as_os_str().to_string_lossy().starts_with("._")
-    })
+    path.components()
+        .skip(place.components().count())
+        .any(|c| is_excluded_name(c.as_os_str()))
 }
 
 #[cfg(test)]

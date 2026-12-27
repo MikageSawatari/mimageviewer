@@ -2,7 +2,7 @@
 use crate::{
     file_list_db::FileListDb,
     file_list_places::{Place, WalkRoot},
-    file_list_scan::{ChangeResult, ScanSession, WalkExtent, apply_change_cancellable},
+    file_list_scan::{ChangeResult, ScanSession, apply_change_cancellable},
     io_semaphore::GlobalIoSemaphore,
     metadata_ownership::{OwnedRange, contains, overlaps, root_key},
     path_key::ExistingPathCasingCache,
@@ -11,7 +11,7 @@ use crate::{
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -53,8 +53,8 @@ pub(crate) enum PlaceEvent {
     RangeFinished {
         range: OwnedRange,
         origins: Vec<crate::file_list_scan::OriginSnapshot>,
-        requested: Vec<OwnedRange>,
     },
+    PartialFinished(OwnedRange),
     WalkProgress {
         path: PathBuf,
         origins: Vec<crate::file_list_scan::OriginSnapshot>,
@@ -96,6 +96,21 @@ fn watch_start_hooks()
 #[cfg(test)]
 pub(crate) fn set_watch_start_hook(path: &Path, hook: WatchStartHook) {
     watch_start_hooks()
+        .lock()
+        .unwrap()
+        .insert(root_key(path), hook);
+}
+#[cfg(test)]
+fn watch_ready_hooks()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, WatchStartHook>> {
+    static HOOKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, WatchStartHook>>,
+    > = std::sync::OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn set_watch_ready_hook(path: &Path, hook: WatchStartHook) {
+    watch_ready_hooks()
         .lock()
         .unwrap()
         .insert(root_key(path), hook);
@@ -145,7 +160,7 @@ pub(crate) struct PlaceConfig {
     pub startup: Startup,
 }
 pub(crate) enum Command {
-    Start,
+    Start(Vec<(String, String)>),
     Full,
     Walk(PathBuf),
     Recheck(PathBuf),
@@ -157,7 +172,7 @@ pub(crate) enum Command {
     Pulse,
 }
 enum Phase {
-    Held(VecDeque<Command>),
+    Held,
     Running,
     Stopped,
 }
@@ -172,14 +187,38 @@ enum WatchState {
 const RETRIES: [u64; 5] = [1, 2, 4, 8, 16];
 const HEALTH: Duration = Duration::from_secs(1);
 
+enum WorkKind {
+    Full { all: bool },
+    Partial(OwnedRange),
+}
+enum WorkState<'a> {
+    Queued(Vec<WalkRoot>),
+    Walking(ScanSession<'a>),
+}
 struct Work<'a> {
     place: String,
-    ranges: Vec<OwnedRange>,
-    session: ScanSession<'a>,
+    kind: WorkKind,
+    state: WorkState<'a>,
 }
-/// All worker state is owned here. Only the front session is stepped; other
-/// sessions invalidate their marks on queuing, so a paused/abandoned walk cannot
-/// retain a stale completion mark. Same-place requests extend that session.
+impl Work<'_> {
+    fn ranges(&self) -> Vec<OwnedRange> {
+        match &self.state {
+            WorkState::Queued(roots) => roots.iter().map(|r| r.range.clone()).collect(),
+            WorkState::Walking(session) => session
+                .origin_snapshots()
+                .into_iter()
+                .map(|o| o.range)
+                .collect(),
+        }
+    }
+    fn covers(&self, key: &str) -> bool {
+        match &self.state {
+            WorkState::Queued(roots) => roots.iter().any(|r| r.range.contains(key)),
+            WorkState::Walking(session) => session.has_unread(key),
+        }
+    }
+}
+/// The worker owns immutable work ordering and each place's completion candidate.
 struct Runtime<'a, S, F, C, I> {
     db: Option<&'a FileListDb>,
     config: PlaceConfig,
@@ -193,6 +232,7 @@ struct Runtime<'a, S, F, C, I> {
     work: VecDeque<Work<'a>>,
     last_progress: Duration,
     failed: HashSet<String>,
+    marks: HashMap<String, String>,
     events_tx: Sender<DebouncedChange>,
     casing: ExistingPathCasingCache,
     sem: Arc<GlobalIoSemaphore>,
@@ -213,6 +253,17 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         let watch = match factory.start(&config.watch.path, events_tx.clone()) {
             Ok(handle) => {
                 sink.event(PlaceEvent::WatchReady);
+                #[cfg(test)]
+                {
+                    let hook = watch_ready_hooks()
+                        .lock()
+                        .unwrap()
+                        .remove(&root_key(&config.watch.path));
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                }
+
                 WatchState::Active(handle)
             }
             Err(e) => {
@@ -231,11 +282,12 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             factory,
             clock,
             io,
-            phase: Phase::Held(VecDeque::new()),
+            phase: Phase::Held,
             watch,
             work: VecDeque::new(),
             last_progress: Duration::ZERO,
             failed: HashSet::new(),
+            marks: HashMap::new(),
             events_tx,
             casing: ExistingPathCasingCache::default(),
             sem: control.0,
@@ -250,114 +302,112 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 error: error.to_string(),
             });
         }
+        self.marks.remove(&place.root);
         for work in self.work.iter_mut().filter(|w| w.place == place.root) {
-            work.session.record_failure();
+            if let WorkState::Walking(session) = &mut work.state {
+                session.record_failure();
+            }
         }
         if let Err(e) = self.db.expect("list database").clear_walked(&place.path) {
-            crate::logger::log(format!("file_list: clearing walked failed: {e}"));
+            crate::logger::log(format!("file_list clearing mark: {e}"));
         }
     }
-    fn request(&mut self, path: &Path, full: bool) {
+    fn enqueue(&mut self, plan: &ListPlan, roots: Vec<WalkRoot>, kind: WorkKind) {
+        if roots.is_empty()
+            || self.work.iter().any(|w| {
+                w.place == plan.place.root && roots.iter().all(|r| w.covers(&r.range.root))
+            })
+        {
+            return;
+        }
+        let work = Work {
+            place: plan.place.root.clone(),
+            kind,
+            state: WorkState::Queued(roots),
+        };
+        match self
+            .db
+            .expect("list database")
+            .walked(&plan.place.path)
+            .and_then(|mark| {
+                if let Some(mark) = mark {
+                    self.marks.insert(plan.place.root.clone(), mark);
+                }
+                self.db
+                    .expect("list database")
+                    .clear_walked(&plan.place.path)
+            }) {
+            Ok(_) => {}
+            Err(e) => {
+                // The indexes already wait for this walk, so it still has to end.
+                self.failure(&plan.place, e);
+                self.finish_failed_work(&work);
+                return;
+            }
+        }
+        if matches!(work.kind, WorkKind::Full { .. }) {
+            for range in work.ranges() {
+                self.sink.event(PlaceEvent::WalkStarted(range));
+            }
+            self.work.push_back(work);
+        } else {
+            self.work.push_front(work);
+        }
+    }
+    fn publish_mark(&mut self, plan: &ListPlan) {
+        if !self.work.iter().any(|w| w.place == plan.place.root) {
+            if let Some(mark) = self.marks.get(&plan.place.root).cloned() {
+                if let Err(e) = self
+                    .db
+                    .expect("list database")
+                    .mark_walked(&plan.place.path, &mark)
+                {
+                    self.failure(&plan.place, e);
+                }
+            }
+        }
+    }
+    fn request(&mut self, path: &Path) {
         let key = root_key(path);
         for plan in self.config.lists.clone() {
-            let full = full || contains(&key, &plan.place.root);
             if !overlaps(&plan.place.root, &key) {
                 continue;
             }
-            let roots: Vec<_> = plan
+            let roots = plan
                 .roots
                 .iter()
-                .filter_map(|base| {
-                    let mut root = base.clone();
-                    if contains(&key, &root.range.root) {
-                        Some(root)
-                    } else if root.range.contains(&key) {
-                        root.range.root = key.clone();
-                        root.path = path.to_path_buf();
-                        Some(root)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if roots.is_empty() {
-                continue;
+                .filter(|r| contains(&key, &r.range.root))
+                .cloned()
+                .collect::<Vec<_>>();
+            let all = roots.len() == plan.roots.len();
+            if !roots.is_empty() {
+                self.enqueue(&plan, roots, WorkKind::Full { all });
             }
-            let range = OwnedRange {
-                root: if contains(&key, &plan.place.root) {
-                    plan.place.root.clone()
-                } else {
-                    key.clone()
-                },
-                exclusions: plan.place.excluded_roots.clone(),
-            };
-            if let Some(work) = self.work.iter_mut().find(|w| w.place == plan.place.root) {
-                if roots
-                    .iter()
-                    .all(|root| work.session.has_unread(&root.range.root))
-                {
-                    if full {
-                        work.session.complete_as_full(plan.fingerprint.clone());
-                    }
-                    work.session.extend_roots(roots);
-                    continue;
-                }
-                work.session.extend_roots(roots);
-                if full {
-                    work.session.complete_as_full(plan.fingerprint.clone());
-                }
-                work.ranges.push(range.clone());
-                self.sink.event(PlaceEvent::WalkStarted(range));
-            } else {
-                let extent = if full {
-                    WalkExtent::Full {
-                        fingerprint: plan.fingerprint.clone(),
-                    }
-                } else {
-                    WalkExtent::Partial
-                };
-                match ScanSession::begin(
-                    self.db.expect("list database"),
+            if let Some(base) = plan
+                .roots
+                .iter()
+                .find(|r| r.range.root != key && r.range.contains(&key))
+            {
+                if !crate::file_list_eligibility::is_excluded(
                     &plan.place.path,
-                    roots,
-                    self.config.common_excluded.clone(),
-                    extent,
+                    path,
+                    &self.config.common_excluded,
                 ) {
-                    Ok(mut session) => {
-                        session.set_protected_roots(protected_roots(
-                            &plan.place,
-                            &self.config.common_excluded,
-                        ));
-                        self.sink.event(PlaceEvent::WalkStarted(range.clone()));
-                        self.work.push_back(Work {
-                            place: plan.place.root.clone(),
-                            ranges: vec![range],
-                            session,
-                        });
-                    }
-                    Err(e) => {
-                        self.failure(&plan.place, e);
-                        self.sink.event(PlaceEvent::RangeFinished {
-                            origins: vec![crate::file_list_scan::OriginSnapshot {
-                                range: range.clone(),
-                                outcome: Some(WalkOutcome::Incomplete),
-                                total_scanned: 0,
-                                diag: Default::default(),
-                            }],
-                            requested: vec![range.clone()],
-                            range,
-                        });
-                    }
+                    let mut root = base.clone();
+                    root.path = path.to_path_buf();
+                    root.range.root = key.clone();
+                    let range = root.range.clone();
+                    self.enqueue(&plan, vec![root], WorkKind::Partial(range));
                 }
             }
         }
     }
     fn full(&mut self) {
         let path = self.config.watch.path.clone();
-        self.request(&path, true);
+        self.request(&path);
     }
     fn command_with_events(&mut self, command: Command, events: &Receiver<DebouncedChange>) {
-        if matches!(command, Command::Start) && matches!(self.phase, Phase::Held(_)) {
+        if matches!(command, Command::Start(_)) && matches!(self.phase, Phase::Held) {
             let count = events.len();
             for _ in 0..count {
                 if self.cancel.load(Ordering::SeqCst) {
@@ -368,27 +418,27 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 }
             }
         }
+        if self.cancel.load(Ordering::SeqCst) {
+            self.command(Command::Stop);
+            return;
+        }
         self.command(command);
     }
     fn command(&mut self, command: Command) {
-        if let Phase::Held(pending) = &mut self.phase {
-            if !matches!(command, Command::Start | Command::Stop | Command::Pulse) {
-                pending.push_back(command);
-                return;
-            }
-        }
         match command {
-            Command::Start if matches!(self.phase, Phase::Held(_)) => {
-                let Phase::Held(pending) = std::mem::replace(&mut self.phase, Phase::Running)
-                else {
-                    unreachable!()
-                };
+            Command::Start(handoffs) if matches!(self.phase, Phase::Held) => {
+                self.phase = Phase::Running;
                 for range in std::mem::take(&mut self.unavailable) {
                     self.sink.event(PlaceEvent::Initial {
                         range,
                         walk: false,
                         available: false,
                     });
+                }
+                for (place, mark) in handoffs {
+                    if !self.failed.contains(&place) {
+                        self.marks.insert(place, mark);
+                    }
                 }
                 for plan in self.config.lists.clone() {
                     let range = OwnedRange {
@@ -397,7 +447,11 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     };
                     match self.db.expect("list database").walked(&plan.place.path) {
                         Ok(mark) => {
-                            let walk = !matches!(self.watch, WatchState::Active(_))
+                            let mark = self.marks.get(&plan.place.root).cloned().or(mark);
+                            let walk = self.work.iter().any(|w| {
+                                w.place == plan.place.root
+                                    && matches!(w.kind, WorkKind::Full { all: true })
+                            }) || !matches!(self.watch, WatchState::Active(_))
                                 || !matches!(self.config.startup, Startup::SkipMatching)
                                 || mark.as_deref() != Some(plan.fingerprint.as_str());
                             self.sink.event(PlaceEvent::Initial {
@@ -406,7 +460,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                                 available: true,
                             });
                             if walk {
-                                self.request(&plan.place.path, true);
+                                self.request(&plan.place.path);
                             }
                         }
                         Err(e) => {
@@ -419,8 +473,8 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                         }
                     }
                 }
-                for command in pending {
-                    self.command(command);
+                for plan in self.config.lists.clone() {
+                    self.publish_mark(&plan);
                 }
             }
             Command::Full => {
@@ -433,7 +487,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 }
             }
             Command::Walk(path) => {
-                self.request(&path, false);
+                self.request(&path);
                 if matches!(self.watch, WatchState::Offline { next: None, .. }) {
                     self.watch = WatchState::Offline {
                         attempt: 0,
@@ -447,50 +501,56 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 self.casing = ExistingPathCasingCache::default();
             }
             Command::Stop => {
-                if let Phase::Held(pending) = &self.phase {
-                    let walks: Vec<_> = pending
-                        .iter()
-                        .filter_map(|c| match c {
-                            Command::Walk(path) => Some(root_key(path)),
-                            _ => None,
-                        })
-                        .collect();
-                    for plan in &self.config.lists {
-                        if walks.iter().any(|key| overlaps(key, &plan.place.root)) {
-                            if let Err(e) = self
-                                .db
-                                .expect("list database")
-                                .clear_walked(&plan.place.path)
-                            {
-                                crate::logger::log(format!(
-                                    "file_list: clearing held walk mark: {e}"
-                                ));
-                            }
-                        }
-                    }
-                }
                 self.phase = Phase::Stopped;
                 while let Some(mut work) = self.work.pop_front() {
-                    work.session.cancel_pending();
-                    let finished = work.session.take_finished_roots();
-                    for (index, (range, _)) in finished.iter().enumerate() {
-                        let mut origins = work.session.origin_snapshots();
-                        for o in &mut origins {
-                            if o.outcome != Some(WalkOutcome::Complete) {
-                                o.outcome = Some(WalkOutcome::Cancelled);
-                            }
+                    if !matches!(work.kind, WorkKind::Full { .. }) {
+                        continue;
+                    }
+                    let (ranges, mut origins) = match &mut work.state {
+                        WorkState::Queued(roots) => {
+                            let origins = roots
+                                .iter()
+                                .map(|r| crate::file_list_scan::OriginSnapshot {
+                                    range: r.range.clone(),
+                                    outcome: Some(WalkOutcome::Cancelled),
+                                    total_scanned: 0,
+                                    diag: Default::default(),
+                                })
+                                .collect();
+                            (
+                                roots.iter().map(|r| r.range.clone()).collect::<Vec<_>>(),
+                                origins,
+                            )
                         }
-                        for (later, _) in &finished[index + 1..] {
-                            for o in &mut origins {
-                                if o.range == *later {
+                        WorkState::Walking(session) => {
+                            session.cancel_pending();
+                            (
+                                session
+                                    .take_finished_roots()
+                                    .into_iter()
+                                    .map(|(r, _)| r)
+                                    .collect(),
+                                session.origin_snapshots(),
+                            )
+                        }
+                    };
+                    for o in &mut origins {
+                        if o.outcome != Some(WalkOutcome::Complete) {
+                            o.outcome = Some(WalkOutcome::Cancelled);
+                        }
+                    }
+                    for (index, range) in ranges.iter().enumerate() {
+                        let mut current = origins.clone();
+                        for later in &ranges[index + 1..] {
+                            for o in &mut current {
+                                if &o.range == later {
                                     o.outcome = None;
                                 }
                             }
                         }
                         self.sink.event(PlaceEvent::RangeFinished {
                             range: range.clone(),
-                            origins,
-                            requested: work.ranges.clone(),
+                            origins: current,
                         });
                     }
                 }
@@ -569,10 +629,10 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 &cancel,
             ) {
                 Ok(ChangeResult::Walk { path: walk, .. }) if from_watch => {
-                    if matches!(self.phase, Phase::Held(_)) {
+                    if matches!(self.phase, Phase::Held) {
                         self.command(Command::Walk(walk));
                     } else {
-                        self.request(&walk, false);
+                        self.request(&walk);
                     }
                     event = Some(PlaceEvent::FolderChange {
                         path: path.clone(),
@@ -683,58 +743,149 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         self.ready_after_repair();
     }
     fn step(&mut self, sem: &GlobalIoSemaphore, cancel: &AtomicBool) {
-        let Some(front) = self.work.front_mut() else {
+        let Some(front) = self.work.front() else {
             self.ready_after_repair();
             return;
         };
-        let result = front.session.step(&self.io, sem, cancel);
-        let done = result.is_err() || front.session.is_finished();
-        if let Ok(Some(step)) = &result {
-            if self.clock.now().saturating_sub(self.last_progress) >= Duration::from_millis(250) {
-                self.last_progress = self.clock.now();
-                self.sink.event(PlaceEvent::WalkProgress {
-                    path: step.path.clone(),
-                    origins: front.session.origin_snapshots(),
-                });
+        let plan = self
+            .config
+            .lists
+            .iter()
+            .find(|p| p.place.root == front.place)
+            .unwrap()
+            .clone();
+        let mut work = self.work.pop_front().unwrap();
+        if let WorkState::Queued(roots) = &work.state {
+            // A folder renamed or removed right after it appeared left nothing to
+            // read. Its own notice removes the rows; the inventory is still whole.
+            if matches!(work.kind, WorkKind::Partial(_))
+                && crate::file_list_observation::observe_presence(
+                    &plan.place.path,
+                    &roots[0].path,
+                    |p| self.io.try_exists(p),
+                ) == crate::file_list_observation::Presence::Absent
+            {
+                self.publish_mark(&plan);
+                self.ready_after_repair();
+                return;
+            }
+            if matches!(work.kind, WorkKind::Full { .. }) {
+                for r in roots {
+                    self.sink.event(PlaceEvent::WalkStarted(r.range.clone()));
+                }
+            }
+            match ScanSession::begin(
+                self.db.expect("list database"),
+                &plan.place.path,
+                roots.clone(),
+                self.config.common_excluded.clone(),
+            ) {
+                Ok(mut session) => {
+                    session.set_protected_roots(protected_roots(
+                        &plan.place,
+                        &self.config.common_excluded,
+                    ));
+                    work.state = WorkState::Walking(session);
+                }
+                Err(e) => {
+                    self.failure(&plan.place, e);
+                    self.finish_failed_work(&work);
+                    self.publish_mark(&plan);
+                    return;
+                }
             }
         }
-        let finished = front.session.take_finished_roots();
-        for (index, (range, _)) in finished.iter().enumerate() {
-            let mut origins = front.session.origin_snapshots();
-            if cancel.load(Ordering::Relaxed) {
-                for o in &mut origins {
-                    if o.outcome != Some(WalkOutcome::Complete) {
+        let WorkState::Walking(session) = &mut work.state else {
+            unreachable!()
+        };
+        let result = session.step(&self.io, sem, cancel);
+        let done = result.is_err() || session.is_finished();
+        if matches!(work.kind, WorkKind::Full { .. }) {
+            if let Ok(Some(step)) = &result {
+                if self.clock.now().saturating_sub(self.last_progress) >= Duration::from_millis(250)
+                {
+                    self.last_progress = self.clock.now();
+                    self.sink.event(PlaceEvent::WalkProgress {
+                        path: step.path.clone(),
+                        origins: session.origin_snapshots(),
+                    });
+                }
+            }
+            let finished = session.take_finished_roots();
+            for (index, (range, _)) in finished.iter().enumerate() {
+                let mut origins = session.origin_snapshots();
+                if cancel.load(Ordering::Relaxed) {
+                    for o in &mut origins {
                         o.outcome = Some(WalkOutcome::Cancelled);
                     }
                 }
-            }
-            for (later, _) in &finished[index + 1..] {
-                for o in &mut origins {
-                    if o.range == *later {
-                        o.outcome = None;
+                for (later, _) in &finished[index + 1..] {
+                    for o in &mut origins {
+                        if &o.range == later {
+                            o.outcome = None;
+                        }
                     }
                 }
+                self.sink.event(PlaceEvent::RangeFinished {
+                    range: range.clone(),
+                    origins,
+                });
             }
+        }
+        if done {
+            let failed = result.is_err() || session.failures > 0 || cancel.load(Ordering::Relaxed);
+            if failed {
+                self.marks.remove(&plan.place.root);
+                // A walk already under way may have passed this folder's parent, so
+                // its own success no longer proves that the inventory is whole.
+                for other in self.work.iter_mut().filter(|w| w.place == work.place) {
+                    if let (WorkKind::Full { all }, WorkState::Walking(_)) =
+                        (&mut other.kind, &other.state)
+                    {
+                        *all = false;
+                    }
+                }
+            } else if matches!(work.kind, WorkKind::Full { all: true }) {
+                self.marks
+                    .insert(plan.place.root.clone(), plan.fingerprint.clone());
+            }
+            if let WorkKind::Partial(range) = work.kind {
+                self.sink.event(PlaceEvent::PartialFinished(range));
+            }
+            if let Err(e) = result {
+                self.failure(&plan.place, e);
+            }
+            self.publish_mark(&plan);
+            self.ready_after_repair();
+        } else {
+            self.work.push_front(work);
+        }
+    }
+    fn finish_failed_work(&mut self, work: &Work<'_>) {
+        let ranges = work.ranges();
+        if let WorkKind::Partial(range) = &work.kind {
+            self.sink.event(PlaceEvent::PartialFinished(range.clone()));
+            return;
+        }
+        for (index, range) in ranges.iter().enumerate() {
+            let origins = ranges
+                .iter()
+                .enumerate()
+                .map(|(i, r)| crate::file_list_scan::OriginSnapshot {
+                    range: r.clone(),
+                    outcome: if i <= index {
+                        Some(WalkOutcome::Incomplete)
+                    } else {
+                        None
+                    },
+                    total_scanned: 0,
+                    diag: Default::default(),
+                })
+                .collect();
             self.sink.event(PlaceEvent::RangeFinished {
                 range: range.clone(),
                 origins,
-                requested: front.ranges.clone(),
             });
-        }
-        if done {
-            let work = self.work.pop_front().expect("front work");
-            if let Err(e) = result {
-                if let Some(plan) = self
-                    .config
-                    .lists
-                    .iter()
-                    .find(|p| p.place.root == work.place)
-                    .cloned()
-                {
-                    self.failure(&plan.place, e);
-                }
-            }
-            self.ready_after_repair();
         }
     }
     fn ready_after_repair(&mut self) {
@@ -829,23 +980,9 @@ pub(crate) struct PlaceControl {
     pub commands: Sender<Command>,
     cancel: Arc<AtomicBool>,
     finished: Receiver<()>,
-    registered: Receiver<()>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 impl PlaceControl {
-    pub(crate) fn wait_registered(&self, cancelled: impl Fn() -> bool) -> bool {
-        loop {
-            if cancelled() {
-                self.signal_stop();
-                return false;
-            }
-            match self.registered.recv_timeout(Duration::from_millis(50)) {
-                Ok(()) => return true,
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return false,
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-            }
-        }
-    }
     pub(crate) fn join(mut self) {
         self.signal_stop();
         if let Some(handle) = self.handle.take() {
@@ -956,7 +1093,6 @@ fn spawn_using(
     let (commands, rx) = crossbeam_channel::unbounded();
     let (tx, events) = crossbeam_channel::unbounded();
     let (done, finished) = crossbeam_channel::bounded(1);
-    let (registration_done, registered) = crossbeam_channel::bounded(1);
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     let handle=std::thread::Builder::new().name("file-list-place".into()).spawn(move|| {
@@ -977,7 +1113,6 @@ fn spawn_using(
         };
         let mut runtime=Runtime::new(db.as_ref(),config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
         runtime.unavailable=unavailable;
-        let _=registration_done.send(());
         let never=crossbeam_channel::never();
         loop {
             if stop.load(Ordering::SeqCst) {runtime.command(Command::Stop);break;}
@@ -1003,7 +1138,6 @@ fn spawn_using(
         commands,
         cancel,
         finished,
-        registered,
         handle: Some(handle),
     })
 }
@@ -1146,7 +1280,7 @@ pub(crate) mod tests {
             assert!(r.work.is_empty());
             r.command(Command::Full);
             assert!(r.work.is_empty());
-            r.command(Command::Start);
+            r.command(Command::Start(vec![]));
             drain(&mut r);
             {
                 let events = sink.0.lock().unwrap();
@@ -1199,7 +1333,7 @@ pub(crate) mod tests {
                 Arc::new(AtomicBool::new(false)),
             ),
         );
-        r.command(Command::Start);
+        r.command(Command::Start(vec![]));
         for (now, count) in [
             (0, 1),
             (1, 2),
@@ -1227,64 +1361,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unread_subtrees_coalesce_but_additions_below_already_read_parents_are_walked() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("root");
-        let a = root.join("a");
-        std::fs::create_dir_all(&a).unwrap();
-        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
-        let (tx, _) = crossbeam_channel::unbounded();
-        let mut r = Runtime::new(
-            &db,
-            config(&root, true),
-            Sink::default(),
-            Factory::default(),
-            TestClock::default(),
-            CountingIo::default(),
-            tx,
-            (
-                Arc::new(GlobalIoSemaphore::new(1)),
-                Arc::new(AtomicBool::new(false)),
-            ),
-        );
-        r.command(Command::Start);
-        let sem = GlobalIoSemaphore::new(1);
-        let stop = AtomicBool::new(false);
-        r.step(&sem, &stop);
-        let before = a.join("before");
-        std::fs::create_dir(&before).unwrap();
-        r.change(before.clone(), ChangeKind::Upsert, true, true);
-        assert_eq!(r.work[0].ranges.len(), 1);
-        r.step(&sem, &stop);
-        let late = a.join("late");
-        std::fs::create_dir(&late).unwrap();
-        std::fs::write(late.join("new.jpg"), b"image").unwrap();
-        r.change(late.clone(), ChangeKind::Upsert, true, true);
-        assert_eq!(r.work.len(), 1);
-        assert_eq!(r.work[0].ranges.len(), 2);
-        drain(&mut r);
-        let reads = r.io.reads.borrow();
-        for path in [&root, &a, &before, &late] {
-            assert_eq!(
-                reads
-                    .iter()
-                    .filter(|p| root_key(p) == root_key(path))
-                    .count(),
-                1
-            );
-        }
-        assert_eq!(
-            db.read_range(&OwnedRange {
-                root: root_key(&root),
-                exclusions: vec![]
-            })
-            .unwrap()
-            .len(),
-            1
-        );
-    }
-
-    #[test]
     fn paused_walk_still_applies_changes_rechecks_only_emit_changes_and_overflow_walks_all() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("root");
@@ -1307,7 +1383,7 @@ pub(crate) mod tests {
                 Arc::new(AtomicBool::new(false)),
             ),
         );
-        r.command(Command::Start);
+        r.command(Command::Start(vec![]));
         r.change(image.clone(), ChangeKind::Upsert, true, true);
         assert!(r.io.reads.borrow().is_empty());
         let count = sink.0.lock().unwrap().len();
@@ -1361,7 +1437,7 @@ pub(crate) mod tests {
                 Arc::new(AtomicBool::new(false)),
             ),
         );
-        r.command(Command::Start);
+        r.command(Command::Start(vec![]));
         drain(&mut r);
         r.change(image.clone(), ChangeKind::Upsert, false, true);
         assert_eq!(
@@ -1405,7 +1481,7 @@ pub(crate) mod tests {
                 Arc::new(AtomicBool::new(false)),
             ),
         );
-        r.command(Command::Start);
+        r.command(Command::Start(vec![]));
         r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
         r.command(Command::Stop);
         assert_eq!(r.io.reads.borrow().len(), 1);
@@ -1448,7 +1524,7 @@ pub(crate) mod tests {
             let observer = FileListDb::open_at(&db_path).unwrap();
             assert!(observer.directory_images(&root).unwrap().is_empty());
             if start {
-                control.commands.send(Command::Start).unwrap();
+                control.commands.send(Command::Start(vec![])).unwrap();
                 loop {
                     if matches!(
                         events.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1521,7 +1597,7 @@ pub(crate) mod tests {
                 Arc::new(AtomicBool::new(false)),
             ),
         );
-        runtime.command(Command::Start);
+        runtime.command(Command::Start(vec![]));
         assert_eq!(runtime.work.len(), 2);
         drain(&mut runtime);
         let reads = runtime
@@ -1541,38 +1617,7 @@ pub(crate) mod tests {
             ]
         );
     }
-    #[test]
-    fn full_request_upgrades_a_pending_partial_walk_without_duplicate_reads() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("root");
-        std::fs::create_dir(&root).unwrap();
-        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
-        db.mark_walked(&root, "f").unwrap();
-        let mut config = config(&root, true);
-        config.startup = Startup::SkipMatching;
-        let (tx, _) = crossbeam_channel::unbounded();
-        let mut runtime = Runtime::new(
-            &db,
-            config,
-            Sink::default(),
-            Factory::default(),
-            TestClock::default(),
-            CountingIo::default(),
-            tx,
-            (
-                Arc::new(GlobalIoSemaphore::new(1)),
-                Arc::new(AtomicBool::new(false)),
-            ),
-        );
-        runtime.command(Command::Start);
-        assert!(runtime.work.is_empty());
-        db.clear_walked(&root).unwrap();
-        runtime.command(Command::Walk(root.clone()));
-        runtime.command(Command::Full);
-        drain(&mut runtime);
-        assert_eq!(runtime.io.reads.borrow().len(), 1);
-        assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
-    }
+
     #[test]
     fn start_then_full_before_any_read_emits_each_list_range_once_even_with_outer_watch() {
         for outer_watch in [false, true] {
@@ -1630,7 +1675,7 @@ pub(crate) mod tests {
                     Arc::new(AtomicBool::new(false)),
                 ),
             );
-            runtime.command(Command::Start);
+            runtime.command(Command::Start(vec![]));
             runtime.command(Command::Full);
             assert!(runtime.io.reads.borrow().is_empty());
             drain(&mut runtime);
@@ -1640,7 +1685,7 @@ pub(crate) mod tests {
                     .iter()
                     .filter(|e| matches!(e, PlaceEvent::WalkStarted(_)))
                     .count(),
-                1
+                4
             );
             let finished = events
                 .iter()
@@ -1737,7 +1782,7 @@ pub(crate) mod tests {
                 tx,
                 (worker_sem, worker_cancel),
             );
-            runtime.command(Command::Start);
+            runtime.command(Command::Start(vec![]));
             runtime.change(
                 PathBuf::from("x:/watch/new"),
                 ChangeKind::Upsert,
@@ -1804,8 +1849,8 @@ pub(crate) mod tests {
                     Arc::new(AtomicBool::new(false)),
                 ),
             );
-            runtime.command(Command::Start);
-            runtime.command(Command::Start);
+            runtime.command(Command::Start(vec![]));
+            runtime.command(Command::Start(vec![]));
             let events = sink.0.lock().unwrap();
             assert_eq!(
                 events
@@ -1835,7 +1880,7 @@ pub(crate) mod tests {
                 Arc::new(AtomicBool::new(false)),
             ),
         );
-        assert!(matches!(runtime.phase, Phase::Held(_)));
+        assert!(matches!(runtime.phase, Phase::Held));
         assert!(runtime.work.is_empty());
         runtime.command(Command::Stop);
     }

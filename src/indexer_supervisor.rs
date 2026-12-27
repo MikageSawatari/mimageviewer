@@ -457,8 +457,7 @@ fn supervisor_loop(
         change_rx,
     )
     .unwrap();
-    assert!(control.wait_registered(|| cancel.load(Ordering::SeqCst)));
-    crate::file_list_migration::migrate(
+    let migration = crate::file_list_migration::migrate(
         &list,
         &meta_db.database_path().unwrap(),
         &places,
@@ -467,7 +466,10 @@ fn supervisor_loop(
         |_| "test".into(),
     )
     .unwrap();
-    control.commands.send(Command::Start).unwrap();
+    control
+        .commands
+        .send(Command::Start(migration.handoffs))
+        .unwrap();
     let commands = control.commands.clone();
     let request_commands = commands.clone();
     let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(move |c| {
@@ -786,7 +788,7 @@ fn run_initial_scan_inner(
         || false,
     )
     .unwrap();
-    control.commands.send(Command::Start).unwrap();
+    control.commands.send(Command::Start(vec![])).unwrap();
     let commands = control.commands.clone();
     let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(move |c| {
         let _ = commands.send(c);
@@ -925,11 +927,24 @@ pub(crate) fn apply_single_change(
         }
     }
 
+    let keep_book = session.caption_reader_failed()
+        && match session.meta_db.get(&key) {
+            Ok(row) => row.is_some_and(|r| {
+                matches!(
+                    r.kind,
+                    crate::fts_index::IndexKind::Zip | crate::fts_index::IndexKind::Folder
+                )
+            }),
+            Err(error) => {
+                writer.report_failure("watcher book metadata read", &error);
+                return;
+            }
+        };
     let decision = crate::index_candidate::before_delete_with_gate(
         &session.list_place,
         &path,
         key.clone(),
-        false,
+        keep_book,
         session.caption_db(),
         excluded_roots,
         &mut path_casing,
