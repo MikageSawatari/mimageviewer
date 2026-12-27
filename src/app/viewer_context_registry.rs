@@ -11246,7 +11246,7 @@ mod tests {
             });
         assert_ne!(active, main);
         assert_eq!(app.active_viewer_context_id(), Some(active));
-        let check = |app: &App, blocked| {
+        let check = |app: &App, blocked: bool| {
             assert_eq!(
                 app.active_independent_reader_occupies_main_window(),
                 blocked
