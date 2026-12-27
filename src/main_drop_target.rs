@@ -55,7 +55,7 @@ pub(crate) struct DropRow {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DropGeometry {
-    /// This drawing pass exposed the list, and no active independent reader covers it.
+    /// This pass drew the list and did not draw an egui viewer over the main window.
     pub(crate) list_presented: bool,
     pub(crate) pane_rect: egui::Rect,
     pub(crate) tree_clip: egui::Rect,

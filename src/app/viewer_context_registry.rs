@@ -6593,18 +6593,6 @@ impl App {
         (epub, password)
     }
 
-    /// The active independent egui reader can cover the list without a native child window.
-    /// Inactive snapshots may retain an old presentation and do not reserve the list.
-    pub(in crate::app) fn active_independent_reader_occupies_main_window(&self) -> bool {
-        self.active_viewer_context_id().is_some_and(|id| {
-            id != self.viewer_context_main()
-                && self.with_viewer_context_ref(id, |owner| {
-                    owner.fullscreen_idx().is_some()
-                        && owner.presentation() == ViewerPresentation::MainWindow
-                }) == Some(true)
-        })
-    }
-
     /// Every context except the one currently projected onto `App`. See `ContextTable::other_ids`.
     pub(in crate::app) fn other_viewer_context_ids(&self) -> Vec<ViewerContextId> {
         self.viewer_contexts.table.other_ids()
@@ -11226,114 +11214,6 @@ mod tests {
             app.video_zoom_state = Some(state_b);
         });
         (app, a, b, state_a, state_b)
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn viewer_drop_1301_active_independent_main_window_reader_blocks_until_closed() {
-        use ViewerPresentation::{DetachedWindow, Fullscreen, MainWindow};
-        let mut app = crate::app::setup_app_for_test();
-        let ctx = egui::Context::default();
-        let main = app.viewer_context_main();
-        let active =
-            app.build_active_context_for_test(Some(1301), DetachedSource::Video, |owner| {
-                owner.items = vec![GridItem::Video("independent.mp4".into())];
-                owner.fullscreen_idx = Some(0);
-                owner.viewer_presentation = DetachedWindow;
-                owner
-                    .video_presentation_transition
-                    .reset_stable(DetachedWindow);
-            });
-        assert_ne!(active, main);
-        assert_eq!(app.active_viewer_context_id(), Some(active));
-        let check = |app: &App, blocked: bool| {
-            assert_eq!(
-                app.active_independent_reader_occupies_main_window(),
-                blocked
-            );
-            ctx.run_pass(Default::default(), |ctx| {
-                assert_eq!(
-                    app.main_drop_geometry(
-                        ctx,
-                        crate::main_drop_target::WindowMetrics {
-                            client_size_px: [640, 480],
-                            dpi: 96,
-                        }
-                    )
-                    .list_presented,
-                    !blocked
-                );
-            })
-            .drop_without_applying_deltas();
-        };
-        for presentation in [MainWindow, DetachedWindow, Fullscreen] {
-            app.with_viewer_context_state(active, |owner| {
-                owner.viewer_presentation = presentation;
-                owner
-                    .video_presentation_transition
-                    .reset_stable(presentation);
-            })
-            .unwrap();
-            assert!(!app.video_presentation_transition.is_transitioning());
-            check(&app, presentation == MainWindow);
-            app.with_viewer_context_state(active, |owner| check(owner, presentation == MainWindow))
-                .unwrap();
-        }
-        // A closing reader can keep its old presentation and active binding briefly.
-        app.with_viewer_context_state(active, |owner| {
-            owner.viewer_presentation = MainWindow;
-            owner.video_presentation_transition.reset_stable(MainWindow);
-            owner.fullscreen_idx = None;
-        })
-        .unwrap();
-        check(&app, false);
-        app.with_viewer_context_state(active, |owner| check(owner, false))
-            .unwrap();
-        // A live, stale MainWindow in a nonactive bundle must not reserve the list.
-        app.with_viewer_context_state(active, |owner| owner.fullscreen_idx = Some(0))
-            .unwrap();
-        let other = app.build_active_context_for_test(Some(1302), DetachedSource::Image, |owner| {
-            owner.fullscreen_idx = Some(0);
-            owner.viewer_presentation = DetachedWindow;
-            owner
-                .video_presentation_transition
-                .reset_stable(DetachedWindow);
-        });
-        assert_eq!(app.active_viewer_context_id(), Some(other));
-        check(&app, false);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn viewer_drop_1301_passive_image_snapshot_does_not_reserve_main_window() {
-        let mut app = crate::app::setup_app_for_test();
-        let ctx = egui::Context::default();
-        let passive = app.push_window_context_for_test(&ctx, 1301, |owner| {
-            owner.items = vec![GridItem::Image("passive.png".into())];
-            owner.fullscreen_idx = Some(0);
-            // Retained state must not make a passive snapshot an active reader.
-            owner.viewer_presentation = ViewerPresentation::MainWindow;
-            owner
-                .video_presentation_transition
-                .reset_stable(ViewerPresentation::MainWindow);
-        });
-        app.last_active_detached_window_id = Some(1301);
-        assert_eq!(app.active_viewer_context_id(), None);
-        assert!(app.viewer_contexts.table.at_rest(passive).is_some());
-        assert!(!app.active_independent_reader_occupies_main_window());
-        ctx.run_pass(Default::default(), |ctx| {
-            assert!(
-                app.main_drop_geometry(
-                    ctx,
-                    crate::main_drop_target::WindowMetrics {
-                        client_size_px: [640, 480],
-                        dpi: 96,
-                    }
-                )
-                .list_presented
-            );
-        })
-        .drop_without_applying_deltas();
     }
 
     #[cfg(windows)]

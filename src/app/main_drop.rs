@@ -106,6 +106,20 @@ fn grid_drop_display_id() -> egui::Id {
     egui::Id::unique("main_drop_grid_display")
 }
 
+pub(crate) fn record_main_window_viewer_drawn(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("main_drop_main_window_viewer_drawn"), pass);
+    });
+}
+
+fn main_window_viewer_drawn_this_pass(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| {
+        data.get_temp::<u64>(egui::Id::unique("main_drop_main_window_viewer_drawn")) == Some(pass)
+    })
+}
+
 impl App {
     pub(crate) fn grid_drop_hover(&self, idx: usize) -> bool {
         matches!(self.items.get(idx), Some(crate::grid_item::GridItem::Folder(path))
@@ -333,10 +347,7 @@ impl App {
         metrics: crate::main_drop_target::WindowMetrics,
         main_chrome_drawn: bool,
     ) -> CapturedMainDropGeometry {
-        let list_presented = main_chrome_drawn;
-        #[cfg(windows)]
-        let list_presented =
-            list_presented && !self.active_independent_reader_occupies_main_window();
+        let list_presented = main_chrome_drawn && !main_window_viewer_drawn_this_pass(ctx);
         let mut geometry = DropGeometry {
             list_presented,
             pane_rect: egui::Rect::NOTHING,

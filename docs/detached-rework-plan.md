@@ -10662,8 +10662,9 @@ detachedの述語・viewport・窓の寿命・placementには触れず、新し�
 本体の OLE 受け口は、カーソルの下の窓 (`WindowFromPoint`) が本体そのものでない時と、見えている子窓 (`ChildWindowFromPointEx`) がある時を、geometry・presented pass・metrics より先に `ViewerNonTarget` とする。
 前者は、OLE が受け口の無い全画面の動画の窓や HUD (本体を持ち主にした popup) から持ち主の本体へたどった場合のため。App は読まず、待ちもしない。
 
-egui の閲覧・待機表示は、update_frame の main_chrome_drawn と、前面の独立コンテキストが閲覧中かつ MainWindow 表示かを geometry に記録する。
-後者は active_independent_reader_occupies_main_window で読み、passive・閉じた閲覧・非アクティブな bundle の古い表示先は占有に数えない。
+egui の閲覧・待機表示は、描く場所で cumulative_pass_nr() を Context の一時データに記録する。
+記録するのは render_fullscreen_viewport_with_outcome の中の2か所で、本体内 holdover を描く直前と、本体内表示 (embedded) の画面を描き始める直前 (begin_page_turn_viewer_frame_owned で終了・描画先変更にならなかった後)。独立コンテキストの描画も同じ ROOT pass に残る。
+geometry は main_chrome_drawn が真で、かつ同じ pass の閲覧描画記録がない時だけ list_presented を真にする。前の pass の記録や、描いていない passive 窓・閉じた閲覧は占有に数えない。
 表示済みの描画回を選ぶ publish_geometry と、受理済み要求の実行経路は変えない。
 
 動画の論理状態と子窓の表示は、コンテキスト交代や非同期の切り替えで一致しないため、状態の組み合わせを数えず、実際に落とす場所を覆う窓で決める。
@@ -10671,4 +10672,5 @@ egui の閲覧・待機表示は、update_frame の main_chrome_drawn と、前�
 
 全画面・使用中と並べた閲覧窓の builder と、非表示化・待機の builder は with_drag_and_drop(false) を保つ。
 付箋ボード・素通しするサムネイル小窓・一覧のコピーや移動は対象外。
-子窓の実 HWND テストと egui の占有・passive テストを追加・維持した。独立レビューは**合意待ち**。今回のビルド・テスト・実機確認は未実施。
+子窓の実 HWND テストを維持し、egui は独立閲覧の描画・ZIP/PDF 待ち・終了後と記録の pass 限定・passive を確認するテストに更新した。
+独立レビューは**合意待ち**。今回のビルド・テスト・実機確認は未実施。

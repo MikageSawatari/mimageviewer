@@ -30765,6 +30765,7 @@ impl App {
             // `native_video_in_window_active` で gate する。
             #[cfg(windows)]
             if self.main_embedded_fullscreen_reopen_pending() {
+                crate::app::main_drop::record_main_window_viewer_drawn(ctx);
                 self.render_embedded_fs_nav_holdover(root_ui);
             }
             finish_fs_render_perf(
@@ -31213,6 +31214,10 @@ impl App {
                         frame_exited = true;
                         return;
                     };
+                    // Nothing is painted before this point, so an earlier return leaves the list.
+                    if embedded {
+                        crate::app::main_drop::record_main_window_viewer_drawn(ctx);
+                    }
                     let (
                         mut state,
                         _page_turn_decision,

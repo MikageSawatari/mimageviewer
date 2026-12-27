@@ -53,6 +53,127 @@ fn viewer_drop_1301_frame(
 
 #[test]
 #[cfg(windows)]
+fn viewer_drop_1301_independent_embedded_image_records_draw_and_expires_after_close() {
+    use crate::app::{DetachedSource, ViewerPresentation};
+    let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
+    let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+    crate::ui_fonts::configure_fonts(&ctx);
+    let image = app.tmp.path().join("independent-drop.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255]))
+        .save(&image)
+        .unwrap();
+    let active = app.build_active_context_for_test(Some(1301), DetachedSource::Image, |owner| {
+        owner.items = vec![GridItem::Image(image)];
+        owner.thumbnails = vec![crate::grid_item::ThumbnailState::Failed];
+        owner.image_metas = vec![None];
+        owner.visible_indices = vec![0];
+        owner.fullscreen_idx = Some(0);
+        owner.viewer_presentation = ViewerPresentation::MainWindow;
+        owner.native_video_in_window_active = true;
+    });
+    assert_ne!(active, app.viewer_context_main());
+    // F12 has retired the detached host; its binding still identifies the independent reader.
+    app.active_detached_session = None;
+    app.last_active_detached_window_id = Some(1301);
+    let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |app| {
+        app.with_viewer_context_state(active, |owner| owner.close_fullscreen())
+            .unwrap();
+    });
+    assert!(
+        drawn,
+        "the main context still reaches its list drawing boundary"
+    );
+    assert!(
+        !geometry.list_presented,
+        "the independent image was drawn before closing"
+    );
+    let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |_| {});
+    assert!(
+        drawn && geometry.list_presented,
+        "the old pass's mark cannot block the list"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn viewer_drop_1301_independent_zip_pdf_wait_records_root_holdover() {
+    use crate::app::{DeferredFsReopen, DeferredFsTarget, DetachedSource, ViewerPresentation};
+    for suffix in ["zip", "pdf"] {
+        let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
+        let ctx = egui::Context::default();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+        crate::ui_fonts::configure_fonts(&ctx);
+        let folder = app.tmp.path().join(format!("independent.{suffix}"));
+        let active = app.build_active_context_for_test(Some(1301), DetachedSource::Book, |owner| {
+            owner.current_folder = Some(folder);
+            owner.fullscreen_idx = None;
+            owner.viewer_presentation = ViewerPresentation::MainWindow;
+            owner.native_video_in_window_active = true;
+            owner.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+                history_trigger: crate::app::HistoryTrigger::UserChosen,
+                resume_slideshow: false,
+                target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+                position: true.into(),
+                from_explicit_open: false,
+                preserve_after_password_prompt: false,
+            });
+        });
+        assert_ne!(active, app.viewer_context_main());
+        app.active_detached_session = None;
+        app.last_active_detached_window_id = Some(1301);
+        let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |_| {});
+        assert!(
+            drawn,
+            "the root list drawing boundary alone cannot identify this holdover"
+        );
+        assert!(
+            !geometry.list_presented,
+            "{suffix}: a drawn waiting screen rejects drops"
+        );
+    }
+}
+
+#[test]
+fn viewer_drop_1301_draw_record_is_limited_to_its_pass() {
+    let app = ready();
+    let ctx = egui::Context::default();
+    let metrics = WindowMetrics {
+        client_size_px: [640, 480],
+        dpi: 96,
+    };
+    ctx.run_pass(Default::default(), |ctx| {
+        record_main_window_viewer_drawn(ctx);
+        assert!(main_window_viewer_drawn_this_pass(ctx));
+        assert!(!app.main_drop_geometry(ctx, metrics).list_presented);
+    })
+    .drop_without_applying_deltas();
+    ctx.run_pass(Default::default(), |ctx| {
+        assert!(!main_window_viewer_drawn_this_pass(ctx));
+        assert!(app.main_drop_geometry(ctx, metrics).list_presented);
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+#[cfg(windows)]
+fn viewer_drop_1301_passive_image_does_not_record_root_viewer_draw() {
+    let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
+    let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+    crate::ui_fonts::configure_fonts(&ctx);
+    app.push_window_context_for_test(&ctx, 1301, |owner| {
+        owner.fullscreen_idx = Some(0);
+        owner.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+    });
+    app.last_active_detached_window_id = Some(1301);
+    // Draw just the list: the passive snapshot belongs to another viewport.
+    assert!(grid_drop_pass(&mut app, &ctx, None).list_presented);
+}
+
+#[test]
+#[cfg(windows)]
 fn viewer_drop_1301_update_frame_rejects_deferred_zip_pdf_wait() {
     use crate::app::{DeferredFsReopen, DeferredFsTarget, ViewerPresentation};
     for suffix in ["zip", "pdf"] {
