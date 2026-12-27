@@ -727,6 +727,13 @@ impl NativeHeldMouseButtons {
     }
 }
 
+/// §1.1361: `SetCapture` を持っている窓がもう一度呼ぶと (右を押したまま左を押した時など)、OS は
+/// 同じ窓を lparam に入れた `WM_CAPTURECHANGED` を送る。キャプチャは失っていないので、押している
+/// ボタンの離しを作ってはいけない。presenter と HUD の両方がこの判定を使う。
+pub(super) fn capture_retaken_by_same_window(hwnd: HWND, lparam: LPARAM) -> bool {
+    lparam.0 != 0 && lparam.0 == hwnd.0 as isize
+}
+
 pub(super) fn emit_synthetic_mouse_button_cleanup(
     held: &mut NativeHeldMouseButtons,
     sink: Option<&NativeVideoWindowEventSink>,
@@ -2948,6 +2955,9 @@ unsafe extern "system" fn wnd_proc(
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+        WM_CAPTURECHANGED if capture_retaken_by_same_window(hwnd, lparam) => unsafe {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             if let Some(state) = window_state_mut(hwnd) {
                 state
@@ -3338,7 +3348,7 @@ fn signed_high_word(value: isize) -> i32 {
 
 #[cfg(test)]
 #[path = "native_browser_key_echo_tests.rs"]
-mod browser_key_echo_tests;
+pub(crate) mod browser_key_echo_tests;
 
 #[cfg(test)]
 mod tests {
