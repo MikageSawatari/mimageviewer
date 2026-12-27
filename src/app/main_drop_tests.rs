@@ -58,6 +58,7 @@ fn viewer_drop_1301_update_frame_rejects_deferred_zip_pdf_wait() {
     for suffix in ["zip", "pdf"] {
         let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
         let ctx = egui::Context::default();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
         crate::ui_fonts::configure_fonts(&ctx);
         app.current_folder = Some(app.tmp.path().join(format!("next.{suffix}")));
         app.fullscreen_idx = None;
@@ -86,6 +87,7 @@ fn viewer_drop_1301_update_frame_keeps_drawing_fact_across_open_and_close() {
     use crate::app::{HistoryTrigger, ViewerPresentation};
     let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
     let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let image = app.tmp.path().join("frame-drop.png");
     image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255]))
@@ -129,6 +131,7 @@ fn viewer_drop_1301_drawn_geometry_tracks_image_open_close_and_detached() {
     for detached in [false, true] {
         let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
         let ctx = egui::Context::default();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
         crate::ui_fonts::configure_fonts(&ctx);
         let image = app.tmp.path().join("viewer-drop.png");
         image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255]))

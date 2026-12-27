@@ -5427,7 +5427,7 @@ mod click_modifier_tests {
     fn test_response(ui: &mut egui::Ui) -> egui::Response {
         ui.interact(
             egui::Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(40.0, 40.0)),
-            ui.id().with("click-modifiers"),
+            ui.scope_id().with("click-modifiers"),
             egui::Sense::click(),
         )
     }
