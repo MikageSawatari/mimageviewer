@@ -2864,7 +2864,7 @@ impl App {
             .iter()
             .position(|idx| *idx >= insert_at)
             .unwrap_or(reader_order.len());
-        reader_items.push(prepared.item);
+        reader_items.push(prepared.item.clone());
         reader_metas.push(prepared.metadata);
         let entries: Vec<_> = reader_items
             .iter()
@@ -2882,7 +2882,7 @@ impl App {
             crate::rating_sort::RatingSortKey::Unsupported => None,
         };
         self.retire_folder_order_for_listing();
-        self.items = reader_items;
+        self.push_tail_item_row(prepared.item);
         // Ordinary media exceptions retain their list recipe. A video page in a
         // compiled book keeps the compiled-book owner and fixed numeric order.
         if self.projection_recipe.extracted_surface().is_none()
@@ -6676,6 +6676,108 @@ mod tests {
         );
         assert!(result.resolved.is_some());
         assert_eq!(result.bookmark_relative_page_openable, Some(false));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn stale_context_edit_1321_direct_reader_append_fork_and_return_keep_prefix_values() {
+        for materialized in [false, true] {
+            let mut app = direct_reader_fixture();
+            let basis = app.items.clone();
+            let target = app.page_adjustment_target_for_idx(0).unwrap();
+            app.set_local_adjust_layers_for_target(
+                &target,
+                local_adjust_core::LocalAdjustmentLayers::new(vec![
+                    local_adjust_core::LocalAdjustmentLayer::new(
+                        "prefix",
+                        local_adjust_core::LocalMask::Full,
+                        local_adjust_core::LocalEffect::None,
+                    ),
+                ]),
+            );
+            app.page_edit_snapshot =
+                Some(Box::new(crate::app::page_edit_snapshot::PageEditSnapshot {
+                    order: Arc::new(
+                        crate::app::page_edit_snapshot::PageKeyOrder::from_items(&app.items)
+                            .unwrap(),
+                    ),
+                    ..Default::default()
+                }));
+            let prepared = direct_fixture_target(&app, "m.png");
+            app.install_direct_media_reader(prepared).unwrap();
+            assert_eq!(app.page_edit_snapshot.as_ref().unwrap().order.len(), 3);
+            assert_eq!(app.local_adjust_page_layers[&0][0].name, "prefix");
+            let generation = app.items_generation;
+            let root = app.current_folder.clone().unwrap();
+            let detached = if materialized {
+                app.split_materialized_physical_context_for_detached_scope(&root, 2, generation)
+            } else {
+                app.split_current_context_preserving_main_grid()
+            };
+            assert_eq!(app.items, basis);
+            assert_eq!(app.local_adjust_page_layers[&0][0].name, "prefix");
+            assert_eq!(app.page_edit_snapshot.as_ref().unwrap().order.len(), 2);
+            assert_eq!(detached.items.len(), 3);
+            if materialized {
+                assert_eq!(detached.local_adjust_page_layers[&0][0].name, "prefix");
+            }
+            app.finish_local_adjust_writes();
+        }
+        let mut app = direct_reader_fixture();
+        let basis = app.items.clone();
+        let target = app.page_adjustment_target_for_idx(0).unwrap();
+        app.set_local_adjust_layers_for_target(
+            &target,
+            local_adjust_core::LocalAdjustmentLayers::new(vec![
+                local_adjust_core::LocalAdjustmentLayer::new(
+                    "return",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                ),
+            ]),
+        );
+        let prepared = direct_fixture_target(&app, "m.png");
+        app.install_direct_media_reader(prepared).unwrap();
+        app.restore_direct_media_reader_origin();
+        assert_eq!(app.items, basis);
+        assert_eq!(app.local_adjust_page_layers[&0][0].name, "return");
+        app.finish_local_adjust_writes();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn stale_context_edit_1321_diverged_materialized_fork_copies_reader_edits_before_main_remap() {
+        let mut app = direct_reader_fixture();
+        let basis = app.items.clone();
+        let prepared = direct_fixture_target(&app, "m.png");
+        app.install_direct_media_reader(prepared).unwrap();
+        app.remove_items_batch(&[0]);
+        app.local_adjust_page_layers.insert(
+            0,
+            local_adjust_core::LocalAdjustmentLayers::new(vec![
+                local_adjust_core::LocalAdjustmentLayer::new(
+                    "reader survivor",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                ),
+            ]),
+        );
+        app.local_adjust_selected_layers.insert(0, 0);
+        let generation = app.items_generation;
+        let root = app.current_folder.clone().unwrap();
+        let detached =
+            app.split_materialized_physical_context_for_detached_scope(&root, 1, generation);
+        assert_eq!(app.items, basis);
+        assert!(!app.local_adjust_page_layers.contains_key(&0));
+        assert_eq!(app.local_adjust_page_layers[&1][0].name, "reader survivor");
+        assert_eq!(app.local_adjust_selected_layers.get(&0), None);
+        assert_eq!(app.local_adjust_selected_layers[&1], 0);
+        assert_eq!(detached.items.len(), 2);
+        assert_eq!(detached.items[0], basis[1]);
+        assert_eq!(
+            detached.local_adjust_page_layers[&0][0].name,
+            "reader survivor"
+        );
+        assert_eq!(detached.local_adjust_selected_layers[&0], 0);
+        assert!(!detached.local_adjust_page_layers.contains_key(&1));
     }
 }
 

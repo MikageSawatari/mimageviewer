@@ -9462,8 +9462,23 @@ impl App {
         self.current_folder_last_mtime = None;
         self.current_folder_signature = None;
         // The child's row order and loaded documents must not describe the returned rows.
-        self.clear_page_edit_state();
-        self.items = items;
+        self.replace_item_rows(
+            items,
+            super::item_rows::RowPageEdits::Carry(Box::new(super::item_rows::CarriedPageEdits {
+                projection: super::page_edit_snapshot::PageEditProjection {
+                    adjustment: adjustment_page_params,
+                    export_crop_pages: export_crop_page_settings.keys().copied().collect(),
+                    export_crop: export_crop_page_settings,
+                    view_trim: view_trim_page_overrides,
+                    mask: mask_pages,
+                    conceal: conceal_pages,
+                    comic: comic_pages,
+                    local_adjust: local_adjust_pages,
+                },
+                local_documents: std::collections::HashMap::new(),
+                selected_layers: std::collections::HashMap::new(),
+            })),
+        );
         self.projection_recipe = super::book_materialization::ProjectionRecipe::ExtractedResult(
             super::book_materialization::ExtractedSurface::SmartFolder,
         );
@@ -9471,7 +9486,6 @@ impl App {
         self.retire_smart_folder_payloads([Box::new(retired_index) as RetiredSmartFolderPayload]);
         self.thumbnails = thumbnails;
         self.image_metas = image_metas;
-        self.bump_items_generation();
         self.invalidate_idx_state_and_queues();
         // The restored samples still describe these moved items, but their installed App
         // generation is new so stale child work cannot publish into the root.
@@ -9500,14 +9514,6 @@ impl App {
         self.search_filter_origin_folder = search_filter_origin_folder;
         self.rating_cache = rating_cache;
         self.replace_tags_cache(tags_cache);
-        self.local_adjust_pages = local_adjust_pages;
-        self.adjustment_page_params = adjustment_page_params;
-        self.export_crop_page_settings = export_crop_page_settings;
-        self.export_crop_pages = self.export_crop_page_settings.keys().copied().collect();
-        self.view_trim_page_overrides = view_trim_page_overrides;
-        self.mask_pages = mask_pages;
-        self.conceal_pages = conceal_pages;
-        self.comic_pages = comic_pages;
         self.folder_pin_map = folder_pin_map;
         self.converted_archive_cache_paths = converted_archive_cache_paths;
         self.catch_up_converted_archive_sources();

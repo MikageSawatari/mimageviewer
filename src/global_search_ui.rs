@@ -2803,15 +2803,7 @@ impl App {
         self.selected = restored_selected;
         self.grid_click_selection_anchor = restored_anchor
             .map(|index| crate::app::GridClickSelectionAnchor::new(index, self.items_generation));
-        // 補正・マスク・crop・隠蔽・選択レイヤーはすべて idx ベース。Ctrl+G は items が
-        // 総入れ替わりするので旧フォルダの個別設定は意味を失う。`clear_page_edit_state()` で
-        // idx-keyed ページ編集状態を一括 clear する (Codex P2: 旧実装は
-        // local_adjust_selected_layers と conceal_pages を取りこぼし、検索結果に旧ページの
-        // 選択レイヤー / 隠蔽バッジが漏れていた)。`export_crop_for_idx` は DB 再ルックアップ
-        // せず idx-map を直読みするため、残すと無関係な検索結果に旧 crop の暗転 overlay が
-        // 漏れる (Codex P1)。clear_page_edit_state がそれも含めて落とす。
-        // (削除経路では呼び出し元が idx shift で保持する。)
-        self.clear_page_edit_state();
+        // 番号付きのページ編集は install_new_items の共通入口で入れ替え済み。
         // generation / cache はページ編集状態ではないが、idx 入れ替えで stale になるので併せて落とす。
         self.local_adjust_generation.clear();
         self.local_adjust_cache.clear();

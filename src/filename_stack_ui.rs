@@ -2651,8 +2651,7 @@ impl crate::app::App {
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // The worker's exact page-key snapshot owns this new order, including real members of
         // a synthetic sub-folder expansion. Never hydrate by the synthetic folder prefix.
-        // Loaded documents are positional and belong to the replaced rows.
-        self.clear_page_edit_state();
+        // The common row boundary has already discarded positional documents.
         self.install_prepared_page_edits(edits);
         self.local_adjust_generation.clear();
         self.local_adjust_cache.clear();
@@ -5226,5 +5225,71 @@ mod tests {
         assert_ne!(keys[0], keys[2]);
         assert_ne!(keys[0], keys[4]);
         assert_ne!(keys[2], keys[6]);
+    }
+}
+
+#[cfg(test)]
+mod item_rows_1321_tests {
+    use super::*;
+
+    #[test]
+    fn stale_context_edit_1321_stack_switch_projects_pending_after_prepared_adoption() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("rows-stack");
+        app.current_folder = Some(folder.clone());
+        let old = GridItem::Image(folder.join("a.png"));
+        let other = GridItem::Image(folder.join("b.png"));
+        app.items = vec![old.clone(), other.clone()];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 2];
+        app.image_metas = vec![None; 2];
+        let target = app.page_adjustment_target_for_idx(0).unwrap();
+        app.set_local_adjust_layers_for_target(
+            &target,
+            local_adjust_core::LocalAdjustmentLayers::new(vec![
+                local_adjust_core::LocalAdjustmentLayer::new(
+                    "pending",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                ),
+            ]),
+        );
+        let items = vec![other, old];
+        let stamp = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
+        let snapshot = crate::app::page_edit_snapshot::PageEditSnapshot {
+            order: Arc::new(
+                crate::app::page_edit_snapshot::PageKeyOrder::from_items(&items).unwrap(),
+            ),
+            stamp: Some(stamp),
+            ..Default::default()
+        };
+        let page_identity_index = Arc::new(
+            crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+                &items,
+                None,
+                app.settings.file_type_visibility.clone(),
+            ),
+        );
+        app.swap_stack_view_items(
+            StackPreparedItems {
+                page_identity_index,
+                items,
+                metas: vec![None; 2],
+                videos: Vec::new(),
+                edits: crate::app::page_edit_snapshot::StablePageEditProjection {
+                    snapshot,
+                    projection: Default::default(),
+                    stamp,
+                },
+                rating_cache: Default::default(),
+                tags_cache: Default::default(),
+                rating_stamp: stamp,
+                tag_stamp: stamp,
+            },
+            &folder,
+            None,
+        );
+        assert!(!app.local_adjust_page_layers.contains_key(&0));
+        assert_eq!(app.local_adjust_page_layers[&1][0].name, "pending");
+        app.finish_local_adjust_writes();
     }
 }

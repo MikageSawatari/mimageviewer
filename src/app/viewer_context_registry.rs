@@ -5366,7 +5366,7 @@ impl App {
         &mut self,
     ) -> Box<ViewerContextBundle> {
         let restore = self.capture_direct_media_main_restore();
-        let payload = self.split_current_context_preserving_main_grid_payload();
+        let payload = self.split_current_context_preserving_main_grid_payload(false);
         self.finish_direct_media_main_restore(restore);
         payload
     }
@@ -5413,7 +5413,10 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn split_current_context_preserving_main_grid_payload(&mut self) -> Box<ViewerContextBundle> {
+    fn split_current_context_preserving_main_grid_payload(
+        &mut self,
+        defer_direct_rows: bool,
+    ) -> Box<ViewerContextBundle> {
         // This boundary executes only after the table admitted the successful fork.
         // Depth belongs to the original main fullscreen identity. Retire its request
         // and callback slot before moving viewer state to a new owner. Panorama's
@@ -6098,7 +6101,9 @@ impl App {
                 .checked_add(1)
                 .expect("folder order revision exhausted");
             self.folder_order = restored_order;
-            self.items = std::mem::take(&mut snapshot.saved_items);
+            if !defer_direct_rows {
+                self.restore_direct_media_item_rows(std::mem::take(&mut snapshot.saved_items));
+            }
             self.thumbnails = std::mem::take(&mut snapshot.saved_thumbnails);
             self.converted_archive_cache_paths =
                 std::mem::take(&mut snapshot.saved_converted_archive_sources);
@@ -6118,7 +6123,11 @@ impl App {
             // The payload movement is complete here. Generation retirement,
             // observation rebind and cursor publication belong to the stable
             // source projection after finish_fork, not this table operation.
-            let basis_len = self.items.len();
+            let basis_len = if defer_direct_rows {
+                snapshot.saved_items.len()
+            } else {
+                self.items.len()
+            };
             self.checked.retain(|idx| *idx < basis_len);
             self.rating_cache.retain(|idx, _| *idx < basis_len);
             self.rotation_cache.remove(&basis_len);
@@ -6161,7 +6170,7 @@ impl App {
         idx: usize,
         items_generation: u64,
     ) -> Box<ViewerContextBundle> {
-        let mut detached = self.split_current_context_preserving_main_grid_payload();
+        let mut detached = self.split_current_context_preserving_main_grid_payload(true);
 
         detached.view_trim_mode = self.view_trim_mode;
         detached.view_trim_book_preference = self.view_trim_book_preference;
@@ -6207,6 +6216,16 @@ impl App {
         detached.erase_base_cache = self.erase_base_cache.clone();
         detached.conceal_base_cache = self.conceal_base_cache.clone();
         detached.ai_classify_cache = self.ai_classify_cache.clone();
+
+        // Copy every positional edit owner above before restoring the main rows.
+        if let Some(snapshot) = detached.snapshot.as_mut() {
+            if matches!(
+                snapshot.source_label,
+                crate::snapshot::SnapshotSourceLabel::DirectMedia { .. }
+            ) {
+                self.restore_direct_media_item_rows(std::mem::take(&mut snapshot.saved_items));
+            }
+        }
 
         detached.navigation_scope = ViewerNavigationScope::DetachedPhysical;
         detached.set_items_generation(items_generation);
@@ -6420,7 +6439,7 @@ impl App {
     ) -> Box<ViewerContextBundle> {
         match (policy, spec.take()) {
             (ForkPolicy::LiveMediaPark { .. }, Some(ProductionForkSpec::LiveMedia)) => {
-                self.split_current_context_preserving_main_grid_payload()
+                self.split_current_context_preserving_main_grid_payload(false)
             }
             (_, Some(spec)) => self.fork_materialized_payload(spec),
             _ => panic!("viewer-context fork plan was missing"),

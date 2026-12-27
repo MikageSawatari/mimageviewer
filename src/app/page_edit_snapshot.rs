@@ -122,10 +122,10 @@ pub(crate) struct PageEditSnapshot {
 
 /// The accepted page order without another key-to-index map or a clone of `GridItem`.
 /// Empty adjacent offsets denote structural items, which have no page edit key.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PageKeyOrder {
-    bytes: Vec<u8>,
-    offsets: Vec<u32>,
+    pub(super) bytes: Vec<u8>,
+    pub(super) offsets: Vec<u32>,
 }
 
 #[derive(Default)]

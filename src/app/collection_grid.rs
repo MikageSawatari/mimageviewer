@@ -3905,7 +3905,6 @@ impl App {
             page_identity_index,
         );
         self.invalidate_idx_state_and_queues();
-        self.clear_page_edit_state();
         if let Some((snapshot, mut projection)) = page_edits {
             self.adopt_read_page_edit_presence(&snapshot);
             self.page_edit_snapshot = Some(Box::new(snapshot));

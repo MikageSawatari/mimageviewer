@@ -840,6 +840,7 @@ mod page_edit_pivot;
 #[path = "app/unreadable_edit_record_tests.rs"]
 mod unreadable_edit_record_tests;
 use page_edit_pivot::LocalPageEditSpreadPivot;
+mod item_rows;
 #[cfg(test)]
 mod page_edit_owner_tests;
 #[cfg(test)]
@@ -25784,7 +25785,7 @@ impl App {
     pub(crate) fn push_grid_item_pending(&mut self, item: GridItem) -> usize {
         self.close_page_overview();
         let idx = self.items.len();
-        self.items.push(item);
+        self.push_tail_item_row(item);
         self.thumbnails.push(ThumbnailState::Pending);
         self.viewer_navigation_caches.invalidate();
         self.invalidate_facet_name_cache();
@@ -38079,7 +38080,7 @@ impl App {
                     // soak test deterministic by injecting a one-off video item after
                     // the parent folder has already been loaded.
                     let idx = self.items.len();
-                    self.items.push(GridItem::Video(config.path.clone()));
+                    self.push_tail_item_row(GridItem::Video(config.path.clone()));
                     self.image_metas.push(None);
                     self.thumbnails.push(ThumbnailState::Pending);
                     self.bump_items_generation();
@@ -39539,7 +39540,6 @@ impl App {
                 .and_then(|idx| self.items.get(idx))
                 .map(GridItem::perf_key);
             self.save_departing_session_grid_positions();
-            self.clear_page_edit_state();
             self.bump_render_epoch_only();
             self.install_new_items(items, image_metas);
             self.items_are_tag_view = true;
@@ -50354,8 +50354,6 @@ impl App {
         self.retire_smart_folder_payloads([
             Box::new(previous_page_index) as smart_folder::RetiredSmartFolderPayload
         ]);
-        self.page_edit_snapshot = None;
-
         if let Some(inherited) = synthetic_inherited_view {
             // Publish the destination presentation in the new visible context, after saving
             // the departing position and before seeding/layout. A late frame-end reconcile
@@ -50546,7 +50544,12 @@ impl App {
         if !retained_physical_order {
             self.retire_folder_order_for_listing();
         }
-        self.install_new_items_inner(items, image_metas, !has_prepared_aggregate);
+        self.install_new_items_inner(
+            items,
+            image_metas,
+            !has_prepared_aggregate,
+            item_rows::RowPageEdits::Reset,
+        );
         self.spread_presentation_source = spread_presentation_source;
         if let SpreadPresentationSource::PhysicalDirectory { classification, .. }
         | SpreadPresentationSource::PhysicalListing { classification, .. } =
@@ -51174,6 +51177,9 @@ impl App {
             );
         }
         // visible_indices はアイテム設定後 (下の行) に再計算される
+
+        // The DB reads above replaced the values projected at the row boundary.
+        self.reproject_page_edit_owners();
 
         // ── カタログを開く + cache_map ロード + 削除掃除 ──
         let catalog_open_t0 = std::time::Instant::now();
@@ -51868,7 +51874,7 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
     ) {
         self.retire_folder_order_for_listing();
-        self.install_new_items_inner(items, image_metas, true);
+        self.install_new_items_inner(items, image_metas, true, item_rows::RowPageEdits::Reset);
     }
 
     /// Installs an asynchronously prepared aggregate without consulting container databases on
@@ -51880,41 +51886,13 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
         page_identity_index: Arc<file_type_resume::PreparedPageIdentityIndex>,
     ) {
-        if !matches!(recipe, book_materialization::ProjectionRecipe::OrdinaryList)
-            || !matches!(
-                self.top_level_grid_view.surface(),
-                top_level_grid_view::TopLevelGridSurface::Folder
-            )
-        {
-            self.retire_folder_order_for_listing();
-        }
-        // Only a same-document book reprojection retains direction evidence. Other
-        // aggregate owners (Search/Collection) keep their existing source retirement.
-        let retained_source = match (&recipe, &self.spread_presentation_source) {
-            (
-                book_materialization::ProjectionRecipe::Book(
-                    book_materialization::BookScope::Document(path),
-                ),
-                SpreadPresentationSource::Document { key, .. },
-            ) if crate::folder_tree::path_eq(path, key)
-                && self
-                    .current_folder
-                    .as_deref()
-                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, key)) =>
-            {
-                Some(self.spread_presentation_source.clone())
-            }
-            _ => None,
-        };
-        self.install_new_items_inner(items, image_metas, false);
-        if let Some(source) = retained_source {
-            self.spread_presentation_source = source;
-        }
-        self.projection_recipe = recipe;
-        let previous = std::mem::replace(&mut self.page_identity_index, page_identity_index);
-        self.retire_smart_folder_payloads([
-            Box::new(previous) as smart_folder::RetiredSmartFolderPayload
-        ]);
+        self.install_prepared_aggregate_items_with_page_edits(
+            recipe,
+            items,
+            image_metas,
+            page_identity_index,
+            item_rows::RowPageEdits::Reset,
+        );
     }
 
     fn install_new_items_inner(
@@ -51922,10 +51900,9 @@ impl App {
         items: Vec<GridItem>,
         image_metas: Vec<Option<(i64, i64)>>,
         refresh_container_metadata: bool,
+        edits: item_rows::RowPageEdits,
     ) {
         self.end_page_edit_tools_before_items_adoption("install_new_items", &items);
-        self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
-        self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         debug_assert_eq!(items.len(), image_metas.len());
         if matches!(
             self.top_level_grid_view.surface(),
@@ -51937,8 +51914,7 @@ impl App {
         if !self.navigation_scope.is_detached_physical() {
             self.cancel_content_identity_detection();
         }
-        self.persist_pending_view_trim_state();
-        self.items = items;
+        self.replace_item_rows(items, edits);
         self.spread_presentation_source = SpreadPresentationSource::Other;
         self.global_search.clear_projection_branches();
         self.tag_view_applied_times.clear();
@@ -51954,17 +51930,12 @@ impl App {
                 _ => ThumbnailState::Pending,
             })
             .collect();
-        self.bump_items_generation();
         self.invalidate_facet_name_cache();
         // 一覧全体の差し替えでは同じ index が別アイテムを指し得るため、クリック範囲選択の
         // 起点を失効させる。Ctrl+G streaming のように内容 identity で追従できる経路だけ、
         // 呼び出し側が旧 key を保存して新世代へ明示的に再マップする。
         self.grid_click_selection_anchor = None;
         self.view_trim_mode = false;
-        self.view_trim_page_apply_root_idx = None;
-        self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
-        self.view_trim_page_overrides.clear();
-        self.view_trim_dirty_page_overrides.clear();
         self.view_trim_save_pending = false;
         if let Some(pending) = self.details_meta_pending.take() {
             pending.cancel.store(true, Ordering::Relaxed);
@@ -54234,27 +54205,8 @@ impl App {
     pub(crate) fn clear_page_edit_state(&mut self) {
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
-        self.page_edit_reconcile_pending = None;
-        self.page_edit_snapshot = None;
-        self.adjustment_page_params.clear();
-        self.local_adjust_page_layers.clear();
-        self.local_adjust_load_states.clear();
-        self.local_adjust_pages.clear();
-        self.local_adjust_selected_layers.clear();
-        self.export_crop_page_settings.clear();
-        self.export_crop_pages.clear();
-        self.view_trim_page_apply_root_idx = None;
-        self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
         self.persist_pending_view_trim_state();
-        self.view_trim_page_overrides.clear();
-        self.view_trim_dirty_page_overrides.clear();
-        self.mask_pages.clear();
-        self.conceal_pages.clear();
-        self.comic_pages.clear();
-        // 進行中のスタンプ埋め込み worker は別フォルダ/別ページへ移ったので破棄 (R2-6)。
-        if let Some(p) = self.stamp_embed_pending.take() {
-            p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.discard_row_page_edits();
         self.reproject_page_edit_owners();
     }
 
@@ -54789,23 +54741,7 @@ impl App {
             .as_ref()
             .map(|snapshot| snapshot.volatile_overlay());
         self.clear_page_edit_state();
-        // Only a fixed batch of GridItem keys is normalized per frame. The compact order is
-        // finalized and queried on a worker, without cloning the whole item list on the UI.
-        self.page_edit_reconcile_pending = Some(page_edit_snapshot::ReconcileStatus::Building(
-            page_edit_snapshot::ReconcileBuild {
-                context_id: self.virtual_list_context_id(),
-                items_generation: self.items_generation,
-                page_edit_revision: self.page_edit_revision,
-                item_count: self.items.len(),
-                builder: page_edit_snapshot::PageKeyOrderBuilder::new(),
-                overlay,
-                availability: page_edit_snapshot::PageEditAvailability::for_app(self),
-                retry_attempt,
-            },
-        ));
-        if let Some(ctx) = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.repaint_context() {
-            ctx.request_repaint();
-        }
+        self.schedule_row_page_edit_prepare(retry_attempt, overlay);
     }
 
     fn spawn_virtual_page_edit_prepare_from_order(
@@ -55120,6 +55056,8 @@ impl App {
                 }
             }
         }
+        // Accepted writes take precedence over the DB presence read above.
+        self.reproject_page_edit_owners();
     }
 
     /// Apply ownership and true-close cleanup after choosing a surviving target.
