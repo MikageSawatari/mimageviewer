@@ -1812,7 +1812,9 @@ export class VideoStreamViewer {
     this.audioProcessing = videoAudioProcessingPresentation();
     this.lastAnnouncedAudioWarning = "";
     this.lastState = null;
-    this.timelineAnchor = { sourcePositionSecs: 0, mediaTimeSecs: 0 };
+    this.timelineAnchor = {
+      sourcePositionSecs: 0, mediaTimeSecs: 0, clock: { kind: "media" },
+    };
     this.timelineAnchorGeneration = null;
     this.playbackControlState = videoPlaybackControlTransition(
       VideoPlaybackControlState.STOPPED,
@@ -2663,6 +2665,7 @@ export class VideoStreamViewer {
       this.beginPlaybackStartupWatch("native");
       this.video.src = url;
       this.video.load();
+      this.timelineAnchor.clock = { kind: "media" };
       return true;
     }
 
@@ -2687,6 +2690,7 @@ export class VideoStreamViewer {
     this.beginPlaybackStartupWatch("hls_js");
     hls.loadSource(url);
     hls.attachMedia(this.video);
+    this.timelineAnchor.clock = { kind: "media" };
     return true;
   }
 
@@ -2983,6 +2987,10 @@ export class VideoStreamViewer {
   }
 
   currentPosition() {
+    if (this.destroyed) return 0;
+    if (this.timelineAnchor.clock?.kind === "held") {
+      return this.timelineAnchor.clock.positionSecs;
+    }
     return videoTimelinePosition({
       anchorSourcePositionSecs: this.timelineAnchor.sourcePositionSecs,
       anchorMediaTimeSecs: this.timelineAnchor.mediaTimeSecs,
@@ -3344,7 +3352,16 @@ export class VideoStreamViewer {
   }
 
   setTimelineAnchor(generation, sourcePositionSecs) {
-    this.timelineAnchor = { sourcePositionSecs, mediaTimeSecs: 0 };
+    // The media element may still contain the previous generation's clock.
+    // A late seek response can also arrive after pollState attached this target;
+    // request() then skips reattachment, so its clock must remain media-owned.
+    const attached = this.generationSwitch?.attachedTarget?.();
+    this.timelineAnchor = {
+      sourcePositionSecs, mediaTimeSecs: 0,
+      clock: attached?.session === this.session && attached?.generation === generation
+        ? { kind: "media" }
+        : { kind: "held", positionSecs: sourcePositionSecs },
+    };
     this.timelineAnchorGeneration = generation;
     // A new generation starts at its origin, which is its first previous position.
     this.endPositionSample = { generation, positionSecs: sourcePositionSecs };
@@ -4156,6 +4173,11 @@ export class VideoStreamViewer {
   }
 
   stopPlaylistPlayback() {
+    // Capture before destroy/load can reset currentTime. Never rewrite the origin:
+    // force reattachment of the same generation retains its original media mapping.
+    this.timelineAnchor.clock = this.destroyed
+      ? { kind: "media" }
+      : { kind: "held", positionSecs: this.currentPosition() };
     this.destroyHls();
     this.video.pause();
     this.video.removeAttribute("src");
