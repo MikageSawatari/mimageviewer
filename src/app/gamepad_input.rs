@@ -15633,6 +15633,8 @@ mod tests {
             let mut app = crate::app::setup_app_for_test();
             app.settings.sort_order = order;
             app.settings.listing_shuffle_seed = 17;
+            // The first list install hides the plug-in windows and saves that once.
+            app.settings.vst3_gui_visible = false;
             app.items_are_bookmark_view = true;
             app.bookmark_view_sort = BookmarkViewSort::CreatedAtDesc;
             let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);

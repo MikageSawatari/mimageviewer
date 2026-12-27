@@ -5469,11 +5469,11 @@ pub(crate) mod tests {
         assert_eq!(
             branches
                 .iter()
-                .map(|item| item.display_path())
+                .map(|item| crate::adjustment_db::normalize_path(Path::new(&item.display_path())))
                 .collect::<Vec<_>>(),
             expected
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|path| crate::adjustment_db::normalize_path(path))
                 .collect::<Vec<_>>()
         );
         let (flat, _) = build_flat_items(&state, sort, &[true; 6], 17);
