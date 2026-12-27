@@ -7002,7 +7002,12 @@ fn object_list_rows_ui(
                 row_clicked
             });
         if frame.inner {
-            clicked = Some((id, ui.input(|input| input.modifiers)));
+            clicked = Some((
+                id,
+                ui.input(|input| {
+                    crate::ui_helpers::click_modifiers(input, egui::PointerButton::Primary)
+                }),
+            ));
         }
     }
     if let Some((i, en)) = toggle_enabled {
@@ -11042,6 +11047,54 @@ mod tests {
             .map(|preset| preset.cursor_key().expect("cursor key"))
             .collect();
         assert_eq!(keys, crate::comic_stamp::ANNOTATION_STAMP_KEYS);
+    }
+
+    #[test]
+    fn annotation_list_click_uses_release_modifiers_after_resync() {
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+        let selection = Rc::new(RefCell::new((Some(1), vec![1], Some(1))));
+        let render = Rc::clone(&selection);
+        let mut objects = vec![badge_object(1, "1", true), badge_object(2, "2", true)];
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(PANEL_W + 32.0, 500.0))
+            .build_ui(move |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let mut selection = render.borrow_mut();
+                    let (selected, selected_ids, anchor) = &mut *selection;
+                    ui.ctx().input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                    object_list_rows_ui(
+                        ui,
+                        &mut objects,
+                        selected,
+                        selected_ids,
+                        anchor,
+                        &mut false,
+                        &mut false,
+                    );
+                });
+            });
+        harness.run();
+        let pos = harness
+            .get_by_label(&object_list_label(&badge_object(2, "2", true)))
+            .rect()
+            .center();
+        harness.hover_at(pos);
+        for pressed in [true, false] {
+            harness.event_modifiers(
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+                egui::Modifiers::CTRL,
+            );
+        }
+        harness.run();
+        assert_eq!(selection.borrow().1, vec![1, 2]);
+        assert_eq!(selection.borrow().0, Some(2));
     }
 
     #[test]

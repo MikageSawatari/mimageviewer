@@ -5105,10 +5105,14 @@ impl App {
                                                 });
                                                 if !busy && response.clicked() {
                                                     let (ctrl, shift) = ui.input(|input| {
+                                                        let modifiers =
+                                                            crate::ui_helpers::click_modifiers(
+                                                                input,
+                                                                egui::PointerButton::Primary,
+                                                            );
                                                         (
-                                                            input.modifiers.ctrl
-                                                                || input.modifiers.command,
-                                                            input.modifiers.shift,
+                                                            modifiers.ctrl || modifiers.command,
+                                                            modifiers.shift,
                                                         )
                                                     });
                                                     if shift {
@@ -6495,6 +6499,53 @@ mod tests {
         assert_eq!(state.selection_anchor, Some(0));
         assert_eq!(state.dragging, Some(0));
         assert!(state.drag_auto_scroll_enabled);
+    }
+
+    #[test]
+    fn collection_reorder_click_uses_release_modifiers_after_resync() {
+        let mut app = crate::app::setup_app_for_test();
+        app.collection_ui.reorder = Some(reorder_test_state(&["A", "B", "C"]));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut crate::app::App, events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                    app.draw_collection_reorder(ctx);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let pos = ctx.data(|data| {
+            data.get_temp::<egui::Rect>(egui::Id::unique(("collection_reorder_test_rect", 1usize)))
+                .unwrap()
+                .center()
+        });
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+            );
+        }
+        let state = app.collection_ui.reorder.as_ref().unwrap();
+        assert_eq!(state.selected_ids.len(), 2);
+        assert_eq!(state.selected, Some(1));
     }
 
     #[test]

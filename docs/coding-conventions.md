@@ -52,6 +52,9 @@
   popup が wheel を処理する前に背面グリッドが先に動く。既存例: `src/ui_main.rs` の
   `suppress_menu_button_wheel_passthrough` とツールバー ComboBox の open guard。
 
+クリック成立後の修飾キーは `ui_helpers::click_modifiers(input, button)` で読む。
+毎フレームの OS 同期で `input.modifiers` がクリック後の状態に変わるため、クリックと認められた離しイベントの値を使う。
+
 ### ダイアログ (egui::Window)
 - **既定値の入った文字欄**: 開いたときは `ime_focus::select_all_on_dialog_open` で全選択する。
   表示と初回要求は `TextInputDialogState` にまとめ、自動フォーカス時に一度だけ全選択する。利用者の押下・クリック・ドラッグで取得した場合は範囲を保持して要求を消費し、IME 変換中の範囲は触らない。

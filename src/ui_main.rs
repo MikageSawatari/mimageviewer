@@ -4746,7 +4746,8 @@ fn draw_rating_filter_button(
     let mut changed = false;
     let mut assign: Option<RatingAssign> = None;
     if enabled && resp.clicked() {
-        let mods = ui.input(|i| i.modifiers);
+        let mods =
+            ui.input(|i| crate::ui_helpers::click_modifiers(i, egui::PointerButton::Primary));
         apply_rating_filter_op(rf, rating_filter_op_for_click(rf, idx, mods), idx);
         changed = true;
     }
@@ -4862,7 +4863,7 @@ fn draw_content_category_facet_menu(
                         "内容の区分 (AI が推定した区分): {label}\nクリック: 切り替え / Ctrl: この区分のみ / Shift: この区分以上\nCtrl+Shift: この区分と未判定 / 同じ状態を選ぶとすべて表示"
                     ));
                 if response.clicked() {
-                    let modifiers = ui.input(|input| input.modifiers);
+                    let modifiers = ui.input(|input| crate::ui_helpers::click_modifiers(input, egui::PointerButton::Primary));
                     let op = category_filter_op_for_click(filter, idx, modifiers.ctrl, modifiers.shift);
                     apply_category_filter_op(filter, op, idx);
                     changed = true;
@@ -13947,10 +13948,14 @@ impl App {
                                                 });
                                                 if !busy && response.clicked() {
                                                     let (ctrl, shift) = ui.input(|input| {
+                                                        let modifiers =
+                                                            crate::ui_helpers::click_modifiers(
+                                                                input,
+                                                                egui::PointerButton::Primary,
+                                                            );
                                                         (
-                                                            input.modifiers.ctrl
-                                                                || input.modifiers.command,
-                                                            input.modifiers.shift,
+                                                            modifiers.ctrl || modifiers.command,
+                                                            modifiers.shift,
                                                         )
                                                     });
                                                     if shift {
@@ -15686,7 +15691,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 toolbar_tag_search = Some(name.clone());
                             }
                             if resp.secondary_clicked() {
-                                if ui.input(|i| i.modifiers.shift) {
+                                if ui.input(|i| crate::ui_helpers::click_modifiers(i, egui::PointerButton::Secondary).shift) {
                                     toolbar_tag_container = Some(name.clone());
                                 } else if has_target {
                                     toolbar_tag_click = Some(name.clone());
@@ -18035,7 +18040,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .checkbox(&mut selected, text)
                             .on_hover_text(rating_tooltip(&self.keymap, idx));
                         if resp.clicked() {
-                            let mods = ui.input(|i| i.modifiers);
+                            let mods = ui.input(|i| {
+                                crate::ui_helpers::click_modifiers(i, egui::PointerButton::Primary)
+                            });
                             let op =
                                 rating_filter_op_for_click(&self.settings.rating_filter, idx, mods);
                             apply_rating_filter_op(&mut self.settings.rating_filter, op, idx);
@@ -26691,62 +26698,67 @@ mod content_category_facet_tests {
 
     #[test]
     fn content_category_menu_routes_modifiers_and_all_on() {
-        for (ctrl, shift, expected) in [
-            (false, false, [true, true, true, false, true]),
-            (true, false, [false, false, false, true, false]),
-            (false, true, [false, false, false, true, true]),
-            (true, true, [true, false, false, true, false]),
-        ] {
-            let state = Rc::new(RefCell::new(([true; 5], false)));
-            let render = Rc::clone(&state);
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(600.0, 300.0))
-                .build_ui(move |root| {
-                    egui::CentralPanel::default().show(root, |ui| {
-                        let mut state = render.borrow_mut();
-                        let (changed, _, _) =
-                            draw_content_category_facet_menu(ui, &mut state.0, true, || {
-                                [3, 12, 5, 2, 1]
-                            });
-                        state.1 |= changed;
+        for overwrite_modifiers in [false, true] {
+            for (ctrl, shift, expected) in [
+                (false, false, [true, true, true, false, true]),
+                (true, false, [false, false, false, true, false]),
+                (false, true, [false, false, false, true, true]),
+                (true, true, [true, false, false, true, false]),
+            ] {
+                let state = Rc::new(RefCell::new(([true; 5], false)));
+                let render = Rc::clone(&state);
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(600.0, 300.0))
+                    .build_ui(move |root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            let mut state = render.borrow_mut();
+                            if overwrite_modifiers {
+                                ui.ctx().input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                            }
+                            let (changed, _, _) =
+                                draw_content_category_facet_menu(ui, &mut state.0, true, || {
+                                    [3, 12, 5, 2, 1]
+                                });
+                            state.1 |= changed;
+                        });
                     });
-                });
-            harness.run();
-            harness.get_by_label("内容の区分").click();
-            harness.run();
-            let modifiers = egui::Modifiers {
-                ctrl,
-                shift,
-                ..Default::default()
-            };
-            for expected in [expected, [true; 5]] {
-                state.borrow_mut().1 = false;
-                let pos = harness.get_by_label("成人向け寄り (2)").rect().center();
-                harness.hover_at(pos);
-                for pressed in [true, false] {
-                    harness.event_modifiers(
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers,
-                        },
-                        modifiers,
-                    );
-                }
                 harness.run();
-                assert_eq!(state.borrow().0, expected, "Ctrl={ctrl} Shift={shift}");
+                harness.get_by_label("内容の区分").click();
+                harness.run();
+                let modifiers = egui::Modifiers {
+                    ctrl,
+                    shift,
+                    ..Default::default()
+                };
+                for expected in [expected, [true; 5]] {
+                    state.borrow_mut().1 = false;
+                    let pos = harness.get_by_label("成人向け寄り (2)").rect().center();
+                    harness.hover_at(pos);
+                    for pressed in [true, false] {
+                        harness.event_modifiers(
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers,
+                            },
+                            modifiers,
+                        );
+                    }
+                    harness.run();
+                    assert_eq!(state.borrow().0, expected, "Ctrl={ctrl} Shift={shift}");
+                    assert!(state.borrow().1);
+                }
+                state.borrow_mut().0 = [false; 5];
+                state.borrow_mut().1 = false;
+                harness.run();
+                harness.get_by_label("すべて表示").click();
+                harness.run();
+                assert_eq!(state.borrow().0, [true; 5]);
                 assert!(state.borrow().1);
+                assert!(harness.query_by_label("成人向け寄り (2)").is_none());
             }
-            state.borrow_mut().0 = [false; 5];
-            state.borrow_mut().1 = false;
-            harness.run();
-            harness.get_by_label("すべて表示").click();
-            harness.run();
-            assert_eq!(state.borrow().0, [true; 5]);
-            assert!(state.borrow().1);
-            assert!(harness.query_by_label("成人向け寄り (2)").is_none());
         }
     }
 
@@ -29425,6 +29437,48 @@ mod rating_filter_op_tests {
     use super::*;
 
     #[test]
+    fn rating_toolbar_click_uses_release_modifiers_after_resync() {
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+        let state = Rc::new(RefCell::new([true; 6]));
+        let render = Rc::clone(&state);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    ui.ctx().input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                    draw_rating_filter_button(
+                        ui,
+                        &Keymap::default(),
+                        &mut render.borrow_mut(),
+                        5,
+                        true,
+                        false,
+                    );
+                });
+            });
+        harness.run();
+        let pos = harness
+            .get_by_label(&rating_button_label(5))
+            .rect()
+            .center();
+        harness.hover_at(pos);
+        for pressed in [true, false] {
+            harness.event_modifiers(
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+                egui::Modifiers::CTRL,
+            );
+        }
+        harness.run();
+        assert_eq!(*state.borrow(), [false, false, false, false, false, true]);
+    }
+
+    #[test]
     fn thumbnail_count_label_pads_visible_to_total_digits() {
         assert_eq!(thumbnail_count_label(100, 20), "( 20/100)");
     }
@@ -30382,6 +30436,53 @@ mod book_reorder_drag_tests {
         assert_eq!(state.selection_anchor, Some(0));
         assert_eq!(state.dragging, Some(0));
         assert!(state.drag_auto_scroll_enabled);
+    }
+
+    #[test]
+    fn book_reorder_click_uses_release_modifiers_after_resync() {
+        let mut app = crate::app::setup_app_for_test();
+        app.book_reorder = Some(Box::new(reorder_state(&["A", "B", "C"], &["A"])));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut crate::app::App, events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                    app.draw_book_reorder(ctx);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let pos = ctx.data(|data| {
+            data.get_temp::<egui::Rect>(egui::Id::unique(("book_reorder_test_rect", 1usize)))
+                .unwrap()
+                .center()
+        });
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+            );
+        }
+        let state = app.book_reorder.as_ref().unwrap();
+        assert_eq!(state.selected_keys.len(), 2);
+        assert_eq!(state.selected, Some(1));
     }
 
     #[test]

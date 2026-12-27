@@ -116,6 +116,41 @@ pub(crate) fn button_press_origin(
         })
 }
 
+/// Modifiers of the last accepted click release for this button in this pass.
+/// Consumed/mismatched events and non-pointer activation retain the current modifiers.
+pub(crate) fn click_modifiers(
+    input: &egui::InputState,
+    button: egui::PointerButton,
+) -> egui::Modifiers {
+    let mut releases = input.pointer.released_buttons_with_click_counts();
+    let mut clicked = None;
+    for event in &input.events {
+        let (released, modifiers) = match event {
+            egui::Event::PointerButton {
+                button,
+                pressed: false,
+                modifiers,
+                ..
+            }
+            | egui::Event::PointerButtonReleased { button, modifiers } => (*button, *modifiers),
+            _ => continue,
+        };
+        let Some((adjudicated, click)) = releases.next() else {
+            return input.modifiers;
+        };
+        if released != adjudicated {
+            return input.modifiers;
+        }
+        if released == button && click.is_some() {
+            clicked = Some(modifiers);
+        }
+    }
+    if releases.next().is_some() {
+        return input.modifiers;
+    }
+    clicked.unwrap_or(input.modifiers)
+}
+
 /// Popup dismissal accepts the last press of any button in this pass.
 pub(crate) fn any_button_press_origin(input: &egui::InputState) -> Option<egui::Pos2> {
     input
@@ -5356,5 +5391,169 @@ mod gesture_row_geometry_tests {
             }
         })
         .drop_without_applying_deltas();
+    }
+}
+
+#[cfg(test)]
+mod click_modifier_tests {
+    use super::click_modifiers;
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+
+    fn edge(button: PointerButton, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::PointerButton {
+            pos: Pos2::new(20.0, 20.0),
+            button,
+            pressed,
+            modifiers,
+        }
+    }
+
+    fn check(events: Vec<Event>, current: Modifiers, button: PointerButton, expected: Modifiers) {
+        egui::Context::default()
+            .run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.ctx().input_mut(|i| i.modifiers = current);
+                    ui.input(|i| assert_eq!(click_modifiers(i, button), expected));
+                },
+            )
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn click_modifiers_retains_ctrl_after_release() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::CTRL),
+                edge(PointerButton::Primary, false, Modifiers::CTRL),
+                Event::ModifiersChanged(Modifiers::NONE),
+            ],
+            Modifiers::NONE,
+            PointerButton::Primary,
+            Modifiers::CTRL,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_ignores_ctrl_pressed_after_click() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::NONE),
+                edge(PointerButton::Primary, false, Modifiers::NONE),
+                Event::ModifiersChanged(Modifiers::CTRL),
+            ],
+            Modifiers::CTRL,
+            PointerButton::Primary,
+            Modifiers::NONE,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_matches_mixed_buttons_and_last_accepted_release() {
+        let events = vec![
+            edge(PointerButton::Primary, true, Modifiers::NONE),
+            edge(PointerButton::Primary, false, Modifiers::NONE),
+            edge(PointerButton::Secondary, true, Modifiers::SHIFT),
+            edge(PointerButton::Secondary, false, Modifiers::SHIFT),
+            edge(PointerButton::Primary, true, Modifiers::CTRL),
+            edge(PointerButton::Primary, false, Modifiers::CTRL),
+        ];
+        check(
+            events.clone(),
+            Modifiers::NONE,
+            PointerButton::Primary,
+            Modifiers::CTRL,
+        );
+        check(
+            events,
+            Modifiers::NONE,
+            PointerButton::Secondary,
+            Modifiers::SHIFT,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_falls_back_for_drag_and_keyboard_activation() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::CTRL),
+                Event::PointerMoved(Pos2::new(200.0, 200.0)),
+                edge(PointerButton::Primary, false, Modifiers::CTRL),
+            ],
+            Modifiers::SHIFT,
+            PointerButton::Primary,
+            Modifiers::SHIFT,
+        );
+        check(
+            vec![Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }],
+            Modifiers::SHIFT,
+            PointerButton::Primary,
+            Modifiers::SHIFT,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_falls_back_for_consumed_or_mismatched_releases() {
+        for mismatch in [0, 1, 2] {
+            egui::Context::default()
+                .run_ui(
+                    egui::RawInput {
+                        events: vec![
+                            edge(PointerButton::Primary, true, Modifiers::CTRL),
+                            edge(PointerButton::Primary, false, Modifiers::CTRL),
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.ctx().input_mut(|i| {
+                            i.modifiers = Modifiers::SHIFT;
+                            match mismatch {
+                                0 => i.events.clear(),
+                                1 => {
+                                    if let Some(Event::PointerButton { button, .. }) =
+                                        i.events.last_mut()
+                                    {
+                                        *button = PointerButton::Secondary;
+                                    }
+                                }
+                                _ => i.events.push(edge(
+                                    PointerButton::Secondary,
+                                    false,
+                                    Modifiers::CTRL,
+                                )),
+                            }
+                        });
+                        ui.input(|i| {
+                            assert_eq!(click_modifiers(i, PointerButton::Primary), Modifiers::SHIFT)
+                        });
+                    },
+                )
+                .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn click_modifiers_positionless_release_is_not_a_click() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::CTRL),
+                Event::PointerButtonReleased {
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::CTRL,
+                },
+            ],
+            Modifiers::SHIFT,
+            PointerButton::Primary,
+            Modifiers::SHIFT,
+        );
     }
 }
