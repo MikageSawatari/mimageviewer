@@ -691,6 +691,7 @@ mod tests {
             skipped_hidden: 0,
             edit_copies: vec![],
             semantic_copies: vec![],
+            created_videos: Vec::new(),
             undo_files: Some(receipt.files.clone()),
             metadata_copy: Default::default(),
         };

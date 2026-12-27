@@ -736,6 +736,63 @@ fn replace_key_map<V: Clone>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn section1348_real_path_reorder_and_transfer_source_keep_dot_book_identity() {
+        for kind in [
+            None,
+            Some(crate::books::BookTransferKind::Copy),
+            Some(crate::books::BookTransferKind::Move),
+        ] {
+            let mut app = setup_app_for_test();
+            app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+            let root = app.tmp.path().join("books");
+            let source = root.join(".旅行");
+            let sibling = root.join("旅行");
+            let target = root.join("コピー先");
+            for folder in [&source, &sibling, &target] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            for (name, bytes) in [("0001_a.jpg", b"dot-a"), ("0002_b.jpg", b"dot-b")] {
+                std::fs::write(source.join(name), bytes).unwrap();
+                std::fs::write(sibling.join(name), b"sibling").unwrap();
+            }
+            app.settings.book_root = Some(root);
+            let order = vec![source.join("0002_b.jpg"), source.join("0001_a.jpg")];
+            let ctx = egui::Context::default();
+            assert!(if let Some(kind) = kind {
+                app.start_book_transfer(
+                    &ctx,
+                    source.clone(),
+                    order.clone(),
+                    order,
+                    "コピー先".into(),
+                    kind,
+                )
+            } else {
+                app.start_book_reorder_flush(&ctx, source.clone(), order)
+            });
+            let op = app.book_structural_op.take().unwrap();
+            let Phase::Requested { work, .. } = op.phase else {
+                panic!("expected captured structural worker");
+            };
+            std::thread::spawn(work).join().unwrap().unwrap();
+            let output = if kind.is_some() { &target } else { &source };
+            assert_eq!(std::fs::read(output.join("0001_b.jpg")).unwrap(), b"dot-b");
+            assert_eq!(std::fs::read(output.join("0002_a.jpg")).unwrap(), b"dot-a");
+            if kind == Some(crate::books::BookTransferKind::Copy) {
+                assert_eq!(std::fs::read(source.join("0001_b.jpg")).unwrap(), b"dot-b");
+                assert_eq!(std::fs::read(source.join("0002_a.jpg")).unwrap(), b"dot-a");
+            }
+            if kind == Some(crate::books::BookTransferKind::Move) {
+                assert_eq!(std::fs::read_dir(&source).unwrap().count(), 0);
+            }
+            for name in ["0001_a.jpg", "0002_b.jpg"] {
+                assert_eq!(std::fs::read(sibling.join(name)).unwrap(), b"sibling");
+            }
+            assert_eq!(std::fs::read_dir(&sibling).unwrap().count(), 2);
+        }
+    }
+
     fn reorder_entrance_fixture(names: &[&str]) -> AppTestEnvForTest {
         let mut app = setup_app_for_test();
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
