@@ -40487,7 +40487,7 @@ impl App {
 
         if !self.ime_input_active(ctx)
             && !self.is_overlay_edit_mode_active()
-            && self.consume_cvd_sim_shortcuts(ctx)
+            && self.consume_global_view_shortcuts(ctx)
         {
             return action;
         }
@@ -68510,7 +68510,7 @@ impl App {
             return key_action;
         }
 
-        if self.consume_cvd_sim_shortcuts(ctx) {
+        if self.consume_global_view_shortcuts(ctx) {
             return key_action;
         }
 

@@ -299,6 +299,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | ViewCvdSimDeutan
         | ViewCvdSimTritan
         | ViewCvdSimAchromat
+        | ToggleOtherMediaPlayback
         | ClearVideoMediaMemory
         | ClearBookResumePositions
         | UndoLastAction

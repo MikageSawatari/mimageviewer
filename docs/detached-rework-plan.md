@@ -1481,6 +1481,26 @@ viewport・foreground の所有権は変えない。症状を隠す reset や再
 ClaudeCode の設計、Codex の実装。関連テストは成功、独立レビュー (Astra) の指摘は対応したか別項目 (§1.1321・§1.1327) へ分け、実機は未確認。
 残る経路は §1.1327。
 
+### 2026-12-27: §1.1336 既存メディア窓への共通再生操作 (実装・関連テスト済み、実機未確認)
+
+独立レビュー (Astra / high、2026-12-27) で「構造的な変更」であることに合意。
+判定は REVISE で、指摘は直した。音楽のモーダル抑止・remote_target の入力所有・intent による選択と回帰テストを修正。
+
+既存の viewer_context_ids / with_viewer_context_ref / with_viewer_context を使い、
+Local now-playing owner、再生中、一時停止中の順に既存の再生器を一つ選んで、
+その context 内の handle_native_video_toggle_play_command に配送する。
+ContextRef には terminal close の読取だけを追加し、監査の API 許可表も更新する。
+退役・消滅した context、Closing の窓、terminal close 中の presentation、shutdown/エラーの再生器は対象外。
+最終 EOF の生きた再生器は、その窓の再生キーと同じ先頭からの再生を行う (K1)。
+窓の activation・placement・viewport 生成や新しい所有状態には触れない。
+ハンドラーが更新する foreground 共通のカーソル状態は、別 context への配送時だけ
+既存の fullscreen_cursor_state / restore_fullscreen_cursor_state で保持する。
+egui 音楽の再生キーはカーソルタイマーを更新しないので、同じ context の音楽もその状態を保持する。
+待ち・再試行・追加 repaint による症状対応ではなく、既存の所有境界を使う新操作の接続。
+同期の一回の操作なので、新しい pending・モーダル化・対象記憶を設ける必要はない。
+関連テストはサブ PC で通った (`753792ed6` で 1,528 件、残り 1 件はテストの準備の不足で `1b06bcdf8` で合格。`e0fe25abc` で viewer_context_audit も合格。サブ PC の Claude の報告)。
+2026-12-28 に §1.1319 を含む master を取り込み、関連テスト 3098 件と viewer_context_audit がメイン PC で通った。実機確認は未実施。
+
 ### 2026-12-26: §1.1317 native 動画中のマウス・リング移動の取り出し漏れ
 
 `dispatch_native_backdrop_navigation` で App 全体が持つ `mouse_ring_nav` を毎回一度取り出し、

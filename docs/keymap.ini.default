@@ -68,6 +68,7 @@
 # ViewCvdSimDeutan = none ; 色覚シミュレーションの2 型を切り替える
 # ViewCvdSimTritan = none ; 色覚シミュレーションの3 型を切り替える
 # ViewCvdSimAchromat = none ; 色覚シミュレーションの1 色覚を切り替える
+# ToggleOtherMediaPlayback = Shift+Space ; 音楽・動画の再生 / 一時停止 (別ウィンドウも)
 # ClearVideoMediaMemory = none ; 再生位置・視聴済み記録と音声トラックの選択をすべてクリア
 # ClearBookResumePositions = none ; 本の読書位置をすべてクリア
 # UndoLastAction = Ctrl+Z ; 直前の操作を元に戻す

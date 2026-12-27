@@ -320,6 +320,7 @@ pub(crate) struct KeyPreview {
     pub slot_message: Option<String>,
     pub overlap: Option<String>,
     pub owners: Vec<KeyAction>,
+    pub relinquished_owners: Vec<KeyAction>,
 }
 pub(crate) fn key_preview(s: &Settings, k: &mut KeyPick) {
     if k.preview.as_ref().is_some_and(|p| p.text == k.key_text()) {
@@ -334,6 +335,20 @@ pub(crate) fn key_preview(s: &Settings, k: &mut KeyPick) {
         .as_ref()
         .map(|a| {
             controls::actions_for_chord(&Keymap::for_assignment_preview(&s.keymap), a.chord, None)
+        })
+        .unwrap_or_default();
+    let relinquished_owners = addition
+        .as_ref()
+        .ok()
+        .filter(|_| keep.is_ok())
+        .map(|addition| {
+            owners
+                .iter()
+                .copied()
+                .filter(|&owner| {
+                    owner != k.action && !map.effective_chords(owner).contains(&addition.chord)
+                })
+                .collect()
         })
         .unwrap_or_default();
     let notices = super::super::key_status::notices(&conflicts, k.action);
@@ -351,6 +366,7 @@ pub(crate) fn key_preview(s: &Settings, k: &mut KeyPick) {
         slot_message,
         overlap,
         owners,
+        relinquished_owners,
     });
 }
 
