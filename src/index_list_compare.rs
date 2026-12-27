@@ -61,6 +61,8 @@ pub(crate) fn intersection(a: &OwnedRange, b: &OwnedRange) -> Option<OwnedRange>
 }
 #[derive(Default, Debug)]
 pub(crate) struct CompareResult {
+    /// Number of differing inventory rows at comparison start, before any batch is applied.
+    pub total_reread: usize,
     pub reread: usize,
     pub failed: usize,
     pub deleted: usize,
@@ -82,6 +84,19 @@ pub(crate) fn compare<E: std::fmt::Display>(
     meta: &FtsMetaDb,
     scope: CompareScope<'_>,
     io: &impl WalkerIo,
+    apply: impl FnMut(Vec<CandidateFile>, Vec<String>) -> Result<IngestStats, E>,
+) -> rusqlite::Result<CompareResult> {
+    compare_with_total(list, meta, scope, io, |_| {}, apply)
+}
+
+/// Publish the whole inventory reread count before the first 500-row batch.
+/// T2-b can use this for the existing overall ingest progress denominator.
+pub(crate) fn compare_with_total<E: std::fmt::Display>(
+    list: &FileListDb,
+    meta: &FtsMetaDb,
+    scope: CompareScope<'_>,
+    io: &impl WalkerIo,
+    mut total: impl FnMut(usize),
     mut apply: impl FnMut(Vec<CandidateFile>, Vec<String>) -> Result<IngestStats, E>,
 ) -> rusqlite::Result<CompareResult> {
     let mut result = CompareResult::default();
@@ -98,6 +113,30 @@ pub(crate) fn compare<E: std::fmt::Display>(
         .into_iter()
         .map(|r| (r.path.clone(), r))
         .collect();
+    // Keep the metadata map intact during the count; buffer no inventory rows.
+    list.visit_range_until(&range, |stamp| {
+        if scope.cancel.load(Ordering::Relaxed) {
+            result.cancelled = true;
+            return ControlFlow::Break(());
+        }
+        if !remaining.get(&stamp.path).is_some_and(|r| {
+            stamp_matches(
+                r,
+                stamp.kind,
+                stamp.sig_mtime,
+                stamp.sig_size,
+                scope.favorite_id,
+                &favorite_key,
+            )
+        }) {
+            result.total_reread += 1;
+        }
+        ControlFlow::Continue(())
+    })?;
+    total(result.total_reread);
+    if result.cancelled {
+        return Ok(result);
+    }
     let mut batch = Vec::with_capacity(BATCH);
     let mut error = None;
     let mut running = true;
@@ -287,7 +326,7 @@ fn submit<E: std::fmt::Display>(
             result.deleted += stats.deleted;
             result.skipped += stats.skipped_unsupported;
             result.cancelled |= stats.cancelled;
-            !stats.cancelled && result.failed == 0
+            !stats.cancelled
         }
         Err(e) => {
             crate::logger::log(format!("index list comparison apply: {e}"));
@@ -688,6 +727,118 @@ mod tests {
         assert_eq!(result.reread, 500);
         assert!(result.cancelled);
         assert_eq!(result.deleted, 0);
+        assert!(io.reads.borrow().is_empty());
+    }
+
+    #[test]
+    fn per_file_failures_continue_later_batches_and_index_only_deletions_with_whole_total() {
+        use std::cell::Cell;
+        let (_t, root, list, meta) = fixture();
+        for i in 0..501 {
+            listed(&list, &root.join(format!("{i:04}.jpg")));
+        }
+        let unchanged = listed(&list, &root.join("unchanged.jpg"));
+        meta.upsert_meta_ok(
+            &unchanged.key,
+            uuid::Uuid::from_u128(1),
+            &root,
+            unchanged.kind.index_kind(),
+            unchanged.diff_mtime,
+            unchanged.diff_size,
+        )
+        .unwrap();
+        meta.upsert_meta_ok(
+            &crate::search_index_db::normalize_path(&root.join("gone.jpg")),
+            uuid::Uuid::from_u128(1),
+            &root,
+            IndexKind::Image,
+            1,
+            1,
+        )
+        .unwrap();
+        let own = range(&root);
+        let io = CountingIo::default();
+        let cancel = AtomicBool::new(false);
+        let announced = Cell::new(None);
+        let mut calls = 0;
+        let mut later_ingested = 0;
+        let mut deleted = 0;
+        let result = compare_with_total(
+            &list,
+            &meta,
+            context(&own, &own, &root, &cancel),
+            &io,
+            |n| {
+                assert_eq!(announced.replace(Some(n)), None);
+            },
+            |c, d| -> Result<IngestStats, String> {
+                assert_eq!(announced.get(), Some(501));
+                calls += 1;
+                if calls == 1 {
+                    assert_eq!(c.len(), 500);
+                    assert!(d.is_empty());
+                    return Ok(IngestStats {
+                        ingested_ok: 499,
+                        ingested_failed: 1,
+                        derived_text_read_errors: 1,
+                        ..Default::default()
+                    });
+                }
+                later_ingested += c.len();
+                deleted += d.len();
+                stats(c, d)
+            },
+        )
+        .unwrap();
+        assert_eq!(result.total_reread, 501);
+        assert_eq!(result.failed, 2);
+        assert_eq!(result.reread, 501);
+        assert_eq!(later_ingested, 1);
+        assert_eq!(deleted, 1);
+        assert_eq!(result.deleted, 1);
+        assert_eq!(calls, 3);
+        assert!(!result.cancelled);
+        assert!(io.reads.borrow().is_empty());
+    }
+
+    #[test]
+    fn total_is_counted_without_consuming_metadata_or_reading_files_before_announcement() {
+        let (_t, root, list, meta) = fixture();
+        let c = listed(&list, &root.join("same.jpg"));
+        meta.upsert_meta_ok(
+            &c.key,
+            uuid::Uuid::from_u128(1),
+            &root,
+            c.kind.index_kind(),
+            c.diff_mtime,
+            c.diff_size,
+        )
+        .unwrap();
+        let differing = root.join("changed.jpg");
+        listed(&list, &differing);
+        let own = range(&root);
+        let cancel = AtomicBool::new(false);
+        let io = CountingIo::default();
+        let result = compare_with_total(
+            &list,
+            &meta,
+            context(&own, &own, &root, &cancel),
+            &io,
+            |n| {
+                assert_eq!(n, 1);
+                // Counting can complete even after the file disappears. The reread
+                // following this callback must observe its current absence instead.
+                std::fs::remove_file(&differing).unwrap();
+            },
+            |_, _| -> Result<IngestStats, String> {
+                panic!("unchanged row was consumed or absent row ingested")
+            },
+        )
+        .unwrap();
+        assert_eq!(result.total_reread, 1);
+        assert_eq!(result.skipped, 1);
+        assert_eq!(result.deleted, 0);
+        assert_eq!(result.reread, 0);
         assert!(io.reads.borrow().is_empty());
     }
 

@@ -92,16 +92,16 @@ impl Places {
 }
 
 fn between_has_link(outer: &str, inner: &Path, is_link: &impl Fn(&Path) -> bool) -> bool {
-    let mut current = inner;
-    while let Some(parent) = current.parent() {
-        let key = root_key(parent);
+    let mut current = Some(inner);
+    while let Some(path) = current {
+        let key = root_key(path);
         if key == outer || !contains(outer, &key) {
             break;
         }
-        if is_link(parent) {
+        if is_link(path) {
             return true;
         }
-        current = parent;
+        current = path.parent();
     }
     false
 }
@@ -280,19 +280,43 @@ pub(crate) fn diff_places(old: &Places, new: &Places, extensions_changed: bool) 
         if extensions_changed || old.common_excluded != new.common_excluded {
             walks.insert(p.root.clone());
         }
-        for watch in delta.stop_watches.iter().chain(&delta.start_watches) {
-            if contains(watch, &p.root) {
-                walks.insert(p.root.clone());
-            } else if contains(&p.root, watch) {
+        let nearest = |places: &Places| {
+            places
+                .watches
+                .iter()
+                .filter(|w| contains(&w.root, &p.root))
+                .max_by_key(|w| w.root.len())
+                .map(|w| w.root.clone())
+        };
+        if nearest(old) != nearest(new) {
+            walks.insert(p.root.clone());
+        }
+        for watch in &delta.stop_watches {
+            if p.root != *watch && contains(&p.root, watch) {
                 walks.insert(watch.clone());
             }
         }
     }
+    let requested = walks.clone();
     delta.walk_ranges = compact(walks)
         .into_iter()
         .map(|root| OwnedRange {
+            exclusions: new
+                .common_excluded
+                .iter()
+                .cloned()
+                .chain(
+                    new.list
+                        .iter()
+                        .filter(|p| {
+                            p.root != root
+                                && contains(&root, &p.root)
+                                && !requested.iter().any(|w| contains(&p.root, w))
+                        })
+                        .map(|p| p.root.clone()),
+                )
+                .collect(),
             root,
-            exclusions: new.common_excluded.clone(),
         })
         .collect();
     for p in &old.list {
@@ -347,6 +371,7 @@ pub(crate) fn diff_places(old: &Places, new: &Places, extensions_changed: bool) 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Delivery {
     pub favorite_id: Uuid,
+    /// Original notification path, or original registered path when clipped.
     pub path: String,
 }
 
@@ -376,6 +401,15 @@ pub(crate) fn route_change(
             .any(|owner| owner.effective_metadata && ancestor(&owner.root))
         || similar.iter().any(|(_, root)| ancestor(&root_key(root)))
         || places.list.iter().any(|place| ancestor(&place.root));
+    let original_root = |id, root: &str| {
+        places
+            .targets
+            .iter()
+            .find(|t| t.favorite_id == id && root_key(&t.path) == root)
+            .map(|t| t.path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.to_owned())
+    };
+    let event_path = path.to_string_lossy().into_owned();
     let mut out = ChangeRecipients::default();
     if directory {
         for owner in ownership
@@ -391,9 +425,9 @@ pub(crate) fn route_change(
                 out.metadata.push(Delivery {
                     favorite_id: owner.id,
                     path: if contains(&key, &owner.root) {
-                        owner.root.clone()
+                        original_root(owner.id, &owner.root)
                     } else {
-                        key.clone()
+                        event_path.clone()
                     },
                 });
             }
@@ -401,12 +435,12 @@ pub(crate) fn route_change(
     } else if let Some(owner) = ownership.owner(&key) {
         out.metadata.push(Delivery {
             favorite_id: owner.id,
-            path: key.clone(),
+            path: event_path.clone(),
         });
     }
     let mut deliveries = BTreeMap::new();
-    for (id, root) in similar {
-        let root = root_key(root);
+    for (id, original) in similar {
+        let root = root_key(original);
         if (contains(&root, &key) || (directory && contains(&key, &root)))
             && !places
                 .common_excluded
@@ -416,9 +450,9 @@ pub(crate) fn route_change(
             deliveries.insert(
                 *id,
                 if directory && contains(&key, &root) {
-                    root
+                    original.to_string_lossy().into_owned()
                 } else {
-                    key.clone()
+                    event_path.clone()
                 },
             );
         }
@@ -443,6 +477,48 @@ mod tests {
     use super::*;
     use crate::metadata_ownership::metadata_ownership;
     use crate::settings::FavoriteEntry;
+    #[test]
+    fn delivery_preserves_event_and_registered_drive_root_spelling() {
+        let targets = [
+            target(1, r"D:\", true, true),
+            target(2, r"D:\Photos\MiXeD", true, true),
+        ];
+        let places = plan(&targets);
+        let ownership = metadata_ownership(&targets.iter().map(favorite).collect::<Vec<_>>(), &[]);
+        let similar = targets
+            .iter()
+            .map(|t| (t.favorite_id, t.path.clone()))
+            .collect::<Vec<_>>();
+        let root = route_change(&places, &ownership, &similar, Path::new(r"D:\"), true);
+        assert_eq!(root.metadata[0].path, r"D:\");
+        assert_eq!(root.similar[0].path, r"D:\");
+        assert_eq!(root.metadata[1].path, r"D:\Photos\MiXeD");
+        let event = r"D:\Photos\MiXeD\Image.JPG";
+        let file = route_change(&places, &ownership, &similar, Path::new(event), false);
+        assert_eq!(file.metadata[0].path, event);
+        assert!(file.similar.iter().all(|d| d.path == event));
+    }
+    #[test]
+    fn changed_outer_watch_does_not_rescan_reused_link_place() {
+        let inner = target(1, "c:/photos/link", true, true);
+        let middle = target(2, "c:/photos", true, true);
+        let outer = target(3, "c:/", true, true);
+        let links = |p: &Path| root_key(p) == "c:/photos/link";
+        let old = plan_places(&[inner.clone(), middle.clone()], &[], links);
+        let new = plan_places(&[inner, middle, outer], &[], links);
+        let delta = diff_places(&old, &new, false);
+        assert!(delta.reuse_watches.contains(&"c:/photos/link".into()));
+        assert_eq!(
+            delta
+                .walks
+                .iter()
+                .map(|w| w.place.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["c:"])
+        );
+        let only_link = plan_places(&[target(4, "c:/photos/link", true, true)], &[], links);
+        assert_eq!(roots(&only_link.list), vec!["c:/photos/link"]);
+    }
     #[test]
     fn removed_inner_target_keeps_original_path_in_cut_out_walk() {
         let outer = target(1, "D:\\", true, false);
@@ -748,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn junction_between_splits_places_but_endpoint_does_not() {
+    fn junction_between_and_inner_endpoint_split_places() {
         let outer = target(1, "c:/photos", true, true);
         let inner = target(2, "c:/photos/link/inner", true, true);
         let links = |p: &Path| root_key(p) == "c:/photos/link";
@@ -790,7 +866,7 @@ mod tests {
             &[],
             links,
         );
-        assert_eq!(roots(&endpoint.list), vec!["c:/photos"]);
+        assert_eq!(roots(&endpoint.list), vec!["c:/photos", "c:/photos/link"]);
         let unrelated = plan_places(&[inner, target(4, "c:/photos", true, false)], &[], |p| {
             root_key(p) == "c:/photos/elsewhere"
         });
@@ -822,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_endpoint_link_does_not_hide_a_deeper_independent_place() {
+    fn endpoint_link_is_independent_and_its_nonlink_child_is_folded() {
         let p = plan_places(
             &[
                 target(1, "c:/photos", true, true),
@@ -832,10 +908,10 @@ mod tests {
             &[],
             |p| root_key(p) == "c:/photos/link",
         );
-        assert_eq!(roots(&p.list), vec!["c:/photos", "c:/photos/link/inner"]);
+        assert_eq!(roots(&p.list), vec!["c:/photos", "c:/photos/link"]);
         assert_eq!(roots(&p.watches), roots(&p.list));
         assert_eq!(p.walks.len(), 3);
-        assert_eq!(p.walks[2].place, "c:/photos/link/inner");
+        assert_eq!(p.walks[2].place, "c:/photos/link");
     }
 
     #[test]

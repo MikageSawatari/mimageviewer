@@ -1,0 +1,345 @@
+// Included inside supervisor::tests to reuse the deterministic watcher and clock.
+fn review_runtime<'a>(
+    db: &'a FileListDb,
+    root: &Path,
+    sink: Sink,
+) -> Runtime<'a, Sink, Factory, TestClock, CountingIo> {
+    let (tx, _) = crossbeam_channel::unbounded();
+    Runtime::new(
+        db,
+        config(root, true),
+        sink,
+        Factory::default(),
+        TestClock::default(),
+        CountingIo::default(),
+        tx,
+        (
+            Arc::new(GlobalIoSemaphore::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        ),
+    )
+}
+
+#[test]
+fn ancestor_notice_never_deletes_an_unavailable_list_place() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("outer/group/photos");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.jpg"), b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.config.watch.path = t.path().join("outer");
+    r.config.watch.root = root_key(&r.config.watch.path);
+    r.command(Command::Start);
+    drain(&mut r);
+    std::fs::rename(root.parent().unwrap(), t.path().join("moved")).unwrap();
+    r.change(
+        root.parent().unwrap().to_path_buf(),
+        ChangeKind::Remove,
+        false,
+        true,
+    );
+    assert_eq!(db.directory_images(&root).unwrap().len(), 1);
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    std::fs::rename(t.path().join("moved"), root.parent().unwrap()).unwrap();
+    r.change(
+        root.parent().unwrap().to_path_buf(),
+        ChangeKind::Upsert,
+        true,
+        true,
+    );
+    assert_eq!(r.work.len(), 1);
+    drain(&mut r);
+    assert_eq!(
+        r.io.reads
+            .borrow()
+            .iter()
+            .filter(|p| root_key(p) == root_key(&root))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn single_write_failure_during_walk_cannot_restore_the_mark() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir_all(root.join("child")).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let sink = Sink::default();
+    let mut r = review_runtime(&db, &root, sink.clone());
+    r.command(Command::Start);
+    r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+    db.write(|tx| tx.execute_batch("CREATE TRIGGER reject_single BEFORE INSERT ON list_files BEGIN SELECT RAISE(FAIL,'test'); END;")).unwrap();
+    let image = root.join("late.jpg");
+    std::fs::write(&image, b"image").unwrap();
+    r.change(image, ChangeKind::Upsert, true, true);
+    db.write(|tx| tx.execute_batch("DROP TRIGGER reject_single"))
+        .unwrap();
+    drain(&mut r);
+    assert!(db.walked(&root).unwrap().is_none());
+    assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
+        e,
+        PlaceEvent::WalkFinished {
+            outcome: WalkOutcome::Incomplete,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn stopping_held_walk_invalidates_overlapping_marks_but_full_keeps_them() {
+    for walk in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        db.mark_walked(&root, "f").unwrap();
+        let mut r = review_runtime(&db, &root, Sink::default());
+        r.command(if walk {
+            Command::Walk(root.join("child"))
+        } else {
+            Command::Full
+        });
+        r.command(Command::Stop);
+        assert_eq!(db.walked(&root).unwrap().is_none(), walk);
+    }
+}
+
+#[test]
+fn removed_sidecar_delivers_single_change_instead_of_hiding_it_in_folder_change() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("a.jpg"), b"image").unwrap();
+    let sidecar = root.join("a.txt");
+    std::fs::write(&sidecar, b"tags").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let sink = Sink::default();
+    let mut r = review_runtime(&db, &root, sink.clone());
+    r.command(Command::Start);
+    drain(&mut r);
+    std::fs::remove_file(&sidecar).unwrap();
+    r.change(sidecar.clone(), ChangeKind::Remove, false, true);
+    assert!(
+        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::Change {path,kind:ChangeKind::Remove}) if path==&sidecar)
+    );
+}
+
+#[test]
+fn notification_backlog_is_bounded_and_does_not_starve_a_walk_or_stop() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start);
+    let (tx, events) = crossbeam_channel::unbounded();
+    let (_commands, rx) = crossbeam_channel::unbounded();
+    for _ in 0..100 {
+        tx.send(DebouncedChange {
+            favorite_id: uuid::Uuid::nil(),
+            path: root.join("missing.jpg"),
+            kind: ChangeKind::Remove,
+            added_or_renamed: false,
+        })
+        .unwrap();
+    }
+    r.drain_notifications(&rx, &events);
+    assert_eq!(events.len(), 36);
+    r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+    assert_eq!(r.io.reads.borrow().len(), 1);
+    r.cancel.store(true, Ordering::SeqCst);
+    r.drain_notifications(&rx, &events);
+    assert!(matches!(r.phase, Phase::Stopped));
+    assert_eq!(events.len(), 36);
+}
+
+#[test]
+fn watch_only_and_failed_database_workers_still_prepare_and_deliver_changes() {
+    for has_list in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let db_path = t.path().join("unopenable");
+        std::fs::create_dir(&db_path).unwrap();
+        let (sink, events) = crossbeam_channel::unbounded();
+        let mut factory = Factory::default();
+        factory.initial = Some(t.path().join("image.jpg"));
+        let control = spawn_using(
+            db_path.clone(),
+            config(t.path(), has_list),
+            sink,
+            Arc::new(GlobalIoSemaphore::new(1)),
+            || false,
+            factory,
+            TestClock::default(),
+            CountingIo::default(),
+        )
+        .unwrap();
+        if has_list {
+            assert!(matches!(
+                events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                PlaceEvent::WriteFailed { .. }
+            ));
+        }
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            PlaceEvent::WatchReady
+        );
+        control.commands.send(Command::Start).unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            PlaceEvent::Change { .. }
+        ));
+        assert!(control.join_until(Instant::now() + Duration::from_secs(5)));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn rename_notice_discards_cached_leaf_spelling_before_observation() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let old = root.join("photo.jpg");
+    let new = root.join("PHOTO.JPG");
+    std::fs::write(&old, b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.change(old.clone(), ChangeKind::Upsert, false, true);
+    std::fs::rename(&old, &new).unwrap();
+    r.change(old, ChangeKind::Upsert, true, true);
+    assert!(
+        db.directory_images(&root).unwrap()[0]
+            .real_path
+            .as_ref()
+            .unwrap()
+            .ends_with("/PHOTO.JPG")
+    );
+}
+
+#[test]
+fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watch() {
+    use crate::file_list_places::{ListTarget, plan_places};
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos");
+    let old = root.join("old");
+    let new = root.join("new");
+    std::fs::create_dir_all(&old).unwrap();
+    let image = root.join("a.jpg");
+    let sidecar = root.join("a.txt");
+    std::fs::write(&image, b"image").unwrap();
+    std::fs::write(&sidecar, b"caption").unwrap();
+    std::fs::write(old.join("child.jpg"), b"child").unwrap();
+    let favorite = crate::settings::FavoriteEntry {
+        id: uuid::Uuid::nil(),
+        name: String::new(),
+        path: root.clone(),
+        cover_auto_crop: Default::default(),
+        auto_index_metadata: true,
+        auto_index_structure: false,
+        auto_index_similar: false,
+        auto_index_thumbs: false,
+    };
+    let owners = crate::metadata_ownership::metadata_ownership(&[favorite], &[]);
+    let places = plan_places(
+        &[ListTarget {
+            favorite_id: uuid::Uuid::nil(),
+            path: root.clone(),
+            wants_list: true,
+            wants_similar_watch: true,
+        }],
+        &[],
+        |_| false,
+    );
+    let source = t.path().join("fts.db");
+    let conn = rusqlite::Connection::open(&source).unwrap();
+    conn.execute_batch("CREATE TABLE files(path TEXT PRIMARY KEY,kind INTEGER,mtime INTEGER,file_size INTEGER);CREATE TABLE index_state(key TEXT PRIMARY KEY,value INTEGER);CREATE TABLE scanned_once(root TEXT PRIMARY KEY,fingerprint TEXT);PRAGMA user_version=12;").unwrap();
+    for path in [&image, &old.join("child.jpg")] {
+        let crate::index_candidate::CandidateObservation::Eligible(c) =
+            crate::index_candidate::observe_candidate(
+                path,
+                crate::search_index_db::normalize_path(path),
+                None,
+                &mut ExistingPathCasingCache::default(),
+                &FsWalkerIo,
+            )
+            .unwrap()
+        else {
+            panic!("candidate")
+        };
+        conn.execute(
+            "INSERT INTO files VALUES(?1,1,?2,?3)",
+            rusqlite::params![c.key, c.diff_mtime, c.diff_size],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO scanned_once VALUES(?1,?2)",
+        rusqlite::params![
+            root_key(&root),
+            crate::indexer_supervisor::fts_scan_fingerprint(&root, uuid::Uuid::nil(), &[], &[])
+        ],
+    )
+    .unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let (notify, events) = crossbeam_channel::unbounded();
+    let mut cfg = config(&root, true);
+    cfg.startup = Startup::SkipMatching;
+    let mut r = Runtime::new(
+        &db,
+        cfg,
+        Sink::default(),
+        Factory::default(),
+        TestClock::default(),
+        CountingIo::default(),
+        notify.clone(),
+        (
+            Arc::new(GlobalIoSemaphore::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        ),
+    );
+    let mut checkpoints = 0;
+    crate::file_list_migration::migrate_inner(
+        &db,
+        &source,
+        &places,
+        &owners,
+        &[],
+        |_| "f".into(),
+        |_| {
+            checkpoints += 1;
+            std::fs::remove_file(&sidecar).unwrap();
+            std::fs::rename(&old, &new).unwrap();
+            for (path, kind, added) in [
+                (sidecar.clone(), ChangeKind::Remove, false),
+                (old.clone(), ChangeKind::Remove, false),
+                (new.clone(), ChangeKind::Upsert, true),
+            ] {
+                notify
+                    .send(DebouncedChange {
+                        favorite_id: uuid::Uuid::nil(),
+                        path,
+                        kind,
+                        added_or_renamed: added,
+                    })
+                    .unwrap();
+            }
+            assert!(matches!(r.phase, Phase::Held(_)));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(checkpoints, 1);
+    assert_eq!(events.len(), 3);
+    assert!(r.io.reads.borrow().is_empty());
+    r.command(Command::Start);
+    assert!(r.work.is_empty());
+    while let Ok(c) = events.try_recv() {
+        r.change(c.path, c.kind, c.added_or_renamed, true);
+    }
+    drain(&mut r);
+    assert!(db.directory_images(&old).unwrap().is_empty());
+    assert_eq!(db.directory_images(&new).unwrap().len(), 1);
+    assert_eq!(db.directory_images(&root).unwrap()[0].sig_size, 5);
+    assert_eq!(r.io.reads.borrow().as_slice(), &[new]);
+}

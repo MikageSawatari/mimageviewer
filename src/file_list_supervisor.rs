@@ -6,7 +6,7 @@
 use crate::{
     file_list_db::FileListDb,
     file_list_places::{Place, WalkRoot},
-    file_list_scan::{ChangeResult, ScanSession, WalkExtent, apply_change},
+    file_list_scan::{ChangeResult, ScanSession, WalkExtent, apply_change_protected},
     io_semaphore::GlobalIoSemaphore,
     metadata_ownership::{OwnedRange, contains, overlaps, root_key},
     path_key::ExistingPathCasingCache,
@@ -32,12 +32,14 @@ pub(crate) enum WalkOutcome {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PlaceEvent {
+    /// Changes before Ready are covered by the full check after Ready (T2-b).
     WatchReady,
     WatchUnavailable(String),
     Change {
         path: PathBuf,
         kind: ChangeKind,
     },
+    /// Consumers apply the single change first, then compare this range (T2-b).
     FolderChange {
         path: PathBuf,
         kind: ChangeKind,
@@ -143,7 +145,7 @@ struct Work<'a> {
 /// sessions invalidate their marks on queuing, so a paused/abandoned walk cannot
 /// retain a stale completion mark. Same-place requests extend that session.
 struct Runtime<'a, S, F, C, I> {
-    db: &'a FileListDb,
+    db: Option<&'a FileListDb>,
     config: PlaceConfig,
     sink: S,
     factory: F,
@@ -160,7 +162,7 @@ struct Runtime<'a, S, F, C, I> {
 }
 impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F, C, I> {
     fn new(
-        db: &'a FileListDb,
+        db: impl Into<Option<&'a FileListDb>>,
         config: PlaceConfig,
         mut sink: S,
         mut factory: F,
@@ -169,6 +171,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         events_tx: Sender<DebouncedChange>,
         control: (Arc<GlobalIoSemaphore>, Arc<AtomicBool>),
     ) -> Self {
+        let db = db.into();
         let watch = match factory.start(&config.watch.path, events_tx.clone()) {
             Ok(handle) => {
                 sink.event(PlaceEvent::WatchReady);
@@ -207,7 +210,10 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 error: error.to_string(),
             });
         }
-        if let Err(e) = self.db.clear_walked(&place.path) {
+        for work in self.work.iter_mut().filter(|w| w.place == place.root) {
+            work.session.record_failure();
+        }
+        if let Err(e) = self.db.expect("list database").clear_walked(&place.path) {
             crate::logger::log(format!("file_list: clearing walked failed: {e}"));
         }
     }
@@ -252,6 +258,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     if full {
                         work.session.complete_as_full(plan.fingerprint.clone());
                     }
+                    work.session.extend_roots(roots);
                     continue;
                 }
                 work.session.extend_roots(roots);
@@ -269,13 +276,17 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     WalkExtent::Partial
                 };
                 match ScanSession::begin(
-                    self.db,
+                    self.db.expect("list database"),
                     &plan.place.path,
                     roots,
                     self.config.common_excluded.clone(),
                     extent,
                 ) {
-                    Ok(session) => {
+                    Ok(mut session) => {
+                        session.set_protected_roots(protected_roots(
+                            &plan.place,
+                            &self.config.common_excluded,
+                        ));
                         self.sink.event(PlaceEvent::WalkStarted(range.clone()));
                         self.work.push_back(Work {
                             place: plan.place.root.clone(),
@@ -312,7 +323,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     unreachable!()
                 };
                 for plan in self.config.lists.clone() {
-                    match self.db.walked(&plan.place.path) {
+                    match self.db.expect("list database").walked(&plan.place.path) {
                         Ok(mark)
                             if matches!(self.config.startup, Startup::SkipMatching)
                                 && mark.as_deref() == Some(plan.fingerprint.as_str()) => {}
@@ -343,6 +354,28 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 self.casing = ExistingPathCasingCache::default();
             }
             Command::Stop => {
+                if let Phase::Held(pending) = &self.phase {
+                    let walks: Vec<_> = pending
+                        .iter()
+                        .filter_map(|c| match c {
+                            Command::Walk(path) => Some(root_key(path)),
+                            _ => None,
+                        })
+                        .collect();
+                    for plan in &self.config.lists {
+                        if walks.iter().any(|key| overlaps(key, &plan.place.root)) {
+                            if let Err(e) = self
+                                .db
+                                .expect("list database")
+                                .clear_walked(&plan.place.path)
+                            {
+                                crate::logger::log(format!(
+                                    "file_list: clearing held walk mark: {e}"
+                                ));
+                            }
+                        }
+                    }
+                }
                 self.phase = Phase::Stopped;
                 while let Some(work) = self.work.pop_front() {
                     for range in work.ranges {
@@ -370,6 +403,9 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             }
             return;
         }
+        if added || kind == ChangeKind::Remove {
+            self.casing = ExistingPathCasingCache::default();
+        }
         let sem = self.sem.clone();
         let cancel = self.cancel.clone();
         let Some(_permit) = sem.acquire_cancellable(crate::io_semaphore::IoPriority::Low, &cancel)
@@ -389,16 +425,17 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             let (place, target) = if contains(&plan.root, &key) {
                 (&plan.path, path.clone())
             } else if contains(&key, &plan.root) {
-                (&self.config.watch.path, plan.path.clone())
+                (&plan.path, plan.path.clone())
             } else {
                 continue;
             };
-            match apply_change(
-                self.db,
+            match apply_change_protected(
+                self.db.expect("list database"),
                 place,
                 &target,
                 added,
                 &self.config.common_excluded,
+                &protected_roots(&plan, &self.config.common_excluded),
                 &self.io,
                 &mut self.casing,
             ) {
@@ -436,11 +473,8 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             }
         }
         if from_watch || event.is_some() {
-            self.sink.event(if kind == ChangeKind::Remove {
-                change_event(path, kind)
-            } else {
-                event.unwrap_or_else(|| change_event(path, kind))
-            });
+            self.sink
+                .event(event.unwrap_or(PlaceEvent::Change { path, kind }));
         }
     }
     fn health(&mut self) {
@@ -539,6 +573,34 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             }
         }
     }
+    /// Every round grants a walk a turn after at most 64 notifications.
+    fn drain_notifications(
+        &mut self,
+        commands: &Receiver<Command>,
+        events: &Receiver<DebouncedChange>,
+    ) {
+        for _ in 0..64 {
+            if self.cancel.load(Ordering::SeqCst) {
+                self.command(Command::Stop);
+                break;
+            }
+            match commands.try_recv() {
+                Ok(c) => self.command(c),
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.command(Command::Stop),
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+            if matches!(self.phase, Phase::Stopped) {
+                break;
+            }
+            match events.try_recv() {
+                Ok(c) => self.change(c.path, c.kind, c.added_or_renamed, true),
+                Err(_) => break,
+            }
+        }
+        if events.is_empty() {
+            self.casing = ExistingPathCasingCache::default();
+        }
+    }
     fn timeout(&self, can_walk: bool) -> Duration {
         if can_walk && !self.work.is_empty() {
             return Duration::ZERO;
@@ -552,19 +614,17 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
     }
 }
 
+fn protected_roots(place: &Place, common: &[PathBuf]) -> Vec<String> {
+    place
+        .excluded_roots
+        .iter()
+        .filter(|key| !common.iter().any(|p| contains(&root_key(p), key)))
+        .cloned()
+        .collect()
+}
+
 fn change_event(path: PathBuf, kind: ChangeKind) -> PlaceEvent {
-    if kind == ChangeKind::Remove {
-        PlaceEvent::FolderChange {
-            range: OwnedRange {
-                root: root_key(&path),
-                exclusions: vec![],
-            },
-            path,
-            kind,
-        }
-    } else {
-        PlaceEvent::Change { path, kind }
-    }
+    PlaceEvent::Change { path, kind }
 }
 
 struct CancelSink<S> {
@@ -647,26 +707,37 @@ fn spawn_using(
     let stop = cancel.clone();
     let handle=std::thread::Builder::new().name("file-list-place".into()).spawn(move|| {
         let mut sink=sink;
-        match FileListDb::open_at(&db_path) {
-            Err(e)=>{crate::logger::log(format!("file_list open: {e}"));sink.event(PlaceEvent::WriteFailed {place:config.watch.path.clone(),error:e.to_string()});},
-            Ok(db)=>{
-                let mut runtime=Runtime::new(&db,config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
-                let never=crossbeam_channel::never();
-                loop {
-                    if stop.load(Ordering::SeqCst) {runtime.command(Command::Stop);break;}
-                    runtime.health();
-                    let running=matches!(runtime.phase,Phase::Running);
-                    let can_walk=running&&!runtime.work.is_empty()&&events.is_empty()&&rx.is_empty()&&!should_wait();
-                    let wait=runtime.timeout(can_walk);
-                    let active_events=if running {&events} else {&never};
-                    crossbeam_channel::select_biased! {
-                        recv(rx)->command=>match command {Ok(c)=>runtime.command(c),Err(_)=>runtime.command(Command::Stop)},
-                        recv(active_events)->change=>if let Ok(change)=change {runtime.change(change.path,change.kind,change.added_or_renamed,true);if events.is_empty() {runtime.casing=ExistingPathCasingCache::default();}},
-                        default(wait)=>if can_walk {runtime.step(&sem,&stop);},
-                    }
-                    if matches!(runtime.phase,Phase::Stopped) {break;}
+        let mut config=config;
+        let db=if config.lists.is_empty() {None} else {
+            match FileListDb::open_at(&db_path) {
+                Ok(db)=>Some(db),
+                Err(e)=>{
+                    crate::logger::log(format!("file_list open: {e}"));
+                    sink.event(PlaceEvent::WriteFailed {place:config.watch.path.clone(),error:e.to_string()});
+                    config.lists.clear();
+                    None
                 }
             }
+        };
+        let mut runtime=Runtime::new(db.as_ref(),config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
+        let never=crossbeam_channel::never();
+        loop {
+            if stop.load(Ordering::SeqCst) {runtime.command(Command::Stop);break;}
+            runtime.health();
+            let running=matches!(runtime.phase,Phase::Running);
+            if running {runtime.drain_notifications(&rx,&events);}
+            if stop.load(Ordering::SeqCst) {runtime.command(Command::Stop);break;}
+            if matches!(runtime.phase,Phase::Stopped) {break;}
+            let can_walk=matches!(runtime.phase,Phase::Running)&&!runtime.work.is_empty()&&!should_wait();
+            if can_walk {runtime.step(&sem,&stop);continue;}
+            let wait=runtime.timeout(false);
+            let active_events=if running {&events} else {&never};
+            crossbeam_channel::select_biased! {
+                recv(rx)->command=>match command {Ok(c)=>runtime.command(c),Err(_)=>runtime.command(Command::Stop)},
+                recv(active_events)->change=>if let Ok(change)=change {runtime.change(change.path,change.kind,change.added_or_renamed,true);if events.is_empty() {runtime.casing=ExistingPathCasingCache::default();}},
+                default(wait)=>{},
+            }
+            if matches!(runtime.phase,Phase::Stopped) {break;}
         }
         let _=done.send(());
     })?;
@@ -1414,10 +1485,11 @@ mod tests {
         ));
         assert!(matches!(
             remove,
-            Ok(PlaceEvent::FolderChange {
+            Ok(PlaceEvent::Change {
                 kind: ChangeKind::Remove,
                 ..
             })
         ));
     }
+    include!("file_list_supervisor_review_tests.rs");
 }

@@ -31,7 +31,7 @@ pub(crate) fn migrate(
     )
 }
 
-fn migrate_inner(
+pub(crate) fn migrate_inner(
     db: &FileListDb,
     source: &Path,
     places: &Places,
@@ -85,9 +85,13 @@ fn migrate_inner(
                 checkpoint(copied)?;
             }
             for place in &places.list {
-                let owners: Vec<_> = ownership.favorites.values().filter(|o| o.effective_metadata && o.owned_range.as_ref().is_some_and(|r| r.contains(&place.root) || (contains(&place.root,&r.root) && !place.excluded_roots.iter().any(|e|contains(e,&r.root))))).collect();
-                let mut complete = !owners.is_empty();
-                for owner in owners {
+                let walks: Vec<_> = places.walks.iter().filter(|w| w.place == place.root).collect();
+                let mut complete = !walks.is_empty();
+                for walk in walks {
+                    let Some(owner) = ownership.favorites.values().find(|o| o.effective_metadata && o.root == walk.range.root) else {
+                        complete = false;
+                        break;
+                    };
                     let expected = crate::indexer_supervisor::fts_scan_fingerprint(Path::new(&owner.root),owner.id,&owner.excluded_roots,extensions);
                     let actual: Option<String> = source.query_row("SELECT fingerprint FROM scanned_once WHERE root=?1",[&owner.root],|r|r.get(0)).optional()?;
                     complete &= actual.as_deref() == Some(expected.as_str());
@@ -330,6 +334,29 @@ mod tests {
                 mode < 2
             );
             assert_eq!(places.list.len(), 2);
+        }
+    }
+
+    #[test]
+    fn every_list_walk_root_requires_its_own_matching_metadata_owner_mark() {
+        for outer_metadata in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("fts_meta.db");
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch(RELEASED).unwrap();
+            let mut fs = [favorite(1, "c:/photos"), favorite(2, "c:/photos/inner")];
+            fs[0].auto_index_metadata = outer_metadata;
+            fs[1].auto_index_metadata = !outer_metadata;
+            // Both roots want the inventory (the other consumer is AI), while only
+            // one has metadata ownership and an old completed item-index scan.
+            let (places, owners) = setup(&fs, &[]);
+            assert_eq!(places.walks.len(), 2);
+            let owner = fs.iter().find(|f| f.auto_index_metadata).unwrap();
+            released_marker(&conn, &owners, owner.id, &[]);
+            let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+            migrate(&db, &source, &places, &owners, &[], |_| "f".into()).unwrap();
+            assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
+            assert_eq!(db.state(MIGRATED).unwrap().as_deref(), Some("1"));
         }
     }
 

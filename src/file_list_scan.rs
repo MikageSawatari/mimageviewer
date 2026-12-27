@@ -6,7 +6,7 @@ use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
 use crate::metadata_ownership::{OwnedRange, contains, root_key};
 use crate::search_index_db::normalize_path;
 use crate::search_walker::{self, CandidateFile, ObservationCompleteness, ScanDiag, WalkerIo};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,6 +32,8 @@ pub(crate) struct ScanSession<'a> {
     visited: Vec<HashSet<String>>,
     pub failures: usize,
     common_excluded: Vec<PathBuf>,
+    protected: Vec<String>,
+    coalesced: BTreeMap<String, WalkRoot>,
 }
 
 pub(crate) struct FolderStep {
@@ -81,6 +83,8 @@ impl<'a> ScanSession<'a> {
             visited,
             failures: 0,
             common_excluded,
+            protected: Vec::new(),
+            coalesced: BTreeMap::new(),
         })
     }
 
@@ -96,6 +100,7 @@ impl<'a> ScanSession<'a> {
         if result.is_err() {
             self.failures += 1;
             self.queue.clear();
+            self.coalesced.clear();
         }
         result
     }
@@ -108,23 +113,48 @@ impl<'a> ScanSession<'a> {
         })
     }
     pub(crate) fn is_finished(&self) -> bool {
-        self.queue.is_empty()
+        self.queue.is_empty() && self.coalesced.is_empty()
+    }
+    pub(crate) fn set_protected_roots(&mut self, roots: Vec<String>) {
+        self.protected = roots;
+    }
+    pub(crate) fn record_failure(&mut self) {
+        self.failures += 1;
+        self.restore_mark = None;
+    }
+    fn replenish(&mut self, io: &impl WalkerIo) {
+        if !self.queue.is_empty() {
+            return;
+        }
+        for (_, root) in std::mem::take(&mut self.coalesced) {
+            if crate::file_list_observation::observe_presence(&self.place, &root.path, |p| {
+                io.try_exists(p)
+            }) == crate::file_list_observation::Presence::Absent
+            {
+                continue;
+            }
+            self.extend_roots(vec![root]);
+        }
+    }
+    fn append_root(&mut self, root: WalkRoot) {
+        let index = self.roots.len();
+        self.queue.push_back(QueuedDirectory {
+            origin: index,
+            path: root.path.clone(),
+            key: root.range.root.clone(),
+            depth: 0,
+        });
+        self.roots.push(root);
+        self.visited.push(HashSet::new());
     }
     pub(crate) fn extend_roots(&mut self, roots: Vec<WalkRoot>) {
         for root in roots {
             if self.has_unread(&root.range.root) {
+                self.coalesced.insert(root.range.root.clone(), root);
                 continue;
             }
             self.queue.retain(|entry| !root.range.contains(&entry.key));
-            let index = self.roots.len();
-            self.queue.push_back(QueuedDirectory {
-                origin: index,
-                path: root.path.clone(),
-                key: root.range.root.clone(),
-                depth: 0,
-            });
-            self.roots.push(root);
-            self.visited.push(HashSet::new());
+            self.append_root(root);
         }
     }
     pub(crate) fn complete_as_full(&mut self, fingerprint: String) {
@@ -138,9 +168,11 @@ impl<'a> ScanSession<'a> {
     ) -> rusqlite::Result<Option<FolderStep>> {
         if cancel.load(Ordering::Relaxed) {
             self.queue.clear();
+            self.coalesced.clear();
             self.failures += 1;
             return Ok(None);
         }
+        self.replenish(io);
         let Some(QueuedDirectory {
             origin,
             path,
@@ -150,6 +182,11 @@ impl<'a> ScanSession<'a> {
         else {
             return Ok(None);
         };
+        let path = self
+            .coalesced
+            .get(&key)
+            .map(|r| r.path.clone())
+            .unwrap_or(path);
         let mut changed = 0;
         if depth > search_walker::MAX_DEPTH {
             self.failures += 1;
@@ -160,6 +197,7 @@ impl<'a> ScanSession<'a> {
             } else {
                 path.clone()
             };
+            self.coalesced.remove(&key);
             let mut diag = ScanDiag::default();
             let listing = search_walker::read_directory(
                 &actual,
@@ -174,6 +212,7 @@ impl<'a> ScanSession<'a> {
             if cancel.load(Ordering::Relaxed) {
                 self.failures += 1;
                 self.queue.clear();
+                self.coalesced.clear();
                 return Ok(None);
             }
             let files: Vec<_> = listing
@@ -187,7 +226,7 @@ impl<'a> ScanSession<'a> {
             {
                 self.failures += 1;
                 for file in &files {
-                    changed += self.db.upsert_file(file)?;
+                    changed += self.db.upsert_file_protected(file, &self.protected)?;
                 }
             } else {
                 // Independent roots are present children even when traversal is
@@ -197,7 +236,12 @@ impl<'a> ScanSession<'a> {
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect();
-                changed += self.db.reconcile_directory(&actual, &children, &files)?;
+                changed += self.db.reconcile_directory_protected(
+                    &actual,
+                    &children,
+                    &files,
+                    &self.protected,
+                )?;
             }
             // Reverse insertion preserves read_dir order while finishing each
             // subtree before the next sibling or independent inner origin.
@@ -213,7 +257,8 @@ impl<'a> ScanSession<'a> {
                 }
             }
         }
-        if self.queue.is_empty() && self.failures == 0 && !cancel.load(Ordering::Relaxed) {
+        self.replenish(io);
+        if self.is_finished() && self.failures == 0 && !cancel.load(Ordering::Relaxed) {
             if let Some(fingerprint) = &self.restore_mark {
                 self.db.mark_walked(&self.place, fingerprint)?;
             }
@@ -262,13 +307,30 @@ pub(crate) fn apply_change(
     io: &impl WalkerIo,
     casing: &mut crate::path_key::ExistingPathCasingCache,
 ) -> rusqlite::Result<ChangeResult> {
+    apply_change_protected(db, place, path, added_or_renamed, common, &[], io, casing)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_change_protected(
+    db: &FileListDb,
+    place: &Path,
+    path: &Path,
+    added_or_renamed: bool,
+    common: &[PathBuf],
+    protected: &[String],
+    io: &impl WalkerIo,
+    casing: &mut crate::path_key::ExistingPathCasingCache,
+) -> rusqlite::Result<ChangeResult> {
     let key = root_key(path);
     if !contains(&root_key(place), &key) {
         return Ok(ChangeResult::Excluded);
     }
+    if protected.iter().any(|p| contains(p, &key)) {
+        return Ok(ChangeResult::Excluded);
+    }
     let scope = OwnedRange {
         root: key.clone(),
-        exclusions: vec![],
+        exclusions: protected.to_vec(),
     };
     let exists = match crate::file_list_observation::observe_presence(place, path, |p| {
         io.try_exists(p)
@@ -332,7 +394,7 @@ pub(crate) fn apply_change(
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(&row.path));
             if let Some(file) = observe_file(&actual, io, casing) {
-                if db.upsert_file(&file)? > 0 {
+                if db.upsert_file_protected(&file, protected)? > 0 {
                     changed.push(file.path);
                 }
             }
@@ -373,7 +435,11 @@ pub(crate) fn apply_change(
         return Ok(ChangeResult::Uncertain);
     };
     let file = list_file(candidate, ms);
-    Ok(if db.upsert_file(&file)? > 0 {
+    let removed_scope = db.has_descendants(&key)?;
+    let changed = db.upsert_file_protected(&file, protected)?;
+    Ok(if removed_scope && changed > 0 {
+        ChangeResult::Removed(scope)
+    } else if changed > 0 {
         ChangeResult::Changed(vec![file.path])
     } else {
         ChangeResult::Unchanged
@@ -1371,4 +1437,5 @@ pub(crate) mod tests {
             assert!(rows[0].real_path.as_ref().unwrap().ends_with("/BEFORE.jpg"));
         }
     }
+    include!("file_list_scan_review_tests.rs");
 }

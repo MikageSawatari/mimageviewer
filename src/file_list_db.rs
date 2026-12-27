@@ -131,10 +131,16 @@ impl FileListDb {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let read_version =
+            |c: &Connection| c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0));
+        let mut version = read_version(&conn)?;
         if version == 0 {
+            // Only an unpublished schema takes the write lock, and it looks again
+            // inside it. An existing inventory opens while migration is writing.
             let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-            tx.execute_batch("CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, real_path TEXT);
+            version = read_version(&tx)?;
+            if version == 0 {
+                tx.execute_batch("CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, real_path TEXT);
                 CREATE TABLE list_files(folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
                     name TEXT NOT NULL, real_name TEXT, kind INTEGER NOT NULL CHECK(kind IN (1,3,4,5)),
                     sig_mtime INTEGER NOT NULL, sig_size INTEGER NOT NULL,
@@ -143,8 +149,11 @@ impl FileListDb {
                 CREATE TABLE walked(place TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL);
                 CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
                 PRAGMA user_version=1;")?;
+                version = 1;
+            }
             tx.commit()?;
-        } else if version != 1 {
+        }
+        if version != 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         // Validate only the published version and column shape. Startup's
@@ -176,16 +185,25 @@ impl FileListDb {
         Ok(result)
     }
     pub(crate) fn upsert_file(&self, file: &ListFile) -> rusqlite::Result<usize> {
+        self.upsert_file_protected(file, &[])
+    }
+    /// Include the folder point and its subtree, even when migration omitted ancestors.
+    pub(crate) fn has_descendants(&self, key: &str) -> rusqlite::Result<bool> {
+        has_descendants(&self.conn, key)
+    }
+    /// Independent places remain untouched when a former directory becomes a file.
+    pub(crate) fn upsert_file_protected(
+        &self,
+        file: &ListFile,
+        protected: &[String],
+    ) -> rusqlite::Result<usize> {
         self.write(|tx| {
-            let was_folder: bool = tx
-                .prepare_cached("SELECT EXISTS(SELECT 1 FROM folders WHERE path=?1)")?
-                .query_row([&file.path], |r| r.get(0))?;
-            let removed = if was_folder {
+            let removed = if has_descendants(tx, &file.path)? {
                 delete_scope(
                     tx,
                     &OwnedRange {
                         root: file.path.clone(),
-                        exclusions: vec![],
+                        exclusions: protected.to_vec(),
                     },
                 )?
             } else {
@@ -214,8 +232,13 @@ impl FileListDb {
     }
 
     pub(crate) fn delete_file(&self, path: &Path) -> rusqlite::Result<usize> {
-        let key = normalize_path(path);
-        let (folder, name) = split_key(&key)?;
+        if path.parent().is_none() {
+            return Ok(0);
+        }
+        let key = root_key(path);
+        let Ok((folder, name)) = split_key(&key) else {
+            return Ok(0);
+        };
         self.write(|tx| tx.prepare_cached("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2")?.execute( params![folder,name]))
     }
 
@@ -226,6 +249,15 @@ impl FileListDb {
         directory: &Path,
         children: &[String],
         files: &[ListFile],
+    ) -> rusqlite::Result<usize> {
+        self.reconcile_directory_protected(directory, children, files, &[])
+    }
+    pub(crate) fn reconcile_directory_protected(
+        &self,
+        directory: &Path,
+        children: &[String],
+        files: &[ListFile],
+        protected: &[String],
     ) -> rusqlite::Result<usize> {
         let root = root_key(directory);
         let child_keys: BTreeSet<_> = children.iter().map(|p| root_key(Path::new(p))).collect();
@@ -250,7 +282,7 @@ impl FileListDb {
             let prefix = format!("{root}/");
             let old_children: BTreeSet<_> = old.iter().filter_map(|p| p.strip_prefix(prefix.as_str())).map(|rest| format!("{root}/{}", rest.split('/').next().unwrap_or(rest))).collect();
             for child in old_children {
-                if !child_keys.contains(&child) { changed += delete_scope(tx, &OwnedRange { root: child, exclusions: vec![] })?; }
+                if !child_keys.contains(&child) { changed += delete_scope(tx, &OwnedRange { root: child, exclusions: protected.to_vec() })?; }
             }
             for child in children { changed += put_folder(tx, &root_key(Path::new(child)), Some(child.trim_end_matches(['/', '\\'])))?; }
             let old_names = {
@@ -259,7 +291,7 @@ impl FileListDb {
                 rows
             };
             let names: BTreeSet<_> = files.iter().map(|f| split_key(&f.path).map(|(_,n)| n)).collect::<rusqlite::Result<_>>()?;
-            for name in old_names { if !names.contains(name.as_str()) {
+            for name in old_names { if !names.contains(name.as_str()) && !protected.iter().any(|p| crate::metadata_ownership::contains(p, &format!("{root}/{name}"))) {
                 changed += tx.prepare_cached("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2")?.execute( params![root,name])?;
             } }
             for file in files { changed += put_file(tx, file)?; }
@@ -347,7 +379,17 @@ impl FileListDb {
     }
 }
 
+fn has_descendants(conn: &Connection, key: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE path=?1 OR (path>=?2 AND path<?3))",
+    )?
+    .query_row(params![key, format!("{key}/"), format!("{key}0")], |r| {
+        r.get(0)
+    })
+}
+
 fn put_folder(tx: &Transaction<'_>, path: &str, real: Option<&str>) -> rusqlite::Result<usize> {
+    let real = real.map(|p| p.replace('\\', "/").trim_end_matches('/').to_owned());
     tx.prepare_cached("INSERT INTO folders(path,real_path) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET real_path=excluded.real_path WHERE excluded.real_path IS NOT NULL AND real_path IS NOT excluded.real_path")?.execute( params![path,real])
 }
 
@@ -415,6 +457,109 @@ mod tests {
     use super::*;
     fn db() -> FileListDb {
         FileListDb::from_connection(Connection::open_in_memory().unwrap()).unwrap()
+    }
+    #[test]
+    fn root_deletion_is_empty_and_trailing_separators_use_the_same_key() {
+        let db = db();
+        db.upsert_file(&file("D:/photos/a.jpg")).unwrap();
+        for root in [r"D:\", "d:", "/"] {
+            assert_eq!(db.delete_file(Path::new(root)).unwrap(), 0);
+        }
+        assert_eq!(db.delete_file(Path::new("D:/photos/a.jpg/")).unwrap(), 1);
+    }
+    #[test]
+    fn unchanged_directory_with_backslashes_has_no_second_write() {
+        let db = db();
+        let mut f = file("D:/Photos/Sub/A.JPG");
+        f.real_path = Some(r"D:\Photos\Sub\A.JPG".into());
+        let children = vec![r"D:\Photos\Sub\Empty".into()];
+        assert!(
+            db.reconcile_directory(Path::new(r"D:\Photos\Sub"), &children, &[f.clone()])
+                .unwrap()
+                > 0
+        );
+        assert_eq!(
+            db.reconcile_directory(Path::new(r"D:\Photos\Sub"), &children, &[f])
+                .unwrap(),
+            0
+        );
+    }
+    #[test]
+    fn protected_independent_place_survives_reconcile_replacement_and_range_delete() {
+        let db = db();
+        let protected = vec!["c:/photos/link/inner".to_owned()];
+        let keep = file("c:/photos/link/inner/deep/keep.jpg");
+        let remove = file("c:/photos/link/ordinary/deep/remove.jpg");
+        db.upsert_file(&keep).unwrap();
+        db.upsert_file(&remove).unwrap();
+        db.mark_walked(Path::new(&protected[0]), "inner").unwrap();
+        db.reconcile_directory_protected(Path::new("c:/photos"), &[], &[], &protected)
+            .unwrap();
+        assert_eq!(
+            db.read_range(&scope("c:/photos")).unwrap(),
+            vec![keep.clone()]
+        );
+        assert_eq!(
+            db.walked(Path::new(&protected[0])).unwrap().as_deref(),
+            Some("inner")
+        );
+        db.upsert_file(&remove).unwrap();
+        assert!(db.has_descendants("c:/photos/link").unwrap());
+        db.upsert_file_protected(&file("c:/photos/link"), &protected)
+            .unwrap();
+        assert_eq!(
+            db.read_range(&scope(&protected[0])).unwrap(),
+            vec![keep.clone()]
+        );
+        db.delete_range(&OwnedRange {
+            root: "c:/photos/link".into(),
+            exclusions: protected.clone(),
+        })
+        .unwrap();
+        assert_eq!(db.read_range(&scope("c:/photos")).unwrap(), vec![keep]);
+        assert_eq!(
+            db.walked(Path::new(&protected[0])).unwrap().as_deref(),
+            Some("inner")
+        );
+        assert!(!db.has_descendants("c:/photos/lin").unwrap());
+    }
+    #[test]
+    fn existing_database_opens_while_another_connection_holds_the_write_lock() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("list.db");
+        let writer = FileListDb::open_at(&path).unwrap();
+        writer
+            .write(|_| {
+                let conn = Connection::open(&path)?;
+                conn.busy_timeout(std::time::Duration::ZERO)?;
+                FileListDb::from_connection(conn).map(|_| ())
+            })
+            .unwrap();
+    }
+    #[test]
+    fn fresh_database_initialization_is_serialized_between_connections() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("fresh.db");
+        // Establish WAL only, leaving the schema unpublished. Both initializers
+        // then meet at the same checkpoint before entering initialization.
+        let setup = Connection::open(&path).unwrap();
+        setup.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let ready = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let path = path.clone();
+                let ready = ready.clone();
+                std::thread::spawn(move || {
+                    let conn = Connection::open(&path).unwrap();
+                    ready.wait();
+                    let db = FileListDb::from_connection(conn).unwrap();
+                    assert_eq!(db.state("migration").unwrap(), None);
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
     }
     #[test]
     fn independent_connections_alternate_immediate_writes_with_normal_wal_sync() {
