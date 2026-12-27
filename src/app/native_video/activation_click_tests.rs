@@ -1161,7 +1161,7 @@ fn activation_1149_native_owner_close_resets_all_native_press_state() {
             assert!(owner.native_video_pointer_down.is_none());
             assert!(owner.native_video_last_move_client.is_none());
             assert!(owner.native_video_middle_press_start.is_none());
-            assert!(owner.native_video_primary_press_use == NativeVideoPrimaryPressUse::Idle);
+            assert!(owner.native_video_primary_press_use == NativeVideoPrimaryPressUse::Spent);
         };
         if pending {
             parked_input(&mut app, check);
@@ -1831,4 +1831,57 @@ fn spent_press_1335_sibling_open_close_preserves_spent_output_owner() {
             )
         });
     }
+}
+
+#[test]
+fn spent_press_1335_sibling_open_close_preserves_ordinary_output_owner() {
+    let _input = crate::key_input::lock_test_input();
+    let mut app = fixture();
+    let ctx = egui::Context::default();
+    app.settings.video_click_toggles_playback = true;
+    app.settings.vst3_gui_visible = false;
+    let initial_playing = app.fs_video_player(0).unwrap().intent_playing();
+    deliver(&mut app, &ctx, left_press(false));
+    let _clock = super::context_menu_tests::freeze_press_elapsed(
+        &app,
+        NativeVideoMouseButton::Left,
+        Duration::from_millis(10),
+    );
+    deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
+    assert_eq!(
+        app.fs_video_player(0).unwrap().intent_playing(),
+        !initial_playing
+    );
+    assert_eq!(
+        app.native_video_primary_press_use,
+        NativeVideoPrimaryPressUse::Idle
+    );
+    let sibling = app.build_window_context_for_test(WINDOW + 99, |image| {
+        image.items = vec![GridItem::Image(PathBuf::from("ordinary-sibling.png"))];
+        image.thumbnails = vec![ThumbnailState::Pending];
+        image.image_metas = vec![None];
+        image.visible_indices = vec![0];
+        image.fullscreen_idx = Some(0);
+    });
+    app.with_viewer_context(sibling, |image| {
+        assert!(!image.current_context_owns_native_video_output());
+        image.close_fullscreen_now_for_destination(
+            FsMetadataBoundary::Manual,
+            FullscreenCloseDestination::CurrentList,
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        app.native_video_primary_press_use,
+        NativeVideoPrimaryPressUse::Idle
+    );
+    let before = app.fs_video_player(0).unwrap().intent_playing();
+    deliver(&mut app, &ctx, left_press(true));
+    let _clock = super::context_menu_tests::freeze_press_elapsed(
+        &app,
+        NativeVideoMouseButton::Left,
+        Duration::from_millis(10),
+    );
+    deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
+    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !before);
 }

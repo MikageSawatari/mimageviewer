@@ -5183,7 +5183,7 @@ impl App {
         self.native_video_front_last_raise = None;
         self.native_video_front_recover_after_external_foreground = false;
         self.native_video_pointer_down = None;
-        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Idle;
+        self.native_video_primary_press_use = Default::default();
         self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
         self.native_video_middle_press_start = None;
         self.native_video_last_move_client = None;

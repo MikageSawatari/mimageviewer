@@ -450,6 +450,13 @@ fn video_click_1292_double_click_starts_panorama_drag() {
     );
     app.toggle_panorama_mode(0);
     assert!(app.native_video_panorama_input_active(0));
+    // This OS second press follows an ordinary press on the same video surface.
+    app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Left, true));
+    assert!(matches!(
+        app.native_video_pointer_down,
+        Some(NativeVideoPointerDown::PanoramaDrag { .. })
+    ));
+    app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Left, false));
     let mut press = button(NativeVideoMouseButton::Left, true);
     press.double_click = true;
     app.handle_native_video_mouse_button(&ctx, 0, press);
