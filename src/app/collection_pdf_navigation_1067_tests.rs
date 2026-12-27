@@ -1492,6 +1492,36 @@ enum PdfAdmissionRefusalAction {
     OuterGrid,
 }
 
+/// A real append-undo owner refuses visible installs without list hydration.
+fn hold_append_undo_busy(
+    app: &mut App,
+    root: &std::path::Path,
+) -> std::sync::mpsc::Sender<Result<crate::books::BookOpResult, String>> {
+    let root = root.join("undo-books");
+    let folder = root.join("book");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut builder =
+        crate::book_append_undo::AppendReceiptBuilder::begin(&root, &folder, "book".into())
+            .unwrap();
+    let copied = folder.join("page.jpg");
+    std::fs::write(&copied, b"page").unwrap();
+    builder.record(&copied).unwrap();
+    let receipt = crate::book_append_undo::BookAppendUndoReceipt {
+        files: builder.finish().unwrap(),
+        operation_id: 1358,
+        source_context: app.projected_viewer_context_id(),
+        accepted_revision: app.book_append_undo_revision,
+    };
+    let (sender, rx) = std::sync::mpsc::channel();
+    app.book_op_pending = Some(crate::books::BookOpPending {
+        rx,
+        shelf_scope: None,
+        intent: crate::books::BookOpIntent::UndoAppend { receipt },
+    });
+    assert!(app.book_append_undo_in_progress());
+    sender
+}
+
 fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
     legacy_pdf_admission_case(action, None);
 }
@@ -1781,10 +1811,24 @@ fn legacy_pdf_admission_case(
                                 receiver,
                             },
                         ));
+                    owner.feedback_toasts_for_test.clear();
+                    let mut busy = None;
                     if refuse {
                         owner.activate_sidecar_restore_modal_for_test(temp.path().to_path_buf());
+                        service_navigation(owner, &ctx);
+                        assert!(
+                            matches!(
+                                owner
+                                    .top_level_grid_view
+                                    .collection_navigation_pending_ref(),
+                                Some(CollectionNavigationPending::PdfPasswordPreflighting { .. })
+                            ),
+                            "hydration must hold the accepted password reply"
+                        );
+                        assert!(owner.feedback_toasts_for_test.is_empty());
+                        owner.sidecar_restore = None;
+                        busy = Some(hold_append_undo_busy(owner, temp.path()));
                     }
-                    owner.feedback_toasts_for_test.clear();
                     owner.fullscreen_open_events_for_test.clear();
                     service_navigation(owner, &ctx);
                     if refuse {
@@ -1815,18 +1859,12 @@ fn legacy_pdf_admission_case(
                             owner.feedback_toasts_for_test[0].0,
                             crate::app::OpenAdmissionRefusal::DocumentOpenBusy.message()
                         );
-                        assert!(owner.fullscreen_idx.is_none());
+                        // Append undo also refuses the viewer close, so the source stays open.
+                        assert_eq!(owner.fullscreen_idx, (!grid).then_some(index));
                         assert!(owner.fullscreen_open_events_for_test.is_empty());
                         assert!(owner.fs_nav_after_pdf_enumerate.is_none());
                         assert!(owner.pdf_enumerate_pending.is_none());
-                        assert!(
-                            owner
-                                .sidecar_restore
-                                .as_ref()
-                                .unwrap()
-                                .deferred_reopen_for_test()
-                                .is_none()
-                        );
+                        assert!(owner.sidecar_restore.is_none());
                     } else {
                         assert_eq!(owner.current_folder.as_deref(), Some(second.as_path()));
                         assert_eq!(
@@ -1868,17 +1906,29 @@ fn legacy_pdf_admission_case(
                             1,
                             "a finished request must not notify a second time"
                         );
-                        owner.sidecar_restore = None;
+                        owner.book_op_pending = None;
                     }
+                    drop(busy);
                     return;
                 }
                 // Refuse at the existing visible-install seam after real preflight.
                 // This models a busy state arriving between preparation and adoption.
-                owner.activate_sidecar_restore_modal_for_test(temp.path().to_path_buf());
+                // List hydration is not such a refusal: it holds the accepted reply (1.1358).
                 owner.feedback_toasts_for_test.clear();
+                owner.activate_sidecar_restore_modal_for_test(temp.path().to_path_buf());
+                service_navigation(owner, &ctx);
+                assert!(matches!(
+                    owner
+                        .top_level_grid_view
+                        .collection_navigation_pending_ref(),
+                    Some(CollectionNavigationPending::Preflighting { .. })
+                ));
+                assert!(owner.feedback_toasts_for_test.is_empty());
+                owner.sidecar_restore = None;
+                let busy = hold_append_undo_busy(owner, temp.path());
                 owner.fullscreen_open_events_for_test.clear();
                 service_navigation(owner, &ctx);
-                assert!(owner.sidecar_restore_active());
+                assert!(owner.book_append_undo_in_progress());
                 assert_eq!(owner.feedback_toasts_for_test.len(), 1);
                 assert_eq!(
                     owner.feedback_toasts_for_test[0].0,
@@ -1890,9 +1940,9 @@ fn legacy_pdf_admission_case(
                 assert_eq!(owner.items, source.items);
                 assert_eq!(owner.items_generation, source.generation);
                 assert_eq!(owner.selected, source.selected);
-                // The existing outer-navigation hook closes content before adoption.
-                // Refusal must not reopen an old row or install a later reopen owner.
-                assert!(owner.fullscreen_idx.is_none());
+                // Append undo also refuses the viewer close, so the source stays open.
+                // Refusal must not reopen a row or install a later reopen owner.
+                assert_eq!(owner.fullscreen_idx, (!grid).then_some(index));
                 assert!(owner.fullscreen_open_events_for_test.is_empty());
                 assert!(matches!(
                     owner
@@ -1905,14 +1955,7 @@ fn legacy_pdf_admission_case(
                 assert!(owner.fs_nav_after_pdf_enumerate.is_none());
                 assert!(owner.pdf_enumerate_pending.is_none());
                 assert!(owner.conversion_deferred_fullscreen_reopen().is_none());
-                assert!(
-                    owner
-                        .sidecar_restore
-                        .as_ref()
-                        .unwrap()
-                        .deferred_reopen_for_test()
-                        .is_none()
-                );
+                assert!(owner.sidecar_restore.is_none());
                 assert!(!owner.top_level_grid_view.collection_navigation_pending());
                 assert!(!owner.fs_nav_deferred_reopen_wait_active());
                 assert!(!owner.sidecar_restore_deferred_fullscreen_wait_active());
@@ -1941,7 +1984,8 @@ fn legacy_pdf_admission_case(
                     assert!(owner.collection_grid_parent_navigation().is_none());
                 }
                 // Remove only the injected busy state. No lock/display reset.
-                owner.sidecar_restore = None;
+                owner.book_op_pending = None;
+                drop(busy);
                 let sequence = owner.top_level_grid_view.collection_navigation_sequence();
                 if grid {
                     assert!(owner.start_collection_outer_grid_navigation(&ctx, true));
@@ -2001,14 +2045,7 @@ fn legacy_pdf_admission_case(
                         std::thread::yield_now();
                     }
                 } else {
-                    // Refusal left the source in the grid after the existing
-                    // content close. Reopen A through the normal API before
-                    // sending a fullscreen-only Ctrl request; a synthetic Ctrl
-                    // with fullscreen_idx=None is correctly rejected as stale.
-                    assert_eq!(
-                        owner.open_fullscreen_with_admission(index, HistoryTrigger::UserChosen),
-                        crate::app::ActionAdmission::Accepted
-                    );
+                    // Refusal kept the source open, so the next Ctrl starts from it.
                     assert_eq!(owner.fullscreen_idx, Some(index));
                     assert_eq!(owner.items, source.items);
                     assert_eq!(owner.items_generation, source.generation);
