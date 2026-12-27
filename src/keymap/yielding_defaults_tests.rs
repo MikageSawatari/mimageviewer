@@ -102,13 +102,16 @@ fn shared_media_shift_space_yields_before_consumption_and_plain_space_stays_sepa
         ));
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::Space,
-                physical_key: Some(egui::Key::Space),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::SHIFT,
-            }],
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: Some(egui::Key::Space),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::SHIFT,
+                },
+            ],
             ..Default::default()
         });
         assert!(!keymap.pressed_action(&ctx, KeyAction::ToggleOtherMediaPlayback));
