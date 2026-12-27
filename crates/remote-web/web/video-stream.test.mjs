@@ -2750,7 +2750,14 @@ class SeekTestElement extends EventTarget {
   }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
+  get firstElementChild() { return this.children[0]; }
   get lastElementChild() { return this.children.at(-1); }
+  removeChild(node) { this.children = this.children.filter((child) => child !== node); }
+  dispatchEvent(event) {
+    const result = super.dispatchEvent(event);
+    this[`on${event.type}`]?.(event);
+    return result;
+  }
   setAttribute() {}
   removeAttribute(name) { delete this[name]; }
   getBoundingClientRect() { return { left: 0, width: 100 }; }
@@ -2827,6 +2834,75 @@ function videoGlobalKey(viewer, target, key, commands) {
   });
   return event;
 }
+
+for (const key of ["ArrowLeft", "ArrowRight"]) {
+  test(`seek pointer drag blocks global ${key} until release`, async (t) => {
+    const { viewer } = await seekLifecycleViewer(t);
+    const commands = [];
+    viewer.dispatch = (request) => commands.push(request);
+    const pointer = (clientX) => ({
+      pointerId: 1, clientX, clientY: 0, button: 0, isPrimary: true,
+      cancelable: true, preventDefault() {}, stopPropagation() {},
+    });
+    viewer.seekInput.value = "20";
+    viewer.beginSeekPointerDrag(pointer(20));
+    viewer.updateSeekPointerDrag(pointer(40));
+    assert.equal(viewer.draggingSeek, true);
+    const target = viewer.seekDragState.targetPositionSecs;
+    const event = videoGlobalKey(viewer, viewer.seekInput, key, commands);
+    // Keep the pre-existing native range path while dragging; input cannot
+    // replace the pointer owner's target and change cannot dispatch a seek.
+    if (!event.defaultPrevented) {
+      viewer.seekInput.value = String(target + (key === "ArrowRight" ? 0.1 : -0.1));
+      viewer.seekInput.dispatchEvent(new Event("input"));
+      viewer.seekInput.dispatchEvent(new Event("change"));
+    }
+    viewer.finishSeekPointerDrag(pointer(40), false);
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(viewer.draggingSeek, false);
+    assert.equal(commands.length, 1, "only pointer release may seek");
+    assert.equal(commands[0].name, CommandName.MEDIA_SEEK_ABSOLUTE);
+    assert.equal(commands[0].payload.positionSecs, target);
+    assert.equal(viewer.seekInput.value, String(target));
+    commands.length = 0;
+    assert.equal(videoGlobalKey(viewer, viewer.seekInput, key, commands).defaultPrevented, true);
+    assert.equal(commands.length, 1);
+    assert.equal(commands[0].name, CommandName.MEDIA_SEEK_RELATIVE);
+  });
+}
+
+test("repeated notice preserves visible nodes and refreshes actions", async (t) => {
+  const { viewer } = await seekLifecycleViewer(t);
+  viewer.showNotice("準備しています", "waiting");
+  const message = viewer.notice.firstElementChild;
+  viewer.showNotice("準備しています", "waiting");
+  assert.equal(viewer.notice.firstElementChild, message);
+  assert.equal(viewer.notice.hidden, false);
+
+  let oldActions = 0, newActions = 0;
+  viewer.showNotice("準備しています", "waiting", "再試行", () => { oldActions++; });
+  const button = viewer.notice.lastElementChild;
+  viewer.showNotice("準備しています", "waiting", "再試行", () => { newActions++; });
+  assert.equal(viewer.notice.firstElementChild, message);
+  assert.equal(viewer.notice.lastElementChild, button);
+  button.dispatchEvent(new Event("click"));
+  assert.equal(oldActions, 0);
+  assert.equal(newActions, 1);
+  viewer.showNotice("準備しています", "waiting", "再接続", () => { newActions++; });
+  assert.equal(viewer.notice.lastElementChild, button);
+  assert.equal(button.textContent, "再接続");
+  viewer.showNotice("準備しています", "waiting");
+  assert.equal(viewer.notice.children.length, 1);
+  assert.equal(viewer.notice.firstElementChild, message);
+  viewer.showNotice("別の通知", "warning");
+  assert.equal(viewer.notice.firstElementChild.textContent, "別の通知");
+  assert.equal(viewer.notice.dataset.kind, "warning");
+  viewer.hideNotice();
+  assert.equal(viewer.notice.children.length, 0);
+  viewer.showNotice("準備しています", "waiting");
+  assert.equal(viewer.notice.hidden, false);
+  assert.equal(viewer.notice.firstElementChild.textContent, "準備しています");
+});
 
 for (const focusSource of ["pointer", "tab"]) {
   for (const [key, name, seconds] of [
