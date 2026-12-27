@@ -3,7 +3,14 @@ use eframe::egui::{self, Pos2, Rect};
 #[derive(Clone, Copy)]
 struct Placement {
     screen: Rect,
-    left_top: Option<Pos2>,
+    position: Position,
+}
+
+#[derive(Clone, Copy)]
+enum Position {
+    Unmeasured,
+    Provisional(Pos2),
+    Fixed(Pos2),
 }
 
 /// Measure on opening, then keep the preferred top-left until the screen changes.
@@ -26,7 +33,7 @@ pub(crate) fn steady_modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     if !visible {
         placement = Some(Placement {
             screen,
-            left_top: None,
+            position: Position::Unmeasured,
         });
         area = area
             .sizing_pass(true)
@@ -34,15 +41,23 @@ pub(crate) fn steady_modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     } else {
         let state = placement.get_or_insert(Placement {
             screen,
-            left_top: None,
+            position: Position::Unmeasured,
         });
-        if state.left_top.is_none() || state.screen != screen {
+        if state.screen != screen {
             if let Some(rect) = rect {
-                state.left_top = Some(screen.center() - rect.size() * 0.5);
+                state.position = Position::Provisional(screen.center() - rect.size() * 0.5);
                 state.screen = screen;
+                ctx.request_discard("steady modal screen changed; measure before recentering");
+            }
+        } else if matches!(
+            state.position,
+            Position::Unmeasured | Position::Provisional(_)
+        ) {
+            if let Some(rect) = rect {
+                state.position = Position::Fixed(screen.center() - rect.size() * 0.5);
             }
         }
-        if let Some(left_top) = state.left_top {
+        if let Position::Provisional(left_top) | Position::Fixed(left_top) = state.position {
             area = area.fixed_pos(left_top);
         }
     }
@@ -164,5 +179,50 @@ mod tests {
         let after = settled(&ctx, root, screen, size);
         near(before.min.to_vec2(), after.min.to_vec2());
         near(before.size(), after.size());
+    }
+
+    #[test]
+    fn steady_modal_recenters_after_screen_dependent_content_is_laid_out() {
+        let ctx = egui::Context::default();
+        let mut draw = |screen: egui::Vec2, extra: f32, must_be_visible: bool| {
+            let mut result = Rect::NOTHING;
+            let output =
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                        ..Default::default()
+                    },
+                    |root| {
+                        let response =
+                            steady_modal(root.ctx(), egui::Id::unique("screen_dependent_modal"))
+                                .show(root.ctx(), |ui| {
+                                    if must_be_visible {
+                                        assert!(ui.is_visible());
+                                    }
+                                    ui.allocate_exact_size(
+                                        egui::vec2(300.0, screen.y * 0.6 + extra),
+                                        egui::Sense::hover(),
+                                    );
+                                });
+                        result = response.response.rect;
+                    },
+                );
+            crate::egui_output::discard_headless_output(output);
+            result
+        };
+        for _ in 0..4 {
+            draw(egui::vec2(1600.0, 900.0), 0.0, false);
+        }
+        let screen = egui::vec2(1093.0, 614.0);
+        let centered = draw(screen, 0.0, true);
+        near(centered.center().to_vec2(), screen * 0.5);
+        assert!(centered.top() >= 0.0);
+        for extra in [40.0, -40.0, 0.0] {
+            let mut rect = Rect::NOTHING;
+            for _ in 0..3 {
+                rect = draw(screen, extra, true);
+            }
+            near(rect.min.to_vec2(), centered.min.to_vec2());
+        }
     }
 }

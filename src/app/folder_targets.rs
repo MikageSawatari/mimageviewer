@@ -496,6 +496,7 @@ fn draw_folder_targets(
                         images: 999999,
                         books: 999999,
                         folders: 999999,
+                        unreadable: 999999,
                         ..Default::default()
                     },
                     caption,

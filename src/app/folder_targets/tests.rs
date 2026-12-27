@@ -1253,6 +1253,36 @@ mod gpu_tests {
 }
 
 #[test]
+fn folder_unreadable_result_keeps_counting_cancel_row() {
+    for screen in [egui::vec2(1093.0, 614.0), egui::vec2(1600.0, 900.0)] {
+        let mut harness = crate::test_ui::builder()
+            .with_size(screen)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, confirm: &mut bool| {
+                    let mut request =
+                        FolderTargetRequest::dialog_stability_fixture(ui.ctx(), *confirm);
+                    if let FolderTargetState::Confirm { summary, .. } = &mut request.state {
+                        summary.unreadable = 3;
+                    }
+                    draw_folder_targets(ui.ctx(), &request, false, false, false);
+                },
+                false,
+            );
+        harness.run_steps(4);
+        let before = harness.get_by_label("キャンセル").rect();
+        *harness.state_mut() = true;
+        harness.run_steps(4);
+        harness.get_by_label("読めなかったフォルダ 3 個は数えていません。");
+        let after = harness.get_by_label("キャンセル").rect();
+        assert!(
+            (after.top() - before.top()).abs() <= 1.0,
+            "{screen:?}: {before:?} -> {after:?}"
+        );
+    }
+}
+
+#[test]
 fn folder_counting_reserves_disabled_start_and_rejects_its_click() {
     let mut harness = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)

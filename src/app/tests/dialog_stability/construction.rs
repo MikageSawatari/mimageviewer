@@ -170,6 +170,18 @@ fn calls(source: &str) -> BTreeMap<String, usize> {
     calls
 }
 
+fn assert_no_modal_aliases(file: &str, source: &str) {
+    let code = production_code(source);
+    let alias = regex::Regex::new(
+        r"\bModal\s+as\b|\btype\s+\w+(?:\s*<[^;=]+>)?\s*=\s*(?:\w+\s*::\s*)*Modal\s*;",
+    )
+    .unwrap();
+    assert!(
+        !alias.is_match(&code),
+        "{file}: Modal aliases bypass the construction audit"
+    );
+}
+
 fn assert_raw_modals_are_exempt(file: &str, source: &str) {
     let code = production_code(source);
     let raw = regex::Regex::new(r"\bModal\s*::\s*new\s*\(").unwrap();
@@ -295,6 +307,30 @@ fn dialog_stability_raw_modal_exemptions_are_bounded() {
 }
 
 #[test]
+fn dialog_stability_modal_aliases_are_rejected_even_without_constructors() {
+    for source in [
+        "use egui::Modal as Dialog;",
+        "use egui::{Modal as Dialog};",
+        "use egui::{Context, Modal as Dialog};",
+        "type Dialog = egui::Modal;",
+        "type Dialog = eframe::egui::Modal;",
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| assert_no_modal_aliases("fixture.rs", source)).is_err()
+        );
+    }
+    assert_no_modal_aliases(
+        "fixture.rs",
+        r#"
+        // use egui::Modal as Dialog;
+        const EXAMPLE: &str = "type Dialog = egui::Modal;";
+        #[cfg(test)] mod tests { use egui::Modal as Dialog; }
+        fn dialog() { steady_modal(ctx, id); }
+    "#,
+    );
+}
+
+#[test]
 fn dialog_stability_construction_sites_match_source() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
@@ -310,7 +346,10 @@ fn dialog_stability_construction_sites_match_source() {
             continue;
         }
         let found = calls(&source);
-        if found.is_empty() || test_module(&path, &mut module_cache, &mut sources) {
+        if found.is_empty() && !source.contains("Modal") {
+            continue;
+        }
+        if test_module(&path, &mut module_cache, &mut sources) {
             continue;
         }
         let file = path
@@ -318,6 +357,7 @@ fn dialog_stability_construction_sites_match_source() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
+        assert_no_modal_aliases(&file, sources.get(&path).unwrap());
         assert_raw_modals_are_exempt(&file, sources.get(&path).unwrap());
         for (function, count) in found {
             actual.insert((file.clone(), function), count);

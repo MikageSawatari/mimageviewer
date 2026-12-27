@@ -993,9 +993,19 @@ fn draw_export_phases(
                         recursive_changed = Some(state.recursive);
                     }
                 }
+                Stage::WaitingForWriters(_) => {
+                    ui.label("実行中のメタ情報書き込みが完了するのを待っています…");
+                    ui.spinner();
+                    ui.small("待機中も安全にキャンセルできます。");
+                }
                 Stage::Running => draw_progress(ui, state.progress.as_ref()),
                 Stage::Result(result) => draw_result(ui, result, state.recursive),
-                _ => {}
+                Stage::LoadingPreview
+                | Stage::ImportConfirm(_)
+                | Stage::WaitingForEditPreviewClear(_)
+                | Stage::WaitingForSpreadShiftReload
+                | Stage::RefreshPreparing
+                | Stage::Refreshing => unreachable!("import-only stage in export dialog"),
             });
     });
     ui.add_space(10.0);
@@ -1010,6 +1020,11 @@ fn draw_export_phases(
                 }
             });
         }
+        Stage::WaitingForWriters(_) => {
+            if ui.button("キャンセル").clicked() || escape {
+                action = DialogAction::Cancel;
+            }
+        }
         Stage::Running => {
             let cancelling = state.cancel.load(Ordering::Relaxed);
             if cancelling {
@@ -1023,7 +1038,12 @@ fn draw_export_phases(
                 action = DialogAction::Close;
             }
         }
-        _ => {}
+        Stage::LoadingPreview
+        | Stage::ImportConfirm(_)
+        | Stage::WaitingForEditPreviewClear(_)
+        | Stage::WaitingForSpreadShiftReload
+        | Stage::RefreshPreparing
+        | Stage::Refreshing => unreachable!("import-only stage in export dialog"),
     }
     (action, recursive_changed)
 }
@@ -1055,21 +1075,7 @@ fn draw_dialog(
             return;
         }
         match &mut state.stage {
-            Stage::ExportOptions => {
-                if draw_export_options(ui, &mut state.recursive) { export_recursive_changed = Some(state.recursive); }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("エクスポート").clicked() {
-                        action = DialogAction::StartExport;
-                    }
-                    if ui.button("キャンセル").clicked() {
-                        action = DialogAction::Cancel;
-                    }
-                });
-                if escape_pressed {
-                    action = DialogAction::Cancel;
-                }
-            }
+            Stage::ExportOptions => unreachable!("export options in import dialog"),
             Stage::LoadingPreview => {
                 ui.label("メタ情報を確認しています…");
                 ui.spinner();
@@ -1857,6 +1863,50 @@ mod tests {
         assert!(!app.metadata_transfer_book_append_writers_busy());
     }
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn export_writer_wait_keeps_cancel_row_and_accepts_click_and_escape() {
+        for target in [WriterWaitTarget::Preview, WriterWaitTarget::Transfer] {
+            let state = MetadataTransferState::export(
+                PathBuf::from("C:/Pictures"),
+                &crate::settings::Settings::default(),
+            );
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui_state(
+                    |ui, (state, action): &mut (MetadataTransferState, DialogAction)| {
+                        let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                        let (next, _) = draw_dialog(ui.ctx(), state, escape);
+                        if !matches!(next, DialogAction::None) {
+                            *action = next;
+                        }
+                    },
+                    (state, DialogAction::None),
+                );
+            harness.run_steps(4);
+            let options_cancel = harness.get_by_label("キャンセル").rect();
+            harness.state_mut().0.stage = Stage::Running;
+            harness.run_steps(4);
+            let running_cancel = harness.get_by_label("キャンセル").rect();
+            harness.state_mut().0.stage = Stage::WaitingForWriters(target);
+            harness.run_steps(4);
+            harness.get_by_label("実行中のメタ情報書き込みが完了するのを待っています…");
+            harness.get_by_label("待機中も安全にキャンセルできます。");
+            let waiting_cancel = harness.get_by_label("キャンセル").rect();
+            for rect in [options_cancel, running_cancel] {
+                assert!((rect.top() - waiting_cancel.top()).abs() <= 0.1);
+                assert!((rect.bottom() - waiting_cancel.bottom()).abs() <= 0.1);
+            }
+            harness.get_by_label("キャンセル").click();
+            harness.run_steps(2);
+            assert!(matches!(harness.state().1, DialogAction::Cancel));
+            harness.state_mut().1 = DialogAction::None;
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+            assert!(matches!(harness.state().1, DialogAction::Cancel));
+        }
+    }
 
     #[test]
     fn ai_caption_transfer_result_displays_exported_and_committed_counts() {

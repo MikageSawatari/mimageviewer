@@ -353,7 +353,9 @@ fn pref_panel_scroll_style() -> egui::style::ScrollStyle {
 #[derive(Clone, Copy)]
 struct PreferencesWindowSize {
     screen: egui::Vec2,
+    // Outer Window size, matching Window::min_size.
     desired: egui::Vec2,
+    // Inner Resize budget, used only to detect a change on an unchanged screen.
     observed: egui::Vec2,
 }
 
@@ -4448,7 +4450,7 @@ impl App {
 
         let dialog_started = crate::perf::is_enabled().then(std::time::Instant::now);
         let mut dialog_page = None;
-        egui::Window::new("環境設定")
+        let window_response = egui::Window::new("環境設定")
             .drag_area(egui::WindowDrag::Anywhere)
             .close_button_enabled(!child_blocks_parent)
             .movable(!child_blocks_parent)
@@ -4462,24 +4464,7 @@ impl App {
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
                 // max_rect is Resize's content budget, without the window frame.
-                // A screen clamp updates only the observed size. Keep the wish
-                // until a later user resize actually changes an axis again.
                 let observed = ui.max_rect().size();
-                let mut size = previous_size.unwrap_or(PreferencesWindowSize {
-                    screen: safe_size,
-                    desired: egui::vec2(720.0, 520.0).max(observed),
-                    observed,
-                });
-                if !screen_changed {
-                    for axis in 0..2 {
-                        if observed[axis] != size.observed[axis] {
-                            size.desired[axis] = observed[axis];
-                        }
-                    }
-                }
-                size.screen = safe_size;
-                size.observed = observed;
-                ctx.data_mut(|data| data.insert_temp(size_key, size));
                 if child_blocks_parent {
                     super::modal_backdrop::disable_without_fade(ui);
                 }
@@ -4691,7 +4676,31 @@ impl App {
                 let intent = footer.show(ui, |ui| draw_footer(ui, state));
                 apply |= intent.0;
                 cancel |= intent.1;
+                observed
             });
+        if let Some(response) = window_response
+            && let Some(observed) = response.inner
+        {
+            // Window's size setters use the outer footprint, including the frame
+            // and title bar. Detect changes in Resize's inner budget, then save
+            // the outer size from this same pass for the next screen change.
+            let outer_size = response.response.rect.size();
+            let mut size = previous_size.unwrap_or(PreferencesWindowSize {
+                screen: safe_size,
+                desired: egui::vec2(720.0, 520.0).max(outer_size),
+                observed,
+            });
+            if !screen_changed {
+                for axis in 0..2 {
+                    if observed[axis] != size.observed[axis] {
+                        size.desired[axis] = outer_size[axis];
+                    }
+                }
+            }
+            size.screen = safe_size;
+            size.observed = observed;
+            ctx.data_mut(|data| data.insert_temp(size_key, size));
+        }
 
         let child_blocks_parent = child_blocks_parent || self.preferences_child_blocks_parent(ctx);
         if let Some(state) = self.pref_state.as_mut() {
@@ -9382,6 +9391,33 @@ mod tests {
         let chosen = rect(&harness.ctx).size();
         assert!(chosen.x > before.width() + 80.0);
         assert!(chosen.y > before.height() + 70.0);
+
+        let ctx = harness.ctx.clone();
+        for zoom in [2.0, 1.0] {
+            ctx.set_zoom_factor(zoom);
+            for _ in 0..10 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            screen / ctx.zoom_factor(),
+                        )),
+                        ..Default::default()
+                    },
+                    |root| harness.state_mut().show_preferences_dialog(root.ctx()),
+                );
+                crate::egui_output::discard_headless_output(output);
+            }
+            let size = rect(&ctx).size();
+            if zoom == 2.0 {
+                assert!(size.x < chosen.x && size.y < chosen.y);
+            } else {
+                assert!(
+                    (size - chosen).abs().max_elem() * ctx.pixels_per_point() <= 1.0,
+                    "chosen outer size={chosen:?}, restored outer size={size:?}"
+                );
+            }
+        }
 
         harness.set_size(egui::vec2(550.0, 400.0));
         harness.run_steps(10);
