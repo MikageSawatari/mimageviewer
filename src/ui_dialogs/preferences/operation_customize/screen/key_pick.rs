@@ -169,7 +169,7 @@ fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<
                     );
                     col += span;
                 }
-                controls::KeyboardPickerCell::KeyIndent(_) => col += 0.5,
+                controls::KeyboardPickerCell::KeyIndent => col += 0.5,
                 _ => {}
             }
         }
@@ -177,11 +177,7 @@ fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<
     let nav = controls::keyboard_picker_navigation_rows();
     let x = rect.left() + 15.0 * (unit + gap) + 12.0;
     for (row, cells) in nav.iter().enumerate() {
-        let keys: Vec<_> = cells
-            .iter()
-            .filter(|c| !matches!(c, controls::KeyboardPickerCell::Spacer(_)))
-            .collect();
-        for (i, cell) in keys.iter().enumerate() {
+        for (i, cell) in cells.iter().enumerate() {
             let (cx, cy) = if i < 3 {
                 (i as f32, row as f32)
             } else if row == 0 {
@@ -193,7 +189,7 @@ fn diagram(ui: &mut egui::Ui, k: &mut KeyPick, used: &std::collections::HashSet<
                 egui::pos2(x + cx * (unit + gap), rect.top() + cy * (h + gap)),
                 egui::vec2(unit, h),
             );
-            match **cell {
+            match *cell {
                 controls::KeyboardPickerCell::Key(key, label) => {
                     key_button(ui, k, used, key, label, rect)
                 }

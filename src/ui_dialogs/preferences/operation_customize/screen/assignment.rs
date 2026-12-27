@@ -7,7 +7,7 @@ pub(super) struct Row {
 }
 pub(super) fn rows(
     settings: &Settings,
-    groups: Vec<super::super::by_operation::InputGroup>,
+    groups: Vec<super::super::catalog::InputGroup>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for group in groups {

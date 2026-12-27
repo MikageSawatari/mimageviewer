@@ -41,7 +41,7 @@ pub(super) fn selector(ui: &mut egui::Ui, settings: &Settings, state: &mut State
             vec![summary]
         };
         let weak = ui.visuals().weak_text_color();
-        token_line(ui, &chunks, weak);
+        let _ = token_line(ui, &chunks, weak);
         ui.horizontal(|ui| {
             ui.label("ジェスチャ");
             if ui.button("追加…").clicked() {
@@ -516,6 +516,7 @@ fn keyboard(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
     let cached = state.cache.as_ref().unwrap();
     let map = cached.keymap.clone();
     let conflicts = cached.conflicts.clone();
+    let overlaps = cached.overlaps.clone();
     let owners = controls::actions_for_chord(&map, chord, None);
     if owners.is_empty() {
         ui.label("このキーを使う操作はありません");
@@ -542,7 +543,14 @@ fn keyboard(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
         .max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y)
         .ceil();
     for a in owners {
-        let notices = super::super::key_status::notices(&conflicts, a)
+        let related = super::super::key_status::notices(&conflicts, a);
+        let help = related
+            .iter()
+            .filter(|n| n.chord == chord)
+            .map(|n| controls::binding_conflict_kind_help(n.kind))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let notices = related
             .into_iter()
             .filter(|n| n.chord == chord)
             .map(|n| {
@@ -607,8 +615,16 @@ fn keyboard(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                     .max_rect(rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            token_line(&mut child, &job, ui.visuals().warn_fg_color);
+            if let Some(response) = token_line(&mut child, &job, ui.visuals().warn_fg_color) {
+                response.on_hover_text(&help);
+            }
         });
+        if let Some(message) = overlaps
+            .get(&(a, chord))
+            .filter(|message| !message.is_empty())
+        {
+            ui.colored_label(ui.visuals().warn_fg_color, message);
+        }
     }
 }
 fn token_rects(ui: &egui::Ui, chunks: &[String], width: f32) -> Vec<egui::Rect> {
@@ -649,12 +665,16 @@ fn token_height(ui: &egui::Ui, chunks: &[String], width: f32) -> f32 {
         .last()
         .map_or(0.0, |r| r.bottom())
 }
-fn token_line(ui: &mut egui::Ui, chunks: &[String], color: egui::Color32) {
+fn token_line(
+    ui: &mut egui::Ui,
+    chunks: &[String],
+    color: egui::Color32,
+) -> Option<egui::Response> {
     let width = ui.available_width().floor();
     let rects = token_rects(ui, chunks, width);
     let height = rects.last().map_or(0.0, |r| r.bottom());
     if height == 0.0 {
-        return;
+        return None;
     }
     let (area, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let full = chunks.join("");
@@ -673,7 +693,7 @@ fn token_line(ui: &mut egui::Ui, chunks: &[String], color: egui::Color32) {
         ui.painter()
             .galley(area.min + rect.min.to_vec2(), galley, color);
     }
-    response.on_hover_text(full);
+    Some(response.on_hover_text(full))
 }
 fn inspect(state: &mut State) {
     let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);

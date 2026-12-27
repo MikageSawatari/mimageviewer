@@ -528,7 +528,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
                 }
             },
         );
-    d.offset = output.state.offset().y;
+    d.offset = output.state.clamped_offset().y;
     if let Some(choice) = picked {
         if let (Use::Key(chord), change::Choice::Action(RingActionId::Key(a))) = (&d.usage, &choice)
         {

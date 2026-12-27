@@ -28,68 +28,6 @@
 use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
-fn operation_customize_snapshot(name: &str, scene: &str, size: egui::Vec2, scale: f32, light: bool) {
-    let fixture = mimageviewer::OperationCustomizeSnapshot::new(scene);
-    let mut h = test_ui::builder()
-        .with_size(size)
-        .with_pixels_per_point(scale)
-        .with_context_setup(install_app_fonts)
-        .build_ui_state(
-            move |ui, fixture| {
-                mimageviewer::os_theme::apply_resolved(
-                    ui.ctx(),
-                    if light {
-                        mimageviewer::os_theme::ResolvedTheme::Light
-                    } else {
-                        mimageviewer::os_theme::ResolvedTheme::Dark
-                    },
-                );
-                if light {
-                    assert_eq!(ui.ctx().theme(), egui::Theme::Light);
-                }
-                fixture.draw(ui.ctx());
-            },
-            fixture,
-        );
-    h.run_steps(8);
-    for label in ["操作から探す","入力から決める","動きの設定","  OK  ","キャンセル"] {
-        assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()),"{name}: {label}");
-    }
-    for label in if scene=="replace" {&["入れ替える","やめる"][..]}else if scene=="grouped"{&["変更する","やめる"][..]}else{&[][..]} {
-        assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()),"{name}: {label}");
-    }
-    if scene=="ux_operation_status" {
-        h.get_all_by_label("一覧 / 右ドラッグ: リング").next().unwrap().scroll_to_me();h.run_steps(8);
-        for node in h.query_all_by_label("右ドラッグの設定") {assert!(h.ctx.content_rect().contains_rect(node.rect()));}
-        assert!(h.ctx.content_rect().contains_rect(h.get_by_label("(働きません)").rect()));
-    }
-    h.snapshot(name);
-}
-macro_rules! operation_customize_shot {
-    ($name:ident,$scene:literal,$w:literal,$h:literal,$scale:literal,$light:literal) => {
-        #[test] fn $name(){operation_customize_snapshot(stringify!($name),$scene,egui::vec2($w,$h),$scale,$light);}
-    };
-}
-operation_customize_shot!(operation_customize_operation_unassigned_dark,"unassigned",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_operation_many_dark,"many",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_operation_replace_dark,"replace",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_input_back_dark,"back",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_input_different_dark,"different",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_input_grouped_dark,"grouped",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_input_ring_dark,"ring",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_input_gestures_dark,"gestures",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_input_keys_dark,"keys",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_behavior_dark,"behavior",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_operation_unassigned_small,"unassigned",1093.0,614.0,1.0,false);
-operation_customize_shot!(operation_customize_operation_replace_small,"replace",1093.0,614.0,1.0,false);
-operation_customize_shot!(operation_customize_input_different_small,"different",1093.0,614.0,1.0,false);
-operation_customize_shot!(operation_customize_operation_unassigned_200,"unassigned",960.0,540.0,2.0,false);
-operation_customize_shot!(operation_customize_operation_replace_200,"replace",960.0,540.0,2.0,false);
-operation_customize_shot!(operation_customize_input_different_200,"different",960.0,540.0,2.0,false);
-operation_customize_shot!(operation_customize_operation_unassigned_light,"unassigned",1400.0,900.0,1.0,true);
-operation_customize_shot!(operation_customize_input_back_light,"back",1400.0,900.0,1.0,true);
-operation_customize_shot!(operation_customize_operation_opened_dark,"opened",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_operation_conflict_dark,"conflict",1400.0,900.0,1.0,false);
 
 #[test]
 fn book_video_append_confirmation_dark() {
@@ -7559,81 +7497,11 @@ fn help_ask_chat_small_screen() {
     h.snapshot("help_ask_chat_small_screen");
 }
 
-operation_customize_shot!(operation_video_dark,"operation_video_dark",1400.0,900.0,1.0,false);
-operation_customize_shot!(input_back_screens_dark,"input_back_screens_dark",1400.0,900.0,1.0,false);
-operation_customize_shot!(input_gestures_long_dark,"input_gestures_long_dark",1093.0,614.0,1.0,false);
-operation_customize_shot!(input_gestures_repeated_dark,"input_gestures_repeated_dark",1093.0,614.0,1.0,false);
 
-#[test]
-fn operation_customize_gesture_add_menu_dark() {
-    let mut h = test_ui::builder()
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_context_setup(install_app_fonts)
-        .build_ui_state(
-            |ui, fixture: &mut mimageviewer::OperationCustomizeSnapshot| {
-                mimageviewer::os_theme::apply_resolved(
-                    ui.ctx(),
-                    mimageviewer::os_theme::ResolvedTheme::Dark,
-                );
-                fixture.draw(ui.ctx());
-            },
-            mimageviewer::OperationCustomizeSnapshot::new("many"),
-        );
-    h.run_steps(8);
-    h.get_by_label("形を追加").click();
-    h.run_steps(8);
-    h.get_by_label_contains("描いて追加");
-    h.snapshot("operation_customize_gesture_add_menu_dark");
-}
 
-operation_customize_shot!(operation_customize_ux_gesture_disabled,"ux_gesture_disabled",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_gesture_ring,"ux_gesture_ring",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_operation_status,"ux_operation_status",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_long_confirmation,"ux_long_confirmation",1093.0,614.0,1.0,false);
 
-operation_customize_shot!(operation_customize_target_assignments,"target_assignments",1400.0,900.0,1.0,false);
 
-#[test]
-fn operation_customize_target_menus() {
-    let mut results=egui_kittest::SnapshotResults::default();
-    for (name, scene, size) in [
-        ("operation_customize_target_menu", "target_menu", egui::vec2(1400.0,900.0)),
-        ("operation_customize_target_empty", "target_empty", egui::vec2(1400.0,900.0)),
-        ("operation_customize_target_menu_small", "target_menu", egui::vec2(1093.0,614.0)),
-    ] {
-        let mut h = test_ui::builder().with_size(size).with_context_setup(install_app_fonts)
-            .build_ui_state(|ui, fixture: &mut mimageviewer::OperationCustomizeSnapshot| {
-                mimageviewer::os_theme::apply_resolved(ui.ctx(), mimageviewer::os_theme::ResolvedTheme::Dark);
-                fixture.draw(ui.ctx());
-            }, mimageviewer::OperationCustomizeSnapshot::new(scene));
-        h.run_steps(8); h.get_by_label("形を追加").scroll_to_me(); h.run_steps(8);
-        h.get_by_label("形を追加").click(); h.run_steps(8); h.snapshot(name); results.extend_harness(&mut h);
-    }
-    results.unwrap();
-}
 
-operation_customize_shot!(operation_customize_family_closed,"family_closed",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_family_open,"family_open",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_family_conflict,"family_conflict",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_family_candidates,"family_candidates",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_family_small,"family_closed",1093.0,614.0,1.0,false);
-operation_customize_shot!(operation_customize_height_keys,"height_keys",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_height_keys_small,"height_keys",1093.0,614.0,1.0,false);
-operation_customize_shot!(operation_customize_height_recorded,"height_recorded",1400.0,900.0,1.0,false);
-
-operation_customize_shot!(operation_customize_peer_conflict,"peer_conflict",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_peer_removed,"peer_removed",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_keyedit_error,"keyedit_error",1400.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_record_grouped,"record_grouped",1400.0,900.0,1.0,false);
-
-operation_customize_shot!(operation_customize_ux_right_drag_choice,"ux_right_drag_choice",1600.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_ring_pad,"ux_ring_pad",1600.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_inactive_table,"ux_inactive_table",1600.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_inactive_table_light,"ux_inactive_table",1600.0,900.0,1.0,true);
-operation_customize_shot!(operation_customize_ux_inactive_no_pad,"ux_inactive_no_pad",1600.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_script_overlap,"ux_script_overlap",1600.0,900.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_right_drag_choice_small,"ux_right_drag_choice",1093.0,614.0,1.0,false);
-operation_customize_shot!(operation_customize_ux_inactive_table_small,"ux_inactive_table",1093.0,614.0,1.0,false);
 
 fn operation_screen_snapshot(name: &str, scene: &str, size: egui::Vec2, scale: f32, light: bool) {
     let fixture = mimageviewer::OperationScreenSnapshot::new(&format!("visual_{scene}"));

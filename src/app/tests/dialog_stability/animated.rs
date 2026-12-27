@@ -139,23 +139,12 @@ pub(super) fn result(
         );
     }
 }
-pub(super) fn starts(origin: &str, screen: Screen) -> &'static [usize] {
+pub(super) fn starts(origin: &str, _screen: Screen) -> &'static [usize] {
     if origin.starts_with("delete_confirm_many") {
-        return &[6, 0, 3];
+        &[6, 0, 3]
+    } else {
+        &[0]
     }
-    if execution::width_screens(origin).is_none() {
-        return &[0];
-    }
-    if full_mode() {
-        return &[0, 1, 2, 3, 4, 5];
-    }
-    if origin.ends_with("width_tabs") || origin.ends_with("width_fresh") {
-        if screen.scale == 1.0 || screen.label() == "1093x614@1.5" {
-            return &[0, 1, 2, 3, 4, 5];
-        }
-        return &[0, 2, 3];
-    }
-    &[0, 3]
 }
 
 pub(super) fn print_comparisons(report: &probe::Report) {
@@ -213,13 +202,9 @@ fn opening_screens(case: &Case) -> Vec<Screen> {
             ]
         })
         .into_iter()
-        .filter(|(slot, screen)| {
-            case.execution.is_none_or(|p| {
-                p.screen
-                    .map_or((screen.scale > 1.0) == p.small, |expected| {
-                        *slot == expected
-                    })
-            })
+        .filter(|(_, screen)| {
+            case.execution
+                .is_none_or(|p| (screen.scale > 1.0) == p.small)
         })
         .map(|(_, screen)| screen)
         .collect()
@@ -228,9 +213,6 @@ fn opening_plan(registered: &[Case]) -> Vec<(usize, Screen)> {
     let mut seen = HashSet::new();
     let mut plan = Vec::new();
     for (case_index, case) in registered.iter().enumerate() {
-        if execution::width_screens(case.origin).is_some() {
-            continue;
-        }
         for screen in opening_screens(case) {
             if seen.insert((case.opening_group, screen.label())) {
                 plan.push((case_index, screen));
@@ -250,11 +232,9 @@ fn dialog_stability_selftest_opening_plan_coverage() {
             keys.insert((registered[index].opening_group, screen.label())),
             "duplicate opening"
         );
-        assert!(execution::width_screens(registered[index].origin).is_none());
     }
     let expected: HashSet<_> = registered
         .iter()
-        .filter(|case| execution::width_screens(case.origin).is_none())
         .flat_map(|case| {
             opening_screens(case)
                 .into_iter()
@@ -272,14 +252,6 @@ fn dialog_stability_selftest_opening_plan_coverage() {
     );
     let mut owners = 0;
     for case in &registered {
-        if execution::width_screens(case.origin).is_some() {
-            assert!(
-                case.exercise.is_some() && case.execution.is_some(),
-                "width opening owner: {}",
-                case.name
-            );
-            continue;
-        }
         assert!(!case.opening_group.is_empty(), "{}", case.name);
         for screen in opening_screens(case) {
             if owns_opening(&registered, case, screen) {
@@ -291,29 +263,6 @@ fn dialog_stability_selftest_opening_plan_coverage() {
         owners,
         expected.len(),
         "the actual dispatch must have one owner per group"
-    );
-
-    let large = Screen {
-        size: [1920.0, 1129.0],
-        scale: 1.0,
-    };
-    let small = Screen {
-        size: [1093.0, 614.0],
-        scale: 1.5,
-    };
-    let fractional = Screen {
-        size: [1280.0, 720.0],
-        scale: 1.25,
-    };
-    assert_eq!(starts("operation_customize_width_tabs", large).len(), 6);
-    assert_eq!(starts("operation_customize_width_fresh", small).len(), 6);
-    assert_eq!(
-        starts("operation_customize_width_tabs", fractional),
-        if full_mode() {
-            &[0, 1, 2, 3, 4, 5][..]
-        } else {
-            &[0, 2, 3][..]
-        }
     );
 }
 

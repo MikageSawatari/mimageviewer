@@ -1,6 +1,5 @@
-//! §1.1319 stages 2–3. This entry is used only by tests and snapshot fixtures until stage 4.
-#![allow(dead_code)] // §1.1319 段4の切り替えで外す。
-use super::{PreferencesState, change, controls, model, row_owner};
+//! Operation customization screen and its single small-window owner.
+use super::{change, controls, model, row_owner};
 use crate::{
     assigned_route as route,
     keymap::{Chord, KeyAction, Keymap, OperationScreenId as Screen},
@@ -31,7 +30,12 @@ pub(crate) enum Outcome {
     Discard,
     Share,
 }
-pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut State) -> Outcome {
+pub(crate) fn show(
+    ctx: &egui::Context,
+    settings: &mut Settings,
+    state: &mut State,
+    keys_allowed: bool,
+) -> Outcome {
     cache(settings, state);
     let blocked = !matches!(state.small, SmallWindow::None);
     let mut result = Outcome::None;
@@ -43,7 +47,11 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
         }
     }
     let accept_before = windows::can_accept(&state.small, settings);
-    let mut command = windows::keyboard(ctx, &mut state.small);
+    let mut command = if keys_allowed {
+        windows::keyboard(ctx, &mut state.small)
+    } else {
+        windows::Command::TextInput
+    };
     if !accept_before && matches!(command, windows::Command::Accept) {
         command = windows::Command::None;
     }
@@ -175,11 +183,7 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
                         result = Outcome::Save;
                     }
                     if windows::activated(&ui.button("変更を捨てて閉じる"), command) {
-                        if state.dirty(settings) {
-                            state.small = SmallWindow::Confirm(Confirm::Discard);
-                        } else {
-                            result = Outcome::Discard;
-                        }
+                        result = request_close(settings, state);
                     }
                 });
             });
@@ -195,6 +199,16 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
         result = outcome;
     }
     result
+}
+// External close requests replace any unfinished child draft. No child has
+// written settings until its own decision, so discarding it loses no assignment.
+pub(crate) fn request_close(settings: &Settings, state: &mut State) -> Outcome {
+    if state.dirty(settings) {
+        state.small = SmallWindow::Confirm(Confirm::Discard);
+        Outcome::None
+    } else {
+        Outcome::Discard
+    }
 }
 pub(crate) fn label(t: &Target) -> String {
     match t {
@@ -247,6 +261,7 @@ fn open_action(state: &mut State, action: KeyAction) {
     state.selected = Some(Target::Key(action));
     state.reveal = state.selected.clone().map(Reveal::Operation);
 }
+#[doc(hidden)]
 pub mod snapshots;
 #[cfg(test)]
 mod tests;

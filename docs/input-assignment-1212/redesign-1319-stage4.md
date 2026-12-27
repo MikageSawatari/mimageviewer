@@ -1,4 +1,4 @@
-# §1.1319 段4a (関連テスト・画像は成功、実機は未確認)
+# §1.1319 段4 (4a・4b とも関連テスト・画像は成功、実機は未確認)
 
 ## 画像後の11点の修正 (未検証)
 
@@ -598,7 +598,7 @@
 
 ## 追加内容
 
-settings_page.rsは設定1〜7を縦1本に追加。右ドラッグは窓と共通のright_drag_table。ResetDraftが戻した後のSettingsと表を所有する。全体は旧いBundle::defaults().apply_toと同じくメニュー設定も戻すため件数表に明記。画面ごとの旧一括戻しは設計どおり追加せず、選んだ入力の戻しへ統合。旧い機能と試験の削除はしていない。
+settings_page.rsは設定1〜7を縦1本に追加。右ドラッグは窓と共通のright_drag_table。ResetDraftが戻した後のSettingsと表を所有する。全体はメニューの2つを保ち、件数表にも含めない。画面ごとの旧一括戻しは設計どおり追加せず、選んだ入力の戻しへ統合。旧い機能と試験の削除はしていない。
 
 仕分け表の行数: 472。これは削除計画の候補一覧で、移植先との全検査の個別照合は未完了。したがって4bでそのまま一括削除してはならない。
 
@@ -697,3 +697,141 @@ Bの表は472行、controlsの静的呼び出し構文は84関数。旧試験の
 ## 4aの検証 (2026-12-27)
 
 上の「未実施」は書いた時点の状態。コミット直前の作業ツリーで、関連テスト (操作カスタマイズ・部品の一覧・`dialog_stability`) 869件と、新しい画面の画像85件がすべて成功。旧試験の仕分け表は機械的な列挙で、削除の根拠にはしない。旧試験だけが守っていた約束は別の読み取り調査で洗い、4bで試験を足してから消す。
+
+
+## 段4bの未完記録 (2026-12-27、未検証)
+
+この差分ではAppの切り替え・旧コードの削除には到達していない。4b完了の記録ではない。
+現状の持ち主は引き続き `App.operation_customize_state -> PreferencesState -> 旧OperationEdit/View`。
+新画面は試験・画像からのみ呼び、その小さい窓は `screen::State.small`。
+
+実装した部分:
+- `app/main_drop.rs`: 表示中のGridFilesとGrid/TreeのFolderTransferを受け口で断る。
+- `screen/input.rs`: 選んだキーだけの優先説明を既存のキャッシュから表示。重なりの種類の説明をhoverへ追加。
+- `screen/detail.rs`: 重なりの種類の説明をhoverへ追加。
+- `screen/table.rs`: 可視行だけ、詳しい説明・場所・4種類の割り当てをhoverと読み上げに追加。
+- 新試験: `operation_screen_blocks_grid_and_folder_drops_until_closed`、
+  `operation_screen_input_script_priority_is_specific_to_the_selected_chord`、
+  `operation_screen_rows_expose_full_descriptions_and_all_four_assignments`。
+
+削除ファイル0、削除試験0、画像場面削除0、PNG削除予定なし。旧計測はそのまま。
+未実施: App切替、PreferencesStateの集約、共有/復元より前の入力所有と層の統合、共通モーダル表の整理、
+旧側とdead_code許可の撤去、audit表11項目の試験移植、App保存/DB/配送の回帰試験、
+dialog_stabilityの作り直し、既知許容とnextest/viewer_context_audit等の名前一覧の整理。
+旧試験の期待は変更していない。ビルド・試験・画像生成は未実施。
+
+
+## 段4b-1 App接続 (2026-12-27、未検証)
+
+持ち主: App.operation_customize_state → PreferencesState.operation_screen → SmallWindow。
+Appは保存・破棄・共有への結果だけを受け、保存時の外部変更との合わせは従来のoperation_customize_edited_bundleを使う。
+State::newは初期値の写しと空のcacheを作り、一覧は最初の描画まで作らない。旧状態・実装は次の削除段のため残す。
+製品に外部の閉じる要求が無いためAppのrequest_closeを削除。画面の破棄ボタンはscreen::request_closeを使う。既存の子の下書きは未決定ならSettingsに未書き込みなので、外部の閉じる要求で捨ててDiscard確認へ置き換える。
+draft_changedの比較を削除し、State::dirtyだけを使う。環境設定所有のメニューはこの破棄判定に含めず、保存の合わせ方も変えない。
+AppがIMEと復元・環境設定の子窓の受付を判定して1つのboolを渡す。背景は既存の共通モーダル表と覆うAreaで止める。この画面専用の背景Ui不可視化はしない。
+共通モーダル表はshow_operation_customizeのみ。MiddleのAreaとForegroundのModalを使い、後で描く復元・通知を覆わない。
+
+移植: section1202_inline_operation_editor_reopens_inside_parent_and_receives_input → operation_screen_key_picker_reopens_and_receives_input_through_app。
+child_confirmationの破棄・タブ再開、primary_clickの保存/破棄、normal_wheelの取消/再開は新しい部品名・Stateを使う。
+transfer・commit・agent・旧試験/安定性場面中の削除フラグ参照をSmallWindowへの参照に変更。
+削除試験: operation_footer_changes_in_body_pass_through_real_window、operation_footer_keeps_geometry_through_capture_cancel_errors_and_completion_at_all_sizes、operation_input_capture_cancel_is_a_visible_notice_and_rejection_remains_an_error。
+理由: 廃止したMeasuredFooterや旧InputCaptureの通知を実Windowで動かす試験で、新画面にはその部品が無い。環境設定のfooter試験と旧footerの純計測試験は残す。
+追加: operation_screen_app_ime_preedit_does_not_accept_or_cancel_the_small_window。
+ビルド・試験は未実施。旧コード削除と残る旧画面の試験の全面移植・新回帰群は後続2回の範囲。
+
+
+## 2回目の差分と未完の項目 (2026-12-27、未検証)
+
+最初の5点: 背景Uiのset_invisible/set_hiddenとApp初回request_discardを撤去。
+keys_allowed=falseはTextInputを返すだけで前面窓・IMEのキーを消費しない。
+復帰結果はwith_preferences_owned_settingsでメニューを保ち、比較・件数・文からメニューを除外。
+operation_screen_reset_all_and_save_preserve_preferences_owned_menusを追加。
+request_close_operation_customize_dialogは製品の呼び出し元が無いため削除。
+transfer/commitの2試験は実際の破棄ボタンを押す形へ変更。外部closeの4組の試験は入口の廃止に合わせて削除。
+キー受付: 復元は操作設定の共有画面も所有し、preferences_child_blocks_parentは環境設定から開始後も独立して残るセットアップ等の前面窓を含むため、既存の共通条件を使う。
+
+計算の移動先: catalog.rs。Row/InputGroup、visible_assignment、一覧構築build、表示画面screens、既定の追加先select_targets。
+引数はSettings/opened/filter/targetで、PreferencesStateを持たない。row_owner::stored_settingsは保存済みの所有者判定。
+新画面のcache/addはこれらを直接使い、旧PreferencesStateの仮作成を撤去。旧側には従来呼び出しのための薄いアダプタが残る。
+
+**旧側全撤去は未完。** この回の削除ファイル0、削除試験1 (operation_screen_app_close_requests_share_one_owner_for_all_four_states)。
+operation_customize/tests.rsの試験は242件のまま (計算試験の全仕分けは未実施)。旧画像場面の削除とPNG削除名の一覧作成も未実施。
+残存: by_input.rs / by_operation.rs / behavior.rs / edit.rs / cache.rs / snapshots.rsの旧画面実装。
+controls.rs / mod.rs / right_drag.rs / key_status.rs / candidates.rs / families.rs / model.rsの旧描画・旧編集の関数、
+PreferencesStateの旧operation_tab/view/edit/keyboard/command_edit/cache/revisionの欄、change.rsとscreen/mod.rsのdead_code許可。
+理由: 旧側の呼び出し元と計算試験・他ページとの分離を完了していないため。これらを削除済みとは扱わない。
+pages/preferences/transfer/hover計測・旧試験・旧snapshot登録・dialog_stabilityの旧場面/known許容・nextestとviewer_context_auditの名前整理も残る。
+ビルド・試験・実機・画像生成は未実施。下へ操作が届くかの実行検査も未実施。
+
+
+## 段4b-3 製品側の旧画面撤去 (2026-12-27、未検証)
+
+削除ファイル (削除直前の行数):
+- by_input.rs: 1,568
+- by_operation.rs: 1,789
+- behavior.rs: 81
+- edit.rs: 325
+- snapshots.rs: 551
+- cache.rs: 136
+- 合計6ファイル、4,450行。OperationCustomizeSnapshotの公開も削除。
+
+mod.rsはaccess/Cell/CellKind/paint_cells/table_row/row_stepと幅・スクロールの補助だけを残す。
+PreferencesStateの旧タブ・編集・一覧・キーボード修飾・誤り/通知・旧版番号/ツールチップキャッシュを撤去。
+controls/candidates/model/key_status/families/right_drag/row_ownerからPreferencesStateを取る関数を撤去。
+Proposal/Change/UnchangedReasonと旧書き込み・削除・復帰、旧候補順の自己試験、旧model自己試験を撤去。
+候補のgrouped統合・重複名・検索語の計算試験はActionPickが使う計算なので残す。
+change.rsとscreen/mod.rsのdead_code許可を削除。新画面と画像用公開はOperationScreenSnapshotだけ。
+
+計算の行き先:
+- catalog.rs: 一覧の行、所有者別の集約、保存済み値の可視性、既定の追加先。
+- change.rs: 新しい側の変更・復帰・キー追加/削除。model::write_keysはその共有検証付き書き込みとして残す。
+- model.rs: 入力・候補対象とresolve/引き継ぎ/共通値の読み取り。
+- key_status.rs: Noticeとキーごとの優先説明。right_drag.rs: 入力の可用性/理由だけ。
+- controls.rs: 新側のキー/パッド図、受付・説明と、環境設定の動画ホイール。画面や旧状態の持ち主ではない。
+
+旧名のまま残すもの: CommandKeymapCache/command_keymapは環境設定の9か所のショートカット案内が使う。
+保存済みKeymapSettingsの比較で更新し、旧operation_revisionや旧編集状態は使わない。
+環境設定のEnter/Escにあったcommand_capture_waitingは旧OperationEditだけを見ていたため削除。
+operation_script_*とその独立したキー取り込みは変更しない。
+footer_state_testsは環境設定のCreative LUT入力待ちだけを扱い、operation: boolの枝も撤去。
+
+迷って旧画面を残した物は無い。次回指定のtyping/construction/runtime/execution/known/animatedの文字列は今回は変更しない。
+一覧用の新しい型が旧Viewを保持するつなぎも残さない。試験用のALL_SCREENSはNEW_ASSIGNMENT_SCREENSのconstへ変更。
+コンパイル・試験・画像生成・実機は未実施。コンパイルの診断は設計担当へ引き継ぐ。
+
+
+## 段4b・4回目: App の試験と名前の一覧 (2026-12-27、未実施)
+
+- `cases_preferences/operation.rs`: App の入口で KeyPick、InputAdd（ボタン・方向）、GestureDraw、ActionPick、RightDrag、Confirm（外す・既定に戻す・破棄）の9場面。1600×900、1093×614、960×540（2.0）で、選択・検索・誤りの各段の窓と決定・やめるを比較する。親の Area は既存の画面試験が担当する。
+- 旧い幅専用の分割・画面群・親 Window の追跡・専用許容6つと自己試験2つを撤去。一般の削除確認の動画時間による検査と、環境設定の検査は残す。
+- `screen/tests_app.rs`: 共通の App 器から実際の入口、保存、DB の読み直しまでを通す。typing と construction の一覧は現行の4入力欄と9窓へ更新。shortcut_literal の消えたパスを現行の描画へ更新。
+- 新しい試験:
+  - `operation_screen_app_legacy_ids_and_unreadable_keys_survive_save_and_unrelated_edit`
+  - `operation_screen_app_assignments_save_reload_and_resolve`
+  - `operation_screen_app_external_bundle_save_and_close_keep_untouched_groups`
+  - `operation_screen_app_share_closes_parent_and_its_draft`
+  - `operation_screen_app_ime_parent_and_small_window_keep_their_owner`
+  - `operation_screen_app_transfer_three_phases_preserve_capture_and_resume_after_close`
+  - `operation_screen_app_symbol_twins_remove_and_add_only_the_chosen_chord`
+  - `operation_screen_app_japanese_vk_bb_round_trips_every_modifier_combination`
+  - `operation_screen_app_all_key_diagnostics_are_japanese`
+  - `operation_screen_app_filters_match_names_descriptions_places_aliases_and_lowercase_keys`
+  - `operation_screen_app_wheel_widgets_save_reload_and_drive_seek_pixels`
+  - `operation_screen_app_idle_tabs_and_small_windows_do_not_request_continuous_repaint`
+  - `operation_screen_app_text_entry_matches_a_direct_field_each_frame`
+  - `operation_screen_app_cover_blocks_real_grid_pointer_wheel_and_navigation`
+
+- 追加しなかった既存検査: `operation_customize_always_reopens_on_the_first_tab`、`operation_screen_app_ime_preedit_does_not_accept_or_cancel_the_small_window`、`operation_screen_blocks_grid_and_folder_drops_until_closed`、`operation_screen_input_script_priority_is_specific_to_the_selected_chord`、`operation_screen_rows_expose_full_descriptions_and_all_four_assignments`。三者の保存の合わせ方は `preferences_operation_customize_external_bundle_survives_untouched_ok`、`preferences_operation_customize_external_bundle_closes_without_discard_prompt`、`preferences_operation_customize_local_wheel_edit_keeps_external_ring_changes`、`preferences_operation_customize_edited_groups_win_over_external_bundle` も残す。
+- 読み取った制限: 同じ種類を外部と下書きの両方で変えた場合は、今までどおり下書きの種類全体が優先され、外部の同じ種類の追加が残らない場合がある。製品は変更していない。実行結果・所要時間・実機の IME は未実施。
+
+旧い試験の仕分け表に挙げた名前は削除の記録であり、実行対象の一覧ではない。4回目の名前の照合では、対象にした旧い6ファイルから消えた231件について、`.config` と `scripts` に試験名の残りは無かった。ほかの文書の過去の計測は書き換えず、場面を消した旨を1行追記した。
+
+新しい安定性の試験は `dialog_stability_operation_screen_` に `key` / `button` / `direction` / `gesture` / `action` / `right_drag` / `remove` / `reset` / `discard` を続けた9件。場面の固定の集合は `dialog_stability_operation_screen_small_window_inventory_is_exact`、4入力欄の集合は `typing_operation_screen_inventory_names_every_current_input_once` が担当する。
+
+## 段4b の結果 (2026-12-27)
+
+- 関連テスト 2785 件・画像 127 件がすべて成功、viewer_context_audit も成功。実機は未確認。上の「未実施」は書いた時点の記録。
+- 最初の流しで落ちた 17 件はどれも試験側 (本棚の場所を渡していない、初回設定の窓が重なる、変化の目印が無い、消えた文字列の許可が残っている等) で、製品側は直していない。
+- 安定性の場面の段は 2 つ (選んだ後・別の値) に減らした。中身の変わらない確認 3 つ (外す・既定に戻す・破棄) には段が無い。
+- 設定の取り込みの説明の窓では、試験から Enter を送らない (本物のファイル選択が開き、人を待って止まる)。
+- 外側の変更が残らない場合がある件は v6.6.0 と同じ動きで、§1.1340 としてバックログに載った。

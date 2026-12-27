@@ -235,14 +235,9 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &Settings, state: &mut State) {
     }
 }
 fn row_parts<'a>(
-    visible: &[&'a super::super::by_operation::Row],
+    visible: &[&'a super::super::catalog::Row],
     entry: &super::super::families::Entry,
-) -> (
-    &'a super::super::by_operation::Row,
-    String,
-    Vec<usize>,
-    bool,
-) {
+) -> (&'a super::super::catalog::Row, String, Vec<usize>, bool) {
     match entry {
         super::super::families::Entry::Action(n) => {
             (visible[*n], visible[*n].label.clone(), vec![*n], false)
@@ -259,14 +254,14 @@ fn draw_row(
     ui: &mut egui::Ui,
     s: &Settings,
     state: &mut State,
-    visible: &[&super::super::by_operation::Row],
+    visible: &[&super::super::catalog::Row],
     entry: &super::super::families::Entry,
     conflicts: &[crate::keymap::BindingConflict],
     i: usize,
     compact: bool,
 ) {
     let (row, title, members, group) = row_parts(visible, entry);
-    let summary = |get: fn(&super::super::by_operation::Row) -> bool| {
+    let summary = |get: fn(&super::super::catalog::Row) -> bool| {
         let count = members.iter().filter(|&&n| get(&visible[n])).count();
         if count == 0 {
             "-".into()
@@ -426,12 +421,21 @@ fn draw_row(
             .clone()
             .on_hover_text(format!("割り当てのある番号: {}", numbers.join("、")));
     }
-    response.clone().on_hover_text(format!(
-        "{title}\nキー: {keys}\nマウス: {}\n{}\n{}",
+    let explanation = match &row.target {
+        Target::Key(action) => controls::key_action_detail_label(*action),
+        Target::Ring { action, context } => controls::ring_action_detail_label(action, *context),
+    };
+    let description = format!(
+        "{title} ({})\n{explanation}\nキー: {keys}\nマウス: {}\nジェスチャ: {}\nリング: {}",
+        row.place,
         full_groups(&row.mouse),
         full_groups(&row.gestures),
         full_groups(&row.ring)
-    ));
+    );
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_description(description.clone());
+    });
+    response.clone().on_hover_text(description);
     if response.clicked() && !selected {
         state.selected = Some(row.target.clone());
     }
@@ -444,7 +448,7 @@ fn draw_row(
     }
 }
 
-fn full_groups(rows: &[super::super::by_operation::InputGroup]) -> String {
+fn full_groups(rows: &[super::super::catalog::InputGroup]) -> String {
     if rows.is_empty() {
         "-".into()
     } else {
@@ -464,7 +468,7 @@ fn full_groups(rows: &[super::super::by_operation::InputGroup]) -> String {
             .join("、")
     }
 }
-fn groups(rows: &[super::super::by_operation::InputGroup]) -> String {
+fn groups(rows: &[super::super::catalog::InputGroup]) -> String {
     if rows.is_empty() {
         "-".into()
     } else {
@@ -477,7 +481,7 @@ fn groups(rows: &[super::super::by_operation::InputGroup]) -> String {
 
 fn parts(
     s: &Settings,
-    groups: &[super::super::by_operation::InputGroup],
+    groups: &[super::super::catalog::InputGroup],
     kind: route::AssignmentInput,
 ) -> Vec<(String, bool)> {
     let mut parts = Vec::new();

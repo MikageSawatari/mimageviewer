@@ -1,5 +1,4 @@
 //! Pure draft changes for §1.1319. No renderer or persistence is called here.
-#![allow(dead_code)] // §1.1319 段 4 で外す
 
 use super::model;
 use crate::assigned_route::{self as route, AssignmentInput, AssignmentSlot, ResolvedAssignment};
@@ -180,7 +179,6 @@ pub struct ScreenChange {
     pub screen: Screen,
     pub input: Input,
     pub before: ResolvedAssignment,
-    pub after: ResolvedAssignment,
     /// True when no saved field in this screen changed, but its inherited result did.
     pub inherited: bool,
 }
@@ -486,7 +484,6 @@ pub fn calculate(
                     screen,
                     input: input.clone(),
                     before,
-                    after: value,
                     inherited,
                 });
             }

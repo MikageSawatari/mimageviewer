@@ -968,71 +968,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The phase transition changes the centered window height.",
     },
 ];
-pub(super) const ALLOWED: &[Exception] = &[
-    key_editor_movement("phase open keys"),
-    key_editor_movement("phase close keys"),
-    menu_heading(
-        "operation_customize_target_menu",
-        "1600x900@1",
-        "Label:使う画面:#0",
-    ),
-    menu_heading(
-        "operation_customize_target_menu",
-        "1600x900@1",
-        "GenericContainer:#5",
-    ),
-    menu_heading(
-        "operation_customize_target_menu_small",
-        "1093x614@1.5",
-        "Label:使う画面:#0",
-    ),
-    menu_heading(
-        "operation_customize_target_menu_small",
-        "1093x614@1.5",
-        "GenericContainer:#5",
-    ),
-];
-const fn menu_heading(
-    case: &'static str,
-    screen: &'static str,
-    component: &'static str,
-) -> Exception {
-    Exception {
-        kind: FindingKind::Compare,
-        case,
-        rule: "menu checkbox",
-        component,
-        screen: Some(screen),
-        limit: Limit {
-            position: 0.0,
-            size: 99.5,
-        },
-        amount: "見出しの文字の幅だけ (使う画面: → 使う画面を選んでください)",
-        operation: "menu checkbox",
-        backlog: "§1.1315 (設計 §21.8)",
-        opening_growth: None,
-        reason: "文字が変わる見出しは長いほうの幅をいつも予約している。変わるのは文字自体の幅だけで、見出しの位置とほかの部品の動きは許さない。",
-    }
-}
-const fn key_editor_movement(operation: &'static str) -> Exception {
-    Exception {
-        kind: FindingKind::Compare,
-        case: "operation_customize_key_edit",
-        rule: "4",
-        component: "キーを追加",
-        screen: Some("1600x900@1"),
-        limit: Limit {
-            position: 189.0,
-            size: 0.0,
-        },
-        amount: "§1.1315: キー追加中は枠が広がる分だけ上へ動く",
-        operation,
-        backlog: "§1.1315 (設計 §21.9)",
-        opening_growth: None,
-        reason: "キー追加中だけ一覧5行を残して編集枠を広げる。開く時の-189と閉じる時の+189だけを許し、復帰位置は実窓の高さ試験で別に比較する。",
-    }
-}
-
+pub(super) const ALLOWED: &[Exception] = &[];
 fn same_identity(e: &Exception, f: &Finding) -> bool {
     e.case == f.case
         && e.kind == f.kind
@@ -1042,27 +978,7 @@ fn same_identity(e: &Exception, f: &Finding) -> bool {
 }
 
 pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
-    // This design allowance belongs only to entering the expanded key editor.
-    if e.case == "operation_customize_key_edit"
-        && e.component == "キーを追加"
-        && e.rule == "4"
-        && f.operation != e.operation
-    {
-        return false;
-    }
-    same_identity(e, f)
-        && within_limit(e, f)
-        && (e.case != "operation_customize_key_edit"
-            || e.component != "キーを追加"
-            || (f.delta[0] == 0.0
-                && f.delta[2] == 0.0
-                && f.delta[3] == 0.0
-                && f.delta[1]
-                    == if e.operation == "phase open keys" {
-                        -189.0
-                    } else {
-                        189.0
-                    }))
+    same_identity(e, f) && within_limit(e, f)
 }
 
 pub(super) fn within_limit(e: &Exception, f: &Finding) -> bool {
@@ -1302,43 +1218,4 @@ fn dialog_stability_selftest_delete_opening_limits_and_post_opening() {
             assert!(unexpected.findings.iter().any(|f| f.rule == "1"));
         }
     }
-}
-
-#[test]
-fn key_editor_expansion_allowance_is_limited_to_its_named_phase() {
-    let e = &ALLOWED[0];
-    let mut finding = Finding {
-        kind: FindingKind::Compare,
-        case: e.case.into(),
-        screen: e.screen.unwrap().into(),
-        rule: e.rule.into(),
-        component: e.component.into(),
-        delta: [0.0, -189.0, 0.0, 0.0],
-        frame: 1,
-        operation: e.operation.into(),
-    };
-    assert!(matches(e, &finding));
-    finding.operation = "phase unrelated".into();
-    assert!(!matches(e, &finding));
-    finding.operation = e.operation.into();
-    finding.component = "  OK  ".into();
-    assert!(!matches(e, &finding));
-}
-
-#[test]
-fn key_editor_close_allowance_requires_the_signed_inverse() {
-    let e = &ALLOWED[1];
-    let mut f = Finding {
-        kind: FindingKind::Compare,
-        case: e.case.into(),
-        screen: e.screen.unwrap().into(),
-        rule: e.rule.into(),
-        component: e.component.into(),
-        delta: [0.0, 189.0, 0.0, 0.0],
-        frame: 1,
-        operation: e.operation.into(),
-    };
-    assert!(matches(e, &f));
-    f.delta[1] = -189.0;
-    assert!(!matches(e, &f));
 }

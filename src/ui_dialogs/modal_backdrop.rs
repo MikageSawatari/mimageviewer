@@ -1084,7 +1084,12 @@ pub(crate) mod test_support {
             });
             harness.run_steps(1);
             if !pressed {
-                assert!(harness.ctx.input(|i| i.pointer.primary_clicked()));
+                // A click that opens a small window discards its pass, and the
+                // repeated pass no longer carries the event.
+                assert!(
+                    harness.ctx.input(|i| i.pointer.primary_clicked())
+                        || harness.output().platform_output.num_completed_passes > 1
+                );
             }
         }
     }

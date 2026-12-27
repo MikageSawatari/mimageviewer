@@ -163,3 +163,5 @@
 追加試験: `gesture_warning_counts_follow_destination_and_shape_in_files_and_backups`、`redesign_1319_publicly_savable_four_stroke_rows_keep_the_released_first_match`、`redesign_1319_development_eight_strokes_and_key_ids_survive_independently_of_released_oracle`。前者は基本画面と追加画面で、無効形・未知操作・使えない操作の直後の正常行を数えないことと、バックアップの警告の一致を調べる。
 
 ビルド・試験・変異試験は未実施。段2の参考画像8枚は読み取れた。段2の実装・試験・画像場面は未追加。
+
+§1.1319 で旧い画面の場面を消した。この文書中の旧い画面・試験の名前は当時の記録で、現在の実行の一覧ではない。

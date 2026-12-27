@@ -198,7 +198,7 @@ fn agent_operations_refuse_permission_startup_all_drafts_modals_and_remote_witho
                 ErrorCode::Busy
             }
             "discard" => {
-                app.show_operation_customize_discard_confirm = true;
+                app.show_operation_customize = true;
                 ErrorCode::Busy
             }
             "preferences" => {

@@ -12,7 +12,12 @@ macro_rules! harness {
             .with_pixels_per_point($scale)
             .build_ui_state(
                 |ui, (f, outcome)| {
-                    let result = show(ui.ctx(), &mut f.settings, &mut f.state);
+                    let result = show(
+                        ui.ctx(),
+                        &mut f.settings,
+                        &mut f.state,
+                        !crate::ime_focus::ime_input_active(ui.ctx()),
+                    );
                     if result != Outcome::None {
                         *outcome = result;
                     }
@@ -1788,3 +1793,6 @@ pub(super) fn common_edit_action() -> RingActionId {
 
 #[path = "tests_settings.rs"]
 mod settings_tests;
+
+#[path = "tests_app.rs"]
+mod app_tests;

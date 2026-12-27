@@ -22,6 +22,15 @@ pub(crate) enum Tab {
     Input,
     Settings,
 }
+impl Tab {
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Operations => "操作から探す",
+            Self::Input => "入力から決める",
+            Self::Settings => "動きの設定",
+        }
+    }
+}
 pub(crate) enum Reveal {
     Operation(Target),
     Input(model::Input),
@@ -65,8 +74,6 @@ impl State {
             || self.initial.ring_shortcuts != s.ring_shortcuts
             || self.initial.gamepad_enabled != s.gamepad_enabled
             || self.initial.fullscreen_primary_click != s.fullscreen_primary_click
-            || self.initial.menu_layout != s.menu_layout
-            || self.initial.context_menu_layout != s.context_menu_layout
     }
 }
 pub(crate) enum SmallWindow {
@@ -77,6 +84,19 @@ pub(crate) enum SmallWindow {
     Confirm(Confirm),
     ActionPick(super::action_pick::Draft),
     RightDrag(Vec<(RightDragContext, RightDragMode)>),
+}
+impl SmallWindow {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::KeyPick(_) => "key_pick",
+            Self::InputAdd(_) => "input_add",
+            Self::GestureDraw(_) => "gesture_draw",
+            Self::Confirm(_) => "confirm",
+            Self::ActionPick(_) => "action_pick",
+            Self::RightDrag(_) => "right_drag",
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum EntryMode {
@@ -181,7 +201,7 @@ pub(crate) struct Cache {
     pub resets: [std::sync::Arc<super::settings_page::ResetDraft>; 2],
     pub input_summaries: std::collections::HashMap<String, String>,
     pub patterns: Vec<Vec<MouseGestureDirection>>,
-    pub rows: std::sync::Arc<Vec<super::super::by_operation::Row>>,
+    pub rows: std::sync::Arc<Vec<super::super::catalog::Row>>,
     pub categories: Vec<&'static str>,
     pub overlaps: std::sync::Arc<std::collections::HashMap<(KeyAction, Chord), String>>,
     pub used: std::sync::Arc<std::collections::HashSet<Chord>>,
@@ -190,12 +210,7 @@ pub(crate) struct Cache {
 }
 pub(crate) fn cache(s: &Settings, state: &mut State) {
     if state.cache.is_none() {
-        let mut temporary = PreferencesState::for_commit(
-            s,
-            #[cfg(windows)]
-            &[],
-        );
-        let mut rows = super::super::by_operation::build(&mut temporary);
+        let mut rows = super::super::catalog::build(s, OPEN);
         for row in std::sync::Arc::make_mut(&mut rows) {
             row.gestures.sort_by(|a, b| match (&a.input, &b.input) {
                 (model::Input::Gesture(a), model::Input::Gesture(b)) => {
@@ -261,19 +276,10 @@ pub(crate) fn add(
     t: &Target,
     kind: route::AssignmentInput,
 ) -> InputAdd {
-    let mut temporary = PreferencesState::for_commit(
-        s,
-        #[cfg(windows)]
-        &[],
-    );
-    temporary.operation_view.filters.filter_screen = state.filters.screen;
-    super::super::by_operation::select_targets(&mut temporary, t);
     let available: Vec<_> = Screen::all()
         .filter(|&screen| super::super::row_owner::accepts(t, screen, kind, OPEN))
         .collect();
-    let screens = temporary
-        .operation_view
-        .targets
+    let screens = super::super::catalog::select_targets(s, OPEN, state.filters.screen, t)
         .into_iter()
         .filter(|screen| available.contains(screen))
         .collect();

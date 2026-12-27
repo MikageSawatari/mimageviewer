@@ -263,7 +263,12 @@ impl OperationScreenSnapshot {
         Self { settings, state }
     }
     pub fn draw(&mut self, ctx: &egui::Context) {
-        let _ = show(ctx, &mut self.settings, &mut self.state);
+        let _ = show(
+            ctx,
+            &mut self.settings,
+            &mut self.state,
+            !crate::ime_focus::ime_input_active(ctx),
+        );
     }
 }
 

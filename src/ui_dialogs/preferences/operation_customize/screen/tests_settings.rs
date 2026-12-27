@@ -657,10 +657,7 @@ fn operation_screen_settings_gamepad_warning_and_reset_ranges_are_visible_and_al
     // Cancel the opened confirmation before inspecting the parent's ranges.
     click!(h, "やめる");
     let keys = text_rect!(h, "操作ごとのキーを、すべて既定にします");
-    let all = text_rect!(
-        h,
-        "キー・入力の割り当て・動きの設定・メニューの設定を、すべて既定にします"
-    );
+    let all = text_rect!(h, "キー・入力の割り当て・動きの設定を、すべて既定にします");
     assert_eq!(keys.left(), all.left());
     assert!(keys.left() > h.get_by_label("すべてのキーを戻す…").rect().right());
     // Both buttons retain their range column when no visible settings differ.
@@ -748,7 +745,7 @@ fn operation_screen_settings_reset_table_names_fit_and_empty_defaults_say_none()
     let all = settings_page::reset(&h.state().0.settings, false);
     h.state_mut().0.state.small = SmallWindow::Confirm(Confirm::Reset(std::sync::Arc::new(all)));
     h.run_steps(3);
-    let name = "動きの設定・メニューの設定";
+    let name = "動きの設定";
     let text = h
         .output()
         .shapes

@@ -10,7 +10,9 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
     if keys_only {
         after.keymap.overrides.clear();
     } else {
-        OperationCustomizeBundle::defaults().apply_to(&mut after);
+        OperationCustomizeBundle::defaults()
+            .with_preferences_owned_settings(s)
+            .apply_to(&mut after);
     }
     let mut rows = vec![("操作".into(), "今 → 既定".into())];
     let defaults = Keymap::for_assignment_preview(&after.keymap);
@@ -75,7 +77,12 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
             .expect("serializable bundle");
         for v in [&mut before, &mut next] {
             if let Some(obj) = v.as_object_mut() {
-                for field in ["exported_at", "keymap"] {
+                for field in [
+                    "exported_at",
+                    "keymap",
+                    "menu_layout",
+                    "context_menu_layout",
+                ] {
                     obj.remove(field);
                 }
                 if let Some(r) = obj
@@ -94,10 +101,7 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
             ("戻す種類".into(), "変更する数".into()),
             ("キー".into(), key_changes.to_string()),
             ("入力の割り当て".into(), assignments.to_string()),
-            (
-                "動きの設定・メニューの設定".into(),
-                count(&before, &next).to_string(),
-            ),
+            ("動きの設定".into(), count(&before, &next).to_string()),
         ];
     }
     let changed = if keys_only {
@@ -115,8 +119,6 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
 fn same(a: &Settings, b: &Settings) -> bool {
     a.keymap == b.keymap
         && a.ring_shortcuts == b.ring_shortcuts
-        && a.menu_layout == b.menu_layout
-        && a.context_menu_layout == b.context_menu_layout
         && a.gamepad_enabled == b.gamepad_enabled
         && a.fullscreen_primary_click == b.fullscreen_primary_click
 }
@@ -244,7 +246,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) -> bo
             (
                 false,
                 labels[1],
-                "キー・入力の割り当て・動きの設定・メニューの設定を、すべて既定にします",
+                "キー・入力の割り当て・動きの設定を、すべて既定にします",
             ),
         ] {
             cache(s, state);

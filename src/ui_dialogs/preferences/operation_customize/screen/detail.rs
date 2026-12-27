@@ -181,7 +181,8 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                             ui,
                             width,
                             egui::RichText::new(&message).color(ui.visuals().warn_fg_color),
-                        );
+                        )
+                        .on_hover_text(controls::binding_conflict_kind_help(notice.kind));
                         if let Some(peer) = notice.peer {
                             let open = ui.button("相手を開く");
                             super::super::access(

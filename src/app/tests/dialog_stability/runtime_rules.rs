@@ -259,7 +259,7 @@ pub(super) fn anchor_widget<'a>(
         .iter()
         .find(|widget| widget.role == role && widget.text == text)
         .or_else(|| {
-            // by_operation::draw appends key_status::description to the same logical row.
+            // screen::table adds conflict and assignment descriptions to the same logical row.
             snapshot.widgets.iter().find(|widget| {
                 role == accesskit::Role::Button
                     && widget.role == role
@@ -356,51 +356,7 @@ pub(super) fn position_owner_error(case: &Case, origins: &[(&str, &str)]) -> Opt
         .map(|owner| format!("unrelated position owner {owner}"))
 }
 
-#[test]
-fn optional_operation_rows_have_a_required_owner_and_a_bounded_vocabulary() {
-    let registered = super::cases();
-    for case in &registered {
-        for row in case.row_families.iter().filter(|r| r.may_be_absent) {
-            let owner = if row.prefix == "追加先: " {
-                "operation_customize_target_menu"
-            } else if row.prefix == "相手から外す: " {
-                "operation_customize_conflict"
-            } else if [
-                "一覧 / 右ドラッグ: ",
-                "画像・ページ一覧 / 右ドラッグ: ",
-                "動画・音声 / 右ドラッグ: ",
-            ]
-            .contains(&row.prefix)
-            {
-                "operation_customize_right_drag_choices"
-            } else if row.prefix == "編集画面 / 右ドラッグ: " {
-                "operation_customize_right_drag_edit_choices"
-            } else if row.prefix == "画像 / 右ドラッグ: " {
-                "operation_customize_right_drag_image_choices"
-            } else {
-                assert!(
-                    crate::keymap::OPERATION_FAMILIES
-                        .iter()
-                        .any(|f| f.title == row.prefix),
-                    "unexpected optional row {}",
-                    row.prefix
-                );
-                "operation_customize_family_toggle"
-            };
-            assert!(
-                registered.iter().any(|c| c.origin == owner
-                    && c.row_families
-                        .iter()
-                        .any(|r| r.prefix == row.prefix && r.role == row.role && !r.may_be_absent)),
-                "missing required owner for {}",
-                row.prefix
-            );
-        }
-    }
-}
-
-// Stage 2 is deliberately not dispatched by App yet. Exercise the same real
-// frame entry without inventing an application switch just for the inventory.
+// The App scenes below complement the screen-level geometry and ownership contracts.
 #[test]
 fn dialog_stability_operation_screen_modal_ownership() {
     crate::ui_dialogs::preferences::operation_customize::screen::assert_dialog_ownership();

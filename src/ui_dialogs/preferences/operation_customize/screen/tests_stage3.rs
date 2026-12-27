@@ -1193,3 +1193,64 @@ fn operation_screen_input_unused_key_has_an_explanation_instead_of_empty_headers
     );
     assert!(h.query_all_by_label_contains(" を外す").next().is_none());
 }
+
+#[test]
+fn operation_screen_input_script_priority_is_specific_to_the_selected_chord() {
+    let mut h = harness!("input_keyboard", egui::vec2(1400.0, 900.0), 1.0);
+    let f13 = Chord::key(crate::keymap::KeyName::F13);
+    let f14 = Chord::key(crate::keymap::KeyName::F14);
+    {
+        let f = &mut h.state_mut().0;
+        f.settings.keymap.overrides.clear();
+        f.settings
+            .keymap
+            .set_override_chords(KeyAction::ScriptSlot1, vec![f13, f14]);
+        f.settings
+            .keymap
+            .set_override_chords(KeyAction::GridScriptSlot2, vec![f13]);
+        f.state.tab = Tab::Input;
+        f.state.input = model::Input::Keyboard;
+        f.state.inspected = Some(f13);
+        f.state.changed();
+    }
+    h.run_steps(3);
+    let message = format!(
+        "一覧では『{}』が優先されます",
+        controls::contextual_key_action_label(KeyAction::GridScriptSlot2)
+    );
+    assert!(
+        h.query_all_by_role(egui::accesskit::Role::Label).any(|n| n
+            .accesskit_node()
+            .value()
+            .as_deref()
+            == Some(message.as_str()))
+    );
+    h.state_mut().0.state.inspected = Some(f14);
+    h.run_steps(2);
+    assert!(!h.query_all_by_role(egui::accesskit::Role::Label).any(|n| {
+        n.accesskit_node()
+            .value()
+            .is_some_and(|text| text.contains("が優先されます"))
+    }));
+}
+#[test]
+fn operation_screen_rows_expose_full_descriptions_and_all_four_assignments() {
+    let mut h = harness!("visual_detail", egui::vec2(1400.0, 900.0), 1.0);
+    h.state_mut().0.state.filters.name = row_owner::key_label(KeyAction::GridCopyPath).into();
+    h.run_steps(3);
+    let label = format!(
+        "操作を選ぶ: 一覧 / {}",
+        row_owner::key_label(KeyAction::GridCopyPath)
+    );
+    let node = h.get_by_label(&label);
+    let description = node.accesskit_node().description().unwrap();
+    for text in [
+        controls::key_action_detail_label(KeyAction::GridCopyPath),
+        "キー:",
+        "マウス:",
+        "ジェスチャ:",
+        "リング:",
+    ] {
+        assert!(description.contains(text), "{description}");
+    }
+}

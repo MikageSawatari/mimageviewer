@@ -88,8 +88,9 @@ pub(super) fn accepts(
             .is_ok()
 }
 
-pub(super) fn stored(
-    state: &PreferencesState,
+pub(super) fn stored_settings(
+    settings: &Settings,
+    opened: &[Screen],
     target: &Target,
     screen: Screen,
     kind: route::AssignmentInput,
@@ -109,20 +110,14 @@ pub(super) fn stored(
             .map(Input::Ring)
             .collect(),
         route::AssignmentInput::Gesture => {
-            return model::gesture_rows(&state.settings.ring_shortcuts, screen)
+            return model::gesture_rows(&settings.ring_shortcuts, screen)
                 .iter()
                 .any(|b| self::target(&b.action, screen) == *target);
         }
     };
     inputs.iter().any(|i| {
         self::target(
-            &model::resolved(
-                &state.settings.ring_shortcuts,
-                screen,
-                i,
-                state.assignment_screens,
-            )
-            .action,
+            &model::resolved(&settings.ring_shortcuts, screen, i, opened).action,
             screen,
         ) == *target
     })
