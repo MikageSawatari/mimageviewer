@@ -6406,14 +6406,15 @@ fn receive_native_visible_frames(
     false
 }
 
-/// Whether a later frame had already been delivered when the current one was selected. Call it
-/// right after `select_native_frame_candidate`: the present that follows waits for the display,
-/// and a frame that arrives during that wait says nothing about the decoder keeping up.
+/// Whether the decoder had already made a frame that is still in the future when the current one
+/// was selected. Call it right after `select_native_frame_candidate`: the present that follows
+/// waits for the display, and a frame that arrives during that wait may already be late.
 #[cfg(windows)]
 fn native_decoder_is_ahead(source: &PresenterSourceState) -> bool {
-    // Selection takes every due frame, so what stays queued is in the future. The channel matters
-    // only when the queue cap stopped the receive.
-    !source.queue.is_empty() || !source.video_rx.is_empty()
+    // Selection takes every due frame, so what stays queued is in the future. Frames left in the
+    // channel by the queue cap do not count: their time is unknown, and trusting them would let
+    // the clock run away from a decoder that is behind.
+    !source.queue.is_empty()
 }
 
 #[cfg(windows)]
@@ -6758,92 +6759,44 @@ mod native_initial_startup_tests {
         }
     }
 
-    /// §1.1362: runs the production receive / select / publish steps with a present that takes
-    /// 33 ms, as when the display refreshes less often than the video. The clock starts at 0.
-    /// Returns the last clock anchor and the last frame shown: an anchor still at 0 means that the
-    /// clock ran on wall time only.
+    /// §1.1362: sends `frames` through the production receive / select / publish steps of a silent
+    /// video playing at 5.0, and returns the frame shown and the clock anchor after it.
     #[cfg(windows)]
-    fn silent_playback_with_slow_present(
-        speed: f64,
-        mut decode: impl FnMut(f64, &crossbeam_channel::Sender<VideoFrame>),
-    ) -> (f64, f64) {
+    fn silent_anchor_after_present(frames: &[f64]) -> (f64, f64) {
         let (mut source, tx, _events) = source_fixture();
-        source.clock.set_playback_speed(speed);
         source.clock.set_playing(true);
-        source.clock.set_fallback_anchor(0.0);
+        source.clock.set_fallback_anchor(5.0);
         source.first_frame_event_last_epoch = Some(0);
-        let first = AtomicBool::new(true);
+        for pts in frames {
+            tx.send(frame(0, *pts)).unwrap();
+        }
         let mut timeline =
             native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
-        for _ in 0..12 {
-            decode(source.clock.now_secs(), &tx);
-            receive_native_visible_frames(&mut source, &mut timeline);
-            let (frame, _, _) =
-                select_native_frame_candidate(&mut source, false, false, &mut timeline);
-            let ahead = native_decoder_is_ahead(&source);
-            std::thread::sleep(Duration::from_millis(33));
-            if let Some(frame) = frame {
-                publish_native_frame_readiness(&mut source, 0, frame.pts_secs, ahead, &first);
-            }
-        }
-        let shown = f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire));
-        (source.clock.anchor_pts_for_test(), shown)
+        receive_native_visible_frames(&mut source, &mut timeline);
+        let (shown, _, _) = select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        let ahead = native_decoder_is_ahead(&source);
+        let shown = shown.unwrap().pts_secs;
+        publish_native_frame_readiness(&mut source, 0, shown, ahead, &AtomicBool::new(true));
+        (shown, source.clock.anchor_pts_for_test())
     }
 
     #[cfg(windows)]
     #[test]
-    fn silent_speed_1362_slow_display_does_not_slow_the_clock() {
-        // About 30 presents per second of a 60 fps video whose decoder keeps 0.3 seconds of lead.
-        for speed in [1.0, 2.0] {
-            let mut next = 0u32;
-            let (anchor, shown) = silent_playback_with_slow_present(speed, |now, tx| {
-                while f64::from(next) / 60.0 < now + 0.3 * speed
-                    && tx.try_send(frame(0, f64::from(next) / 60.0)).is_ok()
-                {
-                    next += 1;
-                }
-            });
-            assert_eq!(anchor, 0.0, "speed={speed}");
-            assert!(shown > 0.0, "speed={speed}");
-        }
+    fn silent_speed_1362_waiting_for_the_display_does_not_pull_the_clock_back() {
+        assert_eq!(silent_anchor_after_present(&[4.7, 4.8, 60.0]), (4.8, 5.0));
     }
 
     #[cfg(windows)]
     #[test]
-    fn silent_speed_1362_slow_decoder_still_slows_the_clock() {
-        // One 60 fps frame per present: the decoder makes half of real time.
-        let mut next = 0u32;
-        let (anchor, shown) = silent_playback_with_slow_present(1.0, |_, tx| {
-            tx.send(frame(0, f64::from(next) / 60.0)).unwrap();
-            next += 1;
-        });
-        assert!(anchor > 0.0 && anchor <= shown, "{anchor} {shown}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn silent_speed_1362_decoder_ahead_counts_the_channel_behind_a_full_queue() {
-        let (mut source, tx, _events) = source_fixture();
-        source.clock.set_paused_position(5.0);
-        source.first_frame_event_last_epoch = Some(0);
-        let mut timeline =
-            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
-        for (sent, ahead) in [
-            (MAX_NATIVE_SOURCE_QUEUE, false),
-            (MAX_NATIVE_SOURCE_QUEUE + 1, true),
-        ] {
-            for index in 0..sent {
-                tx.send(frame(0, 4.0 + index as f64 * 0.01)).unwrap();
-            }
-            receive_native_visible_frames(&mut source, &mut timeline);
-            assert!(
-                select_native_frame_candidate(&mut source, false, false, &mut timeline)
-                    .0
-                    .is_some()
-            );
-            assert!(source.queue.is_empty());
-            assert_eq!(native_decoder_is_ahead(&source), ahead);
-        }
+    fn silent_speed_1362_slow_decoder_still_pulls_the_clock_back() {
+        assert_eq!(silent_anchor_after_present(&[4.8]), (4.8, 4.8));
+        assert_eq!(silent_anchor_after_present(&[4.7, 4.8]), (4.8, 4.8));
+        // The queue cap leaves late frames in the channel. They are not a lead.
+        let late: Vec<f64> = (0..MAX_NATIVE_SOURCE_QUEUE + 2)
+            .map(|index| 4.8 + index as f64 * 0.01)
+            .collect();
+        let shown = late[MAX_NATIVE_SOURCE_QUEUE - 1];
+        assert_eq!(silent_anchor_after_present(&late), (shown, shown));
     }
 
     #[cfg(windows)]
@@ -16969,7 +16922,7 @@ impl VideoPlayer {
             break;
         }
         // Same rule as `native_decoder_is_ahead`: what the selection above left is in the future.
-        let decoder_ahead = !self.future_frames.is_empty() || !self.decode.video_rx.is_empty();
+        let decoder_ahead = !self.future_frames.is_empty();
 
         // Only the presentation fallback consumes this receiver here. RemoteHeadless
         // owns the real receiver on its worker; our empty dummy cannot prove its tail.
