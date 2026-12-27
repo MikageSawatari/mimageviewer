@@ -1,0 +1,1423 @@
+//! Place worker, not connected to product consumers until T2.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "T1 place worker is connected in T2")
+)]
+use crate::{
+    file_list_db::FileListDb,
+    file_list_places::{Place, WalkRoot},
+    file_list_scan::{ChangeResult, ScanSession, WalkExtent, apply_change},
+    io_semaphore::GlobalIoSemaphore,
+    metadata_ownership::{OwnedRange, contains, overlaps, root_key},
+    path_key::ExistingPathCasingCache,
+    search_walker::{FsWalkerIo, WalkerIo},
+    search_watcher::{ChangeKind, DebouncedChange, FsWatcher, OVERFLOW_MARKER_PATH},
+};
+use crossbeam_channel::{Receiver, Sender};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WalkOutcome {
+    Complete,
+    Incomplete,
+    Cancelled,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PlaceEvent {
+    WatchReady,
+    WatchUnavailable(String),
+    Change {
+        path: PathBuf,
+        kind: ChangeKind,
+    },
+    FolderChange {
+        path: PathBuf,
+        kind: ChangeKind,
+        range: OwnedRange,
+    },
+    Overflow,
+    WalkStarted(OwnedRange),
+    WalkFinished {
+        range: OwnedRange,
+        outcome: WalkOutcome,
+    },
+    WriteFailed {
+        place: PathBuf,
+        error: String,
+    },
+}
+pub(crate) trait PlaceSink: Send {
+    fn event(&mut self, event: PlaceEvent);
+}
+pub(crate) trait WatchHandle: Send {
+    fn stopped(&self) -> bool;
+}
+impl WatchHandle for FsWatcher {
+    fn stopped(&self) -> bool {
+        self.is_stopped()
+    }
+}
+pub(crate) trait WatchFactory {
+    fn start(
+        &mut self,
+        path: &Path,
+        events: Sender<DebouncedChange>,
+    ) -> Result<Box<dyn WatchHandle>, String>;
+}
+pub(crate) struct NativeWatch;
+impl WatchFactory for NativeWatch {
+    fn start(
+        &mut self,
+        path: &Path,
+        events: Sender<DebouncedChange>,
+    ) -> Result<Box<dyn WatchHandle>, String> {
+        FsWatcher::start(uuid::Uuid::nil(), path, events)
+            .map(|w| Box::new(w) as Box<dyn WatchHandle>)
+            .map_err(|e| e.to_string())
+    }
+}
+pub(crate) trait Clock {
+    fn now(&self) -> Duration;
+}
+struct Monotonic(Instant);
+impl Clock for Monotonic {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ListPlan {
+    pub place: Place,
+    pub roots: Vec<WalkRoot>,
+    pub fingerprint: String,
+}
+pub(crate) enum Startup {
+    Check,
+    SkipMatching,
+}
+pub(crate) struct PlaceConfig {
+    pub watch: Place,
+    pub lists: Vec<ListPlan>,
+    pub common_excluded: Vec<PathBuf>,
+    pub startup: Startup,
+}
+pub(crate) enum Command {
+    Start,
+    Full,
+    Walk(PathBuf),
+    Recheck(PathBuf),
+    Stop,
+    Pulse,
+}
+enum Phase {
+    Held(VecDeque<Command>),
+    Running,
+    Stopped,
+}
+enum WatchState {
+    Active(Box<dyn WatchHandle>),
+    Repairing(Box<dyn WatchHandle>),
+    Offline {
+        attempt: usize,
+        next: Option<Duration>,
+    },
+}
+const RETRIES: [u64; 5] = [1, 2, 4, 8, 16];
+const HEALTH: Duration = Duration::from_secs(1);
+
+struct Work<'a> {
+    place: String,
+    ranges: Vec<OwnedRange>,
+    session: ScanSession<'a>,
+}
+/// All worker state is owned here. Only the front session is stepped; other
+/// sessions invalidate their marks on queuing, so a paused/abandoned walk cannot
+/// retain a stale completion mark. Same-place requests extend that session.
+struct Runtime<'a, S, F, C, I> {
+    db: &'a FileListDb,
+    config: PlaceConfig,
+    sink: S,
+    factory: F,
+    clock: C,
+    io: I,
+    phase: Phase,
+    watch: WatchState,
+    work: VecDeque<Work<'a>>,
+    failed: HashSet<String>,
+    events_tx: Sender<DebouncedChange>,
+    casing: ExistingPathCasingCache,
+    sem: Arc<GlobalIoSemaphore>,
+    cancel: Arc<AtomicBool>,
+}
+impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F, C, I> {
+    fn new(
+        db: &'a FileListDb,
+        config: PlaceConfig,
+        mut sink: S,
+        mut factory: F,
+        clock: C,
+        io: I,
+        events_tx: Sender<DebouncedChange>,
+        control: (Arc<GlobalIoSemaphore>, Arc<AtomicBool>),
+    ) -> Self {
+        let watch = match factory.start(&config.watch.path, events_tx.clone()) {
+            Ok(handle) => {
+                sink.event(PlaceEvent::WatchReady);
+                WatchState::Active(handle)
+            }
+            Err(e) => {
+                sink.event(PlaceEvent::WatchUnavailable(e));
+                WatchState::Offline {
+                    attempt: 0,
+                    next: Some(clock.now() + Duration::from_secs(1)),
+                }
+            }
+        };
+        Self {
+            db,
+            config,
+            sink,
+            factory,
+            clock,
+            io,
+            phase: Phase::Held(VecDeque::new()),
+            watch,
+            work: VecDeque::new(),
+            failed: HashSet::new(),
+            events_tx,
+            casing: ExistingPathCasingCache::default(),
+            sem: control.0,
+            cancel: control.1,
+        }
+    }
+    fn failure(&mut self, place: &Place, error: rusqlite::Error) {
+        crate::logger::log(format!("file_list[{}]: {error}", place.root));
+        if self.failed.insert(place.root.clone()) {
+            self.sink.event(PlaceEvent::WriteFailed {
+                place: place.path.clone(),
+                error: error.to_string(),
+            });
+        }
+        if let Err(e) = self.db.clear_walked(&place.path) {
+            crate::logger::log(format!("file_list: clearing walked failed: {e}"));
+        }
+    }
+    fn request(&mut self, path: &Path, full: bool) {
+        let key = root_key(path);
+        for plan in self.config.lists.clone() {
+            if !overlaps(&plan.place.root, &key) {
+                continue;
+            }
+            let roots: Vec<_> = plan
+                .roots
+                .iter()
+                .filter_map(|base| {
+                    let mut root = base.clone();
+                    if contains(&key, &root.range.root) {
+                        Some(root)
+                    } else if root.range.contains(&key) {
+                        root.range.root = key.clone();
+                        root.path = path.to_path_buf();
+                        Some(root)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if roots.is_empty() {
+                continue;
+            }
+            let range = OwnedRange {
+                root: if contains(&key, &plan.place.root) {
+                    plan.place.root.clone()
+                } else {
+                    key.clone()
+                },
+                exclusions: plan.place.excluded_roots.clone(),
+            };
+            if let Some(work) = self.work.iter_mut().find(|w| w.place == plan.place.root) {
+                if roots
+                    .iter()
+                    .all(|root| work.session.has_unread(&root.range.root))
+                {
+                    if full {
+                        work.session.complete_as_full(plan.fingerprint.clone());
+                    }
+                    continue;
+                }
+                work.session.extend_roots(roots);
+                if full {
+                    work.session.complete_as_full(plan.fingerprint.clone());
+                }
+                work.ranges.push(range.clone());
+                self.sink.event(PlaceEvent::WalkStarted(range));
+            } else {
+                let extent = if full {
+                    WalkExtent::Full {
+                        fingerprint: plan.fingerprint.clone(),
+                    }
+                } else {
+                    WalkExtent::Partial
+                };
+                match ScanSession::begin(
+                    self.db,
+                    &plan.place.path,
+                    roots,
+                    self.config.common_excluded.clone(),
+                    extent,
+                ) {
+                    Ok(session) => {
+                        self.sink.event(PlaceEvent::WalkStarted(range.clone()));
+                        self.work.push_back(Work {
+                            place: plan.place.root.clone(),
+                            ranges: vec![range],
+                            session,
+                        });
+                    }
+                    Err(e) => {
+                        self.failure(&plan.place, e);
+                        self.sink.event(PlaceEvent::WalkFinished {
+                            range,
+                            outcome: WalkOutcome::Incomplete,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    fn full(&mut self) {
+        let path = self.config.watch.path.clone();
+        self.request(&path, true);
+    }
+    fn command(&mut self, command: Command) {
+        if let Phase::Held(pending) = &mut self.phase {
+            if !matches!(command, Command::Start | Command::Stop | Command::Pulse) {
+                pending.push_back(command);
+                return;
+            }
+        }
+        match command {
+            Command::Start if matches!(self.phase, Phase::Held(_)) => {
+                let Phase::Held(pending) = std::mem::replace(&mut self.phase, Phase::Running)
+                else {
+                    unreachable!()
+                };
+                for plan in self.config.lists.clone() {
+                    match self.db.walked(&plan.place.path) {
+                        Ok(mark)
+                            if matches!(self.config.startup, Startup::SkipMatching)
+                                && mark.as_deref() == Some(plan.fingerprint.as_str()) => {}
+                        Ok(_) => self.request(&plan.place.path, true),
+                        Err(e) => self.failure(&plan.place, e),
+                    }
+                }
+                if matches!(self.watch, WatchState::Repairing(_)) {
+                    self.full();
+                }
+                for command in pending {
+                    self.command(command);
+                }
+            }
+            Command::Full => {
+                self.full();
+                if matches!(self.watch, WatchState::Offline { next: None, .. }) {
+                    self.watch = WatchState::Offline {
+                        attempt: 0,
+                        next: Some(self.clock.now() + Duration::from_secs(1)),
+                    };
+                }
+            }
+            Command::Walk(path) => self.request(&path, false),
+            Command::Recheck(path) => {
+                self.casing = ExistingPathCasingCache::default();
+                self.change(path, ChangeKind::Upsert, false, false);
+                self.casing = ExistingPathCasingCache::default();
+            }
+            Command::Stop => {
+                self.phase = Phase::Stopped;
+                while let Some(work) = self.work.pop_front() {
+                    for range in work.ranges {
+                        self.sink.event(PlaceEvent::WalkFinished {
+                            range,
+                            outcome: WalkOutcome::Cancelled,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn change(&mut self, path: PathBuf, kind: ChangeKind, added: bool, from_watch: bool) {
+        if self.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.config.lists.is_empty() {
+            if from_watch {
+                if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
+                    self.sink.event(PlaceEvent::Overflow);
+                } else {
+                    self.sink.event(change_event(path, kind));
+                }
+            }
+            return;
+        }
+        let sem = self.sem.clone();
+        let cancel = self.cancel.clone();
+        let Some(_permit) = sem.acquire_cancellable(crate::io_semaphore::IoPriority::Low, &cancel)
+        else {
+            return;
+        };
+
+        if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
+            self.sink.event(PlaceEvent::Overflow);
+            self.full();
+            return;
+        }
+        let mut event = None;
+        for index in 0..self.config.lists.len() {
+            let plan = self.config.lists[index].place.clone();
+            let key = root_key(&path);
+            let (place, target) = if contains(&plan.root, &key) {
+                (&plan.path, path.clone())
+            } else if contains(&key, &plan.root) {
+                (&self.config.watch.path, plan.path.clone())
+            } else {
+                continue;
+            };
+            match apply_change(
+                self.db,
+                place,
+                &target,
+                added,
+                &self.config.common_excluded,
+                &self.io,
+                &mut self.casing,
+            ) {
+                Ok(ChangeResult::Walk { path: walk, .. }) if from_watch => {
+                    self.request(&walk, false);
+                    event = Some(PlaceEvent::FolderChange {
+                        path: path.clone(),
+                        kind,
+                        range: OwnedRange {
+                            root: key,
+                            exclusions: vec![],
+                        },
+                    });
+                }
+                Ok(ChangeResult::Removed(_)) => {
+                    event = Some(PlaceEvent::FolderChange {
+                        path: path.clone(),
+                        kind,
+                        range: OwnedRange {
+                            root: key,
+                            exclusions: vec![],
+                        },
+                    });
+                }
+                Ok(ChangeResult::Changed(_)) => {
+                    if event.is_none() {
+                        event = Some(PlaceEvent::Change {
+                            path: path.clone(),
+                            kind,
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => self.failure(&plan, e),
+            }
+        }
+        if from_watch || event.is_some() {
+            self.sink.event(if kind == ChangeKind::Remove {
+                change_event(path, kind)
+            } else {
+                event.unwrap_or_else(|| change_event(path, kind))
+            });
+        }
+    }
+    fn health(&mut self) {
+        if matches!(&self.watch,WatchState::Active(h)|WatchState::Repairing(h) if h.stopped()) {
+            self.sink.event(PlaceEvent::WatchUnavailable(
+                "watch debounce worker ended".into(),
+            ));
+            self.watch = WatchState::Offline {
+                attempt: 0,
+                next: Some(self.clock.now() + Duration::from_secs(1)),
+            };
+        }
+        let attempt = match &self.watch {
+            WatchState::Offline {
+                attempt,
+                next: Some(next),
+            } if *next <= self.clock.now() => Some(*attempt),
+            _ => None,
+        };
+        if let Some(attempt) = attempt {
+            match self
+                .factory
+                .start(&self.config.watch.path, self.events_tx.clone())
+            {
+                Ok(handle) => {
+                    self.watch = WatchState::Repairing(handle);
+                    if matches!(self.phase, Phase::Running) {
+                        self.full();
+                    }
+                }
+                Err(e) => {
+                    self.sink.event(PlaceEvent::WatchUnavailable(e));
+                    let attempt = attempt + 1;
+                    self.watch = WatchState::Offline {
+                        attempt,
+                        next: RETRIES
+                            .get(attempt)
+                            .map(|s| self.clock.now() + Duration::from_secs(*s)),
+                    };
+                }
+            }
+        }
+        self.ready_after_repair();
+    }
+    fn step(&mut self, sem: &GlobalIoSemaphore, cancel: &AtomicBool) {
+        let Some(front) = self.work.front_mut() else {
+            self.ready_after_repair();
+            return;
+        };
+        let result = front.session.step(&self.io, sem, cancel);
+        let done = result.is_err() || front.session.is_finished();
+        if done {
+            let work = self.work.pop_front().expect("front work");
+            let outcome = if cancel.load(Ordering::Relaxed) {
+                WalkOutcome::Cancelled
+            } else if result.is_err() || work.session.failures > 0 {
+                WalkOutcome::Incomplete
+            } else {
+                WalkOutcome::Complete
+            };
+            if let Err(e) = result {
+                if let Some(plan) = self
+                    .config
+                    .lists
+                    .iter()
+                    .find(|p| p.place.root == work.place)
+                    .cloned()
+                {
+                    self.failure(&plan.place, e);
+                }
+            }
+            for range in work.ranges {
+                self.sink.event(PlaceEvent::WalkFinished {
+                    range,
+                    outcome: outcome.clone(),
+                });
+            }
+            self.ready_after_repair();
+        }
+    }
+    fn ready_after_repair(&mut self) {
+        if self.work.is_empty()
+            && matches!(self.phase, Phase::Running)
+            && matches!(self.watch, WatchState::Repairing(_))
+        {
+            let old = std::mem::replace(
+                &mut self.watch,
+                WatchState::Offline {
+                    attempt: 0,
+                    next: None,
+                },
+            );
+            if let WatchState::Repairing(h) = old {
+                self.watch = WatchState::Active(h);
+                self.sink.event(PlaceEvent::WatchReady);
+            }
+        }
+    }
+    fn timeout(&self, can_walk: bool) -> Duration {
+        if can_walk && !self.work.is_empty() {
+            return Duration::ZERO;
+        }
+        match self.watch {
+            WatchState::Offline {
+                next: Some(next), ..
+            } => next.saturating_sub(self.clock.now()).min(HEALTH),
+            _ => HEALTH,
+        }
+    }
+}
+
+fn change_event(path: PathBuf, kind: ChangeKind) -> PlaceEvent {
+    if kind == ChangeKind::Remove {
+        PlaceEvent::FolderChange {
+            range: OwnedRange {
+                root: root_key(&path),
+                exclusions: vec![],
+            },
+            path,
+            kind,
+        }
+    } else {
+        PlaceEvent::Change { path, kind }
+    }
+}
+
+struct CancelSink<S> {
+    sink: S,
+    stop: Arc<AtomicBool>,
+}
+impl<S: PlaceSink> PlaceSink for CancelSink<S> {
+    fn event(&mut self, event: PlaceEvent) {
+        if matches!(event, PlaceEvent::WatchReady) && self.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        self.sink.event(event);
+    }
+}
+pub(crate) struct PlaceControl {
+    pub commands: Sender<Command>,
+    cancel: Arc<AtomicBool>,
+    finished: Receiver<()>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+impl PlaceControl {
+    pub(crate) fn signal_stop(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        let _ = self.commands.send(Command::Stop);
+    }
+    pub(crate) fn join_until(mut self, deadline: Instant) -> bool {
+        self.signal_stop();
+        if self
+            .finished
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok()
+        {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+impl Drop for PlaceControl {
+    fn drop(&mut self) {
+        self.signal_stop();
+    }
+}
+
+pub(crate) fn spawn(
+    db_path: PathBuf,
+    config: PlaceConfig,
+    sink: impl PlaceSink + 'static,
+    sem: Arc<GlobalIoSemaphore>,
+    should_wait: impl Fn() -> bool + Send + 'static,
+) -> std::io::Result<PlaceControl> {
+    spawn_using(
+        db_path,
+        config,
+        sink,
+        sem,
+        should_wait,
+        NativeWatch,
+        Monotonic(Instant::now()),
+        FsWalkerIo,
+    )
+}
+fn spawn_using(
+    db_path: PathBuf,
+    config: PlaceConfig,
+    sink: impl PlaceSink + 'static,
+    sem: Arc<GlobalIoSemaphore>,
+    should_wait: impl Fn() -> bool + Send + 'static,
+    factory: impl WatchFactory + Send + 'static,
+    clock: impl Clock + Send + 'static,
+    io: impl WalkerIo + Send + 'static,
+) -> std::io::Result<PlaceControl> {
+    let (commands, rx) = crossbeam_channel::unbounded();
+    let (tx, events) = crossbeam_channel::unbounded();
+    let (done, finished) = crossbeam_channel::bounded(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    let handle=std::thread::Builder::new().name("file-list-place".into()).spawn(move|| {
+        let mut sink=sink;
+        match FileListDb::open_at(&db_path) {
+            Err(e)=>{crate::logger::log(format!("file_list open: {e}"));sink.event(PlaceEvent::WriteFailed {place:config.watch.path.clone(),error:e.to_string()});},
+            Ok(db)=>{
+                let mut runtime=Runtime::new(&db,config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
+                let never=crossbeam_channel::never();
+                loop {
+                    if stop.load(Ordering::SeqCst) {runtime.command(Command::Stop);break;}
+                    runtime.health();
+                    let running=matches!(runtime.phase,Phase::Running);
+                    let can_walk=running&&!runtime.work.is_empty()&&events.is_empty()&&rx.is_empty()&&!should_wait();
+                    let wait=runtime.timeout(can_walk);
+                    let active_events=if running {&events} else {&never};
+                    crossbeam_channel::select_biased! {
+                        recv(rx)->command=>match command {Ok(c)=>runtime.command(c),Err(_)=>runtime.command(Command::Stop)},
+                        recv(active_events)->change=>if let Ok(change)=change {runtime.change(change.path,change.kind,change.added_or_renamed,true);if events.is_empty() {runtime.casing=ExistingPathCasingCache::default();}},
+                        default(wait)=>if can_walk {runtime.step(&sem,&stop);},
+                    }
+                    if matches!(runtime.phase,Phase::Stopped) {break;}
+                }
+            }
+        }
+        let _=done.send(());
+    })?;
+    Ok(PlaceControl {
+        commands,
+        cancel,
+        finished,
+        handle: Some(handle),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_list_scan::tests::CountingIo;
+    use std::sync::{Mutex, atomic::AtomicU64};
+    #[derive(Clone, Default)]
+    struct TestClock(Arc<AtomicU64>);
+    impl Clock for TestClock {
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.load(Ordering::SeqCst))
+        }
+    }
+    struct Handle(Arc<AtomicBool>);
+    impl WatchHandle for Handle {
+        fn stopped(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    #[derive(Default)]
+    struct Factory {
+        answers: VecDeque<bool>,
+        ended: Arc<AtomicBool>,
+        starts: Arc<Mutex<Vec<PathBuf>>>,
+        initial: Option<PathBuf>,
+    }
+    impl WatchFactory for Factory {
+        fn start(
+            &mut self,
+            path: &Path,
+            events: Sender<DebouncedChange>,
+        ) -> Result<Box<dyn WatchHandle>, String> {
+            self.starts.lock().unwrap().push(path.to_path_buf());
+            if !self.answers.pop_front().unwrap_or(true) {
+                return Err("test unavailable".into());
+            }
+            if let Some(path) = self.initial.take() {
+                events
+                    .send(DebouncedChange {
+                        favorite_id: uuid::Uuid::nil(),
+                        path,
+                        kind: ChangeKind::Upsert,
+                        added_or_renamed: true,
+                    })
+                    .unwrap();
+            }
+            self.ended.store(false, Ordering::SeqCst);
+            Ok(Box::new(Handle(self.ended.clone())))
+        }
+    }
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<PlaceEvent>>>);
+    impl PlaceSink for Sink {
+        fn event(&mut self, e: PlaceEvent) {
+            self.0.lock().unwrap().push(e);
+        }
+    }
+    impl PlaceSink for Sender<PlaceEvent> {
+        fn event(&mut self, e: PlaceEvent) {
+            let _ = self.send(e);
+        }
+    }
+    fn config(path: &Path, list: bool) -> PlaceConfig {
+        let places = crate::file_list_places::plan_places(
+            &[crate::file_list_places::ListTarget {
+                favorite_id: uuid::Uuid::nil(),
+                path: path.to_path_buf(),
+                wants_list: list,
+                wants_similar_watch: true,
+            }],
+            &[],
+            |_| false,
+        );
+        PlaceConfig {
+            watch: places.watches[0].clone(),
+            lists: places
+                .list
+                .into_iter()
+                .map(|place| ListPlan {
+                    roots: places
+                        .walks
+                        .iter()
+                        .filter(|r| r.place == place.root)
+                        .cloned()
+                        .collect(),
+                    place,
+                    fingerprint: "f".into(),
+                })
+                .collect(),
+            common_excluded: vec![],
+            startup: Startup::Check,
+        }
+    }
+    fn drain<S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo>(
+        r: &mut Runtime<'_, S, F, C, I>,
+    ) {
+        let sem = GlobalIoSemaphore::new(1);
+        let stop = AtomicBool::new(false);
+        for _ in 0..100 {
+            if r.work.is_empty() {
+                return;
+            }
+            r.step(&sem, &stop);
+        }
+        panic!("walk did not finish");
+    }
+
+    #[test]
+    fn first_ready_precedes_walk_and_recovery_ready_follows_walk_even_after_start_failure() {
+        for initial_ok in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("root");
+            std::fs::create_dir(&root).unwrap();
+            let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+            let sink = Sink::default();
+            let clock = TestClock::default();
+            let factory = Factory {
+                answers: VecDeque::from([initial_ok, true]),
+                ..Default::default()
+            };
+            let ended = factory.ended.clone();
+            let (tx, _) = crossbeam_channel::unbounded();
+            let mut r = Runtime::new(
+                &db,
+                config(&root, true),
+                sink.clone(),
+                factory,
+                clock.clone(),
+                CountingIo::default(),
+                tx,
+                (
+                    Arc::new(GlobalIoSemaphore::new(1)),
+                    Arc::new(AtomicBool::new(false)),
+                ),
+            );
+            assert!(r.io.reads.borrow().is_empty());
+            assert!(r.work.is_empty());
+            r.command(Command::Full);
+            assert!(r.work.is_empty());
+            r.command(Command::Start);
+            drain(&mut r);
+            {
+                let events = sink.0.lock().unwrap();
+                assert!(matches!(events[0], PlaceEvent::WatchReady) == initial_ok);
+                assert!(events.iter().any(|e| matches!(
+                    e,
+                    PlaceEvent::WalkFinished {
+                        outcome: WalkOutcome::Complete,
+                        ..
+                    }
+                )));
+            }
+            ended.store(true, Ordering::SeqCst);
+            r.health();
+            clock.0.store(1, Ordering::SeqCst);
+            r.health();
+            assert!(matches!(r.watch, WatchState::Repairing(_)));
+            drain(&mut r);
+            let events = sink.0.lock().unwrap();
+            assert!(matches!(events.last(), Some(PlaceEvent::WatchReady)));
+            let ready = events
+                .iter()
+                .rposition(|e| matches!(e, PlaceEvent::WatchReady))
+                .unwrap();
+            assert!(matches!(events[ready - 1], PlaceEvent::WalkFinished { .. }));
+        }
+    }
+
+    #[test]
+    fn retries_follow_one_two_four_eight_sixteen_and_watch_only_does_not_walk() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let clock = TestClock::default();
+        let factory = Factory {
+            answers: VecDeque::from(vec![false; 6]),
+            ..Default::default()
+        };
+        let starts = factory.starts.clone();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut r = Runtime::new(
+            &db,
+            config(temp.path(), false),
+            Sink::default(),
+            factory,
+            clock.clone(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        r.command(Command::Start);
+        for (now, count) in [
+            (0, 1),
+            (1, 2),
+            (2, 2),
+            (3, 3),
+            (6, 3),
+            (7, 4),
+            (14, 4),
+            (15, 5),
+            (30, 5),
+            (31, 6),
+            (60, 6),
+        ] {
+            clock.0.store(now, Ordering::SeqCst);
+            r.health();
+            assert_eq!(starts.lock().unwrap().len(), count);
+        }
+        assert!(r.work.is_empty());
+        assert!(r.io.reads.borrow().is_empty());
+        r.command(Command::Full);
+        clock.0.store(61, Ordering::SeqCst);
+        r.health();
+        assert_eq!(starts.lock().unwrap().len(), 7);
+        assert!(matches!(r.watch, WatchState::Active(_)));
+    }
+
+    #[test]
+    fn unread_subtrees_coalesce_but_additions_below_already_read_parents_are_walked() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let a = root.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut r = Runtime::new(
+            &db,
+            config(&root, true),
+            Sink::default(),
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        r.command(Command::Start);
+        let sem = GlobalIoSemaphore::new(1);
+        let stop = AtomicBool::new(false);
+        r.step(&sem, &stop);
+        let before = a.join("before");
+        std::fs::create_dir(&before).unwrap();
+        r.change(before.clone(), ChangeKind::Upsert, true, true);
+        assert_eq!(r.work[0].ranges.len(), 1);
+        r.step(&sem, &stop);
+        let late = a.join("late");
+        std::fs::create_dir(&late).unwrap();
+        std::fs::write(late.join("new.jpg"), b"image").unwrap();
+        r.change(late.clone(), ChangeKind::Upsert, true, true);
+        assert_eq!(r.work.len(), 1);
+        assert_eq!(r.work[0].ranges.len(), 2);
+        drain(&mut r);
+        let reads = r.io.reads.borrow();
+        for path in [&root, &a, &before, &late] {
+            assert_eq!(
+                reads
+                    .iter()
+                    .filter(|p| root_key(p) == root_key(path))
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(
+            db.read_range(&OwnedRange {
+                root: root_key(&root),
+                exclusions: vec![]
+            })
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn paused_walk_still_applies_changes_rechecks_only_emit_changes_and_overflow_walks_all() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let image = root.join("a.jpg");
+        std::fs::write(&image, b"image").unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let sink = Sink::default();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut r = Runtime::new(
+            &db,
+            config(&root, true),
+            sink.clone(),
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        r.command(Command::Start);
+        r.change(image.clone(), ChangeKind::Upsert, true, true);
+        assert!(r.io.reads.borrow().is_empty());
+        let count = sink.0.lock().unwrap().len();
+        r.command(Command::Recheck(image.clone()));
+        assert_eq!(sink.0.lock().unwrap().len(), count);
+        r.change(image.clone(), ChangeKind::Upsert, false, true);
+        assert_eq!(sink.0.lock().unwrap().len(), count + 1);
+        std::fs::remove_file(&image).unwrap();
+        r.change(image.clone(), ChangeKind::Remove, false, true);
+        assert!(db.directory_images(&root).unwrap().is_empty());
+        drain(&mut r);
+        r.change(
+            PathBuf::from(OVERFLOW_MARKER_PATH),
+            ChangeKind::Upsert,
+            false,
+            true,
+        );
+        assert!(db.walked(&root).unwrap().is_none());
+        drain(&mut r);
+        assert_eq!(r.io.reads.borrow().len(), 2);
+        assert!(
+            sink.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, PlaceEvent::Overflow))
+        );
+    }
+
+    #[test]
+    fn write_failure_notifies_once_invalidates_mark_and_worker_continues() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let image = root.join("a.jpg");
+        std::fs::write(&image, b"image").unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        db.write(|tx|tx.execute_batch("CREATE TRIGGER reject_file BEFORE INSERT ON list_files BEGIN SELECT RAISE(FAIL,'test'); END;")).unwrap();
+        let sink = Sink::default();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut r = Runtime::new(
+            &db,
+            config(&root, true),
+            sink.clone(),
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        r.command(Command::Start);
+        drain(&mut r);
+        r.change(image.clone(), ChangeKind::Upsert, false, true);
+        assert_eq!(
+            sink.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, PlaceEvent::WriteFailed { .. }))
+                .count(),
+            1
+        );
+        assert!(db.walked(&root).unwrap().is_none());
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
+            e,
+            PlaceEvent::WalkFinished {
+                outcome: WalkOutcome::Incomplete,
+                ..
+            }
+        )));
+        db.write(|tx| tx.execute_batch("DROP TRIGGER reject_file;"))
+            .unwrap();
+        r.change(image, ChangeKind::Upsert, false, true);
+        assert_eq!(db.directory_images(&root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stop_mid_walk_cancels_without_reading_the_remaining_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let sink = Sink::default();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut r = Runtime::new(
+            &db,
+            config(&root, true),
+            sink.clone(),
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        r.command(Command::Start);
+        r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+        r.command(Command::Stop);
+        assert_eq!(r.io.reads.borrow().len(), 1);
+        assert!(db.walked(&root).unwrap().is_none());
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
+            e,
+            PlaceEvent::WalkFinished {
+                outcome: WalkOutcome::Cancelled,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn channel_worker_holds_watch_events_until_start_and_can_stop_while_held_or_paused() {
+        for start in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("root");
+            std::fs::create_dir(&root).unwrap();
+            let image = root.join("a.jpg");
+            std::fs::write(&image, b"image").unwrap();
+            let db_path = temp.path().join("list.db");
+            let (sink, events) = crossbeam_channel::unbounded();
+            let factory = Factory {
+                initial: Some(image),
+                ..Default::default()
+            };
+            let control = spawn_using(
+                db_path.clone(),
+                config(&root, true),
+                sink,
+                Arc::new(GlobalIoSemaphore::new(1)),
+                || true,
+                factory,
+                TestClock::default(),
+                CountingIo::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                PlaceEvent::WatchReady
+            );
+            let observer = FileListDb::open_at(&db_path).unwrap();
+            assert!(observer.directory_images(&root).unwrap().is_empty());
+            if start {
+                control.commands.send(Command::Start).unwrap();
+                loop {
+                    if matches!(
+                        events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                        PlaceEvent::Change { .. }
+                    ) {
+                        break;
+                    }
+                }
+                assert_eq!(observer.directory_images(&root).unwrap().len(), 1);
+            }
+            assert!(control.join_until(Instant::now() + Duration::from_secs(5)));
+            if !start {
+                assert!(observer.directory_images(&root).unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn similar_only_outer_watch_owns_two_independent_list_places() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("outer");
+        let a = root.join("a");
+        let b = root.join("b");
+        std::fs::create_dir_all(a.join("child")).unwrap();
+        std::fs::create_dir_all(b.join("child")).unwrap();
+        let targets = [(root.clone(), false), (a.clone(), true), (b.clone(), true)]
+            .into_iter()
+            .enumerate()
+            .map(
+                |(i, (path, wants_list))| crate::file_list_places::ListTarget {
+                    favorite_id: uuid::Uuid::from_u128(i as u128),
+                    path,
+                    wants_list,
+                    wants_similar_watch: true,
+                },
+            )
+            .collect::<Vec<_>>();
+        let places = crate::file_list_places::plan_places(&targets, &[], |_| false);
+        let config = PlaceConfig {
+            watch: places.watches[0].clone(),
+            lists: places
+                .list
+                .into_iter()
+                .map(|place| ListPlan {
+                    roots: places
+                        .walks
+                        .iter()
+                        .filter(|r| r.place == place.root)
+                        .cloned()
+                        .collect(),
+                    place,
+                    fingerprint: "f".into(),
+                })
+                .collect(),
+            common_excluded: vec![],
+            startup: Startup::Check,
+        };
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            &db,
+            config,
+            Sink::default(),
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.command(Command::Start);
+        assert_eq!(runtime.work.len(), 2);
+        drain(&mut runtime);
+        let reads = runtime
+            .io
+            .reads
+            .borrow()
+            .iter()
+            .map(|p| root_key(p))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reads,
+            vec![
+                root_key(&a),
+                root_key(&a.join("child")),
+                root_key(&b),
+                root_key(&b.join("child"))
+            ]
+        );
+    }
+    #[test]
+    fn full_request_upgrades_a_pending_partial_walk_without_duplicate_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        db.mark_walked(&root, "f").unwrap();
+        let mut config = config(&root, true);
+        config.startup = Startup::SkipMatching;
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            &db,
+            config,
+            Sink::default(),
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.command(Command::Start);
+        assert!(runtime.work.is_empty());
+        db.clear_walked(&root).unwrap();
+        runtime.command(Command::Walk(root.clone()));
+        runtime.command(Command::Full);
+        drain(&mut runtime);
+        assert_eq!(runtime.io.reads.borrow().len(), 1);
+        assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    }
+    #[test]
+    fn start_then_full_before_any_read_emits_each_list_range_once_even_with_outer_watch() {
+        for outer_watch in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let outer = temp.path().join("outer");
+            let root = outer.join("list");
+            let inner = root.join("inner");
+            std::fs::create_dir_all(&inner).unwrap();
+            let mut targets = vec![
+                crate::file_list_places::ListTarget {
+                    favorite_id: uuid::Uuid::from_u128(1),
+                    path: root.clone(),
+                    wants_list: true,
+                    wants_similar_watch: true,
+                },
+                crate::file_list_places::ListTarget {
+                    favorite_id: uuid::Uuid::from_u128(2),
+                    path: inner.clone(),
+                    wants_list: true,
+                    wants_similar_watch: false,
+                },
+            ];
+            if outer_watch {
+                targets.push(crate::file_list_places::ListTarget {
+                    favorite_id: uuid::Uuid::nil(),
+                    path: outer,
+                    wants_list: false,
+                    wants_similar_watch: true,
+                });
+            }
+            let places = crate::file_list_places::plan_places(&targets, &[], |_| false);
+            let config = PlaceConfig {
+                watch: places.watches[0].clone(),
+                lists: vec![ListPlan {
+                    place: places.list[0].clone(),
+                    roots: places.walks,
+                    fingerprint: "f".into(),
+                }],
+                common_excluded: vec![],
+                startup: Startup::Check,
+            };
+            let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+            let sink = Sink::default();
+            let (tx, _) = crossbeam_channel::unbounded();
+            let mut runtime = Runtime::new(
+                &db,
+                config,
+                sink.clone(),
+                Factory::default(),
+                TestClock::default(),
+                CountingIo::default(),
+                tx,
+                (
+                    Arc::new(GlobalIoSemaphore::new(1)),
+                    Arc::new(AtomicBool::new(false)),
+                ),
+            );
+            runtime.command(Command::Start);
+            runtime.command(Command::Full);
+            assert!(runtime.io.reads.borrow().is_empty());
+            drain(&mut runtime);
+            let events = sink.0.lock().unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, PlaceEvent::WalkStarted(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, PlaceEvent::WalkFinished { .. }))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                runtime
+                    .io
+                    .reads
+                    .borrow()
+                    .iter()
+                    .map(|p| root_key(p))
+                    .collect::<Vec<_>>(),
+                vec![root_key(&root), root_key(&inner)]
+            );
+        }
+    }
+    #[test]
+    fn watch_only_change_uses_neither_io_nor_a_busy_global_permit() {
+        struct NoIo;
+        impl WalkerIo for NoIo {
+            type Entries = std::vec::IntoIter<std::io::Result<std::fs::DirEntry>>;
+            fn read_dir(&self, _: &Path) -> std::io::Result<Self::Entries> {
+                panic!("watch-only must not enumerate")
+            }
+            fn file_type(&self, _: &std::fs::DirEntry) -> std::io::Result<std::fs::FileType> {
+                panic!("watch-only must not inspect file type")
+            }
+            fn metadata(&self, _: &std::fs::DirEntry) -> std::io::Result<std::fs::Metadata> {
+                panic!("watch-only must not stat entries")
+            }
+            fn path_metadata(&self, _: &Path) -> std::io::Result<std::fs::Metadata> {
+                panic!("watch-only must not stat paths")
+            }
+            fn try_exists(&self, _: &Path) -> std::io::Result<bool> {
+                panic!("watch-only must not probe existence")
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("list.db");
+        let config = config(temp.path(), false);
+        let sem = Arc::new(GlobalIoSemaphore::new(1));
+        let worker_sem = sem.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let permit = sem
+            .acquire_cancellable(crate::io_semaphore::IoPriority::Low, &cancel)
+            .unwrap();
+        let (sink, events) = crossbeam_channel::unbounded();
+        let worker = std::thread::spawn(move || {
+            let db = FileListDb::open_at(&path).unwrap();
+            let (tx, _) = crossbeam_channel::unbounded();
+            let mut runtime = Runtime::new(
+                &db,
+                config,
+                sink,
+                Factory::default(),
+                TestClock::default(),
+                NoIo,
+                tx,
+                (worker_sem, worker_cancel),
+            );
+            runtime.command(Command::Start);
+            runtime.change(
+                PathBuf::from("x:/watch/new"),
+                ChangeKind::Upsert,
+                true,
+                true,
+            );
+            runtime.change(
+                PathBuf::from("x:/watch/old"),
+                ChangeKind::Remove,
+                false,
+                true,
+            );
+        });
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            PlaceEvent::WatchReady
+        );
+        let upsert = events.recv_timeout(Duration::from_secs(5));
+        let remove = events.recv_timeout(Duration::from_secs(5));
+        cancel.store(true, Ordering::SeqCst);
+        drop(permit);
+        worker.join().unwrap();
+        assert!(matches!(
+            upsert,
+            Ok(PlaceEvent::Change {
+                kind: ChangeKind::Upsert,
+                ..
+            })
+        ));
+        assert!(matches!(
+            remove,
+            Ok(PlaceEvent::FolderChange {
+                kind: ChangeKind::Remove,
+                ..
+            })
+        ));
+    }
+}

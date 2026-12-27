@@ -137,7 +137,11 @@ pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
 pub(crate) mod file_list_db;
+pub(crate) mod file_list_migration;
+pub(crate) mod file_list_observation;
 pub(crate) mod file_list_places;
+pub(crate) mod file_list_scan;
+pub(crate) mod file_list_supervisor;
 pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;

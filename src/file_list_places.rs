@@ -19,6 +19,7 @@ pub(crate) struct ListTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
+    pub path: PathBuf,
     pub root: String,
     /// Other independent places below this one (link barriers).
     pub excluded_roots: Vec<String>,
@@ -26,6 +27,7 @@ pub(crate) struct Place {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WalkRoot {
+    pub path: PathBuf,
     pub place: String,
     /// A fresh visited set and depth budget (40) belong to EACH walk root.
     pub range: OwnedRange,
@@ -43,7 +45,9 @@ pub(crate) struct Places {
 impl Places {
     /// Expand selected logical scopes into independent traversal starts. In
     /// particular, never share a visited set across the returned roots.
-    pub(crate) fn walks_for_ranges(&self, scopes: &[OwnedRange]) -> Vec<WalkRoot> {
+    pub(crate) fn walks_for_path(&self, scope: &OwnedRange, path: &Path) -> Vec<WalkRoot> {
+        debug_assert_eq!(root_key(path), scope.root);
+        let scopes = std::slice::from_ref(scope);
         let mut walks = BTreeMap::new();
         for base in &self.walks {
             for scope in scopes {
@@ -71,6 +75,11 @@ impl Places {
                     walks.insert(
                         root,
                         WalkRoot {
+                            path: if range.root == base.range.root {
+                                base.path.clone()
+                            } else {
+                                path.to_path_buf()
+                            },
                             place: base.place.clone(),
                             range,
                         },
@@ -82,18 +91,14 @@ impl Places {
     }
 }
 
-fn between_has_link(outer: &str, inner: &str, is_link: &impl Fn(&Path) -> bool) -> bool {
-    // Neither endpoint is an intermediate folder. An explicitly registered
-    // junction itself must not split the existing recursive-watch grouping.
+fn between_has_link(outer: &str, inner: &Path, is_link: &impl Fn(&Path) -> bool) -> bool {
     let mut current = inner;
-    while let Some((parent, _)) = current.rsplit_once('/') {
-        if parent == outer {
+    while let Some(parent) = current.parent() {
+        let key = root_key(parent);
+        if key == outer || !contains(outer, &key) {
             break;
         }
-        if !contains(outer, parent) {
-            break;
-        }
-        if is_link(Path::new(parent)) {
+        if is_link(parent) {
             return true;
         }
         current = parent;
@@ -104,6 +109,7 @@ fn between_has_link(outer: &str, inner: &str, is_link: &impl Fn(&Path) -> bool) 
 fn group(
     roots: &BTreeSet<String>,
     common: &[String],
+    originals: &BTreeMap<String, PathBuf>,
     is_link: &impl Fn(&Path) -> bool,
 ) -> Vec<Place> {
     // Endpoint links make containment non-transitive. Compare only against
@@ -112,7 +118,7 @@ fn group(
     for root in roots {
         if !outer
             .iter()
-            .any(|a| contains(a, root) && !between_has_link(a, root, is_link))
+            .any(|a| contains(a, root) && !between_has_link(a, &originals[root], is_link))
         {
             outer.push(root.clone());
         }
@@ -120,6 +126,7 @@ fn group(
     outer
         .iter()
         .map(|root| Place {
+            path: originals[root].clone(),
             root: root.clone(),
             excluded_roots: common
                 .iter()
@@ -161,8 +168,31 @@ pub(crate) fn plan_places(
         .filter(|t| t.wants_list || t.wants_similar_watch)
         .map(|t| root_key(&t.path))
         .collect();
-    let list = group(&list_roots, &common, &is_link);
-    let watches = group(&watch_roots, &common, &is_link);
+    let mut originals = BTreeMap::new();
+    let mut ordered = targets
+        .iter()
+        .filter(|t| t.wants_list || t.wants_similar_watch)
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|t| t.favorite_id);
+    for target in ordered {
+        originals
+            .entry(root_key(&target.path))
+            .or_insert_with(|| target.path.clone());
+    }
+    let mut list = group(&list_roots, &common, &originals, &is_link);
+    let watches = group(&watch_roots, &common, &originals, &is_link);
+    let original = |root: &str| {
+        targets
+            .iter()
+            .filter(|t| t.wants_list && root_key(&t.path) == root)
+            .min_by_key(|t| t.favorite_id)
+            .expect("place target")
+            .path
+            .clone()
+    };
+    for place in &mut list {
+        place.path = original(&place.root);
+    }
     let walks = list_roots
         .iter()
         .map(|root| {
@@ -172,6 +202,7 @@ pub(crate) fn plan_places(
                 .max_by_key(|p| p.root.len())
                 .expect("list root has a place");
             WalkRoot {
+                path: original(root),
                 place: place.root.clone(),
                 range: OwnedRange {
                     root: root.clone(),
@@ -208,6 +239,7 @@ pub(crate) struct PlacesDelta {
     /// Logical ranges to walk once. Expand using the new per-target walk roots.
     pub walk_ranges: Vec<OwnedRange>,
     pub delete_ranges: Vec<OwnedRange>,
+    pub walks: Vec<WalkRoot>,
     pub clear_walked: Vec<String>,
 }
 
@@ -298,6 +330,17 @@ pub(crate) fn diff_places(old: &Places, new: &Places, extensions_changed: bool) 
             }
         }
     }
+    for range in &delta.walk_ranges {
+        let path = new
+            .targets
+            .iter()
+            .chain(&old.targets)
+            .filter(|t| root_key(&t.path) == range.root)
+            .min_by_key(|t| t.favorite_id)
+            .map(|t| t.path.clone());
+        let path = path.expect("a reconfiguration walk originates at a registered target");
+        delta.walks.extend(new.walks_for_path(range, &path));
+    }
     delta
 }
 
@@ -323,6 +366,16 @@ pub(crate) fn route_change(
     directory: bool,
 ) -> ChangeRecipients {
     let key = root_key(path);
+    // A strict ancestor of a registered root is a directory by containment
+    // alone, including events forwarded by a watch-only place without stat.
+    let ancestor = |root: &str| key != root && contains(&key, root);
+    let directory = directory
+        || ownership
+            .favorites
+            .values()
+            .any(|owner| owner.effective_metadata && ancestor(&owner.root))
+        || similar.iter().any(|(_, root)| ancestor(&root_key(root)))
+        || places.list.iter().any(|place| ancestor(&place.root));
     let mut out = ChangeRecipients::default();
     if directory {
         for owner in ownership
@@ -390,6 +443,86 @@ mod tests {
     use super::*;
     use crate::metadata_ownership::metadata_ownership;
     use crate::settings::FavoriteEntry;
+    #[test]
+    fn removed_inner_target_keeps_original_path_in_cut_out_walk() {
+        let outer = target(1, "D:\\", true, false);
+        let inner = target(2, "D:\\Jump\\MiXeD", true, false);
+        let old = plan_places(&[outer.clone(), inner.clone()], &[], |p| {
+            root_key(p) == "d:/jump"
+        });
+        let new = plan_places(&[outer], &[], |p| root_key(p) == "d:/jump");
+        let delta = diff_places(&old, &new, false);
+        assert_eq!(delta.walks.len(), 1);
+        assert_eq!(delta.walks[0].path, inner.path);
+        assert_eq!(new.list[0].path, PathBuf::from("D:\\"));
+    }
+    #[test]
+    fn ancestor_without_directory_flag_routes_to_all_overlapping_registrations() {
+        let targets = [
+            target(1, "c:/photos", true, true),
+            target(2, "c:/photos/inner", true, true),
+            target(3, "c:/photos2", true, true),
+        ];
+        let places = plan(&targets);
+        let favorites = targets.iter().map(favorite).collect::<Vec<_>>();
+        let ownership = metadata_ownership(&favorites, &[]);
+        let similar = targets
+            .iter()
+            .map(|t| (t.favorite_id, t.path.clone()))
+            .collect::<Vec<_>>();
+        for path in ["c:", "c:/photos"] {
+            let implicit = route_change(&places, &ownership, &similar, Path::new(path), false);
+            let explicit = route_change(&places, &ownership, &similar, Path::new(path), true);
+            assert_eq!(implicit, explicit);
+            assert!(implicit.notify_list);
+            assert!(implicit.metadata.len() >= 2);
+            assert!(implicit.similar.len() >= 2);
+            assert!(implicit.similar.iter().all(|d| {
+                contains(
+                    &root_key(
+                        &similar
+                            .iter()
+                            .find(|(id, _)| *id == d.favorite_id)
+                            .unwrap()
+                            .1,
+                    ),
+                    &d.path,
+                )
+            }));
+        }
+        let outside = route_change(&places, &ownership, &similar, Path::new("c:/photo"), false);
+        assert!(outside.metadata.is_empty());
+        assert!(outside.similar.is_empty());
+        assert!(!outside.notify_list);
+        let only_similar = plan(&[target(4, "d:/outer/inner", false, true)]);
+        let recipients = route_change(
+            &only_similar,
+            &MetadataOwnership::default(),
+            &[(Uuid::from_u128(4), "d:/outer/inner".into())],
+            Path::new("d:/outer"),
+            false,
+        );
+        assert_eq!(
+            recipients.similar,
+            vec![Delivery {
+                favorite_id: Uuid::from_u128(4),
+                path: "d:/outer/inner".into()
+            }]
+        );
+        assert!(recipients.metadata.is_empty());
+        assert!(!recipients.notify_list);
+        let only_list = plan(&[target(5, "e:/outer/inner", true, false)]);
+        assert!(
+            route_change(
+                &only_list,
+                &MetadataOwnership::default(),
+                &[],
+                Path::new("e:/outer"),
+                false
+            )
+            .notify_list
+        );
+    }
     fn target(id: u128, path: &str, list: bool, similar: bool) -> ListTarget {
         ListTarget {
             favorite_id: Uuid::from_u128(id),
@@ -590,15 +723,21 @@ mod tests {
         assert!(!outer.range.contains("c:/photos/inner/private/a.jpg"));
         assert!(p.walks[1].range.contains("c:/photos/inner/deep/a.jpg"));
         assert_eq!(p.walks[1].place, "c:/photos/inner");
-        let selected = p.walks_for_ranges(&[OwnedRange {
-            root: "c:/photos/inner".into(),
-            exclusions: vec![],
-        }]);
+        let selected = p.walks_for_path(
+            &OwnedRange {
+                root: "c:/photos/inner".into(),
+                exclusions: vec![],
+            },
+            Path::new("c:/photos/inner"),
+        );
         assert_eq!(selected, p.walks);
-        let deep = p.walks_for_ranges(&[OwnedRange {
-            root: "c:/photos/inner/deep/more".into(),
-            exclusions: vec![],
-        }]);
+        let deep = p.walks_for_path(
+            &OwnedRange {
+                root: "c:/photos/inner/deep/more".into(),
+                exclusions: vec![],
+            },
+            Path::new("c:/photos/inner/deep/more"),
+        );
         assert_eq!(deep.len(), 1);
         assert_eq!(deep[0].range.root, "c:/photos/inner/deep/more");
         let reversed: Vec<_> = targets.into_iter().rev().collect();
@@ -629,7 +768,7 @@ mod tests {
         assert_eq!(walk_roots(&added), vec!["c:/photos/link/inner"]);
         assert_eq!(
             after
-                .walks_for_ranges(&added.walk_ranges)
+                .walks_for_path(&added.walk_ranges[0], Path::new("c:/photos/link/inner"))
                 .iter()
                 .map(|w| w.range.root.as_str())
                 .collect::<Vec<_>>(),
@@ -640,7 +779,7 @@ mod tests {
         assert_eq!(walk_roots(&removed), vec!["c:/photos/link/inner"]);
         assert_eq!(
             before
-                .walks_for_ranges(&removed.walk_ranges)
+                .walks_for_path(&removed.walk_ranges[0], Path::new("c:/photos/link/inner"))
                 .iter()
                 .map(|w| w.range.root.as_str())
                 .collect::<Vec<_>>(),

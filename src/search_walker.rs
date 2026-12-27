@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) const MAX_DEPTH: u32 = 40;
 use uuid::Uuid;
 
 use crate::folder_tree;
@@ -220,7 +221,7 @@ pub struct ScanDiag {
 }
 
 impl ScanDiag {
-    fn completeness(self) -> ObservationCompleteness {
+    pub(crate) fn completeness(self) -> ObservationCompleteness {
         if self.read_dir_errors == 0
             && self.entry_errors == 0
             && self.file_type_errors == 0
@@ -236,9 +237,21 @@ impl ScanDiag {
 }
 
 /// 実 FS と同じ走査経路で、観測失敗を決定的に検証するための I/O 境界。
-trait WalkerIo {
+pub(crate) trait WalkerIo {
     type Entries: Iterator<Item = std::io::Result<std::fs::DirEntry>>;
+    fn restore_casing(&self, path: &Path) -> Option<PathBuf> {
+        crate::path_key::ExistingPathCasingCache::default().restore(path)
+    }
 
+    fn try_exists(&self, path: &Path) -> std::io::Result<bool> {
+        path.try_exists()
+    }
+    fn path_metadata(&self, path: &Path) -> std::io::Result<std::fs::Metadata> {
+        std::fs::metadata(path)
+    }
+    fn mark_visited(&self, path: &Path, visited: &mut std::collections::HashSet<String>) -> bool {
+        crate::fs_entry::mark_directory_visited(path, visited)
+    }
     fn read_dir(&self, path: &Path) -> std::io::Result<Self::Entries>;
     fn file_type(&self, entry: &std::fs::DirEntry) -> std::io::Result<std::fs::FileType>;
     fn metadata(&self, entry: &std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>;
@@ -251,7 +264,7 @@ trait WalkerIo {
     }
 }
 
-struct FsWalkerIo;
+pub(crate) struct FsWalkerIo;
 
 #[cfg(test)]
 mod ownership_diff_tests {
@@ -573,7 +586,6 @@ fn walk_dir_recursive(
     io: &impl WalkerIo,
 ) -> Result<(), ScanError> {
     // 安全策: シンボリックループ対策 (深さ制限)。通常フォルダは 20 階層あれば十分
-    const MAX_DEPTH: u32 = 40;
     if depth > MAX_DEPTH {
         diag.depth_limit_hits += 1;
         return Ok(());
@@ -597,24 +609,69 @@ fn walk_dir_recursive(
         p.set(format!("スキャン: {} ({} 件)", dir.display(), out.len()));
     }
 
+    let listing = read_directory(dir, io_sem, priority, cancel, diag, excluded_roots, io)?;
+    for (candidate, _) in listing.files {
+        out.insert(candidate.key.clone(), candidate);
+    }
+    let subdirs = listing.subdirs;
+
+    // 子ディレクトリを再帰 (permit は再帰先で取り直す)
+    for sub in subdirs {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        walk_dir_recursive(
+            &sub,
+            io_sem,
+            priority,
+            activity_gate,
+            cancel,
+            progress,
+            out,
+            diag,
+            depth + 1,
+            visited,
+            excluded_roots,
+            io,
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct DirectoryListing {
+    pub readable: bool,
+    pub subdirs: Vec<PathBuf>,
+    pub files: Vec<(CandidateFile, Option<i64>)>,
+}
+pub(crate) fn read_directory(
+    dir: &Path,
+    io_sem: &GlobalIoSemaphore,
+    priority: IoPriority,
+    cancel: &AtomicBool,
+    diag: &mut ScanDiag,
+    excluded_roots: &[PathBuf],
+    io: &impl WalkerIo,
+) -> Result<DirectoryListing, ScanError> {
+    let mut listing = DirectoryListing::default();
     let Some(_permit) = io_sem.acquire_cancellable(priority, cancel) else {
-        return Ok(());
+        return Ok(listing);
     };
     let rd = match io.read_dir(dir) {
         Ok(r) => r,
         Err(_) => {
             diag.read_dir_errors += 1;
-            return Ok(());
+            return Ok(listing);
         }
     };
     // read_dir 中は permit を握ったまま全エントリを舐める
+    listing.readable = true;
     let (entries, has_possible_sidecar) = collect_directory_sidecar_entries(rd, diag);
     drop(_permit); // read_dir 完了後は permit を返し、子 walk 時に再取得
 
-    let mut subdirs: Vec<PathBuf> = Vec::new();
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(listing);
         }
         if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
             continue;
@@ -644,40 +701,16 @@ fn walk_dir_recursive(
             }
         };
         if entry_kind.is_directory() {
-            subdirs.push(path);
+            listing.subdirs.push(path);
             continue;
         }
         if !entry_kind.is_file() {
             continue; // device 等はスキップ
         }
 
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        // ZIP はアイテム索引 (Ctrl+G) の対象外。候補に含めないことで、既存の ZIP doc は
-        // FS/SQLite comparison で「FS になし + DB あり」と判定され to_delete に落ちて Tantivy から
-        // 消える (docs/search-container-item-redesign.md §3.2)。
-        // `is_recognized_image_ext` は Susie プラグインが申告した拡張子も画像扱いにする
-        // ため、アーカイブ系 Susie プラグインが "zip" を申告しても確実に除外できるよう、
-        // 拡張子分類より前に明示的に弾く (Codex P2)。
-        if ext == "zip" {
-            continue;
-        }
-        let kind = if folder_tree::is_paged_document_path(&path) {
-            CandidateKind::Pdf
-        } else if folder_tree::SUPPORTED_VIDEO_EXTENSIONS.contains(&ext.as_str()) {
-            CandidateKind::Video
-        } else if folder_tree::is_audio_ext(&ext) {
-            CandidateKind::Audio
-        } else if folder_tree::is_recognized_image_ext(&ext) {
-            CandidateKind::Image
-        } else {
+        let Some(kind) = inventory_kind(&path) else {
             continue;
         };
-
         let metadata = match io.metadata(&entry) {
             Ok(m) => m,
             Err(_) => {
@@ -685,65 +718,98 @@ fn walk_dir_recursive(
                 continue;
             }
         };
-        let modified = metadata.modified();
-        if modified.is_err() {
-            diag.metadata_errors += 1;
-        }
-        let mtime = modified
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let file_size = metadata.len() as i64;
-
-        // 差分用署名: 画像はサイドカー (同名 .json/.txt) の mtime/size を織り込む。
-        // これでサイドカーの追加・編集・削除が FS/SQLite comparison で検出される (§14-3/§14-4)。
-        // 候補の無いフォルダは 8.3 の別名になり得る <stem>.txt だけ stat する。
-        let (diff_mtime, diff_size) = if kind == CandidateKind::Image {
-            match directory_sidecar_signature(&path, has_possible_sidecar) {
-                Some(sig) => (mtime.max(sig.mtime), file_size + sig.fingerprint),
-                None => (mtime, file_size),
-            }
-        } else {
-            (mtime, file_size)
-        };
-
-        let key = normalize_path(&path);
-        out.insert(
-            key.clone(),
-            CandidateFile {
-                abs_path: path,
-                key,
-                kind,
-                mtime,
-                file_size,
-                diff_mtime,
-                diff_size,
-            },
-        );
-    }
-
-    // 子ディレクトリを再帰 (permit は再帰先で取り直す)
-    for sub in subdirs {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        walk_dir_recursive(
-            &sub,
-            io_sem,
-            priority,
-            activity_gate,
-            cancel,
-            progress,
-            out,
+        listing.files.push(candidate_from_metadata(
+            &path,
+            kind,
+            &metadata,
+            has_possible_sidecar,
             diag,
-            depth + 1,
-            visited,
-            excluded_roots,
-            io,
-        )?;
+        ));
     }
-    Ok(())
+
+    Ok(listing)
+}
+pub(crate) fn inventory_kind(path: &Path) -> Option<CandidateKind> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // ZIP はアイテム索引 (Ctrl+G) の対象外。候補に含めないことで、既存の ZIP doc は
+    // FS/SQLite comparison で「FS になし + DB あり」と判定され to_delete に落ちて Tantivy から
+    // 消える (docs/search-container-item-redesign.md §3.2)。
+    // `is_recognized_image_ext` は Susie プラグインが申告した拡張子も画像扱いにする
+    // ため、アーカイブ系 Susie プラグインが "zip" を申告しても確実に除外できるよう、
+    // 拡張子分類より前に明示的に弾く (Codex P2)。
+    if ext == "zip" {
+        return None;
+    }
+    let kind = if folder_tree::is_paged_document_path(path) {
+        CandidateKind::Pdf
+    } else if folder_tree::SUPPORTED_VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        CandidateKind::Video
+    } else if folder_tree::is_audio_ext(&ext) {
+        CandidateKind::Audio
+    } else if folder_tree::is_recognized_image_ext(&ext) {
+        CandidateKind::Image
+    } else {
+        return None;
+    };
+
+    Some(kind)
+}
+pub(crate) fn candidate_from_metadata(
+    path: &Path,
+    kind: CandidateKind,
+    metadata: &std::fs::Metadata,
+    has_possible_sidecar: bool,
+    diag: &mut ScanDiag,
+) -> (CandidateFile, Option<i64>) {
+    let modified = metadata.modified();
+    let body_mtime_ms =
+        modified
+            .as_ref()
+            .ok()
+            .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => d.as_millis() as i64,
+                Err(e) => -(e.duration().as_millis() as i64),
+            });
+    if modified.is_err() {
+        diag.metadata_errors += 1;
+    }
+    let mtime = modified
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let file_size = metadata.len() as i64;
+
+    // 差分用署名: 画像はサイドカー (同名 .json/.txt) の mtime/size を織り込む。
+    // これでサイドカーの追加・編集・削除が FS/SQLite comparison で検出される (§14-3/§14-4)。
+    // 候補の無いフォルダは 8.3 の別名になり得る <stem>.txt だけ stat する。
+    let (diff_mtime, diff_size) = if kind == CandidateKind::Image {
+        match directory_sidecar_signature(path, has_possible_sidecar) {
+            Some(sig) => (mtime.max(sig.mtime), file_size + sig.fingerprint),
+            None => (mtime, file_size),
+        }
+    } else {
+        (mtime, file_size)
+    };
+
+    let key = normalize_path(path);
+    (
+        CandidateFile {
+            abs_path: path.to_path_buf(),
+            key,
+            kind,
+            mtime,
+            file_size,
+            diff_mtime,
+            diff_size,
+        },
+        body_mtime_ms,
+    )
 }
 
 /// Windows の短い名前・Unicode 比較を取りこぼさない、保守的な拡張子判定。

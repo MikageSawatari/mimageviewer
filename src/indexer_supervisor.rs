@@ -654,7 +654,7 @@ fn supervisor_loop(
             recv(change_rx) -> msg => {
                 match msg {
                     Ok(change) => {
-                        let Some(DebouncedChange { favorite_id: fid, path, kind }) =
+                        let Some(DebouncedChange { favorite_id: fid, path, kind, .. }) =
                             accept_change_unless_cancelled(&cancel, change)
                         else {
                             break;
@@ -1795,6 +1795,7 @@ mod tests {
         assert_eq!(stats.lock().unwrap().last_full_outcome, None);
         change_tx
             .send(DebouncedChange {
+                added_or_renamed: false,
                 favorite_id: id,
                 path: root.join("a.jpg"),
                 kind: ChangeKind::Upsert,
@@ -1813,6 +1814,7 @@ mod tests {
             .unwrap();
         change_tx
             .send(DebouncedChange {
+                added_or_renamed: false,
                 favorite_id: id,
                 path: PathBuf::from(OVERFLOW_MARKER_PATH),
                 kind: ChangeKind::Upsert,
@@ -2340,6 +2342,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let cancel = AtomicBool::new(false);
         tx.send(DebouncedChange {
+            added_or_renamed: false,
             favorite_id: Uuid::new_v4(),
             path: PathBuf::from(OVERFLOW_MARKER_PATH),
             kind: ChangeKind::Upsert,

@@ -34,6 +34,7 @@ use uuid::Uuid;
 /// debounce 後に確定した変更イベント。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebouncedChange {
+    pub added_or_renamed: bool,
     pub favorite_id: Uuid,
     pub path: PathBuf,
     pub kind: ChangeKind,
@@ -150,6 +151,7 @@ fn debounce_loop(
                 // notify 内部エラー (バッファオーバーフロー等)。
                 // 上位レイヤーでは overflow として全再走査をトリガすべき。
                 let _ = out_tx.send(DebouncedChange {
+                    added_or_renamed: false,
                     favorite_id,
                     path: PathBuf::from(OVERFLOW_MARKER_PATH),
                     kind: ChangeKind::Upsert,
@@ -170,15 +172,16 @@ fn debounce_loop(
             guard.retain(|path, entry| {
                 if now.saturating_duration_since(entry.last_seen).as_millis() as u64 >= DEBOUNCE_MS
                 {
-                    to_emit.push((path.clone(), entry.kind));
+                    to_emit.push((path.clone(), entry.kind, entry.added_or_renamed));
                     false
                 } else {
                     true
                 }
             });
         }
-        for (path, kind) in to_emit {
+        for (path, kind, added_or_renamed) in to_emit {
             let _ = out_tx.send(DebouncedChange {
+                added_or_renamed,
                 favorite_id,
                 path,
                 kind,
@@ -189,10 +192,14 @@ fn debounce_loop(
     // 終了時に pending に残っているものを全部吐き出す
     let residuals: Vec<_> = {
         let mut guard = pending.lock().unwrap();
-        guard.drain().map(|(p, e)| (p, e.kind)).collect()
+        guard
+            .drain()
+            .map(|(p, e)| (p, e.kind, e.added_or_renamed))
+            .collect()
     };
-    for (path, kind) in residuals {
+    for (path, kind, added_or_renamed) in residuals {
         let _ = out_tx.send(DebouncedChange {
+            added_or_renamed,
             favorite_id,
             path,
             kind,
@@ -201,6 +208,7 @@ fn debounce_loop(
 }
 
 struct PendingEntry {
+    added_or_renamed: bool,
     kind: ChangeKind,
     last_seen: Instant,
 }
@@ -215,6 +223,7 @@ fn absorb_event(event: &Event, pending: &mut HashMap<PathBuf, PendingEntry>) {
         pending.insert(
             PathBuf::from(OVERFLOW_MARKER_PATH),
             PendingEntry {
+                added_or_renamed: false,
                 kind: ChangeKind::Upsert,
                 last_seen: Instant::now(),
             },
@@ -241,13 +250,27 @@ fn absorb_event(event: &Event, pending: &mut HashMap<PathBuf, PendingEntry>) {
         EventKind::Access(_) => return, // 読み取りアクセスは無視
         EventKind::Any | EventKind::Other => unreachable!("handled as overflow above"),
     };
+    let added_or_renamed = matches!(
+        event.kind,
+        EventKind::Create(_)
+            | EventKind::Modify(ModifyKind::Name(
+                RenameMode::To | RenameMode::Both | RenameMode::Any | RenameMode::Other
+            ))
+    );
     let now = Instant::now();
-    for path in &event.paths {
+    for (index, path) in event.paths.iter().enumerate() {
         // rename は (Remove old + Create new) の 2 イベントで届くので、
         // 同じ path に Remove + Upsert が連続したら Upsert 側を優先 (最新状態を反映)。
+        let destination = added_or_renamed
+            && !(matches!(
+                event.kind,
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+            ) && index == 0);
+        let added_or_renamed = destination || pending.get(path).is_some_and(|p| p.added_or_renamed);
         pending.insert(
             path.clone(),
             PendingEntry {
+                added_or_renamed,
                 kind,
                 last_seen: now,
             },
@@ -267,6 +290,40 @@ fn absorb_event(event: &Event, pending: &mut HashMap<PathBuf, PendingEntry>) {
 mod tests {
     use super::*;
     use notify::event::{CreateKind, ModifyKind, RemoveKind};
+    #[test]
+    fn addition_flag_survives_later_attribute_modification_and_removal() {
+        let path = PathBuf::from("c:/photos/dir");
+        let mut pending = HashMap::new();
+        absorb_event(
+            &make_event(EventKind::Create(CreateKind::Folder), vec![path.clone()]),
+            &mut pending,
+        );
+        absorb_event(
+            &make_event(EventKind::Modify(ModifyKind::Any), vec![path.clone()]),
+            &mut pending,
+        );
+        absorb_event(
+            &make_event(EventKind::Remove(RemoveKind::Folder), vec![path.clone()]),
+            &mut pending,
+        );
+        assert!(pending[&path].added_or_renamed);
+        assert_eq!(pending[&path].kind, ChangeKind::Remove);
+    }
+    #[test]
+    fn rename_both_only_marks_the_destination_as_added() {
+        let mut pending = HashMap::new();
+        let old = PathBuf::from("c:/old");
+        let new = PathBuf::from("c:/new");
+        absorb_event(
+            &make_event(
+                EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Both)),
+                vec![old.clone(), new.clone()],
+            ),
+            &mut pending,
+        );
+        assert!(!pending[&old].added_or_renamed);
+        assert!(pending[&new].added_or_renamed);
+    }
 
     fn make_event(kind: EventKind, paths: Vec<PathBuf>) -> Event {
         Event {

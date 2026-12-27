@@ -7,7 +7,7 @@
 use crate::fts_index::IndexKind;
 use crate::metadata_ownership::{OwnedRange, root_key};
 use crate::search_index_db::normalize_path;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -47,7 +47,7 @@ fn visit_rows<T>(
     mut visit: impl FnMut(T),
 ) -> rusqlite::Result<()> {
     let parent = split_key(&scope.root).map_or(scope.root.as_str(), |(p, _)| p);
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT f.path || '/' || l.name,{columns}{RANGE_FROM}"
     ))?;
     let mut rows = stmt.query(params![
@@ -130,9 +130,10 @@ impl FileListDb {
     fn from_connection(conn: Connection) -> rusqlite::Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == 0 {
-            let tx = conn.unchecked_transaction()?;
+            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
             tx.execute_batch("CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, real_path TEXT);
                 CREATE TABLE list_files(folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
                     name TEXT NOT NULL, real_name TEXT, kind INTEGER NOT NULL CHECK(kind IN (1,3,4,5)),
@@ -148,9 +149,9 @@ impl FileListDb {
         }
         // Validate only the published version and column shape. Startup's
         // open_recovering performs the one inventory-wide integrity check.
-        conn.prepare("SELECT f.path,f.real_path,l.name,l.real_name,l.kind,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size FROM folders f JOIN list_files l ON l.folder_id=f.id")?;
-        conn.prepare("SELECT place,fingerprint FROM walked")?;
-        conn.prepare("SELECT key,value FROM state")?;
+        conn.prepare_cached("SELECT f.path,f.real_path,l.name,l.real_name,l.kind,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size FROM folders f JOIN list_files l ON l.folder_id=f.id")?;
+        conn.prepare_cached("SELECT place,fingerprint FROM walked")?;
+        conn.prepare_cached("SELECT key,value FROM state")?;
         Ok(Self { conn })
     }
 
@@ -159,20 +160,54 @@ impl FileListDb {
         &self,
         apply: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let result = apply(&tx)?;
         tx.commit()?;
         Ok(result)
     }
 
+    fn read<T>(
+        &self,
+        apply: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = apply(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
     pub(crate) fn upsert_file(&self, file: &ListFile) -> rusqlite::Result<usize> {
-        self.write(|tx| put_file(tx, file))
+        self.write(|tx| {
+            let was_folder: bool = tx
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM folders WHERE path=?1)")?
+                .query_row([&file.path], |r| r.get(0))?;
+            let removed = if was_folder {
+                delete_scope(
+                    tx,
+                    &OwnedRange {
+                        root: file.path.clone(),
+                        exclusions: vec![],
+                    },
+                )?
+            } else {
+                0
+            };
+            Ok(removed + put_file(tx, file)?)
+        })
+    }
+
+    /// Sidecar changes consult only images in this directory, never its subtree.
+    pub(crate) fn directory_images(&self, directory: &Path) -> rusqlite::Result<Vec<ListFile>> {
+        self.read(|tx| {
+            let mut stmt=tx.prepare_cached("SELECT f.path || '/' || l.name,CASE WHEN f.real_path IS NOT NULL AND l.real_name IS NOT NULL THEN f.real_path || '/' || l.real_name END,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size FROM folders f JOIN list_files l ON l.folder_id=f.id WHERE f.path=?1 AND l.kind=1")?;
+            let rows=stmt.query_map([root_key(directory)],|r|Ok(ListFile {path:r.get(0)?,real_path:r.get(1)?,kind:IndexKind::Image,sig_mtime:r.get(2)?,sig_size:r.get(3)?,body_mtime_ms:r.get(4)?,body_size:r.get(5)?}))?.collect();
+            rows
+        })
     }
 
     pub(crate) fn delete_file(&self, path: &Path) -> rusqlite::Result<usize> {
         let key = normalize_path(path);
         let (folder, name) = split_key(&key)?;
-        self.write(|tx| tx.execute("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2", params![folder,name]))
+        self.write(|tx| tx.prepare_cached("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2")?.execute( params![folder,name]))
     }
 
     /// Only call after a complete read of this directory. Children are direct
@@ -197,7 +232,7 @@ impl FileListDb {
         self.write(|tx| {
             let mut changed = put_folder(tx, &root, Some(directory.to_string_lossy().trim_end_matches(['/', '\\'])))?;
             let old = {
-                let mut stmt = tx.prepare("SELECT path FROM folders WHERE path>=?1 AND path<?2")?;
+                let mut stmt = tx.prepare_cached("SELECT path FROM folders WHERE path>=?1 AND path<?2")?;
                 let rows = stmt.query_map(params![format!("{root}/"),format!("{root}0")], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 rows
             };
@@ -210,13 +245,13 @@ impl FileListDb {
             }
             for child in children { changed += put_folder(tx, &root_key(Path::new(child)), Some(child.trim_end_matches(['/', '\\'])))?; }
             let old_names = {
-                let mut stmt = tx.prepare("SELECT name FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1)")?;
+                let mut stmt = tx.prepare_cached("SELECT name FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1)")?;
                 let rows = stmt.query_map([&root], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 rows
             };
             let names: BTreeSet<_> = files.iter().map(|f| split_key(&f.path).map(|(_,n)| n)).collect::<rusqlite::Result<_>>()?;
             for name in old_names { if !names.contains(name.as_str()) {
-                changed += tx.execute("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2", params![root,name])?;
+                changed += tx.prepare_cached("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2")?.execute( params![root,name])?;
             } }
             for file in files { changed += put_file(tx, file)?; }
             Ok(changed)
@@ -234,7 +269,7 @@ impl FileListDb {
         scope: &OwnedRange,
         visit: impl FnMut(ListStamp),
     ) -> rusqlite::Result<()> {
-        self.write(|tx| {
+        self.read(|tx| {
             visit_rows(
                 tx,
                 scope,
@@ -254,7 +289,7 @@ impl FileListDb {
 
     /// All columns, using the same single-pass selection. Order is unspecified.
     pub(crate) fn read_range(&self, scope: &OwnedRange) -> rusqlite::Result<Vec<ListFile>> {
-        self.write(|tx| {
+        self.read(|tx| {
             let mut out = Vec::new();
             visit_rows(tx, scope, "CASE WHEN f.real_path IS NOT NULL AND l.real_name IS NOT NULL THEN f.real_path || '/' || l.real_name END,l.kind,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size", |r,path| Ok(ListFile {
                     path, real_path: r.get(1)?, kind: IndexKind::from_i64(r.get(2)?),
@@ -265,37 +300,38 @@ impl FileListDb {
     }
 
     pub(crate) fn walked(&self, place: &Path) -> rusqlite::Result<Option<String>> {
-        self.write(|tx| {
-            tx.query_row(
-                "SELECT fingerprint FROM walked WHERE place=?1",
-                [root_key(place)],
-                |r| r.get(0),
-            )
-            .optional()
+        self.read(|tx| {
+            tx.prepare_cached("SELECT fingerprint FROM walked WHERE place=?1")?
+                .query_row([root_key(place)], |r| r.get(0))
+                .optional()
         })
     }
     pub(crate) fn mark_walked(&self, place: &Path, fingerprint: &str) -> rusqlite::Result<usize> {
-        self.write(|tx| tx.execute("INSERT INTO walked VALUES(?1,?2) ON CONFLICT(place) DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint IS NOT excluded.fingerprint", params![root_key(place),fingerprint]))
+        self.write(|tx| tx.prepare_cached("INSERT INTO walked VALUES(?1,?2) ON CONFLICT(place) DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint IS NOT excluded.fingerprint")?.execute( params![root_key(place),fingerprint]))
     }
     pub(crate) fn clear_walked(&self, place: &Path) -> rusqlite::Result<usize> {
-        self.write(|tx| tx.execute("DELETE FROM walked WHERE place=?1", [root_key(place)]))
+        self.write(|tx| {
+            tx.prepare_cached("DELETE FROM walked WHERE place=?1")?
+                .execute([root_key(place)])
+        })
     }
     pub(crate) fn state(&self, key: &str) -> rusqlite::Result<Option<String>> {
-        self.write(|tx| {
-            tx.query_row("SELECT value FROM state WHERE key=?1", [key], |r| r.get(0))
+        self.read(|tx| {
+            tx.prepare_cached("SELECT value FROM state WHERE key=?1")?
+                .query_row([key], |r| r.get(0))
                 .optional()
         })
     }
     pub(crate) fn set_state(&self, key: &str, value: &str) -> rusqlite::Result<usize> {
-        self.write(|tx| tx.execute("INSERT INTO state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value", params![key,value]))
+        self.write(|tx| tx.prepare_cached("INSERT INTO state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value")?.execute( params![key,value]))
     }
 }
 
 fn put_folder(tx: &Transaction<'_>, path: &str, real: Option<&str>) -> rusqlite::Result<usize> {
-    tx.execute("INSERT INTO folders(path,real_path) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET real_path=excluded.real_path WHERE excluded.real_path IS NOT NULL AND real_path IS NOT excluded.real_path", params![path,real])
+    tx.prepare_cached("INSERT INTO folders(path,real_path) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET real_path=excluded.real_path WHERE excluded.real_path IS NOT NULL AND real_path IS NOT excluded.real_path")?.execute( params![path,real])
 }
 
-fn put_file(tx: &Transaction<'_>, file: &ListFile) -> rusqlite::Result<usize> {
+pub(crate) fn put_file(tx: &Transaction<'_>, file: &ListFile) -> rusqlite::Result<usize> {
     if normalize_path(Path::new(&file.path)) != file.path {
         return Err(rusqlite::Error::InvalidQuery);
     }
@@ -316,9 +352,9 @@ fn put_file(tx: &Transaction<'_>, file: &ListFile) -> rusqlite::Result<usize> {
         return Err(rusqlite::Error::InvalidQuery);
     }
     let mut changed = put_folder(tx, folder, real.map(|(p, _)| p))?;
-    changed += tx.execute("INSERT INTO list_files VALUES((SELECT id FROM folders WHERE path=?1),?2,?3,?4,?5,?6,?7,?8)
+    changed += tx.prepare_cached("INSERT INTO list_files VALUES((SELECT id FROM folders WHERE path=?1),?2,?3,?4,?5,?6,?7,?8)
         ON CONFLICT(folder_id,name) DO UPDATE SET real_name=excluded.real_name,kind=excluded.kind,sig_mtime=excluded.sig_mtime,sig_size=excluded.sig_size,body_mtime_ms=excluded.body_mtime_ms,body_size=excluded.body_size
-        WHERE real_name IS NOT excluded.real_name OR kind IS NOT excluded.kind OR sig_mtime IS NOT excluded.sig_mtime OR sig_size IS NOT excluded.sig_size OR body_mtime_ms IS NOT excluded.body_mtime_ms OR body_size IS NOT excluded.body_size",
+        WHERE real_name IS NOT excluded.real_name OR kind IS NOT excluded.kind OR sig_mtime IS NOT excluded.sig_mtime OR sig_size IS NOT excluded.sig_size OR body_mtime_ms IS NOT excluded.body_mtime_ms OR body_size IS NOT excluded.body_size")?.execute(
         params![folder,name,real.map(|(_,n)| n),file.kind.to_i64(),file.sig_mtime,file.sig_size,file.body_mtime_ms,file.body_size])?;
     Ok(changed)
 }
@@ -343,15 +379,14 @@ fn delete_scope(tx: &Transaction<'_>, scope: &OwnedRange) -> rusqlite::Result<us
     let prefix = format!("{}/", scope.root);
     let end = format!("{}0", scope.root);
     let values = params![parent, scope.root, prefix, end, ranges];
-    let mut changed = tx.execute(&format!("{bounds}DELETE FROM list_files WHERE (folder_id,name) IN (SELECT l.folder_id,l.name{RANGE_FROM} AND {})", included("f.path || '/' || l.name")), values)?;
-    changed += tx.execute(&format!("{bounds}DELETE FROM folders WHERE path>=?2 AND path<?4 AND {} AND NOT EXISTS(SELECT 1 FROM list_files WHERE folder_id=folders.id)", included("folders.path")), values)?;
-    changed += tx.execute(
-        &format!(
+    let mut changed = tx.prepare_cached(&format!("{bounds}DELETE FROM list_files WHERE (folder_id,name) IN (SELECT l.folder_id,l.name{RANGE_FROM} AND {})", included("f.path || '/' || l.name")))?.execute(values)?;
+    changed += tx.prepare_cached(&format!("{bounds}DELETE FROM folders WHERE path>=?2 AND path<?4 AND {} AND NOT EXISTS(SELECT 1 FROM list_files WHERE folder_id=folders.id)", included("folders.path")))?.execute(values)?;
+    changed += tx
+        .prepare_cached(&format!(
             "{bounds}DELETE FROM walked WHERE place>=?2 AND place<?4 AND {}",
             included("walked.place")
-        ),
-        values,
-    )?;
+        ))?
+        .execute(values)?;
     Ok(changed)
 }
 
@@ -360,6 +395,35 @@ mod tests {
     use super::*;
     fn db() -> FileListDb {
         FileListDb::from_connection(Connection::open_in_memory().unwrap()).unwrap()
+    }
+    #[test]
+    fn independent_connections_alternate_immediate_writes_with_normal_wal_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("list.db");
+        let a = FileListDb::open_at(&path).unwrap();
+        let b = FileListDb::open_at(&path).unwrap();
+        assert_eq!(
+            a.conn
+                .pragma_query_value::<i64, _>(None, "synchronous", |r| r.get(0))
+                .unwrap(),
+            1
+        );
+        for n in 0..20 {
+            let db = if n % 2 == 0 { &a } else { &b };
+            db.write(|tx| {
+                let _: i64 = tx.query_row("SELECT count(*) FROM state", [], |r| r.get(0))?;
+                tx.prepare_cached("INSERT INTO state VALUES(?1,'v')")?
+                    .execute([n.to_string()])?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            b.conn
+                .query_row("SELECT count(*) FROM state", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            20
+        );
     }
     fn scope(root: &str) -> OwnedRange {
         OwnedRange {
@@ -557,7 +621,8 @@ mod tests {
         let a = file("c:/photos/a.jpg");
         let result: rusqlite::Result<()> = db.write(|tx| {
             put_file(tx, &a)?;
-            tx.execute("INSERT INTO state VALUES('migration','1')", [])?;
+            tx.prepare_cached("INSERT INTO state VALUES('migration','1')")?
+                .execute([])?;
             Err(rusqlite::Error::InvalidQuery)
         });
         assert!(result.is_err());
@@ -576,7 +641,7 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert!(conn.prepare("SELECT * FROM folders").is_err());
+        assert!(conn.prepare_cached("SELECT * FROM folders").is_err());
         let mut bad = a.clone();
         bad.kind = IndexKind::Zip;
         assert!(
