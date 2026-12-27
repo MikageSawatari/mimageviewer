@@ -7105,6 +7105,26 @@ mod seekbar_wheel_music_tests {
     }
 
     #[test]
+    fn seekbar_wheel_music_default_down_moves_right() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        assert!(app.settings.ring_shortcuts.seekbar_wheel_reverse);
+        let (moves, remaining) = run(
+            &mut app,
+            &ctx,
+            at_seek(vec![wheel(-1.0, egui::Modifiers::NONE)]),
+            1.0,
+            true,
+            true,
+            false,
+            |_| {},
+        );
+        assert_eq!(moves, vec![(-95, 11)]);
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
     fn seekbar_wheel_music_never_seeks_or_requests_centering() {
         let mut app = crate::app::setup_app_for_test();
         let path = app.tmp.path().join("wheel-center.flac");
@@ -7235,7 +7255,7 @@ mod seekbar_wheel_music_tests {
             let mut app = crate::app::setup_app_for_test();
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
-            app.music_speed_wheel_remainder = WheelRemainder::Seek(60.0);
+            app.music_speed_wheel_remainder = WheelRemainder::Seek(-60.0);
             let events = if case == 7 {
                 vec![
                     egui::Event::PointerMoved(egui::pos2(100.0, 50.0)),
@@ -7295,12 +7315,12 @@ mod seekbar_wheel_music_tests {
             false,
             |_| {},
         );
-        assert_eq!(commands, vec![(-99, 11)]);
+        assert_eq!(commands, vec![(-101, 11)]);
         assert_eq!(remaining, 0);
-        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(-60.0));
+        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(60.0));
         // Drawing speed controls while seek owns its fraction must preserve it.
         clear_music_speed_remainder(&mut app.music_speed_wheel_remainder);
-        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(-60.0));
+        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(60.0));
         for button in [
             egui::PointerButton::Primary,
             egui::PointerButton::Secondary,
@@ -7332,7 +7352,7 @@ mod seekbar_wheel_music_tests {
                 false,
                 |_| {},
             );
-            assert_eq!(commands, vec![(-95, 11)]);
+            assert_eq!(commands, vec![(-105, 11)]);
             assert_eq!(remaining, 0);
         }
         app.close_music_playback_controls();
@@ -7532,7 +7552,7 @@ mod seekbar_wheel_music_tests {
             });
             crate::egui_output::discard_headless_output(output);
         });
-        assert_eq!(moves, vec![(105, 111)]);
+        assert_eq!(moves, vec![(95, 111)]);
         // Count the current pass and twelve idle passes: retaining the smoothing
         // tail double-counts the rebuilt delta, while clearing the current delta loses it.
         for frame in 1..=12 {
@@ -7583,7 +7603,7 @@ mod seekbar_wheel_music_tests {
             );
             assert!(commands.is_empty());
             assert_eq!(left, 0);
-            assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(60.0));
+            assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(-60.0));
             app.music_speed_wheel_remainder = WheelRemainder::None;
         }
     }

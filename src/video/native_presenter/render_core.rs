@@ -13038,8 +13038,8 @@ impl NativeEguiOverlayState {
             seek_status_visible: false,
             playback_popup: PlaybackPopup::Closed,
             wheel_remainder: WheelRemainder::None,
-            seekbar_wheel_reverse: false,
-            seekbar_wheel_pixels: 5,
+            seekbar_wheel_reverse: crate::ring_shortcut::default_seekbar_wheel_reverse(),
+            seekbar_wheel_pixels: crate::ring_shortcut::SEEKBAR_WHEEL_DEFAULT_PIXELS,
             pending_cursor_intents: Vec::new(),
             pending_front_wheel_ordinals: Vec::new(),
             bottom_control_placements: NativeControlPlacements::default(),
@@ -25387,6 +25387,20 @@ mod chrome_suppression_interaction_tests {
     }
 
     #[test]
+    fn seekbar_wheel_native_default_down_moves_right() {
+        let (mut state, _) = fixture(false);
+        assert!(state.seekbar_wheel_reverse);
+        assert!(crate::video::NativeChromePolicy::default().seekbar_wheel_reverse);
+        let pos = seek_wheel_center(&state);
+        state.push_native_wheel_event(seek_wheel_event(pos, -120, false, false, false));
+        assert!(matches!(
+            state.pending_cursor_intents.as_slice(),
+            [NativeWindowIntent::MoveSeekCursor { delta: 5, .. }]
+        ));
+        assert!(state.pending_overlay_commands.is_empty());
+    }
+
+    #[test]
     fn seekbar_wheel_native_modifiers_precede_all_background_routes_without_seek() {
         for bits in 0..8 {
             let (mut state, _) = fixture(false);
@@ -25418,7 +25432,7 @@ mod chrome_suppression_interaction_tests {
                 5
             };
             assert!(
-                matches!(state.pending_cursor_intents.as_slice(), [NativeWindowIntent::MoveSeekCursor { delta, .. }] if *delta == expected)
+                matches!(state.pending_cursor_intents.as_slice(), [NativeWindowIntent::MoveSeekCursor { delta, .. }] if *delta == -expected)
             );
             state.pending_cursor_intents.clear();
             for _ in 0..3 {
@@ -25439,9 +25453,9 @@ mod chrome_suppression_interaction_tests {
         let pos = seek_wheel_center(&state);
         state.push_native_wheel_event(seek_wheel_event(pos, 12, false, false, false));
         assert!(state.pending_cursor_intents.is_empty());
-        assert_eq!(state.wheel_remainder, WheelRemainder::Seek(60.0));
-        state.push_native_wheel_event(seek_wheel_event(pos, -12, false, false, false));
         assert_eq!(state.wheel_remainder, WheelRemainder::Seek(-60.0));
+        state.push_native_wheel_event(seek_wheel_event(pos, -12, false, false, false));
+        assert_eq!(state.wheel_remainder, WheelRemainder::Seek(60.0));
         state.push_native_wheel_event(seek_wheel_event(
             egui::pos2(640.0, 300.0),
             12,
@@ -25452,7 +25466,7 @@ mod chrome_suppression_interaction_tests {
         assert_eq!(state.wheel_remainder, WheelRemainder::None);
         state.wheel_remainder = WheelRemainder::Speed(90.0);
         state.push_native_wheel_event(seek_wheel_event(pos, 12, false, false, false));
-        assert_eq!(state.wheel_remainder, WheelRemainder::Seek(60.0));
+        assert_eq!(state.wheel_remainder, WheelRemainder::Seek(-60.0));
     }
 
     #[test]

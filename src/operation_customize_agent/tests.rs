@@ -120,15 +120,22 @@ fn operations_seekbar_wheel_choices_edits_reset_and_invalid_values() {
     assert_eq!(pixels.choices().first().unwrap().value, json!(1));
     assert_eq!(pixels.choices().last().unwrap().value, json!(100));
     assert_eq!(reverse.choices().len(), 2);
+    assert_eq!(reverse.choices()[0].value, json!(true));
+    assert_eq!(reverse.choices()[0].label, "上へ回すと左");
+    assert_eq!(reverse.choices()[1].value, json!(false));
+    assert_eq!(reverse.choices()[1].label, "上へ回すと右");
     for width in [1, 17, 100] {
         let (after, result) = prepare_edits(
             &before,
             &edits(json!({"inputs":{
-                "option.seekbar_wheel_reverse":true, "option.seekbar_wheel_pixels":width
+                "option.seekbar_wheel_reverse":false, "option.seekbar_wheel_pixels":width
             }})),
         )
         .unwrap();
-        assert_eq!(after.ring_shortcuts.seekbar_wheel_settings(), (true, width));
+        assert_eq!(
+            after.ring_shortcuts.seekbar_wheel_settings(),
+            (false, width)
+        );
         let (restored, _) = prepare_edits(&after, &undo(&result)).unwrap();
         assert_eq!(public_values(&restored), public_values(&before));
         let (reset, _) = prepare_edits(
@@ -138,7 +145,7 @@ fn operations_seekbar_wheel_choices_edits_reset_and_invalid_values() {
             }})),
         )
         .unwrap();
-        assert_eq!(reset.ring_shortcuts.seekbar_wheel_settings(), (false, 5));
+        assert_eq!(reset.ring_shortcuts.seekbar_wheel_settings(), (true, 5));
     }
     for invalid in [
         json!(0),
@@ -153,12 +160,12 @@ fn operations_seekbar_wheel_choices_edits_reset_and_invalid_values() {
             prepare_edits(
                 &before,
                 &edits(json!({"inputs":{
-                    "option.seekbar_wheel_reverse":true, "option.seekbar_wheel_pixels":invalid
+                    "option.seekbar_wheel_reverse":false, "option.seekbar_wheel_pixels":invalid
                 }}))
             )
             .is_err()
         );
-        assert_eq!(before.ring_shortcuts.seekbar_wheel_settings(), (false, 5));
+        assert_eq!(before.ring_shortcuts.seekbar_wheel_settings(), (true, 5));
     }
     for invalid in [json!(0), json!("true")] {
         assert!(
