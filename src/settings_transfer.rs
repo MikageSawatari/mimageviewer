@@ -579,7 +579,6 @@ preferences_policy! {
         still_seek_hover_preview_mode: StillSeekHoverPreviewMode => ("静止画シークのホバープレビュー", |_, _| true, plain, plain);
         still_seek_bar_with_strip: StillSeekBarWithStrip => ("静止画サムネイル列とシークバー", |_, _| true, plain, plain);
         video_volume: f64 => ("動画の音量", |v, _raw| (0.0..=VIDEO_VOLUME_MAX).contains(v) && raw_range(_raw, 0.0, VIDEO_VOLUME_MAX), plain, plain);
-        video_time_show_millis: bool => @prefs("再生時間を小数点以下 3 桁まで表示する", "video/time-millis", |_, _| true, plain, plain);
         video_seek_small_secs: u32 => ("動画の小シーク量", |v, _raw| (VIDEO_SEEK_SECONDS_MIN..=VIDEO_SEEK_SECONDS_MAX).contains(v), plain, plain);
         video_seek_medium_secs: u32 => ("動画の中シーク量", |v, _raw| (VIDEO_SEEK_SECONDS_MIN..=VIDEO_SEEK_SECONDS_MAX).contains(v), plain, plain);
         video_seek_large_secs: u32 => ("動画の大シーク量", |v, _raw| (VIDEO_SEEK_SECONDS_MIN..=VIDEO_SEEK_SECONDS_MAX).contains(v), plain, plain);
@@ -614,6 +613,7 @@ preferences_policy! {
         thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
         music_bass_analysis: MusicBassAnalysis => @prefs("音楽のベースと調の解析", "parallelism/music_bass", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
+        video_time_show_millis: bool => @prefs("再生時間を小数点以下 3 桁まで表示する", "video/time-millis", |_, _| true, plain, plain);
         video_click_toggles_playback: bool => @prefs("動画・音楽の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
