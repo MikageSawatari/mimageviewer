@@ -5894,3 +5894,63 @@ mod book_delete_staging_tests {
         assert_eq!(policy.scan(&root, None).unwrap().folders.len(), 2);
     }
 }
+
+#[cfg(test)]
+mod listing_shuffle_tests {
+    use super::*;
+    use crate::app::book_materialization::materialize_local_folder_listing;
+
+    #[test]
+    fn shuffle_folder_listing_reuses_seed_and_preserves_book_page_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.sort_order = crate::settings::SortOrder::Shuffle;
+        settings.listing_shuffle_seed = 53;
+        settings.auto_fullscreen_image_folders = false;
+        for name in ["10.jpg", "2.jpg", "1.jpg"] {
+            std::fs::write(temp.path().join(name), b"fixture").unwrap();
+        }
+        let list = |settings: &crate::settings::Settings| {
+            materialize_local_folder_listing(
+                temp.path(),
+                scan_directory_with_settings(temp.path(), settings).unwrap(),
+                settings,
+                crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+            )
+        };
+        let first = list(&settings);
+        let expected = {
+            let mut paths = ["10.jpg", "2.jpg", "1.jpg"].map(|name| temp.path().join(name));
+            paths.sort_by_key(|path| {
+                crate::slideshow_shuffle::path_rank(53, &crate::adjustment_db::normalize_path(path))
+            });
+            paths.to_vec()
+        };
+        let paths = |listing: &MaterializedFolderListing| {
+            listing
+                .items
+                .iter()
+                .map(|item| item.drag_source_path().unwrap().to_path_buf())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&first), expected);
+        assert_eq!(paths(&list(&settings)), expected);
+        settings.auto_fullscreen_zip_pdf = true;
+        settings.auto_fullscreen_image_folders = true;
+        let book = list(&settings);
+        assert_eq!(
+            book.items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["1.jpg", "2.jpg", "10.jpg"]
+        );
+        settings.listing_shuffle_seed = 54;
+        assert_eq!(paths(&list(&settings)), paths(&book));
+        settings.auto_fullscreen_image_folders = false;
+        settings.book_root = Some(temp.path().parent().unwrap().to_path_buf());
+        assert_eq!(paths(&list(&settings)), paths(&book));
+        settings.listing_shuffle_seed = 55;
+        assert_eq!(paths(&list(&settings)), paths(&book));
+    }
+}

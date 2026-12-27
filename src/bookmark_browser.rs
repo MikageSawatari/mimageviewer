@@ -434,7 +434,7 @@ fn format_media_position(pts_secs: f64) -> String {
     }
 }
 
-pub fn sort_rows(rows: &mut [BookmarkBrowserRow], sort: BookmarkViewSort) {
+pub fn sort_rows(rows: &mut [BookmarkBrowserRow], sort: BookmarkViewSort, seed: u64) {
     match sort {
         BookmarkViewSort::CreatedAtDesc => rows.sort_by(|a, b| {
             b.created_at_ms
@@ -448,11 +448,38 @@ pub fn sort_rows(rows: &mut [BookmarkBrowserRow], sort: BookmarkViewSort) {
         }),
         BookmarkViewSort::Normal(order) => {
             let order = crate::app::listing_sort::without_lazy_metric_order(order);
+            if order == crate::settings::SortOrder::Shuffle {
+                let request = crate::rating_sort::ListingOrderRequest::Shuffle { seed };
+                let keys = rows
+                    .iter()
+                    .map(|row| {
+                        let id = row.stable_key();
+                        (
+                            id,
+                            request.row_key(
+                                &row.display_name(),
+                                Path::new(&format!("{}:{}", id.0, id.1)),
+                            ),
+                        )
+                    })
+                    .collect::<HashMap<_, _>>();
+                rows.sort_by(|a, b| {
+                    order
+                        .compare_listing_keys(
+                            &keys[&a.stable_key()],
+                            crate::settings::ListingSortMetadata::new(0, None),
+                            &keys[&b.stable_key()],
+                            crate::settings::ListingSortMetadata::new(0, None),
+                        )
+                        .then_with(|| a.stable_key().cmp(&b.stable_key()))
+                });
+                return;
+            }
             rows.sort_by(|a, b| {
                 let name_a = a.display_name();
                 let name_b = b.display_name();
-                let key_a = order.name_key(&name_a);
-                let key_b = order.name_key(&name_b);
+                let key_a = order.row_key_without_shuffle(&name_a);
+                let key_b = order.row_key_without_shuffle(&name_b);
                 let meta_a = crate::grid_item::listing_sort_metadata_for_item(
                     &a.item,
                     crate::settings::ListingSortMetadata::new(
@@ -484,12 +511,14 @@ pub fn sort_and_materialize_rows(
     rows: &mut Vec<BookmarkBrowserRow>,
     sort: BookmarkViewSort,
     display_order: &crate::settings::GridDisplayOrder,
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
     sort_and_materialize_rows_with_visibility(
         rows,
         sort,
         display_order,
         &crate::file_type_visibility::FileTypeVisibility::default(),
+        seed,
     )
 }
 
@@ -498,9 +527,10 @@ pub fn sort_and_materialize_rows_with_visibility(
     sort: BookmarkViewSort,
     display_order: &crate::settings::GridDisplayOrder,
     visibility: &crate::file_type_visibility::FileTypeVisibility,
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
     rows.retain(|row| bookmark_row_is_visible(visibility, row));
-    sort_rows(rows, sort);
+    sort_rows(rows, sort, seed);
     crate::grid_item::materialize_view_rows(
         rows,
         display_order,
@@ -740,7 +770,7 @@ fn build_rows_with_access(
             missing,
         });
     }
-    sort_rows(&mut rows, BookmarkViewSort::default());
+    sort_rows(&mut rows, BookmarkViewSort::default(), 0);
     Ok(BookmarkBrowserBuildResult {
         rows,
         registered_total,
@@ -1217,6 +1247,48 @@ impl BookmarkViewReturnTarget {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn non_shuffle_equal_bookmark_keys_keep_existing_registration_tie_break() {
+        let mut base = vec![media_row(2, 11_000, "same"), media_row(1, 11_000, "same")];
+        for row in &mut base {
+            if let BookmarkRowSource::Media { pts_secs, .. } = &mut row.source {
+                *pts_secs = 0.0;
+            }
+        }
+        assert_eq!(base[0].display_name(), base[1].display_name());
+        for sort in [
+            crate::settings::SortOrder::FileName,
+            crate::settings::SortOrder::DateDesc,
+            crate::settings::SortOrder::SizeAsc,
+        ] {
+            let mut rows = base.clone();
+            sort_rows(&mut rows, BookmarkViewSort::Normal(sort), 17);
+            assert_eq!(ids(&rows), [1, 2], "{sort:?}");
+        }
+    }
+
+    #[test]
+    fn shuffle_bookmarks_uses_registration_identity_and_keeps_survivors() {
+        let base = (1..30)
+            .map(|i| media_row(i, 1, "same name"))
+            .collect::<Vec<_>>();
+        let sort = BookmarkViewSort::Normal(crate::settings::SortOrder::Shuffle);
+        let mut a = base.clone();
+        sort_rows(&mut a, sort, 17);
+        let mut b = base.clone();
+        b.reverse();
+        sort_rows(&mut b, sort, 17);
+        assert_eq!(ids(&a), ids(&b));
+        sort_rows(&mut b, sort, 23);
+        assert_ne!(ids(&a), ids(&b));
+        let removed = a[4].stable_key();
+        b = base;
+        b.retain(|row| row.stable_key() != removed);
+        sort_rows(&mut b, sort, 17);
+        a.retain(|row| row.stable_key() != removed);
+        assert_eq!(ids(&a), ids(&b));
+    }
+
     use super::*;
     use std::io::Write;
 
@@ -1387,6 +1459,7 @@ mod tests {
             BookmarkViewSort::CreatedAtDesc,
             &Default::default(),
             &policy,
+            0,
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].stable_key(), (0, 2));
@@ -1501,7 +1574,7 @@ mod tests {
     fn created_at_sort_is_not_regrouped_by_category() {
         let display_order = crate::settings::GridDisplayOrder::default();
         let mut expected = mixed_rows();
-        sort_rows(&mut expected, BookmarkViewSort::CreatedAtDesc);
+        sort_rows(&mut expected, BookmarkViewSort::CreatedAtDesc, 0);
         assert_eq!(
             ids(&expected),
             vec![1, 3, 5, 4, 2],
@@ -1509,8 +1582,12 @@ mod tests {
         );
 
         let mut rows = mixed_rows();
-        let (items, metas) =
-            sort_and_materialize_rows(&mut rows, BookmarkViewSort::CreatedAtDesc, &display_order);
+        let (items, metas) = sort_and_materialize_rows(
+            &mut rows,
+            BookmarkViewSort::CreatedAtDesc,
+            &display_order,
+            0,
+        );
 
         assert_eq!(ids(&rows), ids(&expected));
         assert_eq!(item_ids(&items, &rows), ids(&expected));
@@ -1522,12 +1599,12 @@ mod tests {
     fn created_at_ascending_sort_is_not_regrouped_by_category() {
         let display_order = crate::settings::GridDisplayOrder::default();
         let mut expected = mixed_rows();
-        sort_rows(&mut expected, BookmarkViewSort::CreatedAtAsc);
+        sort_rows(&mut expected, BookmarkViewSort::CreatedAtAsc, 0);
         assert_eq!(ids(&expected), vec![2, 4, 3, 5, 1]);
 
         let mut rows = mixed_rows();
         let (items, _) =
-            sort_and_materialize_rows(&mut rows, BookmarkViewSort::CreatedAtAsc, &display_order);
+            sort_and_materialize_rows(&mut rows, BookmarkViewSort::CreatedAtAsc, &display_order, 0);
         assert_eq!(item_ids(&items, &rows), ids(&expected));
     }
 
@@ -1540,6 +1617,7 @@ mod tests {
             &mut rows,
             BookmarkViewSort::Normal(crate::settings::SortOrder::FileName),
             &display_order,
+            0,
         );
 
         assert_eq!(item_ids(&items, &rows), vec![2, 3, 5, 1, 4]);
@@ -1563,6 +1641,7 @@ mod tests {
         sort_rows(
             &mut rows,
             BookmarkViewSort::Normal(crate::settings::SortOrder::SizeAsc),
+            0,
         );
         assert_eq!(ids(&rows), [1, 2, 3]);
     }
@@ -1575,7 +1654,7 @@ mod tests {
             crate::settings::SortOrder::NumericDesc,
         ] {
             let mut rows = base.clone();
-            sort_rows(&mut rows, BookmarkViewSort::Normal(order));
+            sort_rows(&mut rows, BookmarkViewSort::Normal(order), 0);
             assert_eq!(ids(&rows), [10, 2], "{order:?}");
         }
     }
@@ -1590,7 +1669,7 @@ mod tests {
             crate::settings::SortOrder::PageCountDesc,
         ] {
             let mut rows = base.clone();
-            sort_rows(&mut rows, BookmarkViewSort::Normal(order));
+            sort_rows(&mut rows, BookmarkViewSort::Normal(order), 0);
             assert_eq!(ids(&rows), [1, 2]);
         }
     }
@@ -1792,7 +1871,7 @@ mod tests {
             media_row(2, 3_000, "same"),
             media_row(3, 2_000, "other"),
         ];
-        sort_rows(&mut rows, BookmarkViewSort::default());
+        sort_rows(&mut rows, BookmarkViewSort::default(), 0);
         assert_eq!(
             rows.iter()
                 .map(BookmarkBrowserRow::stable_key)

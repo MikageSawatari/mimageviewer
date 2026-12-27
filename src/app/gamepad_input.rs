@@ -7336,8 +7336,7 @@ impl App {
                 let options = if matches!(
                     picker.grid_sort_target,
                     RingPickerGridSortTarget::Collection(_)
-                ) || self.items_are_bookmark_view
-                {
+                ) {
                     SortOrder::collection_options()
                 } else {
                     SortOrder::all()
@@ -8961,6 +8960,12 @@ impl App {
     fn grid_picker_sort_choice_changed(&self, choice: FolderSortChoice) -> bool {
         match choice {
             FolderSortChoice::Manual => !self.folder_manual_order_applied(),
+            FolderSortChoice::Standard(order) if self.items_are_bookmark_view => {
+                self.bookmark_view_sort != crate::bookmark_browser::BookmarkViewSort::Normal(order)
+            }
+            FolderSortChoice::Standard(order) if self.items_are_rating_view => {
+                self.rating_view_sort != crate::rating_view::RatingViewSort::Normal(order)
+            }
             FolderSortChoice::Standard(order) => {
                 self.settings.sort_order != order || self.folder_order.manual_active()
             }
@@ -8981,10 +8986,24 @@ impl App {
         if !self.grid_picker_sort_choice_changed(choice) && !retry_lazy {
             return;
         }
-        let before_order = self.settings.sort_order;
+        if let FolderSortChoice::Standard(order) = choice {
+            if self.items_are_bookmark_view {
+                self.choose_bookmark_view_sort(order);
+                self.grid_scroll.set_reveal_requested(true);
+                return;
+            }
+            if self.items_are_rating_view {
+                self.set_rating_view_sort(crate::rating_view::RatingViewSort::Normal(order));
+                self.grid_scroll.set_reveal_requested(true);
+                return;
+            }
+        }
+        let before_order = crate::rating_sort::ListingOrderRequest::from_settings(&self.settings);
         let changed = self.select_folder_sort(choice);
         if matches!(choice, FolderSortChoice::Standard(_)) && (changed || retry_lazy) {
-            if self.settings.sort_order != before_order {
+            if crate::rating_sort::ListingOrderRequest::from_settings(&self.settings)
+                != before_order
+            {
                 self.settings.save();
             }
             self.apply_sort_change_reload_with_color_policy(
@@ -14653,6 +14672,18 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_picker_only_reseeds_when_a_changed_choice_is_applied() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.choose_sort_order(SortOrder::Shuffle);
+        let seed = app.settings.listing_shuffle_seed;
+        app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(SortOrder::Shuffle));
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        app.settings.sort_order = SortOrder::FileName;
+        app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(SortOrder::Shuffle));
+        assert_ne!(app.settings.listing_shuffle_seed, seed);
+    }
+
+    #[test]
     fn bookmark_picker_opens_on_its_supported_active_sort() {
         let mut app = crate::app::setup_app_for_test();
         app.settings.sort_order = crate::settings::SortOrder::RatingDesc;
@@ -15518,6 +15549,103 @@ mod tests {
         app.finish_page_identity_preparation_for_test();
         assert!(app.folder_manual_order_eligible());
         app
+    }
+
+    #[test]
+    fn manual_to_same_shuffle_ring_persists_new_seed_once() {
+        use crate::settings::SortOrder;
+        let mut app = folder_manual_picker_fixture();
+        app.settings.choose_sort_order(SortOrder::Shuffle);
+        app.settings.save();
+        let original_seed = app.settings.listing_shuffle_seed;
+        app.folder_order.enter_manual();
+        let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+        picker.grid_sort_choice = FolderSortChoice::Standard(SortOrder::Shuffle);
+        mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+        let before = crate::settings::save_generation();
+        app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+        assert!(!app.folder_order.manual_active());
+        let seed = app.settings.listing_shuffle_seed;
+        assert_ne!(seed, original_seed);
+        assert_eq!(crate::settings::save_generation(), before + 1);
+        let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert_eq!(saved.sort_order, SortOrder::Shuffle);
+        assert_eq!(saved.listing_shuffle_seed, seed);
+        app.apply_grid_picker_state(picker);
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        assert_eq!(crate::settings::save_generation(), before + 1);
+    }
+
+    #[test]
+    fn bookmark_created_at_ring_uses_actual_sort_and_shared_choice_once() {
+        use crate::bookmark_browser::BookmarkViewSort;
+        use crate::settings::SortOrder;
+        for order in [SortOrder::FileName, SortOrder::Shuffle] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.sort_order = order;
+            app.settings.listing_shuffle_seed = 17;
+            app.items_are_bookmark_view = true;
+            app.bookmark_view_sort = BookmarkViewSort::CreatedAtDesc;
+            let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+            picker.grid_sort_choice = FolderSortChoice::Standard(order);
+            mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+            assert!(app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            let before = crate::settings::save_generation();
+            app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+            assert_eq!(app.bookmark_view_sort, BookmarkViewSort::Normal(order));
+            assert!(!app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            assert_eq!(crate::settings::save_generation(), before + 1);
+            let seed = app.settings.listing_shuffle_seed;
+            if order == SortOrder::Shuffle {
+                assert_ne!(seed, 17);
+            } else {
+                assert_eq!(seed, 17);
+            }
+            app.apply_grid_picker_state(picker);
+            assert_eq!(app.settings.listing_shuffle_seed, seed);
+            assert_eq!(crate::settings::save_generation(), before + 1);
+            let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+                .unwrap()
+                .load_into_settings()
+                .unwrap();
+            assert_eq!(saved.sort_order, order);
+            assert_eq!(saved.listing_shuffle_seed, seed);
+        }
+    }
+
+    #[test]
+    fn rating_time_ring_uses_actual_sort_and_rating_setter_once() {
+        use crate::rating_view::RatingViewSort;
+        use crate::settings::SortOrder;
+        for order in [SortOrder::FileName, SortOrder::Shuffle] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.sort_order = order;
+            app.settings.listing_shuffle_seed = 17;
+            app.items_are_rating_view = true;
+            app.rating_view_sort = RatingViewSort::RatedAtDesc;
+            let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+            picker.grid_sort_choice = FolderSortChoice::Standard(order);
+            mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+            assert!(app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            let before = crate::settings::save_generation();
+            app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+            assert_eq!(app.rating_view_sort, RatingViewSort::Normal(order));
+            assert_eq!(app.settings.rating_view_sort, RatingViewSort::Normal(order));
+            assert!(!app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            assert_eq!(crate::settings::save_generation(), before + 1);
+            let seed = app.settings.listing_shuffle_seed;
+            if order == SortOrder::Shuffle {
+                assert_ne!(seed, 17);
+            } else {
+                assert_eq!(seed, 17);
+            }
+            app.apply_grid_picker_state(picker);
+            assert_eq!(app.settings.listing_shuffle_seed, seed);
+            assert_eq!(crate::settings::save_generation(), before + 1);
+        }
     }
 
     #[test]

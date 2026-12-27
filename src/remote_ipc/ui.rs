@@ -3819,12 +3819,16 @@ impl crate::app::App {
             Err(message) => return write_error(RemoteWriteErrorCode::BadRequest, message),
         };
         let previous = self.settings.sort_order;
-        if previous != sort_order && !self.admit_book_append_followup_mutation() {
+        let previous_seed = self.settings.listing_shuffle_seed;
+        if (previous != sort_order || sort_order == crate::settings::SortOrder::Shuffle)
+            && !self.admit_book_append_followup_mutation()
+        {
             return write_error(RemoteWriteErrorCode::Busy, "本への追加を取り消しています");
         }
-        self.settings.sort_order = sort_order;
+        self.settings.choose_sort_order(sort_order);
         if !self.settings.save_checked() {
             self.settings.sort_order = previous;
+            self.settings.listing_shuffle_seed = previous_seed;
             return write_error(
                 RemoteWriteErrorCode::PersistenceFailed,
                 "並べ替え設定を保存できませんでした",
@@ -5526,6 +5530,22 @@ fn format_elapsed(elapsed: std::time::Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shuffle_remote_save_failure_restores_order_and_seed() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.sort_order = crate::settings::SortOrder::FileName;
+        app.settings.listing_shuffle_seed = 17;
+        crate::settings_db::set_save_suppressed(true);
+        let response = app.persist_remote_sort_order("Shuffle");
+        crate::settings_db::set_save_suppressed(false);
+        assert!(matches!(response, super::RemoteWriteResponse::Error(_)));
+        assert_eq!(
+            app.settings.sort_order,
+            crate::settings::SortOrder::FileName
+        );
+        assert_eq!(app.settings.listing_shuffle_seed, 17);
+    }
+
     #[test]
     fn mangajanai_remote_value_save_preview_reload_and_standard_scope() {
         use crate::adjustment::AdjustParams;

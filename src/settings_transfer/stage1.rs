@@ -644,6 +644,7 @@ impl Stage1Value for SortOrder {
             (Self::PageCountDesc, Self::PageCountDesc.label().into()),
             (Self::RatingAsc, Self::RatingAsc.label().into()),
             (Self::RatingDesc, Self::RatingDesc.label().into()),
+            (Self::Shuffle, Self::Shuffle.label().into()),
         ])
     }
 }

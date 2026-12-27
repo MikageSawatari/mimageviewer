@@ -2771,6 +2771,7 @@ pub enum SortOrder {
     PageCountDesc, // 本のページ数順（降順、不明は末尾）
     RatingAsc,     // 評価順（低い順）
     RatingDesc,    // 評価順（高い順）
+    Shuffle,       // パスと種から決まる一覧順
 }
 
 /// worker で後から取得する一覧の並べ替えキー。
@@ -2832,6 +2833,12 @@ impl ListingSortMetadata {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ListingRowKey {
+    pub(crate) name: crate::filename_sort::SortNameKey,
+    pub(crate) shuffle_rank: Option<u64>,
+}
+
 impl SortOrder {
     pub fn label(self) -> &'static str {
         match self {
@@ -2849,6 +2856,7 @@ impl SortOrder {
             Self::PageCountDesc => "ページ数（多い順）",
             Self::RatingAsc => "評価（低い順）",
             Self::RatingDesc => "評価（高い順）",
+            Self::Shuffle => "シャッフル（再選択で並べ直す）",
         }
     }
 
@@ -2868,11 +2876,13 @@ impl SortOrder {
             Self::PageCountDesc => "ページ↓",
             Self::RatingAsc => "評価↑",
             Self::RatingDesc => "評価↓",
+            Self::Shuffle => "シャッフル",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::Shuffle => "ランダムな順で並び替えます。もう一度選ぶと新しい順に並べ直します",
             Self::FileName => "Windows に近い名前の昇順で並び替えます",
             Self::FileNameDesc => "Windows に近い名前の降順で並び替えます",
             Self::Numeric => "記号・空白などの区切りを無視して連番を昇順で比較し、並び替えます",
@@ -2918,6 +2928,7 @@ impl SortOrder {
             Self::PageCountDesc,
             Self::RatingAsc,
             Self::RatingDesc,
+            Self::Shuffle,
         ]
     }
 
@@ -2995,6 +3006,17 @@ impl SortOrder {
         self.compare_name_keys(&key_a, mtime_a, &key_b, mtime_b)
     }
 
+    pub(crate) fn row_key_without_shuffle(self, name: &str) -> ListingRowKey {
+        debug_assert!(
+            self != Self::Shuffle,
+            "shuffle requires a ranked listing row"
+        );
+        ListingRowKey {
+            name: self.name_key(name),
+            shuffle_rank: None,
+        }
+    }
+
     pub fn name_key(self, name: &str) -> crate::filename_sort::SortNameKey {
         match self {
             Self::Numeric | Self::NumericDesc => {
@@ -3016,6 +3038,10 @@ impl SortOrder {
         mtime_b: i64,
     ) -> std::cmp::Ordering {
         match self {
+            Self::Shuffle => {
+                debug_assert!(false, "shuffle list sort requires ranked listing rows");
+                name_a.compare_file_name(name_b)
+            }
             Self::FileName => name_a.compare_file_name(name_b),
             Self::FileNameDesc => name_b.compare_file_name(name_a),
             Self::Numeric => name_a.compare_natural(name_b),
@@ -3049,15 +3075,27 @@ impl SortOrder {
     /// 事前に作った名前keyとtyped metadataで一覧項目を比較する。
     pub(crate) fn compare_listing_keys(
         self,
-        name_a: &crate::filename_sort::SortNameKey,
+        key_a: &ListingRowKey,
         meta_a: ListingSortMetadata,
-        name_b: &crate::filename_sort::SortNameKey,
+        key_b: &ListingRowKey,
         meta_b: ListingSortMetadata,
     ) -> std::cmp::Ordering {
         use std::cmp::Ordering;
 
+        let name_a = &key_a.name;
+        let name_b = &key_b.name;
         let name_tie = || name_a.compare_file_name(name_b);
         match self {
+            Self::Shuffle => {
+                debug_assert!(
+                    key_a.shuffle_rank.is_some() && key_b.shuffle_rank.is_some(),
+                    "shuffle listing rows require ranks"
+                );
+                match (key_a.shuffle_rank, key_b.shuffle_rank) {
+                    (Some(a), Some(b)) => a.cmp(&b).then_with(name_tie),
+                    _ => name_tie(),
+                }
+            }
             Self::FileName => name_tie(),
             Self::FileNameDesc => name_b.compare_file_name(name_a),
             Self::Numeric => name_a.compare_natural(name_b).then_with(name_tie),
@@ -5891,6 +5929,9 @@ pub struct Settings {
     /// サムネイルグリッドのソート順
     #[serde(default)]
     pub sort_order: SortOrder,
+    /// 全一覧で共有する種。表示状態の復元では変更しない。
+    #[serde(default)]
+    pub listing_shuffle_seed: u64,
     /// ★1〜★5 のレーティング一覧で共通に使うソート順。
     #[serde(default)]
     pub rating_view_sort: crate::rating_view::RatingViewSort,
@@ -7000,6 +7041,9 @@ pub struct Settings {
     /// 旧既定12候補だけにページ数順を一度追加する。変更済み候補は保持する。
     #[serde(default)]
     pub(crate) toolbar_sort_page_count_options_migrated: bool,
+    /// 旧既定14候補だけにシャッフルを一度追加する。
+    #[serde(default)]
+    pub(crate) toolbar_sort_shuffle_option_migrated: bool,
     /// スマートフィルタバーに表示するボタン。
     /// 空 Vec は「ボタンを全部隠す」。アクティブ条件のチップと全解除は引き続き表示する。
     /// 内容の区分は絞り込み中だけ、この一覧に無くても表示する。
@@ -9104,6 +9148,23 @@ const TOOLBAR_SORT_ITEMS_BEFORE_PAGE_COUNT: [SortOrder; 12] = [
     SortOrder::RatingDesc,
 ];
 
+const TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE: [SortOrder; 14] = [
+    SortOrder::FileName,
+    SortOrder::FileNameDesc,
+    SortOrder::Numeric,
+    SortOrder::NumericDesc,
+    SortOrder::DateAsc,
+    SortOrder::DateDesc,
+    SortOrder::SizeAsc,
+    SortOrder::SizeDesc,
+    SortOrder::DurationAsc,
+    SortOrder::DurationDesc,
+    SortOrder::PageCountAsc,
+    SortOrder::PageCountDesc,
+    SortOrder::RatingAsc,
+    SortOrder::RatingDesc,
+];
+
 pub(crate) fn default_toolbar_sort_items() -> Vec<SortOrder> {
     SortOrder::all().to_vec()
 }
@@ -9318,6 +9379,7 @@ impl Default for Settings {
             folder_skip_limit: default_folder_skip_limit(),
             show_hidden_files: false,
             sort_order: SortOrder::default(),
+            listing_shuffle_seed: 0,
             rating_view_sort: crate::rating_view::RatingViewSort::default(),
             tag_view_sort: crate::tag_view::TagViewSort::default(),
             facet_tag_sort: FacetTagSort::default(),
@@ -9614,6 +9676,7 @@ impl Default for Settings {
             toolbar_sort_rating_options_migrated: true,
             toolbar_sort_duration_options_migrated: true,
             toolbar_sort_page_count_options_migrated: true,
+            toolbar_sort_shuffle_option_migrated: true,
             toolbar_facet_filter_items: default_toolbar_facet_filter_items(),
             toolbar_facet_duration_options_migrated: true,
             toolbar_facet_page_count_options_migrated: true,
@@ -10462,6 +10525,7 @@ pub(crate) fn apply_load_time_migrations(settings: &mut Settings) {
     settings.migrate_toolbar_sort_rating_options();
     settings.migrate_toolbar_sort_duration_options();
     settings.migrate_toolbar_sort_page_count_options();
+    settings.migrate_toolbar_sort_shuffle_option();
     settings.migrate_toolbar_facet_duration_options();
     settings.migrate_toolbar_facet_page_count_options();
     settings.migrate_toolbar_folder_section();
@@ -11252,9 +11316,33 @@ impl Settings {
             return false;
         }
         if self.toolbar_sort_items == TOOLBAR_SORT_ITEMS_BEFORE_PAGE_COUNT {
-            self.toolbar_sort_items = default_toolbar_sort_items();
+            self.toolbar_sort_items = TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE.to_vec();
         }
         self.toolbar_sort_page_count_options_migrated = true;
+        true
+    }
+
+    /// User selections change the shared seed; restoration uses the saved value.
+    pub(crate) fn choose_sort_order(&mut self, order: SortOrder) {
+        self.sort_order = order;
+        if order == SortOrder::Shuffle {
+            let seed = crate::collection_store::new_shuffle_seed();
+            self.listing_shuffle_seed = if seed == self.listing_shuffle_seed {
+                seed.wrapping_add(1)
+            } else {
+                seed
+            };
+        }
+    }
+
+    fn migrate_toolbar_sort_shuffle_option(&mut self) -> bool {
+        if self.toolbar_sort_shuffle_option_migrated {
+            return false;
+        }
+        if self.toolbar_sort_items == TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE {
+            self.toolbar_sort_items.push(SortOrder::Shuffle);
+        }
+        self.toolbar_sort_shuffle_option_migrated = true;
         true
     }
 
@@ -11411,6 +11499,7 @@ impl Settings {
             settings.migrate_toolbar_sort_duration_options();
         let toolbar_sort_page_count_options_migrated =
             settings.migrate_toolbar_sort_page_count_options();
+        let toolbar_sort_shuffle_option_migrated = settings.migrate_toolbar_sort_shuffle_option();
         let toolbar_facet_duration_options_migrated =
             settings.migrate_toolbar_facet_duration_options();
         let toolbar_facet_page_count_options_migrated =
@@ -11583,6 +11672,7 @@ impl Settings {
             || toolbar_sort_rating_options_migrated
             || toolbar_sort_duration_options_migrated
             || toolbar_sort_page_count_options_migrated
+            || toolbar_sort_shuffle_option_migrated
             || toolbar_facet_duration_options_migrated
             || toolbar_facet_page_count_options_migrated
             || toolbar_folder_section_migrated
@@ -12556,6 +12646,7 @@ impl Settings {
         self.thumb_aspect = src.thumb_aspect;
         self.thumb_aspect_auto = src.thumb_aspect_auto;
         self.sort_order = src.sort_order;
+        self.listing_shuffle_seed = src.listing_shuffle_seed;
         self.rating_view_sort = src.rating_view_sort;
         self.tag_view_sort = src.tag_view_sort;
         self.facet_tag_sort = src.facet_tag_sort;
@@ -12621,6 +12712,7 @@ impl Settings {
         self.toolbar_sort_duration_options_migrated = src.toolbar_sort_duration_options_migrated;
         self.toolbar_sort_page_count_options_migrated =
             src.toolbar_sort_page_count_options_migrated;
+        self.toolbar_sort_shuffle_option_migrated = src.toolbar_sort_shuffle_option_migrated;
         self.toolbar_facet_duration_options_migrated = src.toolbar_facet_duration_options_migrated;
         self.toolbar_facet_page_count_options_migrated =
             src.toolbar_facet_page_count_options_migrated;
@@ -21875,32 +21967,133 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_listing_comparator_uses_rank_then_filename() {
+        let row = |name, rank| ListingRowKey {
+            name: SortOrder::Shuffle.name_key(name),
+            shuffle_rank: Some(rank),
+        };
+        let metadata = ListingSortMetadata::new(0, None);
+        let alpha = row("alpha", 20);
+        let beta = row("beta", 10);
+        assert_eq!(
+            SortOrder::Shuffle.compare_listing_keys(&alpha, metadata, &beta, metadata),
+            std::cmp::Ordering::Greater
+        );
+        let tied_beta = row("beta", 20);
+        assert_eq!(
+            SortOrder::Shuffle.compare_listing_keys(&alpha, metadata, &tied_beta, metadata),
+            std::cmp::Ordering::Less
+        );
+        assert!(!SortOrder::collection_options().contains(&SortOrder::Shuffle));
+        assert_eq!(
+            SortOrder::Shuffle.sanitized_for_folder_thumb(),
+            SortOrder::FileName
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "shuffle listing rows require ranks")]
+    fn shuffle_listing_missing_rank_panics() {
+        let missing = SortOrder::FileName.row_key_without_shuffle("alpha");
+        let metadata = ListingSortMetadata::new(0, None);
+        SortOrder::Shuffle.compare_listing_keys(&missing, metadata, &missing, metadata);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "shuffle requires a ranked listing row")]
+    fn shuffle_cannot_use_unranked_row_constructor() {
+        SortOrder::Shuffle.row_key_without_shuffle("alpha");
+    }
+
+    #[test]
+    fn shuffle_selection_changes_seed_only_on_selection() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.listing_shuffle_seed, 0);
+        settings.choose_sort_order(SortOrder::Shuffle);
+        let first = settings.listing_shuffle_seed;
+        assert_eq!(settings.sort_order, SortOrder::Shuffle);
+        settings.choose_sort_order(SortOrder::FileName);
+        assert_eq!(settings.listing_shuffle_seed, first);
+        settings.choose_sort_order(SortOrder::Shuffle);
+        assert_ne!(settings.listing_shuffle_seed, first);
+        let second = settings.listing_shuffle_seed;
+        settings.choose_sort_order(SortOrder::Shuffle);
+        assert_ne!(settings.listing_shuffle_seed, second);
+        let saved_seed = settings.listing_shuffle_seed;
+        let favorite = FavoriteViewState::from_settings(&settings);
+        settings.choose_sort_order(SortOrder::DateDesc);
+        favorite.apply_to_settings(&mut settings);
+        assert_eq!(settings.listing_shuffle_seed, saved_seed);
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored.listing_shuffle_seed, saved_seed);
+        assert_eq!(restored.sort_order, SortOrder::Shuffle);
+        let mut draft = Settings::default();
+        draft.overwrite_non_preferences_from(&mut settings);
+        assert_eq!(draft.listing_shuffle_seed, saved_seed);
+    }
+
+    #[test]
+    fn shuffle_toolbar_migration_preserves_custom_options_and_marker() {
+        for items in [
+            TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE.to_vec(),
+            vec![],
+            vec![SortOrder::Numeric],
+            TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE
+                .iter()
+                .rev()
+                .copied()
+                .collect(),
+        ] {
+            let mut old: Settings =
+                serde_json::from_value(serde_json::json!({"toolbar_sort_items": items})).unwrap();
+            assert_eq!(old.listing_shuffle_seed, 0);
+            assert!(old.migrate_toolbar_sort_shuffle_option());
+            let expected = if items == TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE {
+                SortOrder::all().to_vec()
+            } else {
+                items
+            };
+            assert_eq!(old.toolbar_sort_items, expected);
+            old.toolbar_sort_items
+                .retain(|sort| *sort != SortOrder::Shuffle);
+            let expected = old.toolbar_sort_items.clone();
+            let mut restored: Settings =
+                serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+            assert!(!restored.migrate_toolbar_sort_shuffle_option());
+            assert_eq!(restored.toolbar_sort_items, expected);
+        }
+    }
+
+    #[test]
     fn name_and_numeric_desc_reverse_only_the_primary_key() {
         let metadata = ListingSortMetadata::new(0, None);
 
-        let two = SortOrder::NumericDesc.name_key("page2.jpg");
-        let ten = SortOrder::NumericDesc.name_key("page10.jpg");
+        let two = SortOrder::NumericDesc.row_key_without_shuffle("page2.jpg");
+        let ten = SortOrder::NumericDesc.row_key_without_shuffle("page10.jpg");
         assert_eq!(
             SortOrder::NumericDesc.compare_listing_keys(&two, metadata, &ten, metadata),
             std::cmp::Ordering::Greater,
             "descending numeric primary key must put page10 before page2"
         );
 
-        let delimited = SortOrder::NumericDesc.name_key("#2.jpg");
-        let plain = SortOrder::NumericDesc.name_key("2.jpg");
+        let delimited = SortOrder::NumericDesc.row_key_without_shuffle("#2.jpg");
+        let plain = SortOrder::NumericDesc.row_key_without_shuffle("2.jpg");
         assert_eq!(
-            delimited.compare_natural_primary(&plain),
+            delimited.name.compare_natural_primary(&plain.name),
             std::cmp::Ordering::Equal,
             "numeric comparison must continue to ignore delimiters"
         );
         assert_eq!(
             SortOrder::NumericDesc.compare_listing_keys(&delimited, metadata, &plain, metadata),
-            delimited.compare_file_name(&plain),
+            delimited.name.compare_file_name(&plain.name),
             "equal descending numeric keys must retain an ascending filename tie-break"
         );
 
-        let alpha = SortOrder::FileNameDesc.name_key("alpha.jpg");
-        let beta = SortOrder::FileNameDesc.name_key("beta.jpg");
+        let alpha = SortOrder::FileNameDesc.row_key_without_shuffle("alpha.jpg");
+        let beta = SortOrder::FileNameDesc.row_key_without_shuffle("beta.jpg");
         assert_eq!(
             SortOrder::FileNameDesc.compare_listing_keys(&alpha, metadata, &beta, metadata),
             std::cmp::Ordering::Greater
@@ -21980,8 +22173,8 @@ mod tests {
         let sorted = |order: SortOrder| {
             let mut rows = rows;
             rows.sort_by(|(a_name, a_meta), (b_name, b_meta)| {
-                let a_key = order.name_key(a_name);
-                let b_key = order.name_key(b_name);
+                let a_key = order.row_key_without_shuffle(a_name);
+                let b_key = order.row_key_without_shuffle(b_name);
                 order.compare_listing_keys(&a_key, *a_meta, &b_key, *b_meta)
             });
             rows.map(|(name, _)| name)
@@ -22035,9 +22228,9 @@ mod tests {
                     ..ListingSortMetadata::new(0, None)
                 };
                 order.compare_listing_keys(
-                    &order.name_key(a_name),
+                    &order.row_key_without_shuffle(a_name),
                     a_meta,
-                    &order.name_key(b_name),
+                    &order.row_key_without_shuffle(b_name),
                     b_meta,
                 )
             });
@@ -22070,12 +22263,12 @@ mod tests {
             let mut rows = rows;
             rows.sort_by(|(a_name, a), (b_name, b)| {
                 order.compare_listing_keys(
-                    &order.name_key(a_name),
+                    &order.row_key_without_shuffle(a_name),
                     ListingSortMetadata {
                         page_count: *a,
                         ..ListingSortMetadata::new(0, None)
                     },
-                    &order.name_key(b_name),
+                    &order.row_key_without_shuffle(b_name),
                     ListingSortMetadata {
                         page_count: *b,
                         ..ListingSortMetadata::new(0, None)
@@ -22135,13 +22328,15 @@ mod tests {
         let legacy: Vec<_> = SortOrder::all()
             .iter()
             .copied()
-            .filter(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount))
+            .filter(|sort| {
+                sort.lazy_metric() != Some(LazyMetric::PageCount) && *sort != SortOrder::Shuffle
+            })
             .collect();
         assert_eq!(legacy.len(), 12);
         let mut old: Settings =
             serde_json::from_value(serde_json::json!({ "toolbar_sort_items": legacy })).unwrap();
         assert!(old.migrate_toolbar_sort_page_count_options());
-        assert_eq!(old.toolbar_sort_items, SortOrder::all());
+        assert_eq!(old.toolbar_sort_items, TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE);
         old.toolbar_sort_items = legacy.clone();
         let mut loaded: Settings =
             serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
@@ -22485,7 +22680,7 @@ mod tests {
 
     #[test]
     fn duration_sort_wire_and_candidate_allowlists() {
-        assert_eq!(SortOrder::all().len(), 14);
+        assert_eq!(SortOrder::all().len(), 15);
         for &order in SortOrder::all() {
             let wire = serde_json::to_string(&order).unwrap();
             assert_eq!(serde_json::from_str::<SortOrder>(&wire).unwrap(), order);
@@ -22540,7 +22735,7 @@ mod tests {
         let legacy = SortOrder::all()
             .iter()
             .copied()
-            .filter(|sort| sort.lazy_metric().is_none())
+            .filter(|sort| sort.lazy_metric().is_none() && *sort != SortOrder::Shuffle)
             .collect::<Vec<_>>();
         let mut old: Settings =
             serde_json::from_value(serde_json::json!({ "toolbar_sort_items": legacy })).unwrap();
@@ -22548,11 +22743,13 @@ mod tests {
         let duration_defaults: Vec<_> = SortOrder::all()
             .iter()
             .copied()
-            .filter(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount))
+            .filter(|sort| {
+                sort.lazy_metric() != Some(LazyMetric::PageCount) && *sort != SortOrder::Shuffle
+            })
             .collect();
         assert_eq!(old.toolbar_sort_items, duration_defaults);
         old.toolbar_sort_items
-            .retain(|sort| sort.lazy_metric().is_none());
+            .retain(|sort| sort.lazy_metric().is_none() && *sort != SortOrder::Shuffle);
         let mut loaded: Settings =
             serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
         assert!(!loaded.migrate_toolbar_sort_duration_options());
@@ -22705,7 +22902,7 @@ mod tests {
 
         let current = Settings::default();
         assert!(current.toolbar_sort_name_numeric_desc_options_migrated);
-        assert_eq!(current.toolbar_sort_items.len(), 14);
+        assert_eq!(current.toolbar_sort_items.len(), 15);
     }
 
     #[test]
@@ -23231,6 +23428,7 @@ mod tests {
         previous_release.toolbar_sort_rating_options_migrated = false;
         previous_release.toolbar_sort_duration_options_migrated = false;
         previous_release.toolbar_sort_page_count_options_migrated = false;
+        previous_release.toolbar_sort_shuffle_option_migrated = false;
         previous_release.save();
 
         reset_backup_state_for_test();
@@ -23254,6 +23452,7 @@ mod tests {
         old.toolbar_sort_rating_options_migrated = false;
         old.toolbar_sort_duration_options_migrated = false;
         old.toolbar_sort_page_count_options_migrated = false;
+        old.toolbar_sort_shuffle_option_migrated = false;
         old.save();
 
         reset_backup_state_for_test();
@@ -23337,7 +23536,7 @@ mod tests {
         let _env = setup_backup_env();
         let mut old = Settings::default();
         old.toolbar_sort_items
-            .retain(|sort| sort.lazy_metric().is_none());
+            .retain(|sort| sort.lazy_metric().is_none() && *sort != SortOrder::Shuffle);
         old.toolbar_facet_filter_items.retain(|item| {
             !matches!(
                 item,
@@ -23346,6 +23545,7 @@ mod tests {
         });
         old.toolbar_sort_duration_options_migrated = false;
         old.toolbar_sort_page_count_options_migrated = false;
+        old.toolbar_sort_shuffle_option_migrated = false;
         old.toolbar_facet_duration_options_migrated = false;
         old.save();
 
@@ -23379,9 +23579,11 @@ mod tests {
     fn toolbar_page_count_marker_survives_db_reload_without_restoring_hidden_options() {
         let _env = setup_backup_env();
         let mut old = Settings::default();
-        old.toolbar_sort_items
-            .retain(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount));
+        old.toolbar_sort_items.retain(|sort| {
+            sort.lazy_metric() != Some(LazyMetric::PageCount) && *sort != SortOrder::Shuffle
+        });
         old.toolbar_sort_page_count_options_migrated = false;
+        old.toolbar_sort_shuffle_option_migrated = false;
         old.save();
         reset_backup_state_for_test();
         let mut loaded = Settings::load();

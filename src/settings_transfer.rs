@@ -720,6 +720,7 @@ preferences_policy! {
         prefetch_back => @prefs("画像の後方先読み枚数", "prefetch/full-image", |v, _| *v <= PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         prefetch_forward => @prefs("画像の前方先読み枚数", "prefetch/full-image", |v, _| *v <= PREFETCH_MAX, plain, plain) "CPU/GPU/メモリ/ドライバ/速度の tuning";
         sort_order => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        listing_shuffle_seed => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         rating_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         tag_view_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         facet_tag_sort => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -887,6 +888,7 @@ preferences_policy! {
         toolbar_sort_rating_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_sort_duration_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_sort_page_count_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        toolbar_sort_shuffle_option_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_duration_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_page_count_options_migrated => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         toolbar_facet_filter_items => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -3612,6 +3614,8 @@ mod tests {
             "show_toolbar_physical_parent_button",
             "show_grid_edge_buttons",
             "toolbar_sort_page_count_options_migrated",
+            "toolbar_sort_shuffle_option_migrated",
+            "listing_shuffle_seed",
         ] {
             assert!(
                 entries

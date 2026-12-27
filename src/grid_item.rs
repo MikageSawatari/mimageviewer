@@ -843,7 +843,7 @@ pub fn sort_folder_block(
             )
         })
         .collect();
-    sort_folder_block_with_metadata(folders, folder_metas, &mut listing_metas, sort);
+    sort_folder_block_with_metadata(folders, folder_metas, &mut listing_metas, sort, 0);
 }
 
 /// `sort_folder_block` のtyped正本。producerが渡したsize availabilityをitem kindで
@@ -853,6 +853,7 @@ pub(crate) fn sort_folder_block_with_metadata(
     folder_metas: &mut Vec<Option<(i64, i64)>>,
     listing_metas: &mut Vec<crate::settings::ListingSortMetadata>,
     sort: crate::settings::SortOrder,
+    listing_shuffle_seed: u64,
 ) {
     // pub fn の契約違反 (folders と folder_metas の長さ不一致) は release でも止める。
     // zip は短い方に合わせるので silently drop されると並びが壊れる。
@@ -863,12 +864,32 @@ pub(crate) fn sort_folder_block_with_metadata(
         .zip(folder_metas.drain(..))
         .zip(listing_metas.drain(..))
         .map(|((item, meta), listing_meta)| {
-            let key = sort.name_key(&item.name());
+            let request = crate::rating_sort::ListingOrderRequest::from_sort(
+                sort,
+                Default::default(),
+                listing_shuffle_seed,
+            );
+            let key = match item.drag_source_path() {
+                Some(path) => request.row_key(&item.name(), path),
+                // Synthetic rows retain a path identity even when Shell dragging is unsupported.
+                None if sort == crate::settings::SortOrder::Shuffle => {
+                    request.row_key(&item.name(), Path::new(&item.display_path()))
+                }
+                None => sort.row_key_without_shuffle(&item.name()),
+            };
             let listing_meta = listing_sort_metadata_for_item(&item, listing_meta);
             (item, meta, listing_meta, key)
         })
         .collect();
-    paired.sort_by(|(_, _, ma, ak), (_, _, mb, bk)| sort.compare_listing_keys(ak, *ma, bk, *mb));
+    paired.sort_by(|(a, _, ma, ak), (b, _, mb, bk)| {
+        sort.compare_listing_keys(ak, *ma, bk, *mb).then_with(|| {
+            if sort == crate::settings::SortOrder::Shuffle {
+                a.display_path().cmp(&b.display_path())
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
     for (f, m, listing_meta, _) in paired {
         folders.push(f);
         folder_metas.push(m);
@@ -934,6 +955,7 @@ pub fn arrange_grid_items(
         &mut listing_metas,
         display_order,
         sort,
+        0,
     );
 }
 
@@ -943,6 +965,7 @@ pub(crate) fn arrange_grid_items_with_sort_metadata(
     listing_metas: &mut Vec<crate::settings::ListingSortMetadata>,
     display_order: &crate::settings::GridDisplayOrder,
     sort: Option<crate::settings::SortOrder>,
+    listing_shuffle_seed: u64,
 ) {
     assert_eq!(items.len(), image_metas.len());
     assert_eq!(items.len(), listing_metas.len());
@@ -980,6 +1003,7 @@ pub(crate) fn arrange_grid_items_with_sort_metadata(
                 &mut row_metas[row],
                 &mut row_listing_metas[row],
                 sort,
+                listing_shuffle_seed,
             );
         }
         items.append(&mut row_items[row]);
@@ -1102,6 +1126,89 @@ pub(crate) fn grid_item_checkable(item: &GridItem, folders_allowed: bool) -> boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shuffle_sort_ranks_synthetic_stacks_by_display_path() {
+        let mut items = vec![
+            GridItem::Stack {
+                key: "group-b".into(),
+                representative: "c:/b/image.jpg".into(),
+                count: 2,
+            },
+            GridItem::Stack {
+                key: "group-a".into(),
+                representative: "c:/a/image.jpg".into(),
+                count: 2,
+            },
+            GridItem::Image("c:/plain.jpg".into()),
+        ];
+        let mut expected = items.clone();
+        expected.sort_by_key(|item| {
+            crate::slideshow_shuffle::path_rank(
+                67,
+                &crate::adjustment_db::normalize_path(Path::new(&item.display_path())),
+            )
+        });
+        let mut metadata = vec![None; items.len()];
+        let mut sort_metadata =
+            vec![crate::settings::ListingSortMetadata::new(0, None); items.len()];
+        sort_folder_block_with_metadata(
+            &mut items,
+            &mut metadata,
+            &mut sort_metadata,
+            crate::settings::SortOrder::Shuffle,
+            67,
+        );
+        assert_eq!(items, expected);
+    }
+
+    #[test]
+    fn shuffle_grid_rows_rank_folders_and_books_with_aligned_metadata() {
+        let mut items = vec![
+            GridItem::Folder("c:/folders/z".into()),
+            GridItem::ZipFile("c:/books/b.zip".into()),
+            GridItem::Folder("c:/folders/a".into()),
+            GridItem::PdfFile("c:/books/a.pdf".into()),
+        ];
+        let original = items.clone();
+        let mut metadata: Vec<_> = (0..4).map(|i| Some((i, i))).collect();
+        let mut sort_metadata: Vec<_> = (0..4)
+            .map(|i| crate::settings::ListingSortMetadata::new(i, Some(i)))
+            .collect();
+        let display = crate::settings::GridDisplayOrder::default();
+        arrange_grid_items_with_sort_metadata(
+            &mut items,
+            &mut metadata,
+            &mut sort_metadata,
+            &display,
+            Some(crate::settings::SortOrder::Shuffle),
+            41,
+        );
+        let mut expected: Vec<_> = (0..4).collect();
+        expected.sort_by_key(|&i| {
+            (
+                display.row_for(display_kind(&original[i]).unwrap()),
+                crate::slideshow_shuffle::path_rank(
+                    41,
+                    &crate::adjustment_db::normalize_path(original[i].drag_source_path().unwrap()),
+                ),
+            )
+        });
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.display_path())
+                .collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|&i| original[i].display_path())
+                .collect::<Vec<_>>()
+        );
+        for (position, &index) in expected.iter().enumerate() {
+            assert_eq!(metadata[position], Some((index as i64, index as i64)));
+            assert_eq!(sort_metadata[position].mtime, index as i64);
+        }
+    }
+
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
@@ -1666,6 +1773,7 @@ mod tests {
                 &mut sort_metas,
                 &GridDisplayOrder::default(),
                 Some(sort),
+                0,
             );
             let expected = if sort == SortOrder::PageCountAsc {
                 [
@@ -1715,6 +1823,7 @@ mod tests {
                 &mut sort_metas,
                 &order,
                 Some(sort),
+                0,
             );
             assert_eq!(items[0].name(), "b.jpg");
             assert_eq!(items[1].name(), "a.mp4");
@@ -1762,6 +1871,7 @@ mod tests {
             &mut sort_metas,
             &one_row,
             Some(crate::settings::SortOrder::SizeAsc),
+            0,
         );
         assert_eq!(
             items

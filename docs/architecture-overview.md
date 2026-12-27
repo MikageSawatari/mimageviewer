@@ -1843,3 +1843,7 @@ launcher へ `--browser-view <left,top,right,bottom,maximized> -- <path>` を渡
 [実装・検証状況](browser-to-miv-impl-plan.md) を参照。
 
 §1.1212 D3: 既存リング8種類の11 KeyActionは `execute_ring_command_key_action` から canonical な既存 ID へ揃え、`apply_ring_action` の既存本体を呼ぶ。終了・閉じる・★固定・最小化を複製しない。お気に入り選択の固定キーは同じ PadAction consumer に配送し、新しい永続状態は持たない。native の選択キーも App の割り当て解決前に同じ consumer へ渡し、決定の移動は mouse_ring_nav へ返す。egui backdrop では native 転送・固定 Esc より先に消費する。presenter の Esc の先取りは維持する。
+
+一覧のシャッフルは `Settings.listing_shuffle_seed` をアプリ全体で保持し、利用者の選択入口だけが
+`choose_sort_order` で更新する。`ListingOrderRequest::Shuffle` が種を捕捉し、正規化したパスの順位を
+`ListingRowKey` に入れて比較する。ページ順・コレクション独自のシャッフルは独立している。

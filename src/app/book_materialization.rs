@@ -589,12 +589,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
     let folder_sort = if compiled {
         crate::settings::SortOrder::Numeric
     } else {
-        match request {
-            crate::rating_sort::ListingOrderRequest::Standard(sort) => sort,
-            crate::rating_sort::ListingOrderRequest::Rating(_) => {
-                crate::settings::SortOrder::FileName
-            }
-        }
+        request.standard_fallback()
     };
     let media_sort = super::folder_media_sort_order(
         folder_sort,
@@ -627,6 +622,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
         &mut metas,
         &mut sort_metas,
         folder_sort,
+        request.shuffle_seed(),
     );
     let mut keyed_media = all_media
         .into_iter()
@@ -636,12 +632,24 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
                 .file_name()
                 .and_then(|value| value.to_str())
                 .unwrap_or("");
-            let key = media_sort.name_key(name);
+            let key = if media_sort == crate::settings::SortOrder::Shuffle {
+                request.row_key(name, &entry.path)
+            } else {
+                media_sort.row_key_without_shuffle(name)
+            };
             (entry, key)
         })
         .collect::<Vec<_>>();
     keyed_media.sort_by(|(left, left_key), (right, right_key)| {
-        media_sort.compare_listing_keys(left_key, left.sort_meta, right_key, right.sort_meta)
+        media_sort
+            .compare_listing_keys(left_key, left.sort_meta, right_key, right.sort_meta)
+            .then_with(|| {
+                if media_sort == crate::settings::SortOrder::Shuffle {
+                    left.path.cmp(&right.path)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
     });
     let mut all_media = keyed_media
         .into_iter()
@@ -656,12 +664,24 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
                 .file_name()
                 .and_then(|value| value.to_str())
                 .unwrap_or("");
-            let key = media_sort.name_key(name);
+            let key = if media_sort == crate::settings::SortOrder::Shuffle {
+                request.row_key(name, &entry.path)
+            } else {
+                media_sort.row_key_without_shuffle(name)
+            };
             (entry, key)
         })
         .collect::<Vec<_>>();
     keyed_auxiliary.sort_by(|(left, left_key), (right, right_key)| {
-        media_sort.compare_listing_keys(left_key, left.sort_meta, right_key, right.sort_meta)
+        media_sort
+            .compare_listing_keys(left_key, left.sort_meta, right_key, right.sort_meta)
+            .then_with(|| {
+                if media_sort == crate::settings::SortOrder::Shuffle {
+                    left.path.cmp(&right.path)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
     });
     auxiliary_media.entries = keyed_auxiliary
         .into_iter()
@@ -739,6 +759,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
                 &mut sort_metas,
                 &display_order,
                 Some(media_sort),
+                request.shuffle_seed(),
             );
             FolderRatingOrder::Standard
         } else {
@@ -796,6 +817,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
                         &mut sort_metas,
                         &display_order,
                         Some(crate::settings::SortOrder::FileName),
+                        request.shuffle_seed(),
                     );
                     FolderRatingOrder::Failed
                 }
@@ -808,6 +830,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
             &mut sort_metas,
             &display_order,
             Some(media_sort),
+            request.shuffle_seed(),
         );
         FolderRatingOrder::Standard
     };

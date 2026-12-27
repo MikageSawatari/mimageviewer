@@ -200,8 +200,8 @@ pub(crate) const fn collection_sort_order_wire_name(sort: SortOrder) -> &'static
         | SortOrder::DurationDesc
         | SortOrder::PageCountAsc
         | SortOrder::PageCountDesc => "file_name",
-        SortOrder::RatingAsc | SortOrder::RatingDesc => {
-            panic!("rating order cannot be stored in a collection")
+        SortOrder::RatingAsc | SortOrder::RatingDesc | SortOrder::Shuffle => {
+            panic!("rating or listing shuffle order cannot be stored in a collection")
         }
     }
 }
@@ -483,6 +483,9 @@ pub fn effective_collection_order(
         }
         CollectionOrderMode::Standard => {}
     }
+    if snapshot.definition.standard_sort == SortOrder::Shuffle {
+        return Err(CollectionStoreError::InvalidOrder);
+    }
     if facts.len() != snapshot.entries.len() {
         return Err(CollectionStoreError::InvalidOrder);
     }
@@ -498,7 +501,13 @@ pub fn effective_collection_order(
         if !seen.insert(fact.entry_id) || !entry_ids.contains(&fact.entry_id) {
             return Err(CollectionStoreError::InvalidOrder);
         }
-        prepared.push((fact, snapshot.definition.standard_sort.name_key(&fact.name)));
+        prepared.push((
+            fact,
+            snapshot
+                .definition
+                .standard_sort
+                .row_key_without_shuffle(&fact.name),
+        ));
     }
 
     let sort = snapshot.definition.standard_sort;
@@ -634,4 +643,15 @@ pub fn resolve_latest_collection_next(
         return Ok(Some(next));
     }
     Ok((tail == CollectionTailBehavior::Loop).then(first).flatten())
+}
+
+#[cfg(test)]
+mod listing_shuffle_tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "listing shuffle order cannot be stored")]
+    fn listing_shuffle_has_no_collection_wire_spelling() {
+        collection_sort_order_wire_name(SortOrder::Shuffle);
+    }
 }

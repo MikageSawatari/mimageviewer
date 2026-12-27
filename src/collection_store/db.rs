@@ -554,7 +554,7 @@ impl CollectionStoreDb {
         standard_sort: SortOrder,
     ) -> Result<super::CollectionSnapshot, CollectionStoreError> {
         self.last_mutation_applied = false;
-        if standard_sort.is_rating() {
+        if standard_sort.is_rating() || standard_sort == SortOrder::Shuffle {
             return Err(CollectionStoreError::InvalidOrder);
         }
         let tx = self.conn.unchecked_transaction()?;
@@ -1285,7 +1285,7 @@ fn migrate_v1_to_v2(conn: &Connection) -> Result<(), CollectionStoreError> {
     Ok(())
 }
 
-fn new_shuffle_seed() -> u64 {
+pub(crate) fn new_shuffle_seed() -> u64 {
     let bytes = Uuid::new_v4().into_bytes();
     u64::from_le_bytes(bytes[..8].try_into().expect("UUID has eight leading bytes"))
 }
@@ -1635,4 +1635,32 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or_default()
         .as_millis()
         .min(i64::MAX as u128) as i64
+}
+
+#[cfg(test)]
+mod listing_shuffle_tests {
+    use super::*;
+
+    #[test]
+    fn listing_shuffle_is_rejected_before_collection_mutation_in_every_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = CollectionStoreDb::open_at(&temp.path().join("collection.db")).unwrap();
+        let created = db.create_collection("Listing shuffle boundary").unwrap();
+        for mode in [
+            CollectionOrderMode::Manual,
+            CollectionOrderMode::Standard,
+            CollectionOrderMode::Shuffle,
+        ] {
+            assert!(matches!(
+                db.set_order(
+                    created.collection_id(),
+                    created.revision(),
+                    mode,
+                    SortOrder::Shuffle
+                ),
+                Err(CollectionStoreError::InvalidOrder)
+            ));
+            assert_eq!(db.snapshot(created.collection_id()).unwrap(), created);
+        }
+    }
 }

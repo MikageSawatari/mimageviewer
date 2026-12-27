@@ -717,7 +717,8 @@ pub fn folder_thumb_cache_key(
         | crate::settings::SortOrder::PageCountAsc
         | crate::settings::SortOrder::PageCountDesc
         | crate::settings::SortOrder::RatingAsc
-        | crate::settings::SortOrder::RatingDesc => "name",
+        | crate::settings::SortOrder::RatingDesc
+        | crate::settings::SortOrder::Shuffle => "name",
     };
     let version = match provenance {
         crate::catalog::FolderThumbProvenance::AutoSelected => FOLDER_THUMB_AUTO_ALGO_VERSION,
@@ -6751,7 +6752,8 @@ fn resolve_folder_thumb_image_inner(
             | crate::settings::SortOrder::PageCountAsc
             | crate::settings::SortOrder::PageCountDesc
             | crate::settings::SortOrder::RatingAsc
-            | crate::settings::SortOrder::RatingDesc => 0,
+            | crate::settings::SortOrder::RatingDesc
+            | crate::settings::SortOrder::Shuffle => 0,
         }
     }
 

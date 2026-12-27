@@ -3143,7 +3143,13 @@ fn direct_media_insertion_index(
     } else {
         crate::rating_sort::ListingOrderRequest::from_settings(settings)
     };
-    let target_name = sort.standard_fallback().name_key(&target.item.name());
+    let target_name = sort.row_key(
+        &target.item.name(),
+        target
+            .item
+            .drag_source_path()
+            .expect("physical startup target"),
+    );
     let listing_meta = |meta: Option<(i64, i64)>| match meta {
         Some((mtime, size)) => crate::settings::ListingSortMetadata::new(mtime, Some(size)),
         None => crate::settings::ListingSortMetadata::new(0, None),
@@ -3156,26 +3162,52 @@ fn direct_media_insertion_index(
             if item_row != target_row {
                 return item_row > target_row;
             }
-            let name = sort.standard_fallback().name_key(&item.name());
+            let name = match item.drag_source_path() {
+                Some(path) => sort.row_key(&item.name(), path),
+                // An accepted physical listing may already contain collapsed filename stacks.
+                None if matches!(
+                    sort,
+                    crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                ) =>
+                {
+                    sort.row_key(&item.name(), Path::new(&item.display_path()))
+                }
+                None => sort
+                    .standard_fallback()
+                    .row_key_without_shuffle(&item.name()),
+            };
             let comparison = match sort {
-                crate::rating_sort::ListingOrderRequest::Standard(sort) => sort
-                    .compare_listing_keys(
+                crate::rating_sort::ListingOrderRequest::Standard(_)
+                | crate::rating_sort::ListingOrderRequest::Shuffle { .. } => {
+                    sort.standard_fallback().compare_listing_keys(
                         &target_name,
                         listing_meta(target.metadata),
                         &name,
                         listing_meta(metadata.get(index).copied().flatten()),
-                    ),
+                    )
+                }
                 crate::rating_sort::ListingOrderRequest::Rating(spec) => spec.compare(
                     target.rating,
-                    &target_name,
+                    &target_name.name,
                     crate::rating_sort::physical_item_key(item)
                         .map(|_| ratings.get(&index).copied().unwrap_or(0))
                         .and_then(crate::rating_sort::RatingSortKey::supported)
                         .unwrap_or(crate::rating_sort::RatingSortKey::Unsupported),
-                    &name,
+                    &name.name,
                 ),
             };
-            comparison.is_lt()
+            comparison
+                .then_with(|| {
+                    if matches!(
+                        sort,
+                        crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                    ) {
+                        target.item.display_path().cmp(&item.display_path())
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .is_lt()
         })
         .unwrap_or(items.len())
 }
@@ -3564,6 +3596,39 @@ mod startup_default_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn direct_media_shuffle_insertion_accepts_collapsed_stack_sibling() {
+        let settings = crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: 71,
+            ..Default::default()
+        };
+        let siblings = vec![GridItem::Stack {
+            key: "group".into(),
+            representative: "c:/images/group1.jpg".into(),
+            count: 2,
+        }];
+        let prepared = DirectMediaPrepared {
+            item: GridItem::Image("c:/images/hidden.jpg".into()),
+            metadata: None,
+            rating: crate::rating_sort::RatingSortKey::supported(0).unwrap(),
+            rating_generation: 0,
+            rotation: crate::rotation_db::Rotation::None,
+            tags: Default::default(),
+        };
+        let rank = |item: &GridItem| {
+            crate::slideshow_shuffle::path_rank(
+                71,
+                &crate::adjustment_db::normalize_path(Path::new(&item.display_path())),
+            )
+        };
+        let expected = usize::from(rank(&siblings[0]) < rank(&prepared.item));
+        assert_eq!(
+            direct_media_insertion_index(&siblings, &[None], &HashMap::new(), &settings, &prepared),
+            expected
+        );
+    }
+
     use super::*;
 
     // A controlled resolver completion must include the same directory scan as
@@ -5644,6 +5709,51 @@ mod tests {
             .direct_media
             .is_none()
         );
+    }
+
+    #[test]
+    fn shuffle_startup_insertion_matches_rebuilt_listing() {
+        let settings = crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: 59,
+            ..Default::default()
+        };
+        let request = crate::rating_sort::ListingOrderRequest::from_settings(&settings);
+        let mut rows = (0..24)
+            .map(|i| {
+                let path = PathBuf::from(format!("c:/shuffle/{i}.jpg"));
+                let key = request.row_key(path.file_name().unwrap().to_str().unwrap(), &path);
+                (GridItem::Image(path), key)
+            })
+            .collect::<Vec<_>>();
+        let meta = crate::settings::ListingSortMetadata::new(0, None);
+        rows.sort_by(|a, b| {
+            settings
+                .sort_order
+                .compare_listing_keys(&a.1, meta, &b.1, meta)
+        });
+        let complete = rows.into_iter().map(|(item, _)| item).collect::<Vec<_>>();
+        for expected in 0..complete.len() {
+            let mut siblings = complete.clone();
+            let prepared = DirectMediaPrepared {
+                item: siblings.remove(expected),
+                metadata: None,
+                rating: crate::rating_sort::RatingSortKey::Unsupported,
+                rating_generation: 0,
+                rotation: crate::rotation_db::Rotation::None,
+                tags: Default::default(),
+            };
+            assert_eq!(
+                direct_media_insertion_index(
+                    &siblings,
+                    &vec![None; siblings.len()],
+                    &HashMap::new(),
+                    &settings,
+                    &prepared,
+                ),
+                expected
+            );
+        }
     }
 
     #[test]

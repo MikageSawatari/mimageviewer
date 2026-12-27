@@ -6721,7 +6721,7 @@ fn load_edit_key_sets_readonly(
 
 struct SmartEntrySortKey {
     display_row: usize,
-    name: crate::filename_sort::SortNameKey,
+    name: crate::settings::ListingRowKey,
     relative_parent: Arc<crate::filename_sort::SortNameKey>,
     rating: Option<crate::rating_sort::RatingSortKey>,
 }
@@ -6750,7 +6750,6 @@ fn build_smart_entry_sort_keys_for_request(
     display_order: &crate::settings::GridDisplayOrder,
 ) -> Vec<SmartEntrySortKey> {
     let request = without_lazy_metric_request(request);
-    let sort = request.standard_fallback();
     let mut relative_parent_keys =
         HashMap::<PathBuf, Arc<crate::filename_sort::SortNameKey>>::new();
     included
@@ -6783,10 +6782,11 @@ fn build_smart_entry_sort_keys_for_request(
                         crate::settings::GridItemDisplayKind::VideoAudio
                     }
                 }),
-                name: sort.name_key(name),
+                name: request.row_key(name, &entry.path),
                 relative_parent,
                 rating: match request {
-                    crate::rating_sort::ListingOrderRequest::Standard(_) => None,
+                    crate::rating_sort::ListingOrderRequest::Standard(_)
+                    | crate::rating_sort::ListingOrderRequest::Shuffle { .. } => None,
                     crate::rating_sort::ListingOrderRequest::Rating(_) => Some(
                         facts
                             .expect("smart-folder rating sort requires complete facts")
@@ -6842,6 +6842,7 @@ impl SmartFolderPresentation {
                 crate::rating_sort::ListingOrderRequest::from_sort(
                     state.sort_order,
                     app.settings.rating_sort_unrated_position,
+                    app.settings.listing_shuffle_seed,
                 ),
             ),
             display: state.grid_display_order.normalized(),
@@ -6898,12 +6899,15 @@ fn compare_smart_entries_for_request(
         crate::rating_sort::ListingOrderRequest::Standard(sort) => {
             compare_smart_entries_within_group(sort, a, ak, b, bk)
         }
+        crate::rating_sort::ListingOrderRequest::Shuffle { .. } => {
+            compare_smart_entries_within_group(crate::settings::SortOrder::Shuffle, a, ak, b, bk)
+        }
         crate::rating_sort::ListingOrderRequest::Rating(spec) => spec
             .compare(
                 ak.rating.expect("complete smart-folder rating facts"),
-                &ak.name,
+                &ak.name.name,
                 bk.rating.expect("complete smart-folder rating facts"),
-                &bk.name,
+                &bk.name.name,
             )
             .then_with(|| a.path.cmp(&b.path)),
     }
@@ -11005,6 +11009,37 @@ pub(crate) use tests::install_rating_rule_test_root;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn shuffle_smart_folder_producer_keeps_request_seed_and_uses_full_paths() {
+        let entries = [
+            smart_entry("c:/a/same.zip", 0, "a"),
+            smart_entry("c:/b/same.zip", 0, "b"),
+            smart_entry("c:/a/other.zip", 0, "a"),
+        ];
+        let request = crate::rating_sort::ListingOrderRequest::Shuffle { seed: 75 };
+        let keys = build_smart_entry_sort_keys_for_request(
+            &entries,
+            &[0, 1, 2],
+            request,
+            None,
+            &crate::settings::GridDisplayOrder::default(),
+        );
+        let mut actual = vec![0, 1, 2];
+        actual.sort_by(|&a, &b| {
+            compare_smart_entries_for_request(request, &entries[a], &keys[a], &entries[b], &keys[b])
+        });
+        let mut expected = vec![0, 1, 2];
+        expected.sort_by_key(|&idx| {
+            crate::slideshow_shuffle::path_rank(
+                75,
+                &crate::adjustment_db::normalize_path(&entries[idx].path),
+            )
+        });
+        assert_eq!(actual, expected);
+        assert_ne!(keys[0].name.shuffle_rank, keys[1].name.shuffle_rank);
+    }
+
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;

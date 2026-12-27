@@ -3031,7 +3031,8 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `thumb_tooltip_show_full_location` | bool | false | 選択情報に場所をフルパスで表示するか。スマートフィルタの場所表示と同じラベルを使う |
 | `thumb_tooltip_show_reading_history_last_read` | bool | true | 閲覧履歴ビューの選択情報に最終閲覧日時を表示するか |
 | `thumb_tooltip_show_reading_history_progress` | bool | true | 閲覧履歴ビューの選択情報に閲覧位置を表示するか |
-| `sort_order` | SortOrder | FileName | 通常一覧のソート順（FileName / FileNameDesc / Numeric / NumericDesc / DateAsc / DateDesc / SizeAsc / SizeDesc / DurationAsc / DurationDesc / RatingAsc / RatingDesc）。番号順は記号・空白などの区切りを無視する。サイズ・長さ不明は両方向とも同じカテゴリ行の末尾。長さ順は PC 本体の物理フォルダだけで使え、後着の値では自動整列せず更新・再選択・開き直しで並べ直す。非対応一覧と Remote では長さ順を名前昇順として扱う。本として表示中や閲覧履歴では UI を無効化し、文脈ごとのページ順に固定 |
+| `sort_order` | SortOrder | FileName | 通常一覧のソート順（FileName / FileNameDesc / Numeric / NumericDesc / DateAsc / DateDesc / SizeAsc / SizeDesc / DurationAsc / DurationDesc / RatingAsc / RatingDesc / PageCountAsc / PageCountDesc / Shuffle）。シャッフルは選択時だけ混ぜ直し、更新・再起動・項目の増減で残りの相対順を保つ。番号順は記号・空白などの区切りを無視する。サイズ・長さ不明は両方向とも同じカテゴリ行の末尾。長さ順は PC 本体の物理フォルダだけで使え、後着の値では自動整列せず更新・再選択・開き直しで並べ直す。非対応一覧と Remote では長さ順を名前昇順として扱う。本として表示中や閲覧履歴では UI を無効化し、文脈ごとのページ順に固定 |
+| `listing_shuffle_seed` | u64 | 0 | 一覧のシャッフルの種。アプリ全体で共有し、利用者がシャッフルを選んだときだけ更新する。お気に入り別の表示状態には含めず、環境設定の書き出し・読み込みでも変更しない |
 | `rating_sort_unrated_position` | RatingSortUnratedPosition | BetweenThreeAndTwo | 評価順での未評価位置。`BelowAll` は評価可能な行の末尾。昇順は降順の逆順 |
 | `subfolder_expansion_max_depth` | u32 | 40 | サブ展開で各走査起点から読む最大階層。0 は起点ディレクトリだけ、1 は起点と直下 1 階層。UI は 0 / 1 / 2 / 3 / 4 / 5 / 10 / 40 を「起点のみ」〜「無制限」として選ばせ、40 は従来どおり reparse point ループ対策を兼ねる実効上限。実行前のダイアログで選んで保存し、次回ダイアログの初期値と走査に適用する。スマートフォルダは参照しない |
 | `subfolder_expansion_filter_kinds` | BTreeSet\<FacetItemKind\> | [] | サブ展開の走査時に snapshot へ入れる種類。空は全種類。UI は Folder / Image / Video / Zip / Pdf だけを表示する |

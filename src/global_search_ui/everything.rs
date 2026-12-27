@@ -169,7 +169,10 @@ pub(super) fn project_dataset(
     ratings: &HashMap<String, u8>,
     filter: &[bool; 6],
     recipe: &crate::rating_membership::RatingPreviewRecipe,
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
+    let request =
+        crate::rating_sort::ListingOrderRequest::from_sort(sort, Default::default(), seed);
     let mut rows = dataset
         .rows
         .iter()
@@ -178,11 +181,22 @@ pub(super) fn project_dataset(
                 recipe.allows(&key, ratings.get(&key).copied().unwrap_or(0), filter)
             })
         })
-        .map(|row| (row, sort.name_key(row.item.name().as_ref())))
+        .map(|row| {
+            let path =
+                (sort == crate::settings::SortOrder::Shuffle).then(|| row.item.display_path());
+            let key = match path.as_deref() {
+                Some(path) => request.row_key(row.item.name().as_ref(), Path::new(path)),
+                None => sort.row_key_without_shuffle(row.item.name().as_ref()),
+            };
+            (row, key, path)
+        })
         .collect::<Vec<_>>();
-    rows.sort_by(|(a, ak), (b, bk)| sort.compare_listing_keys(ak, a.sort_meta, bk, b.sort_meta));
+    rows.sort_by(|(a, ak, a_path), (b, bk, b_path)| {
+        sort.compare_listing_keys(ak, a.sort_meta, bk, b.sort_meta)
+            .then_with(|| a_path.cmp(b_path))
+    });
     rows.into_iter()
-        .map(|(row, _)| (row.item.clone(), row.image_meta))
+        .map(|(row, _, _)| (row.item.clone(), row.image_meta))
         .unzip()
 }
 

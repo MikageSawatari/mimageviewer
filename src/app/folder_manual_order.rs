@@ -93,8 +93,9 @@ impl App {
                 let revision = self.folder_order.order_revision;
                 self.leave_folder_manual_order();
                 let changed = self.settings.sort_order != order
+                    || order == crate::settings::SortOrder::Shuffle
                     || self.folder_order.order_revision != revision;
-                self.settings.sort_order = order;
+                self.settings.choose_sort_order(order);
                 changed
             }
         }
@@ -389,6 +390,21 @@ impl App {
 mod tests {
     use super::*;
     use crate::folder_order::*;
+
+    #[test]
+    fn listing_shuffle_folder_selection_reseeds_but_refresh_keeps_seed() {
+        let (mut app, folder) = fixture();
+        assert!(app.select_folder_sort(FolderSortChoice::Standard(
+            crate::settings::SortOrder::Shuffle
+        )));
+        let seed = app.settings.listing_shuffle_seed;
+        app.load_folder_and_finish_for_test(folder);
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        assert!(app.select_folder_sort(FolderSortChoice::Standard(
+            crate::settings::SortOrder::Shuffle
+        )));
+        assert_ne!(app.settings.listing_shuffle_seed, seed);
+    }
 
     fn read_record(app: &App, path: &Path) -> Option<FolderOrderRecord> {
         app.folder_order_handle()

@@ -1123,7 +1123,9 @@ fn controlled_rating_request(
         rating_write_generation: app.rating_session_write_generation,
         rating_preview: app.rating_preview_recipe(),
         rating_adoption: intent,
-        sort: app.rating_view_sort,
+        sort: app
+            .rating_view_sort
+            .order_request(app.settings.listing_shuffle_seed),
         membership_only,
         navigation: None,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

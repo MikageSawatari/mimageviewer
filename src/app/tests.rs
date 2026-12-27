@@ -49389,12 +49389,14 @@ mod favorite_adjustment_defaults_tests {
                     false,
                     crate::settings::SortOrder::FileNameDesc,
                     &[true; 6],
+                    0,
                 )
             } else {
                 crate::global_search_ui::build_flat_items(
                     &app.global_search,
                     crate::settings::SortOrder::FileNameDesc,
                     &[true; 6],
+                    0,
                 )
             };
             app.install_new_items(items, metas);
@@ -66704,6 +66706,7 @@ ar{n}.png"
                 &mut rows,
                 crate::rating_view::RatingViewSort::default(),
                 &crate::settings::GridDisplayOrder::default(),
+                0,
             );
             [normal, rated]
         };
@@ -123878,4 +123881,195 @@ fn bookmark_install_from_another_surface_sets_bookmark_address() {
     app.address = "C:/old-folder".into();
     assert!(app.install_bookmark_view_rows_with_sources(vec![], None));
     assert_eq!(app.address, "ブックマーク");
+}
+
+#[test]
+fn listing_shuffle_rating_reselection_changes_seed() {
+    let mut app = setup_app_for_test();
+    let choice = crate::rating_view::RatingViewSort::Normal(crate::settings::SortOrder::Shuffle);
+    app.set_rating_view_sort(choice);
+    let seed = app.settings.listing_shuffle_seed;
+    app.set_rating_view_sort(choice);
+    assert_ne!(app.settings.listing_shuffle_seed, seed);
+    assert_eq!(app.rating_view_sort, choice);
+}
+
+#[test]
+fn shuffle_rating_worker_adopts_the_selected_seed_order() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let mut keys = Vec::new();
+    for i in 0..24 {
+        let path = app.tmp.path().join(format!("shuffle-worker-{i}.jpg"));
+        std::fs::write(&path, b"image").unwrap();
+        let key = crate::adjustment_db::normalize_path(&path);
+        let meta = crate::rating_db::RatingMeta::new(crate::rating_db::RatingItemKind::Image)
+            .with_source_path(&path);
+        app.rating_db
+            .as_ref()
+            .unwrap()
+            .set_user_rating(&key, 3, Some(&meta))
+            .unwrap();
+        keys.push(key);
+    }
+    let wait = |app: &mut App| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (!app.items_are_rating_view || app.rating_view_pending.is_some())
+            && std::time::Instant::now() < deadline
+        {
+            app.poll_rating_view();
+            app.poll_sidecar_restore(&egui::Context::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.items_are_rating_view && app.rating_view_pending.is_none());
+        app.finish_page_identity_preparation_for_test();
+    };
+    app.enter_rating_view(3);
+    wait(&mut app);
+    app.settings.listing_shuffle_seed = 0;
+    app.set_rating_view_sort(crate::rating_view::RatingViewSort::Normal(
+        crate::settings::SortOrder::Shuffle,
+    ));
+    let seed = app.settings.listing_shuffle_seed;
+    assert_ne!(seed, 0);
+    assert!(app.rating_view_pending.is_some());
+    wait(&mut app);
+    let expected = |seed| {
+        let mut sorted = keys.clone();
+        sorted.sort_by_key(|key| crate::slideshow_shuffle::path_rank(seed, key));
+        sorted
+    };
+    assert_ne!(
+        expected(seed),
+        expected(0),
+        "fixture must distinguish the captured seed from zero"
+    );
+    assert_eq!(
+        app.rating_view_rows
+            .iter()
+            .map(|row| row.key.clone())
+            .collect::<Vec<_>>(),
+        expected(seed)
+    );
+    assert_eq!(
+        app.items
+            .iter()
+            .map(|item| crate::adjustment_db::normalize_path(item.drag_source_path().unwrap()))
+            .collect::<Vec<_>>(),
+        expected(seed)
+    );
+}
+
+#[test]
+fn folder_projection_seed_only_changes_shuffle_including_favorite_presentation() {
+    let mut settings = crate::settings::Settings::default();
+    let normal = folder_projection_key_with_presentation(&settings, false, None);
+    settings.listing_shuffle_seed = 17;
+    assert_eq!(
+        folder_projection_key_with_presentation(&settings, false, None),
+        normal
+    );
+    settings.sort_order = crate::settings::SortOrder::Shuffle;
+    let shuffled = folder_projection_key_with_presentation(&settings, false, None);
+    settings.listing_shuffle_seed = 23;
+    assert_ne!(
+        folder_projection_key_with_presentation(&settings, false, None),
+        shuffled
+    );
+    let mut presentation = crate::settings::FavoriteViewState::from_settings(&settings);
+    presentation.sort_order = crate::settings::SortOrder::FileName;
+    assert_eq!(
+        folder_projection_key_with_presentation(&settings, false, Some(&presentation)),
+        normal
+    );
+    presentation.sort_order = crate::settings::SortOrder::Shuffle;
+    let shuffled = folder_projection_key_with_presentation(&settings, false, Some(&presentation));
+    settings.listing_shuffle_seed = 29;
+    assert_ne!(
+        folder_projection_key_with_presentation(&settings, false, Some(&presentation)),
+        shuffled
+    );
+}
+
+#[test]
+fn current_view_order_snapshot_rejects_old_shuffle_seed_only() {
+    let mut settings = crate::settings::Settings::default();
+    settings.sort_order = crate::settings::SortOrder::Shuffle;
+    settings.listing_shuffle_seed = 17;
+    let captured = CurrentViewOrderSnapshot::from_settings(&settings);
+    assert!(captured.matches(&settings));
+    settings.choose_sort_order(crate::settings::SortOrder::Shuffle);
+    assert!(
+        !captured.matches(&settings),
+        "an in-flight scan must not adopt the old seed"
+    );
+    settings.sort_order = crate::settings::SortOrder::FileName;
+    let captured = CurrentViewOrderSnapshot::from_settings(&settings);
+    settings.listing_shuffle_seed = settings.listing_shuffle_seed.wrapping_add(1);
+    assert!(
+        captured.matches(&settings),
+        "inactive shuffle seeds do not stale a normal scan"
+    );
+}
+
+#[test]
+fn staged_rating_navigation_restarts_when_shuffle_is_reselected() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    app.active_quick_folder_slot = None;
+    app.settings.rating_view_sort =
+        crate::rating_view::RatingViewSort::Normal(crate::settings::SortOrder::Shuffle);
+    app.settings.listing_shuffle_seed = 17;
+    app.enter_rating_view(3);
+    assert!(
+        app.rating_view_pending
+            .as_ref()
+            .unwrap()
+            .navigation
+            .is_some()
+    );
+    let old_sequence = app.rating_view_request_sequence;
+    app.set_rating_view_sort(crate::rating_view::RatingViewSort::Normal(
+        crate::settings::SortOrder::Shuffle,
+    ));
+    let selected = app
+        .settings
+        .rating_view_sort
+        .order_request(app.settings.listing_shuffle_seed);
+    app.poll_staged_rating_navigation();
+    assert!(app.rating_view_request_sequence > old_sequence);
+    assert_eq!(
+        app.rating_view_pending
+            .as_ref()
+            .unwrap()
+            .navigation
+            .as_ref()
+            .unwrap()
+            .target_sort,
+        selected
+    );
+    assert!(
+        !app.items_are_rating_view,
+        "the old worker result must not commit the navigation"
+    );
+}
+
+#[test]
+fn pending_rating_rebuild_restarts_after_global_shuffle_seed_changes() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    app.items_are_rating_view = true;
+    app.rating_view_stars = 3;
+    app.rating_view_sort =
+        crate::rating_view::RatingViewSort::Normal(crate::settings::SortOrder::Shuffle);
+    app.settings.listing_shuffle_seed = 17;
+    app.request_rating_view_build();
+    let old_sequence = app.rating_view_request_sequence;
+    app.settings.listing_shuffle_seed = 23;
+    app.poll_rating_view();
+    assert!(app.rating_view_request_sequence > old_sequence);
+    assert_eq!(
+        app.rating_view_pending.as_ref().unwrap().sort,
+        app.rating_view_sort.order_request(23)
+    );
 }
