@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "sound_version": "0.19.0-miv.1",
+  "sound_version": "0.24.0-miv.3",
   "native_dsp_types": [
     "AMRadioSimulatorPlugin",
     "AdaptivePredictionEffectPlugin",
@@ -36,6 +36,7 @@
     "EarphoneCableSimPlugin",
     "ExciterPlugin",
     "ExpanderPlugin",
+    "F0SaturationPlugin",
     "FDNReverbPlugin",
     "FIRCrossoverPlugin",
     "FMRadioSimulatorPlugin",
@@ -52,6 +53,7 @@
     "GroupDelayPEQPlugin",
     "HardClippingPlugin",
     "HarmonicDistortionPlugin",
+    "HarmonicEQPlugin",
     "HeadphoneEQPlugin",
     "HiPassFilterPlugin",
     "HornResonatorPlugin",
@@ -59,6 +61,7 @@
     "HumGeneratorPlugin",
     "HumRemoverPlugin",
     "IRReverbPlugin",
+    "JustIntonationPlugin",
     "LevelMeterPlugin",
     "LoPassFilterPlugin",
     "LoudnessEqualizerPlugin",
@@ -67,6 +70,7 @@
     "MSMatrixPlugin",
     "MatrixPlugin",
     "ModalResonatorPlugin",
+    "ModeSwapPlugin",
     "MultiChannelPanelPlugin",
     "MultibandBalancePlugin",
     "MultibandCompressorPlugin",
@@ -84,6 +88,7 @@
     "OscilloscopePlugin",
     "PhaseSelectEqPlugin",
     "PhaserPlugin",
+    "PitchCorrectionPlugin",
     "PitchMeterPlugin",
     "PitchShifterHQPlugin",
     "PitchShifterPlugin",
@@ -92,6 +97,7 @@
     "RSReverbPlugin",
     "RhythmAnalyzerPlugin",
     "RoomEqPlugin",
+    "RoomTuningReverbPlugin",
     "RotarySpeakerPlugin",
     "SFZNotePlayerPlugin",
     "SWRadioSimulatorPlugin",
@@ -100,12 +106,14 @@
     "SoundFontPlayerPlugin",
     "SpatialMapperPlugin",
     "SpeakerDistortionCorrectionPlugin",
+    "SpeakerVirtualizerPlugin",
     "SpectrogramPlugin",
     "SpectrumAnalyzerPlugin",
     "StereoBalancePlugin",
     "StereoBlendPlugin",
     "StereoMeterPlugin",
     "SubSynthPlugin",
+    "SwingPlugin",
     "TVAudioSimulatorPlugin",
     "TapeArtifactsPlugin",
     "TiltEQPlugin",
@@ -115,6 +123,7 @@
     "TransientShaperPlugin",
     "TremoloPlugin",
     "TubeSimulatorPlugin",
+    "TuningMeterPlugin",
     "VinylArtifactsPlugin",
     "VinylSimulatorPlugin",
     "VolumePlugin",
@@ -123,7 +132,7 @@
   "inputs": [
     {
       "path": "scripts/generate-sound-effects.mjs",
-      "sha256": "d2f69ec65830c39de3d07cf65c3d59e0b00290d8dc307357f5b8b0acb206ec6e"
+      "sha256": "a687bb2f74b0a6bfffeb1a569bc4113271d796fceae9fdf194d807cb0ec217c2"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/features/measurement/audio-utils/channel-selection.js",
@@ -135,103 +144,151 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/features/measurement/dataStorage.js",
-      "sha256": "713058401d122ef6c08d88f7c86490fdd52395c3b133e7dc8a15d01bf2d82e6d"
+      "sha256": "530638556a138d4477e4733a4237c7af2b08c00eae5d26d1b37a2a84bde60b19"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/features/measurement/measurement-model.js",
-      "sha256": "76bba75f4583c75b14ea5a474c9fce996b4f58f7d12bd3f97faa8264e283692c"
+      "sha256": "e524767008d95c75ea5962f9799fd4fd1bae2c0d7a2cc9b90a3b8e0ff74edda8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/features/measurement/speaker-distortion-chart.js",
-      "sha256": "71ea5c625f02284a37d7ad8f85817cd3c0f8a27109c4fa88863f9b16b0d5ef9e"
+      "sha256": "78fe5a79123abc0577149adf5581dd1448d191541f350a3f931cf0f0841c65c9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/features/measurement/speaker-distortion-figures.js",
-      "sha256": "56d6be3b66a0edf24148d156d7409821a32cd115b180c67d5e91f3b24af9591e"
+      "sha256": "3fcdd7d1d56b366d55f76c3aea3ca2af7d9cca4dd33d629b20ba5bb4d113f498"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/assets.js",
-      "sha256": "60db3b5b44b539e284875d2ae27d6d6b9236127af4a426bbececf3ef687975df"
+      "sha256": "63fe7790ba7f9ad1a0b6e3d804a463135eaed2c37a83df8fdd71d82beacb00f9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/audio-manager.js",
-      "sha256": "c30ea0fecc7e2c703d522d48eb4f95f7f8deadf43e8c2d9f0d355326233be669"
+      "sha256": "667b85d2745ab79a9a2379cf44767d823db319696fe41794fa8eea523a3339a7"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/bridge.js",
-      "sha256": "7bf031095360377a7ee1b496110d40d7f0919ae4ba32073c879e35152afb8b55"
+      "sha256": "a1edea7fce806791f68c67a38352247d53ca44ac2e0944da4f153878af3a144b"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/documents.js",
-      "sha256": "2beba105d2f666fdcc345703d8c40cfea621882f0e222eac07ed7e74f1067637"
+      "sha256": "56d68f093276bab85f59292be7263323a271a111e748ed2ee3c4a0da31568cb8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/file-downloads.js",
-      "sha256": "8357f54a69866a97269c815f3908af867de284ede5843d08cceb0c174070cff5"
+      "sha256": "22ae6848fa5c6cee8b9531bb6ba85be77757b4b918d755e6761e4ffdd38e5db7"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/folder-import.js",
-      "sha256": "7edcc09011989830faac031bb8cf30efbb7a3c081750c19b51f4815c412e51e9"
+      "sha256": "4e207aea83c8f8e392347ecebf06360b14a39ddb55a11510d9dc208f74ba4405"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/library-filesystem.js",
-      "sha256": "da2f0e17bbe01545ce0e22f4f3d2106fe15424bb1611c5ca94e5bcc6c16f05ff"
+      "sha256": "ad3dfd00d48004a597b585996cd17e8132b91f8b37304f567763d208628c30e7"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/library-io.js",
-      "sha256": "7b3b3b81d0e369e0ad3f38c59dd59f953a96e96bb043823be912658ad114b787"
+      "sha256": "ae9e9870e3904194d23e02d04370b2c66d1e47c7ec55b41e7e17137dbe9a0b24"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/library-share.js",
+      "sha256": "006df6e3c90699b76754826005c8f78f904fcf4981edc26e01763fc3f4dd93a4"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/live-pcm.js",
+      "sha256": "2c230768a03c11274dcbaf11e0b3a3eff6adecc198bcee2199f95dbc6e036884"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/loudness-source.js",
+      "sha256": "b1049a0e86ea9f818fc32ef5955e635388f2904a346116170df8330311280438"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/loudness-tags.js",
+      "sha256": "17d3e7ed7bab9d15664e39ed07257a04b7415cff667f3625a696f5e5e906f3e0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/measurement.js",
-      "sha256": "3c1425b08bfff562f752f903b08c2ec599dd4634915d9e80439d560d621897a5"
+      "sha256": "30f78dbbe148c03c0bd23ba85fed008413d3fbaaf6a8dda240101237da936e6f"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/network-music-transport.js",
+      "sha256": "bae2204d59081b6027cdf9be7a921898f8a701280fd9419e8285766db44e1157"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/network-output.js",
+      "sha256": "90c2672ab1cc080a88499d552f0f529d757a24f29c634cce1aca228e6385a416"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/network.js",
-      "sha256": "e5b77a0248f99fa02a3f783671951470dfb42ca38327be48d7c250397263d195"
+      "sha256": "11775d54f9b11bfd1d4b0d35132a44671869136ad3ff9fe6dfe884f09c9abfc2"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/openhome.js",
+      "sha256": "b785cde79b79547c3e6ca3e7f3f6c2e305835cc9cd3ea6219ce04a7f6306e48e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/pipeline.js",
-      "sha256": "35471672e69f9d4f1c99319c33bfb5d773d8b0e337a3244f20098e956525ced1"
+      "sha256": "faec4db3c8acf0165cc2da78836673cc180a5e2e5a1ee606071eec14e805f075"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/playback-queue.js",
-      "sha256": "12d44452da00eebf130b9f69d48e3fcf0f544ec0b11afb7bdfa1bc6a99514290"
+      "sha256": "9385bbe2183064c34c33a43d6c2a4f4b42f182682f48539de669f2262ce21ea2"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/pwa-host.js",
+      "sha256": "2d940fc1892515d789fad8051ccf25a8f6aa6a5d095d0f3341402b42d4d2b23e"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/remote-effects-client.js",
+      "sha256": "625a5222ad953681f1dc539007da9066b9877ecc8dcde2ee7fd3eb390f7d6e1c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/remote-music-service.js",
-      "sha256": "cdf890e49a27b17f9ba2a15f9d91a6c9a160ca000e3edacea1831f7d7e7ec79e"
+      "sha256": "420efed716e1b2556ae823e884a898c2654d09fe697fa9ae293392b456e57f90"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/remote.js",
-      "sha256": "97fab6f19d144cde0a512e09c4a18e3c9d38a3664e8569cdfc5e8b1b18a8798c"
+      "sha256": "2b156a77d81bf845c7d41bd191d894d07127d508de1aca261598c6fe3ce28251"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/score.js",
+      "sha256": "e7d3fa39f5efe0b609019ffc8b48019d360fbca72f4ee77cffa5c31071a8dbe1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/shared-files.js",
-      "sha256": "121f9ad7039379a33b6586ddd294059fbe077d8986521160dd5c32950dd745fd"
+      "sha256": "437130cc8a307001f4bb3ce3c485ec624e11e3b8ffacad027881874a69eb4a1e"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/subsonic.js",
+      "sha256": "f34551cdc7289059b46637eac75c9406ccd96b2e98d24942828abe83a0149079"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/android/window-ui.js",
+      "sha256": "b15bbe8b4cacedeb6e45aff85fed7a7f5f455b5d6c3bc52aecf282aaa415c765"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/app-bootstrap.js",
-      "sha256": "1d23f79a862e303410936a36ed4d2d9ff44c99831da90935076db3a956a89b68"
+      "sha256": "62b487b2a9626eb0dc1c601cd7798df9958799bc4c744133b124641193010d60"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/app.js",
-      "sha256": "df3da75b2a61fd89df347d65d8f1bb8f8584e48f341c9a2a2cbd279de4767886"
+      "sha256": "88c7b1ff0c7f7605377c82428ef814d80ec28d4f4dd379045a8b66fb1937cb72"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio-manager.js",
-      "sha256": "5d15d1810b626909c89b987dedb5baea34799691338d88916a728f600be0867a"
+      "sha256": "e640a6ee19c2a62986b163056877e3eef971807a1b80980e60a686b981f1dc7c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-activation-coordinator.js",
-      "sha256": "20665ba37aa795a9703317cbfb7a247d7f8f7b7b4e68da0ed40edf3cae9a9ee6"
+      "sha256": "7fc330b35b6c823f1093c45ebc4756698f2543100ef9eb108f54da6df757b5e0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-context-manager.js",
-      "sha256": "eeafd5905394b13871843a3079318c0288382332b32184c018e48c681afd7fb8"
+      "sha256": "1457dd86627cb2f543dda8bbce6bab67461885f97486c1407c3a14061cccb7a0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-device-constants.js",
-      "sha256": "266ba98210e00efc132c64556aa80d2503955d66eddd40c0543d3d5413167b8b"
+      "sha256": "6d2507855c9774bb0e58ef01cb20932953b497c206d33778e2c70fc77995de12"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-encoder.js",
@@ -239,15 +296,15 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-io-manager.js",
-      "sha256": "c380dc61357b807143434eff5af7f66b78fcd611c2a265000088e5a57b8a0c3a"
+      "sha256": "4eab9389173bfa60e77fd87323c4d6c14c9935b146ff6d60ada1934b9ee364f0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-manager-live-midi.js",
-      "sha256": "8a9a15ab533749e5dce062e4c25001506204bd78565dd33c9560c16fb90dbac1"
+      "sha256": "8a0f1313ef226f1abb0a381f030019872e9968a92414340d0c8d14e04e6a3cdc"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-manager-sfz-runtime.js",
-      "sha256": "87c65b1a4dbc61796fb2215a07099c5d6262fc27cc145f0f757d4dddf6e78142"
+      "sha256": "e5f6aa19c2eb1c7c2789b3674538dca7ecab9d03230c9172d324edad40665de8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-manager-wasm-assets.js",
@@ -255,23 +312,27 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-mime.js",
-      "sha256": "4bf7364fc07e0948400b2cceb8c58eeece1ea81ca143e8b0cd84bac3c23086a9"
+      "sha256": "65e5377235100a5c5c8af58977f43446110cdcb7a61861d194aef7668b7305ae"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/audio-session-type-controller.js",
-      "sha256": "5499e146c8c40e8ef9b5f8a6ddd89f74956f4c4b44f5475dab0ac8a7e987f675"
+      "sha256": "456c57b85195bb972cc0b83b07e987e40d73de2c6429d6b47b5a78a5ca5a28f1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/browser-input-controller.js",
-      "sha256": "42596341b9eabdbb11b44c5af1e878778b3c3012c7e97c91abaa9786820e2c89"
+      "sha256": "cce62773c59340ecee7b22e0879a0fc7886bd34c37a5c236ac9cd8a22f97036c"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/device-channel-maps.js",
+      "sha256": "d455d171d6e32b097179ca28e92d93adfee83a52a77f82a0a3bcdc7db7c19b43"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/dsp-engine-binding.js",
-      "sha256": "e88ef453d2b3f1948e470b319207faad4d0d5cb688d131bec359be74d8df9807"
+      "sha256": "36fc48143c7c27001e8c1d7698a2fdbee45d1be103a4cb024705717cbfb1c927"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/dsp-module-warmup-worker.js",
-      "sha256": "8a852f46a50301023a8f018b02d8ebfc3fea2c0aadda51950676a2ed5d5ee5ec"
+      "sha256": "d47294311a5304196a5babddcbf570219973aa9ab57977b38624ce8f10a43fa8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/dsp-module-warmup.js",
@@ -279,15 +340,15 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/dsp-params.generated.js",
-      "sha256": "78fe260696e0f3ec6e914e7325b2ac8701eca277b3a397d07a4ff1540225ef52"
+      "sha256": "16b0b8992a5cf867c336d55fca16817c86671065b7525c0d5e92f8fb3cfcf9fc"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/dsp-pipeline-descriptor.js",
-      "sha256": "610db8259b18516fa124dcb678e3c7bc022dfb4b1d53caa887cdcc38512d15ee"
+      "sha256": "b7abe41d4ad950f91511c7abb1db43f00747616c75166d669e44645ef5001a27"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/dsp-rollout.js",
-      "sha256": "f81bf46cf5e81b7ebf800fe979174237843730b6d04358276a8186c27c722cd3"
+      "sha256": "2a355c4cee84a79c6d5eb0ba55f2428a220d9731d59fe2e8c9c7c88d9a5f0943"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/dsp-wasm-loader.js",
@@ -298,12 +359,20 @@
       "sha256": "48ff34bcb1456b75258cfd972d7f950cf8484eec872e8c2c6c23757b020329af"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/native-buffer-settings.js",
+      "sha256": "fb24de61c491efd57e2f9217f44a2c89b9bd087e45ad9e478c35c29387bf303e"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/offline-graph-descriptor.js",
-      "sha256": "cbafbe3ff93a20844e238fa4ac0af9a5756c215a67c47d1cdfd0952f5fcbaae9"
+      "sha256": "40e537c7c558706605e9f3f0b108dfa27408094b9e9705661fbcebe8b8a01784"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/offline-output-settings.js",
       "sha256": "3ba6199b53fda9e1da0e17c92eeaa6d51ac43b7bd83d18f4795599cd66cd116a"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/output-device-selection.js",
+      "sha256": "f98974cf559c33e8df40cfe4bb32d092f928b0b085a0c51abeb8fdce47c64c31"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/pipeline-processor.js",
@@ -311,7 +380,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/plugin-execution-capabilities.js",
-      "sha256": "cdf740ebbfcfcaa7478b622dc7f59884f8c540eec0a44bb28cf6de75df259e17"
+      "sha256": "21977e36f8fe850a99e849a06c04b526f314a74f48c8e8389948ab4cc952e314"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/power-diagnostics.js",
@@ -323,11 +392,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/power-policy-controller.js",
-      "sha256": "3f68353922c7a0913c5e9be82e07778cb2d2971551427df513ea44dd1e4128c1"
+      "sha256": "a5963efbcd5efeff9e565fbd185717f39683d27da40b358235c3798d57b54ac3"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/power-policy.js",
-      "sha256": "28f80833b2bdc246e1147addca676c7fa4a88c4badf487e6ae4de48277e13002"
+      "sha256": "1736e602934d43af62e5b9a1a05ecd799e8faa1748b5895336f1f712a7ff1ea9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/power-session-journal.js",
@@ -339,19 +408,19 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/power-topology.js",
-      "sha256": "bf8d1dd240cf61c0922d6302967d6dd56d893fbd1b2b7b1ca7705b82cd30a0ee"
+      "sha256": "246359862428ae8cbf616e994d8bf36a993e473333e442812e6a9a0be857bb17"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/system-audio-guard.js",
-      "sha256": "697eff35649653adccda646e1b77456a67c884110e27ce64f7ff38e9df521654"
+      "sha256": "59a0d3239ee6750294aa3b96089b42b88eef8d947263ac4cefaaf353996c7b92"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/telemetry-hub.js",
-      "sha256": "d6969de9894c9dc903639326c7f5671f8c4e8f60d8358369ef8fffa200757226"
+      "sha256": "2ae0cb53207ebbd00a1457b202a060fe371e96912d64d216bf4f2e4205661f18"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/audio/visual-sync.js",
-      "sha256": "edb58171dc1da537997c9d44e2aac76c234221332bf6209fc68b81a9decb4baf"
+      "sha256": "33b77067ca71c8d2115533c9d7d22cceea5b53b5ce5d05689bd28f8d11487694"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/bass-management/design-core.js",
@@ -378,20 +447,52 @@
       "sha256": "38d9fac75030423e364ac9919bd22954fdffdbefbf687da22d30e9860a3fd751"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/diagnostics/diagnostic-bundle.js",
+      "sha256": "dcc9f8ce9a56612ffa285982c5828c7685418b6d76288819b97f1320ae42b187"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/diagnostics/diagnostic-dialog.js",
+      "sha256": "f077d938b7984916d54406e8cae2f6fea04f35e3ff87ba51ff1797f969e94382"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/diagnostics/diagnostic-log.js",
+      "sha256": "b6c78cc791961c8c09e0cd426834841406138953a76eef867f242f1a9efbab83"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/diagnostics/diagnostic-redaction.js",
+      "sha256": "6346950d402c176f33f03fc49536759fb1de1eedc51db80fc1dde1a6bdfa9609"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/diagnostics/diagnostic-summary.js",
+      "sha256": "241f9f01375a14be923b9583d23bf71ced164fcd35acb9305d2d4ebfd67f6b2a"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron-integration.js",
-      "sha256": "e34b96f1aa4875a61dc4afb8d6ab2890652ba8990f82236ed439d98878e8f4a5"
+      "sha256": "73437f9cc7ea51e91da70f41b5f0f8eae68198c2b1005f79e2387571a464b6f8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron-watchdog.js",
       "sha256": "f57fd73233274db2431175c8ace574b841752197c849789c981b0ef5e7b15cbb"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/app-audio-picker.js",
+      "sha256": "b8f921a3457ead4c60dc01c022584d168fa27828cf34ace033e30d35d7ab1dbd"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/audio-drivers.js",
+      "sha256": "380887b58f76e39ffe7a2e5057ffbd406721057af8bd1b2ff604167c83351e25"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/audio-preference-store.js",
-      "sha256": "8c771bab70debd9d61e94710cc3efa4f222446e71f905ef66950406cf1062186"
+      "sha256": "b1828d8546fa97cc3374fc1196bf2ce7beca7aa8e4fad3206b909ac445a358a5"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/audioIntegration.js",
-      "sha256": "6269be50bf9cf251978e650f78fe178b104ae6d27621c87af67626f50254f6a8"
+      "sha256": "c21a02db6f4566580c0932914518340c4acfd0e401d5226d4b66f42311391255"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/channel-map-dialog.js",
+      "sha256": "8ebd0196591c900f5e4b0e9b4da26f20b0e423ec9533bbee478828e02dc1c385"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/config-store.js",
@@ -399,19 +500,15 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/configIntegration.js",
-      "sha256": "74037d2efd5a887a2857225cc049fca9ddbee2c7f5d0145bbc009166f28d3237"
+      "sha256": "6eaedd81213e96bc0276201e76cf1e0f8dd5423b8370b62159631fbe67fb3fa1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/menuIntegration.js",
-      "sha256": "b5a902319964f0712dfd40b5b820162637b6a94f0db4b860ef44a7866db9d928"
-    },
-    {
-      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/networkOutputIntegration.js",
-      "sha256": "49dfc5d896860a50be7c22ea9cee640a19893e2c5931e595f162f26349967c96"
+      "sha256": "a1d0e6e38658805c62f25a19cbfbc6b80f0c5b73750b16efe4a11d633d944425"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/networkOutputPicker.js",
-      "sha256": "ede303440b2ea5b647a32564d34aef251f693c51905ae3672f6009f8bab98911"
+      "sha256": "78f89d255407d1e9754bd8a7fb2e478f69cdd70fe5f3b930de24081fb2179e62"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/power-config-store.js",
@@ -419,15 +516,15 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/presetIntegration.js",
-      "sha256": "e51857374289bac292ea4d224b3d9069e2c3417261d5fb38e9b576b409da1ea8"
+      "sha256": "d51b1a59f775cd8055ae423eef23e63eb73f68285361da906aeca16a8b3dabf3"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/electron/webSettingsStorage.js",
-      "sha256": "9e23c132bfd83cedd3aedb2625b81b9a0e4ae645d816475bb669073a54521ab7"
+      "sha256": "fad8123c28ff178c3207737f310910240537e6d4c3013ea4270d58659f8b7afe"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/fir-crossover/design-core.js",
-      "sha256": "905daa0eeb4e9dffa0e8464d036263de9cb439b5c1d71d22b1e0030916990242"
+      "sha256": "e7bccd362859aa36ef512faf517c2d936da3fab226e0dc4c48ca78610573df5d"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/fir-crossover/design-worker.js",
@@ -474,6 +571,66 @@
       "sha256": "6040a0f5af9e2ea2a8455694725cc8a7de0f7fb9e6a711947a596d08fd82ad71"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/audio-engine.js",
+      "sha256": "530a08d398fe59e40e2dab73a9ebf98a4bab9937cb8573ad259ded9ecee31fe0"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/audio-manager.js",
+      "sha256": "02abdd8b77b4ed17475888f37f150ff22a0794c8f68ebb113e31a5d92fa868bd"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/audio-session.js",
+      "sha256": "4159cdb4cb2ca6cf0f4577335351dd15781a8c7fb4ca81c4468c2b1db282d9e9"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/bridge.js",
+      "sha256": "b1de2ddcec8708d19cf54f87b7902edacb805074b085c51d4ef6fa818434d9c6"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/browser-downloads.js",
+      "sha256": "f5a4a88864eae4e985974e79204a95ba2fbab58345428fa64f22f1bbfc8196b3"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/documents.js",
+      "sha256": "e8e658f0cb9f52b8cc0b5a7937aeda022b1794c87464f33e3b0e96252d39dea7"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/measurement.js",
+      "sha256": "265fb793691308eadb4dc279b729941fc7dfe87d40a194d0a1bbc00e39f17d90"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/network-music-transport.js",
+      "sha256": "c8b3296c3f0c73af3a9a5b9c1a028b00f8f0aa0eb36b0c5ea65882b2b13793e2"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/network-output.js",
+      "sha256": "41a104a91f16dc91b8a3c8816f86d1e89ade6d1d1867b6dbd4e77cacef1425c7"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/openhome.js",
+      "sha256": "f2a40123fcbb84c1f8b59cf589501af4be1fb870e50850399c09773521cf51c0"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/plugin-host.js",
+      "sha256": "456077c6e6b09234fc741ab1f3ecf9b42564b40b110dc07627328cf904522e6f"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/pwa-gateway.js",
+      "sha256": "984d90b03844ff3968802af4ea9bfe724b825453039fd19e75edf99a281868db"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/remote-effects.js",
+      "sha256": "2fff609d4ce62bdf47c817f187c11f2e7df5f92891779f1bda970b1718b206f6"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/remote-player.js",
+      "sha256": "c4c7c3b67058c524c6d021a7a607a1b2d0f7d7846b6fb63527bfd6a1f0fcd8a3"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ios/shared-library.js",
+      "sha256": "b092223ff33df4a016026a932e7113c581b96d4c6056bd2641f3c095b87c9c2b"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ir-library/audio-header-metadata.js",
       "sha256": "9658f0c9b30cf6c1bcb709d0574a7c22027c39029902dd2eeec50d0592900528"
     },
@@ -491,7 +648,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ir-library/ir-asset-payload.js",
-      "sha256": "34cbab2b65ec651b5f36eb11bbc9f42d9fc78a2fd09753f6b182066894497fe5"
+      "sha256": "d71899f1456e1c13e3e192f36a0d16cfdda609b73b261ff3de73820c22a25830"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ir-library/ir-library-factory.js",
@@ -519,7 +676,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ir-library/ir-plugin-contract.js",
-      "sha256": "e890f8d346faf1a25c8d0178dc52d2bb66d6b84e226a129f9409387d95c7857d"
+      "sha256": "c7d1aa3bc60e5f7fde7cf8c7d85295d2b616f7153c304a024e6cf25d37a686a1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ir-library/ir-preparation-worker-client.js",
@@ -546,16 +703,20 @@
       "sha256": "9e2bd0c5dcf340e74481e5928bb840d9f4a9f6404cb2861a8ca7e654b6f61f3d"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ir-library/room-tuning-ir.js",
+      "sha256": "b440c9a423a74290777256a6bcbe54d4ca0f7c48c36c9a5efdfe717ff034219c"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ir-library/service.js",
-      "sha256": "b41d4b7ff13c8513a8443077129c61c8ed1f7428afdee0d4ad76450a8ee98df5"
+      "sha256": "1e16b1704e72a63100e1abd1cf858a0c7df08d830149ad19e37a21b38a5885ec"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/language-options.js",
-      "sha256": "ff27647dc364dcd20036a05fd6518fd5da19eb03ba8b985958d599bcf801cf77"
+      "sha256": "5be2d5c1db7116980616f4b389b3a69892156ae184b9549c34227186558eda1f"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/library/metadata/lyrics.js",
-      "sha256": "292745a83700c960e453d4c164b9658783d885a6058aefe32a0ff3f4def058db"
+      "sha256": "273f171f4878818339e460dc3e635ea34a300b642ce34bf9b870f4b93fae0fe2"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/library/metadata/text-encoding.js",
@@ -563,7 +724,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/measurement-store/client.js",
-      "sha256": "984e87c9b4b2947b09a33c0da6247a460f10200f5492c274498edbc964a6283d"
+      "sha256": "9aab5145ee0b182a6f4b415df9f41b9db1d9a54d516750b5a4a7f7dc2d34bafb"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/app-targets.js",
@@ -575,7 +736,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/device-settings.js",
-      "sha256": "0920429b4abe9cb1101df40189fa60a087b7cc8efb029e1ed7ec778d44a6ef7a"
+      "sha256": "51a6627223ebfc10c43067239b4c5a3f8a19e054b06732d6b085f25d94cf4956"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/event-list.js",
@@ -583,7 +744,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/live-input.js",
-      "sha256": "707b78af993af172f156123bf9c1b67cbd96969371952591ec28c17f1502ac2f"
+      "sha256": "67398873af2373f4535122584ed1a88017d11428a53c41be626c960e31ba180c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/local-input-sources.js",
@@ -591,7 +752,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/lyrics-timeline.js",
-      "sha256": "d91b7c08d39a42cfb0bf3889473f2c6c171290aecacd27d1264722b4d5be81ce"
+      "sha256": "577020f472e59de1e9d066738a8df8c46d6e406d456e05da84df0143d2a42e19"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/mcu-protocol.js",
@@ -599,7 +760,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/midi-controller-manager.js",
-      "sha256": "d7c55f5ac721ed632c269f30ab89fdf6c10d4ab066d23243d8eb5e94e1cc15de"
+      "sha256": "68b795889efd063992c45efa4d49d84c36c379b482f1baee7208efbf72fc68d0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/midi-file-output.js",
@@ -607,7 +768,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/midi-mapping-dialog.js",
-      "sha256": "3ce89a827a74374dcc26c34053459ba01b3ad5f17cee4e600fa909ba8bf43f9a"
+      "sha256": "fdcb7f3d1ee30158507d0a2208903ed64bd8542c28ef726cdbde65199d457e60"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/midi-mapping-engine.js",
@@ -627,7 +788,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/smf-scheduler.js",
-      "sha256": "bf9dd6c0b458ece68185c6e66359b13b02f8a513889cd70cebac2cf4d0c45cf5"
+      "sha256": "72d7a911937c90589f7183e850fc58f9049f8e400b59758fe9737c39509c6c64"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/smf-timeline.js",
@@ -642,12 +803,64 @@
       "sha256": "7583ef51a7fe3605c79f289e0c9bc7afe23215b322145f2d1ef170ada89113bd"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/midi/xf.js",
+      "sha256": "99d58ac6760ffd4942a74d8df2e790dc5f6cc613fdd4ae4e803343d2a3cf2c12"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/mobile/host.js",
+      "sha256": "6ea0c90d0a26c38df00f122bcd698d1749aac861972a353881cc936e35647771"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/app-audio-input.js",
+      "sha256": "88684ad4971ed8a8bd4689cbb866dfebf1aabba0ca8c1ccdd18fbb0d562dc599"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/audio-manager.js",
+      "sha256": "539329e6c18359a4bc238845cf3bf656a49f2f5da13f46e8656a1161451cf88a"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/engine-connection.js",
+      "sha256": "951ba4d5ccb4dfe2942ea5856917ae834b5b80f9a9d52ac835e9de2f19ca69ef"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/engine-endpoint.js",
+      "sha256": "8f57c7615f495611fa641fbb49216cd85b37e02542e93e9e1f113f0a2f055004"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/feed-worklet.js",
+      "sha256": "bdcb447d2d0509ea92d8d93e3d138ad59729c6ffdd65ccf16f4404cbcbee871c"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/file-playback.js",
+      "sha256": "969a997213af689f09b7e714e1d25b61da219a707febf6d558c2008efae7381f"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/graph-capacity.generated.js",
+      "sha256": "ba64c166a6d621746663d6f747c614860c2ba59c11b1e0b8e006f16e4c79f85c"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/input-adapter.js",
+      "sha256": "d783f887021eb5b93178065946b0fdbf46dd54be7bf780c351ffc8dcd454091f"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/instrument-transport.js",
+      "sha256": "1048ca028b30eeadc4bdb11171231765cfcb2bbf1d06480c9b390a9935338eb7"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/offline-engine.js",
+      "sha256": "c7d58d9b4e8199f695f47cb3df2f73ca20b53c7310084942045ba3cdbd874214"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/native/plugin-host-formats.js",
+      "sha256": "834ca0f1016d757f1346f95e658480c2a6ab034bf95bdd2ef95e3fd40e85d438"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/plugin-manager.js",
-      "sha256": "c558df2ecdf46854b18f1ec39ad14f3791d335dc22d13ec18fe84ddec360b951"
+      "sha256": "253d42566e19accd6fecbb3e5be7ee013aca2304c768dc5b59e4ce42f03534b0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/plugin-support-scripts.js",
-      "sha256": "c6946f19497d6bfe0859107c25b3f9d39af920f7785cbda972224a5f89f6da5f"
+      "sha256": "01465723af2bb838c99b66fcbf1435c7478215e103f282c615a074ecf0cafd86"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/preset-manager.js",
@@ -655,19 +868,19 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/effect-describe.js",
-      "sha256": "e082b0457b6f4119ec6152dabaff5b18a9cdb93b5a92d61e6b74cabba0f0106f"
+      "sha256": "cbd2bc7f586d00cfe5094a4ee2b8306219a83abda07cfc37cba59ce99f68ceac"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/integrated-remote-effects.js",
-      "sha256": "317d35068f6d7561ad4a7e12b41ff809275a0f1d4e7491931dcb21cbc6ab03c5"
+      "sha256": "b715446145c7723aa83a75907f239e9ce0e91936ecd39ee79a79e75845700a33"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/legacy-sync-engine.js",
-      "sha256": "12928658e0af92f1cde8bfc98b6947c30b5fad0e792fb122b92178b9f5ea3837"
+      "sha256": "8cabcecb4c6070006de41955392c2111c448c8ba9beb125956032ce4918972f1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/parameter-hints.js",
-      "sha256": "a4a7144cc5797b384739ed89f8fc954649b27ea0806e5f36488f9a10d8328d01"
+      "sha256": "533d5550f3e836cae0ae03ac9a6dc2099ed6df863e62bd5c5c1814d5000a8fe9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/pipeline-apply.js",
@@ -679,23 +892,23 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/remote-client.js",
-      "sha256": "a980a0c5b11a7aa877177824577745cfc3b77fe2b045f40d3f91a7f1e0562b49"
+      "sha256": "8ba55d438e36c828debbd2afb3ee1d97e92937963cd065e59a05c1dd4ec05c9f"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/remote-control-button.js",
-      "sha256": "7b405929511aac4cefc5e79de2755825169f86e177e26fdd3699f09536d135fa"
+      "sha256": "1d95d61b370deb0b89c776ab323e11dbd968708d411a9cf7bd77e8c7978e7e4a"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/remote-control-dialog.js",
-      "sha256": "2ba4300e777b0f2005f27b591217c7901a936374ff5df0af4896f186f682159c"
+      "sha256": "0f1fb26875fd405380b9329c7b894656efb229ef352554c4dbe6f2d4f5ae9f17"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/remote-control-settings.js",
-      "sha256": "c80293b117b52f2ebfdfd2d55251311c0b730279fa629dfbe0bc3a78be0e576e"
+      "sha256": "323abacdcc9fb153c55f11551744c55f3281e4065cf48ca6639f105a8129a09e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/remote-control.js",
-      "sha256": "140100e634213aa3ec002f0178f2970d6a9e691e4e84acec985934e7d7e2c693"
+      "sha256": "bf76f4ad6e6ae49f63692026728c1306bdc5c7fbb40232961fde8344a1363fb1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/remote/remote-frame-transport.js",
@@ -751,7 +964,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sf2/ogg-vorbis.js",
-      "sha256": "0cc44bb2e0499b304769751a5196c48de1900cbbe1a1e6b71cf05d4b6bfcbe57"
+      "sha256": "a0d9cdeb2e17bf2014faa953fe0135ff90c2e56998cd9cb39ff8c246f16e4be9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sf2/parser.js",
@@ -763,7 +976,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sf2/source.js",
-      "sha256": "0994e7b65f911c88eedaf3e96c190b3ce6dabadf2cde520a541de376588811d0"
+      "sha256": "c737a0e1a6507c495244e2b203e175f309be48f151cfbd1f13f287f27ad42db6"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/asset.js",
@@ -807,7 +1020,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/limits.js",
-      "sha256": "0486472041c55817ab2538ff9ed4a9facc712e51c0fe929df4f7a73c6bacd4a2"
+      "sha256": "7a9e7b826dc306bf52467043d13149a7e4192877c263484548e2fcfe88033dc7"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/md5.js",
@@ -823,7 +1036,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/native-service.js",
-      "sha256": "ab3d523855b662062077e3736841b833fcfb23015175b736a80570cc9f564398"
+      "sha256": "383de0c2496f25fad3d293d9b5462debbbed6bbcc15f65a200250b7c7a08937a"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/oscillator-source.js",
@@ -859,15 +1072,19 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/sample-page-provider.js",
-      "sha256": "6e5ecd0391358306a079f1424d00ed93681cf0496ed22620f25a42f5938409b2"
+      "sha256": "25a29f9cd042f17b54f8cb62e82ce90fe69f0f0129c75eb41fb82d0139dbc854"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/sample-reader.js",
       "sha256": "d444b607d9c7537c6225d0bcdfd40e04110f93be9928b44f9ad64f2defb5bb45"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/sample-stream-supply.js",
+      "sha256": "58290631918274c808dc138732cc7b55e9cd00dcf41013b357cf3f8a5102dd6d"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/sample-stream-worker.js",
-      "sha256": "2bb9fce43778d8c32802cc6b0beed3153ceaac2892b60be8f7825440ae7a4c27"
+      "sha256": "035ae8aa413bfb32758c994194cfbdeb14d50ee5c3b9f3f1c7b14b4b1d67dd38"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/sample-stream.js",
@@ -895,7 +1112,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/service.js",
-      "sha256": "0727b3fb4bb33af356dfe75de3a748c16ab80e2a0aa5f2efe5d8ef486d7fcfb7"
+      "sha256": "c06fb616721d22d50c6a61c98d13158587647d9503b1d8f3737ae5a676a44b5b"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/sfz/source.js",
@@ -910,6 +1127,34 @@
       "sha256": "f5f062c51b6fca724f80a02decf460fb7e4b5da69f4e72eb12ecdce6bd14f544"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/speaker-virtualizer/config.js",
+      "sha256": "a8ab3e0fb817c1145d0dbea6a917056a6833640ad0130d18accbf95112187860"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/speaker-virtualizer/design-core.js",
+      "sha256": "011d64b498d738955d7dad48f5c2936057539a9e3b054cc532dc64e4389a1044"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/speaker-virtualizer/design-worker.js",
+      "sha256": "9c6c822d6617aae58e0f8fb2e99b9e868bb9b9e6e4cbf5a02f532967ec6862f1"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/speaker-virtualizer/designer.js",
+      "sha256": "bdbc9a03307e9a7009ae708d407fe94f71b9aae4bb2c9601a164b12a089f8401"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/speaker-virtualizer/hrir-data.generated.js",
+      "sha256": "32a39e16e288b73ae841442933fc8fe059b43ef9368706e0b61205ecbd55d1c6"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/speaker-virtualizer/hrir-multichannel-data.generated.js",
+      "sha256": "247a0e7b477b02373c13a8ec4f995b0f27c5b09ba08eeaf3049e55415bdf2eff"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/speaker-virtualizer/layouts.js",
+      "sha256": "7272dc0bd66c981dfb3cc41bde35291c252acc2127a59502b3f29aea6785b0e5"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/startup.js",
       "sha256": "311f19ae75eb1bfd7fc4518c5aac7ba8fc9067502a2c899b769c337d8d8f835e"
     },
@@ -919,11 +1164,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui-manager.js",
-      "sha256": "323d7d7b6b42180ec1b4036cf05f15d36644a1ef6e008fec6debb02c97b95fde"
+      "sha256": "156d3920208f2fe3f0480a876b6542f352a2a920b5f63e0c3c2415ad82b631aa"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/asset-library-browser.js",
-      "sha256": "2179587f771479cc1829408a4cd0803c0c0c2559625052f4f64155e408982e5a"
+      "sha256": "6d1dd6728b5d4158f62793d01af8acf87aa612f78dd641237f4576afbf514a83"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/brand-animation.js",
@@ -931,23 +1176,27 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/double-blind-test/pipeline-availability.js",
-      "sha256": "0aa39f27ed66d000aec16bd1f1efe90f087497860fac8363628b4adde0cc08f8"
+      "sha256": "f3c2429b997c818f515b4b3b56239ca355dff4dcc3b3ecfbf04dac0ab7687d32"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/dpad-navigation.js",
+      "sha256": "c88a753a1174b5c206d7d691a3ccaac75b81b73d6e06d02141c8bae7b8cc75fc"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/layout-mode-manager.js",
-      "sha256": "55206f5000333a6ba3164862613b6c7c60ab51fd270a31115a2dd85de9e2eeb0"
+      "sha256": "edb21eef07ad6682e9aa8802a95b15b94ba02c4df763d4c0c1c870a192a5ef2b"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/mobile-menu.js",
-      "sha256": "53b91c3a3f88965d4f269a40b1b96d8074c1bcd881da71a74709ace97a2a0808"
+      "sha256": "b00c7479c21e2e827a76247214ffef8707b37a66209dadf2bded585d556bed57"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/mobile-nav.js",
-      "sha256": "bbf489a99f737e8066ef2ac619fa966b05d05beb888e3881fef51919012ef07c"
+      "sha256": "4d03f5dd3affa8fa33e25aff80b6a202ee2a1ad7bf8829d3a8c36345b9139836"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/mobile-number-keypad.js",
-      "sha256": "0378be7603408763f0dffec84ad6508af93ba689e3e66d84063c888d9ab26e63"
+      "sha256": "2e48a0fbe02c77e1c0868b645d5d15a64fae6799f65a287bb351969bdf4273c8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/motion.js",
@@ -955,7 +1204,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/onboarding-tour.js",
-      "sha256": "f027871242ee2bdd5ccd9a245beb6c0420f41d9f14c0f3c2637ed43fc71d64b9"
+      "sha256": "a118206fdcd87b335b6718f42cbb8cc2767ff497f834020381559c457e472d99"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline-manager.js",
@@ -963,7 +1212,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/clipboard-manager.js",
-      "sha256": "c04173447543356d6c68114d1e6d7f1e4fc94732c053a34bda023dcbc31066b0"
+      "sha256": "636c108e5ecd8e338dcb6d295b7038aef77b17d060a46143b55575a5e5815793"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/external-asset-info.js",
@@ -971,7 +1220,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/history-manager.js",
-      "sha256": "2c937b81e37fcb06570c3f94492e3f52ab0d6e82e2e319a61b6be11ffead42b9"
+      "sha256": "3989917d7d0fec86bd64d267eee4299a8fd66f07fe6c017cf4fa749b9300f7cb"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/keyboard-shortcut-handler.js",
@@ -991,19 +1240,19 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/pipeline-core.js",
-      "sha256": "f49b59f9129bde056d2833b60efafb247147c1bfa63eebc25a85ef2fd0728cce"
+      "sha256": "f512a3bf79f8a2b9bd4314d312d86f015c5e773f61b7571c462e79b808ee1f70"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/pipeline-item-builder.js",
-      "sha256": "d85d48f10f4f8d7b5f455020e23417022c818f1050bf20c17976a0424d1bd199"
+      "sha256": "379eb171cd41325779db7a60bbbb45b1bb37c87d9fcd88a866ca3405b73dc2d2"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/pipeline-routing-dialog.js",
-      "sha256": "82a901d15e225a99cd891e996606c927c5adcd4992aa710f9930ddf14d11bd2c"
+      "sha256": "bccb209bb0f0f225326e203fe2e2d3251d2831b2b324c6e3bebedb4b9cece9f9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/pipeline-section-handler.js",
-      "sha256": "a87463b47f26727f22e239da231d1a5e5b8ba8917842e512f9ec16cc2aef6bc3"
+      "sha256": "67b87b4c19b16605213b1ad6a7ed7d336c1c68fe1a07930a445520111a953a48"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/pipeline-selection-manager.js",
@@ -1015,7 +1264,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/plugin-preset-dialog.js",
-      "sha256": "5f0cca63d415b984a9798808c1ec4ede95c7c2765448dcef3eeb4475b48ced82"
+      "sha256": "dd13d70db3b4d7579414d2e38e1f7820db42a6e59f14a422b7fee0806650ce5f"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/plugin-preset-store.js",
@@ -1023,39 +1272,43 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/preset-manager.js",
-      "sha256": "2495204fb8ac8af2234dee1d9bdc5c7d15d402b784eb79b07da80ad44f509019"
+      "sha256": "071fed886af7dd2c77c5f05334aa7412957f0de79685efd30901a6155f162c71"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/ui-event-handler.js",
-      "sha256": "2a42fc72fb48f73d03a9df01540aaeba4829fb1cf97e55325632ddf83c002344"
+      "sha256": "5f18a06b7c0871c9b894107612c3937643dfef6564ac992b6f3cab62e4c89016"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/pipeline/wasm-execution-notice.js",
-      "sha256": "4c4a6369ca0d260bbf604bbad9d038e6d1cf589689754531612a68226b6d8e52"
+      "sha256": "e66a130f90a88681ad74eb8e1fbfb45e1ab608960049b593249f236b12144a3e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/playback-selection-router.js",
       "sha256": "28e648f8591092880002d8e8f61eadcbe7e28634d7b90b049de179f8716bb77c"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/plugin-host-settings-dialog.js",
+      "sha256": "2faa0536b28fd93073b0e77d53ab30500b066057345412c016e94e348ba4fddd"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/plugin-list-manager.js",
-      "sha256": "03dca8e43aa2d535e59f446241604e573f38cfde439b7a44014f1a0529ddece6"
+      "sha256": "6c1687a03b23f56086c499700d97517d3673bc8757d33a1bd1d74f5182fdda0a"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/plugin-list/collapse-manager.js",
-      "sha256": "b5927623728f2e0b1212911c89da18ad965254069d7e24113cdfed12a7717cde"
+      "sha256": "45bd418143d1c1a682f0320b61f1a81aab8c0e43c5564a25f9d83ca48821ac4c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/plugin-list/drag-drop-manager.js",
-      "sha256": "94ec917c066fc1e784d78c61e86981e3838ce2a990e7385345e06609959e9cc3"
+      "sha256": "e67ea161f0f512cdde00276b60837cf8f20ec276a6bc22bcdb7d340f5321a75e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/plugin-list/preset-manager.js",
-      "sha256": "baf99c468c3debb25b55ce7d78b1b56ea129304291221040e80e8c4e999e8b36"
+      "sha256": "8f468afd124ff92f4cfdbc70f10b7e16806caa108eb6d93a6ecd3457dec1cfa7"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/plugin-list/search-manager.js",
-      "sha256": "e1087ffe3cefb30fdedf2afcdf1c0619bdf4f667453915d3792182326f9b09ab"
+      "sha256": "fe13acdc94741640f5756a1439f3a4c6dfb4339860d33d8959f3a9274820f862"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/power-state-view.js",
@@ -1067,19 +1320,19 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/range-precision-controller.js",
-      "sha256": "c25c9161f3b400f36d50b55c1bd923be2d90e2ed37311f4ecbb226b8852ebb8d"
+      "sha256": "ad67a8782b6326e0ddab64227db633ce9acd1fbee0468b273359d29e848d0293"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/standard-select.js",
-      "sha256": "af00f03aa61e4844a8d0ae22643c7fcd2493b3d99faa101f3e412014cedb0f61"
+      "sha256": "f47eccbead6ada199d8d194a50b92b3a0a3a5e4a61198ef665c67f2ff978a70f"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/state-manager.js",
-      "sha256": "f92af37e7961084f7ecf40ad56673a2f24b077db22ee2bd97bbf1ed82a9a7e8d"
+      "sha256": "f2ac89029717f70b55741043e9bfd81fddd5a3f3f16f159a40f326de87982031"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/visualizer-shared.js",
-      "sha256": "b982f636302a6775c0285c7791d1f9d078201ffe3ed597f16c1a35c28a9cb9b6"
+      "sha256": "dc08676a87d74aa7f232f19753c3cd40946d9d54f1870e7e30269f76584b6951"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/ui/web-cue-source-resolver.js",
@@ -1091,23 +1344,23 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/user-data-backup/adapters.js",
-      "sha256": "f887441f3a82640675858fd37ab27e3123fee74b6a06e3c7f81cfab004c28178"
+      "sha256": "b9087ea5b289e20430875bde24825114d9bb59cf5e2e67a8f169eac4e2e08dcb"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/user-data-backup/archive.js",
-      "sha256": "0831f57bf8d3315dd825354497ca6ed7e22f07b5e581d62ff58fdfd38389029e"
+      "sha256": "4842a908db752d34941039d1f023ea03d9b06e175e0e9635ab5faaa43da618a0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/user-data-backup/dialog.js",
-      "sha256": "46d4e265d822cce99d18253f8b04905c57193e3366c4dafbebfcc7da5e25e051"
+      "sha256": "d21a74d6b7488b4745c42504bbb43644af485ec28b34f663549ea784dde91287"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/user-data-backup/portable.js",
-      "sha256": "02441ef185c25981fba0d1532a203de4d607191613c78baa87b18a8f6252d972"
+      "sha256": "b57179c9485e4788b1f693309bb655ab4b12625d4b4d5d17dcfec167621ebeb1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/user-data-backup/service.js",
-      "sha256": "67257a0f4e6dd18b5c90e0eac3a6455eba2b40ea3717ab4dae064804ab8c4666"
+      "sha256": "e51497c451829f9cc0f602b86582528d4a2ae508811caee340f7c8d879c2243e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/app-stylesheets.js",
@@ -1119,11 +1372,15 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/clipboard-utils.js",
-      "sha256": "f8b07b655e30891d4fba1e7775b9ae9c0847eda6e9d5bf3371a9a790f743613e"
+      "sha256": "34d087ec753ced2996e7de59c3dac77728f857196ecea2ed93142f359a646296"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/escape-html.js",
       "sha256": "ff68e2081e79fb1c4ef3c2b58830a499a196e3cf60976b52391f346adacd18d9"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/forward-abort.js",
+      "sha256": "0e6b13a47b02bb27addd9aabc951b0f053e8e0bdefed7dce3d0f31569c9502a9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/analysis-worker.js",
@@ -1134,8 +1391,12 @@
       "sha256": "7effe73625e35954420239bfbf6e24ec564f5d92a625c7f3f664d918b8cdb332"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/clock-drift.js",
+      "sha256": "e75135f55f64e91aceeb31618d529fc32c158558b8f91dd27f22487d7d86b874"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/ess.js",
-      "sha256": "c2e0028c751926a9834db7a8a98e32b6f9850026a6afe5dcf8ae922f9d07cbea"
+      "sha256": "60dd109b66aee8ca69092f5146ba2b66239b5cd959e499eca1569b014586b8e9"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/fft.js",
@@ -1144,6 +1405,10 @@
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/interface-calibration.js",
       "sha256": "8a3af87dad0bdb476ec54d068f721c654c0c554a4ba017677efb604b6a49eabc"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/minimum-phase.js",
+      "sha256": "ce666e1cbe2aefe20c0c43504ea640fe1c9416b1e5f946f7c3a76eac34435884"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/onset.js",
@@ -1155,11 +1420,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/resample.js",
-      "sha256": "a9728a4b2d3d31ccb4a047567894456455723db2db6a03e083dbd3364535abba"
+      "sha256": "1ccf094b98e02610cd07f9ae467b9bd9d25d543b122a7e13737e996597454021"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/segment-lag.js",
-      "sha256": "a07450f836098d203d5525c6f3e522180bfabc134854eb3302641fdd4f1b4e6f"
+      "sha256": "538bce7d64d662ac113f762800a644f7613e47ea9a79d4e5947738631899ed50"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/smoothing.js",
@@ -1195,7 +1460,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/speaker-distortion/preprocess.js",
-      "sha256": "37552b8e1c23f6786d37d1d2c515e3cafe930f36e9418b8e898c0aae58b4b88c"
+      "sha256": "9caba568a3e96b1c404bb7e033986f6a0a554a44a3db91102edeaf232671bdc7"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/measurement-dsp/speaker-distortion/signals.js",
@@ -1211,11 +1476,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/pipeline-state-codec.js",
-      "sha256": "a8b814047b4fa36a5ec5e168f8692073444e6e7442576dc7171dc383d1a6eff3"
+      "sha256": "2484961c15a6443d41e214341db7a1793d3695d78bf193cc1ab052ad624d7424"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/serialization-utils.js",
-      "sha256": "655206a02012edea244e5390ed1e69fade296b96f0e523c92e8adb631251b84f"
+      "sha256": "50d5e1c70bfeedfe771b9194894be70e27e939391a21fc3909d53b4ab67cab3c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/utils/space-key-guard.js",
@@ -1230,8 +1495,40 @@
       "sha256": "7f839b2d4688b845c105ebf5d2f9803075f91ea0fe72bdaac176c3a04dd3d2c1"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-chroma.js",
+      "sha256": "7f10dbe0e76ff2320405dc47ec20134c6639d5f37eeb9c1a909de9cbe75893b2"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-display.js",
+      "sha256": "4e7648291980c6b3689ff0c38617988d31b31745ff902dcb86ae52bf05511bd4"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-feeds.js",
+      "sha256": "b836c0b411421122e8abfa288202dde8ce1490b7835a9143343f5ba9af54310d"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-field.js",
+      "sha256": "8d7fe0c42849a802429f928243d73fec3cef41d763631dc8280c91e2c966aa39"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-math.js",
+      "sha256": "a15de95a17e61995d9d4c32adda38b86f10e83d4ab914a5df251ebf785634d49"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-rhythm.js",
+      "sha256": "c0b4a2de7423e6fb79caf84cdbc9c3cb449104bc8345e02e7043b7dc41704111"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-tonnetz.js",
+      "sha256": "daed9f1447e5141c492a9a1f7a0987ce7cbaab055eea2e824c8d1b4876281790"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-3d-types.js",
+      "sha256": "0e162e823823e49485f5d55c9d6b0a41b1a4be89293cb7662be5b08045d43189"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-analyzer-display.js",
-      "sha256": "f7bc03187868becabe093531617c2e529a1fbf999c2f9dc78c74b55d71eb6b3b"
+      "sha256": "1b21ad407147a50b9dfd6ddcb5570865aa39ee450e4af4dd176cd4f2e2a8b12a"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-ballistics.js",
@@ -1243,15 +1540,15 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-drums-renderer.js",
-      "sha256": "e55aee97d60f651a4d2803997b122a470cecb8258df6990eb7ffa7d032517f0c"
+      "sha256": "11183898ca37bd357b285e6b0bf194fd7f51094e4480861045789176632f5239"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-drums.js",
-      "sha256": "e991704ee7ffc9116268a440c9da6da7f9c79dfc9e50947e1659541c3b930d2a"
+      "sha256": "014afc34b2642c07cac3e9a00da2d8a8a7149ea315bccb9677200cf3532f97e1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-editor.js",
-      "sha256": "cdf096ff94a414b6be9b2ddaec2449f9af87914a3b950f7531db67da9e8ddea3"
+      "sha256": "61be44df99b89c2b212ba4cb9391360278f51c7417e284cf1c5ee22f049bdd5e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-effects.js",
@@ -1259,11 +1556,19 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-feed.js",
-      "sha256": "636ffc86840d448c44a283cfe187d808fb4515d1767a21dfa72c6c8afde27e97"
+      "sha256": "7fac51821f46bacf3787cbe5711b089775d82bdea6a92c70ef1e991f613d184c"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-gl-parts.js",
+      "sha256": "5c0492c35e1eb9d1a73a848a933511bc7b051ee1deed272bcf48c3a1d571b2f5"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-gl.js",
+      "sha256": "34711cf8107f24b85ebc21f05a8feaa72f9b331405c13da9429b0f08448e6ec0"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-guitar.js",
-      "sha256": "4e9d1331e505835e6bd18e6a42cc2e6406d81bdc7fb8afb7d53357c07195ffdd"
+      "sha256": "6dcfd7381cde44fe6351b1fd08013b8afde89b92b4bff6833a713a93b147ef4a"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-hdr.js",
@@ -1274,8 +1579,12 @@
       "sha256": "8396b05e56e3718af7d746d3c402063d8544143ab9981f432beb463da82e636f"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-live-staff.js",
+      "sha256": "06a8105f44f959a5585f5c5b1d7b511f7dca78ec898dd1893b8a0d1a99df3098"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-lyrics.js",
-      "sha256": "6474ede2714faca4c1189a7e4ebd9d803d4ad6b3e89a990b76bf096c7b81ac69"
+      "sha256": "53d4ce66e5122e5076e6d1ffb97490c10cf6bdb6b536b8586c98341b63ecc027"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-midi-event-list.js",
@@ -1287,11 +1596,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-midi.js",
-      "sha256": "41471da6c612875d8f91655eb7c8f56bf0aed0f3b070922b2902494728e1b1e5"
+      "sha256": "364c616d61ee09a43cfea84322cb9dab3835ea5556efec61b020f36f91e303f2"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-model.js",
-      "sha256": "9ab436ba1d32fa20a816b050e688b51d7090598d6e0ea0be57ca09dba84a194e"
+      "sha256": "0847c688cd84a96128bc5b294fba3c6eb56ec935af429c7b4f9a733c2c422ae4"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-note-text.js",
@@ -1311,7 +1620,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-renderer.js",
-      "sha256": "1842c279cf3458cbcd487d8361a9da82c88a41fadd7d96e3ad5f3200159bc2fd"
+      "sha256": "d202a3091cd984e77f48ad0413ece979bb3db2dd893eabce3628d518b46a86e8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-seek-bar.js",
@@ -1319,15 +1628,15 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-sources.js",
-      "sha256": "e9a1643f587c12d1796522de6a5463801c3cb9545cc9fd4e0db63f808c0f3874"
+      "sha256": "a80f6fe913708c4a79c59c1ed436834b0fcacb1d055011dc138dd28a65e02eae"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-text.js",
-      "sha256": "29c82c15ed2392ce9c6bdd469cfd4c7fe51ae5c6aa421b81f8cc87898265271c"
+      "sha256": "302a574272fd0818033933ea7b5285869658a9f3e6667b7a0b96d267a7fe3812"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-view.js",
-      "sha256": "714e88cfe8f4f2fe2c38d9c698ddf69d6209b0305deb2c2f07294f0f6da2917e"
+      "sha256": "d86c17f8933fe42fc4806d0ce0a899959373753ecae6f0e46b42fff139b5972c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/web-update-manager.js",
@@ -1335,7 +1644,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/analog_meter.js",
-      "sha256": "3dbcdd7ee88bbbfd3289d0db2b8c23ed2f26001bb495e0ebf52e1686cb80c2d7"
+      "sha256": "c3265fe6c2588eec6cbbc2f320a274573106bcfb08a489ab42362c3e6401b8ca"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/chroma_spiral.js",
@@ -1347,7 +1656,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/note_spectrogram.js",
-      "sha256": "53620171778a3cc6551f966baf75522e2a6b5822b3c7b6dec2da556d8bc4187a"
+      "sha256": "f3867eae4948b981dd3fb4fcffa89e622b2a43d326c54dd91a09585cba799792"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/oscilloscope.js",
@@ -1359,7 +1668,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/rhythm_analyzer.js",
-      "sha256": "d7e1893df22a992ab8fcdda960b9f478180fbc94277890163160e7ab2ac72da9"
+      "sha256": "31a5015e4a9509db7e9b95a7348ec9df3bac737bce9704b8b99df9dd36dbb27d"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/spectrogram.js",
@@ -1371,19 +1680,27 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/stereo_meter.js",
-      "sha256": "5bb98c17c2338f8c00ac1f4a0c7a6553567b27a5f9b7b9cc97dddbf032889419"
+      "sha256": "5aa38f0c2fa5cf24736d65bf12d575a53dec711f1a312131781912e00c1e8c1c"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/tuning_meter.js",
+      "sha256": "8d290382ac2455585272657d60d61312f2f2ba3c0bf4a0072aa37d0637887d7b"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/au/au_plugin.js",
+      "sha256": "3f44637f75e0a874e0d3a734394e660836a0ecb5fef19562622954d18415c012"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/audio-processor.js",
-      "sha256": "d3674dbf5f94a5b46e359d81b455b7d7f54966118aa249008fa8358af407ebba"
+      "sha256": "3795d3e6620cb9602803ac8c980dbc63a1f7e3de781316869359a9a6798c5486"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/basics/bass_management.js",
-      "sha256": "d1c3ed77516ac6d9a67bb62c433ebee96bbdd6cf0915aca46092b7537cba157d"
+      "sha256": "0e7c8e2d3001e5848f0a6dc23ee4f565aee67f6d053933dbeeda5ff2287819b7"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/basics/channel_divider.js",
-      "sha256": "8a5d6eef62e5eea5bcd7e608e01b536da8e5ea161834f69b1bd1d5d49202f18f"
+      "sha256": "1b8e64d30da1fffeeb021b5d37594c94cb565cc46c0d5b227ee242ed1573e3a6"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/basics/dc_offset.js",
@@ -1391,7 +1708,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/basics/fir_crossover.js",
-      "sha256": "86324386d72f47e9463517e42abe73d824f0fa39cc9b5b7b5194c5e1da1aae4e"
+      "sha256": "be4422bcf81f514d1a35f946dcaace36c4ae1a4734aba6f2076c289f547d15a5"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/basics/matrix.js",
@@ -1399,7 +1716,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/basics/multi_channel_panel.js",
-      "sha256": "be765b3d5885d40608e198c8246ea87a37cb093b30bbb6feb04780b8582e8ab6"
+      "sha256": "6874bcfcb40c745c478b8c4cdd5adff8ab4298410157146a918e197820009a40"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/basics/mute.js",
@@ -1463,19 +1780,19 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/dynamics/multiband_compressor.js",
-      "sha256": "97930ab64357baa66ad2448055e04ab02e5b211334512d6f0ff27effdcd51455"
+      "sha256": "44f43b7abd092f20208077de36eef9487c3405df40d36f508b33f59b92ea1b2d"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/dynamics/multiband_expander.js",
-      "sha256": "f4cc5f91a95e8960f8f3dc7f5381daa38a3b8d827ed906bbecfad1465726eb9d"
+      "sha256": "d05991f3947b101b305405e274ee4d22c5da3cee56691fc4125898722ed0c5b5"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/dynamics/multiband_transient.js",
-      "sha256": "5a962e622dbe3d6aa2f9e2edc9ce72f022e7747757791045606c4e4e30847b2f"
+      "sha256": "98d4c97254affa9de0f6758dea2c0b3517425063fcc4ca40c829d862ab0bc320"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/dynamics/power_amp_sag.js",
-      "sha256": "4d53eaa41e60b013353b0e02d52470db26b63bcb0d97ab1a9a4522679d188bc9"
+      "sha256": "17d8295e8840ef1db80aa9b355782dde9ef4c590cd479c2d57c02f3d90849a0e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/dynamics/transient_shaper.js",
@@ -1483,11 +1800,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/band_pass_filter.js",
-      "sha256": "2151c85c5054d3f899e450f08e7cc3caff0335e09c069fcd07b4843df65a5195"
+      "sha256": "ca3311a55bf5bb8fae6e5f4b73ca124b5b0bb835be1d831ff640b93db267b3b1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/comb_filter.js",
-      "sha256": "06fc39dbcc4912ad6daa2a57bc99a6ca358018996564c9056557d24644769e65"
+      "sha256": "fd2ca50baac8d95b4e26db39d2ab326be969d5e2e2e55ab365224915bd34708b"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/earphone_cable_sim.js",
@@ -1495,7 +1812,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/fifteen_band_geq.js",
-      "sha256": "c7fbeefd58a4bc1e3e46945ce9ec723ac5fe2e0c7886a1b2680584288ff43c96"
+      "sha256": "7eb2ae81bbbbfb9aa11caaf25187b116aed39ba7d3a73fbfe45fe996cc61572b"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/fifteen_band_peq.js",
@@ -1515,51 +1832,55 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/group_delay_eq.js",
-      "sha256": "d7654167b3def8265be05468217b243baf8a19da4e9a66d4dfdb5d97643cbeba"
+      "sha256": "07786076301060b9f67e2b237e24bf6496d885c4ec00e4ce248bba302bd4cc5b"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/group_delay_peq.js",
       "sha256": "22e8783473956384c29f4f0f443e2342407bd8edbb0eec5a8c544e0d8060d609"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/harmonic_eq.js",
+      "sha256": "1a826ca1ced97ab16c75c184d8a9f9e89bf39bc941afeca595e3c51e06205b56"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/headphone_eq.js",
-      "sha256": "bb69eb1c59f203b97b0dddc392d9958ce55362ffff99346f990df5a4a964065b"
+      "sha256": "dd4ddf024e7d46824a92cdd47d6c9c96969856264bb6c5c64fdc2cf9af0a785a"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/hi_pass_filter.js",
-      "sha256": "d8a7bfe07cb0fcbb77923a251cdc95c0a347e97d174ec157fededab47d861466"
+      "sha256": "f6765d3ee9d868ea231686b1ce64acf324282f98ba5a9a9159c6ba43a95931b2"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/lo_pass_filter.js",
-      "sha256": "3726837b2d0993c5e7b78efc4a5afac744d9ccd2b62bdbf8e9eba9c47a2df26d"
+      "sha256": "d065622fec9862826ddc1494808b8986023bb9305ff23e460113cb360ca302fc"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/loudness_equalizer.js",
-      "sha256": "1808e5c5829c8fe152122204d4116328e57d233c97d65c5a810ae9bb39d11b1f"
+      "sha256": "bca73a9dc565fddfb9ce97611aefa69c0291a6f70ac1f9b7c622fd35af68d928"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/narrow_range.js",
-      "sha256": "114327425105abcca99eb0318ac5643856a70ec8110adb4ba016a3975eb79796"
+      "sha256": "ad1ee5d906dd5ed7374523d50e8331a54e2d9c02506e7a36f1797aaf4d521b02"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/room_eq.js",
-      "sha256": "a234d398e060a49c33139f4038d9fa59ef3a256dd06bf633a9ac4120c5f58e29"
+      "sha256": "311631a8e76a738c56d51678df8be25e001957847d89cec3e4499a69f69d2023"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/tilt_eq.js",
-      "sha256": "43ff6727f278449f51ad2b3e456865727225af7550cb4477d2ca6f4c8860b7b7"
+      "sha256": "f44082e02f99345e559b04b1edc59b7476862e89025aca2961b451aefa4cbfcf"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/tonal_balance_eq.js",
-      "sha256": "8e00ee1f69b524492d2bef00efbd57eaf38c5bead6d9b0a3d37d10032ddc6644"
+      "sha256": "c62eff2504bafd5c9e24afe5985712fec10969299eb3c5d9a3ce84aa4d6ac5f3"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/eq/tone_control.js",
-      "sha256": "549c3bb17cf620738f547a01178e1cd5e6e9e2fd2654569ad4511324ccc238a4"
+      "sha256": "4de727777a88dfad263f5770c96b4331105b3e012ad928a9fb0ee77da6558792"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/fir-asset-eq.js",
-      "sha256": "35347841d824c5a6e19e14d6d29625ec027b449164400f14347187b4556e7d71"
+      "sha256": "857283b57a509a0519864ed57837024d3c2b94132768310ad3f29f5ba402f989"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/frequency-axis.js",
@@ -1578,6 +1899,18 @@
       "sha256": "3e1433914877a91f20ac82119bb01584245d7b684bf9a16cc58b20416f29d570"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/hosted-plugin.js",
+      "sha256": "d5e9ef0b756227e529f34cd2e2c0444bdb0f815ff9cc722c8f38382b37ed45d8"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/ios-au-renderer.js",
+      "sha256": "3e09ca3e939f1f0d4a32961cedc289fb160f6fae3ad8e47d0c854e467b14a935"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/key-mode-plugin.js",
+      "sha256": "00827b6b5a0fcb33602f96521faf44fa7a9fcbbe5f825b26561375bf97b1504e"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/lofi/am_radio_simulator.js",
       "sha256": "9cdfb01e302ce5af04d256730a74f5a84e7abe985ff12a6bac1e992320efdc4a"
     },
@@ -1591,11 +1924,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/lofi/cassette_artifacts.js",
-      "sha256": "b4ddf7ed6c10448dce069c488a582a5a159082d00e364b4ed558762cb4cbc558"
+      "sha256": "f7d18a328431c563fb8b5fb36a1ae0e53c28b290827bdcd512c87821d0b7bbe8"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/lofi/digital_error_emulator.js",
-      "sha256": "42f1a9d6f4ee479374c1596861096c7ed0b2701e0a29d3343c78a65e84bf3bbd"
+      "sha256": "24a3ac99ab854bcbc38a0c0a4f09c2c95aad240ad1c8edaabfd688b64bd7ef0c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/lofi/dsd64_imd_simulator.js",
@@ -1674,8 +2007,20 @@
       "sha256": "3bf8f30512d2e313a667fc9b941b6f6dd6586cf87eaf37bff39b5e88cbde6ab6"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/modulation/just_intonation.js",
+      "sha256": "f6b24c996225944a0fad1934859ce2b92fe1503912e2604e917f38a5c35c74bb"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/modulation/mode_swap.js",
+      "sha256": "53156280e164e0a9b44953f6c009a85bf5f66d605c8c109795ec6319d41bb26f"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/modulation/phaser.js",
       "sha256": "8151e6b07e5c1cf43c0e26e8906973373c9c82713f4cb2926be1c356f84b0c15"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/modulation/pitch_correction.js",
+      "sha256": "8a4b19be8a16fd09f4964c9078269ac6ff01c0eb05898924cfcbc32c0b293593"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/modulation/pitch_shifter_hq.js",
@@ -1690,6 +2035,10 @@
       "sha256": "014915c506120c087b17e3e95007f02e6b75c44e1464816afe6c941f9949624e"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/modulation/swing.js",
+      "sha256": "4ae3657876462b05d9351b3d0110e8108de79ce3a189c4ee143ec3b467375df7"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/modulation/tremolo.js",
       "sha256": "d8b80864aa37e1cc6d387afcb0b61f099795cc62bd251fea668f0944fdf1c766"
     },
@@ -1698,8 +2047,12 @@
       "sha256": "f25b198105824529f141b627a39c8b643df2d1430478c516446ac0dcdb8c4325"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/multiband-dynamics-controls.js",
+      "sha256": "a17e53f14837d679847a251856f4e615c13cd9ed856455243128a43669bc7f77"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/multires-spectrum.js",
-      "sha256": "d8d88686b3f61def34163a4d9955fd7fc847dee53fb60b9c3798ee63680daec2"
+      "sha256": "24407dda22532d5309d7d57a633021e9e86ab791aa13151a8631ecc37acde676"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/others/oscillator.js",
@@ -1707,23 +2060,23 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/others/sfz_note_player.js",
-      "sha256": "10fa4e4faaf173a9cda88ffdf399972b9721cfa134d4148a5744bb437aab0ef1"
+      "sha256": "24430b232c83d749e5de62695a89aa28160264c1403aaa447e9c272bf2fa0f13"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/others/soundfont_player.js",
-      "sha256": "377dc8ee633c8096eb38cf595076cb3196eb6876757090472b4fa66c7ac0afe4"
+      "sha256": "474fa2d84a74db019595b1ad7133a2ef5ea5feab71d279cc23eec7d2e40363e4"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/others/speaker_distortion_correction.js",
-      "sha256": "ce8167b074ce17dd50745d33eaf2c92de0da2a80efbf0f207270255f2cab9dbd"
+      "sha256": "014631e12a44fbaace019129704f26170344d3fbb966391b22fc93865218047c"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/plugin-base.js",
-      "sha256": "90abda0421af081db35773a3856076f59b7b1046d2038de6baa18471b4896937"
+      "sha256": "18a176c8cdf4a827ca10c6d4d9a4c9f772d97eac58fea31c11304ad91d56b750"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/plugins.txt",
-      "sha256": "d2ae10426247d421be45f51b64327fe204567accbf212072a2cef092da9933c8"
+      "sha256": "6e3489abfb053531e5ff08db435e29febcb3f2888eaa215c84aa7aecd87ca662"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/resonator/adaptive_prediction_effect.js",
@@ -1767,7 +2120,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/reverb/ir_reverb.js",
-      "sha256": "a05982b016d10f91786bb6f1a6dab053c8e569a472d67f16ac8b009ee57d537c"
+      "sha256": "9508a12e121cbf0d0e5307713707c7af4104262e5f098d4f1aa6c315974491cd"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/reverb/room_tuning_reverb.js",
+      "sha256": "2cbb6ee9dc36ac405829568c99e32ea90d9be4bdbf6b692025a350cc5738ab59"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/reverb/rs_reverb.js",
@@ -1779,7 +2136,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/bass_extender.js",
-      "sha256": "17f4edc0542e3532d4dee9de7133af229e8ced11d607e0753f49fa82ef209136"
+      "sha256": "7a7ea1ceb17aafd491152e4f06caca610fc3c16ad6fc2d10377e005016618824"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/dynamic_saturation.js",
@@ -1787,7 +2144,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/exciter.js",
-      "sha256": "4dd2386c229f288e48a5594edfe08d6d6b67b4fc9e815ad3010410c5810e80ea"
+      "sha256": "0a0dede19c28868e68d830f8fc6167303daa8964a41520b77ef758839fe594b8"
+    },
+    {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/f0_saturation.js",
+      "sha256": "cf62b27bcfe0fa5d42ad663b5d7efad7b23058a39ce6e402c3bd0f76ff4be866"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/hard_clipping.js",
@@ -1803,11 +2164,11 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/saturation.js",
-      "sha256": "23cab6e2fd34a56ef32a5a3f6a1bf7d751fc1c82fec45adfc0b3841452a40412"
+      "sha256": "68a5be8bedd5e411d3004307d0c1a801fc05716e089e35860ff029aa5a099a3f"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/sub_synth.js",
-      "sha256": "33c7cde294d3026f10d7b12db6775c9b603b92e869815520cf0512eace60d920"
+      "sha256": "71baaf5dbfd3d828814ae50c8c8390d1247c98a27a019a550c392ad9ab1e7f95"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/saturation/tube_simulator.js",
@@ -1823,7 +2184,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/spatial/crosstalk_cancellation.js",
-      "sha256": "b7f769d7144edca03b2c67384d8d33d596e5319b21f71af8652966a7bc265c34"
+      "sha256": "92b0e2cad9ef997545f554a39ea6912b6b4ca0443eb3e0e58abd397f7474368e"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/spatial/ms_matrix.js",
@@ -1842,24 +2203,32 @@
       "sha256": "fd88170fec7f0a7760503d9f9aafd2421b1501cc4be80641d6367492c11683ad"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/spatial/speaker_virtualizer.js",
+      "sha256": "dd18b38ec8966b6804dfdb199945e3ea0e9c1d8ee17dcff42c8280d6a6a108a8"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/spatial/stereo_blend.js",
       "sha256": "5f0b1661707b86bdced1d72d40da4e991ac22b29a622e09f428bf1b48d3413bf"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/spectrum-overlay.js",
-      "sha256": "874416eb4ab49cae380607852352ed3bf72d1dd14581488f3692ca18404f70c8"
+      "sha256": "a11010188e22ab792ce7cc26b8fdacaf6214bd38d04b9a72f07811e685eeab76"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/theme-palette.js",
       "sha256": "c4ac64c71189de9642921b4faff2198c9771593566bf31b5dda1432a9e2b6faa"
     },
     {
+      "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/vst3/vst3_plugin.js",
+      "sha256": "d52c394642119402e3d1804a0f20860bb10b57fb02b4cd60a8aa8c922c3109cb"
+    },
+    {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/vst-audio-manager.js",
-      "sha256": "1be93ccadf2fed406b8fc39fdbbae3995a36d07c05ff9e32a565b6c4ad281b75"
+      "sha256": "19dd53adf0a0eeb58a090c9a564724bf6b4ad89f96285de7938f1dc795682efc"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/vst-bootstrap.js",
-      "sha256": "f9e205dcef1eb0e2e491865f501b3123493c60cdce962c65054773a70ff20cc5"
+      "sha256": "021ac858d8fca48883d5718f048107c09414d53ffbc84d941d968087b0632d1d"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/vst-space-key.js",
@@ -1867,7 +2236,7 @@
     },
     {
       "path": "vendor/miv-sound/VERSION",
-      "sha256": "4cfb2945e4abc36f2e3b3d423c0662459186a2d65064fd10aeee153ee9f91d94"
+      "sha256": "8347d37f9ed18eaac1fce632b614a70f45bc9d20933273e72070b58af9905c0e"
     }
   ],
   "range_note": "Values, units, ranges, steps and defaults use stored form. display gives the display unit, range and formula from stored v. scale: log describes knob motion, not stored form. range_verified: false marks indicative ranges without a located JS or DSP pack clamp. Ranges may depend on other values or sample rate; mIV Sound normalizes values. Retrieve state after reload.",
@@ -4980,7 +5349,7 @@
           "control": "number",
           "label": "Wow/Flutter",
           "min": 0,
-          "max": 1,
+          "max": 3,
           "step": 0.001,
           "unit": "%",
           "scale": "linear"
@@ -7851,6 +8220,71 @@
       ]
     },
     {
+      "type": "F0SaturationPlugin",
+      "name": "F0 Saturation",
+      "category": "Saturation",
+      "description": "Saturates estimated notes separately to reduce intermodulation in chords",
+      "dsp": true,
+      "keys_incomplete": false,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "bs",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Bias",
+          "min": -0.3,
+          "max": 0.3,
+          "step": 0.01,
+          "unit": "",
+          "scale": "linear"
+        },
+        {
+          "key": "dr",
+          "kind": "number",
+          "default": 2,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Drive",
+          "min": 1,
+          "max": 64,
+          "step": 0.1,
+          "unit": "x",
+          "scale": "linear"
+        },
+        {
+          "key": "mx",
+          "kind": "number",
+          "default": 50,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Mix",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "unit": "%",
+          "scale": "linear"
+        }
+      ]
+    },
+    {
       "type": "FDNReverbPlugin",
       "name": "FDN Reverb",
       "category": "Reverb",
@@ -8410,6 +8844,22 @@
           "control": "select",
           "label": "Taps",
           "options": [
+            {
+              "value": 512,
+              "label": "512"
+            },
+            {
+              "value": 1024,
+              "label": "1024"
+            },
+            {
+              "value": 2048,
+              "label": "2048"
+            },
+            {
+              "value": 4096,
+              "label": "4096"
+            },
             {
               "value": 8192,
               "label": "8192"
@@ -14213,6 +14663,305 @@
       ]
     },
     {
+      "type": "HarmonicEQPlugin",
+      "name": "Harmonic EQ",
+      "category": "EQ",
+      "description": "Adjusts the levels of the fundamental and existing harmonics as notes change pitch",
+      "dsp": true,
+      "keys_incomplete": false,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "g0",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H1 Fundamental",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g1",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H2",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g10",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H11",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g11",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H12",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g12",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H13",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g13",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H14",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g14",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H15",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g15",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H16",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g2",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H3",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g3",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H4",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g4",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H5",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g5",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H6",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g6",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H7",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g7",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H8",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g8",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H9",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "g9",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "H10",
+          "min": -18,
+          "max": 18,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        }
+      ]
+    },
+    {
       "type": "HeadphoneEQPlugin",
       "name": "Headphone EQ",
       "category": "EQ",
@@ -15765,6 +16514,107 @@
       ]
     },
     {
+      "type": "JustIntonationPlugin",
+      "name": "Just Intonation",
+      "category": "Modulation",
+      "description": "Adjusts the pitch of notes toward just intonation for the detected or selected key",
+      "dsp": true,
+      "keys_incomplete": false,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "ky",
+          "kind": "string",
+          "default": "C",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Key",
+          "options": [
+            {
+              "value": "C",
+              "label": "C"
+            },
+            {
+              "value": "C#",
+              "label": "C#"
+            },
+            {
+              "value": "D",
+              "label": "D"
+            },
+            {
+              "value": "D#",
+              "label": "D#"
+            },
+            {
+              "value": "E",
+              "label": "E"
+            },
+            {
+              "value": "F",
+              "label": "F"
+            },
+            {
+              "value": "F#",
+              "label": "F#"
+            },
+            {
+              "value": "G",
+              "label": "G"
+            },
+            {
+              "value": "G#",
+              "label": "G#"
+            },
+            {
+              "value": "A",
+              "label": "A"
+            },
+            {
+              "value": "A#",
+              "label": "A#"
+            },
+            {
+              "value": "B",
+              "label": "B"
+            }
+          ]
+        },
+        {
+          "key": "md",
+          "kind": "string",
+          "default": "Auto",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Mode",
+          "options": [
+            {
+              "value": "Auto",
+              "label": "Auto"
+            },
+            {
+              "value": "Major",
+              "label": "Major"
+            },
+            {
+              "value": "Minor",
+              "label": "Minor"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "type": "LevelMeterPlugin",
       "name": "Level Meter",
       "category": "Analyzer",
@@ -16637,6 +17487,195 @@
       ]
     },
     {
+      "type": "ModeSwapPlugin",
+      "name": "Mode Swap",
+      "category": "Modulation",
+      "description": "Converts music between scales while keeping the same tonic",
+      "dsp": true,
+      "keys_incomplete": false,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "cv",
+          "kind": "string",
+          "default": "Swap",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Conversion",
+          "options": [
+            {
+              "value": "Swap",
+              "label": "Swap"
+            },
+            {
+              "value": "Scales",
+              "label": "Scales"
+            }
+          ]
+        },
+        {
+          "key": "fs",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "catalog",
+          "control": "number",
+          "label": "From Scale",
+          "min": 0,
+          "max": 47,
+          "step": 1,
+          "unit": "",
+          "scale": "linear",
+          "integer": true
+        },
+        {
+          "key": "im",
+          "kind": "string",
+          "default": "Auto",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Input Mode",
+          "options": [
+            {
+              "value": "Auto",
+              "label": "Auto"
+            },
+            {
+              "value": "Major",
+              "label": "Major"
+            },
+            {
+              "value": "Minor",
+              "label": "Minor"
+            }
+          ]
+        },
+        {
+          "key": "ky",
+          "kind": "string",
+          "default": "C",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Key",
+          "options": [
+            {
+              "value": "C",
+              "label": "C"
+            },
+            {
+              "value": "C#",
+              "label": "C#"
+            },
+            {
+              "value": "D",
+              "label": "D"
+            },
+            {
+              "value": "D#",
+              "label": "D#"
+            },
+            {
+              "value": "E",
+              "label": "E"
+            },
+            {
+              "value": "F",
+              "label": "F"
+            },
+            {
+              "value": "F#",
+              "label": "F#"
+            },
+            {
+              "value": "G",
+              "label": "G"
+            },
+            {
+              "value": "G#",
+              "label": "G#"
+            },
+            {
+              "value": "A",
+              "label": "A"
+            },
+            {
+              "value": "A#",
+              "label": "A#"
+            },
+            {
+              "value": "B",
+              "label": "B"
+            }
+          ]
+        },
+        {
+          "key": "ms",
+          "kind": "string",
+          "default": "Natural",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Minor Scale",
+          "options": [
+            {
+              "value": "Natural",
+              "label": "Natural"
+            },
+            {
+              "value": "Harmonic",
+              "label": "Harmonic"
+            },
+            {
+              "value": "Melodic",
+              "label": "Melodic"
+            }
+          ]
+        },
+        {
+          "key": "ts",
+          "kind": "number",
+          "default": 14,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "catalog",
+          "control": "number",
+          "label": "To Scale",
+          "min": 0,
+          "max": 47,
+          "step": 1,
+          "unit": "",
+          "scale": "linear",
+          "integer": true
+        }
+      ]
+    },
+    {
       "type": "MultiChannelPanelPlugin",
       "name": "MultiChannel Panel",
       "category": "Basics",
@@ -16796,6 +17835,16 @@
             "control": "checkbox",
             "label": "Mute"
           }
+        },
+        {
+          "key": "p",
+          "kind": "unknown",
+          "external_data": false,
+          "dynamic_range": false,
+          "label": "Invert Polarity",
+          "min": 0,
+          "max": 1,
+          "unit": ""
         },
         {
           "key": "s",
@@ -19702,6 +20751,229 @@
       ]
     },
     {
+      "type": "PitchCorrectionPlugin",
+      "name": "Pitch Correction",
+      "category": "Modulation",
+      "description": "Corrects the pitch of individual notes in music",
+      "dsp": true,
+      "keys_incomplete": true,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "am",
+          "kind": "number",
+          "default": 100,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Amount",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "unit": "%",
+          "scale": "linear"
+        },
+        {
+          "key": "ky",
+          "kind": "string",
+          "default": "C",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Key",
+          "options": [
+            {
+              "value": "C",
+              "label": "C"
+            },
+            {
+              "value": "C#",
+              "label": "C#"
+            },
+            {
+              "value": "D",
+              "label": "D"
+            },
+            {
+              "value": "D#",
+              "label": "D#"
+            },
+            {
+              "value": "E",
+              "label": "E"
+            },
+            {
+              "value": "F",
+              "label": "F"
+            },
+            {
+              "value": "F#",
+              "label": "F#"
+            },
+            {
+              "value": "G",
+              "label": "G"
+            },
+            {
+              "value": "G#",
+              "label": "G#"
+            },
+            {
+              "value": "A",
+              "label": "A"
+            },
+            {
+              "value": "A#",
+              "label": "A#"
+            },
+            {
+              "value": "B",
+              "label": "B"
+            }
+          ]
+        },
+        {
+          "key": "mv",
+          "kind": "number",
+          "default": 8,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Max Voices",
+          "min": 1,
+          "max": 32,
+          "step": 1,
+          "unit": "",
+          "scale": "linear"
+        },
+        {
+          "key": "mw",
+          "kind": "number",
+          "default": 2,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Max Warps",
+          "min": 0,
+          "max": 7,
+          "step": 1,
+          "unit": "",
+          "scale": "linear"
+        },
+        {
+          "key": "rf",
+          "kind": "number",
+          "default": 440,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Reference",
+          "min": 400,
+          "max": 480,
+          "step": 0.1,
+          "unit": "Hz",
+          "scale": "linear"
+        },
+        {
+          "key": "sc",
+          "kind": "string",
+          "default": "Chromatic",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Scale",
+          "options": [
+            {
+              "value": "Chromatic",
+              "label": "Chromatic"
+            },
+            {
+              "value": "Auto",
+              "label": "Auto"
+            },
+            {
+              "value": "Ionian",
+              "label": "Ionian"
+            },
+            {
+              "value": "Dorian",
+              "label": "Dorian"
+            },
+            {
+              "value": "Phrygian",
+              "label": "Phrygian"
+            },
+            {
+              "value": "Lydian",
+              "label": "Lydian"
+            },
+            {
+              "value": "Mixolydian",
+              "label": "Mixolydian"
+            },
+            {
+              "value": "Aeolian",
+              "label": "Aeolian"
+            },
+            {
+              "value": "Locrian",
+              "label": "Locrian"
+            },
+            {
+              "value": "Harmonic Minor",
+              "label": "Harmonic Minor"
+            },
+            {
+              "value": "Melodic Minor (Ascending)",
+              "label": "Melodic Minor (Ascending)"
+            }
+          ]
+        },
+        {
+          "key": "sp",
+          "kind": "number",
+          "default": 250,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Speed",
+          "min": 0,
+          "max": 500,
+          "step": 1,
+          "unit": "ms",
+          "scale": "linear"
+        }
+      ]
+    },
+    {
       "type": "PitchMeterPlugin",
       "name": "Pitch Meter",
       "category": "Analyzer",
@@ -21431,7 +22703,7 @@
             },
             {
               "value": "Event",
-              "label": "Event (+140 ms)"
+              "label": "Event"
             }
           ]
         },
@@ -25714,6 +26986,329 @@
       ]
     },
     {
+      "type": "SpeakerVirtualizerPlugin",
+      "name": "Speaker Virtualizer",
+      "category": "Spatial",
+      "description": "Recreates virtual speakers for listening on headphones",
+      "dsp": true,
+      "keys_incomplete": true,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "fd",
+          "kind": "number",
+          "default": 160,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": true,
+          "range_note": "Range is indicative and may depend on other values or sample rate; mIV Sound normalizes it.",
+          "source": "hint",
+          "format": "internal",
+          "label": "Filter Delay",
+          "description": "Derived from the processing sample rate and ignored when set.",
+          "min": 0,
+          "max": 65536
+        },
+        {
+          "key": "hd",
+          "kind": "string",
+          "default": "ku100",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Head",
+          "options": [
+            {
+              "value": "ku100",
+              "label": "KU100"
+            },
+            {
+              "value": "kemar",
+              "label": "KEMAR"
+            },
+            {
+              "value": "s1",
+              "label": "Subject 1"
+            },
+            {
+              "value": "s2",
+              "label": "Subject 2"
+            },
+            {
+              "value": "s3",
+              "label": "Subject 3"
+            },
+            {
+              "value": "s4",
+              "label": "Subject 4"
+            },
+            {
+              "value": "s5",
+              "label": "Subject 5"
+            },
+            {
+              "value": "s6",
+              "label": "Subject 6"
+            },
+            {
+              "value": "s7",
+              "label": "Subject 7"
+            },
+            {
+              "value": "s8",
+              "label": "Subject 8"
+            },
+            {
+              "value": "s9",
+              "label": "Subject 9"
+            },
+            {
+              "value": "s10",
+              "label": "Subject 10"
+            },
+            {
+              "value": "s11",
+              "label": "Subject 11"
+            },
+            {
+              "value": "s12",
+              "label": "Subject 12"
+            },
+            {
+              "value": "s13",
+              "label": "Subject 13"
+            },
+            {
+              "value": "s14",
+              "label": "Subject 14"
+            },
+            {
+              "value": "s15",
+              "label": "Subject 15"
+            },
+            {
+              "value": "s16",
+              "label": "Subject 16"
+            },
+            {
+              "value": "s17",
+              "label": "Subject 17"
+            },
+            {
+              "value": "s18",
+              "label": "Subject 18"
+            }
+          ]
+        },
+        {
+          "key": "hs",
+          "kind": "number",
+          "default": 100,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Head Size",
+          "min": 80,
+          "max": 120,
+          "step": 1,
+          "unit": "%",
+          "scale": "linear",
+          "range_verified": false
+        },
+        {
+          "key": "lt",
+          "kind": "string",
+          "default": "128",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Latency",
+          "options": [
+            {
+              "value": "0",
+              "label": "0 samples"
+            },
+            {
+              "value": "128",
+              "label": "128 samples"
+            },
+            {
+              "value": "256",
+              "label": "256 samples"
+            },
+            {
+              "value": "512",
+              "label": "512 samples"
+            },
+            {
+              "value": "1024",
+              "label": "1024 samples"
+            }
+          ]
+        },
+        {
+          "key": "ly",
+          "kind": "string",
+          "default": "2.0",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Layout",
+          "options": [
+            {
+              "value": "2.0",
+              "label": "2.0"
+            }
+          ]
+        },
+        {
+          "key": "og",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Output Gain",
+          "min": -24,
+          "max": 24,
+          "step": 0.1,
+          "unit": "dB",
+          "scale": "linear"
+        },
+        {
+          "key": "rd",
+          "kind": "number",
+          "default": 250,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Room Decay",
+          "min": 100,
+          "max": 500,
+          "step": 10,
+          "unit": "ms",
+          "scale": "linear",
+          "range_verified": false
+        },
+        {
+          "key": "rm",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Room",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "unit": "%",
+          "scale": "linear"
+        },
+        {
+          "key": "sa",
+          "kind": "number",
+          "default": 30,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Speaker Angle",
+          "options": [
+            {
+              "value": 20,
+              "label": "20°"
+            },
+            {
+              "value": 30,
+              "label": "30°"
+            },
+            {
+              "value": 40,
+              "label": "40°"
+            },
+            {
+              "value": 50,
+              "label": "50°"
+            },
+            {
+              "value": 60,
+              "label": "60°"
+            }
+          ],
+          "range_verified": false
+        },
+        {
+          "key": "st",
+          "kind": "number",
+          "default": 100,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "unit": "%",
+          "scale": "linear"
+        },
+        {
+          "key": "tc",
+          "kind": "number",
+          "default": 50,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Tone Correction",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "unit": "%",
+          "scale": "linear"
+        }
+      ]
+    },
+    {
       "type": "SpectrogramPlugin",
       "name": "Spectrogram",
       "category": "Analyzer",
@@ -26078,6 +27673,55 @@
       "ui_partial": false,
       "parameters": [
         {
+          "key": "dc",
+          "kind": "number",
+          "default": 20,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "hint",
+          "control": "number",
+          "label": "Decay",
+          "min": 1,
+          "max": 1000,
+          "step": 1,
+          "unit": "ms",
+          "scale": "log",
+          "range_verified": false
+        },
+        {
+          "key": "decayMs",
+          "kind": "unknown",
+          "external_data": false,
+          "dynamic_range": false,
+          "label": "Decay"
+        },
+        {
+          "key": "dm",
+          "kind": "string",
+          "default": "dots",
+          "storage_shape": {
+            "type": "string"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "select",
+          "label": "Display",
+          "options": [
+            {
+              "value": "dots",
+              "label": "Dots"
+            },
+            {
+              "value": "lissajous",
+              "label": "Lissajous"
+            }
+          ]
+        },
+        {
           "key": "gainDb",
           "kind": "unknown",
           "external_data": false,
@@ -26101,6 +27745,19 @@
           "step": 1,
           "unit": "dB",
           "scale": "linear"
+        },
+        {
+          "key": "pk",
+          "kind": "boolean",
+          "default": true,
+          "storage_shape": {
+            "type": "boolean"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "checkbox",
+          "label": "Peak"
         },
         {
           "key": "windowTime",
@@ -26290,6 +27947,89 @@
           "unit": "dB/oct",
           "scale": "linear",
           "integer": true
+        }
+      ]
+    },
+    {
+      "type": "SwingPlugin",
+      "name": "Swing",
+      "category": "Modulation",
+      "description": "Adjusts swing strength and timing without changing pitch",
+      "dsp": true,
+      "keys_incomplete": false,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "am16",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "1/16",
+          "min": -12.5,
+          "max": 12.5,
+          "step": 0.5,
+          "unit": "%",
+          "scale": "linear"
+        },
+        {
+          "key": "am4",
+          "kind": "number",
+          "default": 12.5,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "1/4",
+          "min": -12.5,
+          "max": 12.5,
+          "step": 0.5,
+          "unit": "%",
+          "scale": "linear"
+        },
+        {
+          "key": "am8",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "1/8",
+          "min": -12.5,
+          "max": 12.5,
+          "step": 0.5,
+          "unit": "%",
+          "scale": "linear"
+        },
+        {
+          "key": "ph",
+          "kind": "number",
+          "default": 0,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Phase",
+          "min": -50,
+          "max": 50,
+          "step": 0.5,
+          "unit": "%",
+          "scale": "linear"
         }
       ]
     },
@@ -28394,6 +30134,53 @@
               "label": "8.0 kΩ"
             }
           ]
+        }
+      ]
+    },
+    {
+      "type": "TuningMeterPlugin",
+      "name": "Tuning Meter",
+      "category": "Analyzer",
+      "description": "Reference pitch of mixed music",
+      "dsp": true,
+      "keys_incomplete": true,
+      "ui_partial": false,
+      "parameters": [
+        {
+          "key": "av",
+          "kind": "number",
+          "default": 10,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Averaging Time",
+          "min": 2,
+          "max": 60,
+          "step": 1,
+          "unit": "s",
+          "scale": "linear"
+        },
+        {
+          "key": "rf",
+          "kind": "number",
+          "default": 440,
+          "storage_shape": {
+            "type": "number"
+          },
+          "external_data": false,
+          "dynamic_range": false,
+          "source": "ui",
+          "control": "number",
+          "label": "Reference A4",
+          "min": 400,
+          "max": 480,
+          "step": 1,
+          "unit": "Hz",
+          "scale": "linear"
         }
       ]
     },

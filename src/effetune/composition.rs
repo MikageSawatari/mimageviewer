@@ -49,6 +49,40 @@ pub fn admit_effetune(user_latency_secs: f64, effetune_latency_secs: f64) -> Res
     }
 }
 
+/// Exact ceiling to hundredths for independently rated bridges.
+pub(crate) fn latency_hundredths(user: u32, user_rate: u32, sound: u32, sound_rate: u32) -> u64 {
+    let ur = user_rate.max(1) as u128;
+    let sr = sound_rate.max(1) as u128;
+    let numerator = (user as u128 * sr + sound as u128 * ur) * 100;
+    numerator.div_ceil(ur * sr) as u64
+}
+
+pub(crate) fn latency_text(hundredths: u64, warning: bool) -> String {
+    let seconds = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    if warning {
+        format!(
+            "音の遅れが合計 {seconds} 秒になり、上限の 2 秒を超えました。音響調整を通さずに再生します。音響調整の窓で効果を減らすと戻ります。"
+        )
+    } else {
+        format!(
+            "音の遅れが合計 {seconds} 秒で、上限の 2 秒を超えています。今は音響調整を通していません。窓を開いて効果を減らすと戻ります。"
+        )
+    }
+}
+
+/// None means the runtime is not Running; leaving Running is not recovery.
+pub(crate) fn latency_transition(previous: &mut bool, over: Option<bool>) -> Option<bool> {
+    let Some(over) = over else {
+        *previous = false;
+        return None;
+    };
+    if *previous == over {
+        return None;
+    }
+    *previous = over;
+    Some(over)
+}
+
 pub fn compose(
     user_latency_secs: f64,
     effetune_applied: bool,
@@ -136,5 +170,28 @@ mod tests {
         assert_eq!(output, effect);
         assert_eq!(scratch, vec![0.3, -0.3]);
         assert_eq!(info.effetune_generation, Some(5));
+    }
+}
+
+#[cfg(test)]
+mod latency_limit_tests {
+    use super::*;
+    #[test]
+    fn seconds_round_up_exactly_without_float_error() {
+        assert_eq!(latency_hundredths(0, 48_000, 96_096, 48_000), 201);
+        assert_eq!(latency_hundredths(0, 48_000, 107_520, 48_000), 224);
+        assert_eq!(latency_hundredths(44_100, 44_100, 59_520, 48_000), 224);
+        assert!(latency_text(224, false).contains("2.24 秒"));
+    }
+    #[test]
+    fn transitions_notify_once_and_leaving_running_is_not_recovery() {
+        let mut previous = false;
+        assert_eq!(latency_transition(&mut previous, Some(true)), Some(true));
+        assert_eq!(latency_transition(&mut previous, Some(true)), None);
+        assert_eq!(latency_transition(&mut previous, Some(false)), Some(false));
+        assert_eq!(latency_transition(&mut previous, Some(false)), None);
+        assert_eq!(latency_transition(&mut previous, Some(true)), Some(true));
+        assert_eq!(latency_transition(&mut previous, None), None);
+        assert!(!previous);
     }
 }

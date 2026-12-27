@@ -110,6 +110,7 @@ function element(tag = 'div', nodeType = 1) {
             return (!checked || this.checked) && attrs.every(([, name, value]) => value === undefined
                 ? this.getAttribute(name) !== null : this.getAttribute(name) === value);
         },
+        contains(other) { for (let current = other; current; current = current.parentNode) if (current === this) return true; return false; },
         closest(selector) { for (let current = this; current; current = current.parentElement) if (current.matches(selector)) return current; return null; },
         querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
         querySelectorAll(selector) {
@@ -177,10 +178,18 @@ async function loadModule(relative) {
     await module.evaluate({ timeout: 10_000 });
     return module.namespace;
 }
+// Set only while a class loads its own bundled constants (below).
+let loadingDefinition = false;
+async function definitionImport(file, specifier) {
+    const module = await moduleAt(path.resolve(path.dirname(file), specifier));
+    await module.evaluate({ timeout: 10_000 });
+    return module;
+}
 function classic(relative) {
     const file = path.join(web, relative);
     vm.runInContext(read(file), context, { filename: relative, timeout: 10_000,
-        importModuleDynamically: specifier => denyDynamicImport(relative, specifier) });
+        importModuleDynamically: specifier => loadingDefinition
+            ? definitionImport(file, specifier) : denyDynamicImport(relative, specifier) });
 }
 const support = await loadModule('js/plugin-support-scripts.js');
 await loadModule('js/ui/range-fill.js');
@@ -574,7 +583,7 @@ function normalizeOptionValues(metadata, savedShape, _value, keyPath) {
     }
 }
 const excluded = new Set(['SoundFontPlayerPlugin', 'SpeakerDistortionCorrectionPlugin',
-    'NetworkSendPlugin', 'NetworkReceivePlugin']);
+    'NetworkSendPlugin', 'NetworkReceivePlugin', 'RoomTuningReverbPlugin']);
 const definitions = [];
 let inPlugins = false;
 for (const line of read(path.join(web, 'plugins/plugins.txt')).split(/\r?\n/)) {
@@ -587,6 +596,14 @@ for (const line of read(path.join(web, 'plugins/plugins.txt')).split(/\r?\n/)) {
     if (!excluded.has(type)) definitions.push({ relative: `plugins/${relative}.js`, name, category, type });
 }
 for (const definition of definitions) classic(definition.relative);
+// The plugin manager awaits loadDefinition() before it constructs an effect.
+// It imports static data only; moduleAt() keeps it inside the bundled webview.
+loadingDefinition = true;
+for (const definition of definitions) {
+    const Plugin = sandbox[definition.type];
+    if (typeof Plugin?.loadDefinition === 'function') await Plugin.loadDefinition();
+}
+loadingDefinition = false;
 const reserved = new Set(['nm', 'en', 'ib', 'ob', 'ch', 'type', 'id', 'name', 'enabled',
     'inputBus', 'outputBus', 'channel', 'parameters']);
 function shape(value) {
@@ -675,6 +692,18 @@ for (const definition of definitions.sort((a, b) => a.type < b.type ? -1 : a.typ
         normalizeParameter(parameter, descriptors, definition.type, source);
         visitSavedDescriptions(parameter, parameter.storage_shape, parameter.default,
             `${definition.type}.${parameter.key}`, normalizeOptionValues);
+    }
+    // mIV supplies stereo audio only. Keep unsupported saved keys out of the
+    // public catalog; presets imported from other hosts may still retain them.
+    if (definition.type === 'SpeakerVirtualizerPlugin') {
+        const layout = parameters.find(parameter => parameter.key === 'ly');
+        if (!layout || !Array.isArray(layout.options) || !layout.options.some(option => option.value === '2.0')) {
+            throw new Error('Speaker Virtualizer 2.0 layout is missing');
+        }
+        layout.options = layout.options.filter(option => option.value === '2.0');
+        for (let index = parameters.length - 1; index >= 0; index--) {
+            if (['su', 'ra', 'ha', 'lg'].includes(parameters[index].key)) parameters.splice(index, 1);
+        }
     }
     effects.push({ type: definition.type, name: definition.name, category: definition.category, description,
         dsp: Object.hasOwn(dspLayouts, definition.type),
