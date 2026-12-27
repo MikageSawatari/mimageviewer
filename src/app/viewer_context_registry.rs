@@ -2324,7 +2324,7 @@ impl App {
         }
     }
 
-    pub(super) fn publish_accepted_local_page_edits(
+    pub(crate) fn publish_accepted_local_page_edits(
         &mut self,
         documents: &HashMap<String, local_adjust_core::LocalAdjustmentLayers>,
     ) {
@@ -2428,6 +2428,7 @@ impl App {
                     let Some(layers) = documents.get(&key) else {
                         continue;
                     };
+                    state.local_adjust_load_states.remove(&key);
                     snapshot_changed |= update_snapshot(
                         state.page_edit_snapshot.as_deref_mut(),
                         &key,
@@ -2466,6 +2467,95 @@ impl App {
                     .local_adjust_cache
                     .retain(|key, _| !changed.contains(&key.idx));
                 if snapshot_changed || !changed.is_empty() {
+                    state.page_edit_revision = state.page_edit_revision.wrapping_add(1);
+                }
+                changed
+            }};
+        }
+        let changed = publish!(&mut *self);
+        for idx in changed {
+            self.clear_conceal_caches(idx);
+            self.invalidate_compare_prepared_for_idx(idx);
+        }
+        #[cfg(windows)]
+        let mut invalidations = Vec::new();
+        #[cfg(windows)]
+        for (id, slot) in self.viewer_contexts.table.slots.iter_mut() {
+            let resident = matches!(slot, Slot::AtRest(_));
+            let bundle = match slot {
+                Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
+            };
+            let changed = publish!(bundle);
+            if resident && !changed.is_empty() {
+                invalidations.push((*id, changed));
+            }
+        }
+        #[cfg(windows)]
+        for (id, indices) in invalidations {
+            self.with_viewer_context_state(id, |app| {
+                for idx in indices {
+                    app.clear_conceal_caches(idx);
+                    app.invalidate_compare_prepared_for_idx(idx);
+                }
+            })
+            .expect("accepted local edit context remains resident");
+        }
+    }
+
+    /// Accepted crop values replace all projections and supersede a matching drag.
+    pub(crate) fn publish_accepted_crop_page_edits(
+        &mut self,
+        key: &str,
+        accepted: Option<crate::export_crop::CropSettings>,
+    ) {
+        if self
+            .export_crop_drag
+            .as_ref()
+            .is_some_and(|drag| drag.before.owner.target.page_key == key)
+        {
+            self.export_crop_drag = None;
+        }
+        if self
+            .export_crop_create_drag
+            .as_ref()
+            .is_some_and(|drag| drag.before.owner.target.page_key == key)
+        {
+            self.export_crop_create_drag = None;
+        }
+        macro_rules! publish {
+            ($state:expr) => {{
+                let state = $state;
+                let mut changed = false;
+                if let Some(snapshot) = state.page_edit_snapshot.as_mut() {
+                    changed |= snapshot.export_crop.get(key).copied() != accepted;
+                    if let Some(crop) = accepted {
+                        snapshot.export_crop.insert(key.to_owned(), crop);
+                    } else {
+                        snapshot.export_crop.remove(key);
+                    }
+                }
+                {
+                    for idx in 0..state.items.len() {
+                        let item_key = if let Some(snapshot) = &state.page_edit_snapshot {
+                            snapshot.order.key_at(idx).map(str::to_owned)
+                        } else {
+                            crate::edit_source::page_key_for_grid_item(&state.items[idx])
+                        };
+                        if item_key.as_deref() != Some(key) {
+                            continue;
+                        }
+                        changed |= state.export_crop_page_settings.get(&idx).copied() != accepted
+                            || state.export_crop_pages.contains(&idx) != accepted.is_some();
+                        if let Some(crop) = accepted {
+                            state.export_crop_page_settings.insert(idx, crop);
+                            state.export_crop_pages.insert(idx);
+                        } else {
+                            state.export_crop_page_settings.remove(&idx);
+                            state.export_crop_pages.remove(&idx);
+                        }
+                    }
+                }
+                if changed {
                     state.page_edit_revision = state.page_edit_revision.wrapping_add(1);
                 }
             }};
@@ -2949,6 +3039,7 @@ pub(in crate::app) struct ViewerContextBundle {
     local_adjust_page_layers:
         std::collections::HashMap<usize, local_adjust_core::LocalAdjustmentLayers>,
     local_adjust_pages: std::collections::HashSet<usize>,
+    local_adjust_load_states: std::collections::HashMap<String, LocalAdjustLoadState>,
     local_adjust_selected_layers: std::collections::HashMap<usize, usize>,
     local_adjust_generation: std::collections::HashMap<usize, u64>,
     local_adjust_cache: std::collections::HashMap<LocalAdjustResultKey, LocalAdjustCacheEntry>,
@@ -4420,6 +4511,7 @@ impl ViewerContextBundle {
             mask_detect_context: Box::default(),
             adjustment_page_params: std::collections::HashMap::new(),
             local_adjust_page_layers: std::collections::HashMap::new(),
+            local_adjust_load_states: Default::default(),
             local_adjust_pages: std::collections::HashSet::new(),
             local_adjust_selected_layers: std::collections::HashMap::new(),
             local_adjust_generation: std::collections::HashMap::new(),
@@ -4862,6 +4954,7 @@ impl App {
             mask_detect_context,
             adjustment_page_params,
             local_adjust_page_layers,
+            local_adjust_load_states,
             local_adjust_pages,
             local_adjust_selected_layers,
             local_adjust_generation,
@@ -5207,6 +5300,7 @@ impl App {
         std::mem::swap(&mut self.mask_detect.context, mask_detect_context);
         swap_field!(adjustment_page_params);
         swap_field!(local_adjust_page_layers);
+        swap_field!(local_adjust_load_states);
         swap_field!(local_adjust_pages);
         swap_field!(local_adjust_selected_layers);
         swap_field!(local_adjust_generation);
@@ -5617,6 +5711,7 @@ impl App {
             passthrough_rendition_cache,
             adjustment_page_params,
             local_adjust_page_layers,
+            local_adjust_load_states,
             local_adjust_pages,
             local_adjust_selected_layers,
             local_adjust_generation,
@@ -5962,6 +6057,7 @@ impl App {
             passthrough_rendition_cache,
             adjustment_page_params,
             local_adjust_page_layers,
+            local_adjust_load_states,
             local_adjust_pages,
             local_adjust_selected_layers,
             local_adjust_generation,
@@ -6091,6 +6187,7 @@ impl App {
         detached.thumb_adjust_tex = self.thumb_adjust_tex.clone();
         detached.adjustment_page_params = self.adjustment_page_params.clone();
         detached.local_adjust_page_layers = self.local_adjust_page_layers.clone();
+        detached.local_adjust_load_states = self.local_adjust_load_states.clone();
         detached.local_adjust_pages = self.local_adjust_pages.clone();
         detached.local_adjust_selected_layers = self.local_adjust_selected_layers.clone();
         detached.local_adjust_generation = self.local_adjust_generation.clone();

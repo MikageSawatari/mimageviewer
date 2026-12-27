@@ -458,6 +458,24 @@ struct ResetBundleReaders {
     comic: Option<crate::comic_db::ComicDb>,
 }
 
+#[cfg(test)]
+pub(crate) fn stale_context_edit_1321_reset_local_for_test(
+    paths: &EditBundleDbPaths,
+    key: &str,
+) -> PreparedPageEditBundle {
+    let kinds = ResetKinds {
+        local_adjust: true,
+        ..Default::default()
+    };
+    let readers = ResetBundleReaders::open(paths, kinds).unwrap();
+    let kept = readers
+        .load_kept_bundle(key, &KeptRuntimeOverrides::default())
+        .unwrap();
+    let prepared = apply_reset_kinds(kept, kinds).prepare().unwrap();
+    prepared.apply_atomic(paths, key).unwrap();
+    prepared
+}
+
 impl ResetBundleReaders {
     fn open(paths: &EditBundleDbPaths, kinds: ResetKinds) -> Result<Self, String> {
         let adjustment = (!kinds.adjustment)

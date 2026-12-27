@@ -4118,6 +4118,13 @@ impl App {
                         .to_string(),
                 );
             }
+            #[cfg(windows)]
+            if old_detached_open_images_in_window
+                != self.settings.detached_viewer_open_images_in_window
+                || old_fullfeature_media_window != self.settings.fullfeature_media_window
+            {
+                self.rehydrate_main_after_viewer_mode_change();
+            }
             // (フォルダ履歴 / A・B 記憶のクリアは v2.0.0 でフォルダバーの右クリック
             //  メニューへ移動。環境設定 OK 経路でのクリア要求は廃止。)
             if old_reading_history_limit != self.settings.reading_history_limit {

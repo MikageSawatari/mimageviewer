@@ -191,6 +191,26 @@ impl PageKeyOrder {
         self.bytes.capacity() + self.offsets.capacity() * std::mem::size_of::<u32>()
     }
 
+    /// Follow a removal of listing rows. `removed` is ascending.
+    pub(crate) fn without_indices(&self, removed: &[usize]) -> Self {
+        let mut next = Self {
+            bytes: Vec::with_capacity(self.bytes.len()),
+            offsets: Vec::with_capacity(self.offsets.len()),
+        };
+        next.offsets.push(0);
+        for index in 0..self.len() {
+            if removed.binary_search(&index).is_ok() {
+                continue;
+            }
+            let (start, end) = (self.offsets[index], self.offsets[index + 1]);
+            next.bytes
+                .extend_from_slice(&self.bytes[start as usize..end as usize]);
+            next.offsets
+                .push(next.offsets[next.offsets.len() - 1] + (end - start));
+        }
+        next
+    }
+
     pub(crate) fn subset_for_keys(
         &self,
         keys: &HashSet<String>,

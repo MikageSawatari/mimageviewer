@@ -2651,6 +2651,8 @@ impl crate::app::App {
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // The worker's exact page-key snapshot owns this new order, including real members of
         // a synthetic sub-folder expansion. Never hydrate by the synthetic folder prefix.
+        // Loaded documents are positional and belong to the replaced rows.
+        self.clear_page_edit_state();
         self.install_prepared_page_edits(edits);
         self.local_adjust_generation.clear();
         self.local_adjust_cache.clear();
@@ -2726,6 +2728,43 @@ mod tests {
                 crate::app::book_materialization::ProjectionRecipe::OrdinaryList
             );
         }
+    }
+
+    #[test]
+    fn stale_context_edit_1321_stack_switch_drops_positional_documents() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("stale-context-stack");
+        let page = folder.join("page_01.jpg");
+        let prepared = read_stack_candidate(
+            StackCandidateOrder::new(vec![GridItem::Image(page.clone())], vec![None]),
+            Default::default(),
+            false,
+            false,
+            &AtomicBool::new(false),
+            Default::default(),
+            None,
+        )
+        .into_prepared()
+        .unwrap()
+        .unwrap();
+        // Position 0 held another page before the switch.
+        app.local_adjust_page_layers.insert(
+            0,
+            local_adjust_core::LocalAdjustmentLayers::new(vec![
+                local_adjust_core::LocalAdjustmentLayer::new(
+                    "previous page",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                ),
+            ]),
+        );
+
+        app.swap_stack_view_items(prepared, &folder, Some(0));
+
+        assert_eq!(app.items, vec![GridItem::Image(page)]);
+        assert!(app.local_adjust_page_layers.is_empty());
+        let order = &app.page_edit_snapshot.as_ref().unwrap().order;
+        assert_eq!(order.key_at(0), app.page_path_key(0).as_deref());
     }
 
     #[test]

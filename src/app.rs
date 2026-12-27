@@ -6369,10 +6369,19 @@ impl EditMaterializeRequest {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LocalAdjustLoadState {
+    Requested,
+    Unreadable,
+}
+
 pub(crate) enum EditMaterializePayload {
     LocalReady {
         layers: local_adjust_core::LocalAdjustmentLayers,
         image: egui::ColorImage,
+    },
+    LocalUnreadable {
+        error: String,
     },
     LocalInactive {
         layers: local_adjust_core::LocalAdjustmentLayers,
@@ -6789,13 +6798,23 @@ fn run_local_materialize(
             let db = match crate::local_adjust_db::LocalAdjustDb::open_readonly(&path) {
                 Ok(db) => db,
                 Err(err) => {
-                    return EditMaterializeResult::Failed {
+                    return EditMaterializeResult::Ready {
                         request,
-                        error: format!("local adjust DB open failed: {err}"),
+                        payload: EditMaterializePayload::LocalUnreadable {
+                            error: format!("local adjust DB open failed: {err}"),
+                        },
                     };
                 }
             };
-            let json = db.get_layers_json(&page_key);
+            let json = match db.get_layers_json_checked(&page_key) {
+                Ok(json) => json,
+                Err(error) => {
+                    return EditMaterializeResult::Ready {
+                        request,
+                        payload: EditMaterializePayload::LocalUnreadable { error },
+                    };
+                }
+            };
             emit_edit_materialize_ms(
                 "db_read",
                 "local",
@@ -6831,8 +6850,8 @@ fn run_local_materialize(
                     ));
                     return EditMaterializeResult::Ready {
                         request,
-                        payload: EditMaterializePayload::LocalInactive {
-                            layers: local_adjust_core::LocalAdjustmentLayers::default(),
+                        payload: EditMaterializePayload::LocalUnreadable {
+                            error: err.to_string(),
                         },
                     };
                 }
@@ -20681,6 +20700,7 @@ pub struct App {
     /// `local_adjust.db` の `page_path` exact lookup だけで復元し、サムネイルには
     /// 補正レイヤー結果自体を反映しない。
     pub(crate) local_adjust_pages: std::collections::HashSet<usize>,
+    pub(crate) local_adjust_load_states: std::collections::HashMap<String, LocalAdjustLoadState>,
     /// ページ個別の最後段 crop 設定: item_idx → CropSettings。
     pub(crate) export_crop_page_settings:
         std::collections::HashMap<usize, crate::export_crop::CropSettings>,
@@ -23912,6 +23932,7 @@ impl App {
             favorite_view_writes: crate::favorite_view_state::FavoriteViewWriteDebounce::default(),
             favorite_view_store_writer: None,
             local_adjust_page_layers: std::collections::HashMap::new(),
+            local_adjust_load_states: Default::default(),
             local_adjust_pages: std::collections::HashSet::new(),
             export_crop_page_settings: std::collections::HashMap::new(),
             export_crop_pages: std::collections::HashSet::new(),
@@ -50784,6 +50805,7 @@ impl App {
         self.sns_split = None;
         self.sns_split_spread_ctx = None;
         self.local_adjust_page_layers.clear();
+        self.local_adjust_load_states.clear();
         self.local_adjust_pages.clear();
         self.export_crop_page_settings.clear();
         self.export_crop_pages.clear();
@@ -50998,6 +51020,7 @@ impl App {
         let local_adjust_t0 = std::time::Instant::now();
         if let Some(prepared) = prepared_subfolder.as_mut() {
             self.local_adjust_page_layers.clear();
+            self.local_adjust_load_states.clear();
             self.local_adjust_pages = std::mem::take(&mut prepared.local_adjust_pages);
             self.local_adjust_selected_layers.clear();
         } else {
@@ -54215,6 +54238,7 @@ impl App {
         self.page_edit_snapshot = None;
         self.adjustment_page_params.clear();
         self.local_adjust_page_layers.clear();
+        self.local_adjust_load_states.clear();
         self.local_adjust_pages.clear();
         self.local_adjust_selected_layers.clear();
         self.export_crop_page_settings.clear();
@@ -54939,6 +54963,7 @@ impl App {
 
     fn hydrate_local_adjust_layer_keys_for_current_items(&mut self) {
         self.local_adjust_page_layers.clear();
+        self.local_adjust_load_states.clear();
         self.local_adjust_pages.clear();
         self.local_adjust_selected_layers.clear();
 
@@ -54984,15 +55009,29 @@ impl App {
             self.local_adjust_selected_layers.remove(&idx);
             return false;
         };
-        let Some(layers) = self
+        let layers = match self
             .local_adjust_db
             .as_ref()
-            .and_then(|db| db.get_layers(&key))
-        else {
-            self.local_adjust_pages.remove(&idx);
-            self.local_adjust_selected_layers.remove(&idx);
-            Self::set_page_key_presence(&mut self.local_adjust_page_keys, &key, false);
-            return false;
+            .ok_or_else(|| "local adjust DB unavailable".to_owned())
+            .and_then(|db| db.get_layers_checked(&key))
+        {
+            Ok(Some(layers)) => {
+                self.local_adjust_load_states.remove(&key);
+                layers
+            }
+            Ok(None) => {
+                self.local_adjust_pages.remove(&idx);
+                self.local_adjust_selected_layers.remove(&idx);
+                Self::set_page_key_presence(&mut self.local_adjust_page_keys, &key, false);
+                return false;
+            }
+            Err(error) => {
+                crate::logger::log(format!("local_adjust: unreadable key={key}: {error}"));
+                self.local_adjust_pages.remove(&idx);
+                self.local_adjust_load_states
+                    .insert(key, LocalAdjustLoadState::Unreadable);
+                return false;
+            }
         };
 
         let loaded = !layers.is_empty();
@@ -55233,6 +55272,10 @@ impl App {
             if i < self.image_metas.len() {
                 self.image_metas.remove(i);
             }
+        }
+        // The snapshot names rows by position, so its order shifts with them.
+        if let Some(snapshot) = self.page_edit_snapshot.as_mut() {
+            snapshot.order = Arc::new(snapshot.order.without_indices(&sorted_asc));
         }
         self.bump_items_generation();
         self.adopt_book_composition_item_removal(composition_remap);
@@ -57129,6 +57172,7 @@ impl App {
                 self.adjustment_page_params = page.adjustment_page_params;
                 self.local_adjust_pages = page.local_adjust_pages;
                 self.local_adjust_page_layers.clear();
+                self.local_adjust_load_states.clear();
                 self.local_adjust_selected_layers.clear();
                 self.export_crop_pages = page.export_crop_page_settings.keys().copied().collect();
                 self.export_crop_page_settings = page.export_crop_page_settings;
@@ -58315,7 +58359,11 @@ impl App {
             && self.adjustment_standard_drag_session.is_none()
         {
             self.rename_rehydrate_main_deferred = false;
+            let synchronous = self.page_edit_snapshot.is_none() && self.current_folder.is_some();
             self.rehydrate_mounted_context_after_rename();
+            if synchronous {
+                self.reproject_page_edit_owners();
+            }
         }
         if let Some(in_flight) = self.rename_migration_in_flight.take() {
             match in_flight {
@@ -58595,6 +58643,26 @@ impl App {
     /// mounted 文脈の per-page 編集 state (idx キー) と★/タグ表示キャッシュを DB から
     /// 再構築する。`rehydrate_page_edit_state_for_current_items` は移行後の DB を読むので
     /// 値は正しくなる。
+    pub(crate) fn rehydrate_main_after_viewer_mode_change(&mut self) {
+        if self.page_edit_snapshot.is_some() {
+            return;
+        }
+        let Some(folder) = self
+            .current_folder
+            .clone()
+            .filter(|path| !is_synthetic_view_path(path))
+        else {
+            return;
+        };
+        if self.adjustment_drag_session.is_some() || self.adjustment_standard_drag_session.is_some()
+        {
+            self.rename_rehydrate_main_deferred = true;
+        } else {
+            self.rehydrate_page_edit_state_for_current_items(&folder);
+            self.reproject_page_edit_owners();
+        }
+    }
+
     fn rehydrate_mounted_context_after_rename(&mut self) {
         let Some(folder) = self.current_folder.clone() else {
             return;
@@ -96768,6 +96836,9 @@ impl App {
         idx: usize,
         layers: local_adjust_core::LocalAdjustmentLayers,
     ) {
+        if let Some(key) = self.page_path_key(idx) {
+            self.local_adjust_load_states.remove(&key);
+        }
         if layers.is_empty() {
             self.local_adjust_page_layers.remove(&idx);
             self.local_adjust_pages.remove(&idx);
@@ -97564,6 +97635,13 @@ impl App {
         {
             return;
         }
+        let document_requested = !self.local_adjust_page_layers.contains_key(&idx)
+            && self.page_path_key(idx).is_some_and(|key| {
+                matches!(
+                    self.local_adjust_load_states.get(&key),
+                    Some(LocalAdjustLoadState::Requested)
+                )
+            });
         let key = self.current_local_adjust_key(idx);
         let request = EditMaterializeRequest {
             items_generation: self.items_generation,
@@ -97612,20 +97690,22 @@ impl App {
         let Some(source) = self.current_local_adjust_source_pixels(idx) else {
             // Without source there is no new resize evidence. A current stage
             // or known inactive layers require no producer or original load.
-            if self.current_local_adjust_pixels(idx).is_some()
-                || self
-                    .local_adjust_page_layers
-                    .get(&idx)
-                    .is_some_and(|layers| {
-                        !layers
-                            .iter()
-                            .any(|layer| layer.enabled && layer.opacity > 0.0)
-                    })
+            if !document_requested
+                && (self.current_local_adjust_pixels(idx).is_some()
+                    || self
+                        .local_adjust_page_layers
+                        .get(&idx)
+                        .is_some_and(|layers| {
+                            !layers
+                                .iter()
+                                .any(|layer| layer.enabled && layer.opacity > 0.0)
+                        }))
             {
                 return;
             }
-            if self.exact_complete_final_composite_entry(idx).is_none()
-                && !self.has_retained_pdf_final_ai_for_current_params(idx)
+            if document_requested
+                || self.exact_complete_final_composite_entry(idx).is_none()
+                    && !self.has_retained_pdf_final_ai_for_current_params(idx)
             {
                 self.ensure_original_material_for_entry(idx, OriginalMaterialEntry::MaterialOnly);
             }
@@ -97651,7 +97731,10 @@ impl App {
         if loaded_layers_are_inactive && !masks_need_resize {
             return;
         }
-        if self.current_local_adjust_pixels(idx).is_some() && !masks_need_resize {
+        if !document_requested
+            && self.current_local_adjust_pixels(idx).is_some()
+            && !masks_need_resize
+        {
             return;
         }
         if masks_need_resize {
@@ -97933,8 +98016,44 @@ impl App {
                 ctx.request_repaint();
             }
         }
+        let unreadable = matches!(
+            &result,
+            EditMaterializeResult::Ready {
+                payload: EditMaterializePayload::LocalUnreadable { .. },
+                ..
+            }
+        );
+        let result = match result {
+            EditMaterializeResult::Ready {
+                request,
+                payload: EditMaterializePayload::LocalUnreadable { error },
+            } => {
+                crate::logger::log(format!("local_adjust: unreadable idx={idx}: {error}"));
+                if let Some(key) = self.page_path_key(idx) {
+                    self.local_adjust_load_states
+                        .insert(key, LocalAdjustLoadState::Unreadable);
+                }
+                EditMaterializeResult::Ready {
+                    request,
+                    payload: EditMaterializePayload::LocalInactive {
+                        layers: Default::default(),
+                    },
+                }
+            }
+            other => other,
+        };
+        if matches!(request.kind, EditMaterializeKind::Local { .. })
+            && let Some(key) = self.page_path_key(idx)
+            && (matches!(
+                self.local_adjust_load_states.get(&key),
+                Some(LocalAdjustLoadState::Requested)
+            ) || (!unreadable && matches!(&result, EditMaterializeResult::Ready { .. })))
+        {
+            self.local_adjust_load_states.remove(&key);
+        }
         let applied = match result {
             EditMaterializeResult::Ready { payload, .. } => match payload {
+                EditMaterializePayload::LocalUnreadable { .. } => unreachable!(),
                 EditMaterializePayload::LocalReady { layers, image } => {
                     let continuation = match request.kind {
                         EditMaterializeKind::Local { continuation, .. } => continuation,
@@ -98003,8 +98122,17 @@ impl App {
                         _ => return false,
                     };
                     let layers_empty = layers.is_empty();
-                    self.adopt_materialized_local_layers(idx, layers);
-                    if layers_empty && let Some(page_key) = self.page_path_key(idx) {
+                    if unreadable {
+                        // Keep durable presence (including the exact-key snapshot).
+                        // Only stop the display producer; an explicit reset may delete it.
+                        self.local_adjust_pages.remove(&idx);
+                    } else {
+                        self.adopt_materialized_local_layers(idx, layers);
+                    }
+                    if layers_empty
+                        && !unreadable
+                        && let Some(page_key) = self.page_path_key(idx)
+                    {
                         Self::set_page_key_presence(
                             &mut self.local_adjust_page_keys,
                             &page_key,

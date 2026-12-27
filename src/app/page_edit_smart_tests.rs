@@ -492,3 +492,88 @@ fn page_edit_920_smart_root_ready_for_child_preflight_retains_the_draft() {
     );
     assert_eq!(app.conceal_db.as_ref().unwrap().dimensions(&key), None);
 }
+
+#[test]
+fn stale_context_edit_1321_smart_root_return_drops_the_child_projection() {
+    let mut app = crate::app::setup_app_for_test();
+    let (snapshot, old_page, new_page, book) = page_edit_920_smart_fixture(&mut app);
+    let definition_id = snapshot.definition.id;
+    let prepared = page_edit_920_smart_prepare(&app, snapshot, None);
+    assert!(app.install_prepared_smart_folder(prepared));
+    page_edit_920_smart_settle(&mut app, definition_id);
+    let root_items = app.items.clone();
+    let root_index = |page: &Path| {
+        root_items
+            .iter()
+            .position(|item| matches!(item, GridItem::Image(path) if path == page))
+            .unwrap()
+    };
+    let (kept, edited) = (root_index(&old_page), root_index(&new_page));
+    let crop = |max_y: f32| crate::export_crop::CropSettings {
+        rect: crate::export_crop::CropRect {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 1.0,
+            max_y,
+        },
+        aspect_mode: Default::default(),
+        source_size: Some([2, 2]),
+    };
+    app.export_crop_page_settings.insert(kept, crop(2.0));
+    app.export_crop_pages.insert(kept);
+
+    let grid = app.take_visible_smart_folder_grid();
+    let mut session = app.top_level_grid_view.take_smart_folder_session().unwrap();
+    session.phase = SmartFolderOpenPhase::Child {
+        logical_path: book.clone(),
+        parked_root: SmartFolderRootPayload::Visible(grid),
+    };
+    app.top_level_grid_view
+        .install_smart_folder_session(session);
+    let mut state = app.top_level_grid_view.smart_folder().unwrap().clone();
+    assert!(state.enter_containing_path(&book));
+    app.top_level_grid_view.replace_surface(
+        super::super::top_level_grid_view::TopLevelGridSurface::SmartFolder(state),
+    );
+    app.items_are_smart_folder_view = false;
+    app.current_folder = Some(book.clone());
+    // The child has a full exact-key order and a loaded document at every root position.
+    let child_items = root_items
+        .iter()
+        .enumerate()
+        .map(|(index, _)| GridItem::Image(book.with_file_name(format!("child-{index}.png"))))
+        .collect::<Vec<_>>();
+    page_edit_920_smart_set_rows(&mut app, child_items);
+    let child_order =
+        super::super::page_edit_snapshot::PageKeyOrder::from_items(&app.items).unwrap();
+    app.page_edit_snapshot = Some(Box::new(
+        super::super::page_edit_snapshot::PageEditSnapshot {
+            order: Arc::new(child_order),
+            ..Default::default()
+        },
+    ));
+    for index in 0..root_items.len() {
+        app.local_adjust_page_layers.insert(
+            index,
+            local_adjust_core::LocalAdjustmentLayers::new(vec![
+                local_adjust_core::LocalAdjustmentLayer::new(
+                    "child",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                ),
+            ]),
+        );
+    }
+
+    assert!(
+        app.restore_smart_folder_for_synthetic_path(&smart_folder_synthetic_path(definition_id))
+    );
+
+    assert_eq!(app.items, root_items);
+    assert!(app.local_adjust_page_layers.is_empty());
+    assert_eq!(app.export_crop_page_settings[&kept], crop(2.0));
+    let key = app.page_path_key(edited).unwrap();
+    app.publish_accepted_crop_page_edits(&key, Some(crop(1.0)));
+    assert_eq!(app.export_crop_page_settings[&edited], crop(1.0));
+    assert_eq!(app.export_crop_page_settings[&kept], crop(2.0));
+}

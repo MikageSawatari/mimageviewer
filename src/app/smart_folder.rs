@@ -9461,6 +9461,8 @@ impl App {
         self.current_folder = Some(synthetic.clone());
         self.current_folder_last_mtime = None;
         self.current_folder_signature = None;
+        // The child's row order and loaded documents must not describe the returned rows.
+        self.clear_page_edit_state();
         self.items = items;
         self.projection_recipe = super::book_materialization::ProjectionRecipe::ExtractedResult(
             super::book_materialization::ExtractedSurface::SmartFolder,

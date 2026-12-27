@@ -2419,8 +2419,15 @@ fn search_prepare_worker(
                     lookup_passes += 1;
                     looked_up_keys += new_items.len();
                 }
-                match loaded {
-                    Ok(Some((new_snapshot, _))) => snapshot.merge_from(new_snapshot),
+                // The cumulative values cover every batch, so their order must be this list's.
+                match loaded.and_then(|loaded| {
+                    let order = crate::app::page_edit_snapshot::PageKeyOrder::from_items(&items)?;
+                    Ok(loaded.map(|(new_snapshot, _)| (new_snapshot, order)))
+                }) {
+                    Ok(Some((new_snapshot, order))) => {
+                        snapshot.merge_from(new_snapshot);
+                        snapshot.order = Arc::new(order);
+                    }
                     Ok(None) => break,
                     Err(error) => {
                         queried.clear();
@@ -2430,7 +2437,7 @@ fn search_prepare_worker(
                         continue;
                     }
                 }
-                let projection = snapshot.project(&items);
+                let projection = snapshot.project_order();
                 let after = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
                 if let Some(page_edits) =
                     crate::app::page_edit_snapshot::PageEditSnapshot::stable_projection(
@@ -5364,6 +5371,100 @@ pub(crate) mod tests {
             harness.run();
             assert_eq!(harness.state().1.as_deref(), Some("tag10"));
         }
+    }
+
+    fn stale_context_1321_search_list() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("stale-context-1321-stream");
+        std::fs::create_dir(&folder).unwrap();
+        let pages = [folder.join("a.png"), folder.join("b.png")];
+        for page in &pages {
+            image::RgbImage::new(2, 2).save(page).unwrap();
+        }
+        app.global_search.aggregate_auto = false;
+        let ctx = egui::Context::default();
+        let stream = section1409_metadata_stream(&mut app, &ctx, "stale context stream");
+        // Two batches: the later one must carry the order of the whole list.
+        for (count, page) in pages.iter().enumerate() {
+            app.global_search.last_sort_at = None;
+            stream
+                .send(SearchStreamEvent::Batch {
+                    hits: vec![caption_book_hit(page, IndexKind::Image, 0)],
+                    scanned_candidates: count + 1,
+                    valid_hits: count + 1,
+                    visibility_notice: None,
+                })
+                .unwrap();
+            section1409_settle_metadata(&mut app, &ctx, |app| app.items.len() == count + 1);
+        }
+        app
+    }
+
+    fn stale_context_1321_layers(name: &str) -> local_adjust_core::LocalAdjustmentLayers {
+        local_adjust_core::LocalAdjustmentLayers::new(vec![
+            local_adjust_core::LocalAdjustmentLayer::new(
+                name,
+                local_adjust_core::LocalMask::Full,
+                local_adjust_core::LocalEffect::None,
+            ),
+        ])
+    }
+
+    fn stale_context_1321_crop(max_y: f32) -> crate::export_crop::CropSettings {
+        crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 0.0,
+                min_y: 0.0,
+                max_x: 1.0,
+                max_y,
+            },
+            aspect_mode: Default::default(),
+            source_size: Some([2, 2]),
+        }
+    }
+
+    #[test]
+    fn stale_context_edit_1321_search_list_receives_accepted_edits() {
+        let mut app = stale_context_1321_search_list();
+        let (layers, crop) = (stale_context_1321_layers, stale_context_1321_crop);
+        for idx in 0..2 {
+            let key = app.page_path_key(idx).unwrap();
+            assert_eq!(
+                app.page_edit_snapshot.as_ref().unwrap().order.key_at(idx),
+                Some(key.as_str())
+            );
+            app.adopt_materialized_local_layers(idx, layers("old"));
+            app.export_crop_page_settings.insert(idx, crop(2.0));
+            app.export_crop_pages.insert(idx);
+            app.publish_accepted_local_page_edits(&HashMap::from([(
+                key.clone(),
+                layers("pasted"),
+            )]));
+            app.publish_accepted_crop_page_edits(&key, Some(crop(1.0)));
+            assert_eq!(app.local_adjust_page_layers[&idx][0].name, "pasted");
+            assert_eq!(app.export_crop_page_settings[&idx], crop(1.0));
+        }
+    }
+
+    #[test]
+    fn stale_context_edit_1321_removed_row_shifts_the_edit_order() {
+        let mut app = stale_context_1321_search_list();
+        let (layers, crop) = (stale_context_1321_layers, stale_context_1321_crop);
+        let order = crate::app::page_edit_snapshot::PageKeyOrder::from_items(&app.items).unwrap();
+        app.page_edit_snapshot.as_mut().unwrap().order = Arc::new(order);
+
+        // Later accepted values must follow the surviving row, not its old position.
+        let survivors = app.items[1..].to_vec();
+        app.remove_items_batch(&[0]);
+        assert_eq!(app.items, survivors);
+        let key = app.page_path_key(0).unwrap();
+        let order = app.page_edit_snapshot.as_ref().unwrap().order.clone();
+        assert_eq!(order.len(), 1);
+        assert_eq!(order.key_at(0), Some(key.as_str()));
+        app.publish_accepted_local_page_edits(&HashMap::from([(key.clone(), layers("after"))]));
+        app.publish_accepted_crop_page_edits(&key, Some(crop(2.0)));
+        assert_eq!(app.local_adjust_page_layers[&0][0].name, "after");
+        assert_eq!(app.export_crop_page_settings[&0], crop(2.0));
     }
 
     #[test]
