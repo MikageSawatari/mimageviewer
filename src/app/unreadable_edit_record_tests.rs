@@ -837,7 +837,12 @@ fn unreadable_edit_record_1330_same_page_spread_switch_commits_before_reentry() 
     assert!(env.text_mode);
     assert!(env.comic_docs[&key].is_empty());
     assert!(env.comic_db.as_ref().unwrap().get_raw(&key).is_none());
+}
 
+// A second fixture in the same test would wait for the lock its first one still holds.
+#[test]
+fn unreadable_edit_record_1330_same_page_erase_switch_drops_the_uncommitted_draft() {
+    let ctx = egui::Context::default();
     let mut env = fixture(&ctx);
     env.items[1] = env.items[0].clone();
     env.mask_db

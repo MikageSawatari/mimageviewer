@@ -103807,8 +103807,12 @@ impl App {
     }
 
     /// Tool state is global; resolve its page in the foreground owner's payload.
+    ///
+    /// Only erase, conceal and text keep a private draft that would overwrite a bundle
+    /// when the tool closes. Local adjustment folds its draft before a bundle and, like
+    /// crop, receives the accepted value; SNS split owns no edit record.
     pub(crate) fn foreground_edit_tool_page_key(&self) -> Option<String> {
-        if !self.page_edit_tool_owns_canvas() {
+        if !(self.erase_mode || self.conceal_mode || self.text_mode) {
             return None;
         }
         #[cfg(windows)]

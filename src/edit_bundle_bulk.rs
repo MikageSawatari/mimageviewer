@@ -1741,9 +1741,12 @@ mod tests {
         use crate::fs_animation::FsCacheEntry;
         use crate::grid_item::ThumbnailState;
         // Three request entries and both execution entries, with every global tool owner.
-        for tool in 0..3 {
+        // Tools 0..3 keep a private draft and refuse. Local adjustment and crop receive the
+        // accepted value, so they must keep admitting the same page.
+        for tool in 0..5 {
             for route in 0..5 {
                 for (tool_open, target_idx) in [(true, 0), (true, 1), (false, 0)] {
+                    let draft_open = tool_open && tool < 3;
                     let mut env = setup_app_with_fresh_data_dir();
                     let ctx = egui::Context::default();
                     let paths = EditBundleDbPaths::default_data_dir();
@@ -1796,6 +1799,8 @@ mod tests {
                     env.erase_mode = tool_open && tool == 0;
                     env.conceal_mode = tool_open && tool == 1;
                     env.text_mode = tool_open && tool == 2;
+                    env.local_adjust_mode = tool_open && tool == 3;
+                    env.export_crop_mode = tool_open && tool == 4;
                     let items = env.items.clone();
                     let other = env.build_window_context_for_test(1330, |app| {
                         app.items = items;
@@ -1825,13 +1830,13 @@ mod tests {
                         }
                     });
                     env.with_window_context_for_test(other, |app| {
-                        if tool_open && target_idx == 0 && matches!(route, 1 | 2 | 4) {
+                        if draft_open && target_idx == 0 && matches!(route, 1 | 2 | 4) {
                             // A mixed selection must be refused as a whole.
                             app.checked = HashSet::from([0, 1]);
                         }
                         assert_eq!(
                             app.foreground_edit_tool_page_key(),
-                            tool_open.then(|| app.page_path_key(0).unwrap())
+                            draft_open.then(|| app.page_path_key(0).unwrap())
                         );
                         let request = EditBundlePasteRequest {
                             target_idx,
@@ -1867,10 +1872,10 @@ mod tests {
                             || app.edit_bundle_apply_pending.is_some();
                         assert_eq!(
                             started,
-                            !(tool_open && target_idx == 0),
+                            !(draft_open && target_idx == 0),
                             "tool={tool} route={route} target={target_idx}"
                         );
-                        if tool_open && target_idx == 0 {
+                        if draft_open && target_idx == 0 {
                             assert_eq!(app.comic_db.as_ref().unwrap().get_raw(&key), before);
                         }
                         if let Some(pending) = app.edit_bundle_apply_pending.take() {

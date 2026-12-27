@@ -1373,6 +1373,9 @@ fn edit_preview_retention_g6_fold_retires_pending_page_result_before_completed_p
             ),
         ]),
     );
+    // The memory-only setter is for a page whose saved layers already registered this key.
+    app.local_adjust_page_keys
+        .insert(app.page_path_key(1).unwrap());
     app.local_adjust_mode = true;
     app.local_adjust_selected_shape = Some(0);
     app.local_adjust_mask_edit_target = crate::app::LocalAdjustMaskEditTarget::Base;

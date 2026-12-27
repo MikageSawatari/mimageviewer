@@ -705,8 +705,8 @@ fn undo_path_moves_1353_append_handler_precedes_rename_gate_without_shell() {
     let folder = root.join("Book");
     std::fs::create_dir_all(&folder).unwrap();
     let page = folder.join("001.jpg");
-    std::fs::write(&page, b"fixture").unwrap();
     let mut builder = AppendReceiptBuilder::begin(&root, &folder, "Book".into()).unwrap();
+    std::fs::write(&page, b"fixture").unwrap();
     builder.record(&page).unwrap();
     let app = &mut env.app;
     app.meta_undo.push(UndoEntry::Tag {
