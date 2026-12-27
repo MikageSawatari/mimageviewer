@@ -2259,7 +2259,8 @@ export class VideoStreamViewer {
       gesture.kind === "drag" &&
       drag.targetPositionSecs === drag.startPositionSecs
     ) {
-      this.updateProgress();
+      if (drag.previewRequest) this.cancelSeekPreview(drag.previewRequest);
+      else this.updateProgress();
       return;
     }
     this.dispatch(videoAbsoluteSeekCommand(drag.targetPositionSecs), {
@@ -2416,11 +2417,12 @@ export class VideoStreamViewer {
     this.captureVideoHealth("hud");
   }
 
-  async requestWithWaiting(operation) {
-    while (!this.destroyed) {
+  async requestWithWaiting(operation, isCurrent = () => true) {
+    while (!this.destroyed && isCurrent()) {
       try {
         return await operation();
       } catch (error) {
+        if (this.destroyed || !isCurrent()) break;
         if (error?.name === "AbortError") throw error;
         this.rememberPlaybackError(error);
         const decision = videoHttpStatusDecision(
@@ -2822,7 +2824,7 @@ export class VideoStreamViewer {
   }
 
   handlePlaybackBoundary(ended) {
-    if (this.destroyed || this.endTransitionPending) return;
+    if (this.destroyed || this.endTransitionPending || this.pendingRemoteSeek) return;
     const previous = this.endPositionSample?.generation === this.generation
       ? this.endPositionSample.positionSecs
       : this.seekTargetSample?.generation === this.generation
@@ -3167,7 +3169,7 @@ export class VideoStreamViewer {
         "/api/video/seek",
         { session: pending.session, position_secs: plan.positionSecs },
         this.abortController.signal
-      ));
+      ), () => this.pendingRemoteSeek === pending);
     } catch (error) {
       if (this.destroyed || this.pendingRemoteSeek !== pending) return;
       this.pendingRemoteSeek = null;
@@ -3643,6 +3645,8 @@ export class VideoStreamViewer {
   async restartAt(positionSecs, restorePlaying = this.playRequested, audioTrack = null) {
     if (this.restartRequest || this.destroyed) return;
     this.pendingRemoteSeek = null;
+    this.seekDragState = { kind: "idle" };
+    this.finishSeekPreview();
     const restartRequest = { audioTrack };
     this.restartRequest = restartRequest;
     const oldSession = this.session;
