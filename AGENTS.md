@@ -234,6 +234,8 @@ detail into linked documents instead of growing it.
 - Changes that affect visible UI should include or update snapshot coverage
   when practical (`docs/ui-snapshot-policy.md`).
 - UI-change reviews look at the snapshot images first: `docs/ui-review-checklist.md`.
+- Before deciding or reviewing user-visible behavior, read `docs/behavior-principles.md`; cite the principle (K1-K5).
+  If none decides it, propose a principle change, not a one-off answer.
 - Run the narrowest relevant tests first, then broaden when the change touches
   shared behavior. During iteration use `scripts/test-focused.ps1` or an
   explicit filter (`cargo check -p mimageviewer --bin mimageviewer-core`,

@@ -5,6 +5,7 @@
 ## 設計ドキュメント (これから作業する前に)
 
 **迷ったらまず [architecture-overview.md](architecture-overview.md) から。**
+**動き (仕様) を決めるときは、先に [behavior-principles.md](behavior-principles.md) (判断基準) を読む。**
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
