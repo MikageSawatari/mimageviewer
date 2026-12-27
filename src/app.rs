@@ -117371,12 +117371,11 @@ fn pin_source_compatible_with_container(
 /// - 1 段目: `pin_map` 由来の immediate_source を使う (UI スレッドで lookup 済み)
 /// - 2 段目以降: `pin_db` で直接 DB lookup (cheap single-row)
 /// - 終了条件: 非コンテナ kind に到達 / pin 無しコンテナに到達 / サイクル検出 /
-///   `max_depth` 超過
+///   固定連鎖専用の上限超過
 /// - サイクル A↔B の場合は visited HashSet で 2 周目を検知して停止
 ///
-/// `max_depth` は `Settings.folder_thumb_depth` (規定 3、範囲 0〜10) と揃える。
-/// pin が無いときに `resolve_folder_thumb_image` がサブフォルダを何階層まで辿るかと
-/// 同じ上限。0 のとき cascade は完全に無効化される (= 旧 Phase B 互換挙動)。
+/// `max_depth` は `Settings.folder_thumb_depth` を受け取り、0 のときだけ cascade を無効化する。
+/// それ以外は、サブフォルダ探索深度と独立した固定連鎖専用の上限まで辿る。
 ///
 /// 返値: 最終 leaf の `ResolvedPinTarget`。
 /// - 固定 leaf (Image / Video / ZipEntry / PdfPage):
@@ -117503,8 +117502,8 @@ fn apply_folder_thumb_pin(
         return base_req;
     }
     // cascade 解決: Folder / ZipFile / PdfFile / ZipDir の pin 連鎖を leaf まで辿る。
-    // max_depth は base_req の folder_thumb_depth (= Settings.folder_thumb_depth) に揃える。
-    // pin 無し時の `resolve_folder_thumb_image` のサブフォルダ探索上限と同じ仕様にする。
+    // max_depth には base_req の folder_thumb_depth (= Settings.folder_thumb_depth) を渡す。
+    // 0 で連鎖を無効化し、それ以外は探索深度と独立した固定連鎖専用の上限を使う。
     let resolved = if matches!(container_kind, ContainerKindForPin::ConvertibleArchive) {
         resolve_pin_target_cascaded_with_root_metadata(
             container,

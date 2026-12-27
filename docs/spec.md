@@ -3239,7 +3239,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 | `skip_offline_change_scan` | bool | false | 起動時に mIV を終了していた間の変更を確認しない。完全に作成した索引と対象条件が同じ場合だけ初回確認を省く。終了中の追加・削除・移動等は [今すぐ確認] の差分確認で反映する。ただし SQLite の署名が変わらない Ok に対応する全文文書の欠落は Full で検出できない。お気に入り編集とライブラリ > 検索インデックスページが同じ値を編集し、次回起動から有効 |
 | `pause_indexer_while_minimized` | bool | false | タスクトレイ常駐中にファイル監視 / インデックス更新を一時停止する。OFF でも常駐中は I/O 並列度を絞る |
 | `folder_thumb_sort` | SortOrder | FileName | フォルダ代表画像の自動選定順。通常一覧の `sort_order` とは独立して設定できる。FileName / Numeric / DateAsc / DateDesc |
-| `folder_thumb_depth` | u32 | 3 | フォルダ代表画像の探索最大階層数（0 で直接の子のみ） |
+| `folder_thumb_depth` | u32 | 3 | フォルダ代表画像の自動探索最大階層数（0 で直接の子のみ、固定の連鎖も無効）。1 以上では固定の連鎖にこの階層数を使わず、独立した上限までたどる |
 | `edit_restore_prompt_enabled` | bool | true | 通常の物理フォルダを開いたとき、コピー・移動元と同じ内容のファイルを検出する。OFF では size のメモリ照合を含む検出経路を開始せず、照合目的のファイル読み取りも行わない。編集確定時の台帳記録は設定にかかわらず継続する |
 | `sidecar_backup_enabled` | bool | true | フォルダ直下に `mimageviewer.dat` (Hidden+System 属性の JSON) を作り、補正・消しゴムマスクの設定をバックアップする。フォルダ丸ごと別ドライブへ移動しても設定が保持される。OFF 時は読み書き両方スキップ |
 | `tag_sidecar_backup_enabled` | bool | false | タグをフォルダ直下の `mimageviewer.dat` にもバックアップする。`tags.db` が正本で、この設定は移動時復元用の opt-in。フォルダタグは対象外。OFF 時はタグバックアップの読み書きをスキップ |
