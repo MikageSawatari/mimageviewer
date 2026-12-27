@@ -6361,6 +6361,12 @@ impl App {
                     _ => crate::settings::SortOrder::FileName,
                 }
             }
+            RingPickerGridSortTarget::Global if self.items_are_rating_view => {
+                match self.rating_view_sort.normalized_for_rating_view() {
+                    crate::rating_view::RatingViewSort::Normal(sort) => sort,
+                    _ => crate::settings::SortOrder::FileName,
+                }
+            }
             RingPickerGridSortTarget::Global | RingPickerGridSortTarget::Locked(_) => {
                 self.settings.sort_order
             }
@@ -14673,6 +14679,7 @@ mod tests {
 
     #[test]
     fn shuffle_picker_only_reseeds_when_a_changed_choice_is_applied() {
+        use crate::settings::SortOrder;
         let mut app = crate::app::setup_app_for_test();
         app.settings.choose_sort_order(SortOrder::Shuffle);
         let seed = app.settings.listing_shuffle_seed;
@@ -14681,6 +14688,45 @@ mod tests {
         app.settings.sort_order = SortOrder::FileName;
         app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(SortOrder::Shuffle));
         assert_ne!(app.settings.listing_shuffle_seed, seed);
+    }
+
+    #[test]
+    fn opening_rating_ring_uses_the_view_sort_instead_of_global_settings() {
+        use crate::rating_view::RatingViewSort;
+        use crate::ring_shortcut::RingShortcutContext;
+        use crate::settings::SortOrder;
+        for view_sort in [
+            RatingViewSort::Normal(SortOrder::Shuffle),
+            RatingViewSort::Normal(SortOrder::FileNameDesc),
+            RatingViewSort::RatedAtDesc,
+            RatingViewSort::RatedAtAsc,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.items_are_rating_view = true;
+            app.settings.sort_order = SortOrder::FileName;
+            app.rating_view_sort = view_sort;
+            let ctx = egui::Context::default();
+            app.open_gamepad_ring_picker(&ctx);
+            let picker = app
+                .ring_picker
+                .as_ref()
+                .expect("actual ring open must create the picker");
+            assert_eq!(picker.context, RingShortcutContext::Grid);
+            let expected = match view_sort {
+                RatingViewSort::Normal(order) => order,
+                _ => SortOrder::FileName,
+            };
+            assert_eq!(
+                picker.grid_sort_choice,
+                FolderSortChoice::Standard(expected)
+            );
+            assert_eq!(
+                app.grid_picker_sort_choice_changed(picker.grid_sort_choice),
+                !matches!(view_sort, RatingViewSort::Normal(order) if order == expected)
+            );
+            assert_eq!(app.settings.sort_order, SortOrder::FileName);
+            assert_eq!(app.rating_view_sort, view_sort);
+        }
     }
 
     #[test]

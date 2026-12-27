@@ -3573,7 +3573,7 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 572); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(entries.len(), 574); // Includes the listing shuffle seed and migration marker (§1.1314).
         assert_eq!(
             entries
                 .iter()
@@ -3586,7 +3586,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            369 // Includes the four PC-local audio output fields (§1.1114).
+            371 // Includes the listing shuffle seed and migration marker (§1.1314).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
