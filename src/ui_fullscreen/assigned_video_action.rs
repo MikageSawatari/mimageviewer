@@ -69,6 +69,7 @@ impl App {
                 | ViewCvdSimDeutan
                 | ViewCvdSimTritan
                 | ViewCvdSimAchromat
+                | ToggleOtherMediaPlayback
                 | ClearVideoMediaMemory
                 | ClearBookResumePositions
                 | HelpShowContextShortcuts
@@ -170,6 +171,7 @@ impl App {
                 key,
                 ToggleAlwaysOnTop
                     | ToggleDetachedViewerMode
+                    | ToggleOtherMediaPlayback
                     | ClearVideoMediaMemory
                     | ClearBookResumePositions
                     | ViewCvdSimToggle
@@ -284,6 +286,7 @@ impl App {
                     | ViewCvdSimDeutan
                     | ViewCvdSimTritan
                     | ViewCvdSimAchromat
+                    | ToggleOtherMediaPlayback
                     | ClearVideoMediaMemory
                     | ClearBookResumePositions
                     | UndoLastAction

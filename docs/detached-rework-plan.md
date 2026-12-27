@@ -1464,6 +1464,20 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-27: §1.1336 既存メディア窓への共通再生操作 (実装、検証未実施)
+
+既存の viewer_context_ids / with_viewer_context_ref / with_viewer_context を使い、
+Local now-playing owner、再生中、一時停止中の順に既存の再生器を一つ選んで、
+その context 内の handle_native_video_toggle_play_command に配送する。
+ContextRef には terminal close の読取だけを追加し、監査の API 許可表も更新する。
+退役・消滅した context、Closing の窓、terminal close 中の presentation、終了した再生器は対象外。
+窓の activation・placement・viewport 生成や新しい所有状態には触れない。
+ハンドラーが更新する foreground 共通のカーソル状態は、別 context への配送時だけ
+既存の fullscreen_cursor_state / restore_fullscreen_cursor_state で保持する。
+待ち・再試行・追加 repaint による症状対応ではなく、既存の所有境界を使う新操作の接続。
+同期の一回の操作なので、新しい pending・モーダル化・対象記憶を設ける必要はない。
+cargo は fmt のみという実装依頼に従い、コンパイル・テスト・実機確認は未実施。
+
 ### 2026-12-26: §1.1317 native 動画中のマウス・リング移動の取り出し漏れ
 
 `dispatch_native_backdrop_navigation` で App 全体が持つ `mouse_ring_nav` を毎回一度取り出し、

@@ -1502,6 +1502,7 @@ pub enum KeyAction {
     ViewCvdSimDeutan,
     ViewCvdSimTritan,
     ViewCvdSimAchromat,
+    ToggleOtherMediaPlayback,
     ClearVideoMediaMemory,
     ClearBookResumePositions,
     UndoLastAction,
@@ -2262,6 +2263,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::ViewCvdSimDeutan,
     KeyAction::ViewCvdSimTritan,
     KeyAction::ViewCvdSimAchromat,
+    KeyAction::ToggleOtherMediaPlayback,
     KeyAction::ClearVideoMediaMemory,
     KeyAction::ClearBookResumePositions,
     KeyAction::UndoLastAction,
@@ -4753,7 +4755,8 @@ impl KeyAction {
             | FsApplyErase2
             | FsApplyConceal1
             | FsApplyConceal2 => "表示",
-            ClearVideoMediaMemory
+            ToggleOtherMediaPlayback
+            | ClearVideoMediaMemory
             | GridOpenExternalPlayer
             | VideoExternalPlayer
             | VideoPlayPause
@@ -5461,6 +5464,7 @@ impl KeyAction {
             ViewCvdSimDeutan => "ViewCvdSimDeutan",
             ViewCvdSimTritan => "ViewCvdSimTritan",
             ViewCvdSimAchromat => "ViewCvdSimAchromat",
+            ToggleOtherMediaPlayback => "ToggleOtherMediaPlayback",
             ClearVideoMediaMemory => "ClearVideoMediaMemory",
             ClearBookResumePositions => "ClearBookResumePositions",
             UndoLastAction => "UndoLastAction",
@@ -6383,6 +6387,7 @@ impl KeyAction {
             ViewCvdSimDeutan => "色覚シミュレーションの2 型を切り替える",
             ViewCvdSimTritan => "色覚シミュレーションの3 型を切り替える",
             ViewCvdSimAchromat => "色覚シミュレーションの1 色覚を切り替える",
+            ToggleOtherMediaPlayback => "音楽・動画の再生 / 一時停止 (別ウィンドウも)",
             ClearVideoMediaMemory => "再生位置・視聴済み記録と音声トラックの選択をすべてクリア",
             ClearBookResumePositions => "本の読書位置をすべてクリア",
             UndoLastAction => "直前の操作を元に戻す",
@@ -7139,6 +7144,7 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
+            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -7812,6 +7818,7 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
+            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -8542,6 +8549,7 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
+            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | ScriptSlot1
@@ -9536,6 +9544,7 @@ pub const FS_PAGE_OVERVIEW_ACTIVE_SCOPES: &[CommandScope] = &[
 /// navigation gates may remove actions, but must not add actions outside this set.
 /// Fixed Escape cancellation precedes this list; fixed cursor navigation follows it.
 pub const FS_PAGE_OVERVIEW_ACTION_PRIORITY: &[KeyAction] = &[
+    KeyAction::ToggleOtherMediaPlayback,
     KeyAction::HelpShowContextShortcuts,
     KeyAction::FsPageOverviewToggle,
     KeyAction::FsToggleWindowMode,
@@ -9586,6 +9595,7 @@ fn native_video_shortcut_action(action: KeyAction) -> bool {
                 | KeyAction::ViewCvdSimDeutan
                 | KeyAction::ViewCvdSimTritan
                 | KeyAction::ViewCvdSimAchromat
+                | KeyAction::ToggleOtherMediaPlayback
                 | KeyAction::ClearVideoMediaMemory
                 | KeyAction::ClearBookResumePositions
         ) || matches!(
@@ -21944,12 +21954,13 @@ mod tests {
         let _guard = crate::key_input::lock_test_input();
         let _clear = ClearTestKeyFrame;
         let keymap = Keymap::from_ini_str(
-            "[Global]\nClearVideoMediaMemory = F16\nClearBookResumePositions = F17\n",
+            "[Global]\nClearVideoMediaMemory = F16\nClearBookResumePositions = F17\nToggleOtherMediaPlayback = F18\n",
         );
         keymap.install_global_native_video_shortcuts();
         for (action, key, vk) in [
             (KeyAction::ClearVideoMediaMemory, egui::Key::F16, 0x7f),
             (KeyAction::ClearBookResumePositions, egui::Key::F17, 0x80),
+            (KeyAction::ToggleOtherMediaPlayback, egui::Key::F18, 0x81),
         ] {
             let ctx = egui::Context::default();
             begin_key_pass(&ctx, key, egui::Modifiers::NONE);

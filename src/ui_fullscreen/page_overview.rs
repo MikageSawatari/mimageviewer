@@ -851,6 +851,10 @@ impl App {
                 self.toggle_detached_viewer_mode();
                 None
             }
+            KeyAction::ToggleOtherMediaPlayback => {
+                self.toggle_other_media_playback(ctx);
+                None
+            }
             action if Self::CVD_SIM_ACTIONS.contains(action) => {
                 self.execute_cvd_sim_action(ctx, *action);
                 None

@@ -89,6 +89,11 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStart)
             }
+            KeyAction::ToggleOtherMediaPlayback => {
+                self.toggle_other_media_playback(ctx);
+                *hud_activity = false;
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::ClearVideoMediaMemory | KeyAction::ClearBookResumePositions => {
                 let action = resolved_action.expect("resolved clear action");
                 self.execute_saved_position_clear(action, crate::app::ActionSurface::Viewer);

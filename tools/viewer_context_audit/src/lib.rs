@@ -219,6 +219,8 @@ const ALLOWLIST_ENTRIES: &[AllowlistEntry] = &[
 // implemented. A6 is therefore deliberately defined against the implementation that exists:
 // cfg(test)-gated App methods/functions ending in _for_test, plus their call sites.
 const PUBLIC_API_ALLOWLIST: &[&str] = &[
+    // 1.1336: immutable terminal-close fact only; shared playback excludes closing owners.
+    "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn media_playback_closing (self) -> bool",
     // 1.340 R5: immutable overview metadata/cursor projection only; no mount or mutation.
     // Accepted owner-scoped design and independent non-PDF implementation review (2026-10-12).
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn grid_scroll (self) -> & 'a super :: GridScrollState",
