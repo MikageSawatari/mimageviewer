@@ -158,6 +158,24 @@ impl App {
     }
 
     pub(super) fn truncate_item_rows(&mut self, len: usize) {
+        // The next tail reuses these indices.
+        self.persist_pending_view_trim_state();
+        self.adjustment_page_params.retain(|idx, _| *idx < len);
+        self.local_adjust_page_layers.retain(|idx, _| *idx < len);
+        self.local_adjust_selected_layers
+            .retain(|idx, _| *idx < len);
+        self.export_crop_page_settings.retain(|idx, _| *idx < len);
+        self.view_trim_page_overrides.retain(|idx, _| *idx < len);
+        for pages in [
+            &mut self.local_adjust_pages,
+            &mut self.export_crop_pages,
+            &mut self.view_trim_dirty_page_overrides,
+            &mut self.mask_pages,
+            &mut self.conceal_pages,
+            &mut self.comic_pages,
+        ] {
+            pages.retain(|idx| *idx < len);
+        }
         if let Some(snapshot) = self.page_edit_snapshot.as_mut() {
             Arc::make_mut(&mut snapshot.order).truncate_item_rows(len);
         }
@@ -184,10 +202,11 @@ impl page_edit_snapshot::PageKeyOrder {
 
 impl App {
     /// Saved rows can diverge after deletion while a direct reader is open.
-    pub(super) fn restore_direct_media_item_rows(&mut self, saved: Vec<GridItem>) {
+    /// Returns whether the whole row space, and therefore the generation, was replaced.
+    pub(super) fn restore_direct_media_item_rows(&mut self, saved: Vec<GridItem>) -> bool {
         if self.items.get(..saved.len()) == Some(saved.as_slice()) {
             self.truncate_item_rows(saved.len());
-            return;
+            return false;
         }
         let mut old_indices = std::collections::HashMap::<String, Vec<usize>>::new();
         for (index, item) in self.items.iter().enumerate() {
@@ -296,6 +315,7 @@ impl App {
                 selected_layers,
             })),
         );
+        true
     }
 }
 

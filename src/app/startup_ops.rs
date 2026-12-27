@@ -6678,22 +6678,35 @@ mod tests {
         assert_eq!(result.bookmark_relative_page_openable, Some(false));
     }
     #[cfg(windows)]
+    fn stale_context_1321_document(name: &str) -> local_adjust_core::LocalAdjustmentLayers {
+        local_adjust_core::LocalAdjustmentLayers::new(vec![
+            local_adjust_core::LocalAdjustmentLayer::new(
+                name,
+                local_adjust_core::LocalMask::Full,
+                local_adjust_core::LocalEffect::None,
+            ),
+        ])
+    }
+    #[cfg(windows)]
+    fn stale_context_1321_fork(app: &mut App, live: bool, page: usize) -> super::ViewerContextId {
+        app.fullscreen_idx = Some(page);
+        app.selected = Some(if live { 0 } else { page });
+        if live {
+            let window = app.ensure_detached_viewer_window_id();
+            app.fork_mounted_live_media_context(window)
+        } else {
+            let root = app.current_folder.clone().unwrap();
+            app.fork_materialized_still_context(&root, page)
+        }
+    }
+    #[cfg(windows)]
     #[test]
-    fn stale_context_edit_1321_direct_reader_append_fork_and_return_keep_prefix_values() {
-        for materialized in [false, true] {
+    fn stale_context_edit_1321_direct_reader_append_and_fork_keep_prefix_values() {
+        for live in [false, true] {
             let mut app = direct_reader_fixture();
             let basis = app.items.clone();
             let target = app.page_adjustment_target_for_idx(0).unwrap();
-            app.set_local_adjust_layers_for_target(
-                &target,
-                local_adjust_core::LocalAdjustmentLayers::new(vec![
-                    local_adjust_core::LocalAdjustmentLayer::new(
-                        "prefix",
-                        local_adjust_core::LocalMask::Full,
-                        local_adjust_core::LocalEffect::None,
-                    ),
-                ]),
-            );
+            app.set_local_adjust_layers_for_target(&target, stale_context_1321_document("prefix"));
             app.page_edit_snapshot =
                 Some(Box::new(crate::app::page_edit_snapshot::PageEditSnapshot {
                     order: Arc::new(
@@ -6706,78 +6719,60 @@ mod tests {
             app.install_direct_media_reader(prepared).unwrap();
             assert_eq!(app.page_edit_snapshot.as_ref().unwrap().order.len(), 3);
             assert_eq!(app.local_adjust_page_layers[&0][0].name, "prefix");
+            app.local_adjust_page_layers
+                .insert(2, stale_context_1321_document("reader page"));
             let generation = app.items_generation;
-            let root = app.current_folder.clone().unwrap();
-            let detached = if materialized {
-                app.split_materialized_physical_context_for_detached_scope(&root, 2, generation)
-            } else {
-                app.split_current_context_preserving_main_grid()
-            };
+            let reader = stale_context_1321_fork(&mut app, live, 2);
             assert_eq!(app.items, basis);
+            assert_eq!(app.items_generation, generation.wrapping_add(1));
+            assert_eq!(app.local_adjust_page_layers.len(), 1);
             assert_eq!(app.local_adjust_page_layers[&0][0].name, "prefix");
             assert_eq!(app.page_edit_snapshot.as_ref().unwrap().order.len(), 2);
-            assert_eq!(detached.items.len(), 3);
-            if materialized {
-                assert_eq!(detached.local_adjust_page_layers[&0][0].name, "prefix");
-            }
+            app.with_viewer_context(reader, |owner| {
+                assert_eq!(owner.items.len(), 3);
+                if !live {
+                    assert_eq!(owner.local_adjust_page_layers[&0][0].name, "prefix");
+                    assert_eq!(owner.local_adjust_page_layers[&2][0].name, "reader page");
+                }
+            })
+            .unwrap();
             app.finish_local_adjust_writes();
         }
-        let mut app = direct_reader_fixture();
-        let basis = app.items.clone();
-        let target = app.page_adjustment_target_for_idx(0).unwrap();
-        app.set_local_adjust_layers_for_target(
-            &target,
-            local_adjust_core::LocalAdjustmentLayers::new(vec![
-                local_adjust_core::LocalAdjustmentLayer::new(
-                    "return",
-                    local_adjust_core::LocalMask::Full,
-                    local_adjust_core::LocalEffect::None,
-                ),
-            ]),
-        );
-        let prepared = direct_fixture_target(&app, "m.png");
-        app.install_direct_media_reader(prepared).unwrap();
-        app.restore_direct_media_reader_origin();
-        assert_eq!(app.items, basis);
-        assert_eq!(app.local_adjust_page_layers[&0][0].name, "return");
-        app.finish_local_adjust_writes();
     }
     #[cfg(windows)]
     #[test]
-    fn stale_context_edit_1321_diverged_materialized_fork_copies_reader_edits_before_main_remap() {
-        let mut app = direct_reader_fixture();
-        let basis = app.items.clone();
-        let prepared = direct_fixture_target(&app, "m.png");
-        app.install_direct_media_reader(prepared).unwrap();
-        app.remove_items_batch(&[0]);
-        app.local_adjust_page_layers.insert(
-            0,
-            local_adjust_core::LocalAdjustmentLayers::new(vec![
-                local_adjust_core::LocalAdjustmentLayer::new(
-                    "reader survivor",
-                    local_adjust_core::LocalMask::Full,
-                    local_adjust_core::LocalEffect::None,
-                ),
-            ]),
-        );
-        app.local_adjust_selected_layers.insert(0, 0);
-        let generation = app.items_generation;
-        let root = app.current_folder.clone().unwrap();
-        let detached =
-            app.split_materialized_physical_context_for_detached_scope(&root, 1, generation);
-        assert_eq!(app.items, basis);
-        assert!(!app.local_adjust_page_layers.contains_key(&0));
-        assert_eq!(app.local_adjust_page_layers[&1][0].name, "reader survivor");
-        assert_eq!(app.local_adjust_selected_layers.get(&0), None);
-        assert_eq!(app.local_adjust_selected_layers[&1], 0);
-        assert_eq!(detached.items.len(), 2);
-        assert_eq!(detached.items[0], basis[1]);
-        assert_eq!(
-            detached.local_adjust_page_layers[&0][0].name,
-            "reader survivor"
-        );
-        assert_eq!(detached.local_adjust_selected_layers[&0], 0);
-        assert!(!detached.local_adjust_page_layers.contains_key(&1));
+    fn stale_context_edit_1321_diverged_fork_restores_main_rows_after_the_table_transition() {
+        for live in [false, true] {
+            let mut app = direct_reader_fixture();
+            let basis = app.items.clone();
+            let prepared = direct_fixture_target(&app, "m.png");
+            app.install_direct_media_reader(prepared).unwrap();
+            app.remove_items_batch(&[0]);
+            app.local_adjust_page_layers
+                .insert(0, stale_context_1321_document("reader survivor"));
+            app.local_adjust_selected_layers.insert(0, 0);
+            let generation = app.items_generation;
+            let reader = stale_context_1321_fork(&mut app, live, 1);
+            assert_eq!(app.items, basis);
+            assert_eq!(app.items_generation, generation.wrapping_add(1));
+            assert!(!app.local_adjust_page_layers.contains_key(&0));
+            assert_eq!(app.local_adjust_page_layers[&1][0].name, "reader survivor");
+            assert_eq!(app.local_adjust_selected_layers.get(&0), None);
+            assert_eq!(app.local_adjust_selected_layers[&1], 0);
+            app.with_viewer_context(reader, |owner| {
+                assert_eq!(owner.items.len(), 2);
+                assert_eq!(owner.items[0], basis[1]);
+                if !live {
+                    assert_eq!(
+                        owner.local_adjust_page_layers[&0][0].name,
+                        "reader survivor"
+                    );
+                    assert_eq!(owner.local_adjust_selected_layers[&0], 0);
+                    assert!(!owner.local_adjust_page_layers.contains_key(&1));
+                }
+            })
+            .unwrap();
+        }
     }
 }
 

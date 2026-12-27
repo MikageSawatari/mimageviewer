@@ -16,6 +16,8 @@ fn stale_context_edit_1321_composition_carries_documents_selection_and_unsaved_t
         let (source, origin) = refresh_origin(&app, previous);
         let record = replacement_record(&[]);
         let mut reply = prepare_reply(&app, &scope, &record, &source, &origin);
+        // Without a trim store the unsaved values stay in memory across the adoption.
+        app.view_trim_db = None;
         if without_edits {
             reply.edits = None;
         }

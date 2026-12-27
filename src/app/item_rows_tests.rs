@@ -238,7 +238,8 @@ fn production_code(source: &str) -> String {
             .unwrap()
             .is_match(&attribute[1])
             || attribute[1].contains("not(test)")
-            || attribute[1].trim_start().starts_with("any(")
+            // Including `all(windows, any(test, feature = ".."))`: that code also ships.
+            || attribute[1].contains("any(")
         {
             continue;
         }
@@ -297,6 +298,8 @@ fn stale_context_edit_1321_source_audit_keeps_production_after_nested_test_items
         fn hidden_windows() { self.items.push(fake); }
         #[cfg(any(test, feature = "test-script"))]
         fn feature_production(&mut self) { self.items.push(real); }
+        #[cfg(all(windows, any(test, feature = "test-script")))]
+        fn nested_feature_production(&mut self) { self.items.push(real); }
         fn production(&mut self) { self.items.clear(); }
     "###;
     let code = production_code(source);
@@ -304,6 +307,7 @@ fn stale_context_edit_1321_source_audit_keeps_production_after_nested_test_items
     assert!(!code.contains("nested"));
     assert!(code.contains("fn production"));
     assert!(code.contains("fn feature_production"));
+    assert!(code.contains("fn nested_feature_production"));
     assert_eq!(code.matches("self.items.clear()").count(), 1);
 }
 
@@ -380,7 +384,7 @@ fn stale_context_edit_1321_only_named_row_owners_mutate_items_in_production() {
             }
         }
     }
-    let writes = regex::Regex::new(r"\b(?:self|app)\s*\.\s*items\s*(?:=[^=]|\.\s*(?:push|insert|remove|truncate|clear|retain|retain_mut|extend|append|drain|splice|resize|resize_with|pop|swap_remove|split_off|swap|reverse|rotate_left|rotate_right|sort|sort_by|sort_by_key|sort_by_cached_key|sort_unstable|sort_unstable_by|sort_unstable_by_key|dedup|dedup_by|dedup_by_key|fill|fill_with|copy_from_slice|clone_from_slice)\s*\()|&\s*mut\s+(?:self|app)\s*\.\s*items\b").unwrap();
+    let writes = regex::Regex::new(r"\b(?:self|app|owner|context|bundle)\s*\.\s*items\s*(?:=[^=]|\[[^\]]*\]\s*=[^=]|\.\s*(?:clone_from|push|insert|remove|truncate|clear|retain|retain_mut|extend|append|drain|splice|resize|resize_with|pop|swap_remove|split_off|swap|reverse|rotate_left|rotate_right|sort|sort_by|sort_by_key|sort_by_cached_key|sort_unstable|sort_unstable_by|sort_unstable_by_key|dedup|dedup_by|dedup_by_key|fill|fill_with|copy_from_slice|clone_from_slice)\s*\()|&\s*mut\s+(?:self|app|owner|context|bundle)\s*\.\s*items\b").unwrap();
     let functions = regex::Regex::new(r"\bfn\s+(\w+)\s*[<(]").unwrap();
     let mut seen = std::collections::HashMap::new();
     for path in files {
