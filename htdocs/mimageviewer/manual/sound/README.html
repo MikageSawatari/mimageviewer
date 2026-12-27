@@ -39,7 +39,7 @@
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="基本操作---effetune" class="page-title">基本操作 - mIV Sound</h1>
 <div class="box info"><div class="box-body">設定メニューの <strong>画面の案内を見る</strong> から、エフェクトの追加や音の調整に使う場所を確認できます。音楽や動画は mImageViewer で再生してください。初めて開いたときは Visualizer の <strong>mIV Original</strong> を表示します。</div></div>
 <h2 id="visualizer">Visualizer</h2>
@@ -62,7 +62,8 @@
 <ul>
 <li><p>SectionエフェクトでのShift+クリックでそのセクション内の全エフェクトを展開・折りたたみ</p></li>
 <li><p>その他のエフェクトでのShift+クリックでAnalyzerカテゴリー以外の全エフェクトを一括展開・折りたたみ</p></li>
-<li><p>Ctrl+クリックで全エフェクトを一括展開・折りたたみ</p></li></ul></li>
+<li><p>Ctrl+クリックで全エフェクトを一括展開・折りたたみ</p></li>
+</ul></li>
 <li><p><strong>ON</strong> ボタンを使用して、個々のエフェクトをバイパスします。</p></li>
 <li><p>？ボタンをクリックすると、詳細なドキュメントが既定のブラウザで開きます。</p></li>
 <li><p>×ボタンを使ってエフェクトを削除します。</p>
@@ -74,6 +75,7 @@
 <li><p>各エフェクトのエフェクトプリセットボタンをクリックすると、そのエフェクトだけの設定を保存または適用できます。</p></li></ol>
 <p>×の隣にある鍵ボタンで、エフェクト設定をロック・解除できます。ロック中は、パラメータ操作、リセット、エフェクトプリセット、ルーティングによる設定変更ができません。音声処理、ON/OFF、並べ替え、折りたたみ、削除は引き続き利用できます。折りたたみ状態とロック状態はパイプラインと一緒に保存・復元され、パイプラインのプリセットや前回の終了状態にも引き継がれます。ロック中は鍵が黄色になり、編集しようとすると点滅します。グラフ上の値の確認や表示タブの切り替えは引き続き利用できます。</p>
 <h2 id="プリセットの使用">プリセットの使用</h2>
+<div class="box info"><div class="box-body">プリセット一覧では、検索欄などに入力していないときに <strong>↑</strong>・<strong>↓</strong> で前後のプリセットへ切り替えられます。<strong>Esc</strong> で一覧を閉じます。</div></div>
 <p>作成したエフェクトパイプラインの保存、読み込みを行います。</p>
 <p>Effect Pipelineヘッダーの <strong>パイプラインプリセット</strong> ボタンをクリックすると、プリセットダイアログが開きます。</p>
 <ol>
@@ -97,6 +99,8 @@
 <p><strong>設定 &gt; バックアップ / 復元</strong> を開くと、保存済みのパイプラインプリセット、エフェクトプリセット、インパルス応答、測定結果をバックアップまたは復元できます。名前付きのVisualizerプリセットと背景画像もバックアップ対象です。現在編集中のレイアウトは含まれません。項目ごと、またはカテゴリ単位で選択できます。プリセットを選ぶと、そのプリセットが使う測定データやインパルス応答データも自動で選択されます。</p>
 <p><strong>測定データを含める</strong> と <strong>インパルス応答データを含める</strong> は初期状態でオンになっており、バックアップだけで復元が完結します。どちらかをオフにするのは、復元先に同じ測定ファイルやインパルス応答ファイルがすでにある場合だけにしてください。復元したインパルス応答は <strong>Impulse Response Library</strong> に追加されます。バックアップを復元しても、現在のパイプライン、音量、選択中のプリセットは変更しません。<code>.effetune_backup</code> ファイルの上限は256 MBです。超える場合は複数のファイルに分けてください。復元が途中で止まっても完了した項目は残り、同じファイルで復元し直せます。</p>
 <p>バックアップを共有する前に、選択内容を確認してください。プリセット名やコメント、元のインパルス応答ファイル、測定の詳細が含まれることがあります。音楽ファイル、アプリの設定、保存していない現在のパイプラインは含まれません。</p>
+<h2 id="save-diagnostics">診断情報の保存</h2>
+<p><strong>設定 &gt; 診断情報…</strong> を開くと、音響調整の版、処理中のサンプルレートとチャンネル数、遅延、CPU 使用率、直近の処理エラーを確かめて、選んだ場所へファイルとして保存できます。曲名やファイルの場所は含まれません。自動では送信しません。</p>
 <h2 id="セクション機能の使用方法">セクション機能の使用方法</h2>
 <p>複数のエフェクトをグループ化して扱います。</p>
 <ol>

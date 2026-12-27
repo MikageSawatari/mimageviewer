@@ -21932,6 +21932,8 @@ pub struct App {
     #[cfg(windows)]
     pub(crate) effetune: Box<crate::effetune::EffetuneController>,
     #[cfg(windows)]
+    effetune_latency_over: bool,
+    #[cfg(windows)]
     pub(crate) audio_effects_bypass: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(windows)]
     pub(crate) audio_plugin_migration: crate::effetune::startup::StartupMigration,
@@ -24382,6 +24384,8 @@ impl App {
             )),
             #[cfg(windows)]
             audio_plugin_migration,
+            #[cfg(windows)]
+            effetune_latency_over: false,
             show_vst3_manager: false,
             #[cfg(windows)]
             vst3_discovered: Vec::new(),
@@ -37421,13 +37425,15 @@ impl App {
         crate::video::audio::AudioEffectsHudState {
             bypassed: self.audio_effects_bypassed(),
             configured: (self.dsp_bridge.is_enabled() && self.dsp_bridge.active_slot_count() > 0)
-                || (matches!(
-                    self.effetune.runtime,
-                    crate::effetune::EffetuneRuntime::Running { .. }
-                ) && matches!(
-                    self.effetune.effective_state(),
-                    Some(crate::effetune::EffectiveState::Effective)
-                )),
+                || (self.effetune_latency_exceeded().is_none()
+                    && matches!(
+                        self.effetune.runtime,
+                        crate::effetune::EffetuneRuntime::Running { .. }
+                    )
+                    && matches!(
+                        self.effetune.effective_state(),
+                        Some(crate::effetune::EffectiveState::Effective)
+                    )),
         }
     }
 
@@ -37475,6 +37481,48 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(crate) fn effetune_latency_exceeded(&self) -> Option<u64> {
+        use crate::effetune::{EffetuneRuntime, composition};
+        if !matches!(self.effetune.runtime, EffetuneRuntime::Running { .. }) {
+            return None;
+        }
+        let bridge = self.effetune.bridge()?;
+        let user = if self.dsp_bridge.is_enabled() {
+            self.dsp_bridge.projected_latency_samples()
+        } else {
+            0
+        };
+        let sound = bridge.projected_latency_samples();
+        let ur = self.dsp_bridge.sample_rate();
+        let ur = if ur == 0 { 48_000 } else { ur };
+        let sr = bridge.sample_rate();
+        let sr = if sr == 0 { 48_000 } else { sr };
+        composition::admit_effetune(user as f64 / ur as f64, sound as f64 / sr as f64)
+            .err()
+            .map(|_| composition::latency_hundredths(user, ur, sound, sr))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn poll_effetune_latency(&mut self) {
+        use crate::effetune::composition;
+        let exceeded = self.effetune_latency_exceeded();
+        let running = matches!(
+            self.effetune.runtime,
+            crate::effetune::EffetuneRuntime::Running { .. }
+        );
+        if let Some(over) = composition::latency_transition(
+            &mut self.effetune_latency_over,
+            running.then_some(exceeded.is_some()),
+        ) {
+            if over {
+                self.show_feedback_warning(composition::latency_text(exceeded.unwrap(), true));
+            } else {
+                self.show_feedback_toast("音の遅れが上限内に戻りました。".to_owned());
+            }
+        }
+    }
+
+    #[cfg(windows)]
     pub(crate) fn effetune_toolbar_available(&self) -> bool {
         self.audio_plugin_migration.gate().sound_allowed()
             && !self.remote_session_blocks_local_control()
@@ -37484,6 +37532,7 @@ impl App {
     #[cfg(windows)]
     pub(crate) fn effetune_toolbar_active(&self) -> bool {
         !self.audio_effects_bypassed()
+            && self.effetune_latency_exceeded().is_none()
             && matches!(
                 self.effetune.runtime,
                 crate::effetune::EffetuneRuntime::Running { .. }
@@ -37585,8 +37634,10 @@ impl App {
                 format!("音響調整は停止しました: {}", reason.user_reason())
             }
             EffetuneRuntime::Running { .. } => {
-                let mut text =
-                    crate::effetune::running_gui_tooltip(self.effetune.effective_state());
+                let mut text = self.effetune_latency_exceeded().map_or_else(
+                    || crate::effetune::running_gui_tooltip(self.effetune.effective_state()),
+                    |value| crate::effetune::composition::latency_text(value, false),
+                );
                 if self.effetune.sound_locked() {
                     text.push_str("\nAI が編集中です");
                 }
@@ -37867,6 +37918,10 @@ impl App {
         if self.effetune.has_pending_ui_work() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        if self.dsp_bridge.is_enabled() {
+            self.dsp_bridge.sync_auto_bypass_to_host();
+        }
+        self.poll_effetune_latency();
         // Same snapshot path for user-hide, checked button Hide, and exit saving.
         self.save_effetune_gui_rect();
         if !was_failed

@@ -67,29 +67,36 @@
     "operation": "replace_inline",
     "reason": "Bundled native DSP has no standalone WASM engine setting.",
     "replacement": "",
-    "anchor": "使用にはWASM DSPエンジンが必要で、利用できない場合は信号が変更されずに通過します。",
+    "anchor": "Web版とデスクトップの「標準」再生では、Headphone EQにWASM DSPエンジンが必要です。利用できない場合は信号がそのまま通過します。デスクトップのネイティブ再生でもこの補正を使えます。",
     "scope_heading_id": "headphone-eq"
   },
   {
     "operation": "replace_inline",
     "reason": "Match the bundled search placeholder and AutoEQ-only link policy.",
     "replacement": "Search headphones or paste an AutoEQ link",
-    "anchor": "Search headphones (AutoEQ) or paste a URL",
+    "anchor": "Search headphones or paste a measurement URL",
     "scope_heading_id": "headphone-eq"
   },
   {
     "operation": "replace_inline",
     "reason": "User decision 2026-11-26: retain AutoEQ downloads, refuse other repositories/sites, retain local file loading.",
-    "replacement": "AutoEQの測定CSV、GitHub上のAutoEQの結果ページやフォルダーへのリンクを貼り付け、Enterキーを押しても読み込めます。他のリポジトリやサイトへのリンクは使えません。他の測定元のファイルは端末に保存して **Load Measurement** で読み込んでください。",
-    "anchor": "測定データファイルへのリンクを貼り付けてEnterキーを押しても読み込めます。GitHub上のAutoEQの結果ページやフォルダへのリンクも使えます。",
+    "replacement": "**検索欄** (`Search headphones or paste an AutoEQ link`) - 機種名を検索するか、AutoEQの測定CSV、結果ページやフォルダーへのリンクを貼り付けてEnterを押します。他のリポジトリやサイトへのリンクは使えません。他の測定元のファイルは端末に保存して **Load Measurement** で読み込んでください。検索欄の×かEscで、選択した測定を残して検索文字列を消せます。",
+    "anchor": "**検索欄** (`Search headphones or paste an AutoEQ link`) - 機種名を検索するか、測定URLを貼り付けてEnterを押します。GitHub上のAutoEQ結果ページやフォルダも使えます。一覧と測定データはJaakko Pasanen氏の[AutoEQプロジェクト](https://github.com/jaakkopasanen/AutoEq)から取得します。 検索欄の×をクリックするか、欄でEscを押すと、選択した測定を残したまま検索文字列を消せます。",
     "scope_heading_id": "headphone-eq"
   },
   {
-    "operation": "replace_inline",
+    "operation": "insert_note",
     "reason": "Describe the verified index/measurement GET timing, local matching, browser headers, and offline option.",
-    "replacement": "検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶかAutoEQのリンクを読み込んだときに測定CSVを取得します。取得先はGitHubのAutoEQプロジェクトのファイル配信用ホスト（raw.githubusercontent.com）です。入力した検索語は端末内で照合し、外部へ送りません。音声、設定、端末内のファイル名や内容も送りません。通信先にはIPアドレスやブラウザーの識別情報、音響調整の端末内ページを示す参照元の情報が伝わります。**Load Measurement** や **Load Target** で端末内のファイルだけを読み込む場合は通信しません。",
-    "anchor": "この欄を使ったときにだけGitHubからダウンロードされます。",
-    "scope_heading_id": "headphone-eq"
+    "scope_heading_id": "headphone-eq",
+    "heading_id": "headphone-eq",
+    "note": "検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか、チェック欄・Add URLで測定を追加したりAutoEQのリンクを読み込んだりしたときに測定CSVを取得します。取得先はGitHubのAutoEQプロジェクトのファイル配信用ホスト（raw.githubusercontent.com）です。入力した検索語は端末内で照合し、外部へ送りません。音声、設定、端末内のファイル名や内容も送りません。通信先にはIPアドレスやブラウザーの識別情報、音響調整の端末内ページを示す参照元の情報が伝わります。**Load Measurement**、**Add Measurement**、**Load Target** で端末内のファイルだけを読み込む場合は通信しません。"
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "harmonic-eq",
+    "anchor": "<h3 id=\"パラメータ-10\">パラメータ</h3>",
+    "replacement": "<h3 id=\"harmonic-eq-パラメータ\">パラメータ</h3>",
+    "reason": "Give the added effect a distinct fragment; preserve existing EQ fragments."
   },
   {
     "operation": "replace_inline",
@@ -102,63 +109,63 @@
     "operation": "replace_html",
     "reason": "Give new Headphone EQ subsections distinct IDs to preserve published fragments.",
     "replacement": "<h3 id=\"headphone-eq-パラメータ\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-10\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-11\">パラメータ</h3>",
     "scope_heading_id": "headphone-eq"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-10\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-11\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-12\">パラメータ</h3>",
     "scope_heading_id": "hi-pass-filter"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-11\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-12\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-13\">パラメータ</h3>",
     "scope_heading_id": "lo-pass-filter"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-12\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-13\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-14\">パラメータ</h3>",
     "scope_heading_id": "loudness-equalizer"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-13\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-14\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-15\">パラメータ</h3>",
     "scope_heading_id": "narrow-range"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-14\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-15\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-16\">パラメータ</h3>",
     "scope_heading_id": "room-eq"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-15\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-16\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-17\">パラメータ</h3>",
     "scope_heading_id": "tilt-eq"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-16\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-17\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-18\">パラメータ</h3>",
     "scope_heading_id": "tonal-balance-eq"
   },
   {
     "operation": "replace_html",
     "reason": "Preserve this existing subsection fragment after adding Headphone EQ.",
     "replacement": "<h3 id=\"パラメータ-17\">パラメータ</h3>",
-    "anchor": "<h3 id=\"パラメータ-18\">パラメータ</h3>",
+    "anchor": "<h3 id=\"パラメータ-19\">パラメータ</h3>",
     "scope_heading_id": "tone-control"
   },
   {
@@ -223,5 +230,40 @@
     "replacement": "<h3 id=\"ビジュアル表示-17\">ビジュアル表示</h3>",
     "anchor": "<h3 id=\"ビジュアル表示-18\">ビジュアル表示</h3>",
     "scope_heading_id": "tone-control"
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "harmonic-eq",
+    "anchor": "<h3 id=\"音質調整ガイド-4\">音質調整ガイド</h3>",
+    "replacement": "<h3 id=\"harmonic-eq-音質調整ガイド-4\">音質調整ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "headphone-eq",
+    "anchor": "<h3 id=\"音質調整ガイド-5\">音質調整ガイド</h3>",
+    "replacement": "<h3 id=\"音質調整ガイド-4\">音質調整ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "Web版や「標準」再生ではWASMが必要で、ネイティブDSPでも使用できます。",
+    "replacement": "",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "harmonic-eq"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "エフェクトが有効な間は、全ゲインが0 dBの場合も48 kHzで約100 ms、44.1 kHzで約109 msの遅延が生じます。通常のファイル処理は入力と同じ長さで終了するため、曲の末尾まで残すには、エフェクトチェーン全体の遅延以上の無音を入力の末尾に追加してください。",
+    "replacement": "エフェクトが有効な間は、全ゲインが0 dBの場合も48 kHzで約100 ms、44.1 kHzで約109 msの遅延が生じます。",
+    "reason": "mIV Sound does not export files.",
+    "scope_heading_id": "harmonic-eq"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "モノラルまたはステレオの音声ではStereoを、マルチチャンネルの音声では処理したいステレオペアを選んでください。",
+    "replacement": "チャンネルは **Stereo** のまま使います。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "harmonic-eq"
   }
 ]

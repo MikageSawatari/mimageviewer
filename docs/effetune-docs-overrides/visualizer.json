@@ -7,8 +7,8 @@
   },
   {
     "operation": "replace_inline",
-    "anchor": "PCでは、**Effect Pipeline**と**Music Library**の隣にある**Visualizer**を選びます。モバイルでは、右上の**Visualizer**アイコンをタップします。デスクトップアプリでは**表示 > Visualizer**を選びます。[ブラウザ拡張版](browser-extension.md)では、Pipeline Editorのヘッダーにある**Visualizer**を選びます。**設定 > 環境設定...**で、Visualizerを起動時の表示にすることもできます。",
-    "replacement": "mIV Sound 画面のヘッダーにある **Visualizer** ボタンを選びます。初めて開いたときは **mIV Original** を表示します。**設定 > 環境設定... > 起動** の **起動時の表示** は **前回の表示 (デフォルト)** が初期設定です。前回の Visualizer または Effect Pipeline の表示を引き継ぎ、特定の表示に固定することもできます。",
+    "anchor": "PCでは、**Effect Pipeline**と**Music Library**の隣にある**Visualizer**を選びます。モバイルでは、画面下部の**Visualizer**タブをタップします。デスクトップアプリでは**表示 > Visualizer**を選びます。[ブラウザ拡張版](browser-extension.md)では、Pipeline Editorのヘッダーにある**Visualizer**を選びます。**設定 > 環境設定...**で、Visualizerを起動時の表示にすることもできます。 Visualizerを選択し、**表示領域に最大化して起動**をオンにすると、次回から表示領域いっぱいにVisualizerが開きます。",
+    "replacement": "mIV Sound 画面のヘッダーにある **Visualizer** ボタンを選びます。初めて開いたときは **mIV Original** を表示します。**設定 > 環境設定... > 起動** の **起動時の表示** は **前回の表示 (デフォルト)** が初期設定です。前回の Visualizer または Effect Pipeline の表示を引き継ぎ、特定の表示に固定することもできます。 **mIV Original** は、曲がった鍵盤へ鳴っている音が流れ込む3D表示です。左上に代表画像と曲名、右上にスペクトラム、下に歌詞を表示します。**mIV Original 2D** は3Dを使わずに、同じ情報を平面で表示します。",
     "reason": "Bundled effetune.html visualizerButton; standalone menu absent."
   },
   {
@@ -67,8 +67,8 @@
   },
   {
     "operation": "replace_inline",
-    "anchor": "**Oscilloscope**、**Spectrum**、**Spectrogram**、**Stereo**、**Level Meter**、**Analog Meter**、**Notes**、**MIDI**、**MIDI Event List**、**Drums**、**Guitar**、**Chroma Spiral**、**Phase Map**、**Rhythm Analyzer**のグラフ、または**Lyrics**、**Artwork**、**Video**、**Title**、**Album**、**Artist**、**曲情報**、**Playback Control**、**Seek Bar**、**Counter**、**Key**、**Chord**、**Text**、**Shape**を追加します。アイテムはドラッグで移動し、ハンドルをドラッグしてサイズを変えます（**Shift**で縦横比を保ち、**Ctrl**/**Cmd**で中心を基準にサイズを変えます）。位置を揃えるには**グリッドに吸着**を使い、吸着を無視するには**Alt**を押しながらドラッグします。重なり順は**上へ移動**、**下へ移動**、**最前面へ**、**最背面へ**で変えます（一覧で下にあるアイテムほど手前に表示されます）。選択中のアイテムを複製するには、**Ctrl+D**（Macでは**Cmd+D**）を押すか、**Altを押しながらドラッグ**します。",
-    "replacement": "**Oscilloscope**、**Spectrum**、**Spectrogram**、**Stereo**、**Level Meter**、**Analog Meter**、**Notes**、**MIDI**、**MIDI Event List**、**Drums**、**Guitar**、**Chroma Spiral**、**Phase Map**、**Rhythm Analyzer**のグラフ、または**Lyrics**、**Artwork**、**Title**、**Album**、**Artist**、**Counter**、**Key**、**Chord**、**Text**、**Shape**を追加します。アイテムはドラッグで移動し、ハンドルをドラッグしてサイズを変えます（**Shift**で縦横比を保ち、**Ctrl**で中心を基準にサイズを変えます）。位置を揃えるには**グリッドに吸着**を使い、吸着を無視するには**Alt**を押しながらドラッグします。重なり順は**上へ移動**、**下へ移動**、**最前面へ**、**最背面へ**で変えます（一覧で下にあるアイテムほど手前に表示されます）。選択中のアイテムを複製するには、**Ctrl+D**を押すか、**Altを押しながらドラッグ**します。",
+    "anchor": "**Oscilloscope**、**Spectrum**、**Spectrogram**、**Stereo**、**Level Meter**、**Analog Meter**、**Notes**、**Live Staff**、**MIDI**、**MIDI Event List**、**Drums**、**Guitar**、**Chroma Spiral**、**Phase Map**、**Rhythm Analyzer**、**Tuning Meter**のグラフ、[3Dグラフ](#3d-graphs)（**Spectrum 3D**、**Notes 3D**、**Oscilloscope 3D**、**Stereo 3D**、**Chroma Spiral 3D**、**Rhythm Analyzer 3D**、**Tonnetz 3D**）、または**Lyrics**、**Artwork**、**Video**、**Title**、**Album**、**Artist**、**曲情報**、**Playback Control**、**Seek Bar**、**Counter**、**Key**、**Chord**、**Text**、**Shape**を追加します。アイテムはドラッグで移動し、ハンドルをドラッグしてサイズを変えます（**Shift**で縦横比を保ち、**Ctrl**/**Cmd**で中心を基準にサイズを変えます）。位置を揃えるには**グリッドに吸着**を使い、吸着を無視するには**Alt**を押しながらドラッグします。重なり順は**上へ移動**、**下へ移動**、**最前面へ**、**最背面へ**で変えます（一覧で下にあるアイテムほど手前に表示されます）。選択中のアイテムを複製するには、**Ctrl+D**（Macでは**Cmd+D**）を押すか、**Altを押しながらドラッグ**します。",
+    "replacement": "**Oscilloscope**、**Spectrum**、**Spectrogram**、**Stereo**、**Level Meter**、**Analog Meter**、**Notes**、**Live Staff**、**MIDI**、**MIDI Event List**、**Drums**、**Guitar**、**Chroma Spiral**、**Phase Map**、**Rhythm Analyzer**、**Tuning Meter**のグラフ、[3Dグラフ](#3d-graphs)（**Spectrum 3D**、**Notes 3D**、**Oscilloscope 3D**、**Stereo 3D**、**Chroma Spiral 3D**、**Rhythm Analyzer 3D**、**Tonnetz 3D**）、または**Lyrics**、**Artwork**、**Title**、**Album**、**Artist**、**Counter**、**Key**、**Chord**、**Text**、**Shape**を追加します。アイテムはドラッグで移動し、ハンドルをドラッグしてサイズを変えます（**Shift**で縦横比を保ち、**Ctrl**で中心を基準にサイズを変えます）。位置を揃えるには**グリッドに吸着**を使い、吸着を無視するには**Alt**を押しながらドラッグします。重なり順は**上へ移動**、**下へ移動**、**最前面へ**、**最背面へ**で変えます（一覧で下にあるアイテムほど手前に表示されます）。選択中のアイテムを複製するには、**Ctrl+D**を押すか、**Altを押しながらドラッグ**します。",
     "reason": "v0.17.0 VST build excludes video, playback-control, seek-bar and track-info Add choices. Keep Lyrics, Counter, MIDI items and new Drums/Key/Chord; use Windows modifiers."
   },
   {
@@ -85,8 +85,8 @@
   },
   {
     "operation": "replace_inline",
-    "anchor": "Visualizerは、EffeTuneで処理した音声を自由にカスタマイズできる画面に表示します。波形、スペクトラム、流れるスペクトログラム、ステレオイメージ、音符のスペクトログラムを、アートワーク、動画、曲情報と並べて表示できます。表示を変えても音は変わりません。",
-    "replacement": "Visualizerは、EffeTuneで処理した音声を自由にカスタマイズできる画面に表示します。波形、スペクトラム、流れるスペクトログラム、ステレオイメージ、音符のスペクトログラムを、代表画像や曲情報と並べて表示できます。表示を変えても音は変わりません。",
+    "anchor": "Visualizerは、EffeTuneで処理した音声を自由にカスタマイズできる画面に表示します。波形、スペクトラム、流れるスペクトログラム、ステレオイメージ、音符のスペクトログラムを、アートワーク、動画、曲情報と並べて表示できます。音を立体的な3D映像として見せることもできます。表示を変えても音は変わりません。",
+    "replacement": "Visualizerは、EffeTuneで処理した音声を自由にカスタマイズできる画面に表示します。波形、スペクトラム、流れるスペクトログラム、ステレオイメージ、音符のスペクトログラムを、代表画像や曲情報と並べて表示できます。音を立体的な3D映像として見せることもできます。表示を変えても音は変わりません。",
     "reason": "Independent review P2: mIV sends artwork and metadata, not video; align introduction with unavailable Video item."
   },
   {
@@ -98,7 +98,7 @@
   {
     "operation": "replace_inline",
     "anchor": "どの比率にも、共通の11種類のプリセットがあります。",
-    "replacement": "どの比率にも **mIV Original** と、共通の11種類のプリセットがあります。**mIV Original** は、代表画像、曲情報、歌詞と音声グラフをまとめた初期表示です。",
+    "replacement": "どの比率にも **mIV Original**、**mIV Original 2D** と、共通の11種類のプリセットがあります。",
     "reason": "mIV Original is available for every bundled aspect ratio."
   },
   {
@@ -152,7 +152,7 @@
   },
   {
     "operation": "replace_paragraph",
-    "anchor": "**MIDI優先**がオンのとき、**Notes**と**Guitar**の**色の種類**では**チャンネルの色**も選べます。MIDIの鍵盤のチャンネル表示と共通の配色で、隣り合うチャンネルを見分けやすくしています。MIDIデータがないときやMIDI優先がオフのときは、**色**で設定した単色を使います。",
+    "anchor": "**MIDI優先**がオンのとき、**Notes**、**Live Staff**、**Guitar**、**Notes 3D**の**色の種類**では**チャンネルの色**も選べます。MIDIの鍵盤のチャンネル表示と共通の配色で、隣り合うチャンネルを見分けやすくしています。MIDIデータがないときやMIDI優先がオフのときは、**色**で設定した単色を使います。",
     "replacement": "",
     "reason": "mIV supplies no MIDI presentation; channel colors from MIDI are not an operative display mode here."
   },
@@ -188,7 +188,55 @@
   {
     "operation": "replace_paragraph",
     "reason": "Counter uses the existing mIV playback position; no standalone browser is shipped.",
-    "anchor": "内蔵ブラウザで再生中のページでは、**Counter** と **Seek Bar** は再生位置と長さを表示するだけです。AirPlayと同様に、シークや**Playback Control**の操作は使えません。",
+    "anchor": "プレーヤーを開いている間、**Playback Control** はプレーヤーを操作します。プレーヤーを閉じると、内蔵ブラウザの曲を操作できます。再生・一時停止、停止、前の曲・次の曲への移動に対応し、そのページで使えないボタンは薄く表示されます。**Counter** と **Seek Bar** には曲の再生位置と長さが表示されます。再生位置の変更、シャッフル、リピートにはサイト側のコントロールを使います。",
     "replacement": ""
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "3DグラフとDrumsの表示には、ハードウェアアクセラレーションが必要です。ブラウザーで「3D表示を利用できません。」と表示されたときは、ブラウザーのハードウェアアクセラレーションを有効にして、Visualizerを開き直してください。デスクトップアプリでは、**設定 > 環境設定...**で**ハードウェア アクセラレーションを使用**をオンにして、EffeTuneを再起動してください。詳しくは[表示のトラブルシューティング](faq.md#display-troubleshooting)を参照してください。",
+    "replacement": "3D表示を利用できないときは、**mIV Original 2D** など、3Dを使わないプリセットを選んでください。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "検出した拍に合わせて動き、MIDI再生中はファイルの拍に合わせます。",
+    "replacement": "再生中の音から検出した拍に合わせて動きます。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior."
+  },
+  {
+    "operation": "insert_note",
+    "heading_id": "visualizer",
+    "note": "Rhythm Analyzer と3D表示の拍は、再生中の音から検出します。",
+    "reason": "The processor removes host tempo/beat validity before DSP."
+  },
+  {
+    "operation": "insert_note",
+    "heading_id": "visualizer",
+    "note": "歌詞のふりがなは、LRCに `漢字(かんじ)`、`漢字[かんじ]`、`漢字《かんじ》` のように書いて表示できます。",
+    "reason": "vst-audio-manager.js parses host LRC through parseLrc; lyrics renderer retains ruby spans."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "音量やMIDIのベロシティに応じて",
+    "replacement": "音量に応じて",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "MIDIの音符は直線のままです。",
+    "replacement": "",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<h2 id=\"tune-and-read-the-graphs\">グラフを調整して読む</h2>",
+    "replacement": "<p><a id=\"グラフを調整して読む\"></a></p>\n<h2 id=\"tune-and-read-the-graphs\">グラフを調整して読む</h2>",
+    "reason": "Retain the published Japanese fragment alongside the upstream explicit ID."
+  },
+  {
+    "operation": "replace_paragraph",
+    "anchor": "MacのSafariと、iPhone・iPadのすべてのブラウザやアプリでは、**Blur**、**Color Adjust**、**Color Map**が効かず、**Glow**の効果も弱くなります。",
+    "replacement": "",
+    "reason": "mIV Sound runs on Windows only."
   }
 ]

@@ -186,6 +186,7 @@
       <li>本ごとの見開き1ページずらしの調整（記憶をOFFにしても保存済み調整は保持し、明示的に解除できます。メタ情報の移行で持ち運べます）</li>
       <li>音響調整 (mIV Sound) の調整状態、プリセット、設定、取り込んだ IR ファイル・測定データ、ビジュアライザーのレイアウト・背景画像。AI に許可した並びの変更と「MCP: 」で始まるプリセットの保存も、同じ音響調整の保存先に残ります。編集のロックと AI の取り消し用の状態は保存せず、解除時に消えます。Headphone EQ でダウンロードまたは読み込んだ測定カーブとターゲットカーブは、エフェクトの保存済み状態やプリセットに含まれます</li>
       <li>登録した SFZ 音源の名前と保存場所。サンプルファイルはコピーしません</li>
+      <li>音響調整 (mIV Sound) の「診断情報…」で保存したときだけ、選んだ場所に作るファイル（版、サンプルレートなどの処理条件、CPU 使用率、処理エラー）。曲名やファイルの場所は含めず、自動では送信しません</li>
       <li>サムネイルキャッシュ（コレクションの一覧用も元フォルダ単位で保存・共有します。登録解除では削除せず、キャッシュ管理から削除できます。動画・音声の長さ、解像度、形式、読取可否の情報、動画の場面と音声波形の解析結果を含みます。AI アプリとの連携で読んだ動画・音声のタイトル・説明文などの埋め込み情報と動画に埋め込まれた投稿の情報も保存します。mIV で開いていないフォルダでも、AI が読んだ場合は保存します）</li>
       <li>EPUB を変換した閲覧用 PDF（キャッシュ管理画面でその場で削除できます。表示中など使用中の本は削除されず、理由が表示されます）</li>
       <li>タグ・レーティング・回転情報・読み込み履歴</li>
@@ -338,7 +339,7 @@
       <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai またはその高速化用エンジンの追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶと選んだモデルまたはエンジンを取得します。AI 着色モデル Sana・V6 も、未導入時の取得画面を開くと同じ配布元から配布一覧を取得し、確認画面で「ダウンロード」を選んだときだけモデルを取得します。高画質モードの追加モデルも、取得画面で「ダウンロード」を選んだときだけ mImageViewer の GitHub Releases から取得します。AI 説明文・AI タグ付け・文字起こし・3D 写真のモデルも、利用者が確認画面で「ダウンロード」を選んだときだけ mImageViewer の GitHub Releases から取得します。画像の拡大・着色・説明文の作成・タグ付け・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
       <li><strong>撮影地点を地図で開く</strong>: 情報パネルの GPS 欄で「Google マップで開く」を押したときだけ、既定のブラウザーが開き、撮影位置の緯度・経度が Google に渡ります。写真そのものやファイル名は渡しません。<a href="manual/fullscreen.html#exif">操作方法を見る</a></li>
       <li><strong>利用者が追加したユーザー VST</strong>: プラグイン独自の通信は各プラグインの動作に従います。利用前に提供元の説明をご確認ください。</li>
-      <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだときに測定 CSV を取得します。
+      <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだとき、チェック欄や Add URL で測定を追加したときに測定 CSV を取得します。
         取得先は GitHub の AutoEQ プロジェクトのファイル配信用ホスト（<code>raw.githubusercontent.com/jaakkopasanen/AutoEq/</code>）です。他のリポジトリやサイトへのリンクは使えません。
         通信は本文のない GET 要求です。入力した検索語は PC 内で照合し、送信しません。音声、設定、PC 内のファイル名や内容も送信しません。
         通信先には IP アドレスと、ブラウザーの通常の要求情報（User-Agent、音響調整の PC 内ページを示す Origin / Referer）が伝わります。
@@ -552,6 +553,7 @@
       <li>Per-book spread-pairing adjustments (saved adjustments remain when remembering is turned off and can be explicitly cleared or moved using metadata transfer)</li>
       <li>mIV Sound adjustment state, presets, configuration, imported IR files and measurements, and visualizer layouts and background images. Authorized AI changes to effect chains and presets whose names start with "MCP: " are saved in the same audio-adjustment storage. The editing lock and the state for AI undo are not saved and are cleared when the lock is released. Measurement and target curves downloaded or loaded in Headphone EQ are included in the effect's saved state and presets</li>
       <li>Registered SFZ instrument names and locations. Sample files are not copied</li>
+      <li>A file created only when you save from "Diagnostic Information…" in mIV Sound, in the location you choose (version, sample rate and other processing conditions, CPU usage, and processing errors). It contains no track names or file locations and is not sent automatically</li>
       <li>Thumbnail cache (including video and audio durations, dimensions, formats and readability, video frames and audio waveform analysis). Embedded video and audio titles, descriptions and other information, as well as embedded video post information, read through AI app integration are also cached. This applies even to folders you have not opened in mIV if an AI app reads them</li>
       <li>PDFs converted from EPUBs for reading (you can delete them in the cache manager immediately; books in use remain and the App shows why they could not be deleted)</li>
       <li>Tags, ratings, rotation info, and reading history</li>
@@ -682,7 +684,7 @@
       <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai model or acceleration-engine add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the selected models or engines. For the Sana and V6 AI coloring models, opening a model's download dialog while it is not installed also fetches the file list from the same source; the model is downloaded only when you choose Download in the confirmation dialog. High-quality mode models are downloaded from mImageViewer's GitHub Releases only when you choose Download in their confirmation dialog. AI caption, AI tagging, transcription and 3D photo models are also downloaded from mImageViewer's GitHub Releases only when you choose Download in their confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, coloring, caption generation, tagging, transcription or depth calculation.</li>
       <li><strong>Opening a shooting location on a map</strong>: only when you press "Google マップで開く" (Open in Google Maps) in the GPS field of the information panel, your default browser opens and the latitude and longitude of the shooting location are passed to Google. The photo itself and its file name are not passed. <a href="manual/fullscreen.html#exif">Read the manual</a></li>
       <li><strong>User VST plug-ins you add</strong>: independent network activity follows each plug-in’s behavior. Check the provider’s documentation before use.</li>
-      <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone or loading an AutoEQ link retrieves its measurement CSV.
+      <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone, loading an AutoEQ link, or adding a measurement with a checkbox or Add URL retrieves its measurement CSV.
         Downloads come from GitHub's raw content host for the AutoEQ project (<code>raw.githubusercontent.com/jaakkopasanen/AutoEq/</code>). Links to other repositories or sites are refused.
         These are GET requests with no body. Search text is matched on your PC and is not sent. Audio, settings, and local file names or contents are not sent either.
         The destination receives your IP address and the usual browser request information (User-Agent and Origin / Referer identifying the plug-in's local page).
