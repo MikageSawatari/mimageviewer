@@ -72,13 +72,11 @@ impl OpenedFormat {
 }
 
 pub(super) trait PhysicalOutput: Send {
-    fn pause(&self);
-}
-impl PhysicalOutput for cpal::Stream {
-    fn pause(&self) {
-        let _ = cpal::traits::StreamTrait::pause(self);
+    fn wait_for_silence(&self) -> &'static str {
+        "skipped"
     }
 }
+impl PhysicalOutput for cpal::Stream {}
 pub(super) type PhysicalStream = Box<dyn PhysicalOutput>;
 pub(super) trait OutputBackend: Send {
     fn open(self: Box<Self>) -> Result<(PhysicalStream, OpenedFormat), String>;
@@ -365,9 +363,6 @@ impl AudioOutputRequest {
     pub(super) fn close(&self) {
         self.finish(OutputState::Closed);
     }
-    pub(super) fn pause(&self) {
-        let _ = self.service.tx.send(Command::Pause(self.id));
-    }
 
     fn finish(&self, mut next: OutputState) -> bool {
         let mut inner = self.inner.lock().unwrap();
@@ -414,6 +409,12 @@ impl AudioOutputRequest {
         };
         let revoke_started = Instant::now();
         let ended = !matches!(next, OutputState::Ready { .. });
+        // Decide from the terminal transition, before replacing the state. The
+        // device owner must never acquire request.inner while draining a source.
+        let wait_for_silence = !matches!(
+            &next,
+            OutputState::Lost(OutputFailure::DeviceLost(_) | OutputFailure::ServiceStopped)
+        );
         inner.state = next;
         if ended {
             if let Some(revoke) = self.revoke.lock().unwrap().as_ref() {
@@ -421,6 +422,12 @@ impl AudioOutputRequest {
             }
             inner.ended.take();
             inner.job.take();
+            // Serialize terminal transitions with their FIFO releases, so a
+            // concurrent close cannot overtake a DeviceLost release with a wait.
+            let _ =
+                self.service
+                    .tx
+                    .send(Command::Release(self.id, revoke_started, wait_for_silence));
         }
         self.changed.notify_all();
         drop(inner);
@@ -446,12 +453,6 @@ impl AudioOutputRequest {
             event("device_lost", self.id, &[("reason", reason.into())]);
         }
         self.wake.wake_ui();
-        if ended {
-            let _ = self
-                .service
-                .tx
-                .send(Command::Release(self.id, revoke_started));
-        }
         true
     }
 }
@@ -462,9 +463,8 @@ enum Command {
         Box<dyn FnOnce() -> Result<Vec<OutputDeviceInfo>, String> + Send>,
     ),
     ResolveRunningRate(Box<dyn FnOnce() -> running_rate::RunningOutput + Send>),
-    Pause(u64),
     Open(Arc<AudioOutputRequest>, OpenJob, Instant),
-    Release(u64, Instant),
+    Release(u64, Instant, bool),
     WarmUp(OpenJob, Duration),
 }
 pub struct AudioDeviceService {
@@ -559,11 +559,6 @@ impl AudioDeviceService {
                                     );
                                     worker_rate.publish(output);
                                 }
-                                Command::Pause(id) => {
-                                    if let Some((stream, _)) = streams.get(&id) {
-                                        stream.pause();
-                                    }
-                                }
                                 Command::WarmUp(job, keep_alive) => match job.open() {
                                     Ok((stream, _)) => {
                                         warmup = Some((stream, Instant::now() + keep_alive))
@@ -572,13 +567,36 @@ impl AudioDeviceService {
                                         crate::logger::log(format!("audio warm-up: {reason}"))
                                     }
                                 },
-                                Command::Release(id, revoked_at) => {
-                                    streams.remove(&id);
-                                    event(
-                                        "output_revoke",
-                                        id,
-                                        &[("ms", (revoked_at.elapsed().as_millis() as u64).into())],
-                                    );
+                                Command::Release(id, revoked_at, wait_for_silence) => {
+                                    // Take first: a later Lost -> Closed release must
+                                    // neither drain nor record the same stream twice.
+                                    if let Some((stream, _)) = streams.remove(&id) {
+                                        let drain_started = Instant::now();
+                                        let drain_outcome = if wait_for_silence {
+                                            stream.wait_for_silence()
+                                        } else {
+                                            "skipped"
+                                        };
+                                        let drain_ms = drain_started.elapsed().as_millis() as u64;
+                                        if drain_outcome == "timeout" {
+                                            crate::logger::log(format!(
+                                                "audio output silence drain timed out (request {id})"
+                                            ));
+                                        }
+                                        let drop_started = Instant::now();
+                                        drop(stream);
+                                        let drop_ms = drop_started.elapsed().as_millis() as u64;
+                                        event(
+                                            "output_revoke",
+                                            id,
+                                            &[
+                                                ("ms", (revoked_at.elapsed().as_millis() as u64).into()),
+                                                ("drain_ms", drain_ms.into()),
+                                                ("drain_outcome", drain_outcome.into()),
+                                                ("drop_ms", drop_ms.into()),
+                                            ],
+                                        );
+                                    }
                                 }
                                 Command::Open(request, job, queued_at) => {
                                     if !matches!(request.state(), OutputState::Pending) {
@@ -908,9 +926,7 @@ mod tests {
     }
 
     struct FakeStream(Sender<&'static str>);
-    impl PhysicalOutput for FakeStream {
-        fn pause(&self) {}
-    }
+    impl PhysicalOutput for FakeStream {}
     impl Drop for FakeStream {
         fn drop(&mut self) {
             let _ = self.0.send("drop");
@@ -1010,6 +1026,201 @@ mod tests {
         assert_eq!(received.recv().unwrap(), "drop");
         assert_eq!(received.recv().unwrap(), "open second");
         second.close();
+    }
+
+    // A fake render lane keeps progressing independently of the device FIFO.
+    // Only Release calls this wait; Drop itself never waits.
+    struct DrainingStream {
+        events: Sender<&'static str>,
+        silence: Receiver<()>,
+        wait_event: &'static str,
+        drop_event: &'static str,
+    }
+    impl PhysicalOutput for DrainingStream {
+        fn wait_for_silence(&self) -> &'static str {
+            self.events.send(self.wait_event).unwrap();
+            self.silence.recv_timeout(Duration::from_secs(3)).unwrap();
+            "drained"
+        }
+    }
+    impl Drop for DrainingStream {
+        fn drop(&mut self) {
+            let _ = self.events.send(self.drop_event);
+        }
+    }
+    fn on_service(service: &Arc<AudioDeviceService>) -> Arc<AudioOutputRequest> {
+        let (tx, _) = unbounded();
+        AudioOutputRequest::with_service(
+            crate::video::EngineEventSender::new(
+                tx,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            false,
+            Arc::clone(service),
+        )
+    }
+    fn arm_draining(
+        request: &Arc<AudioOutputRequest>,
+        events: Sender<&'static str>,
+        silence: Receiver<()>,
+        wait_event: &'static str,
+        drop_event: &'static str,
+    ) {
+        request.arm(
+            Box::new(SharedCpal(move || {
+                Ok((
+                    Box::new(DrainingStream {
+                        events,
+                        silence,
+                        wait_event,
+                        drop_event,
+                    }) as PhysicalStream,
+                    format(),
+                ))
+            })),
+            Box::new(|| {}),
+        );
+        assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+    }
+    fn next_event(events: &Receiver<&'static str>) -> &'static str {
+        events.recv_timeout(Duration::from_secs(2)).unwrap()
+    }
+    fn flush_service(service: &AudioDeviceService) {
+        service
+            .enumerate(Box::new(|| Ok(Vec::new())))
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn release_drains_before_drop_and_before_next_fifo_open() {
+        let service = AudioDeviceService::spawn();
+        let worker = service.worker_for_test.lock().unwrap().take().unwrap();
+        let first = on_service(&service);
+        let second = on_service(&service);
+        let (events, recorded) = unbounded();
+        let (silence, ready) = unbounded();
+        arm_draining(&first, events.clone(), ready, "wait first", "drop first");
+        first.close();
+        assert_eq!(next_event(&recorded), "wait first");
+        // Enqueue directly so this thread can keep controlling the render lane.
+        pending(&second);
+        second.enqueue(Box::new(SharedCpal(move || {
+            events.send("open second").unwrap();
+            Ok((Box::new(FakeStream(events)) as PhysicalStream, format()))
+        })));
+        assert!(recorded.try_recv().is_err());
+        silence.send(()).unwrap();
+        assert_eq!(next_event(&recorded), "drop first");
+        assert_eq!(next_event(&recorded), "open second");
+        assert!(matches!(second.wait(), OutputState::Ready { .. }));
+        second.close();
+        flush_service(&service);
+        drop(first);
+        drop(second);
+        drop(service);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn decode_ended_before_close_still_drains_exactly_once() {
+        let service = AudioDeviceService::spawn();
+        let worker = service.worker_for_test.lock().unwrap().take().unwrap();
+        let request = on_service(&service);
+        let (events, recorded) = unbounded();
+        let (silence, ready) = unbounded();
+        arm_draining(&request, events, ready, "wait", "drop");
+        request.lost(OutputFailure::DecodeEnded);
+        assert_eq!(next_event(&recorded), "wait");
+        request.close();
+        silence.send(()).unwrap();
+        assert_eq!(next_event(&recorded), "drop");
+        flush_service(&service);
+        assert!(recorded.try_recv().is_err());
+        drop(request);
+        drop(service);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn physical_loss_and_service_stop_skip_drain_even_with_later_close() {
+        for failure in [
+            OutputFailure::DeviceLost("removed".into()),
+            OutputFailure::ServiceStopped,
+        ] {
+            let service = AudioDeviceService::spawn();
+            let worker = service.worker_for_test.lock().unwrap().take().unwrap();
+            let request = on_service(&service);
+            let (events, recorded) = unbounded();
+            let (_silence, ready) = unbounded();
+            arm_draining(&request, events, ready, "unexpected wait", "drop");
+            request.lost(failure);
+            request.close();
+            assert_eq!(next_event(&recorded), "drop");
+            flush_service(&service);
+            assert!(recorded.try_recv().is_err());
+            drop(request);
+            drop(service);
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn queued_releases_reuse_silence_progress_and_leave_live_sibling_alone() {
+        let service = AudioDeviceService::spawn();
+        let worker = service.worker_for_test.lock().unwrap().take().unwrap();
+        let first = on_service(&service);
+        let second = on_service(&service);
+        let sibling = on_service(&service);
+        let (events, recorded) = unbounded();
+        let (first_silence, first_ready) = unbounded();
+        let (second_silence, second_ready) = unbounded();
+        let (sibling_silence, sibling_ready) = unbounded();
+        arm_draining(
+            &first,
+            events.clone(),
+            first_ready,
+            "wait first",
+            "drop first",
+        );
+        arm_draining(
+            &second,
+            events.clone(),
+            second_ready,
+            "wait second",
+            "drop second",
+        );
+        arm_draining(
+            &sibling,
+            events,
+            sibling_ready,
+            "wait sibling",
+            "drop sibling",
+        );
+        first.close();
+        assert_eq!(next_event(&recorded), "wait first");
+        second.close();
+        // The second render lane reaches silence while the FIFO waits on first.
+        // Its subsequent Release needs no further render progress or new budget.
+        second_silence.send(()).unwrap();
+        first_silence.send(()).unwrap();
+        assert_eq!(next_event(&recorded), "drop first");
+        assert_eq!(next_event(&recorded), "wait second");
+        assert_eq!(next_event(&recorded), "drop second");
+        flush_service(&service);
+        assert!(sibling.ready());
+        assert!(recorded.try_recv().is_err());
+        sibling_silence.send(()).unwrap();
+        sibling.close();
+        assert_eq!(next_event(&recorded), "wait sibling");
+        assert_eq!(next_event(&recorded), "drop sibling");
+        flush_service(&service);
+        drop(first);
+        drop(second);
+        drop(sibling);
+        drop(service);
+        worker.join().unwrap();
     }
 
     #[test]

@@ -183,9 +183,7 @@ pub(crate) fn open_selected_fake_for_test(
     current_rate: u32,
 ) -> OutputState {
     struct Stream;
-    impl PhysicalOutput for Stream {
-        fn pause(&self) {}
-    }
+    impl PhysicalOutput for Stream {}
     let (tx, _) = unbounded();
     let service = AudioDeviceService::spawn();
     service.resolve_rate(Box::new(move || RunningOutput {

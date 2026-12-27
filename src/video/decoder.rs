@@ -10614,9 +10614,7 @@ pub(in crate::video) mod audio_track_fixture_tests {
     ) -> Arc<crate::video::audio_device::AudioOutputRequest> {
         use crate::video::audio_device::*;
         struct Stream;
-        impl PhysicalOutput for Stream {
-            fn pause(&self) {}
-        }
+        impl PhysicalOutput for Stream {}
         let request = AudioOutputRequest::new(events, false);
         request.arm(
             Box::new(SharedCpal(|| {
