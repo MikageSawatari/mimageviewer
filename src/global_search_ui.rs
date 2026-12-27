@@ -4447,6 +4447,8 @@ impl App {
                 SearchMetadataInstall::Existing,
                 drill_branches,
             );
+            // No prepared projection follows this route, so the list reads its own edits.
+            app.prepare_page_edits_for_current_virtual_items();
         }) {
             return;
         }
@@ -5436,6 +5438,38 @@ pub(crate) mod tests {
             assert_eq!(app.local_adjust_page_layers[&idx][0].name, "pasted");
             assert_eq!(app.export_crop_page_settings[&idx], crop(1.0));
         }
+    }
+
+    #[test]
+    fn stale_context_edit_1321_search_rebuild_after_source_switch_rereads_edits() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = stale_context_1321_search_list();
+        let key = app.page_path_key(0).unwrap();
+        fn settle(app: &mut App, present: bool) {
+            let ctx = egui::Context::default();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app.page_edit_snapshot.is_none() || app.conceal_pages.contains(&0) != present {
+                app.poll_page_edit_reconciliation(&ctx);
+                assert!(Instant::now() < deadline, "present={present}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        app.conceal_db
+            .as_ref()
+            .unwrap()
+            .set(&key, &[true; 4], &[], 2, 2)
+            .unwrap();
+        settle(&mut app, true);
+        // The switch retires the prepared projection, but the accepted rows stay and can
+        // still be reordered.
+        app.switch_search_source(SearchSource::Everything);
+        assert!(app.global_search.page_edit_prepare.is_none());
+        app.rebuild_items_from_global_search();
+        assert_eq!(app.page_path_key(0).as_ref(), Some(&key));
+        settle(&mut app, true);
+        // Another window removes the edit; this list must notice.
+        app.conceal_db.as_ref().unwrap().delete(&key).unwrap();
+        settle(&mut app, false);
     }
 
     #[test]

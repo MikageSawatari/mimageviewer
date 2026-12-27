@@ -80,7 +80,7 @@ impl App {
                     return false;
                 };
                 let key = crate::edit_source::page_key_for_grid_item;
-                old == new || key(old).is_some_and(|old| key(new) == Some(old))
+                old.has_page_data() && (old == new || key(old) == key(new))
             })
         };
         taken.adjustment.retain(|&idx, _| keep(idx));

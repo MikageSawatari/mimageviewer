@@ -54270,7 +54270,7 @@ impl App {
 
     /// Reconcile only the mounted bundle. Parked bundles retain their compact order and check
     /// the process-wide write stamp on remount; no database query runs on this thread.
-    fn poll_page_edit_reconciliation(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_page_edit_reconciliation(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
 
         const KEY_ORDER_ITEMS_PER_FRAME: usize = 2048;
@@ -54731,7 +54731,7 @@ impl App {
 
     /// Rebuild an exact-key owner after a virtual list changes its index space without going
     /// through a Phase A/B install (Snapshot Lock and its saved-list return).
-    fn prepare_page_edits_for_current_virtual_items(&mut self) {
+    pub(crate) fn prepare_page_edits_for_current_virtual_items(&mut self) {
         self.prepare_page_edits_for_current_virtual_items_with_attempt(0);
     }
 

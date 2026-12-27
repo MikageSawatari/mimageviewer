@@ -140,6 +140,7 @@ fn stale_context_edit_1321_replace_keeps_values_only_where_the_same_page_stays()
     }
     // The page is still marked, so its layers reload from the database when needed.
     assert!(app.local_adjust_page_layers.is_empty());
+    assert!(app.local_adjust_selected_layers.is_empty());
     assert!(app.local_adjust_load_states.is_empty());
     assert!(app.view_trim_dirty_page_overrides.is_empty());
     assert!(app.page_edit_snapshot.is_none());
@@ -148,7 +149,41 @@ fn stale_context_edit_1321_replace_keeps_values_only_where_the_same_page_stays()
     app.replace_item_rows(vec![rows[1].clone(), rows[0].clone()], RowPageEdits::Reset);
     assert!(app.export_crop_page_settings.is_empty());
     assert!(app.adjustment_page_params.is_empty());
-    assert!(app.mask_pages.is_empty());
+    assert!(app.view_trim_page_overrides.is_empty());
+    for pages in [
+        &app.export_crop_pages,
+        &app.mask_pages,
+        &app.conceal_pages,
+        &app.comic_pages,
+        &app.local_adjust_pages,
+    ] {
+        assert!(pages.is_empty());
+    }
+}
+
+#[test]
+fn stale_context_edit_1321_replace_compares_page_keys_row_by_row() {
+    let mut app = crate::app::setup_app_for_test();
+    let rows = seed(&mut app);
+    let pdf = |content_type| GridItem::PdfPage {
+        pdf_path: "C:/row-boundary/book.pdf".into(),
+        page_num: 1,
+        content_type,
+    };
+    // The first page is listed twice, and a PDF page can learn its content type later.
+    app.items = vec![rows[0].clone(), rows[0].clone(), pdf(None)];
+    for idx in 0..3 {
+        seed_every_positional_owner(&mut app, idx);
+    }
+    let resolved = pdf(Some(crate::pdf_loader::PdfPageContentType::Vector));
+    assert_ne!(app.items[2], resolved);
+    app.replace_item_rows(
+        vec![rows[1].clone(), rows[0].clone(), resolved],
+        RowPageEdits::Reset,
+    );
+    let kept = std::collections::HashSet::from([1, 2]);
+    assert_eq!(app.export_crop_pages, kept);
+    assert_eq!(app.mask_pages, kept);
 }
 
 #[test]
