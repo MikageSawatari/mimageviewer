@@ -337,10 +337,12 @@ impl App {
         #[cfg(windows)]
         let list_presented = list_presented
             && !(self.video_presentation_transition.is_transitioning()
-                && self
+                && (self
                     .video_presentation_transition
                     .last_committed_presentation()
-                    == super::ViewerPresentation::MainWindow);
+                    == super::ViewerPresentation::MainWindow
+                    || self.video_presentation_transition.target()
+                        == super::ViewerPresentation::MainWindow));
         let mut geometry = DropGeometry {
             list_presented,
             pane_rect: egui::Rect::NOTHING,

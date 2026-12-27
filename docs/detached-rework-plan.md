@@ -10659,7 +10659,7 @@ detachedの述語・viewport・窓の寿命・placementには触れず、新し�
 
 ### 2026-12-27: §1.1301 閲覧画面へのファイルドロップを受け付けない (合意待ち)
 
-本体の OLE 受け口は、`App::update` から `update_frame` の `main_chrome_drawn` を geometry の取得へ渡す。`DropGeometry::list_presented` は、その回に一覧を描き、かつ動画切り替え中の最後の確定表示 (`last_committed_presentation`) が MainWindow ではない場合だけ真になる。セッションの有無や移行先では判定しない。表示済みの描画回を選ぶ既存の `hit_test` は、偽なら座標に先行して拒否する。受理済み要求の実行経路と `publish_geometry` は変えない。
+本体の OLE 受け口は、`App::update` から `update_frame` の `main_chrome_drawn` を geometry の取得へ渡す。`DropGeometry::list_presented` は、その回に一覧を描き、かつ動画切り替え中の最後の確定表示 (`last_committed_presentation`) と行き先 (`target`) のどちらも MainWindow ではない場合だけ真になる。本体へ戻す依頼を処理した回から拒否し、本体から離れるときは NativeCommitted まで拒否する。RetiringCommitted で後続要求が置換されても、確定済みの持ち主と最新の行き先を同じ条件で読む。セッションの有無では判定しない。表示済みの描画回を選ぶ既存の `hit_test` は、偽なら座標に先行して拒否する。受理済み要求の実行経路と `publish_geometry` は変えない。
 `src/ui_fullscreen.rs` の使用中・並べた画像窓・全画面 (動画の黒い背景を含む) の3つの生成 builder と、非表示化・全画面待機の既定 builder に `with_drag_and_drop(false)` を揃える。位置・サイズ・表示・HWND 捕捉・状態フラグは変更しない。
 K1・K2 と利用者の決定に沿い、ドロップ先の可否を表示の所有境界と窓の生成属性で決める構造的修正であり、落下後の抑止・待機・再試行による症状パッチではない。付箋ボード・マウスを素通しするサムネイル小窓・一覧の既存操作は対象外。
 `update_frame` の `return false` 6か所はすべて一覧の描画前で、一覧が見えているのに偽を返す経路はなかった。ZIP/PDF の本体内待機と、描画後の開閉も描いた回の事実を保つ。動画の表示の持ち主は既存の NativeCommitted で移り、状態や移譲順序は変更しない。静止画の別 viewport による全画面表示中、本体が背後で一覧を描いた回は受け付ける。

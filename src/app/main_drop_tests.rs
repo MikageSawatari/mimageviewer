@@ -124,6 +124,140 @@ fn viewer_drop_1301_update_frame_keeps_drawing_fact_across_open_and_close() {
 
 #[test]
 #[cfg(windows)]
+fn viewer_drop_1301_transition_directions_and_replaced_successors() {
+    use crate::app::presentation_transition::{
+        DetachedHostLease, PreparingProgress, PresentationCandidate, PresentationTransitionEvent,
+        PresentationTransitionState,
+    };
+    use crate::app::{App, DetachedHostClaim, DetachedSessionLease, ViewerPresentation};
+    use ViewerPresentation::{DetachedWindow, Fullscreen, MainWindow};
+
+    fn request(app: &mut App, target: ViewerPresentation) -> u64 {
+        let session = DetachedSessionLease { window_id: 1301 };
+        let lease = DetachedHostLease {
+            session,
+            host: Some(DetachedHostClaim {
+                lease: session,
+                incarnation: 1,
+                hwnd: 1303,
+            }),
+        };
+        let current = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let id = app.video_presentation_transition.request_transition(
+            target,
+            false,
+            false,
+            1302,
+            (current == DetachedWindow).then_some(lease),
+            (target == DetachedWindow).then_some(lease),
+        );
+        // Only exercise the reducer: never deliver these synthetic HWNDs to native code.
+        app.video_presentation_transition.take_effects();
+        id
+    }
+
+    let mut app = ready();
+    let ctx = egui::Context::default();
+    let check = |app: &App, expected: bool| {
+        ctx.run_pass(Default::default(), |ctx| {
+            let geometry = app
+                .capture_main_drop_geometry_with_metrics(
+                    ctx,
+                    WindowMetrics {
+                        client_size_px: [640, 480],
+                        dpi: 96,
+                    },
+                    true,
+                )
+                .geometry;
+            assert_eq!(
+                geometry.list_presented,
+                expected,
+                "{:?}",
+                app.video_presentation_transition.state()
+            );
+            // A pass without a drawn list must still reject every transition direction.
+            assert!(
+                !app.capture_main_drop_geometry_with_metrics(
+                    ctx,
+                    WindowMetrics {
+                        client_size_px: [640, 480],
+                        dpi: 96
+                    },
+                    false,
+                )
+                .geometry
+                .list_presented
+            );
+        })
+        .drop_without_applying_deltas();
+    };
+    for (from, target) in [
+        (DetachedWindow, MainWindow),
+        (MainWindow, DetachedWindow),
+        (Fullscreen, DetachedWindow),
+        (DetachedWindow, Fullscreen),
+    ] {
+        app.video_presentation_transition.reset_stable(from);
+        let id = request(&mut app, target);
+        let before_commit = from != MainWindow && target != MainWindow;
+        check(&app, before_commit); // Request accepted, before any child window can appear.
+        app.video_presentation_transition.drive();
+        app.video_presentation_transition.take_effects();
+        app.video_presentation_transition
+            .dispatch(PresentationTransitionEvent::NativeReady {
+                request_id: id,
+                candidate: PresentationCandidate {
+                    presenter_hwnd: 1304,
+                    native_generation: 1,
+                    host_hwnd: 1303,
+                    requires_retire: true,
+                },
+            });
+        check(&app, before_commit);
+        app.video_presentation_transition.drive();
+        app.video_presentation_transition.take_effects();
+        check(&app, before_commit); // Awaiting NativeCommitted.
+        app.video_presentation_transition
+            .dispatch(PresentationTransitionEvent::NativeCommitted {
+                request_id: id,
+                candidate_generation: 1,
+            });
+        app.video_presentation_transition.take_effects();
+        assert!(app.video_presentation_transition.is_transitioning());
+        assert_eq!(
+            app.video_presentation_transition
+                .last_committed_presentation(),
+            target
+        );
+        check(&app, target != MainWindow);
+
+        // Commit cannot be rolled back while retiring. Only the successor changes,
+        // even when it is replaced again before the original retire completes.
+        for successor in [MainWindow, Fullscreen, MainWindow, DetachedWindow] {
+            request(&mut app, successor);
+            assert!(matches!(
+                app.video_presentation_transition.state(),
+                PresentationTransitionState::Preparing {
+                    progress: PreparingProgress::RetiringCommitted { .. },
+                    ..
+                }
+            ));
+            assert_eq!(
+                app.video_presentation_transition
+                    .last_committed_presentation(),
+                target
+            );
+            assert_eq!(app.video_presentation_transition.target(), successor);
+            check(&app, target != MainWindow && successor != MainWindow);
+        }
+    }
+}
+
+#[test]
+#[cfg(windows)]
 fn viewer_drop_1301_update_frame_uses_native_committed_display_owner() {
     use crate::app::presentation_transition::{
         DetachedHostLease, PresentationCandidate, PresentationTransitionEvent,
