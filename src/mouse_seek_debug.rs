@@ -30,6 +30,8 @@ static TRACE_CAP_REPORTED: AtomicBool = AtomicBool::new(false);
 pub(crate) struct NativeVideoInputReceipt {
     pub(crate) input_receipt_id: u64,
     pub(crate) origin: NativeVideoInputOrigin,
+    /// OS occurrence tick for button messages, independent of queue drain time.
+    pub(crate) mouse_button_message_time: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,6 +315,7 @@ fn next_receipt(origin: NativeVideoInputOrigin) -> NativeVideoInputReceipt {
     NativeVideoInputReceipt {
         input_receipt_id: NEXT_INPUT_RECEIPT_ID.fetch_add(1, Ordering::Relaxed),
         origin,
+        mouse_button_message_time: None,
     }
 }
 
@@ -355,12 +358,21 @@ pub(crate) fn win32_mouse_button_receipt(
     message: u32,
     button_code: u16,
 ) -> NativeVideoInputReceipt {
-    next_receipt(NativeVideoInputOrigin::Win32MouseButton {
+    let receipt = next_receipt(NativeVideoInputOrigin::Win32MouseButton {
         window_source,
         receiver_hwnd,
         message,
         button_code,
-    })
+    });
+    NativeVideoInputReceipt {
+        #[cfg(windows)]
+        mouse_button_message_time: Some(unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetMessageTime() as u32
+        }),
+        #[cfg(not(windows))]
+        mouse_button_message_time: None,
+        ..receipt
+    }
 }
 
 pub(crate) fn win32_mouse_cleanup_receipt(
@@ -388,6 +400,7 @@ pub(crate) fn test_receipt(input_receipt_id: u64) -> NativeVideoInputReceipt {
     NativeVideoInputReceipt {
         input_receipt_id,
         origin: NativeVideoInputOrigin::Test,
+        mouse_button_message_time: None,
     }
 }
 
@@ -808,6 +821,39 @@ pub(crate) fn log_hook_observation(hook_wparam: usize, hwnd: u64, candidate: Hoo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn menu_dismiss_1335_only_mouse_button_receipts_carry_os_message_time() {
+        let source = NativeVideoWindowSource::Presenter;
+        let button = win32_mouse_button_receipt(source, 0x1234, 0x0201, 0);
+        assert_eq!(
+            button.mouse_button_message_time,
+            Some(unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() as u32 })
+        );
+        for receipt in [
+            win32_key_receipt(source, 0x1234, 0x0100),
+            win32_mouse_cleanup_receipt(source, 0x1234, 0x0215),
+            egui_backdrop_receipt(egui::ViewportId::ROOT),
+            gamepad_receipt(),
+            test_receipt(1335),
+            win32_app_command_receipt(
+                source,
+                0x1234,
+                0,
+                1 << 16,
+                NativeAppCommandDelivery {
+                    in_send_flags: 0,
+                    dispatching: false,
+                    outer: None,
+                    pump_frame: None,
+                    paired_receipt: None,
+                },
+            ),
+        ] {
+            assert_eq!(receipt.mouse_button_message_time, None);
+        }
+    }
 
     #[test]
     fn hook_classifier_filters_unrelated_keys_and_commands() {

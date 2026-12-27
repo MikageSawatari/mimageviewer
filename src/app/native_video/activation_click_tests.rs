@@ -675,19 +675,22 @@ fn activation_1149_active_eaten_press_clears_old_click_and_menu_without_activity
         }
         let before = playing(&app);
         app.fs_context_menu_idx = Some(0);
-        let correlation = std::time::Instant::now();
-        app.native_video_context_menu_dismiss_click_started_at = Some(correlation);
+        let correlation = NativeVideoContextMenuTicks {
+            opened: 100,
+            closed: 200,
+        };
+        app.native_video_context_menu_dismiss_ticks = Some(correlation);
         app.cursor_last_activity = None;
         deliver(&mut app, &ctx, eaten());
         assert!(app.native_video_pointer_down.is_none());
         assert!(app.fs_context_menu_idx.is_none());
         assert!(app.cursor_last_activity.is_none());
         assert_eq!(
-            app.native_video_context_menu_dismiss_click_started_at,
+            app.native_video_context_menu_dismiss_ticks,
             Some(correlation)
         );
         // Do not let the menu-dismiss correlation hide a stale press regression.
-        app.native_video_context_menu_dismiss_click_started_at = None;
+        app.native_video_context_menu_dismiss_ticks = None;
         deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
         assert!(app.native_video_pointer_down.is_none());
         assert_eq!(playing(&app), before);
@@ -1141,8 +1144,10 @@ fn activation_1149_native_owner_close_resets_all_native_press_state() {
                 y: 4,
                 at: std::time::Instant::now(),
             });
-            owner.native_video_context_menu_dismiss_click_started_at =
-                Some(std::time::Instant::now());
+            owner.native_video_context_menu_dismiss_ticks = Some(NativeVideoContextMenuTicks {
+                opened: 100,
+                closed: 200,
+            });
             owner.close_fullscreen_now_for_destination(
                 FsMetadataBoundary::Manual,
                 FullscreenCloseDestination::CurrentList,
@@ -1154,11 +1159,7 @@ fn activation_1149_native_owner_close_resets_all_native_press_state() {
             assert!(owner.native_video_pointer_down.is_none());
             assert!(owner.native_video_last_move_client.is_none());
             assert!(owner.native_video_middle_press_start.is_none());
-            assert!(
-                owner
-                    .native_video_context_menu_dismiss_click_started_at
-                    .is_none()
-            );
+            assert!(owner.native_video_context_menu_dismiss_ticks.is_none());
         };
         if pending {
             parked_input(&mut app, check);
@@ -1193,7 +1194,11 @@ fn activation_1149_sibling_close_preserves_other_native_press_state() {
         y: 4,
         at,
     });
-    app.native_video_context_menu_dismiss_click_started_at = Some(at);
+    let ticks = NativeVideoContextMenuTicks {
+        opened: 100,
+        closed: 200,
+    };
+    app.native_video_context_menu_dismiss_ticks = Some(ticks);
     app.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
     app.with_viewer_context(sibling, |image| {
         assert!(!image.current_context_owns_native_video_output());
@@ -1211,10 +1216,7 @@ fn activation_1149_sibling_close_preserves_other_native_press_state() {
         app.native_video_middle_press_start,
         Some(NativeVideoMiddlePressStart { x: 3, y: 4, .. })
     ));
-    assert_eq!(
-        app.native_video_context_menu_dismiss_click_started_at,
-        Some(at)
-    );
+    assert_eq!(app.native_video_context_menu_dismiss_ticks, Some(ticks));
     assert_eq!(
         app.native_video_secondary_press_start,
         NativeVideoSecondaryPress::Consumed

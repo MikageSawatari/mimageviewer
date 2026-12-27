@@ -5805,6 +5805,21 @@ enum NativeVideoSecondaryPress {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NativeVideoContextMenuTicks {
+    pub(crate) opened: u32,
+    pub(crate) closed: u32,
+}
+
+#[cfg(windows)]
+impl NativeVideoContextMenuTicks {
+    pub(crate) fn contains(self, time: u32) -> bool {
+        // GetMessageTime and GetTickCount share the wrapping 32-bit OS clock.
+        time.wrapping_sub(self.opened) <= self.closed.wrapping_sub(self.opened)
+    }
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 enum NativeVideoPointerDown {
     PlaybackClick {
@@ -21837,10 +21852,8 @@ pub struct App {
     /// 暫定 transport 操作用で、drag と click を release 時に分ける。
     native_video_pointer_down: Option<NativeVideoPointerDown>,
     #[cfg(windows)]
-    /// Win32 context menu を動画上の左クリックで閉じたとき、その click sequence が
-    /// presenter の再生トグルへ遅延配送されるのを弾く。時刻は menu close 時に記録し、
-    /// 対応する left up または短い stale 上限で破棄する。
-    native_video_context_menu_dismiss_click_started_at: Option<std::time::Instant>,
+    /// OS tick interval of a canceled video menu, used to reject queued presses.
+    native_video_context_menu_dismiss_ticks: Option<NativeVideoContextMenuTicks>,
     #[cfg(windows)]
     /// Native presenter の右押下。長押し候補と左押下による取消の終端を所有し、
     /// egui の idle や ParkedLive 復帰をまたいでも native の右離しで終える。
@@ -24325,7 +24338,7 @@ impl App {
             #[cfg(windows)]
             native_video_pointer_down: None,
             #[cfg(windows)]
-            native_video_context_menu_dismiss_click_started_at: None,
+            native_video_context_menu_dismiss_ticks: None,
             #[cfg(windows)]
             native_video_secondary_press_start: NativeVideoSecondaryPress::Idle,
             #[cfg(windows)]

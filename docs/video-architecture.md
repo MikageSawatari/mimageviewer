@@ -737,6 +737,9 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 
 **入力 3 層化**:
 
+動画の native メニューが `Canceled` で戻った場合、呼出直前から戻った直後までの `GetTickCount` の範囲を保持し、左押下の `GetMessageTime` が両端を含む範囲内なら捨てる（32 bit の折り返し対応、§1.1335）。物理ボタン状態・処理時点の経過時間には依存しない。
+対応する離しは押下記録が無いため再生・ズーム・パノラマ操作を起こさない。範囲は `MouseLeave` では消さず、範囲外の次の左押下または出力破棄で消す。egui 代替メニュー・右ボタン・前面化クリックの扱いは維持する（K1・K5）。
+
 native 出力の実破棄では `reset_native_video_input_press_state` が押下・メニュー閉鎖相関・last_move・前面復旧状態を終える。close は入口で捕捉した所有事実を渡して1回だけ呼び、同じ reader の動画→静止画ホスト交換でも出力を捨てる前に呼ぶ。同じ presenter を移譲する source swap と ParkedLive の移行・復帰では呼ばない。破棄／移譲の棚卸しは [§1.1149 設計書 §3.2](activate-click-1149-plan.md) を参照。
 
 native の右ドラッグ取消後の右離しは、既存フィールドを型置換した `NativeVideoSecondaryPress::Consumed` が所有する。一覧の egui idle で消える抑止印には依存せず、ParkedLive の復帰をまたいでも native の右離しを消費する。通常の左押下と前面化クリックは同じ取消関数を通し、所有する player または source-swap pending 出力の ring/gesture ガイドも消す。

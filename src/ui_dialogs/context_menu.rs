@@ -34,12 +34,16 @@ use crate::native_context_menu::{
     NativeContextMenuRequest, NativeContextMenuResult, ShellMenuPlacement,
 };
 
+/// Adopt only a canceled video menu's interval; no desktop menu is needed here.
 #[cfg(windows)]
-fn primary_mouse_button_physically_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-
-    // Mouse state is outside the keyboard-only synthetic timeline.
-    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+fn canceled_video_menu_ticks(
+    is_video: bool,
+    result: &NativeContextMenuResult,
+    opened: u32,
+    closed: u32,
+) -> Option<crate::app::NativeVideoContextMenuTicks> {
+    (is_video && matches!(result, NativeContextMenuResult::Canceled))
+        .then_some(crate::app::NativeVideoContextMenuTicks { opened, closed })
 }
 
 /// `show_context_menu` の戻り値。単なる `Option<PathBuf>` ではなくアクション種別を
@@ -1518,20 +1522,23 @@ impl crate::app::App {
                 self.settings.show_windows_context_menu_inline,
             ),
         };
+        #[cfg(windows)]
+        let menu_opened_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         let native_result = crate::native_context_menu::show_native_context_menu(request, || {
             self.admit_book_append_followup_mutation()
         });
-        Self::resync_egui_modifiers_from_os(ctx);
         #[cfg(windows)]
-        if matches!(&native_result, NativeContextMenuResult::Canceled)
-            && target.is_fullscreen_video()
-            && primary_mouse_button_physically_down()
-        {
-            // TrackPopupMenuEx を動画 HWND 上の左クリックで閉じると、その同じ click
-            // sequence が presenter に遅れて届く。menu dismissal の down 時刻を所有し、
-            // native video input 側で対応する down/up だけを消費する。
-            self.begin_native_video_context_menu_dismiss_click();
+        let menu_closed_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        #[cfg(windows)]
+        if let Some(ticks) = canceled_video_menu_ticks(
+            target.is_fullscreen_video(),
+            &native_result,
+            menu_opened_tick,
+            menu_closed_tick,
+        ) {
+            self.record_native_video_context_menu_ticks(ticks);
         }
+        Self::resync_egui_modifiers_from_os(ctx);
         self.dispatch_native_context_menu_result(ctx, native_result, &target)
     }
 
@@ -9762,6 +9769,33 @@ mod search_by_name_menu_tests {
                     unchanged(harness.state());
                     assert!(harness.state().context_menu_idx.is_some());
                 }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod menu_dismiss_1335_tests {
+    use super::*;
+
+    #[test]
+    fn menu_dismiss_1335_only_canceled_video_records_interval() {
+        for is_video in [false, true] {
+            for result in [
+                NativeContextMenuResult::Canceled,
+                NativeContextMenuResult::ShellCommandInvoked,
+                NativeContextMenuResult::MivCommand(MenuCommand::ToggleDisplayMirror),
+                NativeContextMenuResult::Fallback {
+                    reason: String::from("test"),
+                },
+            ] {
+                let ticks = canceled_video_menu_ticks(is_video, &result, u32::MAX - 5, 10);
+                let expected = (is_video && matches!(result, NativeContextMenuResult::Canceled))
+                    .then_some(crate::app::NativeVideoContextMenuTicks {
+                        opened: u32::MAX - 5,
+                        closed: 10,
+                    });
+                assert_eq!(ticks, expected);
             }
         }
     }
