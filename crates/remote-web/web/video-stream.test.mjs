@@ -583,6 +583,91 @@ function enableRemoteLoopSeek(viewer) {
   viewer.switchGeneration = async () => true;
 }
 
+function rangeAwareSeekViewer({ hls = true, buffered = [[5, 130]] } = {}) {
+  const result = roundedLoopViewer({ kind: "loop", boundary_starts_secs: [0, 50, 130, 200] });
+  const { viewer } = result;
+  const ranges = (values) => ({
+    length: values.length,
+    start: (index) => values[index][0],
+    end: (index) => values[index][1],
+  });
+  enableRemoteLoopSeek(viewer);
+  viewer.duration = 200;
+  viewer.hls = hls ? {} : null;
+  viewer.video.seekable = ranges([[0, 130]]);
+  viewer.video.buffered = ranges(buffered);
+  viewer.video.currentTime = 65;
+  const requests = [];
+  viewer.apiPostJson = async (path, body) => {
+    requests.push({ path, body });
+    return { generation: viewer.generation + 1, playlist: "/stream/seek" };
+  };
+  return { ...result, requests, ranges };
+}
+
+test("hls seek to discarded history requests the API without changing media time", async () => {
+  const { viewer, requests } = rangeAwareSeekViewer();
+  await viewer.seekTo(0);
+  assert.deepEqual(requests, [{
+    path: "/api/video/seek", body: { session: viewer.session, position_secs: 0 },
+  }]);
+  assert.equal(viewer.video.currentTime, 65);
+});
+
+test("hls backward seek inside buffered history stays local", async () => {
+  const { viewer, requests } = rangeAwareSeekViewer();
+  await viewer.seekTo(50);
+  assert.equal(viewer.video.currentTime, 50);
+  assert.deepEqual(requests, []);
+});
+
+test("hls forward seek into unbuffered seekable media stays local", async () => {
+  const { viewer, requests } = rangeAwareSeekViewer({ buffered: [[5, 70]] });
+  await viewer.seekTo(100);
+  assert.equal(viewer.video.currentTime, 100);
+  assert.deepEqual(requests, []);
+});
+
+test("native HLS seeks use seekable regardless of buffered history", async () => {
+  const { viewer, requests } = rangeAwareSeekViewer({ hls: false });
+  await viewer.seekTo(0);
+  assert.equal(viewer.video.currentTime, 0);
+  assert.deepEqual(requests, []);
+  await viewer.seekTo(150);
+  assert.equal(viewer.video.currentTime, 0);
+  assert.deepEqual(requests, [{
+    path: "/api/video/seek", body: { session: viewer.session, position_secs: 150 },
+  }]);
+});
+
+test("hls long chapter loop uses the API for discarded starts over two laps", async () => {
+  const { viewer, requests, seeks, ranges } = rangeAwareSeekViewer({ buffered: [[70, 130]] });
+  viewer.switchGeneration = async () => {
+    viewer.video.currentTime = 0;
+    viewer.video.seekable = ranges([[0, 130]]);
+    viewer.video.buffered = ranges([[0, 10]]);
+    return true;
+  };
+  for (let lap = 1; lap <= 2; lap += 1) {
+    const origin = viewer.timelineAnchor.sourcePositionSecs;
+    viewer.video.currentTime = 129 - origin;
+    viewer.handlePlaybackBoundary(false);
+    viewer.video.buffered = ranges([[70 - origin, 130 - origin]]);
+    viewer.video.currentTime = 130 - origin;
+    viewer.handlePlaybackBoundary(false);
+    await settleLoop(viewer);
+    assert.deepEqual(requests, Array.from({ length: lap }, () => ({
+      path: "/api/video/seek", body: { session: viewer.session, position_secs: 50 },
+    })));
+    assert.deepEqual(seeks, Array(lap).fill(50));
+    assert.equal(viewer.timelineAnchor.sourcePositionSecs, 50);
+    viewer.video.currentTime = 0.01;
+    viewer.handlePlaybackBoundary(false);
+    assert.equal(viewer.endPositionSample.positionSecs, 50.01);
+    assert.equal(requests.length, lap);
+  }
+});
+
 for (const originKind of ["seek", "response"]) {
   for (const start of [0, 10, 20]) {
     test(`start ${originKind} origin before ${start + 10} loops on its first crossing`, async () => {
@@ -720,6 +805,7 @@ test("HLS waiting clears an unreached seek target before forcing the same genera
   await viewer.seekTo(20.1234567);
   viewer.handlePlaybackBoundary(false);
   assert.ok(viewer.seekTargetSample);
+  viewer.video.buffered = viewer.video.seekable;
   const target = { session: viewer.session, generation: viewer.generation, url: "/stream/current" };
   const switches = [];
   Object.assign(viewer, {
