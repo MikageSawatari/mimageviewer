@@ -349,7 +349,7 @@ test("server state owns displayed remote audio track after switching", () => {
     setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
     hasVideo: true, generation: 1, duration: 20, bufferTargetSecs: 10,
     volume: 1, video: {}, encoder: "", codecs: "", playRequested: true,
-    seekInput: {}, timelineAnchorGeneration: 1,
+    seekInput: {}, timelineAnchor: { generation: 1 },
     audioTrack: 0, audioTracks: [],
     setHasVideo: () => {}, updateAudioProcessing: () => {},
     transitionPlaybackControl: () => {}, syncHealthTelemetry: () => {},
@@ -546,7 +546,8 @@ function roundedLoopViewer(behavior = { kind: "loop", boundary_starts_secs: roun
   const actions = [];
   const viewer = {
     session: 12, generation: 7, destroyed: false, duration: 40,
-    timelineAnchor: { sourcePositionSecs: 0, mediaTimeSecs: 0 },
+    timelineAnchor: { session: 12, generation: 7, sourcePositionSecs: 0, mediaTimeSecs: 0, pendingPositionSecs: 0 },
+    attachedMedia: { session: 12, generation: 7 },
     endBehavior: behavior, endPositionSample: null, endTransitionPending: false,
     playRequested: true, abortController: { signal: null },
     video: {
@@ -583,7 +584,7 @@ function enableRemoteLoopSeek(viewer) {
   viewer.requestWithWaiting = (operation) => operation();
   viewer.apiPostJson = async () => ({ generation: viewer.generation + 1, playlist: "/stream/seek" });
   viewer.seekPreviewOwner = { bindGeneration() {} };
-  viewer.switchGeneration = async () => { viewer.timelineAnchor.clock = { kind: "media" }; return true; };
+  viewer.switchGeneration = async () => { viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; return true; };
 }
 
 function rangeAwareSeekViewer({ hls = true, buffered = [[5, 130]] } = {}) {
@@ -626,7 +627,7 @@ function deferredSeekViewer(hls = true) {
   });
   viewer.switchGeneration = async (target) => {
     switches.push(target);
-    viewer.timelineAnchor.clock = { kind: "media" };
+    viewer.attachedMedia = { session: viewer.session, generation: viewer.generation };
     return true;
   };
   viewer.showOperationalError = (error) => errors.push(error);
@@ -818,7 +819,7 @@ for (const { name, buffered, current, target, local } of [
 test("hls short chapter loop with origin offset stays local over two laps", async () => {
   const { viewer, requests, seeks } = rangeAwareSeekViewer({ buffered: [[0.033, 20]] });
   viewer.setTimelineAnchor(viewer.generation, 50);
-  viewer.timelineAnchor.clock = { kind: "media" }; // Playlist already attached in this fixture.
+  viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; // Playlist already attached in this fixture.
   viewer.endBehavior = { kind: "loop", boundary_starts_secs: [0, 50, 70, 200] };
   for (let lap = 1; lap <= 2; lap += 1) {
     viewer.video.currentTime = 19;
@@ -873,7 +874,7 @@ test("hls long chapter loop uses the API for discarded starts over two laps", as
     viewer.video.currentTime = 0;
     viewer.video.seekable = ranges([[0, 130]]);
     viewer.video.buffered = ranges([[0, 10]]);
-    viewer.timelineAnchor.clock = { kind: "media" };
+    viewer.attachedMedia = { session: viewer.session, generation: viewer.generation };
     return true;
   };
   for (let lap = 1; lap <= 2; lap += 1) {
@@ -917,7 +918,7 @@ for (const originKind of ["seek", "response"]) {
             : { session: 13, generation: 7, duration_secs: 40, end_behavior: behavior,
               source_origin_secs: originKind === "seek" ? 0 : target, playlist: "/stream/13/7" };
         },
-        switchGeneration: async () => { viewer.timelineAnchor.clock = { kind: "media" }; return true; },
+        switchGeneration: async () => { viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; return true; },
         announceAudioProcessingWarning() {}, schedulePoll() {},
         syncHealthTelemetry() {}, captureVideoHealth() {},
       });
@@ -940,7 +941,7 @@ function applyLoopServerState(viewer, generation, origin) {
   VideoStreamViewer.prototype.applyServerState.call(viewer, {
     generation, source_origin_secs: origin, duration_secs: 40, play_intent: true,
   });
-  viewer.timelineAnchor.clock = { kind: "media" }; // Model attachment after the state update.
+  viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; // Model attachment after the state update.
 }
 
 for (const start of [0, 10, 20]) {
@@ -1119,7 +1120,7 @@ test("remote seek discards the local target even if the generation number is reu
   viewer.requestWithWaiting = (operation) => operation();
   viewer.apiPostJson = async () => ({ generation: 8, playlist: "/stream/12/8" });
   viewer.seekPreviewOwner = { bindGeneration() {} };
-  viewer.switchGeneration = async () => { viewer.timelineAnchor.clock = { kind: "media" }; return true; };
+  viewer.switchGeneration = async () => { viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; return true; };
   await viewer.seekTo(0);
   viewer.generation = oldGeneration;
   viewer.video.seekable = { length: 1, start: () => 0, end: () => 40 };
@@ -1141,7 +1142,7 @@ test("start discards the local target when a new session reuses its generation",
     menu: { setSession() {}, setMediaState() {} },
     apiPostJson: async () => ({ session: 13, generation: 7, duration_secs: 40,
       end_behavior: viewer.endBehavior, playlist: "/stream/13/7" }),
-    switchGeneration: async () => { viewer.timelineAnchor.clock = { kind: "media" }; return true; },
+    switchGeneration: async () => { viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; return true; },
     announceAudioProcessingWarning() {}, schedulePoll() {},
     syncHealthTelemetry() {}, captureVideoHealth() {},
   });
@@ -1171,7 +1172,7 @@ test("remote seek into the third section takes a baseline before looping its end
   viewer.requestWithWaiting = (operation) => operation();
   viewer.apiPostJson = async () => ({ generation: 8, playlist: "/stream/12/8" });
   viewer.seekPreviewOwner = { bindGeneration() {} };
-  viewer.switchGeneration = async () => { viewer.timelineAnchor.clock = { kind: "media" }; return true; };
+  viewer.switchGeneration = async () => { viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; return true; };
   await viewer.seekTo(start);
   viewer.video.currentTime = 0;
   viewer.handlePlaybackBoundary(false);
@@ -1197,7 +1198,7 @@ test("start in the third section takes the first sample without jumping back", a
     menu: { setSession() {}, setMediaState() {} },
     apiPostJson: async () => ({ session: 13, generation: 7, duration_secs: 40,
       source_origin_secs: start, end_behavior: viewer.endBehavior, playlist: "/stream/13/7" }),
-    switchGeneration: async () => { viewer.timelineAnchor.clock = { kind: "media" }; return true; },
+    switchGeneration: async () => { viewer.attachedMedia = { session: viewer.session, generation: viewer.generation }; return true; },
     announceAudioProcessingWarning() {}, schedulePoll() {},
     syncHealthTelemetry() {}, captureVideoHealth() {},
   });
@@ -2811,7 +2812,7 @@ async function seekLifecycleViewer(t, hls = false) {
     runSwitch: async () => {
       viewer.video.currentTime = 0;
       viewer.video.seekable = viewer.video.buffered = { length: 0 };
-      viewer.timelineAnchor.clock = { kind: "media" };
+      viewer.attachedMedia = { session: viewer.session, generation: viewer.generation };
       viewer.updateProgress();
       return true;
     },
@@ -2929,6 +2930,94 @@ for (const route of ["seekTo", "start", "pollState"]) {
   });
 }
 
+test("switch position: seek reply between media attachment and owner completion keeps advancing", async (t) => {
+  const f = await switchingPositionViewer(t);
+  let reply;
+  f.viewer.apiPostJson = () => new Promise((resolve) => { reply = resolve; });
+  const seeking = f.viewer.seekTo(400);
+  await f.flush();
+  const attachPlaylist = f.viewer.attachResolvedPlaylist.bind(f.viewer);
+  f.viewer.attachResolvedPlaylist = async (url, operation) => {
+    const attached = await attachPlaylist(url, operation);
+    assert.equal(f.viewer.generationSwitch.isSwitching(), true);
+    f.viewer.video.currentTime = 2;
+    reply({ generation: 2, playlist: url });
+    await f.flush();
+    assert.equal(f.viewer.generationSwitch.isSwitching(), true);
+    assert.equal(f.viewer.currentPosition(), 402);
+    return attached;
+  };
+  f.viewer.apiJson = async () => f.state(2, 400);
+  const polling = f.viewer.pollState();
+  await f.attach();
+  await Promise.all([seeking, polling]);
+  assert.equal(f.viewer.currentPosition(), 402);
+  f.viewer.video.currentTime = 3;
+  assert.equal(f.viewer.snapshotProgress().positionSecs, 403);
+});
+
+for (const phase of ["attached", "switching"]) {
+  test(`switch position: stale generation 2 seek reply preserves generation 3 while ${phase}`, async (t) => {
+    const f = await switchingPositionViewer(t);
+    let reply;
+    f.viewer.apiPostJson = () => new Promise((resolve) => { reply = resolve; });
+    const seeking = f.viewer.seekTo(400);
+    await f.flush();
+    f.viewer.apiJson = async () => f.state(3, 700);
+    const polling = f.viewer.pollState();
+    await f.flush();
+    if (phase === "attached") {
+      await f.attach();
+      await polling;
+      f.viewer.video.currentTime = 2;
+    }
+    const before = f.viewer.currentPosition();
+    const anchor = f.viewer.timelineAnchor;
+    const media = f.viewer.attachedMedia;
+    const target = f.viewer.generationSwitch.currentTarget();
+    let reports = 0;
+    f.viewer.emitProgress = () => { reports += 1; };
+    reply({ generation: 2, playlist: "/two" });
+    await f.flush();
+    assert.equal(f.viewer.generation, 3);
+    assert.equal(f.viewer.timelineAnchor, anchor);
+    assert.equal(f.viewer.attachedMedia, media);
+    assert.equal(f.viewer.currentPosition(), before);
+    assert.equal(f.viewer.snapshotProgress().positionSecs, before);
+    assert.deepEqual(f.viewer.generationSwitch.currentTarget(), target);
+    assert.equal(reports, 0);
+    assert.equal(f.viewer.seekPreviewOwner.current().kind, "playback");
+    if (phase === "switching") await f.attach();
+    await Promise.all([seeking, polling]);
+    assert.equal(f.viewer.generationSwitch.attachedTarget().generation, 3);
+    for (const time of [3, 4]) {
+      f.viewer.video.currentTime = time;
+      assert.equal(f.viewer.currentPosition(), 700 + time);
+      assert.equal(f.viewer.snapshotProgress().positionSecs, 700 + time);
+    }
+  });
+}
+
+test("switch position: restart keeps 124 while the internal start seek is pending", async (t) => {
+  const f = await switchingPositionViewer(t);
+  const post = f.viewer.apiPostJson;
+  let reply;
+  f.viewer.apiPostJson = (path, body) => path === "/api/video/seek"
+    ? new Promise((resolve) => { reply = resolve; }) : post(path, body);
+  const restarting = f.viewer.restartAt(124);
+  await f.flush();
+  assert.equal(f.viewer.currentPosition(), 124);
+  assert.equal(f.viewer.snapshotProgress().positionSecs, 124);
+  const quality = f.viewer.setQuality("low");
+  await f.flush();
+  assert.equal(f.posts.find(({ body }) => body.action === "quality").body.position_secs, 124);
+  reply({ generation: 2, playlist: "/seek" });
+  await f.flush();
+  f.states.shift()(f.state(2, 124));
+  await f.attach();
+  await Promise.all([restarting, quality]);
+});
+
 test("switch position: late seek reply after poll attachment keeps playback advancing", async (t) => {
   const f = await switchingPositionViewer(t);
   let reply;
@@ -2981,7 +3070,7 @@ test("switch position: start with a new session and reused generation holds its 
   f.viewer.updateDiagnostics = () => {
     anchored = {
       session: f.viewer.session, attached: f.viewer.generationSwitch.attachedTarget(),
-      clock: f.viewer.timelineAnchor.clock, position: f.viewer.currentPosition(),
+      media: f.viewer.attachedMedia, position: f.viewer.currentPosition(),
     };
   };
   const starting = f.viewer.start();
@@ -2989,7 +3078,7 @@ test("switch position: start with a new session and reused generation holds its 
   assert.equal(anchored.session, 99);
   assert.notEqual(anchored.session, attached.session);
   assert.deepEqual(anchored.attached, attached);
-  assert.equal(anchored.clock.kind, "held");
+  assert.notEqual(anchored.media.session, anchored.session);
   assert.equal(anchored.position, 400);
   assert.equal(f.viewer.currentPosition(), 400);
   await f.attach();

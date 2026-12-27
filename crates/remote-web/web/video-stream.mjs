@@ -1813,9 +1813,10 @@ export class VideoStreamViewer {
     this.lastAnnouncedAudioWarning = "";
     this.lastState = null;
     this.timelineAnchor = {
-      sourcePositionSecs: 0, mediaTimeSecs: 0, clock: { kind: "media" },
+      session: null, generation: null,
+      sourcePositionSecs: 0, mediaTimeSecs: 0, pendingPositionSecs: 0,
     };
-    this.timelineAnchorGeneration = null;
+    this.attachedMedia = null;
     this.playbackControlState = videoPlaybackControlTransition(
       VideoPlaybackControlState.STOPPED,
       { type: "reset", playRequested: true }
@@ -2390,15 +2391,18 @@ export class VideoStreamViewer {
     this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.seekInput.max = String(this.duration);
-    this.setTimelineAnchor(this.generation, Math.max(0, Number(started.source_origin_secs) || 0));
-    this.updateDiagnostics(started);
-    this.menu.setMediaState(this.menuState());
-
     const startSeekTarget = videoStartSeekTarget({
       requestedPositionSecs: positionSecs,
       sourceOriginSecs: started.source_origin_secs,
       durationSecs: this.duration,
     });
+    this.setTimelineAnchor(
+      this.generation,
+      Math.max(0, Number(started.source_origin_secs) || 0),
+      startSeekTarget ?? Math.max(0, Number(started.source_origin_secs) || 0)
+    );
+    this.updateDiagnostics(started);
+    this.menu.setMediaState(this.menuState());
     if (startSeekTarget !== null) {
       try {
         const sought = await this.requestWithWaiting(() => this.apiPostJson(
@@ -2665,7 +2669,7 @@ export class VideoStreamViewer {
       this.beginPlaybackStartupWatch("native");
       this.video.src = url;
       this.video.load();
-      this.timelineAnchor.clock = { kind: "media" };
+      this.attachedMedia = { session: operation.target.session, generation: operation.target.generation };
       return true;
     }
 
@@ -2690,7 +2694,7 @@ export class VideoStreamViewer {
     this.beginPlaybackStartupWatch("hls_js");
     hls.loadSource(url);
     hls.attachMedia(this.video);
-    this.timelineAnchor.clock = { kind: "media" };
+    this.attachedMedia = { session: operation.target.session, generation: operation.target.generation };
     return true;
   }
 
@@ -2988,8 +2992,10 @@ export class VideoStreamViewer {
 
   currentPosition() {
     if (this.destroyed) return 0;
-    if (this.timelineAnchor.clock?.kind === "held") {
-      return this.timelineAnchor.clock.positionSecs;
+    if (!this.attachedMedia ||
+        this.attachedMedia.session !== this.timelineAnchor.session ||
+        this.attachedMedia.generation !== this.timelineAnchor.generation) {
+      return this.timelineAnchor.pendingPositionSecs;
     }
     return videoTimelinePosition({
       anchorSourcePositionSecs: this.timelineAnchor.sourcePositionSecs,
@@ -3224,6 +3230,10 @@ export class VideoStreamViewer {
     }
     if (this.destroyed || this.pendingRemoteSeek !== pending) return;
     this.pendingRemoteSeek = null;
+    if (pending.session === this.session && Number(sought.generation) < Number(this.generation)) {
+      this.cancelSeekPreview(request);
+      return;
+    }
     this.generation = sought.generation;
     this.seekPreviewOwner.bindGeneration(request, sought.generation);
     this.setTimelineAnchor(sought.generation, plan.positionSecs);
@@ -3351,18 +3361,13 @@ export class VideoStreamViewer {
     await this.refreshGeneration();
   }
 
-  setTimelineAnchor(generation, sourcePositionSecs) {
-    // The media element may still contain the previous generation's clock.
-    // A late seek response can also arrive after pollState attached this target;
-    // request() then skips reattachment, so its clock must remain media-owned.
-    const attached = this.generationSwitch?.attachedTarget?.();
+  setTimelineAnchor(generation, sourcePositionSecs, pendingPositionSecs = sourcePositionSecs) {
+    // Only the media identity decides whether its clock belongs to this anchor.
+    // Until it does, show the intended position even during start's internal seek.
     this.timelineAnchor = {
-      sourcePositionSecs, mediaTimeSecs: 0,
-      clock: attached?.session === this.session && attached?.generation === generation
-        ? { kind: "media" }
-        : { kind: "held", positionSecs: sourcePositionSecs },
+      session: this.session, generation,
+      sourcePositionSecs, mediaTimeSecs: 0, pendingPositionSecs,
     };
-    this.timelineAnchorGeneration = generation;
     // A new generation starts at its origin, which is its first previous position.
     this.endPositionSample = { generation, positionSecs: sourcePositionSecs };
   }
@@ -3395,7 +3400,7 @@ export class VideoStreamViewer {
     this.seekInput.max = String(this.duration);
     if (
       shouldReanchorVideoTimeline({
-        anchoredGeneration: this.timelineAnchorGeneration,
+        anchoredGeneration: this.timelineAnchor.generation,
         stateGeneration: mediaState.generation,
       })
     ) {
@@ -4175,9 +4180,8 @@ export class VideoStreamViewer {
   stopPlaylistPlayback() {
     // Capture before destroy/load can reset currentTime. Never rewrite the origin:
     // force reattachment of the same generation retains its original media mapping.
-    this.timelineAnchor.clock = this.destroyed
-      ? { kind: "media" }
-      : { kind: "held", positionSecs: this.currentPosition() };
+    this.timelineAnchor.pendingPositionSecs = this.currentPosition();
+    this.attachedMedia = null;
     this.destroyHls();
     this.video.pause();
     this.video.removeAttribute("src");
