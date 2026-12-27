@@ -1506,7 +1506,7 @@ fn draw_footer(ui: &mut egui::Ui, state: &mut CombineDialogState, action: &mut A
             Row::Error => {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(footer_error(state).unwrap_or(" "))
+                        egui::RichText::new(footer_error(state).as_deref().unwrap_or(" "))
                             .color(ui.visuals().error_fg_color),
                     )
                     .wrap(),
