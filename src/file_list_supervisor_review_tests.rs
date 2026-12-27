@@ -902,3 +902,154 @@ fn a_full_that_cannot_be_queued_still_reports_its_end() {
             if origins.iter().all(|o| o.outcome == Some(WalkOutcome::Incomplete))
     )));
 }
+
+#[test]
+fn an_added_folder_behind_a_visited_link_is_read_before_the_mark_is_published() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let real = root.join("p/real");
+    std::fs::create_dir_all(&real).unwrap();
+    // Both paths are direct children of this disposable fixture.
+    let output = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(root.join("alias"))
+            .arg(root.join("p").join("real"))
+            .creation_flags(0x08000000)
+            .output()
+            .unwrap()
+    };
+    assert!(output.status.success(), "{output:?}");
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    let sem = GlobalIoSemaphore::new(1);
+    let stop = AtomicBool::new(false);
+    r.step(&sem, &stop);
+    r.step(&sem, &stop);
+    assert_eq!(
+        r.io.reads.borrow().as_slice(),
+        &[root.clone(), root.join("alias")]
+    );
+    let fresh = real.join("new");
+    std::fs::create_dir(&fresh).unwrap();
+    std::fs::write(fresh.join("a.jpg"), b"image").unwrap();
+    r.change(fresh.clone(), ChangeKind::Upsert, true, true);
+    assert_eq!(r.work.len(), 2);
+    drain(&mut r);
+    assert_eq!(db.directory_images(&fresh).unwrap().len(), 1);
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    std::fs::remove_dir(root.join("alias")).unwrap();
+}
+
+#[test]
+fn a_nested_copy_below_an_unread_folder_is_read_once() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let parent = root.join("parent");
+    std::fs::create_dir_all(&parent).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+    let fresh = parent.join("a/b");
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(fresh.join("a.jpg"), b"image").unwrap();
+    r.change(parent.join("a"), ChangeKind::Upsert, true, true);
+    r.change(fresh.clone(), ChangeKind::Upsert, true, true);
+    assert_eq!(r.work.len(), 1);
+    drain(&mut r);
+    assert_eq!(r.io.reads.borrow().len(), 4);
+    assert_eq!(db.directory_images(&fresh).unwrap().len(), 1);
+}
+
+#[test]
+fn a_queued_folder_renamed_only_in_case_is_listed_with_the_new_spelling() {
+    for started in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let old = root.join("before");
+        std::fs::create_dir_all(old.join("nested")).unwrap();
+        std::fs::write(old.join("nested/a.jpg"), b"image").unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        let mut r = review_runtime(&db, &root, Sink::default());
+        r.command(Command::Start(vec![]));
+        for _ in 0..1 + usize::from(started) {
+            r.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+        }
+        let new = root.join("BEFORE");
+        std::fs::rename(&old, &new).unwrap();
+        r.change(new, ChangeKind::Upsert, true, true);
+        drain(&mut r);
+        let rows = db
+            .read_range(&OwnedRange {
+                root: root_key(&root),
+                exclusions: vec![],
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0]
+                .real_path
+                .as_ref()
+                .unwrap()
+                .contains("/BEFORE/nested/")
+        );
+    }
+}
+
+#[test]
+fn a_steady_stream_of_added_folders_does_not_hold_a_full_walk() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    for i in 0..3 {
+        std::fs::create_dir_all(root.join(format!("old{i}"))).unwrap();
+    }
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    let sem = GlobalIoSemaphore::new(1);
+    let stop = AtomicBool::new(false);
+    r.step(&sem, &stop);
+    for i in 0..8 {
+        let fresh = root.join(format!("new{i}"));
+        std::fs::create_dir(&fresh).unwrap();
+        r.change(fresh, ChangeKind::Upsert, true, true);
+        r.step(&sem, &stop);
+    }
+    for i in 0..3 {
+        assert!(
+            r.io.reads
+                .borrow()
+                .iter()
+                .any(|p| *p == root.join(format!("old{i}")))
+        );
+    }
+    drain(&mut r);
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+}
+
+#[test]
+fn a_folder_outside_every_list_place_is_still_a_folder_change() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos/items");
+    let group = t.path().join("photos/group");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&group).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let sink = Sink::default();
+    let mut r = review_runtime(&db, &root, sink.clone());
+    r.config.watch.path = t.path().join("photos");
+    r.config.watch.root = root_key(&r.config.watch.path);
+    r.command(Command::Start(vec![]));
+    drain(&mut r);
+    sink.0.lock().unwrap().clear();
+    r.change(group.clone(), ChangeKind::Upsert, false, true);
+    std::fs::remove_dir(&group).unwrap();
+    r.change(group.clone(), ChangeKind::Remove, false, true);
+    let events = sink.0.lock().unwrap();
+    assert!(matches!(&events[0], PlaceEvent::Change { path, .. } if *path == group));
+    assert!(matches!(&events[1], PlaceEvent::FolderChange { path, .. } if *path == group));
+    assert_eq!(events.len(), 2);
+}

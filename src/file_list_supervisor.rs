@@ -229,7 +229,10 @@ struct Runtime<'a, S, F, C, I> {
     io: I,
     phase: Phase,
     watch: WatchState,
+    /// Partial walks in arrival order, then full walks.
     work: VecDeque<Work<'a>>,
+    /// The last turn went to a partial walk; a waiting full walk is next.
+    partial_turn: bool,
     last_progress: Duration,
     failed: HashSet<String>,
     marks: HashMap<String, String>,
@@ -285,6 +288,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             phase: Phase::Held,
             watch,
             work: VecDeque::new(),
+            partial_turn: false,
             last_progress: Duration::ZERO,
             failed: HashSet::new(),
             marks: HashMap::new(),
@@ -351,8 +355,14 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             }
             self.work.push_back(work);
         } else {
-            self.work.push_front(work);
+            let at = self.first_full().unwrap_or(self.work.len());
+            self.work.insert(at, work);
         }
+    }
+    fn first_full(&self) -> Option<usize> {
+        self.work
+            .iter()
+            .position(|w| matches!(w.kind, WorkKind::Full { .. }))
     }
     fn publish_mark(&mut self, plan: &ListPlan) {
         if !self.work.iter().any(|w| w.place == plan.place.root) {
@@ -558,6 +568,29 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             _ => {}
         }
     }
+    /// A watched change that no list place can judge.
+    fn unlisted_change(&mut self, path: PathBuf, kind: ChangeKind, added: bool) {
+        // A folder timestamp changes whenever a child does; only its
+        // appearance or absence concerns the registrations inside it.
+        let directory = self
+            .io
+            .path_metadata(&path)
+            .map(|m| m.is_dir() && added)
+            .unwrap_or(true);
+        if directory || kind == ChangeKind::Remove {
+            self.sink.event(PlaceEvent::FolderChange {
+                range: OwnedRange {
+                    root: root_key(&path),
+                    exclusions: vec![],
+                },
+                path,
+                kind,
+                from_watch: true,
+            });
+        } else {
+            self.sink.event(change_event(path, kind, true));
+        }
+    }
     fn change(&mut self, path: PathBuf, kind: ChangeKind, added: bool, from_watch: bool) {
         if self.cancel.load(Ordering::Relaxed) {
             return;
@@ -567,26 +600,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
                     self.sink.event(PlaceEvent::Overflow);
                 } else {
-                    // A folder timestamp changes whenever a child does; only its
-                    // appearance or absence concerns the registrations inside it.
-                    let directory = self
-                        .io
-                        .path_metadata(&path)
-                        .map(|m| m.is_dir() && added)
-                        .unwrap_or(true);
-                    if directory || kind == ChangeKind::Remove {
-                        self.sink.event(PlaceEvent::FolderChange {
-                            range: OwnedRange {
-                                root: root_key(&path),
-                                exclusions: vec![],
-                            },
-                            path,
-                            kind,
-                            from_watch,
-                        });
-                    } else {
-                        self.sink.event(change_event(path, kind, from_watch));
-                    }
+                    self.unlisted_change(path, kind, added);
                 }
             }
             return;
@@ -606,10 +620,21 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             self.full();
             return;
         }
+        let key = root_key(&path);
+        if from_watch
+            && !self
+                .config
+                .lists
+                .iter()
+                .any(|p| overlaps(&p.place.root, &key))
+        {
+            self.unlisted_change(path, kind, added);
+            return;
+        }
         let mut event = None;
         for index in 0..self.config.lists.len() {
             let plan = self.config.lists[index].place.clone();
-            let key = root_key(&path);
+            let key = key.clone();
             let (place, target) = if contains(&plan.root, &key) {
                 (&plan.path, path.clone())
             } else if contains(&key, &plan.root) {
@@ -629,6 +654,11 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 &cancel,
             ) {
                 Ok(ChangeResult::Walk { path: walk, .. }) if from_watch => {
+                    for work in &mut self.work {
+                        if let WorkState::Walking(session) = &mut work.state {
+                            session.respell(&walk, &root_key(&walk));
+                        }
+                    }
                     if matches!(self.phase, Phase::Held) {
                         self.command(Command::Walk(walk));
                     } else {
@@ -743,18 +773,25 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         self.ready_after_repair();
     }
     fn step(&mut self, sem: &GlobalIoSemaphore, cancel: &AtomicBool) {
-        let Some(front) = self.work.front() else {
+        // Added folders go first, but a steady stream of them must not hold a
+        // full walk forever, so the two kinds take turns.
+        let turn = if self.partial_turn {
+            self.first_full().unwrap_or(0)
+        } else {
+            0
+        };
+        let Some(mut work) = self.work.remove(turn) else {
             self.ready_after_repair();
             return;
         };
+        self.partial_turn = matches!(work.kind, WorkKind::Partial(_));
         let plan = self
             .config
             .lists
             .iter()
-            .find(|p| p.place.root == front.place)
+            .find(|p| p.place.root == work.place)
             .unwrap()
             .clone();
-        let mut work = self.work.pop_front().unwrap();
         if let WorkState::Queued(roots) = &work.state {
             // A folder renamed or removed right after it appeared left nothing to
             // read. Its own notice removes the rows; the inventory is still whole.
@@ -858,7 +895,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             self.publish_mark(&plan);
             self.ready_after_repair();
         } else {
-            self.work.push_front(work);
+            self.work.insert(turn, work);
         }
     }
     fn finish_failed_work(&mut self, work: &Work<'_>) {

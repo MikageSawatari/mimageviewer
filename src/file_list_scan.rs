@@ -113,13 +113,45 @@ impl<'a> ScanSession<'a> {
         }
         result
     }
+    /// Whether the queue still reaches this folder. A waiting ancestor is not
+    /// enough: a folder in between may already be visited through a link, or the
+    /// target may lie below the depth limit.
     pub(crate) fn has_unread(&self, key: &str) -> bool {
         self.queue.iter().any(|entry| {
-            contains(&entry.key, key)
-                && self.roots[entry.origin].range.contains(key)
-                && !self.visited[entry.origin]
-                    .contains(&crate::fs_entry::directory_visit_key(&entry.path))
+            if !contains(&entry.key, key) || !self.roots[entry.origin].range.contains(key) {
+                return false;
+            }
+            let unread = |path: &Path| {
+                !self.visited[entry.origin].contains(&crate::fs_entry::directory_visit_key(path))
+            };
+            let mut path = entry.path.clone();
+            let mut depth = entry.depth;
+            unread(&path)
+                && key[entry.key.len()..]
+                    .split('/')
+                    .filter(|name| !name.is_empty())
+                    .all(|name| {
+                        path.push(name);
+                        depth += 1;
+                        unread(&path)
+                    })
+                && depth <= search_walker::MAX_DEPTH
         })
+    }
+    /// A folder renamed only in case keeps its place in the queue but not its spelling.
+    pub(crate) fn respell(&mut self, path: &Path, key: &str) {
+        for entry in &mut self.queue {
+            if entry.depth > 0 && contains(key, &entry.key) {
+                let below = entry.key[key.len()..]
+                    .split('/')
+                    .filter(|name| !name.is_empty())
+                    .count();
+                let names: Vec<_> = entry.path.components().collect();
+                let mut fresh = path.to_path_buf();
+                fresh.extend(&names[names.len() - below..]);
+                entry.path = fresh;
+            }
+        }
     }
     pub(crate) fn is_finished(&self) -> bool {
         self.queue.is_empty()

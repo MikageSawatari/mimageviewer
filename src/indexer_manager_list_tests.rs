@@ -412,12 +412,18 @@ fn list_manager_replays_changes_collected_while_migration_is_in_progress() {
         .unwrap();
         writer.commit().unwrap();
     }
+    let (registered, watching) = crossbeam_channel::bounded(1);
+    crate::file_list_supervisor::set_watch_ready_hook(
+        &root,
+        Arc::new(move || registered.send(()).unwrap()),
+    );
     let hook_root = root.clone();
     let hook_old = old.clone();
     let hook_new = new.clone();
     crate::file_list_migration::set_checkpoint_hook(
         source,
         Arc::new(move |_| {
+            watching.recv_timeout(Duration::from_secs(10)).unwrap();
             std::fs::remove_file(hook_root.join("a.txt")).unwrap();
             std::fs::rename(&hook_old, &hook_new).unwrap();
             image::RgbImage::new(2, 2)

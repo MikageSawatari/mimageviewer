@@ -811,11 +811,13 @@ pub(crate) mod tests {
             .execute_batch("DELETE FROM files; DELETE FROM scanned_once")
             .unwrap();
         let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
-        assert_eq!(
+        let result =
             migrate_from_connection(&db, &snapshot, &places, &owners, &[], |_| "list".into())
-                .unwrap()
-                .copied,
-            1
+                .unwrap();
+        assert_eq!(result.copied, 1);
+        assert_eq!(
+            result.handoffs,
+            vec![("c:/photos".to_string(), "list".to_string())]
         );
         assert_eq!(db.read_range(&range("c:/photos")).unwrap().len(), 1);
         assert_eq!(db.walked(Path::new("c:/photos")).unwrap().as_deref(), None);
