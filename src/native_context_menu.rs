@@ -81,12 +81,30 @@ pub enum ShellMenuPlacement {
     Inline,
 }
 
+/// OS tick interval surrounding only TrackPopupMenuEx, including both endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeContextMenuTicks {
+    pub opened: u32,
+    pub closed: u32,
+}
+
+#[cfg(windows)]
+impl NativeContextMenuTicks {
+    pub(crate) fn contains(self, time: u32) -> bool {
+        time.wrapping_sub(self.opened) <= self.closed.wrapping_sub(self.opened)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeContextMenuResult {
-    Canceled,
+    Canceled {
+        shown_ticks: Option<NativeContextMenuTicks>,
+    },
     MivCommand(MenuCommand),
     ShellCommandInvoked,
-    Fallback { reason: String },
+    Fallback {
+        reason: String,
+    },
 }
 
 const SHELL_ID_FIRST: u32 = 1;
@@ -450,7 +468,7 @@ mod windows_impl {
             && request.paths.is_empty()
             && request.miv_items.is_empty()
         {
-            return NativeContextMenuResult::Canceled;
+            return NativeContextMenuResult::Canceled { shown_ticks: None };
         }
 
         let total_t0 = Instant::now();
@@ -647,6 +665,7 @@ mod windows_impl {
             miv_count,
         );
         let track_t0 = Instant::now();
+        let opened = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         let selected = unsafe {
             TrackPopupMenuEx(
                 menu.handle(),
@@ -658,6 +677,7 @@ mod windows_impl {
             )
             .0 as u32
         };
+        let closed = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         message_state.hide_tooltip();
         emit_native_menu_timing(
             "show_track_popup_block",
@@ -675,7 +695,9 @@ mod windows_impl {
             {
                 return NativeContextMenuResult::Fallback { reason };
             }
-            return NativeContextMenuResult::Canceled;
+            return NativeContextMenuResult::Canceled {
+                shown_ticks: Some(super::NativeContextMenuTicks { opened, closed }),
+            };
         }
 
         let commands = leaf_commands(&request.miv_items);
@@ -710,7 +732,9 @@ mod windows_impl {
             std::str::from_utf8(&verb_buffer[..end]).ok()
         });
         if shell_verb_changes_source(canonical) && !admit_shell_mutation() {
-            return NativeContextMenuResult::Canceled;
+            return NativeContextMenuResult::Canceled {
+                shown_ticks: Some(NativeContextMenuTicks { opened, closed }),
+            };
         }
         let invoke = CMINVOKECOMMANDINFO {
             cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,

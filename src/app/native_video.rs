@@ -6097,14 +6097,15 @@ impl App {
             return false;
         }
         if eaten || left == Some(true) {
-            self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
             // There is only one native video output, including while it is held
             // by source-swap pending. Never pair its old press with a later up.
             self.native_video_pointer_down = None;
             let owner = parked
                 .map(RightDragOwner::DetachedWindow)
                 .unwrap_or(RightDragOwner::Root);
-            self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner);
+            if !self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner) {
+                self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
+            }
         }
         if let Some(window_id) = parked {
             if eaten {
@@ -6148,6 +6149,7 @@ impl App {
         {
             return false;
         }
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
         // Native release ownership survives egui idle and ParkedLive restoration.
         self.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
         if let Some(pending) = self

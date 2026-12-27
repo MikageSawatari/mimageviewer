@@ -5805,19 +5805,7 @@ enum NativeVideoSecondaryPress {
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct NativeVideoContextMenuTicks {
-    pub(crate) opened: u32,
-    pub(crate) closed: u32,
-}
-
-#[cfg(windows)]
-impl NativeVideoContextMenuTicks {
-    pub(crate) fn contains(self, time: u32) -> bool {
-        // GetMessageTime and GetTickCount share the wrapping 32-bit OS clock.
-        time.wrapping_sub(self.opened) <= self.closed.wrapping_sub(self.opened)
-    }
-}
+use crate::native_context_menu::NativeContextMenuTicks as NativeVideoContextMenuTicks;
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5837,10 +5825,17 @@ impl NativeVideoPrimaryPressUse {
             press.down && press.button == crate::video::native_window::NativeVideoMouseButton::Left
         );
         let spent = match *self {
-            Self::CanceledMenu(ticks) => press
-                .receipt
-                .mouse_button_message_time
-                .is_some_and(|time| ticks.contains(time)),
+            Self::CanceledMenu(ticks) => {
+                let time = press.receipt.mouse_button_message_time;
+                let spent = time.is_some_and(|time| ticks.contains(time));
+                crate::logger::log(format!(
+                    "[native-video] menu dismiss press: time={} opened={} closed={} spent={spent}",
+                    time.map_or_else(|| "none".to_owned(), |time| time.to_string()),
+                    ticks.opened,
+                    ticks.closed,
+                ));
+                spent
+            }
             Self::Spent => press.double_click,
             Self::Idle => false,
         };

@@ -39,11 +39,11 @@ use crate::native_context_menu::{
 fn canceled_video_menu_ticks(
     is_video: bool,
     result: &NativeContextMenuResult,
-    opened: u32,
-    closed: u32,
-) -> Option<crate::app::NativeVideoContextMenuTicks> {
-    (is_video && matches!(result, NativeContextMenuResult::Canceled))
-        .then_some(crate::app::NativeVideoContextMenuTicks { opened, closed })
+) -> Option<crate::native_context_menu::NativeContextMenuTicks> {
+    match (is_video, result) {
+        (true, NativeContextMenuResult::Canceled { shown_ticks }) => *shown_ticks,
+        _ => None,
+    }
 }
 
 /// `show_context_menu` の戻り値。単なる `Option<PathBuf>` ではなくアクション種別を
@@ -1522,20 +1522,12 @@ impl crate::app::App {
                 self.settings.show_windows_context_menu_inline,
             ),
         };
-        #[cfg(windows)]
-        let menu_opened_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         let native_result = crate::native_context_menu::show_native_context_menu(request, || {
             self.admit_book_append_followup_mutation()
         });
         #[cfg(windows)]
-        let menu_closed_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
-        #[cfg(windows)]
-        if let Some(ticks) = canceled_video_menu_ticks(
-            target.is_fullscreen_video(),
-            &native_result,
-            menu_opened_tick,
-            menu_closed_tick,
-        ) {
+        if let Some(ticks) = canceled_video_menu_ticks(target.is_fullscreen_video(), &native_result)
+        {
             self.record_native_video_context_menu_ticks(ticks);
         }
         Self::resync_egui_modifiers_from_os(ctx);
@@ -1551,7 +1543,8 @@ impl crate::app::App {
         target: &NativeGridContextMenuTarget,
     ) -> NativeGridContextMenuOutcome {
         match native_result {
-            NativeContextMenuResult::Canceled | NativeContextMenuResult::ShellCommandInvoked => {
+            NativeContextMenuResult::Canceled { .. }
+            | NativeContextMenuResult::ShellCommandInvoked => {
                 NativeGridContextMenuOutcome::Consumed {
                     nav: None,
                     close_fullscreen: false,
@@ -9780,23 +9773,43 @@ mod menu_dismiss_1335_tests {
 
     #[test]
     fn menu_dismiss_1335_only_canceled_video_records_interval() {
+        let ticks = crate::native_context_menu::NativeContextMenuTicks {
+            opened: u32::MAX - 5,
+            closed: 10,
+        };
+        let canceled = NativeContextMenuResult::Canceled {
+            shown_ticks: Some(ticks),
+        };
+        assert_eq!(canceled_video_menu_ticks(true, &canceled), Some(ticks));
+        assert_eq!(canceled_video_menu_ticks(false, &canceled), None);
         for is_video in [false, true] {
-            for result in [
-                NativeContextMenuResult::Canceled,
-                NativeContextMenuResult::ShellCommandInvoked,
-                NativeContextMenuResult::MivCommand(MenuCommand::ToggleDisplayMirror),
-                NativeContextMenuResult::Fallback {
-                    reason: String::from("test"),
-                },
-            ] {
-                let ticks = canceled_video_menu_ticks(is_video, &result, u32::MAX - 5, 10);
-                let expected = (is_video && matches!(result, NativeContextMenuResult::Canceled))
-                    .then_some(crate::app::NativeVideoContextMenuTicks {
-                        opened: u32::MAX - 5,
-                        closed: 10,
-                    });
-                assert_eq!(ticks, expected);
-            }
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::Canceled { shown_ticks: None }
+                ),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(is_video, &NativeContextMenuResult::ShellCommandInvoked),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::MivCommand(MenuCommand::ToggleDisplayMirror)
+                ),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::Fallback {
+                        reason: String::from("test")
+                    }
+                ),
+                None
+            );
         }
     }
 }
