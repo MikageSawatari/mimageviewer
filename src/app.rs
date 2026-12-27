@@ -833,6 +833,9 @@ pub(crate) mod page_edit_item_change;
 mod page_edit_non_grid_tests;
 mod page_edit_owner;
 mod page_edit_pivot;
+#[cfg(test)]
+#[path = "app/unreadable_edit_record_tests.rs"]
+mod unreadable_edit_record_tests;
 use page_edit_pivot::LocalPageEditSpreadPivot;
 #[cfg(test)]
 mod page_edit_owner_tests;
@@ -6372,11 +6375,13 @@ pub(crate) enum EditMaterializePayload {
         layers: local_adjust_core::LocalAdjustmentLayers,
     },
     ConcealDisplayReady {
+        edit_error: Option<String>,
         image: egui::ColorImage,
         source_kind: &'static str,
         shape_count: usize,
     },
     ConcealDisplayEmpty {
+        edit_error: Option<String>,
         source: Arc<egui::ColorImage>,
         source_kind: &'static str,
     },
@@ -6395,6 +6400,11 @@ pub(crate) enum EditMaterializeResult {
     },
     Cancelled {
         request: EditMaterializeRequest,
+    },
+    UnreadableConceal {
+        request: EditMaterializeRequest,
+        error: String,
+        source: Arc<egui::ColorImage>,
     },
     Failed {
         request: EditMaterializeRequest,
@@ -6878,6 +6888,7 @@ fn run_conceal_materialize(
     if cancel.load(Ordering::Relaxed) {
         return EditMaterializeResult::Cancelled { request };
     }
+    let mut edit_error = None;
     let loaded = match mask_source {
         ConcealMaterializeMask::Memory {
             mut bitmap,
@@ -6904,16 +6915,9 @@ fn run_conceal_materialize(
         }
         ConcealMaterializeMask::Database { path, page_key } => {
             let db_t0 = std::time::Instant::now();
-            let db = match crate::conceal_db::ConcealDb::open_readonly(&path) {
-                Ok(db) => db,
-                Err(err) => {
-                    return EditMaterializeResult::Failed {
-                        request,
-                        error: format!("conceal DB open failed: {err}"),
-                    };
-                }
-            };
-            let raw = db.get_raw(&page_key);
+            let raw = crate::conceal_db::ConcealDb::open_readonly(&path)
+                .map_err(|error| format!("conceal DB open failed: {error}"))
+                .and_then(|db| db.get_raw_checked(&page_key));
             emit_edit_materialize_ms(
                 "db_read",
                 "conceal",
@@ -6921,20 +6925,42 @@ fn run_conceal_materialize(
                 request.input_seq,
                 db_t0,
             );
-            if let Some(raw) = raw {
-                let decode_t0 = std::time::Instant::now();
-                let decoded =
-                    crate::conceal_db::ConcealDb::materialize_raw(raw, w, h, Some(&cancel));
-                emit_edit_materialize_ms(
-                    "decode",
-                    "conceal_deflate_json",
-                    Some(&page_key),
-                    request.input_seq,
-                    decode_t0,
-                );
-                decoded
-            } else {
-                None
+            let decoded = match raw {
+                Ok(Some(raw)) => {
+                    let decode_t0 = std::time::Instant::now();
+                    let decoded = crate::conceal_db::ConcealDb::materialize_raw_for_display(
+                        raw,
+                        w,
+                        h,
+                        Some(&cancel),
+                    );
+                    emit_edit_materialize_ms(
+                        "decode",
+                        "conceal_deflate_json",
+                        Some(&page_key),
+                        request.input_seq,
+                        decode_t0,
+                    );
+                    decoded.map(|(mask, error)| {
+                        edit_error = error;
+                        Some(mask)
+                    })
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return EditMaterializeResult::Cancelled { request };
+            }
+            match decoded {
+                Ok(entry) => entry,
+                Err(error) => {
+                    return EditMaterializeResult::UnreadableConceal {
+                        request,
+                        error,
+                        source,
+                    };
+                }
             }
         }
     };
@@ -6950,6 +6976,13 @@ fn run_conceal_materialize(
             ..
         }
     ) {
+        if let Some(error) = edit_error {
+            return EditMaterializeResult::UnreadableConceal {
+                request,
+                error,
+                source,
+            };
+        }
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealEnter {
@@ -6964,6 +6997,7 @@ fn run_conceal_materialize(
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealDisplayEmpty {
+                edit_error,
                 source,
                 source_kind,
             },
@@ -6998,12 +7032,14 @@ fn run_conceal_materialize(
         payload: match image {
             Ok(image) if !Arc::ptr_eq(&image, &source) => {
                 EditMaterializePayload::ConcealDisplayReady {
+                    edit_error,
                     image: (*image).clone(),
                     source_kind,
                     shape_count: shapes.len(),
                 }
             }
             _ => EditMaterializePayload::ConcealDisplayEmpty {
+                edit_error,
                 source,
                 source_kind,
             },
@@ -7015,6 +7051,7 @@ fn edit_materialize_result_request(result: &EditMaterializeResult) -> EditMateri
     match result {
         EditMaterializeResult::Ready { request, .. }
         | EditMaterializeResult::Cancelled { request }
+        | EditMaterializeResult::UnreadableConceal { request, .. }
         | EditMaterializeResult::Failed { request, .. } => *request,
     }
 }
@@ -97772,6 +97809,30 @@ impl App {
             return false;
         }
 
+        let display_edit_error = match &result {
+            EditMaterializeResult::Ready {
+                payload:
+                    EditMaterializePayload::ConcealDisplayReady { edit_error, .. }
+                    | EditMaterializePayload::ConcealDisplayEmpty { edit_error, .. },
+                ..
+            } => edit_error.clone(),
+            _ => None,
+        };
+        if let Some(error) = &display_edit_error {
+            crate::logger::log(format!(
+                "conceal display edit rejected: idx={idx} error={error}"
+            ));
+            if matches!(
+                request.kind,
+                EditMaterializeKind::Conceal {
+                    purpose: ConcealMaterializePurpose::ResumeAfterDisplaySwitch { .. },
+                    ..
+                }
+            ) {
+                self.warn_unreadable_saved_edit("隠蔽加工", "モザイク", error);
+                ctx.request_repaint();
+            }
+        }
         let applied = match result {
             EditMaterializeResult::Ready { payload, .. } => match payload {
                 EditMaterializePayload::LocalReady { layers, image } => {
@@ -97877,6 +97938,7 @@ impl App {
                     image,
                     source_kind,
                     shape_count,
+                    edit_error: _,
                 } => {
                     let key = match request.kind {
                         EditMaterializeKind::Conceal { key, .. } => key,
@@ -97921,6 +97983,7 @@ impl App {
                 EditMaterializePayload::ConcealDisplayEmpty {
                     source,
                     source_kind,
+                    edit_error,
                 } => {
                     let key = match request.kind {
                         EditMaterializeKind::Conceal { key, .. } => key,
@@ -97929,7 +97992,9 @@ impl App {
                     let editing_this_idx = self.conceal_mode && self.fullscreen_idx == Some(idx);
                     if !editing_this_idx {
                         self.conceal_pages.remove(&idx);
-                        if let Some(page_key) = self.page_path_key(idx) {
+                        if edit_error.is_none()
+                            && let Some(page_key) = self.page_path_key(idx)
+                        {
                             Self::set_page_key_presence(
                                 &mut self.conceal_page_keys,
                                 &page_key,
@@ -97985,6 +98050,38 @@ impl App {
                 },
             },
             EditMaterializeResult::Cancelled { .. } => false,
+            EditMaterializeResult::UnreadableConceal { error, source, .. } => {
+                let mut display_applied = false;
+                if let EditMaterializeKind::Conceal { key, purpose } = request.kind {
+                    // A switch can join an existing display worker. Retire that failed
+                    // display too, while leaving the current tool and its draft untouched.
+                    if !purpose.entry_mask() {
+                        crate::logger::log(format!(
+                            "conceal display unreadable: idx={idx} error={error}"
+                        ));
+                        self.conceal_pages.remove(&idx);
+                        self.edit_result_cache.insert(
+                            key,
+                            EditResultEntry {
+                                display_basis: self.accept_current_producer_display_basis(
+                                    idx,
+                                    material_sampler_size(source.resolution()),
+                                    source.resolution(),
+                                    false,
+                                ),
+                                pixels: source,
+                                texture: None,
+                            },
+                        );
+                        display_applied = matches!(purpose, ConcealMaterializePurpose::Display);
+                    }
+                    if !matches!(purpose, ConcealMaterializePurpose::Display) {
+                        self.warn_unreadable_saved_edit("隠蔽加工", "モザイク", &error);
+                        ctx.request_repaint();
+                    }
+                }
+                display_applied
+            }
             EditMaterializeResult::Failed { error, .. } => {
                 crate::logger::log(format!(
                     "edit_materialize: worker failed idx={idx} error={error}"
@@ -97993,7 +98090,7 @@ impl App {
                 false
             }
         };
-        if applied {
+        if applied && display_edit_error.is_none() {
             if let EditMaterializeKind::Conceal {
                 purpose: ConcealMaterializePurpose::ResumeAfterDisplaySwitch { request },
                 ..
@@ -103512,6 +103609,74 @@ impl App {
     }
 
     // ── テキスト注釈 (comic) オーバーレイ (Inc 1、最前面 D1) ─────────────
+
+    /// Editing admission must distinguish an unreadable row from an absent one.
+    pub(crate) fn load_comic_doc_for_edit(&mut self, key: &str) -> bool {
+        let Some(db) = self.comic_db.as_ref() else {
+            return true;
+        };
+        match db.get_checked_strict(key) {
+            Err(error) => {
+                self.warn_unreadable_saved_edit("テキスト注釈", "注釈", &error);
+                false
+            }
+            Ok(Some(objects)) => {
+                if self.comic_docs.get(key).is_none_or(Vec::is_empty) {
+                    self.comic_docs.insert(key.to_owned(), objects);
+                }
+                true
+            }
+            Ok(None) => {
+                self.comic_docs.entry(key.to_owned()).or_default();
+                true
+            }
+        }
+    }
+
+    pub(crate) fn warn_unreadable_saved_edit(&mut self, kind: &str, reset_kind: &str, error: &str) {
+        crate::logger::log(format!("saved edit unreadable: kind={kind} error={error}"));
+        self.show_feedback_warning(format!(
+            "保存済みの{kind}を読み取れないため、編集を開始できません。作り直すときは、右クリックの「編集内容をリセット…」で{reset_kind}を消してください"
+        ));
+    }
+
+    /// Tool state is global; resolve its page in the foreground owner's payload.
+    pub(crate) fn foreground_edit_tool_page_key(&self) -> Option<String> {
+        if !self.page_edit_tool_owns_canvas() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            let owner = self.foreground_viewer_context_id()?;
+            self.with_viewer_context_ref(owner, |context| {
+                crate::edit_source::page_key_for_grid_item(
+                    context.items().get(context.fullscreen_idx()?)?,
+                )
+            })
+            .flatten()
+        }
+        #[cfg(not(windows))]
+        {
+            self.fullscreen_idx.and_then(|idx| self.page_path_key(idx))
+        }
+    }
+
+    pub(crate) fn reject_edit_tool_page_targets<'a>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let Some(editing) = self.foreground_edit_tool_page_key() else {
+            return false;
+        };
+        if keys.into_iter().any(|key| key == editing) {
+            self.show_feedback_warning(
+                "編集中の画像が含まれています。編集ツールを閉じてから、もう一度お試しください"
+                    .to_owned(),
+            );
+            return true;
+        }
+        false
+    }
 
     /// 注釈ドキュメントを comic.db からメモリキャッシュ (`comic_docs`、page_path_key 別)
     /// へ遅延ロードする。1 キーにつき DB は 1 度だけ引き、以降はメモリ参照。no-row /

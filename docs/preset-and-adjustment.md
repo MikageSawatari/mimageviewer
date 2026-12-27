@@ -1481,6 +1481,15 @@ worker 用 snapshot の `crop_legacy_writeback` は `None` とし、コピー完
 
 ## 5. 消しゴム (Erase) との関係
 
+保存済みの注釈・消しゴムのマスク・隠蔽加工の行を読めない場合は、空として扱わず、
+案内を出して編集ツールを開かない。表示で読めなかった行もリセット用のキーを残す。
+隠蔽加工の図形 JSON だけが壊れた場合は、読める塗りを従来どおり表示し、編集への入場は断る。
+別の種類だけのリセットでも、空の表示キャッシュで読めない注釈を置き換えず、その画像の処理を失敗として行を残す。
+作り直す場合は「編集内容をリセット…」で「注釈」「消しゴム」「モザイク」の該当する種類を選ぶ。
+ツールで開いているページには、別ウィンドウからも貼り付け・まとめて貼り付け・リセットを始めない。
+対象は前面の viewer context の page key で確認する。別の画像やツールを閉じた後の操作は従来どおり。
+
+
 製本追加の headless bake (`BookPageSource::Composited` / `BakedEditSnapshot`) も同じ早期
 erase 契約を使う。UI thread で `mask.db` の bitmap + shapes と AI runtime/model manager を
 snapshot し、book worker が raw decode を必要なら黒で不透明化してから保存マスクをラスタライズし、

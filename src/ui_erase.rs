@@ -135,6 +135,40 @@ pub(crate) enum SavedMaskAutoApplySkip {
 pub(crate) enum EraseInpaintResult {
     Pixels(egui::ColorImage),
     MaskAbsent,
+    MaskUnreadable,
+}
+
+/// Classify one saved display read before its result crosses the worker boundary.
+pub(crate) fn read_saved_erase_mask(
+    db: &crate::mask_db::MaskDb,
+    key: &str,
+    w: usize,
+    h: usize,
+) -> Result<Result<Vec<bool>, EraseInpaintResult>, String> {
+    let Some((mut bitmap, mut shapes, [mw, mh], edit_error)) = db.get_full_display_checked(key)?
+    else {
+        return Ok(Err(EraseInpaintResult::MaskAbsent));
+    };
+    let unreadable = edit_error.is_some();
+    if let Some(error) = edit_error {
+        crate::logger::log(format!("erase display unreadable: key={key} error={error}"));
+    }
+    if [mw, mh] != [w, h] {
+        bitmap = crate::mask_db::rescale_mask(&bitmap, mw, mh, w, h);
+        for shape in &mut shapes {
+            shape.scale_xy(w as f32 / mw.max(1) as f32, h as f32 / mh.max(1) as f32);
+        }
+    }
+    crate::mask_db::rasterize_shapes_into(&mut bitmap, &shapes, w, h);
+    if bitmap.iter().any(|pixel| *pixel) {
+        Ok(Ok(bitmap))
+    } else {
+        Ok(Err(if unreadable {
+            EraseInpaintResult::MaskUnreadable
+        } else {
+            EraseInpaintResult::MaskAbsent
+        }))
+    }
 }
 
 /// worker から UI へ通知する消しゴム補完の進行段階。
@@ -365,6 +399,14 @@ impl App {
     }
 
     pub(crate) fn enter_erase_mode(&mut self, fs_idx: usize) {
+        self.enter_erase_mode_with_loaded(fs_idx, None);
+    }
+
+    pub(crate) fn enter_erase_mode_with_loaded(
+        &mut self,
+        fs_idx: usize,
+        loaded: Option<(Vec<bool>, Vec<Shape>, [usize; 2])>,
+    ) {
         if !self.page_edit_tool_entry_allowed(crate::app::PageEditTool::Erase)
             || !self.fullscreen_edit_mode_entry_allowed(fs_idx)
         {
@@ -404,6 +446,32 @@ impl App {
             Some(flat) => Arc::new(flat),
             None => p,
         };
+        let [w, h] = self.erase_working_size(target_idx, pixels.resolution());
+        let (loaded_mask, loaded_vectors) = if let Some((mut mask, mut shapes, [mw, mh])) = loaded {
+            if [mw, mh] != [w, h] {
+                mask = crate::mask_db::rescale_mask(&mask, mw, mh, w, h);
+                for shape in &mut shapes {
+                    shape.scale_xy(w as f32 / mw.max(1) as f32, h as f32 / mh.max(1) as f32);
+                }
+            }
+            (mask, shapes)
+        } else {
+            match self
+                .page_path_key(target_idx)
+                .and_then(|key| {
+                    self.mask_db
+                        .as_ref()
+                        .map(|db| db.get_full_strict_rescaled(&key, w, h))
+                })
+                .unwrap_or(Ok(None))
+            {
+                Ok(entry) => entry.unwrap_or_else(|| (vec![false; w * h], Vec::new())),
+                Err(error) => {
+                    self.warn_unreadable_saved_edit("消しゴムのマスク", "消しゴム", &error);
+                    return;
+                }
+            }
+        };
         let base = self.capture_erase_base_source(target_idx, Arc::clone(&pixels));
         self.erase_base_cache.insert(target_idx, base);
         // Navigation admission and source acquisition have succeeded. Retire the
@@ -415,7 +483,6 @@ impl App {
             self.enter_page_edit_single_view(target_idx);
         }
         let fs_idx = target_idx;
-        let [w, h] = self.erase_working_size(fs_idx, pixels.resolution());
         self.stop_projected_slideshow_playback();
         self.mask_detect.context.erase_session =
             self.mask_detect.context.erase_session.wrapping_add(1);
@@ -468,12 +535,6 @@ impl App {
         if self.erase_line_width <= 0.0 {
             self.erase_line_width = (w.max(h) as f32 / 500.0).max(2.0);
         }
-
-        // DB からマスク (ビットマップ + ベクタ) をロード
-        let (loaded_mask, loaded_vectors) = self
-            .page_path_key(fs_idx)
-            .and_then(|key| self.mask_db.as_ref()?.get_full(&key, w, h))
-            .unwrap_or_else(|| (vec![false; w * h], Vec::new()));
 
         self.erase_mask = Some(loaded_mask);
         self.erase_shapes = loaded_vectors;
@@ -587,6 +648,21 @@ impl App {
         ) {
             return;
         }
+        let new_key = self.page_path_key(new_idx);
+        let same_page = new_key.is_some()
+            && self.fullscreen_idx.and_then(|idx| self.page_path_key(idx)) == new_key;
+        let loaded = match new_key
+            .and_then(|key| self.mask_db.as_ref().map(|db| db.get_full_strict(&key)))
+            .unwrap_or(Ok(None))
+        {
+            Ok(Some(entry)) => entry,
+            // A blank mask needs no source size; entry rescales it to the working size.
+            Ok(None) => (vec![false; 1], Vec::new(), [1, 1]),
+            Err(error) => {
+                self.warn_unreadable_saved_edit("消しゴムのマスク", "消しゴム", &error);
+                return;
+            }
+        };
         // 現ページの編集を確定。`apply_inpaint_only` は inpaint 投入だけ行い、
         // `erase_spread_ctx` を含む消しゴム状態は壊さない (spread 切替を意識した版)。
         // マスクが空なら inpaint も DB 書き込みも走らないので、空 toggle でも安全。
@@ -598,7 +674,12 @@ impl App {
         self.set_single_page_view(new_idx);
         // 新ページで編集モード開始。spread_mode = Single なので enter 内のペア再判定は
         // スキップされ、`erase_spread_ctx` はそのまま保たれる。
-        self.enter_erase_mode(new_idx);
+        self.erase_mode = false;
+        // If both sides are one page, the commit above can have replaced the admitted value.
+        self.enter_erase_mode_with_loaded(new_idx, (!same_page).then_some(loaded));
+        if !self.erase_mode {
+            self.reset_erase_mode();
+        }
     }
 
     // ── Undo / Slot ────────────────────────────────────────────────
@@ -3347,21 +3428,27 @@ impl App {
             return None;
         }
         let key = self.page_path_key(fs_idx)?;
-        let (bitmap, shapes) = match self.mask_db.as_ref().and_then(|db| db.get_full(&key, w, h)) {
-            Some(v) => v,
-            None => {
+        let composite = match self
+            .mask_db
+            .as_ref()
+            .map(|db| read_saved_erase_mask(db, &key, w, h))
+            .unwrap_or(Ok(Err(EraseInpaintResult::MaskAbsent)))
+        {
+            Ok(Ok(composite)) => composite,
+            outcome => {
                 self.mask_pages.remove(&fs_idx);
-                self.mask_page_keys.remove(&key);
+                match outcome {
+                    Ok(Err(EraseInpaintResult::MaskAbsent)) => {
+                        self.mask_page_keys.remove(&key);
+                    }
+                    Err(error) => crate::logger::log(format!(
+                        "erase display unreadable: key={key} error={error}"
+                    )),
+                    _ => {}
+                }
                 return None;
             }
         };
-        let mut composite = bitmap;
-        crate::mask_db::rasterize_shapes_into(&mut composite, &shapes, w, h);
-        if !composite.iter().any(|&m| m) {
-            self.mask_pages.remove(&fs_idx);
-            self.mask_page_keys.remove(&key);
-            return None;
-        }
         self.run_inpaint_and_cache(ctx, fs_idx, source, composite, w, h, "ensure-result", false);
         None
     }
@@ -3789,38 +3876,25 @@ impl App {
                                 crate::logger::log(format!(
                                     "erase: saved-stage read failed: {error}"
                                 ));
+                                let _ = tx.send(EraseInpaintResult::MaskUnreadable);
                                 return;
                             }
                         };
-                        let stored = match db.get_full_checked(&page_key) {
-                            Ok(stored) => stored,
+                        let bitmap = match read_saved_erase_mask(&db, &page_key, w, h) {
+                            Ok(Ok(bitmap)) => bitmap,
                             Err(error) => {
                                 crate::logger::log(format!(
                                     "erase: saved-stage read failed: {error}"
                                 ));
+                                let _ = tx.send(EraseInpaintResult::MaskUnreadable);
+                                return;
+                            }
+                            Ok(Err(result)) => {
+                                let _ = tx.send(result);
+                                ctx_clone.request_repaint();
                                 return;
                             }
                         };
-                        let Some((mut bitmap, mut shapes, [mw, mh])) = stored else {
-                            let _ = tx.send(EraseInpaintResult::MaskAbsent);
-                            ctx_clone.request_repaint();
-                            return;
-                        };
-                        if [mw, mh] != [w, h] {
-                            bitmap = crate::mask_db::rescale_mask(&bitmap, mw, mh, w, h);
-                            for shape in &mut shapes {
-                                shape.scale_xy(
-                                    w as f32 / mw.max(1) as f32,
-                                    h as f32 / mh.max(1) as f32,
-                                );
-                            }
-                        }
-                        crate::mask_db::rasterize_shapes_into(&mut bitmap, &shapes, w, h);
-                        if !bitmap.iter().any(|pixel| *pixel) {
-                            let _ = tx.send(EraseInpaintResult::MaskAbsent);
-                            ctx_clone.request_repaint();
-                            return;
-                        }
                         if cancel_for_thread.load(Ordering::Relaxed) {
                             return;
                         }
@@ -3984,9 +4058,11 @@ impl App {
         // 100MB 級 memcpy (4K 画像 RGBA) を回避する。
         let result = match result {
             EraseInpaintResult::Pixels(pixels) => pixels,
-            EraseInpaintResult::MaskAbsent => {
+            EraseInpaintResult::MaskAbsent | EraseInpaintResult::MaskUnreadable => {
                 self.mask_pages.remove(&idx);
-                if let Some(key) = &pending.path_key {
+                if matches!(result, EraseInpaintResult::MaskAbsent)
+                    && let Some(key) = &pending.path_key
+                {
                     self.mask_page_keys.remove(key);
                 }
                 if let Some(entry) = pending.purpose.entry() {

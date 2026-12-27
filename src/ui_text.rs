@@ -1984,6 +1984,14 @@ impl App {
     /// テキスト編集モードに入る。見開き中は読む順の最初のページへ Single ピボットする
     /// (消しゴム / 隠蔽の enter と同じ作法)。`comic_docs` に作業セットをロードする。
     pub(crate) fn enter_text_mode(&mut self, fs_idx: usize) {
+        self.enter_text_mode_with_loaded(fs_idx, None);
+    }
+
+    fn enter_text_mode_with_loaded(
+        &mut self,
+        fs_idx: usize,
+        loaded: Option<(String, Vec<AnnotationObject>)>,
+    ) {
         if !self.page_edit_tool_entry_allowed(crate::app::PageEditTool::Text)
             || !self.fullscreen_edit_mode_entry_allowed(fs_idx)
         {
@@ -1997,6 +2005,14 @@ impl App {
         let Some(key) = self.page_path_key(target_idx) else {
             return;
         };
+        if let Some((loaded_key, objects)) = loaded {
+            debug_assert_eq!(loaded_key, key);
+            if self.comic_docs.get(&key).is_none_or(Vec::is_empty) {
+                self.comic_docs.insert(key.clone(), objects);
+            }
+        } else if !self.load_comic_doc_for_edit(&key) {
+            return;
+        }
         self.cancel_prepared_edit_for_entry(target_idx);
         self.cancel_original_material_entry_intents(None);
 
@@ -2065,11 +2081,26 @@ impl App {
         if self.fullscreen_idx == Some(new_idx) {
             return;
         }
+        let Some(key) = self.page_path_key(new_idx) else {
+            return;
+        };
+        if self.fullscreen_idx.and_then(|idx| self.page_path_key(idx)) == Some(key.clone()) {
+            // Both sides are one page: commit its draft before anything rereads the row.
+            self.commit_text_page();
+            self.enter_page_edit_single_view(new_idx);
+            self.enter_text_mode(new_idx);
+            return;
+        }
+        if !self.load_comic_doc_for_edit(&key) {
+            return;
+        }
+        self.ensure_comic_doc_loaded(&key);
+        let loaded = self.comic_docs.get(&key).cloned().unwrap_or_default();
         self.commit_text_page();
         self.enter_page_edit_single_view(new_idx);
         // spread_mode は Single のままなので、enter 内のペア再判定は Single を返し、
         // 退避はそのまま残る。
-        self.enter_text_mode(new_idx);
+        self.enter_text_mode_with_loaded(new_idx, Some((key, loaded)));
     }
 
     /// 現在ページの注釈を確定する。**モードは抜けないし、見開きの退避も触らない。**
@@ -2087,7 +2118,9 @@ impl App {
         let Some(key) = self.page_path_key(idx) else {
             return;
         };
-        let objs = self.comic_docs.get(&key).cloned().unwrap_or_default();
+        let Some(objs) = self.comic_docs.get(&key).cloned() else {
+            return;
+        };
         self.save_comic_objects(idx, &key, &objs);
     }
 

@@ -715,6 +715,10 @@ impl App {
         // worker 完了は、どの viewport が poll してもこの context へ戻す。
         let owner_context_id = self.edit_request_owner_context();
         let (targets, dropped_non_targets) = self.bulk_page_edit_targets(cursor_idx);
+        if self.reject_edit_tool_page_targets(targets.iter().map(|target| target.page_key.as_str()))
+        {
+            return;
+        }
         if targets.is_empty() {
             self.show_feedback_warning(if dropped_non_targets > 0 {
                 format!("成功 0 件 / 対象外 {dropped_non_targets} 件")
@@ -765,6 +769,10 @@ impl App {
         }
         let owner_context_id = self.edit_request_owner_context();
         let (targets, dropped_non_targets) = self.bulk_page_edit_targets(cursor_idx);
+        if self.reject_edit_tool_page_targets(targets.iter().map(|target| target.page_key.as_str()))
+        {
+            return;
+        }
         let presences = targets
             .iter()
             .map(|target| TargetEditPresence {
@@ -871,6 +879,10 @@ impl App {
         dropped_non_targets: usize,
         op: BulkPageEditOp,
     ) {
+        if self.reject_edit_tool_page_targets(targets.iter().map(|target| target.page_key.as_str()))
+        {
+            return;
+        }
         if targets.is_empty() {
             self.show_feedback_warning(if dropped_non_targets > 0 {
                 format!("成功 0 件 / 対象外 {dropped_non_targets} 件")
@@ -1011,7 +1023,12 @@ impl App {
             }
             if !kinds.comic {
                 target.kept_runtime_overrides.comic = KeptRuntimeValue::from_memory_state(
-                    self.comic_docs.get(&target.page_key).cloned(),
+                    self.comic_docs
+                        .get(&target.page_key)
+                        .filter(|objects| {
+                            !objects.is_empty() || !self.comic_page_keys.contains(&target.page_key)
+                        })
+                        .cloned(),
                     self.comic_page_keys.contains(&target.page_key),
                 );
             }
@@ -1698,6 +1715,267 @@ fn reset_kind_checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str, count
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_edit_record_1330_other_context_paste_and_reset_admission() {
+        use crate::app::tests::phase_c_support::setup_app_with_fresh_data_dir;
+        use crate::edit_bundle::{EditBundleClipboard, EditBundlePasteRequest};
+        use crate::fs_animation::FsCacheEntry;
+        use crate::grid_item::ThumbnailState;
+        // Three request entries and both execution entries, with every global tool owner.
+        for tool in 0..3 {
+            for route in 0..5 {
+                for (tool_open, target_idx) in [(true, 0), (true, 1), (false, 0)] {
+                    let mut env = setup_app_with_fresh_data_dir();
+                    let ctx = egui::Context::default();
+                    let paths = EditBundleDbPaths::default_data_dir();
+                    for idx in 0..2 {
+                        let path = env.tmp.path().join(format!("page-{idx}.png"));
+                        image::RgbaImage::new(4, 6).save(&path).unwrap();
+                        env.items.push(GridItem::Image(path));
+                        env.thumbnails.push(ThumbnailState::Pending);
+                        let pixels =
+                            Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+                        env.fs_cache.insert(
+                            idx,
+                            FsCacheEntry::Static {
+                                pdf_rerender_failures: Vec::new(),
+                                pdf_metadata: None,
+                                tex: ctx.load_texture(
+                                    format!("page-{idx}"),
+                                    pixels.clone(),
+                                    Default::default(),
+                                ),
+                                pixels,
+                                source_dims: Some([4, 6]),
+                                load_seq: 0,
+                                animation: crate::fs_animation::StaticAnimationState::Still,
+                            },
+                        );
+                    }
+                    env.visible_indices = vec![0, 1];
+                    env.image_metas = vec![None; 2];
+                    env.fullscreen_idx = Some(0);
+                    let key = env.page_path_key(target_idx).unwrap();
+                    let objects = vec![comic_core::AnnotationObject::new_text(
+                        1,
+                        (1.0, 2.0),
+                        comic_core::TextBlock {
+                            text: "original".into(),
+                            ..Default::default()
+                        },
+                    )];
+                    env.comic_db.as_ref().unwrap().set(&key, &objects).unwrap();
+                    env.comic_page_keys.insert(key.clone());
+                    let before = env.comic_db.as_ref().unwrap().get_raw(&key);
+                    env.edit_bundle_clipboard = Some(Box::new(EditBundleClipboard {
+                        source_label: "source".into(),
+                        bundle: PageEditBundle {
+                            source_size: [4, 6],
+                            ..Default::default()
+                        },
+                    }));
+                    env.erase_mode = tool_open && tool == 0;
+                    env.conceal_mode = tool_open && tool == 1;
+                    env.text_mode = tool_open && tool == 2;
+                    let items = env.items.clone();
+                    let other = env.build_window_context_for_test(1330, |app| {
+                        app.items = items;
+                        app.visible_indices = vec![0, 1];
+                        app.image_metas = vec![None; 2];
+                        app.fullscreen_idx = Some(1);
+                        app.thumbnails = vec![ThumbnailState::Pending; 2];
+                        for idx in 0..2 {
+                            let pixels =
+                                Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+                            app.fs_cache.insert(
+                                idx,
+                                FsCacheEntry::Static {
+                                    pdf_rerender_failures: Vec::new(),
+                                    pdf_metadata: None,
+                                    tex: ctx.load_texture(
+                                        format!("other-page-{idx}"),
+                                        pixels.clone(),
+                                        Default::default(),
+                                    ),
+                                    pixels,
+                                    source_dims: Some([4, 6]),
+                                    load_seq: 0,
+                                    animation: crate::fs_animation::StaticAnimationState::Still,
+                                },
+                            );
+                        }
+                    });
+                    env.with_window_context_for_test(other, |app| {
+                        if tool_open && target_idx == 0 && matches!(route, 1 | 2 | 4) {
+                            // A mixed selection must be refused as a whole.
+                            app.checked = HashSet::from([0, 1]);
+                        }
+                        assert_eq!(
+                            app.foreground_edit_tool_page_key(),
+                            tool_open.then(|| app.page_path_key(0).unwrap())
+                        );
+                        let request = EditBundlePasteRequest {
+                            target_idx,
+                            target_key: key.clone(),
+                            target_label: "target".into(),
+                            target_size: [4, 6],
+                            items_generation: app.items_generation,
+                            sidecar_coords: None,
+                        };
+                        match route {
+                            0 => app.request_paste_page_edit_bundle(target_idx),
+                            1 => app.request_bulk_paste_page_edit_bundle(target_idx),
+                            2 => app.request_bulk_reset_page_edits(target_idx),
+                            3 => app.start_apply_page_edit_bundle(request),
+                            _ => {
+                                let (targets, dropped) = app.bulk_page_edit_targets(target_idx);
+                                let owner = app.edit_request_owner_context();
+                                app.start_bulk_page_edit(
+                                    owner,
+                                    targets,
+                                    dropped,
+                                    BulkPageEditOp::Reset {
+                                        kinds: ResetKinds {
+                                            comic: true,
+                                            ..Default::default()
+                                        },
+                                    },
+                                );
+                            }
+                        }
+                        let started = app.edit_bundle_paste_pending.is_some()
+                            || app.edit_bundle_bulk_pending.is_some()
+                            || app.edit_bundle_apply_pending.is_some();
+                        assert_eq!(
+                            started,
+                            !(tool_open && target_idx == 0),
+                            "tool={tool} route={route} target={target_idx}"
+                        );
+                        if tool_open && target_idx == 0 {
+                            assert_eq!(app.comic_db.as_ref().unwrap().get_raw(&key), before);
+                        }
+                        if let Some(pending) = app.edit_bundle_apply_pending.take() {
+                            assert!(
+                                pending
+                                    .rx
+                                    .recv_timeout(std::time::Duration::from_secs(10))
+                                    .unwrap()
+                                    .is_ok()
+                            );
+                        }
+                        app.finish_bulk_page_edit_for_exit();
+                        app.edit_bundle_bulk_pending = None;
+                        app.edit_bundle_paste_pending = None;
+                    });
+                    // Ensure the fixture really used disposable databases.
+                    assert!(paths.comic.starts_with(env.tmp.path()));
+                    env.erase_mode = false;
+                    env.conceal_mode = false;
+                    env.text_mode = false;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unreadable_edit_record_1330_reset_only_corrupt_kind_preserves_other_edits() {
+        for kind in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = EditBundleDbPaths::in_dir(dir.path());
+            let _ = crate::adjustment_db::AdjustmentDb::open_at(&paths.adjustment).unwrap();
+            let _ = crate::mask_db::MaskDb::open_at(&paths.mask).unwrap();
+            let _ = crate::conceal_db::ConcealDb::open_at(&paths.conceal).unwrap();
+            let _ = crate::local_adjust_db::LocalAdjustDb::open_at(&paths.local_adjust).unwrap();
+            let _ = crate::export_crop::CropDb::open_at(&paths.export_crop).unwrap();
+            let _ = crate::comic_db::ComicDb::open_at(&paths.comic).unwrap();
+            let key = "page";
+            let adjust = crate::adjustment::AdjustParams {
+                brightness: 0.25,
+                ..Default::default()
+            };
+            PageEditBundle {
+                source_size: [4, 6],
+                adjust: Some(adjust.clone()),
+                ..Default::default()
+            }
+            .prepare()
+            .unwrap()
+            .apply_atomic(&paths, key)
+            .unwrap();
+            let kinds = match kind {
+                0 => {
+                    crate::comic_db::ComicDb::open_at(&paths.comic)
+                        .unwrap()
+                        .set_raw(key, crate::comic_db::DOC_VERSION, "{broken")
+                        .unwrap();
+                    ResetKinds {
+                        comic: true,
+                        ..Default::default()
+                    }
+                }
+                1 => {
+                    crate::mask_db::MaskDb::open_at(&paths.mask)
+                        .unwrap()
+                        .set_raw(key, &[255], Some("{broken"), 4, 6)
+                        .unwrap();
+                    ResetKinds {
+                        mask: true,
+                        ..Default::default()
+                    }
+                }
+                _ => {
+                    crate::conceal_db::ConcealDb::open_at(&paths.conceal)
+                        .unwrap()
+                        .set_raw(key, &[255], Some("{broken"), 4, 6)
+                        .unwrap();
+                    ResetKinds {
+                        conceal: true,
+                        ..Default::default()
+                    }
+                }
+            };
+            let readers = ResetBundleReaders::open(&paths, kinds).unwrap();
+            apply_reset_kinds(
+                readers
+                    .load_kept_bundle(key, &KeptRuntimeOverrides::default())
+                    .unwrap(),
+                kinds,
+            )
+            .prepare()
+            .unwrap()
+            .apply_atomic(&paths, key)
+            .unwrap();
+            assert_eq!(
+                crate::adjustment_db::AdjustmentDb::open_at(&paths.adjustment)
+                    .unwrap()
+                    .get_page_params(key),
+                Some(adjust)
+            );
+            assert!(
+                crate::comic_db::ComicDb::open_at(&paths.comic)
+                    .unwrap()
+                    .get_checked_strict(key)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                crate::mask_db::MaskDb::open_at(&paths.mask)
+                    .unwrap()
+                    .get_full_strict(key)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                crate::conceal_db::ConcealDb::open_at(&paths.conceal)
+                    .unwrap()
+                    .get_full_strict(key)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
     fn image(name: &str) -> GridItem {
         GridItem::Image(PathBuf::from(name))
     }
@@ -1822,6 +2100,129 @@ mod tests {
             }
         );
         assert_eq!(presences.len(), 3, "編集なしの対象も総対象数に残る");
+    }
+
+    #[test]
+    fn unreadable_edit_record_1330_empty_corrupt_mask_display_still_counts_for_reset() {
+        use crate::fs_animation::{FsCacheEntry, StaticAnimationState};
+        use crate::ui_erase::*;
+        for worker in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let path = app.tmp.path().join("page.png");
+            app.items = vec![GridItem::Image(path)];
+            app.visible_indices = vec![0];
+            let key = app.page_path_key(0).unwrap();
+            let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Static {
+                    pdf_rerender_failures: Vec::new(),
+                    pdf_metadata: None,
+                    tex: ctx.load_texture("mask-source", pixels.clone(), Default::default()),
+                    pixels,
+                    source_dims: Some([4, 6]),
+                    load_seq: 0,
+                    animation: StaticAnimationState::Still,
+                },
+            );
+            app.mask_db
+                .as_ref()
+                .unwrap()
+                .set_raw(
+                    &key,
+                    &crate::mask_db::compress_mask(&[false; 24]),
+                    Some("{broken"),
+                    4,
+                    6,
+                )
+                .unwrap();
+            app.mask_pages.insert(0);
+            app.mask_page_keys.insert(key.clone());
+            if worker {
+                let result = read_saved_erase_mask(app.mask_db.as_ref().unwrap(), &key, 4, 6)
+                    .unwrap()
+                    .unwrap_err();
+                let (tx, rx) = mpsc::channel();
+                let (_ptx, progress_rx) = mpsc::channel();
+                let pending = EraseInpaintPending {
+                    display_basis: crate::material_display_basis::MaterialDisplayBasis::unavailable(crate::material_display_basis::MaterialBasisUnavailable::ProducerUnavailable),
+                    idx: 0, items_generation: app.items_generation, path_key: Some(key.clone()), rx, progress_rx, progress: EraseInpaintProgress::Preparing,
+                    cancel: Arc::new(AtomicBool::new(false)), started_at: std::time::Instant::now(), input_generation: 0, mask_generation: 0, purpose: EraseInpaintPurpose::Commit { origin: "test" } };
+                app.erase_inpaint_pending.insert(
+                    EraseInpaintPendingKey {
+                        idx: 0,
+                        kind: EraseInpaintKind::Commit,
+                    },
+                    pending,
+                );
+                tx.send(result).unwrap();
+                app.poll_erase_inpaint(&ctx);
+            } else {
+                app.ensure_erase_result_texture(&ctx, 0);
+            }
+            assert!(!app.mask_pages.contains(&0));
+            assert!(app.mask_page_keys.contains(&key));
+            app.request_bulk_reset_page_edits(0);
+            let BulkPageEditPhase::ResetConfirm(confirm) =
+                &app.edit_bundle_bulk_pending.as_ref().unwrap().phase
+            else {
+                panic!("reset confirmation");
+            };
+            assert_eq!(confirm.counts.mask, 1);
+        }
+    }
+
+    #[test]
+    fn unreadable_edit_record_1330_other_kind_reset_preserves_unreadable_comic_row() {
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("page.png");
+        app.items = vec![GridItem::Image(path)];
+        app.visible_indices = vec![0];
+        let key = app.page_path_key(0).unwrap();
+        let paths = EditBundleDbPaths::default_data_dir();
+        app.comic_db
+            .as_ref()
+            .unwrap()
+            .set_raw(&key, crate::comic_db::DOC_VERSION, "{broken")
+            .unwrap();
+        app.comic_page_keys.insert(key.clone());
+        app.mask_page_keys.insert(key.clone());
+        app.mask_db
+            .as_ref()
+            .unwrap()
+            .set(&key, &[true], &[], 1, 1)
+            .unwrap();
+        let before = app.comic_db.as_ref().unwrap().get_raw(&key);
+        app.ensure_comic_doc_loaded(&key);
+        assert!(app.comic_docs[&key].is_empty());
+        let kinds = ResetKinds {
+            mask: true,
+            ..Default::default()
+        };
+        let op = BulkPageEditOp::Reset { kinds };
+        let (mut targets, _) = app.bulk_page_edit_targets(0);
+        app.snapshot_bulk_kept_overrides(&mut targets, &op);
+        let readers = ResetBundleReaders::open(&paths, kinds).unwrap();
+        assert!(prepare_and_apply_target(&targets[0], &op, &paths, Ok(&readers)).is_err());
+        assert_eq!(app.comic_db.as_ref().unwrap().get_raw(&key), before);
+        assert!(
+            app.mask_db
+                .as_ref()
+                .unwrap()
+                .get_full_strict(&key)
+                .unwrap()
+                .is_some()
+        );
+        app.mask_pages.remove(&0);
+        app.request_bulk_reset_page_edits(0);
+        let BulkPageEditPhase::ResetConfirm(confirm) =
+            &app.edit_bundle_bulk_pending.as_ref().unwrap().phase
+        else {
+            panic!("reset confirmation");
+        };
+        assert_eq!(confirm.counts.mask, 1);
+        assert_eq!(confirm.counts.comic, 1);
     }
 
     #[test]

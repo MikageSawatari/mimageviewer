@@ -338,3 +338,43 @@ fn egui037_continuation_context_state_real_logic_preserves_unadopted_owner_resul
         );
     }
 }
+
+#[test]
+fn unreadable_edit_record_1330_foreground_tool_query_does_not_publish_or_reconcile() {
+    let Fixture {
+        mut env,
+        main,
+        other,
+        old_stamp,
+        ..
+    } = Fixture::new();
+    env.fullscreen_idx = Some(0);
+    env.text_mode = true;
+    let expected = env.page_path_key(0);
+    let publications = env.rating_publication_count;
+    let trace = BoundaryTrace::start();
+    env.with_viewer_context_state(other, |app| {
+        Fixture::assert_pending(app, other, 7, old_stamp);
+        assert_eq!(app.foreground_viewer_context_id(), Some(main));
+        assert_eq!(app.foreground_edit_tool_page_key(), expected);
+        Fixture::assert_pending(app, other, 7, old_stamp);
+        assert_eq!(app.rating_publication_count, publications);
+    })
+    .unwrap();
+    assert!(trace.take().is_empty());
+    assert_eq!(env.projected_viewer_context_id(), main);
+    assert_eq!(env.fullscreen_idx, Some(0));
+    assert_eq!(env.rating_cache.get(&0), Some(&3));
+    assert!(env.rating_session_write_seen_generation < env.rating_session_write_generation);
+    assert_eq!(env.rating_publication_count, publications);
+    assert_eq!(
+        env.page_edit_snapshot.as_ref().unwrap().stamp,
+        Some(old_stamp)
+    );
+    assert!(env.mask_pages.is_empty());
+    assert!(matches!(
+        env.page_edit_reconcile_pending,
+        Some(page_edit_snapshot::ReconcileStatus::Running(_))
+    ));
+    env.text_mode = false;
+}

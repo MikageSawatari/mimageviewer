@@ -144,6 +144,9 @@ impl App {
         let Some(target_key) = self.page_path_key(idx) else {
             return;
         };
+        if self.reject_edit_tool_page_targets([target_key.as_str()]) {
+            return;
+        }
         let Some(target_size) = self.known_page_source_size(idx) else {
             self.show_feedback_warning(
                 "画像サイズを取得できません。画像を一度フルスクリーンで表示してから再実行してください"
@@ -203,6 +206,9 @@ impl App {
             self.show_feedback_warning(
                 "一覧が更新されたため、編集内容の貼り付けをキャンセルしました".to_string(),
             );
+            return;
+        }
+        if self.reject_edit_tool_page_targets([request.target_key.as_str()]) {
             return;
         }
         if self.defer_single_page_edit_apply_for_local_adjust(request.clone()) {
