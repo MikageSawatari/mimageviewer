@@ -95,7 +95,6 @@ fn stem_of(path: &Path) -> &str {
 }
 
 /// `path` のファイル名 (拡張子付き) を返す (無ければ空文字列)。
-#[cfg(test)]
 fn name_of(path: &Path) -> &str {
     path.file_name().and_then(|s| s.to_str()).unwrap_or("")
 }
