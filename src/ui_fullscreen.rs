@@ -69365,39 +69365,10 @@ impl App {
             self.close_video_tile_mode();
         }
 
-        // Phase 5.4.1: ブックマーク追加。現在位置 + 動画パスを取得して DB に挿入。
-        // 借用衝突を避けるため `if let Some(player)` 短いスコープで pos / path を抜く。
-        // Codex P5.4 M2 反映: Loading / エラー状態では追加させない (= 0.0s に
-        // ゴミブックマークが入るのを防ぐ)。info() が来ている = duration / has_audio が
-        // 確定 = 1 フレーム以上は decoder が動いている前提。
+        // B キーも他の追加入口と同じ重複判定・通知を使う。
         if bookmark_key {
-            let snapshot = match self.fs_cache.get(&fs_idx) {
-                Some(FsCacheEntry::Video { player, .. }) => {
-                    if player.error().is_some() || player.info().is_none() {
-                        None
-                    } else {
-                        Some((player.path().clone(), player.current_marker_secs()))
-                    }
-                }
-                _ => None,
-            };
-            if let Some((path, pts)) = snapshot {
-                let Some(db) = self.user_video_bookmark_db() else {
-                    return key_action;
-                };
-                if let Err(e) = db.add(&path, pts, None, &[]) {
-                    crate::logger::log(format!("video bookmark add failed: {e}"));
-                } else {
-                    crate::logger::log(format!(
-                        "video bookmark added: pts={pts:.2}s {}",
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                    ));
-                    self.notify_bookmarks_changed();
-                    self.refresh_fullscreen_video_marker_cache(fs_idx);
-                    #[cfg(windows)]
-                    self.sync_native_video_timeline_markers(fs_idx);
-                }
-            }
+            #[cfg(windows)]
+            self.add_native_video_bookmark(fs_idx, None);
         }
         key_action
     }

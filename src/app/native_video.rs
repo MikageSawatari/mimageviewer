@@ -20565,6 +20565,80 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn near_marker_1359_egui_b_twice_rejects_same_position_with_feedback() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+        for press in 0..2 {
+            app.fs_feedback_toast = None;
+            for pressed in [true, false] {
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::B,
+                            physical_key: Some(egui::Key::B),
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let _ = app.keyboard_owner_for_pass(ctx);
+                        let _ = app.handle_video_input(ctx, idx, Some(&path));
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 1);
+            assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+            if press == 1 {
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+                    Some("同じ位置にブックマークがあります")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn near_marker_1359_dsp_wait_j_walks_close_markers() {
+        use crate::video::{PlaybackStartOrigin, SeekOrigin, SeekPlayback};
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_chapters_for_test(&[10.0, 10.2, 10.4]);
+            // Leave an issued seek behind, then move through the DSP handoff owner.
+            player.seek(10.8, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+            player.take_playback_success();
+            player.enable_dsp_acquisition_for_test();
+            player.seek(10.7, SeekPlayback::PreserveIntent, SeekOrigin::User);
+        }
+        let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().user_seek_base_secs(),
+            10.7
+        );
+        assert!(!app.fs_video_player(idx).unwrap().is_playing());
+        for target in [10.4, 10.2, 10.0] {
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4a, false, false));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.user_seek_base_secs(), target);
+            assert_eq!(player.marker_landed_secs(), Some(target));
+            assert_eq!(
+                player.current_seek_serial(),
+                serial,
+                "seek stays in DSP handoff"
+            );
+            assert!(!player.is_playing());
+        }
+    }
+
+    #[test]
     fn near_marker_1359_video_add_and_duplicate_feedback() {
         let (mut app, idx) = setup_seek_app();
         let path = app.fs_video_player(idx).unwrap().path().clone();

@@ -14320,12 +14320,18 @@ impl VideoPlayer {
 
     /// マーカー移動用の直近の行き先。新しい状態は持たず、内部 seek で中断された要求は除く。
     pub(crate) fn marker_landed_secs(&self) -> Option<f64> {
-        let state = self.user_seek_coalesce.lock().ok()?;
-        if let Some(target) = state.pending_target_secs {
+        let (pending, issued) = {
+            let state = self.user_seek_coalesce.lock().ok()?;
+            (state.pending_target_secs, state.last_issued)
+        };
+        if let Some(target) = pending {
             return Some(target);
         }
-        state
-            .last_issued
+        #[cfg(windows)]
+        if let Some(LocalDspPosition::Exact(target)) = self.dsp_requested_position() {
+            return Some(target);
+        }
+        issued
             .filter(|issued| {
                 issued.serial == self.clock.current_seek_serial()
                     && !self.clock.seek_was_interrupted(issued.serial)
