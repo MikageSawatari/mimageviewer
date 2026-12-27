@@ -335,7 +335,7 @@ fn draw_auto_tag_removal_dialog(
 mod tests {
     use super::*;
     use crate::app::{AppTestEnvForTest, setup_app_for_test};
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     #[test]
     fn counting_reserves_disabled_action_and_rejects_its_click() {

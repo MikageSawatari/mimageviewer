@@ -403,7 +403,10 @@ fn render_issues(ui: &mut egui::Ui, issues: &[TransferIssue]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
 
     fn assert_primary_click_import_survives_ok(change_operations: bool) {
         use crate::settings::FullscreenPrimaryClickMode;

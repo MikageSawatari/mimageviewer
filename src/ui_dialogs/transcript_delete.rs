@@ -298,7 +298,7 @@ fn draw_transcript_delete_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     #[test]
     fn counting_reserves_disabled_action_and_rejects_its_click() {

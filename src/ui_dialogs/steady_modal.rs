@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn steady_modal_recenters_after_screen_dependent_content_is_laid_out() {
         let ctx = egui::Context::default();
-        let mut draw = |screen: egui::Vec2, extra: f32, must_be_visible: bool| {
+        let draw = |screen: egui::Vec2, extra: f32, must_be_visible: bool| {
             let mut result = Rect::NOTHING;
             let output =
                 ctx.run_ui(
