@@ -2841,7 +2841,7 @@ pub(super) fn page_mouse_gesture_bindings(
 }
 
 pub(crate) const SEEKBAR_WHEEL_DIRECTION_CHOICES: [(bool, &str); 2] =
-    [(false, "上へ回すと右"), (true, "上へ回すと左")];
+    [(true, "上へ回すと左"), (false, "上へ回すと右")];
 
 pub(super) fn draw_video_normal_wheel_action_settings(
     ui: &mut egui::Ui,
@@ -2894,7 +2894,7 @@ pub(super) fn draw_video_normal_wheel_action_settings(
     let label = ui.label(egui::RichText::new("シークバーの上のホイール").strong());
     let reverse = &mut settings.ring_shortcuts.seekbar_wheel_reverse;
     let combo = egui::ComboBox::from_id_salt("seekbar_wheel_reverse")
-        .selected_text(SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(*reverse)].1)
+        .selected_text(SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(!*reverse)].1)
         .show_ui(ui, |ui| {
             for (direction, label) in SEEKBAR_WHEEL_DIRECTION_CHOICES {
                 ui.selectable_value(reverse, direction, label);
