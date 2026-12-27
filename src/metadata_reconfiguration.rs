@@ -2276,10 +2276,10 @@ mod tests {
         );
         runtime.shutdown();
     }
+    include!("metadata_reconfiguration_list_tests.rs");
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
     }
-    include!("metadata_reconfiguration_list_tests.rs");
 }
