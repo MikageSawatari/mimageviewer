@@ -189,6 +189,8 @@ impl AudioOutput {
             before_pump_commit_for_test: None,
             #[cfg(test)]
             drain_wait_for_test: None,
+            #[cfg(test)]
+            drain_wake_timed_out_for_test: false,
             first_consumed_ns: None,
             last_consumed_ns: None,
             processed: std::collections::VecDeque::new(),
@@ -870,6 +872,8 @@ pub(super) struct AudioBuffer {
     before_pump_commit_for_test: Option<CallbackClockGate>,
     #[cfg(test)]
     drain_wait_for_test: Option<Sender<()>>,
+    #[cfg(test)]
+    drain_wake_timed_out_for_test: bool,
     revoked: bool,
     /// None until a nonzero block was supplied; mixed blocks reset the run to zero.
     silent_frames: Option<u64>,
@@ -979,6 +983,8 @@ impl AudioBuffer {
             before_pump_commit_for_test: None,
             #[cfg(test)]
             drain_wait_for_test: None,
+            #[cfg(test)]
+            drain_wake_timed_out_for_test: false,
             first_consumed_ns: None,
             last_consumed_ns: None,
             processed: std::collections::VecDeque::with_capacity(32),
@@ -1026,7 +1032,14 @@ pub(super) fn wait_for_candidate_silence(
         if let Some(tx) = buffer.drain_wait_for_test.take() {
             tx.send(()).unwrap();
         }
-        buffer = changed.wait_timeout(buffer, remaining).unwrap().0;
+        let (next_buffer, wake) = changed.wait_timeout(buffer, remaining).unwrap();
+        buffer = next_buffer;
+        #[cfg(test)]
+        {
+            buffer.drain_wake_timed_out_for_test |= wake.timed_out();
+        }
+        #[cfg(not(test))]
+        let _ = wake;
         if enough(&buffer) {
             return "drained";
         }
@@ -1689,6 +1702,19 @@ impl AudioDspChain {
     }
 }
 
+fn wait_for_pump_begin(request: &super::audio_device::AudioOutputRequest, clock: &AvClock) -> bool {
+    if matches!(
+        request.wait_for_begin(),
+        super::audio_device::OutputState::Ready { .. }
+    ) {
+        true
+    } else {
+        // The pump's normal retirement path will not run on this exit.
+        clock.reset_audio_bookkeeping_only();
+        false
+    }
+}
+
 /// Player の source と pump を準備し、service で開く出力の factory を要求へ登録する。
 ///
 /// 物理 stream は demux が要求を開始した後で service が開く。pump の DSP 初期化は Ready を待つ。
@@ -1753,10 +1779,7 @@ pub(crate) fn start(
     let pump_handle = std::thread::Builder::new()
         .name("audio-pump".into())
         .spawn(move || {
-            if !matches!(
-                pump_request.wait_for_begin(),
-                super::audio_device::OutputState::Ready { .. }
-            ) {
+            if !wait_for_pump_begin(&pump_request, &pump_clock) {
                 return;
             }
             run_pump(
@@ -5667,6 +5690,8 @@ mod tests {
             before_pump_commit_for_test: None,
             #[cfg(test)]
             drain_wait_for_test: None,
+            #[cfg(test)]
+            drain_wake_timed_out_for_test: false,
             first_consumed_ns: None,
             last_consumed_ns: None,
             processed: std::collections::VecDeque::new(),
@@ -6054,21 +6079,40 @@ mod tests {
             ticks.send(()).unwrap();
             heard_previous |= writes.recv_timeout(Duration::from_secs(1)).unwrap();
         }
+        // Arm before either terminal transition: DecodeEnded can start Release first.
+        let (draining, drain_started) = bounded(1);
+        player
+            .audio
+            .as_ref()
+            .unwrap()
+            .buffer
+            .lock()
+            .unwrap()
+            .drain_wait_for_test = Some(draining);
         if decode_ended_first {
             request.lost(OutputFailure::DecodeEnded);
         }
         player.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(3);
         let mut record = None;
-        for _ in 0..200 {
-            match stop_notice.recv_timeout(Duration::from_millis(1)) {
-                Ok(done) => {
-                    record = Some(done);
-                    break;
+        // A legacy immediate Stop must be observed with no post-shutdown device progress.
+        let waiting = crossbeam_channel::select_biased! {
+            recv(stop_notice) -> done => { record = done.ok(); false },
+            recv(drain_started) -> entered => entered.is_ok(),
+            default(deadline.saturating_duration_since(Instant::now())) => false,
+        };
+        if waiting {
+            let _ = ticks.send(());
+            loop {
+                crossbeam_channel::select_biased! {
+                    recv(stop_notice) -> done => { record = done.ok(); break; },
+                    recv(writes) -> written => {
+                        if written.is_err() { break; }
+                        // One completed write permits the next tick, without timed pacing.
+                        let _ = ticks.send(());
+                    },
+                    default(deadline.saturating_duration_since(Instant::now())) => break,
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                    let _ = ticks.send(());
-                }
-                Err(error) => panic!("device stop notification: {error}"),
             }
         }
         // Disconnect permits as a bounded cleanup escape even if draining never terminates.
@@ -6077,7 +6121,7 @@ mod tests {
         drop(request);
         drop(clock);
         service_worker.join().unwrap();
-        let record = record.expect("device did not stop within 200 permitted ticks");
+        let record = record.expect("device did not stop within the safety deadline");
         assert!(
             heard_previous,
             "test never wrote the previous source before shutdown"
@@ -6228,6 +6272,111 @@ mod tests {
     }
 
     #[test]
+    fn pump_closed_after_ready_before_begin_resets_queued_bookkeeping() {
+        use super::super::audio_device::*;
+        struct Stream;
+        impl PhysicalOutput for Stream {}
+        let clock = make_clock();
+        let (events, _received) = bounded(8);
+        let (request, service_worker) = AudioOutputRequest::selected_joinable_for_test(
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            OutputSelection::default(),
+        );
+        request.arm(
+            Box::new(SharedCpal(|| {
+                Ok((
+                    Box::new(Stream) as PhysicalStream,
+                    OpenedFormat::shared(44_100, "fake".into(), "fake".into()),
+                ))
+            })),
+            Box::new(|| {}),
+        );
+        assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+        let (frames, queued) = bounded(1);
+        clock.add_audio_tx_queued_secs(0.01);
+        frames
+            .send(AudioFrame {
+                samples: vec![0.5; 882],
+                pts_secs: 0.0,
+                stream_index: 0,
+                seek_serial: 0,
+                duration_secs: 0.01,
+                queued_wall_secs: 0.01,
+                audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
+                seek_target_secs: Some(0.0),
+            })
+            .unwrap();
+        let (entered, at_begin) = bounded(1);
+        let (proceed, release) = bounded(1);
+        let pump_request = request.clone();
+        let pump_clock = clock.clone();
+        let worker = std::thread::spawn(move || {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+            let begin = wait_for_pump_begin(&pump_request, &pump_clock);
+            // The queued decoder frame was never consumed by run_pump.
+            assert_eq!(queued.len(), 1);
+            begin
+        });
+        at_begin
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        request.close();
+        proceed.send(()).unwrap();
+        let began = worker.join().unwrap();
+        drop(request);
+        service_worker.join().unwrap();
+        assert!(!began);
+        assert_eq!(clock.audio_tx_queued_secs(), 0.0);
+        assert_eq!(clock.audio_processed_secs(), 0.0);
+    }
+
+    #[test]
+    fn pump_begin_preserves_ready_and_cleans_no_audio_exits() {
+        use super::super::audio_device::*;
+        struct Stream;
+        impl PhysicalOutput for Stream {}
+        for ready in [false, true] {
+            let clock = make_clock();
+            let (events, _received) = bounded(8);
+            let (request, worker) = AudioOutputRequest::selected_joinable_for_test(
+                crate::video::EngineEventSender::new(
+                    events,
+                    Arc::new(crate::video::VideoUiWake::default()),
+                ),
+                OutputSelection::default(),
+            );
+            request.arm(
+                Box::new(SharedCpal(|| {
+                    Ok((
+                        Box::new(Stream) as PhysicalStream,
+                        OpenedFormat::shared(44_100, "fake".into(), "fake".into()),
+                    ))
+                })),
+                Box::new(|| {}),
+            );
+            let state = request.begin(ready);
+            assert_eq!(matches!(state, OutputState::Ready { .. }), ready);
+            if !ready {
+                assert!(matches!(
+                    state,
+                    OutputState::NoAudio(OutputFailure::NoTrack)
+                ));
+            }
+            clock.add_audio_tx_queued_secs(0.25);
+            let began = wait_for_pump_begin(&request, &clock);
+            request.close();
+            drop(request);
+            worker.join().unwrap();
+            assert_eq!(began, ready);
+            assert_eq!(clock.audio_tx_queued_secs(), if ready { 0.25 } else { 0.0 });
+        }
+    }
+
+    #[test]
     fn drain_wakes_at_required_silence_and_rechecks_spurious_notifications() {
         let buffer = make_buffer(1_000);
         buffer.lock().unwrap().count_output(&[0.5; 20]);
@@ -6254,6 +6403,10 @@ mod tests {
             buffer.lock().unwrap().count_output(&[0.0; 20]);
         }
         assert_eq!(worker.join().unwrap(), "drained");
+        assert!(
+            !buffer.lock().unwrap().drain_wake_timed_out_for_test,
+            "required silence completed only after a timeout wake"
+        );
     }
 
     #[test]
@@ -6285,6 +6438,8 @@ mod tests {
             ),
             state.clone(),
         );
+        let (committed, commits) = bounded(8);
+        audio.buffer.lock().unwrap().pump_commit_for_test = Some(committed);
         let (entered, ready) = bounded(1);
         let (proceed, release) = bounded(1);
         audio.buffer.lock().unwrap().before_pump_commit_for_test = Some(CallbackClockGate {
@@ -6310,6 +6465,10 @@ mod tests {
         audio.shutdown_tx.send(()).unwrap();
         proceed.send(()).unwrap();
         audio.pump.take().unwrap().join().unwrap();
+        assert!(
+            commits.try_iter().next().is_none(),
+            "revoked source committed before pump cleanup"
+        );
         assert!(audio.buffer.lock().unwrap().processed.is_empty());
         let mut out = [1.0; 882];
         fill_output(
