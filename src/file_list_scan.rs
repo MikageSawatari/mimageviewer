@@ -169,7 +169,21 @@ impl<'a> ScanSession<'a> {
                 self.coalesced.insert(root.range.root.clone(), root);
                 continue;
             }
-            self.queue.retain(|entry| !root.range.contains(&entry.key));
+            let mut retained = VecDeque::new();
+            for entry in self.queue.drain(..) {
+                if root.range.contains(&entry.key) {
+                    // A queued origin is an explicit request, unlike a child
+                    // discovered by recursion. A wider request may not reach it.
+                    if entry.depth == 0 {
+                        let mut request = self.roots[entry.origin].clone();
+                        request.path = entry.path;
+                        self.coalesced.entry(entry.key).or_insert(request);
+                    }
+                } else {
+                    retained.push_back(entry);
+                }
+            }
+            self.queue = retained;
             self.append_root(root);
         }
     }
@@ -321,7 +335,12 @@ pub(crate) enum ChangeResult {
     Changed(Vec<String>),
     Unchanged,
     Removed(OwnedRange),
-    Walk { range: OwnedRange, path: PathBuf },
+    /// Known absence, with no inventory mutation. Only watcher delivery needs comparison.
+    Absent(OwnedRange),
+    Walk {
+        range: OwnedRange,
+        path: PathBuf,
+    },
     Uncertain,
     Excluded,
 }
@@ -377,12 +396,17 @@ pub(crate) fn apply_change_protected(
         crate::file_list_observation::Presence::Absent => false,
         crate::file_list_observation::Presence::Uncertain => return Ok(ChangeResult::Uncertain),
     };
-    if !exists && db.delete_range(&scope)? > 0 {
-        return Ok(ChangeResult::Removed(scope));
-    }
+    let removed_absent = if !exists { db.delete_range(&scope)? } else { 0 };
     if excluded(place, path, common) {
-        return Ok(if db.delete_range(&scope)? > 0 {
+        let removed = if exists {
+            db.delete_range(&scope)?
+        } else {
+            removed_absent
+        };
+        return Ok(if removed > 0 {
             ChangeResult::Removed(scope)
+        } else if !exists {
+            ChangeResult::Absent(scope)
         } else {
             ChangeResult::Excluded
         });
@@ -416,6 +440,13 @@ pub(crate) fn apply_change_protected(
     // Resolve affected images from the inventory, never read_dir for a sidecar.
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("json") {
+        // The sidecar may have replaced a directory, including one whose
+        // ancestor row was omitted by migration. Still refresh sibling images.
+        let removed = if exists {
+            db.delete_range(&scope)?
+        } else {
+            removed_absent
+        };
         let Some(parent) = path.parent() else {
             return Ok(ChangeResult::Excluded);
         };
@@ -437,17 +468,25 @@ pub(crate) fn apply_change_protected(
                 }
             }
         }
-        return Ok(if changed.is_empty() {
+        return Ok(if removed > 0 {
+            ChangeResult::Removed(scope)
+        } else if !exists {
+            if changed.is_empty() {
+                ChangeResult::Absent(scope)
+            } else {
+                ChangeResult::Removed(scope)
+            }
+        } else if changed.is_empty() {
             ChangeResult::Unchanged
         } else {
             ChangeResult::Changed(changed)
         });
     }
     if !exists {
-        return Ok(if db.delete_range(&scope)? > 0 {
+        return Ok(if removed_absent > 0 {
             ChangeResult::Removed(scope)
         } else {
-            ChangeResult::Unchanged
+            ChangeResult::Absent(scope)
         });
     }
     let path = actual.as_path();

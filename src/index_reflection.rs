@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reflect_pending(
     db: &PendingStore,
@@ -21,14 +22,33 @@ pub(crate) fn reflect_pending(
     cancel: &AtomicBool,
     io: &impl WalkerIo,
     label: &str,
+    apply: impl FnMut(Vec<CandidateFile>, Vec<String>) -> bool,
+) -> rusqlite::Result<usize> {
+    reflect_pending_with_gate(
+        db, ranges, place, captions, excluded, cancel, io, label, None, apply,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reflect_pending_with_gate(
+    db: &PendingStore,
+    ranges: &[PathRange],
+    place: &Path,
+    captions: Option<&CaptionDb>,
+    excluded: &[PathBuf],
+    cancel: &AtomicBool,
+    io: &impl WalkerIo,
+    label: &str,
+    gate: Option<&crate::activity_gate::ActivityGate>,
     mut apply: impl FnMut(Vec<CandidateFile>, Vec<String>) -> bool,
 ) -> rusqlite::Result<usize> {
     let mut acknowledged = 0;
+    let mut cursor = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let pending = match db.pending_in_ranges(ranges, 500) {
+        let pending = match db.pending_in_ranges_after(ranges, 500, cursor.as_ref()) {
             Ok(p) => p,
             Err(e) => {
                 crate::logger::log(format!("{label}: pending read failed: {e}"));
@@ -38,7 +58,8 @@ pub(crate) fn reflect_pending(
         if pending.is_empty() {
             break;
         }
-        let batch = index_candidate::reflection_batch(
+        cursor = pending.last().cloned();
+        let batch = index_candidate::reflection_batch_with_gate(
             &pending,
             place,
             captions,
@@ -46,11 +67,12 @@ pub(crate) fn reflect_pending(
             &mut ExistingPathCasingCache::default(),
             io,
             cancel,
+            gate,
         )?;
-        // Uncertain rows retain their revision. If none can be acknowledged,
-        // don't read the same first 500 rows forever or jump past them.
+        // Advance past this batch even when all its revisions remain pending.
+        // The cursor lives only in this call; the next notification starts over.
         if batch.acknowledged.is_empty() {
-            break;
+            continue;
         }
         if !apply(batch.ingest, batch.delete) || cancel.load(Ordering::Relaxed) {
             break;
@@ -129,43 +151,45 @@ mod tests {
     }
 
     #[test]
-    fn zero_acknowledgements_stop_with_one_or_more_than_500_uncertain_rows() {
+    fn zero_acknowledgements_visit_every_row_once_and_restart_next_notification() {
         for count in [1, 501, 1001] {
             let (_t, root, pending, ranges) = fixture(count);
-            let io = UnavailableIo {
-                probes: Cell::new(0),
-                max_probes: count.min(500),
-                available: None,
-            };
-            let acknowledged = reflect_pending(
-                &pending,
-                &ranges,
-                &root,
-                None,
-                &[],
-                &AtomicBool::new(false),
-                &io,
-                "test",
-                |_, _| panic!("no resolved rows"),
-            )
-            .unwrap();
-            assert_eq!(acknowledged, 0);
-            assert_eq!(io.probes.get(), count.min(500));
-            assert_eq!(
-                pending.pending_in_ranges(&ranges, 2000).unwrap().len(),
-                count
-            );
+            for _notification in 0..2 {
+                let io = UnavailableIo {
+                    probes: Cell::new(0),
+                    max_probes: count,
+                    available: None,
+                };
+                let acknowledged = reflect_pending(
+                    &pending,
+                    &ranges,
+                    &root,
+                    None,
+                    &[],
+                    &AtomicBool::new(false),
+                    &io,
+                    "test",
+                    |_, _| panic!("no resolved rows"),
+                )
+                .unwrap();
+                assert_eq!(acknowledged, 0);
+                assert_eq!(io.probes.get(), count);
+                assert_eq!(
+                    pending.pending_in_ranges(&ranges, 2000).unwrap().len(),
+                    count
+                );
+            }
         }
     }
 
     #[test]
-    fn partial_progress_acknowledges_only_resolved_rows_then_stops_on_uncertain_batch() {
+    fn partial_progress_acknowledges_only_resolved_rows_without_revisiting_uncertain_rows() {
         let (_t, root, pending, ranges) = fixture(501);
         let file = root.join("0000.jpg");
         fs::write(&file, b"image").unwrap();
         let io = UnavailableIo {
             probes: Cell::new(0),
-            max_probes: 1000,
+            max_probes: 501,
             available: Some(file),
         };
         let mut calls = 0;
@@ -188,7 +212,7 @@ mod tests {
         .unwrap();
         assert_eq!(calls, 1);
         assert_eq!(acknowledged, 1);
-        assert_eq!(io.probes.get(), 1000);
+        assert_eq!(io.probes.get(), 501);
         assert_eq!(pending.pending_in_ranges(&ranges, 2000).unwrap().len(), 500);
     }
 
@@ -222,5 +246,106 @@ mod tests {
             assert_eq!(acknowledged, 0);
             assert_eq!(pending.pending_in_ranges(&ranges, 2).unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn eligible_tail_after_1000_uncertain_rows_is_reflected_in_the_same_call() {
+        let (_t, root, pending, ranges) = fixture(1001);
+        let last = root.join("1000.jpg");
+        fs::write(&last, b"image").unwrap();
+        let io = UnavailableIo {
+            probes: Cell::new(0),
+            max_probes: 1001,
+            available: Some(last.clone()),
+        };
+        let mut calls = 0;
+        let ack = reflect_pending(
+            &pending,
+            &ranges,
+            &root,
+            None,
+            &[],
+            &AtomicBool::new(false),
+            &io,
+            "test",
+            |ingest, delete| {
+                calls += 1;
+                assert_eq!(ingest.len(), 1);
+                assert_eq!(root_key(&ingest[0].abs_path), root_key(&last));
+                assert!(delete.is_empty());
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(ack, 1);
+        assert_eq!(calls, 1);
+        assert_eq!(io.probes.get(), 1001);
+        assert_eq!(
+            pending.pending_in_ranges(&ranges, 2000).unwrap().len(),
+            1000
+        );
+        let io = UnavailableIo {
+            probes: Cell::new(0),
+            max_probes: 1000,
+            available: None,
+        };
+        assert_eq!(
+            reflect_pending(
+                &pending,
+                &ranges,
+                &root,
+                None,
+                &[],
+                &AtomicBool::new(false),
+                &io,
+                "test",
+                |_, _| panic!("all remain uncertain")
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(io.probes.get(), 1000);
+    }
+
+    #[test]
+    fn pending_cursor_keeps_same_key_revisions_and_removed_ties_across_pages() {
+        let (t, root, pending, mut ranges) = fixture(1);
+        let key = crate::search_index_db::normalize_path(&root.join("0000.jpg"));
+        let connection = rusqlite::Connection::open(t.path().join("captions.db")).unwrap();
+        let rev: i64 = connection
+            .query_row("SELECT rev FROM captions WHERE item_key=?1", [&key], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        for n in rev..rev + 502 {
+            connection
+                .execute(
+                    "INSERT INTO caption_removed(item_key,rev) VALUES(?1,?2)",
+                    rusqlite::params![key, n],
+                )
+                .unwrap();
+        }
+        ranges.reverse();
+        let mut after = None;
+        let mut all = Vec::new();
+        loop {
+            let page = pending
+                .pending_in_ranges_after(&ranges, 1, after.as_ref())
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            assert!(all.len() < 503, "cursor repeated a pending row");
+            after = page.last().cloned();
+            all.extend(page);
+        }
+        assert_eq!(all.len(), 503);
+        assert_eq!(all[0], (key.clone(), rev, false));
+        assert_eq!(all[1], (key.clone(), rev, true));
+        assert!(all.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(
+            pending.pending_in_ranges(&ranges, 1).unwrap(),
+            vec![all[0].clone()]
+        );
     }
 }

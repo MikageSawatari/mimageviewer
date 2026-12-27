@@ -493,7 +493,19 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                         },
                     });
                 }
-                Ok(ChangeResult::Removed(_)) => {
+                Ok(ChangeResult::Removed(range)) => {
+                    debug_assert!(overlaps(&range.root, &key));
+                    event = Some(PlaceEvent::FolderChange {
+                        path: path.clone(),
+                        kind,
+                        range: OwnedRange {
+                            root: key,
+                            exclusions: vec![],
+                        },
+                    });
+                }
+                Ok(ChangeResult::Absent(range)) if from_watch => {
+                    debug_assert!(overlaps(&range.root, &key));
                     event = Some(PlaceEvent::FolderChange {
                         path: path.clone(),
                         kind,

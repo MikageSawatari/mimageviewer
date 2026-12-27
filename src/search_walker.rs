@@ -470,6 +470,8 @@ fn scan_with_io_and_captions(
             changed: &scope,
             favorite_id: params.favorite_id,
             favorite_root: &params.root,
+            list_place: &params.root,
+            gate: activity_gate,
             captions,
             cancel: &params.cancel,
         },

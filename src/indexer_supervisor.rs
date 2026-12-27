@@ -554,15 +554,16 @@ fn reflect_derived_text_store(
             .collect(),
     }
     .sql_ranges();
-    if let Err(error) = crate::index_reflection::reflect_pending(
+    if let Err(error) = crate::index_reflection::reflect_pending_with_gate(
         &db,
         &ranges,
-        &session.favorite_root,
+        &session.list_place,
         session.caption_db(),
         excluded_roots,
         cancel,
         &crate::search_walker::FsWalkerIo,
         &format!("indexer[{}] {kind:?}", session.favorite_id),
+        session.activity_gate,
         |ingest, delete| match session.apply(
             ingest,
             delete,
@@ -984,8 +985,8 @@ pub(crate) fn apply_single_change(
         }
     }
 
-    let decision = crate::index_candidate::before_delete(
-        &session.favorite_root,
+    let decision = crate::index_candidate::before_delete_with_gate(
+        &session.list_place,
         &path,
         key.clone(),
         false,
@@ -993,6 +994,8 @@ pub(crate) fn apply_single_change(
         excluded_roots,
         &mut path_casing,
         &crate::search_walker::FsWalkerIo,
+        session.activity_gate,
+        cancel,
     );
     let (ingest, delete) = match decision {
         Ok(crate::index_candidate::DeleteDecision::Ingest(candidate)) => (vec![candidate], vec![]),

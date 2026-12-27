@@ -125,12 +125,22 @@ impl PendingStore {
         Ok(Self { conn, kind })
     }
 
+    #[cfg(test)]
     pub(crate) fn pending_in_ranges(
         &self,
         ranges: &[crate::metadata_ownership::PathRange],
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, i64, bool)>> {
         pending_in_ranges(&self.conn, self.kind, ranges, limit)
+    }
+
+    pub(crate) fn pending_in_ranges_after(
+        &self,
+        ranges: &[crate::metadata_ownership::PathRange],
+        limit: usize,
+        after: Option<&(String, i64, bool)>,
+    ) -> rusqlite::Result<Vec<(String, i64, bool)>> {
+        pending_in_ranges_after(&self.conn, self.kind, ranges, limit, after)
     }
 
     pub(crate) fn mark_reflected(&self, changes: &[(String, i64, bool)]) -> rusqlite::Result<()> {
@@ -151,18 +161,31 @@ pub(crate) fn pending_in_ranges(
     ranges: &[crate::metadata_ownership::PathRange],
     limit: usize,
 ) -> rusqlite::Result<Vec<(String, i64, bool)>> {
+    pending_in_ranges_after(conn, kind, ranges, limit, None)
+}
+
+fn pending_in_ranges_after(
+    conn: &Connection,
+    kind: DerivedTextKind,
+    ranges: &[crate::metadata_ownership::PathRange],
+    limit: usize,
+    after: Option<&(String, i64, bool)>,
+) -> rusqlite::Result<Vec<(String, i64, bool)>> {
     let mut pending = Vec::new();
     let sql = format!(
         "SELECT item_key, rev, removed FROM (
         SELECT item_key, rev, 0 AS removed FROM {} WHERE indexed=0
         UNION ALL SELECT item_key, rev, 1 AS removed FROM {}
         ) WHERE item_key >= ?1 COLLATE BINARY AND item_key < ?2 COLLATE BINARY
+        AND (?4 IS NULL OR (item_key COLLATE BINARY, rev, removed) > (?4, ?5, ?6))
         ORDER BY item_key, rev, removed LIMIT ?3",
         kind.descriptor().table,
         kind.removed_table()
     );
     let mut statement = conn.prepare(&sql)?;
-    for range in ranges {
+    let mut ordered: Vec<_> = ranges.iter().collect();
+    ordered.sort_by(|a, b| a.start.cmp(&b.start));
+    for range in ordered {
         let remaining = limit.saturating_sub(pending.len());
         if remaining == 0 {
             break;
@@ -171,7 +194,10 @@ pub(crate) fn pending_in_ranges(
             params![
                 range.start,
                 range.end,
-                i64::try_from(remaining).unwrap_or(i64::MAX)
+                i64::try_from(remaining).unwrap_or(i64::MAX),
+                after.map(|v| v.0.as_str()),
+                after.map_or(0, |v| v.1),
+                after.is_some_and(|v| v.2),
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;

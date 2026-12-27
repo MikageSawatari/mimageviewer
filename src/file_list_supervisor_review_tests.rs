@@ -35,6 +35,8 @@ fn unreadable_recheck_cannot_start_an_inventory_index_compare_loop() {
             changed: &scope,
             favorite_id: uuid::Uuid::nil(),
             favorite_root: &root,
+            list_place: &root,
+            gate: None,
             captions: None,
             cancel: &cancel,
         },
@@ -161,7 +163,7 @@ fn stopping_held_walk_invalidates_overlapping_marks_but_full_keeps_them() {
 }
 
 #[test]
-fn removed_sidecar_delivers_single_change_instead_of_hiding_it_in_folder_change() {
+fn removed_sidecar_delivers_folder_change_so_consumers_apply_single_then_compare() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");
     std::fs::create_dir(&root).unwrap();
@@ -176,7 +178,68 @@ fn removed_sidecar_delivers_single_change_instead_of_hiding_it_in_folder_change(
     std::fs::remove_file(&sidecar).unwrap();
     r.change(sidecar.clone(), ChangeKind::Remove, false, true);
     assert!(
-        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::Change {path,kind:ChangeKind::Remove}) if path==&sidecar)
+        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::FolderChange {path,kind:ChangeKind::Remove,range}) if path==&sidecar && range.contains(&root_key(&sidecar)))
+    );
+    assert_eq!(db.directory_images(&root).unwrap()[0].sig_size, 5);
+}
+
+#[test]
+fn known_absent_watch_paths_compare_subtrees_even_without_inventory_rows() {
+    for (name, kind) in [
+        ("books", ChangeKind::Remove),
+        ("books", ChangeKind::Upsert),
+        ("orphan.txt", ChangeKind::Remove),
+        ("orphan.json", ChangeKind::Remove),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join(name);
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        let sink = Sink::default();
+        let mut runtime = review_runtime(&db, &root, sink.clone());
+        runtime.phase = Phase::Running;
+        sink.0.lock().unwrap().clear();
+        // No list rows exist: caption books are deliberately absent from this DB.
+        runtime.change(path.clone(), kind, false, true);
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(
+            matches!(&events[0],PlaceEvent::FolderChange {path:p,kind:observed,range}
+            if p==&path && *observed==kind && range.contains(&root_key(&path)) && range.contains(&root_key(&path.join("book.zip"))))
+        );
+        drop(events);
+        sink.0.lock().unwrap().clear();
+        runtime.command(Command::Recheck(path));
+        assert!(
+            sink.0.lock().unwrap().is_empty(),
+            "unchanged recheck must not circulate"
+        );
+    }
+}
+
+#[test]
+fn still_present_file_or_uncertain_absence_stays_a_single_change() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("image.jpg");
+    std::fs::write(&path, b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let sink = Sink::default();
+    let mut runtime = review_runtime(&db, &root, sink.clone());
+    runtime.phase = Phase::Running;
+    sink.0.lock().unwrap().clear();
+    runtime.change(path.clone(), ChangeKind::Remove, false, true);
+    assert!(
+        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::Change {path:p,kind:ChangeKind::Remove}) if p==&path)
+    );
+    std::fs::remove_file(&path).unwrap();
+    runtime.io.fault = crate::file_list_scan::tests::Fault::Exists(path.clone());
+    sink.0.lock().unwrap().clear();
+    runtime.change(path.clone(), ChangeKind::Remove, false, true);
+    assert!(
+        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::Change {path:p,kind:ChangeKind::Remove}) if p==&path)
     );
 }
 

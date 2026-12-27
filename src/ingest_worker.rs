@@ -97,6 +97,7 @@ impl IngestStats {
 pub struct IngestSession<'a> {
     pub favorite_id: Uuid,
     pub favorite_root: PathBuf,
+    pub(crate) list_place: PathBuf,
     pub meta_db: &'a FtsMetaDb,
     pub fts: &'a FtsIndex,
     /// UI 操作中は ingest を一時停止するためのゲート (2026-04)。
@@ -153,6 +154,7 @@ impl<'a> IngestSession<'a> {
         let derived_readers = paths.iter().map(|(kind, _)| (kind, Ok(None))).collect();
         let mut session = Self {
             favorite_id,
+            list_place: favorite_root.clone(),
             favorite_root,
             meta_db,
             fts,
@@ -204,14 +206,16 @@ impl<'a> IngestSession<'a> {
     }
 
     pub fn with_caption_db_path(self, path: PathBuf) -> Self {
-        Self::new_with_derived_text_paths(
+        let mut next = Self::new_with_derived_text_paths(
             self.favorite_id,
             self.favorite_root,
             self.meta_db,
             self.fts,
             crate::derived_text::DerivedTextPaths::with_caption_path(path),
         )
-        .with_optional_activity_gate(self.activity_gate)
+        .with_optional_activity_gate(self.activity_gate);
+        next.list_place = self.list_place;
+        next
     }
 
     fn with_optional_activity_gate(

@@ -1,4 +1,42 @@
 // Included in manager::tests. The released schema/fingerprint fixture is frozen in migration tests.
+#[test]
+fn removing_nested_favorite_directory_uses_the_outer_list_place_for_index_deletion() {
+    let t = TempDir::new().unwrap();
+    let outer = t.path().join("photos");
+    let inner = outer.join("inner");
+    let favorites = [mk_fav("outer", &outer, true), mk_fav("inner", &inner, true)];
+    released_list_fixture(t.path(), &favorites, None, false);
+    let mut manager = IndexerManager::new_at_with_options(
+        t.path(),
+        &favorites,
+        Default::default(),
+        Arc::new(ActivityGate::new(0)),
+        vec![],
+        true,
+    )
+    .unwrap();
+    list_ready(&manager);
+    let key = crate::search_index_db::normalize_path(&inner.join("a.png"));
+    std::fs::remove_dir_all(&inner).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while manager.meta_db.get(&key).unwrap().is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "inner index retained a deleted directory"
+        );
+        let view = manager.runtime.shared.state.lock().unwrap();
+        drop(
+            manager
+                .runtime
+                .shared
+                .changed
+                .wait_timeout(view, Duration::from_millis(20))
+                .unwrap(),
+        );
+    }
+    assert_eq!(manager.fts.searcher().num_docs(), 1);
+    manager.runtime.shutdown();
+}
 fn list_ready(manager: &IndexerManager) {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {

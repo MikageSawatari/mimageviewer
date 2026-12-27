@@ -199,3 +199,151 @@ fn review_external_write_failure_prevents_active_scan_restoring_mark() {
     assert!(s.failures > 0);
     assert!(db.walked(t.path()).unwrap().is_none());
 }
+
+#[test]
+fn child_then_parent_requests_keep_the_child_when_an_intermediate_is_unreachable() {
+    for mode in 0..3 {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let parent = root.join("A");
+        let between = parent.join("B");
+        let child = between.join("NEW");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("image.jpg"), b"image").unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        let io = CountingIo {
+            fault: if mode == 0 {
+                Fault::Visited(between.clone())
+            } else if mode == 1 {
+                Fault::Read(between.clone())
+            } else {
+                Fault::None
+            },
+            ..Default::default()
+        };
+        let mut scan = ScanSession::begin(
+            &db,
+            &root,
+            vec![origin(&root, &child, vec![])],
+            vec![],
+            WalkExtent::Partial,
+        )
+        .unwrap();
+        let latest = child.clone();
+        assert!(scan.coalesced.is_empty());
+        scan.extend_roots(vec![origin(&root, &parent, vec![])]);
+        assert_eq!(scan.coalesced[&root_key(&latest)].path, latest);
+        scan.step(&io, &GlobalIoSemaphore::new(1), &AtomicBool::new(false))
+            .unwrap();
+        if mode == 2 {
+            scan.queue.front_mut().unwrap().depth = 41;
+        }
+        drain(&mut scan, &io);
+        assert_eq!(db.read_range(&scope(&latest)).unwrap().len(), 1);
+        assert_eq!(
+            io.reads.borrow().iter().filter(|p| *p == &latest).count(),
+            1
+        );
+    }
+}
+#[test]
+fn wider_request_does_not_save_ordinary_recursive_children_as_explicit_requests() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    fs::create_dir_all(root.join("child")).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut scan = ScanSession::begin(
+        &db,
+        &root,
+        vec![origin(&root, &root, vec![])],
+        vec![],
+        WalkExtent::Partial,
+    )
+    .unwrap();
+    scan.step(
+        &FsWalkerIo,
+        &GlobalIoSemaphore::new(1),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(scan.queue.front().unwrap().depth, 1);
+    scan.extend_roots(vec![origin(&root, &root, vec![])]);
+    assert!(scan.coalesced.is_empty());
+    assert_eq!(scan.queue.len(), 1);
+}
+
+#[test]
+fn sidecar_replacement_removes_former_subtree_and_refreshes_the_sibling_image() {
+    for ext in ["txt", "json"] {
+        for migrated in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+            let image = t.path().join("entry.jpg");
+            fs::write(&image, b"image").unwrap();
+            let before = observe_file(
+                &image,
+                &FsWalkerIo,
+                &mut crate::path_key::ExistingPathCasingCache::default(),
+            )
+            .unwrap();
+            db.upsert_file(&before).unwrap();
+            let sidecar = t.path().join(format!("entry.{ext}"));
+            if !migrated {
+                db.reconcile_directory(&sidecar, &[], &[]).unwrap();
+            }
+            seed(&db, &sidecar.join("deep/old.jpg"));
+            fs::write(&sidecar, b"{}").unwrap();
+            let result = apply_change(
+                &db,
+                t.path(),
+                &sidecar,
+                true,
+                &[],
+                &FsWalkerIo,
+                &mut crate::path_key::ExistingPathCasingCache::default(),
+            )
+            .unwrap();
+            let ChangeResult::Removed(range) = result else {
+                panic!("replaced subtree must be compared")
+            };
+            assert!(range.contains(&root_key(&sidecar)));
+            assert!(db.read_range(&scope(&sidecar)).unwrap().is_empty());
+            let after = db.directory_images(t.path()).unwrap();
+            assert_eq!(after.len(), 1);
+            assert_ne!(after[0].sig_size, before.sig_size);
+            let sig = crate::external_metadata::sidecar_signature(&image).unwrap();
+            assert_eq!(after[0].sig_size, 5 + sig.fingerprint);
+        }
+    }
+}
+#[test]
+fn absent_sidecar_with_old_subtree_still_refreshes_the_sibling_signature() {
+    let t = tempfile::tempdir().unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let image = t.path().join("entry.jpg");
+    let sidecar = t.path().join("entry.txt");
+    fs::write(&image, b"image").unwrap();
+    fs::write(&sidecar, b"caption").unwrap();
+    let before = observe_file(
+        &image,
+        &FsWalkerIo,
+        &mut crate::path_key::ExistingPathCasingCache::default(),
+    )
+    .unwrap();
+    db.upsert_file(&before).unwrap();
+    seed(&db, &sidecar.join("deep/old.jpg"));
+    fs::remove_file(&sidecar).unwrap();
+    let result = apply_change(
+        &db,
+        t.path(),
+        &sidecar,
+        false,
+        &[],
+        &FsWalkerIo,
+        &mut crate::path_key::ExistingPathCasingCache::default(),
+    )
+    .unwrap();
+    assert!(matches!(result, ChangeResult::Removed(_)));
+    assert!(db.read_range(&scope(&sidecar)).unwrap().is_empty());
+    assert_eq!(db.directory_images(t.path()).unwrap()[0].sig_size, 5);
+}

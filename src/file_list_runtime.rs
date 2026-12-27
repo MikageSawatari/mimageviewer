@@ -160,6 +160,14 @@ fn unavailable_deliveries(
     }
     out
 }
+fn bound_list_place<'a>(places: &'a Places, root: &str) -> Option<&'a Place> {
+    places
+        .list
+        .iter()
+        .filter(|p| contains(&p.root, root) && !p.excluded_roots.iter().any(|e| contains(e, root)))
+        .max_by_key(|p| p.root.len())
+}
+
 impl Owner {
     pub(crate) fn prepare_group_with_source(
         config: &Configuration,
@@ -171,6 +179,18 @@ impl Owner {
         source: Option<&rusqlite::Connection>,
     ) -> Result<Self, String> {
         let places = plan(config);
+        for (id, feed) in &feeds {
+            if selected.is_some_and(|ids| !ids.contains(id)) {
+                continue;
+            }
+            if let Some(owner) = config.ownership.favorites.get(id) {
+                if let Some(place) = bound_list_place(&places, &owner.root) {
+                    let _ = feed.send(Event::Attached {
+                        place: place.path.clone(),
+                    });
+                }
+            }
+        }
         let data = stores
             .derived_text_paths
             .path(crate::derived_text::DerivedTextKind::Caption)
@@ -615,6 +635,35 @@ pub(crate) fn cleanup_removed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn item_binding_selects_outer_place_or_independent_link_place_without_changing_owner_root() {
+        let outer = PathBuf::from("D:/Photos");
+        let inner = outer.join("Link/Inner");
+        let targets = [
+            ListTarget {
+                favorite_id: Uuid::from_u128(1),
+                path: outer.clone(),
+                wants_list: true,
+                wants_similar_watch: false,
+            },
+            ListTarget {
+                favorite_id: Uuid::from_u128(2),
+                path: inner.clone(),
+                wants_list: true,
+                wants_similar_watch: false,
+            },
+        ];
+        for linked in [false, true] {
+            let places = file_list_places::plan_places(&targets, &[], |p| {
+                linked && root_key(p) == "d:/photos/link"
+            });
+            assert_eq!(
+                bound_list_place(&places, &root_key(&inner)).unwrap().path,
+                if linked { inner.clone() } else { outer.clone() }
+            );
+        }
+    }
+
     #[test]
     fn router_stop_sets_cancellation_before_the_receiver_can_process_the_command() {
         let router = Router::default();

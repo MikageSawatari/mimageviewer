@@ -91,6 +91,33 @@ pub(crate) enum DeleteDecision {
 /// Compare-only books are absent from the inventory by definition, so their
 /// existence alone keeps them. Watch/reflection uses current caption eligibility.
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn before_delete_with_gate(
+    place: &Path,
+    path: &Path,
+    key: String,
+    keep_existing_book: bool,
+    captions: Option<&CaptionDb>,
+    excluded: &[PathBuf],
+    cache: &mut ExistingPathCasingCache,
+    io: &impl WalkerIo,
+    gate: Option<&crate::activity_gate::ActivityGate>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> rusqlite::Result<DeleteDecision> {
+    if crate::activity_gate::wait_and_check_cancel(gate, cancel) {
+        return Ok(DeleteDecision::Uncertain);
+    }
+    before_delete(
+        place,
+        path,
+        key,
+        keep_existing_book,
+        captions,
+        excluded,
+        cache,
+        io,
+    )
+}
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn before_delete(
     place: &Path,
     path: &Path,
@@ -125,7 +152,7 @@ pub(crate) struct ReflectionBatch {
     pub acknowledged: Vec<(String, i64, bool)>,
 }
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn reflection_batch(
+pub(crate) fn reflection_batch_with_gate(
     pending: &[(String, i64, bool)],
     place: &Path,
     captions: Option<&CaptionDb>,
@@ -133,6 +160,7 @@ pub(crate) fn reflection_batch(
     cache: &mut ExistingPathCasingCache,
     io: &impl WalkerIo,
     cancel: &std::sync::atomic::AtomicBool,
+    gate: Option<&crate::activity_gate::ActivityGate>,
 ) -> rusqlite::Result<ReflectionBatch> {
     let mut batch = ReflectionBatch {
         ingest: Vec::new(),
@@ -148,7 +176,7 @@ pub(crate) fn reflection_batch(
         if !seen.insert(key) {
             continue;
         }
-        match before_delete(
+        match before_delete_with_gate(
             place,
             Path::new(key),
             key.clone(),
@@ -157,6 +185,8 @@ pub(crate) fn reflection_batch(
             excluded,
             cache,
             io,
+            gate,
+            cancel,
         )? {
             DeleteDecision::Ingest(c) => {
                 batch.ingest.push(c);
@@ -204,6 +234,85 @@ pub(crate) mod tests {
             io,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn restored_file_is_observed_after_the_pause_checkpoint_not_before_it() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("a.jpg");
+        let gate = crate::activity_gate::ActivityGate::new(0);
+        gate.set_paused(true);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let (ready, ready_rx) = std::sync::mpsc::channel();
+        let (resume, resume_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                crate::activity_gate::set_wait_checkpoint(move || {
+                    ready.send(()).unwrap();
+                    resume_rx
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                });
+                before_delete_with_gate(
+                    t.path(),
+                    &path,
+                    crate::search_index_db::normalize_path(&path),
+                    false,
+                    None,
+                    &[],
+                    &mut ExistingPathCasingCache::default(),
+                    &FsWalkerIo,
+                    Some(&gate),
+                    &cancel,
+                )
+                .unwrap()
+            });
+            ready_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            std::fs::write(&path, b"restored").unwrap();
+            gate.set_paused(false);
+            resume.send(()).unwrap();
+            assert!(matches!(worker.join().unwrap(), DeleteDecision::Ingest(_)));
+        });
+    }
+    #[test]
+    fn paused_cancelled_delete_decision_never_observes_the_filesystem() {
+        struct NoIo;
+        impl WalkerIo for NoIo {
+            type Entries = std::iter::Empty<std::io::Result<std::fs::DirEntry>>;
+            fn try_exists(&self, _: &Path) -> std::io::Result<bool> {
+                panic!("decision preceded gate/cancel check")
+            }
+            fn read_dir(&self, _: &Path) -> std::io::Result<Self::Entries> {
+                unreachable!()
+            }
+            fn file_type(&self, _: &std::fs::DirEntry) -> std::io::Result<std::fs::FileType> {
+                unreachable!()
+            }
+            fn metadata(&self, _: &std::fs::DirEntry) -> std::io::Result<std::fs::Metadata> {
+                unreachable!()
+            }
+        }
+        let gate = crate::activity_gate::ActivityGate::new(0);
+        gate.set_paused(true);
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        assert!(matches!(
+            before_delete_with_gate(
+                Path::new("D:/photos"),
+                Path::new("D:/photos/a.jpg"),
+                "d:/photos/a.jpg".into(),
+                false,
+                None,
+                &[],
+                &mut ExistingPathCasingCache::default(),
+                &NoIo,
+                Some(&gate),
+                &cancel
+            )
+            .unwrap(),
+            DeleteDecision::Uncertain
+        ));
     }
 
     #[test]

@@ -58,6 +58,13 @@ pub struct ActivityGate {
     paused: AtomicBool,
 }
 
+#[cfg(test)]
+thread_local! {static WAIT_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};}
+#[cfg(test)]
+pub(crate) fn set_wait_checkpoint(hook: impl FnOnce() + 'static) {
+    WAIT_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
 impl ActivityGate {
     /// `quiet_threshold_ms` ミリ秒操作がないときだけ通過するゲートを作る。
     ///
@@ -109,6 +116,10 @@ impl ActivityGate {
             // 解除された瞬間に通常の idle 判定に落ちるので、最大 200ms の反応遅延で
             // 再開する。ユーザー体感としては即時。
             if self.paused.load(Ordering::Relaxed) {
+                #[cfg(test)]
+                if let Some(hook) = WAIT_CHECKPOINT.with(|slot| slot.borrow_mut().take()) {
+                    hook();
+                }
                 std::thread::sleep(Duration::from_millis(200));
                 continue;
             }

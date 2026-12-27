@@ -71,6 +71,8 @@ pub(crate) struct CompareScope<'a> {
     pub changed: &'a OwnedRange,
     pub favorite_id: uuid::Uuid,
     pub favorite_root: &'a Path,
+    pub list_place: &'a Path,
+    pub gate: Option<&'a crate::activity_gate::ActivityGate>,
     pub captions: Option<&'a CaptionDb>,
     pub cancel: &'a AtomicBool,
 }
@@ -186,8 +188,8 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                 break;
             }
             let actual = io_path(scope.favorite_root, &key);
-            match index_candidate::before_delete(
-                scope.favorite_root,
+            match index_candidate::before_delete_with_gate(
+                scope.list_place,
                 &actual,
                 key.clone(),
                 matches!(row.kind, IndexKind::Zip | IndexKind::Folder),
@@ -195,6 +197,8 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                 &excluded,
                 &mut cache,
                 io,
+                scope.gate,
+                scope.cancel,
             )? {
                 DeleteDecision::Delete => deletes.push(key),
                 DeleteDecision::Ingest(c) => {
@@ -271,7 +275,7 @@ fn reread<E: std::fmt::Display>(
             .map(PathBuf::from)
             .unwrap_or_else(|| io_path(scope.favorite_root, &stamp.path));
         let observed =
-            crate::file_list_observation::observe_presence(scope.favorite_root, &actual, |p| {
+            crate::file_list_observation::observe_presence(scope.list_place, &actual, |p| {
                 io.try_exists(p)
             });
         if observed != crate::file_list_observation::Presence::Present {
@@ -406,6 +410,8 @@ mod tests {
             changed,
             favorite_id: uuid::Uuid::from_u128(1),
             favorite_root: root,
+            list_place: root,
+            gate: None,
             captions: None,
             cancel,
         }
@@ -877,6 +883,33 @@ mod tests {
         assert_eq!(result.reread, 0);
         assert_eq!(result.deleted, 0);
         assert_eq!(result.recheck_paths.len(), 1);
+    }
+    #[test]
+    fn removed_nested_favorite_is_deleted_only_when_its_list_place_is_visible() {
+        for independent in [false, true] {
+            let (_t, root, list, meta) = fixture();
+            let inner = root.join("inner");
+            std::fs::create_dir(&inner).unwrap();
+            let c = listed(&list, &inner.join("a.jpg"));
+            meta.upsert_meta_ok(
+                &c.key,
+                uuid::Uuid::from_u128(1),
+                &inner,
+                c.kind.index_kind(),
+                c.diff_mtime,
+                c.diff_size,
+            )
+            .unwrap();
+            list.delete_range(&range(&inner)).unwrap();
+            std::fs::remove_dir_all(&inner).unwrap();
+            let own = range(&inner);
+            let cancel = AtomicBool::new(false);
+            let mut scope = context(&own, &own, &inner, &cancel);
+            scope.list_place = if independent { &inner } else { &root };
+            let result = compare(&list, &meta, scope, &FsWalkerIo, stats).unwrap();
+            assert_eq!(result.deleted, usize::from(!independent));
+            assert_eq!(result.skipped, usize::from(independent));
+        }
     }
     #[test]
     fn fallback_io_path_retains_registered_drive_root_and_spelling() {

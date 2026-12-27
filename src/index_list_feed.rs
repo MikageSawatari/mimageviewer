@@ -20,6 +20,9 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
+    Attached {
+        place: PathBuf,
+    },
     Change {
         path: PathBuf,
         kind: ChangeKind,
@@ -88,6 +91,7 @@ pub(crate) fn run(
                 let Ok(event)=event else {break;};
                 match event {
                     Event::Stop=>break,
+                    Event::Attached {place}=>{session.list_place=place;},
                     Event::Full|Event::MetadataFull=>request(Command::Walk(params.favorite_root.clone())),
                     Event::Overflow=>{stats.lock().unwrap().overflowed=true;},
                     Event::Change {path,kind}=>supervisor::apply_single_change(&session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress,path,kind),
@@ -196,6 +200,8 @@ pub(crate) fn compare(
                 changed: range,
                 favorite_id: params.favorite_id,
                 favorite_root: &params.favorite_root,
+                list_place: &session.list_place,
+                gate: session.activity_gate,
                 captions: session.caption_db(),
                 cancel,
             },
