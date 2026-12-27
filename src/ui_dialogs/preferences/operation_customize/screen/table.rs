@@ -137,6 +137,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &Settings, state: &mut State) {
                     AssignmentFilter::ChangedKeys => matches!(r.target, Target::Key(k)
                         if s.keymap.overrides.iter().any(|v| v.action == k.ini_name())),
                     AssignmentFilter::Conflicts => r.conflict,
+                    AssignmentFilter::Inactive => r.inactive,
                 }
         })
         .collect();

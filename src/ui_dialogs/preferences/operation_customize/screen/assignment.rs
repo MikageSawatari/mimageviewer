@@ -38,7 +38,7 @@ pub(super) fn rows(
             let key = if common {
                 Some("編集共通".into())
             } else {
-                reason(settings, row.screens[0], &row.input, true)
+                annotation(settings, row.screens[0], &row.input, true)
             };
             if let Some((_, old)) = grouped.iter_mut().find(|(k, old)| {
                 *k == key && (old.destinations == [change::Destination::EditCommon]) == common
@@ -74,7 +74,18 @@ pub(super) fn input(input: &model::Input) -> change::Input {
 }
 pub(super) fn screens(row: &Row) -> String {
     if row.destinations == [change::Destination::EditCommon] {
-        return "編集画面で共通 (消しゴム ほか 5 画面も同じ)".into();
+        return if row.screens.iter().filter(|s| s.is_edit()).count() == 6 {
+            "編集画面で共通 (消しゴム ほか 5 画面も同じ)".into()
+        } else {
+            format!(
+                "編集画面で共通 ({})",
+                row.screens
+                    .iter()
+                    .map(|s| s.label())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )
+        };
     }
     row.screens
         .iter()
@@ -102,6 +113,22 @@ pub(super) fn screens(row: &Row) -> String {
                     .contains(&change::Destination::Screen(screen))
             {
                 Some("ページ一覧 (画像と同じ)".into())
+            } else if screen.is_edit()
+                && row
+                    .destinations
+                    .contains(&change::Destination::Screen(Screen::Image))
+                && !row
+                    .destinations
+                    .contains(&change::Destination::Screen(screen))
+            {
+                let all = row.screens.iter().filter(|s| s.is_edit()).count() == 6;
+                if all && screen != Screen::Erase {
+                    None
+                } else if all {
+                    Some("編集画面 (画像と同じ)".into())
+                } else {
+                    Some(format!("{} (画像と同じ)", screen.label()))
+                }
             } else {
                 Some(screen.label().into())
             }
@@ -109,7 +136,7 @@ pub(super) fn screens(row: &Row) -> String {
         .collect::<Vec<String>>()
         .join("、")
 }
-pub(super) fn reason(
+pub(crate) fn reason(
     s: &Settings,
     screen: Screen,
     input: &model::Input,
@@ -139,6 +166,37 @@ pub(super) fn reason_for(
     }
     let mode = settings.right_drag_mode(super::super::right_drag::right_drag_context(screen));
     mode_reason(&mode, kind, gamepad_enabled, wide)
+}
+pub(super) fn common_reason(
+    s: &Settings,
+    action: &RingActionId,
+    kind: route::AssignmentInput,
+    wide: bool,
+) -> Option<String> {
+    if *action != RingActionId::None && row_owner::common_execution(action, kind, OPEN).is_err() {
+        return Some("この画面では使えません".into());
+    }
+    mode_reason(
+        &s.ring_shortcuts.right_drag_mode(RightDragContext::EditMode),
+        kind,
+        s.gamepad_enabled,
+        wide,
+    )
+}
+pub(super) fn annotation(
+    s: &Settings,
+    screen: Screen,
+    input: &model::Input,
+    wide: bool,
+) -> Option<String> {
+    reason(s, screen, input, wide).or_else(|| {
+        let resolved = model::resolved(&s.ring_shortcuts, screen, input, OPEN);
+        let execution = route::assigned_route(&resolved.action, screen, input.kind(), OPEN)
+            .execution
+            .ok()?;
+        (execution.condition != route::Condition::Always)
+            .then(|| execution.condition.inline_message().to_owned())
+    })
 }
 pub(super) fn mode_reason(
     mode: &RightDragMode,
@@ -186,6 +244,17 @@ pub(super) fn note_width(
     .iter()
     .filter_map(|m| mode_reason(m, kind, pad, wide))
     .chain(std::iter::once("この画面では使えません".into()))
+    .chain(
+        [
+            route::Condition::Animation,
+            route::Condition::VideoOnly,
+            route::Condition::VideoFile,
+            route::Condition::MusicOnly,
+        ]
+        .into_iter()
+        .filter(|_| wide)
+        .map(|c| c.inline_message().to_owned()),
+    )
     .map(|text| {
         ui.painter()
             .layout_no_wrap(
@@ -221,9 +290,6 @@ pub(super) fn linked_page(
     }) {
         return PageLink::IndependentInput;
     }
-    let Some(input) = input else {
-        return PageLink::Unselected;
-    };
     let route = route::inherited_route(
         &route::canonical(action.clone(), Screen::PageOverview, kind),
         Screen::PageOverview,
@@ -231,12 +297,13 @@ pub(super) fn linked_page(
         OPEN,
     );
     if route.execution.is_ok() && route.selectable.is_ok() {
-        if change::saved_value(
-            &s.ring_shortcuts,
-            change::Destination::Screen(Screen::PageOverview),
-            input,
-        ) != change::SavedValue::Absent
-        {
+        if input.is_some_and(|input| {
+            change::saved_value(
+                &s.ring_shortcuts,
+                change::Destination::Screen(Screen::PageOverview),
+                input,
+            ) != change::SavedValue::Absent
+        }) {
             return PageLink::Separate;
         }
         PageLink::Linked
@@ -246,7 +313,6 @@ pub(super) fn linked_page(
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PageLink {
-    Unselected,
     Linked,
     IndependentInput,
     Separate,
@@ -261,7 +327,7 @@ impl PageLink {
             Self::Linked => "ページ一覧だけ別に決める",
             Self::IndependentInput => "ページ一覧 (戻る・進むは画像と連動しません)",
             Self::Separate => "ページ一覧 (別に決めてあります)",
-            Self::Unselected | Self::Unavailable => "ページ一覧",
+            Self::Unavailable => "ページ一覧",
         }
     }
 }

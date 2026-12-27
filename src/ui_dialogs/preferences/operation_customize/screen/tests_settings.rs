@@ -191,7 +191,7 @@ fn operation_screen_page_link_states_cover_input_kinds() {
         let action = RingActionId::ToggleDetachedViewer;
         assert_eq!(
             assignment::linked_page(&s, None, &action, input.kind()),
-            assignment::PageLink::Unselected
+            assignment::PageLink::Linked
         );
         let decision = assignment::linked_page(&s, Some(&input), &action, input.kind());
         if matches!(input, change::Input::Button(MouseButtonSlot::Back)) {
@@ -448,7 +448,7 @@ fn operation_screen_page_link_back_is_independent_and_choices_do_not_move() {
     h.state_mut().0.state.small = SmallWindow::InputAdd(a);
     h.run_steps(3);
     assert!(
-        h.query_all_by_label("画像")
+        h.query_all_by_label("画像 (ページ一覧も同じ)")
             .any(|n| n.accesskit_node().role() == egui::accesskit::Role::CheckBox)
     );
     let footer = h.get_by_label("追加").rect();
@@ -478,6 +478,10 @@ fn operation_screen_page_link_back_is_independent_and_choices_do_not_move() {
     click!(
         h,
         &format!("追加する入力: {}", MouseButtonSlot::Back.label())
+    );
+    assert!(
+        h.query_all_by_label("画像")
+            .any(|n| n.accesskit_node().role() == egui::accesskit::Role::CheckBox)
     );
     assert!(
         h.query_all_by_label("ページ一覧 (戻る・進むは画像と連動しません)")

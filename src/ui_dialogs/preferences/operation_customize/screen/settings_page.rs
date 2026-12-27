@@ -118,7 +118,7 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
 }
 fn same(a: &Settings, b: &Settings) -> bool {
     a.keymap == b.keymap
-        && a.ring_shortcuts == b.ring_shortcuts
+        && change::assignments_equal(&a.ring_shortcuts, &b.ring_shortcuts)
         && a.gamepad_enabled == b.gamepad_enabled
         && a.fullscreen_primary_click == b.fullscreen_primary_click
 }

@@ -343,16 +343,6 @@ pub(crate) fn actions_for_chord(
         .collect()
 }
 
-pub(crate) fn right_drag_context_for_ring_context(
-    context: RingShortcutContext,
-) -> RightDragContext {
-    match context {
-        RingShortcutContext::Grid => RightDragContext::Grid,
-        RingShortcutContext::ImageFullscreen => RightDragContext::ImageFullscreen,
-        RingShortcutContext::VideoFullscreen => RightDragContext::VideoFullscreen,
-    }
-}
-
 pub(crate) fn command_slot_message(
     conflicts: &[BindingConflict],
     action: KeyAction,

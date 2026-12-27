@@ -78,6 +78,27 @@ fn gesture_rows(
     }
 }
 /// Saved identity, not effective/inherited action. Inheritance and explicit None differ.
+pub fn assignments_equal(a: &RingShortcutSettings, b: &RingShortcutSettings) -> bool {
+    if a == b {
+        return true;
+    }
+    let mut a = a.clone();
+    let mut b = b.clone();
+    for settings in [&mut a, &mut b] {
+        for &context in RightDragContext::all() {
+            settings
+                .mouse_gesture_profile_mut(context)
+                .bindings
+                .sort_by(|a, b| compare_mouse_gesture_patterns(&a.pattern, &b.pattern));
+        }
+        for entry in settings.screens.values_mut() {
+            entry
+                .gestures
+                .sort_by(|a, b| compare_mouse_gesture_patterns(&a.pattern, &b.pattern));
+        }
+    }
+    a == b
+}
 pub fn saved_value(
     settings: &RingShortcutSettings,
     destination: Destination,
@@ -525,14 +546,12 @@ pub fn gesture_patterns(
 pub enum KeyError {
     Invalid(String),
     Full,
-    Peer { action: KeyAction, reason: String },
 }
 #[derive(Clone, Debug)]
 pub struct KeyAddition {
     pub chord: Chord,
     /// Exact, removable overlapping owners; partial trigger collisions are excluded.
     pub peers: Vec<KeyAction>,
-    pub blocked_peer: Option<KeyError>,
 }
 /// The exact-owner list and the write both use the existing conflict engine.
 pub fn key_addition(
@@ -555,7 +574,6 @@ pub fn key_addition(
     model::write_keys(&mut preview, action, own).map_err(KeyError::Invalid)?;
     let preview = Keymap::for_assignment_preview(&preview);
     let mut peers = Vec::new();
-    let mut blocked_peer = None;
     for conflict in preview
         .binding_conflicts()
         .into_iter()
@@ -574,24 +592,11 @@ pub fn key_addition(
                 && preview.effective_chords(peer).contains(&chord)
                 && !peers.contains(&peer)
             {
-                match remove_key(settings, peer, chord) {
-                    Ok(_) => peers.push(peer),
-                    Err(KeyError::Invalid(reason)) => {
-                        blocked_peer = Some(KeyError::Peer {
-                            action: peer,
-                            reason,
-                        })
-                    }
-                    Err(error) => blocked_peer = Some(error),
-                }
+                peers.push(peer);
             }
         }
     }
-    Ok(KeyAddition {
-        chord,
-        peers,
-        blocked_peer,
-    })
+    Ok(KeyAddition { chord, peers })
 }
 /// Atomically add a key and, optionally, remove its exact overlapping owners.
 pub fn add_key(
@@ -604,16 +609,8 @@ pub fn add_key(
     let keymap = Keymap::for_assignment_preview(settings);
     let mut result = settings.clone();
     if remove_peers {
-        if let Some(error) = addition.blocked_peer {
-            return Err(error);
-        }
         for &peer in &addition.peers {
-            let mut keys = keymap.effective_chords(peer);
-            keys.retain(|c| *c != addition.chord);
-            model::write_keys(&mut result, peer, keys).map_err(|reason| KeyError::Peer {
-                action: peer,
-                reason,
-            })?;
+            result = remove_key(&result, peer, addition.chord);
         }
     }
     let mut keys = keymap.effective_chords(action);
@@ -623,21 +620,17 @@ pub fn add_key(
     }
     Ok(result)
 }
-/// Cross/remove share the same writer and validation as adding a key.
-pub fn remove_key(
-    settings: &KeymapSettings,
-    action: KeyAction,
-    chord: Chord,
-) -> Result<KeymapSettings, KeyError> {
+/// Removing a key preserves the remaining effective keys without revalidation.
+pub fn remove_key(settings: &KeymapSettings, action: KeyAction, chord: Chord) -> KeymapSettings {
     let keymap = Keymap::for_assignment_preview(settings);
     let mut keys = keymap.effective_chords(action);
     if !keys.contains(&chord) {
-        return Ok(settings.clone());
+        return settings.clone();
     }
     keys.retain(|c| *c != chord);
     let mut result = settings.clone();
-    model::write_keys(&mut result, action, keys).map_err(KeyError::Invalid)?;
-    Ok(result)
+    result.set_override_chords(action, keys);
+    result
 }
 
 /// Restore one action, validating the full default replacement before changing a copy.

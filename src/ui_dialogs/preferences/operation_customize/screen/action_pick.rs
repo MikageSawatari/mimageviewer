@@ -255,6 +255,19 @@ fn filter_control<R>(ui: &mut egui::Ui, width: f32, draw: impl FnOnce(&mut egui:
     );
     draw(&mut child)
 }
+fn same_choice(a: &change::Choice, b: &change::Choice) -> bool {
+    match (a, b) {
+        (change::Choice::None, change::Choice::None)
+        | (change::Choice::Inherit, change::Choice::Inherit) => true,
+        (change::Choice::Action(a), change::Choice::Action(b)) if a == b => true,
+        (
+            change::Choice::Action(RingActionId::Key(a)),
+            change::Choice::Action(RingActionId::Key(b)),
+        ) => crate::keymap::operation_family(*a)
+            .is_some_and(|f| Some(f) == crate::keymap::operation_family(*b)),
+        _ => false,
+    }
+}
 pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: f32) {
     let top = ui.cursor().min.y;
     let category_width = super::super::candidates::category_width(ui).ceil();
@@ -338,15 +351,7 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
             if inherit {
                 if let Some((screen, value)) = &inherited {
                     special.push((
-                        format!(
-                            "{} ({})",
-                            if screen.is_edit() {
-                                "共通と同じ"
-                            } else {
-                                "画像と同じ"
-                            },
-                            row_owner::label(&value.action, *screen)
-                        ),
+                        row_owner::inherited_label(&value, *screen),
                         change::Choice::Inherit,
                     ));
                 }
@@ -361,7 +366,9 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
         }
     }
     special.retain(|(text, _)| {
-        (query.is_empty() || text.to_lowercase().contains(&query)) && d.category.is_empty()
+        !d.unavailable
+            && (query.is_empty() || text.to_lowercase().contains(&query))
+            && d.category.is_empty()
     });
     let mut seen = std::collections::HashSet::new();
     let visible: Vec<_> = d
@@ -390,6 +397,15 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
             true
         })
         .collect();
+    if d.choice.as_ref().is_some_and(|choice| {
+        !special.iter().any(|(_, c)| same_choice(choice, c))
+            && !visible.iter().any(|r| {
+                r.reason.is_none() && same_choice(choice, &change::Choice::Action(r.action.clone()))
+            })
+    }) {
+        d.choice = None;
+        d.key = None;
+    }
     let current_count = visible.iter().take_while(|r| r.current).count();
     let width = super::super::scroll_content_width(ui);
     let columns = if matches!(d.usage, Use::Assignment(model::CandidateTarget::Grouped, _)) {
@@ -494,8 +510,9 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, d: &mut Draft, body_height: 
                         } else {
                             &row.keys
                         };
-                    let selected =
-                        matches!(&d.choice,Some(change::Choice::Action(a)) if *a==row.action);
+                    let selected = d.choice.as_ref().is_some_and(|c| {
+                        same_choice(c, &change::Choice::Action(row.action.clone()))
+                    });
                     let response = ui
                         .add_enabled_ui(row.reason.is_none(), |ui| {
                             super::super::table_row(

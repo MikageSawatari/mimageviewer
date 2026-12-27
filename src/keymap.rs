@@ -13241,7 +13241,9 @@ fn parse_setting_chords(
                     ));
                     continue;
                 }
-                chords.push(chord);
+                if !chords.contains(&chord) {
+                    chords.push(chord);
+                }
             }
             Err(msg) => warnings.push(format!(
                 "settings: '{}'.{} ignored: {}",

@@ -140,10 +140,9 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                         ),
                     );
                     if remove.clicked() {
-                        if let Ok(keys) = change::remove_key(&s.keymap, k, chord) {
-                            s.keymap = keys;
-                            state.changed();
-                        }
+                        let keys = change::remove_key(&s.keymap, k, chord);
+                        s.keymap = keys;
+                        state.changed();
                     }
                 }
             });
@@ -298,12 +297,27 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                 let input = assignment::input(&row.input);
                 let screen_names = assignment::screens(&row);
 
-                let reason = assignment::reason(
-                    s,
-                    row.screens[0],
-                    &row.input,
-                    ui.available_width() >= 730.0,
-                )
+                let reason = if row.destinations == [change::Destination::EditCommon] {
+                    assignment::common_reason(
+                        s,
+                        &model::resolved(&s.ring_shortcuts, row.screens[0], &row.input, OPEN)
+                            .action,
+                        row.input.kind(),
+                        ui.available_width() >= 730.0,
+                    )
+                } else {
+                    let wide = ui.available_width() >= 730.0;
+                    assignment::reason(s, row.screens[0], &row.input, wide).or_else(|| {
+                        let note = assignment::annotation(s, row.screens[0], &row.input, wide);
+                        row.screens
+                            .iter()
+                            .all(|&screen| {
+                                assignment::annotation(s, screen, &row.input, wide) == note
+                            })
+                            .then_some(note)
+                            .flatten()
+                    })
+                }
                 .unwrap_or_default();
                 let input_name = assignment::input_label(&row.input);
                 ui.horizontal(|ui| {

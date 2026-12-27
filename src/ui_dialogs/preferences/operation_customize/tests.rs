@@ -123,9 +123,7 @@ pub fn gesture_rows_mut(
             .gestures
     } else {
         &mut settings
-            .mouse_gesture_profile_mut(controls::right_drag_context_for_ring_context(
-                route::legacy_context(screen),
-            ))
+            .mouse_gesture_profile_mut(right_drag::right_drag_context(screen))
             .bindings
     }
 }
@@ -592,7 +590,7 @@ fn closed_screens_preserve_legacy_candidates_and_draft() {
                     RingActionId::available_for_mouse_button_context(c)
                 }
                 route::AssignmentInput::Gesture => RingActionId::available_for_right_drag_context(
-                    controls::right_drag_context_for_ring_context(c),
+                    right_drag::right_drag_context(route::screen_for_context(c)),
                 ),
             };
             assert_eq!(actual.len(), expected.len());

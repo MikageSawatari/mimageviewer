@@ -53,22 +53,31 @@ pub(super) fn keyboard(ctx: &egui::Context, small: &mut SmallWindow) -> Command 
         crate::app::App::consume_dialog_key(ctx, egui::Key::Escape);
         return Command::Cancel;
     }
-    let enter = ctx.input(|i| {
-        i.events.iter().any(|e| {
-            matches!(
-                e,
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    pressed: true,
-                    repeat: false,
-                    ..
-                }
-            )
+    let enter_modifiers = ctx.input(|i| {
+        i.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } => Some(*modifiers),
+            _ => None,
         })
     });
-    let capture = matches!(small,SmallWindow::KeyPick(k) if k.mode==EntryMode::Capture && (k.display().is_empty() || !enter));
+    let enter = enter_modifiers.is_some();
+    let modified_enter = enter_modifiers.is_some_and(|m| m.ctrl || m.shift || m.alt);
+    let capture = matches!(small,SmallWindow::KeyPick(k) if k.mode==EntryMode::Capture && (k.key_text().is_empty() || !enter || modified_enter));
     if capture {
         if let SmallWindow::KeyPick(k) = small {
+            if let Some(value) = controls::poll_command_chord_capture(ctx, k.action, false) {
+                match value {
+                    controls::CommandChordCapture::Captured(t) => k.select(t),
+                    controls::CommandChordCapture::Cancelled => return Command::Cancel,
+                    controls::CommandChordCapture::Rejected(t) => k.reject(t),
+                }
+                return Command::None;
+            }
             if k.purpose == KeyPurpose::Inspect {
                 if capture_modifier(ctx, k) {
                     return Command::None;
@@ -108,13 +117,6 @@ pub(super) fn keyboard(ctx: &egui::Context, small: &mut SmallWindow) -> Command 
                     }
                 }
             }
-            if let Some(value) = controls::poll_command_chord_capture(ctx, k.action, false) {
-                match value {
-                    controls::CommandChordCapture::Captured(t) => k.select(t),
-                    controls::CommandChordCapture::Cancelled => return Command::Cancel,
-                    controls::CommandChordCapture::Rejected(t) => k.reject(t),
-                }
-            }
         }
         return Command::None;
     }
@@ -140,7 +142,6 @@ pub(super) fn show(
         return None;
     }
     let key_owners = state.cache.as_ref().unwrap().key_owners.clone();
-    let keymap = state.cache.as_ref().unwrap().keymap.clone();
     let mut small = std::mem::replace(&mut state.small, SmallWindow::None);
     let mut outcome = None;
     let mut close = false;
@@ -149,7 +150,7 @@ pub(super) fn show(
         SmallWindow::InputAdd(a) => (
             640.0,
             if a.kind == route::AssignmentInput::Ring {
-                470.0
+                550.0
             } else if a.available.iter().any(|s| s.is_edit()) {
                 450.0
             } else {
@@ -325,7 +326,7 @@ pub(super) fn show(
                 result_rect.height(),
                 |ui| match &mut small {
                     SmallWindow::KeyPick(k) if k.purpose == KeyPurpose::Inspect => {
-                        key_pick::inspect_result(ui, &keymap, k);
+                        key_pick::inspect_result(ui, &key_owners, k);
                     }
                     SmallWindow::KeyPick(k) => {
                         key_pick::result(ui, s, k);
@@ -398,7 +399,7 @@ pub(super) fn show(
                     SmallWindow::GestureDraw(g) if !matches!(g.purpose, GestureUse::Assign) => {
                         input_windows::gesture_reason(s, g).unwrap_or_default()
                     }
-                    _ => disabled_reason(&small),
+                    _ => disabled_reason(s, &small),
                 });
             let accept = activated(&accept_button, command)
                 || eligible && matches!(command, Command::Accept);
@@ -508,14 +509,63 @@ fn show_diff_inner(
                         .iter()
                         .any(|c| c.destination == a.destination && c.input == a.input)
                     {
-                        if let change::Destination::Screen(screen) = a.destination {
-                            ui.label(format!(
-                                "{}: 変わりません (今の設定と同じです)",
-                                screen.label()
-                            ));
-                        }
+                        let name = match a.destination {
+                            change::Destination::Screen(screen) => screen.label(),
+                            change::Destination::EditCommon => "編集画面で共通",
+                        };
+                        ui.label(format!("{name}: 変わりません (今の設定と同じです)"));
                     }
                 }
+            }
+            if let change::Request::Redraw { from, to } = &request {
+                ui.label(format!(
+                    "{} を → {} に変えます",
+                    format_mouse_gesture_pattern(from),
+                    format_mouse_gesture_pattern(to)
+                ));
+                for c in diff
+                    .saved
+                    .iter()
+                    .filter(|c| c.input == change::Input::Gesture(to.clone()))
+                {
+                    let name = match c.destination {
+                        change::Destination::Screen(screen) => {
+                            assignment::screens(&assignment::Row {
+                                input: model::Input::Gesture(from.clone()),
+                                screens: Screen::all()
+                                    .filter(|&s2| {
+                                        let resolved = model::resolved(
+                                            &s.ring_shortcuts,
+                                            s2,
+                                            &model::Input::Gesture(from.clone()),
+                                            OPEN,
+                                        );
+                                        let source =
+                                            if resolved.source == route::AssignmentSource::Image {
+                                                Screen::Image
+                                            } else {
+                                                s2
+                                            };
+                                        source == screen
+                                            && super::super::catalog::visible_assignment(
+                                                &resolved,
+                                                s2,
+                                                &model::Input::Gesture(from.clone()),
+                                                OPEN,
+                                            )
+                                    })
+                                    .collect(),
+                                destinations: vec![c.destination],
+                            })
+                        }
+                        change::Destination::EditCommon => "編集画面で共通".into(),
+                    };
+                    ui.label(format!(
+                        "{name}: {}",
+                        value(&diff.settings, &c.input, &c.after, c.destination)
+                    ));
+                }
+                return !diff.saved.is_empty();
             }
             for c in &diff.saved {
                 let name = match c.destination {
@@ -605,19 +655,14 @@ fn value(
     };
     match v {
         change::SavedValue::Absent => {
-            if screen.is_added() {
+            if d != change::Destination::EditCommon && screen.is_added() {
                 let input = match input {
                     change::Input::Button(b) => model::Input::Button(*b),
                     change::Input::Ring(d) => model::Input::Ring(*d),
                     change::Input::Gesture(p) => model::Input::Gesture(p.clone()),
                 };
                 let old = model::resolved(settings, screen, &input, OPEN);
-                let name = row_owner::label(&old.action, screen);
-                return match old.source {
-                    route::AssignmentSource::Image => format!("画像と同じ ({name})"),
-                    route::AssignmentSource::EditCommon => format!("共通と同じ ({name})"),
-                    _ => name,
-                };
+                return row_owner::inherited_label(&old, screen);
             }
             "なし".into()
         }
@@ -795,7 +840,7 @@ fn capture_modifier(ctx: &egui::Context, k: &mut KeyPick) -> bool {
     false
 }
 
-fn disabled_reason(small: &SmallWindow) -> String {
+fn disabled_reason(s: &Settings, small: &SmallWindow) -> String {
     match small {
         SmallWindow::GestureDraw(g) if !matches!(g.purpose, GestureUse::Assign) => {
             "形を選んでください".into()
@@ -834,7 +879,9 @@ fn disabled_reason(small: &SmallWindow) -> String {
         SmallWindow::GestureDraw(g) if g.pattern.len() > MOUSE_GESTURE_MAX_STROKES => {
             "8 動作までです。もう一度描いてください。".into()
         }
-        SmallWindow::GestureDraw(g) if !g.replace => "今の操作と入れ替えるを選んでください".into(),
+        SmallWindow::GestureDraw(g) if !g.replace && gesture::occupied(s, g) => {
+            "今の操作と入れ替えるを選んでください".into()
+        }
         _ => "変わりません (今の設定と同じです)".into(),
     }
 }
@@ -891,8 +938,28 @@ fn removal_rows(s: &Settings, r: &change::Request) -> Vec<(String, String)> {
     if let change::Request::Assign(assignments) = r {
         for a in assignments {
             let name = match a.destination {
-                change::Destination::Screen(s) => s.label(),
-                change::Destination::EditCommon => "編集画面で共通",
+                change::Destination::Screen(owner) => {
+                    let m = input::as_model(&a.input);
+                    let screens = Screen::all()
+                        .filter(|&screen| {
+                            let assigned = model::resolved(&s.ring_shortcuts, screen, &m, OPEN);
+                            let source = match assigned.source {
+                                route::AssignmentSource::Image => Screen::Image,
+                                _ => screen,
+                            };
+                            source == owner
+                                && super::super::catalog::visible_assignment(
+                                    &assigned, screen, &m, OPEN,
+                                )
+                        })
+                        .collect();
+                    assignment::screens(&assignment::Row {
+                        input: m,
+                        screens,
+                        destinations: vec![a.destination],
+                    })
+                }
+                change::Destination::EditCommon => "編集画面で共通".into(),
             };
             let before = change::saved_value(&s.ring_shortcuts, a.destination, &a.input);
             rows.push((

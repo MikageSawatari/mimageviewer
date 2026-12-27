@@ -10,7 +10,7 @@ use crate::{
 use controls::OperationOverviewTarget as Target;
 use eframe::egui;
 mod action_pick;
-mod assignment;
+pub(super) mod assignment;
 mod detail;
 mod gesture;
 mod input;

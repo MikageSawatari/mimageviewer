@@ -398,7 +398,7 @@ fn redesign_1319_key_add_remove_and_peer_removal_are_atomic_and_use_exact_owners
     assert_eq!(keys.effective_chords(own), vec![chord]);
     assert_eq!(keys.effective_chords(peer), vec![Chord::key(KeyName::F14)]);
     assert_eq!(settings, before);
-    let removed = remove_key(&removed, own, chord).unwrap();
+    let removed = remove_key(&removed, own, chord);
     assert!(
         Keymap::from_settings(&removed)
             .effective_chords(own)
@@ -425,9 +425,8 @@ fn redesign_1319_key_add_remove_and_peer_removal_are_atomic_and_use_exact_owners
     assert!(add_key(&settings, KeyAction::GridScriptSlot1, "not-a-key", true).is_err());
 }
 #[test]
-fn redesign_1319_key_unwritable_peer_aborts_the_entire_copy() {
-    // Imported duplicate keys remain readable, but the complete replacement
-    // fails the existing writer. No other peer or target may be committed.
+fn redesign_1319_key_duplicate_peer_removal_preserves_other_keys() {
+    // Duplicate saved keys are one effective chord; removing a peer preserves the rest.
     let own = KeyAction::GridScriptSlot1;
     let peer = KeyAction::ScriptSlot1;
     let mut settings = KeymapSettings::default();
@@ -439,8 +438,20 @@ fn redesign_1319_key_unwritable_peer_aborts_the_entire_copy() {
             .collect(),
     );
     let before = settings.clone();
-    assert!(
-        matches!(add_key(&settings,own,&Chord::key(KeyName::F13).display_name(),true),Err(KeyError::Peer{action,..}) if action == peer)
+    let after = add_key(
+        &settings,
+        own,
+        &Chord::key(KeyName::F13).display_name(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        Keymap::for_assignment_preview(&after).effective_chords(peer),
+        vec![Chord::key(KeyName::F14)]
+    );
+    assert_eq!(
+        Keymap::for_assignment_preview(&after).effective_chords(own),
+        vec![Chord::key(KeyName::F13)]
     );
     assert_eq!(settings, before);
 }
@@ -481,7 +492,7 @@ fn redesign_1319_key_policies_invalid_saved_text_and_modifier_cross_use_the_exis
         .unwrap()
         .unwrap();
     settings.set_override_chords(held, vec![ctrl, shift]);
-    let removed = remove_key(&settings, held, ctrl).unwrap();
+    let removed = remove_key(&settings, held, ctrl);
     assert_eq!(
         Keymap::from_settings(&removed).effective_chords(held),
         vec![shift]

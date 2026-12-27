@@ -118,10 +118,10 @@ pub fn inventory(
         ) {
             continue;
         }
-        let reason = r.selectable.map(|()| {
-            r.execution
-                .map(|r| r.condition.inline_message().to_owned())
-                .unwrap_or_else(|r| r.message())
+        let reason = r.selectable.and_then(|()| match r.execution {
+            Ok(execution) => Ok(execution.condition.inline_message().to_owned()),
+            Err(Unavailable::Unconnected) => Ok(String::new()),
+            Err(reason) => Err(reason),
         });
         result.push((action, reason));
     }
@@ -160,19 +160,10 @@ pub(super) fn build_rows(
         let legacy = RingActionId::available_for_right_drag_context(RightDragContext::EditMode);
         values.retain(|(a, _)| legacy.contains(a));
         for (a, result) in &mut values {
-            if result.is_ok() {
-                let r = route::inherited_route(
-                    a,
-                    Screen::Erase,
-                    route::AssignmentInput::Gesture,
-                    opened,
-                );
-                if let Err(reason) = r.execution {
-                    if reason != Unavailable::Unconnected {
-                        *result = Ok(reason.message());
-                    }
-                }
-            }
+            *result = match row_owner::common_execution(a, input, opened) {
+                Err(Unavailable::Unconnected) => Ok(String::new()),
+                result => result,
+            };
         }
     }
     if grouped {

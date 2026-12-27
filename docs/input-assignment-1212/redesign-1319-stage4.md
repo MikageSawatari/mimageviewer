@@ -879,3 +879,14 @@ footer_state_testsは環境設定のCreative LUT入力待ちだけを扱い、op
 - 画像の変化は 13 枚で、キーの重なり・使えないキーの文の警告色と、右ドラッグ開始時の選択の文言だけ。
 - 流して見つかった製品側の誤りは 1 件: 同じ操作の別のキーに重なりがあると、関係のない矢印の説明まで警告色になっていた。色分けを無くした。
 - §1.1340 は「操作の設定の処理中は開かずに知らせを出す」形で防いだ。新しい状態は足していない。
+
+## 仕上げのレビューで直したこと
+
+- A・B: `row_owner::resolved_target` へ保存元からの行の所有者計算を集約。呼び出しはcatalog::build、stored_settingsのボタン・リング・ジェスチャ、gesture::occupied。候補のtarget/acceptsは従来どおり表示先。共通の実行可否はcommon_execution、引き継ぎ名はinherited_labelへ集約し、入力の表・結果・候補で共用。
+- C: 同じ系列か同じ操作かの比較で、選択の保持と色を統一。絞り込みで消えた候補・特別行はキーの下書きごと選択を消す。
+- D: 実効キーの読取りで重複を飛ばし、remove_keyは残る実効キーを書くだけの非失敗の関数に。blocked_peerとKeyError::Peerを削除。既存の重複相手の試験は成功して残りを保つ検査へ改名。
+- E・F: 描き直しは形の変更と保存先ごとの操作を表示。入れ替えの案内は占有時だけ。左の要約は追加画面・共通の保存値も反映し、選択中の未登録の形も名前の幅へ含む。外す確認は連動する画面を含み、リング追加は高さ550へ。Unselectedは削除。
+- G〜J: ジェスチャの順番を無視する比較、条件の注記、修飾つきEnterの取り込み、Inspectのcache逆引き、働いていない割り当ての絞り込み。条件は730pt未満の入力表ではhover・読み上げへ回す。描画用cacheの既存の破棄経路で用途の変更を反映。
+- 試験: `operation_screen_review_` で始まるinherited_owner、common_names、filtered_choices、duplicate_keys、restore_gesture_order、saved_conditions、modified_enter、redraw、summaryの9本を追加。PageLinkの既存試験は、未選択もLinkedという設計へ更新。
+- 検収で足した直し: 詳細の行は理由だけでなく条件も同じ画面だけをまとめる (画像と動画に同じ操作がある時に、画像だけの条件が動画にも付いていた)。修飾つき Enter は Enter のイベント自身の修飾キーで判定する。使われなくなった model::gesture_rows と controls::right_drag_context_for_ring_context を削除。
+- 結果: 関連テスト 2809 件・画像 127 件が成功。画像は 23 枚が変わり、画像と同じ編集画面の表示、未選択の時の「画像 (ページ一覧も同じ)」、リングの 8 方向が収まる高さ、保存後の条件の文によるもの。実機では未確認。

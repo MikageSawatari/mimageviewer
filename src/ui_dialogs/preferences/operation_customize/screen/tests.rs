@@ -1622,6 +1622,53 @@ fn operation_screen_removal_table_fits_its_rows_and_only_scrolls_when_needed() {
             .map(change::Destination::Screen)
             .chain(std::iter::once(change::Destination::EditCommon))
             .collect();
+        let input = change::Input::Gesture(vec![MouseGestureDirection::Up]);
+        let assignments = destinations
+            .iter()
+            .map(|&destination| {
+                let action = match destination {
+                    change::Destination::Screen(screen) => {
+                        super::super::candidates::inventory(screen, input.kind(), OPEN)
+                            .into_iter()
+                            .find(|(action, result)| {
+                                *action != RingActionId::None
+                                    && result.is_ok()
+                                    && route::assigned_route(action, screen, input.kind(), OPEN)
+                                        .execution
+                                        .is_ok()
+                            })
+                            .unwrap_or_else(|| {
+                                panic!("no executable gesture candidate for {screen:?}")
+                            })
+                            .0
+                    }
+                    change::Destination::EditCommon => common_edit_action(),
+                };
+                change::Assignment {
+                    destination,
+                    input: input.clone(),
+                    choice: change::Choice::Action(action),
+                }
+            })
+            .collect();
+        let prepared = change::calculate(
+            &h.state().0.settings.ring_shortcuts,
+            &change::Request::Assign(assignments),
+            OPEN,
+        )
+        .unwrap()
+        .settings;
+        for &destination in &destinations {
+            assert!(
+                matches!(
+                    change::saved_value(&prepared, destination, &input),
+                    change::SavedValue::Action(_)
+                ),
+                "{destination:?}"
+            );
+        }
+        h.state_mut().0.settings.ring_shortcuts = prepared;
+        h.state_mut().0.state.changed();
         h.state_mut().0.state.small =
             SmallWindow::Confirm(Confirm::Remove(change::Request::Assign(
                 destinations
