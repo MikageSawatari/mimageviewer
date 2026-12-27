@@ -34,6 +34,7 @@ const PLAYBACK_STALL_TIMEOUT_MS = 15000;
 const PLAYBACK_RESUME_PROGRESS_SECS = 0.25;
 const STARTUP_MEDIA_SEGMENT_TIMEOUT_MS = 15000;
 const PLAYLIST_RECOVERY_TIMEOUT_MS = 15000;
+const STREAM_NOT_READY_RETRY_MS = 250;
 const PLAYLIST_RECOVERY_BACKOFF_BASE_MS = 250;
 const PLAYLIST_RECOVERY_BACKOFF_MAX_MS = 2000;
 const SEEK_THUMBNAIL_POLL_MS = 120;
@@ -770,6 +771,12 @@ function playlistRecoveryRemainingMs(budget, nowMs) {
   return Math.max(0, Number(budget?.deadlineMs) - Number(nowMs));
 }
 
+function videoWaitingRetryDelayMs(status, code, retryDelayMs) {
+  return status === 503 && code === "stream_not_ready"
+    ? STREAM_NOT_READY_RETRY_MS
+    : retryDelayMs;
+}
+
 function playlistRecoveryDelayMs(attempt, retryDelayMs) {
   const exponent = Math.min(3, Math.max(0, Number(attempt) - 1));
   const backoff = Math.min(
@@ -868,9 +875,11 @@ export async function resolveVideoPlaylist({
     }
     // Any readiness probe through this resolver, including recovery initiated
     // by hls.js errors, ignores Retry-After/backoff for stream_not_ready only.
-    const retryDelayMs = response.status === 503 && detail.error === "stream_not_ready"
-      ? 250
-      : playlistRecoveryDelayMs(attempts, decision.retryDelayMs);
+    const retryDelayMs = videoWaitingRetryDelayMs(
+      response.status,
+      detail.error,
+      playlistRecoveryDelayMs(attempts, decision.retryDelayMs)
+    );
     await delay(Math.min(retryDelayMs, remainingMs), signal);
   }
   return playlistRecoveryExhausted(recoveryBudget, attempts, now());
@@ -2422,8 +2431,13 @@ export class VideoStreamViewer {
     this.captureVideoHealth("hud");
   }
 
-  async requestWithWaiting(operation, isCurrent = () => true) {
+  async requestWithWaiting(operation, isCurrent = () => true, {
+    signal = this.abortController.signal,
+    budget = null,
+  } = {}) {
     while (!this.destroyed && isCurrent()) {
+      // The generation switch handles exhaustion through its existing failure path.
+      if (budget && playlistRecoveryRemainingMs(budget, performance.now()) <= 0) return null;
       try {
         return await operation();
       } catch (error) {
@@ -2437,7 +2451,13 @@ export class VideoStreamViewer {
         );
         if (decision.kind !== "waiting") throw error;
         this.showNotice(decision.message, "waiting");
-        await abortableDelay(decision.retryDelayMs, this.abortController.signal);
+        const retryDelayMs = budget
+          ? videoWaitingRetryDelayMs(error?.status, error?.code, decision.retryDelayMs)
+          : decision.retryDelayMs;
+        const remainingMs = budget
+          ? playlistRecoveryRemainingMs(budget, performance.now())
+          : Infinity;
+        await abortableDelay(Math.min(retryDelayMs, remainingMs), signal);
       }
     }
     const error = new Error("aborted");
@@ -2480,10 +2500,14 @@ export class VideoStreamViewer {
       }
       let mediaState;
       try {
-        mediaState = await this.apiJson(
-          "/api/video/state",
-          { session: this.session },
-          operation.signal
+        mediaState = await this.requestWithWaiting(
+          () => this.apiJson(
+            "/api/video/state",
+            { session: this.session },
+            operation.signal
+          ),
+          () => operation.isCurrent(),
+          { signal: operation.signal, budget: operation.budget }
         );
       } catch (error) {
         if (
