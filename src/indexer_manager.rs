@@ -625,17 +625,6 @@ impl IndexerManager {
     pub fn maintenance_state(&self) -> crate::fts_integrity::MaintenanceState {
         self.reporter.snapshot()
     }
-    /// S3 must bypass startup markers for these owner roots.
-    pub fn must_scan_owner_roots(&self) -> std::collections::HashSet<String> {
-        self.runtime
-            .shared
-            .state
-            .lock()
-            .unwrap()
-            .must_scan_roots
-            .clone()
-    }
-
     /// Ctrl+G 検索を別スレッドで起動する。
     /// `favorite_ids` は `auto_index_metadata = true` な favorite の UUID (IndexerManager が
     /// 実際に supervisor を立てているものに限られる)。

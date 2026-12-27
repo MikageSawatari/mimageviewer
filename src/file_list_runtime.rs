@@ -38,7 +38,14 @@ impl Router {
         let routes = self.0.lock().unwrap().clone();
         for route in routes {
             let selected = match &command {
-                Command::Walk(p) | Command::Recheck(p) => overlaps(&route.place.root, &root_key(p)),
+                Command::Walk(p) | Command::Recheck(p) => {
+                    contains(&route.place.root, &root_key(p))
+                        && !route
+                            .place
+                            .excluded_roots
+                            .iter()
+                            .any(|e| contains(e, &root_key(p)))
+                }
                 _ => true,
             };
             if !selected {
@@ -78,9 +85,11 @@ pub(crate) struct Owner {
     unavailable: Vec<(Sender<Event>, crate::metadata_ownership::OwnedRange)>,
     router: Router,
     notifier: Option<SimilarIndexNotifier>,
+    empty: Vec<Registration>,
+    empty_initial: Vec<(Sender<Event>, crate::metadata_ownership::OwnedRange)>,
 }
 fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| {
+    std::fs::symlink_metadata(path).map_or(true, |m| {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
@@ -91,6 +100,24 @@ fn is_link(path: &Path) -> bool {
             m.file_type().is_symlink()
         }
     })
+}
+pub(crate) fn migration_needed(stores: &Stores) -> bool {
+    let Some(data) = stores
+        .derived_text_paths
+        .path(crate::derived_text::DerivedTextKind::Caption)
+        .parent()
+    else {
+        return true;
+    };
+    match FileListDb::open_recovering(&data.join("file_list.db"), |m| crate::logger::log(m)) {
+        Ok(db) => db
+            .state("fts_inventory_migrated_v1")
+            .map_or(true, |v| v.is_none()),
+        Err(e) => {
+            crate::logger::log(format!("file list migration preflight: {e}"));
+            true
+        }
+    }
 }
 pub(crate) fn plan(config: &Configuration) -> Places {
     let targets = config
@@ -110,17 +137,20 @@ pub(crate) fn plan(config: &Configuration) -> Places {
     file_list_places::plan_places(&targets, &config.excluded, is_link)
 }
 fn fingerprint(root: &str, config: &Configuration, extensions: &[String]) -> String {
-    serde_json::to_string(&(
-        root,
-        config
-            .excluded
-            .iter()
-            .map(|p| root_key(p))
-            .collect::<Vec<_>>(),
-        extensions,
-        1,
-    ))
-    .expect("fingerprint")
+    let mut excluded = config
+        .excluded
+        .iter()
+        .map(|p| root_key(p))
+        .collect::<Vec<_>>();
+    excluded.sort();
+    excluded.dedup();
+    let mut extensions = extensions
+        .iter()
+        .map(|s| s.trim().trim_start_matches('.').to_lowercase())
+        .collect::<Vec<_>>();
+    extensions.sort();
+    extensions.dedup();
+    serde_json::to_string(&(root, excluded, extensions, 1)).expect("fingerprint")
 }
 fn unavailable_deliveries(
     config: &Configuration,
@@ -159,6 +189,7 @@ fn bound_list_place<'a>(places: &'a Places, root: &str) -> Option<&'a Place> {
 }
 
 impl Owner {
+    #[cfg(test)]
     pub(crate) fn prepare_group_with_source(
         config: &Configuration,
         feeds: HashMap<Uuid, Sender<Event>>,
@@ -167,6 +198,32 @@ impl Owner {
         router: Router,
         selected: Option<&HashSet<Uuid>>,
         source: Option<&rusqlite::Connection>,
+    ) -> Result<Self, String> {
+        if selected.is_none() && !plan(config).list.is_empty() {
+            let _ = migration_needed(stores);
+        }
+        Self::prepare_group_cancellable(
+            config,
+            feeds,
+            stores,
+            force_walk,
+            router,
+            selected,
+            source,
+            false,
+            || false,
+        )
+    }
+    pub(crate) fn prepare_group_cancellable(
+        config: &Configuration,
+        feeds: HashMap<Uuid, Sender<Event>>,
+        stores: &Stores,
+        force_walk: bool,
+        router: Router,
+        selected: Option<&HashSet<Uuid>>,
+        source: Option<&rusqlite::Connection>,
+        source_failed: bool,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Self, String> {
         let places = plan(config);
         for (id, feed) in &feeds {
@@ -190,11 +247,7 @@ impl Owner {
         let db = if places.list.is_empty() {
             None
         } else {
-            let result = if selected.is_none() {
-                FileListDb::open_recovering(&db_path, |message| crate::logger::log(message))
-            } else {
-                FileListDb::open_at(&db_path).map_err(|e| e.to_string())
-            };
+            let result = FileListDb::open_at(&db_path).map_err(|e| e.to_string());
             match result {
                 Ok(db) => Some(db),
                 Err(e) => {
@@ -210,6 +263,8 @@ impl Owner {
             unavailable: vec![],
             router,
             notifier: stores.similar.clone(),
+            empty: vec![],
+            empty_initial: vec![],
         };
         let similar = if stores.similar.is_some() {
             config
@@ -323,8 +378,55 @@ impl Owner {
                 }
             }
         }
+        for target in &places.targets {
+            if selected.is_some_and(|ids| !ids.contains(&target.favorite_id)) {
+                continue;
+            }
+            if owner
+                .entries
+                .iter()
+                .any(|e| e.ids.contains(&target.favorite_id))
+            {
+                continue;
+            }
+            if !config
+                .excluded
+                .iter()
+                .any(|p| contains(&root_key(p), &root_key(&target.path)))
+            {
+                continue;
+            }
+            if let Some(n) = &stores.similar {
+                if target.wants_similar_watch {
+                    if let Some(r) = n.begin_watch(target.favorite_id, &target.path) {
+                        n.watch_ready(&r);
+                        owner
+                            .empty
+                            .push((target.favorite_id, target.path.clone(), r));
+                    }
+                }
+            }
+            if let Some(own) = config
+                .ownership
+                .favorites
+                .get(&target.favorite_id)
+                .and_then(|o| o.owned_range.clone())
+            {
+                if let Some(feed) = feeds.get(&target.favorite_id) {
+                    owner.empty_initial.push((feed.clone(), own));
+                }
+            }
+        }
+        for entry in &owner.entries {
+            if !entry.control.wait_registered(&cancelled) {
+                owner.signal_stop();
+                return Err("place registration cancelled".into());
+            }
+        }
         if let Some(db) = db {
-            let migration = if let Some(source) = source {
+            let migration = if source_failed {
+                Err(rusqlite::Error::InvalidQuery)
+            } else if let Some(source) = source {
                 crate::file_list_migration::migrate_from_connection(
                     &db,
                     source,
@@ -365,6 +467,7 @@ impl Owner {
                 .entries
                 .iter()
                 .flat_map(|e| &e.registrations)
+                .chain(self.empty.iter())
                 .find(|(favorite, _, _)| *favorite == id)
             {
                 notifier.request_full(registration);
@@ -372,6 +475,13 @@ impl Owner {
         }
     }
     pub(crate) fn start(&mut self) {
+        for (feed, range) in self.empty_initial.drain(..) {
+            let _ = feed.send(Event::Initial {
+                range,
+                walk: false,
+                available: true,
+            });
+        }
         for (feed, range) in self.unavailable.drain(..) {
             let _ = feed.send(Event::Initial {
                 range: range.clone(),
@@ -384,6 +494,11 @@ impl Owner {
         }
     }
     pub(crate) fn signal_stop(&self) {
+        if let Some(n) = &self.notifier {
+            for (_, _, r) in &self.empty {
+                n.revoke_watch(r);
+            }
+        }
         for e in &self.entries {
             e.control.signal_stop();
             if let Some(n) = &self.notifier {
@@ -394,6 +509,13 @@ impl Owner {
         }
     }
     pub(crate) fn signal_group(&self, group: &HashSet<Uuid>) {
+        if let Some(n) = &self.notifier {
+            for (id, _, r) in &self.empty {
+                if group.contains(id) {
+                    n.revoke_watch(r);
+                }
+            }
+        }
         for e in self.entries.iter().filter(|e| !e.ids.is_disjoint(group)) {
             e.control.signal_stop();
             if let Some(n) = &self.notifier {
@@ -403,9 +525,9 @@ impl Owner {
             }
         }
     }
-    pub(crate) fn join_group(&mut self, group: &HashSet<Uuid>, deadline: Instant) -> bool {
+    pub(crate) fn join_group(&mut self, group: &HashSet<Uuid>) {
+        self.empty.retain(|(id, _, _)| !group.contains(id));
         let mut keep = vec![];
-        let mut ok = true;
         for e in self.entries.drain(..) {
             if !e.ids.is_disjoint(group) {
                 self.router
@@ -413,13 +535,12 @@ impl Owner {
                     .lock()
                     .unwrap()
                     .retain(|r| r.place.root != e.place.root);
-                ok &= e.control.join_until(deadline);
+                e.control.join();
             } else {
                 keep.push(e);
             }
         }
         self.entries = keep;
-        ok
     }
     pub(crate) fn join_until(mut self, deadline: Instant) -> bool {
         self.signal_stop();
@@ -438,6 +559,8 @@ impl Owner {
         self.places = other.places.clone();
         self.entries.append(&mut other.entries);
         self.unavailable.append(&mut other.unavailable);
+        self.empty.append(&mut other.empty);
+        self.empty_initial.append(&mut other.empty_initial);
     }
 }
 struct RoutingSink {
@@ -491,7 +614,17 @@ impl PlaceSink for RoutingSink {
                     }
                 }
             }
-            PlaceEvent::Change { path, kind } | PlaceEvent::FolderChange { path, kind, .. } => {
+            PlaceEvent::Change {
+                path,
+                kind,
+                from_watch,
+            }
+            | PlaceEvent::FolderChange {
+                path,
+                kind,
+                from_watch,
+                ..
+            } => {
                 let recipients = file_list_places::route_change(
                     &self.places,
                     &self.ownership,
@@ -518,7 +651,7 @@ impl PlaceSink for RoutingSink {
                     }
                 }
                 if let Some(n) = &self.notifier {
-                    for d in recipients.similar {
+                    for d in recipients.similar.into_iter().filter(|_| from_watch) {
                         if let Some((_, _, r)) = self
                             .registrations
                             .iter()
@@ -541,60 +674,99 @@ impl PlaceSink for RoutingSink {
             PlaceEvent::WalkStarted(range) => {
                 self.broadcast(&range, || Event::WalkStarted(range.clone()))
             }
-            PlaceEvent::OriginFinished { range, outcome } => {
-                self.broadcast(&range, || Event::OriginFinished {
-                    range: range.clone(),
-                    outcome,
-                })
-            }
-            PlaceEvent::WalkFinished { range, outcome } => {
-                self.broadcast(&range, || Event::WalkFinished {
-                    range: range.clone(),
-                    outcome,
-                })
-            }
-            PlaceEvent::WalkObservation {
+            PlaceEvent::RangeFinished {
                 range,
-                observations,
-                total_scanned,
-                diag,
+                origins,
+                requested,
             } => {
-                debug_assert_eq!(
-                    total_scanned,
-                    observations.iter().map(|(_, n, _)| n).sum::<usize>()
-                );
-                debug_assert!(
-                    observations
-                        .iter()
-                        .all(|(_, _, d)| diag.read_dir_errors >= d.read_dir_errors)
-                );
-                for o in self.ownership.favorites.values().filter(|o| {
-                    o.effective_metadata
-                        && o.owned_range.as_ref().is_some_and(|own| {
-                            own.contains(&range.root) || range.contains(&own.root)
-                        })
-                }) {
-                    let Some(owned) = &o.owned_range else {
+                for owner in self
+                    .ownership
+                    .favorites
+                    .values()
+                    .filter(|o| o.effective_metadata)
+                {
+                    let Some(own) = &owner.owned_range else {
                         continue;
                     };
-                    let mut total_scanned = 0;
-                    let mut diag = crate::search_walker::ScanDiag::default();
-                    for (origin, count, d) in &observations {
-                        if owned.contains(&origin.root) || origin.contains(&owned.root) {
-                            total_scanned += count;
-                            diag.read_dir_errors += d.read_dir_errors;
-                            diag.entry_errors += d.entry_errors;
-                            diag.file_type_errors += d.file_type_errors;
-                            diag.classification_errors += d.classification_errors;
-                            diag.metadata_errors += d.metadata_errors;
-                            diag.depth_limit_hits += d.depth_limit_hits;
-                        }
+                    if crate::index_list_compare::intersection(own, &range).is_none() {
+                        continue;
                     }
-                    if let Some(feed) = self.feeds.get(&o.id) {
-                        let _ = feed.send(Event::WalkObservation {
-                            range: range.clone(),
+                    let relevant: Vec<_> = origins
+                        .iter()
+                        .filter(|o| {
+                            crate::index_list_compare::intersection(own, &o.range).is_some()
+                        })
+                        .collect();
+                    let finish = if relevant.iter().any(|o| o.outcome.is_none()) {
+                        None
+                    } else {
+                        let mut outcome = file_list_supervisor::WalkOutcome::Complete;
+                        let mut total_scanned = 0;
+                        let mut diag = crate::search_walker::ScanDiag::default();
+                        for o in relevant {
+                            if o.outcome == Some(file_list_supervisor::WalkOutcome::Cancelled) {
+                                outcome = file_list_supervisor::WalkOutcome::Cancelled;
+                            } else if o.outcome
+                                == Some(file_list_supervisor::WalkOutcome::Incomplete)
+                                && outcome != file_list_supervisor::WalkOutcome::Cancelled
+                            {
+                                outcome = file_list_supervisor::WalkOutcome::Incomplete;
+                            }
+                            total_scanned += o.total_scanned;
+                            diag.read_dir_errors += o.diag.read_dir_errors;
+                            diag.entry_errors += o.diag.entry_errors;
+                            diag.file_type_errors += o.diag.file_type_errors;
+                            diag.classification_errors += o.diag.classification_errors;
+                            diag.metadata_errors += o.diag.metadata_errors;
+                            diag.depth_limit_hits += o.diag.depth_limit_hits;
+                        }
+                        let full = requested.iter().any(|r| {
+                            contains(&r.root, &own.root)
+                                && !r
+                                    .exclusions
+                                    .iter()
+                                    .any(|e| own.contains(e) || contains(e, &own.root))
+                        });
+                        Some(crate::index_list_feed::OwnerFinish {
+                            outcome,
                             total_scanned,
                             diag,
+                            full,
+                        })
+                    };
+                    if let Some(feed) = self.feeds.get(&owner.id) {
+                        let _ = feed.send(Event::RangeFinished {
+                            range: range.clone(),
+                            finish,
+                        });
+                    }
+                }
+            }
+            PlaceEvent::WalkProgress { path, origins } => {
+                let key = root_key(&path);
+                for owner in self
+                    .ownership
+                    .favorites
+                    .values()
+                    .filter(|o| o.effective_metadata)
+                {
+                    let Some(own) = &owner.owned_range else {
+                        continue;
+                    };
+                    if !own.contains(&key) {
+                        continue;
+                    }
+                    let total_scanned = origins
+                        .iter()
+                        .filter(|o| {
+                            crate::index_list_compare::intersection(own, &o.range).is_some()
+                        })
+                        .map(|o| o.total_scanned)
+                        .sum();
+                    if let Some(feed) = self.feeds.get(&owner.id) {
+                        let _ = feed.send(Event::WalkProgress {
+                            path: path.clone(),
+                            total_scanned,
                         });
                     }
                 }
@@ -647,6 +819,27 @@ pub(crate) fn cleanup_removed(
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn single_test_sink(
+    config: &Configuration,
+    feed: Sender<Event>,
+) -> impl PlaceSink + 'static + use<> {
+    let places = plan(config);
+    RoutingSink {
+        watch: places.watches[0].clone(),
+        places,
+        ownership: config.ownership.clone(),
+        feeds: config
+            .favorites
+            .iter()
+            .map(|f| (f.id, feed.clone()))
+            .collect(),
+        similar: vec![],
+        registrations: vec![],
+        notifier: None,
+    }
 }
 
 #[cfg(test)]
@@ -882,4 +1075,5 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
     include!("file_list_runtime_fixes_tests.rs");
+    include!("file_list_routing_review_tests.rs");
 }

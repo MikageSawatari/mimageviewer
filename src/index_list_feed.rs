@@ -38,49 +38,47 @@ pub(crate) enum Event {
         available: bool,
     },
     WalkStarted(OwnedRange),
-    WalkObservation {
+    RangeFinished {
         range: OwnedRange,
+        finish: Option<OwnerFinish>,
+    },
+    WalkProgress {
+        path: PathBuf,
         total_scanned: usize,
-        diag: crate::search_walker::ScanDiag,
-    },
-    WalkFinished {
-        range: OwnedRange,
-        outcome: WalkOutcome,
-    },
-    OriginFinished {
-        range: OwnedRange,
-        outcome: WalkOutcome,
     },
     Overflow,
     Stop,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OwnerFinish {
+    pub outcome: WalkOutcome,
+    pub total_scanned: usize,
+    pub diag: crate::search_walker::ScanDiag,
+    pub full: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompareReason {
     InitialSkipped,
-    WalkFinished(WalkOutcome),
     FolderChanged,
     OriginFinished(WalkOutcome),
 }
 impl CompareReason {
     fn lifecycle(self, full: bool) -> bool {
-        full && matches!(self, Self::InitialSkipped | Self::WalkFinished(_))
+        full && matches!(self, Self::InitialSkipped)
     }
     fn initial_io(self, full: bool) -> bool {
         self.lifecycle(full) || matches!(self, Self::OriginFinished(_))
     }
     fn walked(self) -> Option<WalkOutcome> {
         match self {
-            Self::WalkFinished(o) | Self::OriginFinished(o) => Some(o),
+            Self::OriginFinished(o) => Some(o),
             _ => None,
         }
     }
     fn cancelled(self) -> bool {
         self.walked() == Some(WalkOutcome::Cancelled)
-    }
-    fn mark(self, full: bool) -> bool {
-        self.lifecycle(full)
-            && (self == Self::InitialSkipped || self.walked() == Some(WalkOutcome::Complete))
     }
 }
 fn covers(range: &OwnedRange, own: &OwnedRange) -> bool {
@@ -140,6 +138,32 @@ pub(crate) fn run(
         params.derived_text_paths.clone(),
     )
     .with_activity_gate(&gate);
+    run_session(
+        &params,
+        &mut session,
+        &writer,
+        &io,
+        list_path,
+        &request,
+        &cancel,
+        &stats,
+        &progress,
+        events,
+    );
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_session(
+    params: &SupervisorParams,
+    session: &mut IngestSession<'_>,
+    writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher,
+    io: &crate::io_semaphore::GlobalIoSemaphore,
+    list_path: PathBuf,
+    request: &Arc<dyn Fn(Command) + Send + Sync>,
+    cancel: &AtomicBool,
+    stats: &Mutex<SupervisorStats>,
+    progress: &ProgressReporter,
+    events: Receiver<Event>,
+) {
     let own = OwnedRange {
         root: root_key(&params.favorite_root),
         exclusions: params.excluded_roots.iter().map(|p| root_key(p)).collect(),
@@ -147,54 +171,88 @@ pub(crate) fn run(
     let mut seen = params.derived_text_epoch.load(Ordering::Acquire);
     let mut started = Instant::now();
     let mut list = ListConnection::new(list_path);
-    let mut observation = None;
+    // Start drains accepted watcher notices before emitting Initial. Protect the
+    // rollback marker before those first single-file writes, too.
+    if !prepare(session, params, &own, writer) {
+        finish_initial(stats, params, FullScanOutcome::Failed, started);
+        progress.clear();
+        return;
+    }
+    let mut walk_result = FullScanOutcome::Complete;
+    let mut books_scanned = 0;
     loop {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
+        let current = params.derived_text_epoch.load(Ordering::Acquire);
+        if current != seen && stats.lock().unwrap().initial_scan_done {
+            seen = current;
+            supervisor::reflect_derived_text(
+                session,
+                &writer,
+                &io,
+                &params.excluded_roots,
+                &cancel,
+                &stats,
+                &progress,
+            );
+        }
         crossbeam_channel::select_biased! {
             recv(events)->event=>{
                 let Ok(event)=event else {break;};
-                let origin=matches!(&event,Event::OriginFinished{..});
                 match event {
                     Event::Stop=>break,
                     Event::Attached {place}=>{session.list_place=place;},
                     Event::Overflow=>{stats.lock().unwrap().overflowed=true;},
-                    Event::Change {path,kind}=>supervisor::apply_single_change(&session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress,path,kind),
+                    Event::Change {path,kind}=>{
+                        let descendants=session.meta_db.has_descendants(&root_key(&path)).unwrap_or_else(|e|{writer.report_failure("index descendants",&e);false});
+                        supervisor::apply_single_change(&session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress,path.clone(),kind);
+                        supervisor::mark_activity(&stats);progress.clear();
+                        if descendants {let range=OwnedRange {root:root_key(&path),exclusions:vec![]};
+                            compare(&mut list,session,&params,&own,&range,CompareReason::FolderChanged,&writer,&io,&cancel,&stats,&progress,&request);}
+                    },
                     Event::FolderChange {path,kind,range}=>{
                         supervisor::apply_single_change(&session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress,path,kind);
-                        let should_compare={let s=stats.lock().unwrap();s.initial_scan_done || !s.in_full_scan};
-                        if should_compare {compare(&mut list,&mut session,&params,&own,&range,CompareReason::FolderChanged,&writer,&io,&cancel,&stats,&progress,&request,started,None);}
+                        supervisor::mark_activity(&stats);progress.clear();
+                        compare(&mut list,session,&params,&own,&range,CompareReason::FolderChanged,&writer,&io,&cancel,&stats,&progress,&request);
                     },
                     Event::Initial {range,walk,available}=>{
                         started=Instant::now();
-                        if !available {finish_initial(&stats,&params,FullScanOutcome::Failed,started);}
-                        else if walk {stats.lock().unwrap().in_full_scan=true;}
+                        let prepared=prepare(&session,&params,&own,&writer);
+                        if !available || !prepared {finish_initial(&stats,&params,FullScanOutcome::Failed,started);}
+                        else if walk {walk_result=FullScanOutcome::Complete;books_scanned=0;stats.lock().unwrap().in_full_scan=true;}
                         else {
                             stats.lock().unwrap().initial_scan_skipped=true;
-                            compare(&mut list,&mut session,&params,&own,&range,CompareReason::InitialSkipped,&writer,&io,&cancel,&stats,&progress,&request,started,None);
-                            supervisor::reflect_derived_text(&mut session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress);
+                            let (outcome,_)=compare(&mut list,session,&params,&own,&range,CompareReason::InitialSkipped,&writer,&io,&cancel,&stats,&progress,&request);
+                            supervisor::reflect_derived_text(session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress);
+                            let outcome=if cancel.load(Ordering::Relaxed) {FullScanOutcome::Stopped}else{outcome};
+                            let outcome=if outcome==FullScanOutcome::Complete && !mark_complete(&session,&params,&own,&writer) {FullScanOutcome::Failed}else{outcome};
+                            finish_initial(&stats,&params,outcome,started);
                         }
                     },
-                    Event::WalkStarted(range)=>{debug_assert!(crate::metadata_ownership::overlaps(&own.root,&range.root));let mut s=stats.lock().unwrap();if !s.in_full_scan {started=Instant::now();}s.in_full_scan=true;},
-                    Event::WalkObservation {range,total_scanned,diag}=>{debug_assert!(crate::metadata_ownership::overlaps(&own.root,&range.root));
-                        if covers(&range,&own) {observation=Some((total_scanned,diag));}
+                    Event::WalkStarted(range)=>{
+                        let beginning=!stats.lock().unwrap().in_full_scan;
+                        if beginning {started=Instant::now();walk_result=FullScanOutcome::Complete;books_scanned=0;}
+                        if covers(&range,&own) && !prepare(session,params,&own,writer) {walk_result=FullScanOutcome::Failed;}
+                        stats.lock().unwrap().in_full_scan=true;
                     },
-                    Event::WalkFinished {range,outcome}|Event::OriginFinished {range,outcome}=>{
-                        let reason=if origin {CompareReason::OriginFinished(outcome)}else{CompareReason::WalkFinished(outcome)};
-                        let diagnostic=if covers(&range,&own) {observation.take()} else {None};
-                        compare(&mut list,&mut session,&params,&own,&range,reason,&writer,&io,&cancel,&stats,&progress,&request,started,diagnostic);
-                        if !reason.cancelled() {supervisor::reflect_derived_text(&mut session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress);}
+                    Event::WalkProgress {path,total_scanned}=>{progress.set(format!("走査 ({total_scanned}) {}",path.display()));},
+                    Event::RangeFinished {range,finish}=>{
+                        let (outcome,books)=compare(&mut list,session,&params,&own,&range,CompareReason::OriginFinished(finish.map_or(WalkOutcome::Complete,|f|f.outcome)),&writer,&io,&cancel,&stats,&progress,&request);
+                        books_scanned+=books;walk_result=combine(walk_result,outcome);
+                        if let Some(finish)=finish {
+                            supervisor::reflect_derived_text(session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress);
+                            if cancel.load(Ordering::Relaxed) {walk_result=FullScanOutcome::Stopped;}
+                            if finish.full {
+                                if walk_result==FullScanOutcome::Complete && finish.outcome==WalkOutcome::Complete && !mark_complete(&session,&params,&own,&writer) {walk_result=FullScanOutcome::Failed;}
+                                let mut s=stats.lock().unwrap();s.last_scan_total_scanned=finish.total_scanned+books_scanned;s.last_scan_diag=finish.diag;drop(s);
+                                finish_initial(&stats,&params,walk_result,started);
+                            } else {stats.lock().unwrap().in_full_scan=false;}
+                        }
                     },
                 }
             },
-            default(Duration::from_millis(250))=>{
-                let current=params.derived_text_epoch.load(Ordering::Acquire);
-                if current!=seen && stats.lock().unwrap().initial_scan_done {
-                    seen=current;
-                    supervisor::reflect_derived_text(&mut session,&writer,&io,&params.excluded_roots,&cancel,&stats,&progress);
-                }
-            }
+            default(Duration::from_millis(250))=>{}
         }
     }
     stats.lock().unwrap().in_full_scan = false;
@@ -202,6 +260,55 @@ pub(crate) fn run(
         finish_initial(&stats, &params, FullScanOutcome::Stopped, started);
     }
     progress.clear();
+}
+
+struct ClearProgress<'a>(&'a ProgressReporter);
+impl Drop for ClearProgress<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+fn combine(a: FullScanOutcome, b: FullScanOutcome) -> FullScanOutcome {
+    match (a, b) {
+        (FullScanOutcome::Stopped, _) | (_, FullScanOutcome::Stopped) => FullScanOutcome::Stopped,
+        (FullScanOutcome::Failed, _) | (_, FullScanOutcome::Failed) => FullScanOutcome::Failed,
+        (FullScanOutcome::Incomplete, _) | (_, FullScanOutcome::Incomplete) => {
+            FullScanOutcome::Incomplete
+        }
+        _ => FullScanOutcome::Complete,
+    }
+}
+fn fingerprint(params: &SupervisorParams) -> String {
+    supervisor::fts_scan_fingerprint(
+        &params.favorite_root,
+        params.favorite_id,
+        &params.excluded_roots,
+        &supervisor::fts_scan_extensions(),
+    )
+}
+fn prepare(
+    session: &IngestSession<'_>,
+    params: &SupervisorParams,
+    own: &OwnedRange,
+    writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher,
+) -> bool {
+    session
+        .meta_db
+        .prepare_full_scan(&own.root, &fingerprint(params))
+        .map_err(|e| writer.report_failure("index scan preparation", &e))
+        .is_ok()
+}
+fn mark_complete(
+    session: &IngestSession<'_>,
+    params: &SupervisorParams,
+    own: &OwnedRange,
+    writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher,
+) -> bool {
+    session
+        .meta_db
+        .mark_scanned_once(&own.root, &fingerprint(params))
+        .map_err(|e| writer.report_failure("index scan mark", &e))
+        .is_ok()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -218,21 +325,17 @@ fn compare(
     stats: &Mutex<SupervisorStats>,
     progress: &ProgressReporter,
     request: &Arc<dyn Fn(Command) + Send + Sync>,
-    started: Instant,
-    observation: Option<(usize, crate::search_walker::ScanDiag)>,
-) {
-    let Some(compared) = crate::index_list_compare::intersection(own, range) else {
-        return;
-    };
+) -> (FullScanOutcome, usize) {
+    let _clear = ClearProgress(progress);
+    #[cfg(test)]
+    supervisor::test_before_compare();
+    session.reopen_derived_text_connections();
+    let mut books_scanned = 0;
+    let compared =
+        crate::index_list_compare::intersection(own, range).unwrap_or_else(|| own.clone());
     let full = covers(range, own);
     let walked = reason.walked();
     let skipped_initial = reason == CompareReason::InitialSkipped;
-    let fingerprint = supervisor::fts_scan_fingerprint(
-        &params.favorite_root,
-        params.favorite_id,
-        &params.excluded_roots,
-        &supervisor::fts_scan_extensions(),
-    );
     let mut work = || -> Result<_, String> {
         if reason.cancelled() || cancel.load(Ordering::Relaxed) {
             return Ok(crate::index_list_compare::CompareResult {
@@ -241,15 +344,36 @@ fn compare(
             });
         }
         let list = cache.get().map_err(|e| e.to_string())?;
-        if reason.lifecycle(full) {
-            session
-                .meta_db
-                .clear_scanned_once_for_root(&own.root)
-                .map_err(|e| e.to_string())?;
-        }
+        let mut books = if walked.is_some() || skipped_initial {
+            collect_books(session, &compared, list, skipped_initial, io, cancel)?
+        } else {
+            BookCandidates::default()
+        };
+        books_scanned = books.scanned;
         let total = std::cell::Cell::new(0);
         let done = std::cell::Cell::new(0);
-        let result = crate::index_list_compare::compare_with_total(
+        let mut apply = |c, d| {
+            let applied = session.apply(
+                c,
+                d,
+                writer,
+                io,
+                crate::io_semaphore::IoPriority::Low,
+                cancel,
+                Some(&progress.with_offset(done.get() as u64, total.get() as u64)),
+            )?;
+            done.set(done.get() + applied.ingested_ok + applied.ingested_failed);
+            progress.set_count(done.get() as u64, total.get() as u64);
+            supervisor::update_stats(stats, &applied);
+            supervisor::mark_activity(stats);
+            if reason.initial_io(full) && !stats.lock().unwrap().initial_scan_done {
+                let mut s = stats.lock().unwrap();
+                s.initial_metadata_bytes_read += applied.metadata_bytes_read;
+                s.initial_metadata_files_read += applied.metadata_files_read;
+            }
+            Ok::<_, tantivy::TantivyError>(applied)
+        };
+        let mut result = crate::index_list_compare::compare_with_total(
             list,
             session.meta_db,
             crate::index_list_compare::CompareScope {
@@ -260,33 +384,28 @@ fn compare(
                 list_place: &session.list_place,
                 gate: session.activity_gate,
                 captions: session.caption_db(),
+                keep_existing_books: skipped_initial || session.caption_db().is_none(),
+                observed_books: Some(&books.eligible),
                 cancel,
             },
             &crate::search_walker::FsWalkerIo,
-            |n| total.set(n),
-            |c, d| {
-                let applied = session.apply(
-                    c,
-                    d,
-                    writer,
-                    io,
-                    crate::io_semaphore::IoPriority::Low,
-                    cancel,
-                    Some(&progress.with_offset(done.get() as u64, total.get() as u64)),
-                )?;
-                done.set(done.get() + applied.ingested_ok + applied.ingested_failed);
-                progress.set_count(done.get() as u64, total.get() as u64);
-                supervisor::update_stats(stats, &applied);
-                supervisor::mark_activity(stats);
-                if reason.initial_io(full) && !stats.lock().unwrap().initial_scan_done {
-                    let mut s = stats.lock().unwrap();
-                    s.initial_metadata_bytes_read += applied.metadata_bytes_read;
-                    s.initial_metadata_files_read += applied.metadata_files_read;
-                }
-                Ok::<_, tantivy::TantivyError>(applied)
-            },
+            |n| total.set(n + books.changed.len()),
+            &mut apply,
         )
         .map_err(|e| e.to_string())?;
+        let mut candidates = std::mem::take(&mut books.changed).into_iter();
+        loop {
+            if result.apply_failed || result.cancelled || cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let batch = candidates.by_ref().take(500).collect::<Vec<_>>();
+            if batch.is_empty() {
+                break;
+            }
+            let applied = apply(batch, vec![]).map_err(|e| e.to_string())?;
+            result.failed += applied.ingested_failed + applied.derived_text_read_errors;
+            result.cancelled |= applied.cancelled;
+        }
         for path in &result.recheck_paths {
             request(Command::Recheck(path.clone()));
         }
@@ -298,109 +417,50 @@ fn compare(
             FullScanOutcome::Failed
         }
         Ok(result) => {
-            if (walked.is_some() || skipped_initial) && !result.cancelled {
-                if let Err(e) = add_books(
-                    session,
-                    &compared,
-                    cache
-                        .db
-                        .as_ref()
-                        .expect("successful comparison opened inventory"),
-                    skipped_initial,
-                    reason.initial_io(full),
-                    writer,
-                    io,
-                    cancel,
-                    stats,
-                    progress,
-                ) {
-                    crate::logger::log(format!("index caption books: {e}"));
-                    complete_comparison(
-                        reason,
-                        full,
-                        FullScanOutcome::Failed,
-                        observation,
-                        stats,
-                        params,
-                        started,
-                    );
-                    return;
-                }
-            }
             if result.cancelled || cancel.load(Ordering::Relaxed) {
                 FullScanOutcome::Stopped
-            } else if result.failed > 0 {
+            } else if result.apply_failed || result.failed > 0 {
                 FullScanOutcome::Failed
             } else if walked == Some(WalkOutcome::Incomplete) {
                 FullScanOutcome::Incomplete
             } else {
-                if reason.mark(full) {
-                    if let Err(e) = session.meta_db.mark_scanned_once(&own.root, &fingerprint) {
-                        writer.report_failure("index comparison mark", &e);
-                        complete_comparison(
-                            reason,
-                            full,
-                            FullScanOutcome::Failed,
-                            observation,
-                            stats,
-                            params,
-                            started,
-                        );
-                        return;
-                    }
-                }
                 FullScanOutcome::Complete
             }
         }
     };
+    #[cfg(test)]
+    supervisor::test_after_compare_apply();
+    let outcome = if cancel.load(Ordering::Relaxed) {
+        FullScanOutcome::Stopped
+    } else {
+        outcome
+    };
     supervisor::mark_activity(stats);
-    complete_comparison(reason, full, outcome, observation, stats, params, started);
-    progress.clear();
+    (outcome, books_scanned)
 }
 
-fn complete_comparison(
-    reason: CompareReason,
-    full: bool,
-    outcome: FullScanOutcome,
-    observation: Option<(usize, crate::search_walker::ScanDiag)>,
-    stats: &Mutex<SupervisorStats>,
-    params: &SupervisorParams,
-    started: Instant,
-) {
-    if reason.lifecycle(full) {
-        if let Some((total, diag)) = observation {
-            let mut s = stats.lock().unwrap();
-            s.last_scan_total_scanned = total;
-            s.last_scan_diag = diag;
-        }
-        finish_initial(stats, params, outcome, started);
-    } else if matches!(reason, CompareReason::WalkFinished(_)) {
-        stats.lock().unwrap().in_full_scan = false;
-    }
+#[derive(Default)]
+struct BookCandidates {
+    eligible: std::collections::HashSet<String>,
+    changed: Vec<crate::search_walker::CandidateFile>,
+    scanned: usize,
 }
-
-fn add_books(
-    session: &mut IngestSession<'_>,
+fn collect_books(
+    session: &IngestSession<'_>,
     own: &OwnedRange,
     list: &FileListDb,
     missing_only: bool,
-    lifecycle: bool,
-    writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher,
     io: &crate::io_semaphore::GlobalIoSemaphore,
     cancel: &AtomicBool,
-    stats: &Mutex<SupervisorStats>,
-    progress: &ProgressReporter,
-) -> Result<(), String> {
-    session.reopen_caption_connection();
+) -> Result<BookCandidates, String> {
     let Some(captions) = session.caption_db() else {
-        return Ok(());
+        return Ok(BookCandidates::default());
     };
     let keys = captions
         .ok_keys_in_ranges(&own.sql_ranges())
         .map_err(|e| e.to_string())?;
     let mut cache = crate::path_key::ExistingPathCasingCache::default();
-    let mut batch = Vec::new();
-    let mut failed = false;
+    let mut books = BookCandidates::default();
     for key in keys {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -413,18 +473,29 @@ fn add_books(
             continue;
         }
         // Only physical books; image captions already participated in the inventory comparison.
+        if crate::activity_gate::wait_and_check_cancel(session.activity_gate, cancel) {
+            break;
+        }
+        let Some(permit) = io.acquire_cancellable(crate::io_semaphore::IoPriority::Low, cancel)
+        else {
+            break;
+        };
         let path = std::path::Path::new(&key);
         if let crate::index_candidate::CandidateObservation::Eligible(c) =
-            crate::index_candidate::observe_candidate(
+            crate::index_candidate::observe_candidate_in_place(
+                &session.list_place,
                 path,
                 key.clone(),
                 Some(captions),
+                &own.exclusions.iter().map(PathBuf::from).collect::<Vec<_>>(),
                 &mut cache,
                 &crate::search_walker::FsWalkerIo,
             )
             .map_err(|e| e.to_string())?
         {
             if matches!(c.kind, crate::search_walker::CandidateKind::Book(_)) {
+                books.scanned += 1;
+                books.eligible.insert(c.key.clone());
                 let same = previous.is_some_and(|m| {
                     matches_metadata(
                         m,
@@ -434,60 +505,13 @@ fn add_books(
                     )
                 });
                 if !same {
-                    batch.push(c);
+                    books.changed.push(c);
                 }
             }
         }
-        if batch.len() == 500 {
-            let applied = session
-                .apply(
-                    std::mem::take(&mut batch),
-                    vec![],
-                    writer,
-                    io,
-                    crate::io_semaphore::IoPriority::Low,
-                    cancel,
-                    Some(progress),
-                )
-                .map_err(|e| e.to_string())?;
-            supervisor::update_stats(stats, &applied);
-            if lifecycle && !stats.lock().unwrap().initial_scan_done {
-                let mut s = stats.lock().unwrap();
-                s.initial_metadata_bytes_read += applied.metadata_bytes_read;
-                s.initial_metadata_files_read += applied.metadata_files_read;
-            }
-            if applied.ingested_failed > 0 || applied.derived_text_read_errors > 0 {
-                failed = true;
-            }
-        }
+        drop(permit);
     }
-    if !batch.is_empty() {
-        let applied = session
-            .apply(
-                batch,
-                vec![],
-                writer,
-                io,
-                crate::io_semaphore::IoPriority::Low,
-                cancel,
-                Some(progress),
-            )
-            .map_err(|e| e.to_string())?;
-        supervisor::update_stats(stats, &applied);
-        if lifecycle && !stats.lock().unwrap().initial_scan_done {
-            let mut s = stats.lock().unwrap();
-            s.initial_metadata_bytes_read += applied.metadata_bytes_read;
-            s.initial_metadata_files_read += applied.metadata_files_read;
-        }
-        if applied.ingested_failed > 0 || applied.derived_text_read_errors > 0 {
-            failed = true;
-        }
-    }
-    if failed {
-        Err("book ingestion failed".into())
-    } else {
-        Ok(())
-    }
+    Ok(books)
 }
 
 fn finish_initial(
@@ -592,7 +616,7 @@ mod tests {
         let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(|_| {});
         for reason in [
             CompareReason::FolderChanged,
-            CompareReason::WalkFinished(WalkOutcome::Complete),
+            CompareReason::OriginFinished(WalkOutcome::Complete),
         ] {
             for marker in [None, Some("prior-complete")] {
                 meta.clear_scanned_once_for_root(&own.root).unwrap();
@@ -633,8 +657,6 @@ mod tests {
                     &stats,
                     &ProgressReporter::new(),
                     &request,
-                    Instant::now(),
-                    Some((1, Default::default())),
                 );
                 assert_eq!(meta.scanned_once(&own.root).unwrap().as_deref(), marker);
                 let s = stats.lock().unwrap();
@@ -642,38 +664,10 @@ mod tests {
                 assert_eq!(s.last_scan_duration_ms, Some(99));
                 assert_eq!(s.last_scan_total_scanned, 456);
                 assert_eq!(s.last_scan_diag.read_dir_errors, 7);
-                assert_eq!(s.in_full_scan, reason == CompareReason::FolderChanged);
+                assert!(s.in_full_scan);
             }
         }
         assert_eq!(cache.opens, 1);
-    }
-
-    #[test]
-    fn intermediate_origin_does_not_end_initial_or_publish_full_statistics() {
-        let t = tempfile::tempdir().unwrap();
-        let p = params(t.path());
-        let stats = Mutex::new(SupervisorStats {
-            in_full_scan: true,
-            last_full_outcome: Some(FullScanOutcome::Failed),
-            last_scan_total_scanned: 42,
-            ..Default::default()
-        });
-        let reason = CompareReason::OriginFinished(WalkOutcome::Complete);
-        assert!(!reason.mark(true));
-        complete_comparison(
-            reason,
-            true,
-            FullScanOutcome::Complete,
-            Some((1, Default::default())),
-            &stats,
-            &p,
-            Instant::now(),
-        );
-        let s = stats.lock().unwrap();
-        assert!(!s.initial_scan_done);
-        assert!(s.in_full_scan);
-        assert_eq!(s.last_full_outcome, Some(FullScanOutcome::Failed));
-        assert_eq!(s.last_scan_total_scanned, 42);
     }
 
     #[test]
@@ -741,8 +735,6 @@ mod tests {
             &stats,
             &ProgressReporter::new(),
             &request,
-            Instant::now(),
-            None,
         );
         assert_eq!(
             stores
@@ -766,6 +758,79 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_first_origin_is_not_hidden_by_the_last_successful_comparison() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("photos");
+        std::fs::create_dir(&root).unwrap();
+        let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+        let p = params(&root);
+        let own = OwnedRange {
+            root: root_key(&root),
+            exclusions: vec![],
+        };
+        let parent = t.path().join("later");
+        let list_path = parent.join("list.db");
+        let stats = Arc::new(Mutex::new(SupervisorStats::default()));
+        let worker_stats = stats.clone();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (ready, entered) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        tx.send(Event::Initial {
+            range: own.clone(),
+            walk: true,
+            available: true,
+        })
+        .unwrap();
+        tx.send(Event::RangeFinished {
+            range: own.clone(),
+            finish: None,
+        })
+        .unwrap();
+        tx.send(Event::RangeFinished {
+            range: own,
+            finish: Some(OwnerFinish {
+                outcome: WalkOutcome::Complete,
+                total_scanned: 0,
+                diag: Default::default(),
+                full: true,
+            }),
+        })
+        .unwrap();
+        tx.send(Event::Stop).unwrap();
+        let worker = std::thread::spawn(move || {
+            supervisor::set_after_compare_hook_for_test(ready, wait);
+            let mut session = IngestSession::new_with_derived_text_paths(
+                p.favorite_id,
+                p.favorite_root.clone(),
+                &stores.meta,
+                &stores.fts,
+                stores.derived_text_paths.clone(),
+            );
+            let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(|_| {});
+            run_session(
+                &p,
+                &mut session,
+                &stores.writer,
+                &stores.io,
+                list_path,
+                &request,
+                &AtomicBool::new(false),
+                &worker_stats,
+                &ProgressReporter::new(),
+                rx,
+            );
+        });
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        FileListDb::open_at(&parent.join("list.db")).unwrap();
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        let s = stats.lock().unwrap();
+        assert!(s.initial_scan_done);
+        assert_eq!(s.last_full_outcome, Some(FullScanOutcome::Failed));
+    }
+
+    #[test]
     fn inventory_connection_is_cached_and_failed_open_is_retried_once_per_comparison() {
         let t = tempfile::tempdir().unwrap();
         let parent = t.path().join("not-created");
@@ -779,6 +844,218 @@ mod tests {
             assert!(cache.get().is_ok());
         }
         assert_eq!(cache.opens, 2);
+    }
+
+    fn run_fixture_events(
+        stores: &crate::metadata_reconfiguration::Stores,
+        p: &SupervisorParams,
+        events: Vec<Event>,
+        stats: &Mutex<SupervisorStats>,
+    ) {
+        let mut session = IngestSession::new_with_derived_text_paths(
+            p.favorite_id,
+            p.favorite_root.clone(),
+            &stores.meta,
+            &stores.fts,
+            stores.derived_text_paths.clone(),
+        );
+        let (tx, rx) = crossbeam_channel::unbounded();
+        for event in events {
+            tx.send(event).unwrap();
+        }
+        tx.send(Event::Stop).unwrap();
+        let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(|_| {});
+        run_session(
+            p,
+            &mut session,
+            &stores.writer,
+            &stores.io,
+            p.derived_text_paths
+                .path(crate::derived_text::DerivedTextKind::Caption)
+                .parent()
+                .unwrap()
+                .join("file_list.db"),
+            &request,
+            &AtomicBool::new(false),
+            stats,
+            &ProgressReporter::new(),
+            rx,
+        );
+    }
+    #[test]
+    fn cancelled_product_feed_preserves_same_fingerprint_but_invalidates_changed_fingerprint() {
+        for same in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+            let p = params(t.path());
+            let own = OwnedRange {
+                root: root_key(t.path()),
+                exclusions: vec![],
+            };
+            let expected = fingerprint(&p);
+            stores
+                .meta
+                .mark_scanned_once(&own.root, if same { &expected } else { "old-config" })
+                .unwrap();
+            let stats = Mutex::new(SupervisorStats::default());
+            run_fixture_events(
+                &stores,
+                &p,
+                vec![
+                    Event::Initial {
+                        range: own.clone(),
+                        walk: true,
+                        available: true,
+                    },
+                    Event::RangeFinished {
+                        range: own.clone(),
+                        finish: Some(OwnerFinish {
+                            outcome: WalkOutcome::Cancelled,
+                            total_scanned: 0,
+                            diag: Default::default(),
+                            full: true,
+                        }),
+                    },
+                ],
+                &stats,
+            );
+            assert_eq!(
+                stores.meta.scanned_once(&own.root).unwrap(),
+                if same { Some(expected) } else { None }
+            );
+            assert_eq!(
+                stats.lock().unwrap().last_full_outcome,
+                Some(FullScanOutcome::Stopped)
+            );
+        }
+    }
+    #[test]
+    fn prefix_probe_finds_index_only_books_without_matching_the_prefix_file() {
+        let t = tempfile::tempdir().unwrap();
+        let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+        let key = root_key(&t.path().join("folder.txt"));
+        stores
+            .meta
+            .upsert_meta_ok(
+                &key,
+                uuid::Uuid::nil(),
+                t.path(),
+                crate::fts_index::IndexKind::Image,
+                0,
+                0,
+            )
+            .unwrap();
+        assert!(!stores.meta.has_descendants(&key).unwrap());
+        stores
+            .meta
+            .upsert_meta_ok(
+                &format!("{key}/deep/book.zip"),
+                uuid::Uuid::nil(),
+                t.path(),
+                crate::fts_index::IndexKind::Zip,
+                0,
+                0,
+            )
+            .unwrap();
+        assert!(stores.meta.has_descendants(&key).unwrap());
+        assert!(!stores.meta.has_descendants(&format!("{key}2")).unwrap());
+    }
+
+    #[test]
+    fn comparison_uses_one_denominator_and_one_ingest_for_images_and_existing_caption_books() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("photos");
+        std::fs::create_dir(&root).unwrap();
+        let image = root.join("image.png");
+        image::RgbImage::new(1, 1).save(&image).unwrap();
+        let book = root.join("book");
+        std::fs::create_dir(&book).unwrap();
+        let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+        let p = params(&root);
+        let caption_path = stores
+            .derived_text_paths
+            .path(crate::derived_text::DerivedTextKind::Caption);
+        crate::ai_caption_db::CaptionDb::open_at(caption_path).unwrap();
+        rusqlite::Connection::open(caption_path).unwrap().execute("INSERT INTO captions(item_key,mtime_ms,size,model_id,prompt_version,lang,caption,visible_text,keywords,cover_ref,status,created_at) VALUES(?1,0,0,'test',1,'ja','caption','','[]','','ok',0)",[crate::search_index_db::normalize_path(&book)]).unwrap();
+        stores
+            .meta
+            .upsert_meta_ok(
+                &crate::search_index_db::normalize_path(&book),
+                p.favorite_id,
+                &root,
+                crate::fts_index::IndexKind::Folder,
+                0,
+                0,
+            )
+            .unwrap();
+        let list_path = t.path().join("file_list.db");
+        let list = FileListDb::open_at(&list_path).unwrap();
+        let mut scan = crate::file_list_scan::ScanSession::begin(
+            &list,
+            &root,
+            vec![crate::file_list_places::WalkRoot {
+                place: root_key(&root),
+                path: root.clone(),
+                range: OwnedRange {
+                    root: root_key(&root),
+                    exclusions: vec![],
+                },
+            }],
+            vec![],
+            crate::file_list_scan::WalkExtent::Partial,
+        )
+        .unwrap();
+        while !scan.is_finished() {
+            scan.step(
+                &crate::search_walker::FsWalkerIo,
+                &stores.io,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        }
+        let mut session = IngestSession::new_with_derived_text_paths(
+            p.favorite_id,
+            root.clone(),
+            &stores.meta,
+            &stores.fts,
+            stores.derived_text_paths.clone(),
+        );
+        let progress = ProgressReporter::new();
+        let observed = progress.clone();
+        let (entered, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        supervisor::FULL_SCAN_AFTER_APPLY_GATE.with(|g| *g.borrow_mut() = Some((entered, wait)));
+        let observer = std::thread::spawn(move || {
+            ready.recv_timeout(Duration::from_secs(10)).unwrap();
+            let eta = observed.snapshot_eta().unwrap();
+            assert_eq!((eta.current, eta.total), (2, 2));
+            release.send(()).unwrap();
+        });
+        let own = OwnedRange {
+            root: root_key(&root),
+            exclusions: vec![],
+        };
+        let stats = Mutex::new(SupervisorStats::default());
+        let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(|_| {});
+        let (outcome, books) = compare(
+            &mut ListConnection::new(list_path),
+            &mut session,
+            &p,
+            &own,
+            &own,
+            CompareReason::OriginFinished(WalkOutcome::Complete),
+            &stores.writer,
+            &stores.io,
+            &AtomicBool::new(false),
+            &stats,
+            &progress,
+            &request,
+        );
+        observer.join().unwrap();
+        assert_eq!(outcome, FullScanOutcome::Complete);
+        assert_eq!(books, 1);
+        assert_eq!(stats.lock().unwrap().ingested_ok, 2);
+        assert!(progress.snapshot_eta().is_none());
     }
 
     #[test]

@@ -473,15 +473,15 @@ fn scan_with_io_and_captions(
             list_place: &params.root,
             gate: activity_gate,
             captions,
+            keep_existing_books: captions.is_none(),
+            observed_books: None,
             cancel: &params.cancel,
         },
         io,
         |c, d| {
             let count = c.len();
             result.to_ingest.extend(c);
-            if walk.failures == 0 {
-                result.to_delete.extend(d);
-            }
+            result.to_delete.extend(d);
             Ok::<_, String>(crate::ingest_worker::IngestStats {
                 ingested_ok: count,
                 ..Default::default()
@@ -560,7 +560,7 @@ pub(crate) fn read_directory(
         if cancel.load(Ordering::Relaxed) {
             return Ok(listing);
         }
-        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
+        if crate::file_list_eligibility::is_excluded(dir, &entry.path(), excluded_roots) {
             continue;
         }
         // ★ file_type() は entry がキャッシュしているので syscall なし
@@ -572,13 +572,6 @@ pub(crate) fn read_directory(
             }
         };
         let path = entry.path();
-
-        if folder_tree::is_apple_double(&path) {
-            continue;
-        }
-        if crate::books::path_is_under_any(&path, excluded_roots) {
-            continue;
-        }
 
         let entry_kind = match io.classify(&entry, &file_type) {
             Ok(kind) => kind,
@@ -653,6 +646,30 @@ pub(crate) fn candidate_from_metadata(
     has_possible_sidecar: bool,
     diag: &mut ScanDiag,
 ) -> (CandidateFile, Option<i64>) {
+    let sidecar = (kind == CandidateKind::Image)
+        .then(|| directory_sidecar_signature(path, has_possible_sidecar))
+        .flatten();
+    candidate_from_metadata_with_sidecar(path, kind, metadata, sidecar, diag)
+}
+
+/// The inventory already observed no paired sidecar. Reuse that observation
+/// while rereading the body; queued sidecar notices refresh the inventory.
+pub(crate) fn candidate_from_metadata_without_sidecar(
+    path: &Path,
+    kind: CandidateKind,
+    metadata: &std::fs::Metadata,
+    diag: &mut ScanDiag,
+) -> (CandidateFile, Option<i64>) {
+    candidate_from_metadata_with_sidecar(path, kind, metadata, None, diag)
+}
+
+fn candidate_from_metadata_with_sidecar(
+    path: &Path,
+    kind: CandidateKind,
+    metadata: &std::fs::Metadata,
+    sidecar: Option<crate::external_metadata::SidecarSig>,
+    diag: &mut ScanDiag,
+) -> (CandidateFile, Option<i64>) {
     let modified = metadata.modified();
     let body_mtime_ms =
         modified
@@ -676,7 +693,7 @@ pub(crate) fn candidate_from_metadata(
     // これでサイドカーの追加・編集・削除が FS/SQLite comparison で検出される (§14-3/§14-4)。
     // 候補の無いフォルダは 8.3 の別名になり得る <stem>.txt だけ stat する。
     let (diff_mtime, diff_size) = if kind == CandidateKind::Image {
-        match directory_sidecar_signature(path, has_possible_sidecar) {
+        match sidecar {
             Some(sig) => (mtime.max(sig.mtime), file_size + sig.fingerprint),
             None => (mtime, file_size),
         }
@@ -1053,8 +1070,8 @@ mod tests {
         .unwrap();
         assert_eq!(result.completeness, ObservationCompleteness::Incomplete);
         assert!(
-            result.to_delete.is_empty(),
-            "不完全観測では別の枝の不在行も削除しない"
+            result.to_delete == vec![absent.clone()],
+            "別の枝でも不在が確認できた行は削除する"
         );
         let ingests: std::collections::HashSet<_> = result
             .to_ingest
@@ -1077,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn read_dir_failure_suppresses_deletes_but_keeps_ingests() {
+    fn read_dir_failure_preserves_unreadable_rows_but_deletes_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::ReadDir)
                 .read_dir_errors,
@@ -1086,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_failure_suppresses_deletes_but_keeps_ingests() {
+    fn entry_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::Entry).entry_errors,
             1
@@ -1094,7 +1111,7 @@ mod tests {
     }
 
     #[test]
-    fn file_type_failure_suppresses_deletes_but_keeps_ingests() {
+    fn file_type_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::FileType)
                 .file_type_errors,
@@ -1103,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn classification_failure_suppresses_deletes_but_keeps_ingests() {
+    fn classification_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::Classification)
                 .classification_errors,
@@ -1112,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_failure_suppresses_deletes_but_keeps_ingests() {
+    fn metadata_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::Metadata)
                 .metadata_errors,
@@ -1121,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn depth_limit_suppresses_deletes_but_keeps_ingests() {
+    fn depth_limit_rechecks_existing_files_and_deletes_proven_absence() {
         let (tmp, db) = tmp_db();
         let fav = Uuid::new_v4();
         let root = tmp.path().join("deep");
@@ -1142,9 +1159,21 @@ mod tests {
         let result = scan_sync(fav, &root, &db);
         assert_eq!(result.diag.depth_limit_hits, 1);
         assert_eq!(result.completeness, ObservationCompleteness::Incomplete);
-        assert!(result.to_delete.is_empty());
-        assert_eq!(result.to_ingest.len(), 1);
-        assert_eq!(result.to_ingest[0].abs_path, root.join("new_image.jpg"));
+        assert_eq!(
+            result.to_delete,
+            vec![normalize_path(&root.join("gone_image.jpg"))]
+        );
+        let paths = result
+            .to_ingest
+            .iter()
+            .map(|c| c.abs_path.clone())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            paths,
+            [root.join("new_image.jpg"), deepest.join("hidden_image.jpg")]
+                .into_iter()
+                .collect()
+        );
     }
 
     #[test]
@@ -1349,7 +1378,23 @@ mod tests {
         db.upsert_meta_ok(&zip_key, fav, &root, IndexKind::Zip, 1, 1)
             .unwrap();
 
-        let r = scan_sync(fav, &root, &db);
+        let captions =
+            crate::ai_caption_db::CaptionDb::open_at(&tmp.path().join("captions.db")).unwrap();
+        let r = scan_with_captions(
+            ScanParams {
+                favorite_id: fav,
+                root: root.clone(),
+                excluded_roots: vec![],
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress: None,
+            },
+            &db,
+            &GlobalIoSemaphore::new(2),
+            IoPriority::Normal,
+            None,
+            Some(&captions),
+        )
+        .unwrap();
         assert_eq!(r.total_scanned, 0, "ZIP は候補にならない");
         assert!(r.to_ingest.is_empty());
         assert_eq!(

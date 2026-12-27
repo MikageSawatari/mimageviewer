@@ -53,7 +53,7 @@ const WATCH_HEALTH_POLL: Duration = Duration::from_secs(1);
 #[cfg(test)]
 thread_local! {
     static FULL_SCAN_GATE: std::cell::RefCell<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>> = const { std::cell::RefCell::new(None) };
-    static FULL_SCAN_AFTER_APPLY_GATE: std::cell::RefCell<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static FULL_SCAN_AFTER_APPLY_GATE: std::cell::RefCell<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>> = const { std::cell::RefCell::new(None) };
     static FTS_SCAN_EXTENSIONS_OVERRIDE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
     static CAPTION_REFLECTION_AFTER_REOPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
@@ -414,63 +414,78 @@ fn supervisor_loop(
         similar_notifier,
     };
     let config = test_configuration(&params);
-    let stores = crate::metadata_reconfiguration::Stores {
-        derived_text_epoch: params.derived_text_epoch.clone(),
-        derived_text_paths: params.derived_text_paths.clone(),
-        meta: meta_db.clone(),
-        fts: fts.clone(),
-        writer: writer.clone(),
-        reporter: crate::fts_integrity::FailureReporter::new(meta_db.clone()),
-        io: io_sem.clone(),
-        gate: activity_gate.clone(),
-        similar: params.similar_notifier.clone(),
-    };
-    let router = crate::file_list_runtime::Router::default();
-    let (feed_tx, feed_rx) = crossbeam_channel::unbounded();
-    let mut owner = crate::file_list_runtime::Owner::prepare_group_with_source(
-        &config,
-        std::collections::HashMap::from([(favorite_id, feed_tx.clone())]),
-        &stores,
-        false,
-        router.clone(),
-        None,
-        None,
-    )
-    .unwrap();
+    use crate::file_list_supervisor::{Command, ListPlan, PlaceConfig, Startup};
+    let places = crate::file_list_runtime::plan(&config);
     let path = params
         .derived_text_paths
         .path(crate::derived_text::DerivedTextKind::Caption)
         .parent()
         .unwrap()
         .join("file_list.db");
-    owner.start();
-    let request = router.callback();
+    let list = crate::file_list_db::FileListDb::open_at(&path).unwrap();
+    let (feed_tx, feed_rx) = crossbeam_channel::unbounded();
+    let lists = places
+        .list
+        .iter()
+        .map(|p| ListPlan {
+            place: p.clone(),
+            roots: places
+                .walks
+                .iter()
+                .filter(|w| w.place == p.root)
+                .cloned()
+                .collect(),
+            fingerprint: "test".into(),
+        })
+        .collect();
+    let wait_gate = activity_gate.clone();
+    let control = crate::file_list_supervisor::spawn_with_notifications(
+        path.clone(),
+        PlaceConfig {
+            watch: places.watches[0].clone(),
+            lists,
+            common_excluded: params.excluded_roots.clone(),
+            startup: if params.skip_initial_scan {
+                Startup::SkipMatching
+            } else {
+                Startup::Check
+            },
+        },
+        crate::file_list_runtime::single_test_sink(&config, feed_tx.clone()),
+        io_sem.clone(),
+        move || wait_gate.is_paused() || !wait_gate.is_idle(),
+        change_rx,
+    )
+    .unwrap();
+    assert!(control.wait_registered(|| cancel.load(Ordering::SeqCst)));
+    crate::file_list_migration::migrate(
+        &list,
+        &meta_db.database_path().unwrap(),
+        &places,
+        &config.ownership,
+        &fts_scan_extensions(),
+        |_| "test".into(),
+    )
+    .unwrap();
+    control.commands.send(Command::Start).unwrap();
+    let commands = control.commands.clone();
+    let request_commands = commands.clone();
+    let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(move |c| {
+        let _ = request_commands.send(c);
+    });
     let bridge_cancel = cancel.clone();
     let bridge_root = params.favorite_root.clone();
     let bridge = std::thread::spawn(move || {
-        while !bridge_cancel.load(Ordering::Relaxed) {
-            if let Ok(command) = cmd_rx.try_recv() {
-                match command {
-                    SupervisorCommand::Stop => {
-                        let _ = feed_tx.send(crate::index_list_feed::Event::Stop);
-                        break;
-                    }
-                    _ => router.request(crate::file_list_supervisor::Command::Walk(
-                        bridge_root.clone(),
-                    )),
+        while !bridge_cancel.load(Ordering::SeqCst) {
+            match cmd_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(SupervisorCommand::Stop) => {
+                    let _ = feed_tx.send(crate::index_list_feed::Event::Stop);
+                    break;
                 }
-            }
-
-            if let Ok(c) = change_rx.recv_timeout(Duration::from_millis(20)) {
-                if c.path.to_string_lossy() == OVERFLOW_MARKER_PATH {
-                    router.request(crate::file_list_supervisor::Command::Full);
-                    let _ = feed_tx.send(crate::index_list_feed::Event::Overflow);
-                } else {
-                    let _ = feed_tx.send(crate::index_list_feed::Event::Change {
-                        path: c.path,
-                        kind: c.kind,
-                    });
+                Ok(_) => {
+                    let _ = commands.send(Command::Walk(bridge_root.clone()));
                 }
+                Err(_) => {}
             }
         }
     });
@@ -488,9 +503,9 @@ fn supervisor_loop(
         progress,
         feed_rx,
     );
-    cancel.store(true, Ordering::Relaxed);
-    owner.signal_stop();
-    let _ = owner.join_until(Instant::now() + Duration::from_secs(4));
+    cancel.store(true, Ordering::SeqCst);
+    control.signal_stop();
+    assert!(control.join_until(Instant::now() + Duration::from_secs(4)));
     let _ = bridge.join();
 }
 
@@ -646,7 +661,6 @@ fn run_initial_scan(
     stats: &Mutex<SupervisorStats>,
     progress: &ProgressReporter,
 ) {
-    session.reopen_derived_text_connections();
     run_initial_scan_inner(
         favorite_id,
         favorite_root,
@@ -654,19 +668,36 @@ fn run_initial_scan(
         writer,
         io_sem,
         excluded_roots,
-        Arc::clone(&cancel),
+        cancel,
         stats,
         progress,
     );
-    reflect_derived_text(
-        session,
-        writer,
-        io_sem,
-        excluded_roots,
-        &cancel,
-        stats,
-        progress,
-    );
+}
+
+#[cfg(test)]
+pub(crate) fn test_before_compare() {
+    FULL_SCAN_GATE.with(|gate| {
+        if let Some((started, release)) = gate.borrow_mut().take() {
+            let _ = started.send(());
+            let _ = release.recv();
+        }
+    });
+}
+#[cfg(test)]
+pub(crate) fn set_after_compare_hook_for_test(
+    ready: std::sync::mpsc::Sender<()>,
+    wait: std::sync::mpsc::Receiver<()>,
+) {
+    FULL_SCAN_AFTER_APPLY_GATE.with(|gate| *gate.borrow_mut() = Some((ready, wait)));
+}
+#[cfg(test)]
+pub(crate) fn test_after_compare_apply() {
+    FULL_SCAN_AFTER_APPLY_GATE.with(|gate| {
+        if let Some((started, release)) = gate.borrow_mut().take() {
+            let _ = started.send(());
+            let _ = release.recv();
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -674,7 +705,7 @@ fn run_initial_scan(
 fn run_initial_scan_inner(
     favorite_id: Uuid,
     favorite_root: &std::path::Path,
-    session: &IngestSession,
+    session: &mut IngestSession,
     writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher,
     io_sem: &GlobalIoSemaphore,
     excluded_roots: &[PathBuf],
@@ -682,205 +713,91 @@ fn run_initial_scan_inner(
     stats: &Mutex<SupervisorStats>,
     progress: &ProgressReporter,
 ) {
+    use crate::file_list_supervisor::{
+        Command, ListPlan, PlaceConfig, PlaceEvent, PlaceSink, Startup,
+    };
     if cancel.load(Ordering::SeqCst) {
         stats.lock().unwrap().last_full_outcome = Some(FullScanOutcome::Stopped);
         return;
     }
-    // Every early write/observation error remains Failed; only complete paths publish success.
-    stats.lock().unwrap().last_full_outcome = Some(FullScanOutcome::Failed);
-    let fingerprint = fts_scan_fingerprint(
-        favorite_root,
+    let params = SupervisorParams {
         favorite_id,
-        excluded_roots,
-        &fts_scan_extensions(),
-    );
-    // 初回・手動・overflow・watch回復の全 Full で、別指紋の行変更より前に失効を確定する。
-    if let Err(error) = session.meta_db.prepare_full_scan(
-        &crate::metadata_ownership::root_key(favorite_root),
-        &fingerprint,
-    ) {
-        writer.report_failure(&format!("indexer[{favorite_id}] prepare_full_scan"), &error);
-        crate::logger::log(format!(
-            "indexer[{favorite_id}]: scan marker invalidation failed: {error}"
-        ));
-        return;
+        favorite_root: favorite_root.to_path_buf(),
+        excluded_roots: excluded_roots.to_vec(),
+        enable_metadata_index: true,
+        skip_initial_scan: false,
+        derived_text_epoch: Arc::new(AtomicU64::new(0)),
+        derived_text_paths: session.derived_text_paths.clone(),
+        similar_notifier: None,
+    };
+    let config = test_configuration(&params);
+    let places = crate::file_list_runtime::plan(&config);
+    let path = session
+        .meta_db
+        .database_path()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("file_list.db");
+    crate::file_list_db::FileListDb::open_at(&path).unwrap();
+    let (feed, events) = crossbeam_channel::unbounded();
+    struct OneShot<S> {
+        inner: S,
+        feed: Sender<crate::index_list_feed::Event>,
     }
-    // 所要時間計測: walker + ingest を含むフル scan の時間を拾う
-    // (初期スキャンは supervisor 起動後 1 度のみ "initial"、以降の FullRescan /
-    //  watcher overflow は last_scan_duration_ms のみ更新する)。
-    let is_initial = !stats.lock().unwrap().initial_scan_done;
-    let scan_kind = if is_initial { "initial" } else { "rescan" };
-    let t_start = Instant::now();
-
-    // UI 向けに「アクティブスキャン中」フラグを立てる (snapshot 時に ⏳ 表示)。
-    // walker / ingest の早期 return 経路でも確実に false に戻すため RAII ガードで管理。
-    // 旧実装は walker scan エラー / ingest apply エラーで return すると in_full_scan=true
-    // のまま放置され、UI に「⏳ スキャン中」が居残るバグがあった。
-    stats.lock().unwrap().in_full_scan = true;
-    struct InFullScanGuard<'a>(&'a Mutex<SupervisorStats>);
-    impl Drop for InFullScanGuard<'_> {
-        fn drop(&mut self) {
-            if let Ok(mut s) = self.0.lock() {
-                s.in_full_scan = false;
+    impl<S: PlaceSink> PlaceSink for OneShot<S> {
+        fn event(&mut self, event: PlaceEvent) {
+            let finished = matches!(&event,PlaceEvent::RangeFinished {origins,..} if origins.iter().all(|o|o.outcome.is_some()))
+                || matches!(&event, PlaceEvent::WriteFailed { .. });
+            self.inner.event(event);
+            if finished {
+                let _ = self.feed.send(crate::index_list_feed::Event::Stop);
             }
         }
     }
-    let _scan_guard = InFullScanGuard(stats);
-    #[cfg(test)]
-    FULL_SCAN_GATE.with(|gate| {
-        if let Some((started, release)) = gate.borrow_mut().take() {
-            let _ = started.send(());
-            let _ = release.recv();
-        }
-    });
-
-    crate::logger::log(format!(
-        "indexer[{favorite_id}]: {scan_kind} scan starting (walker phase)"
-    ));
-
-    // walker にも supervisor と同じ Arc<AtomicBool> を渡す (Codex 6 回目指摘 #4)。
-    // 旧実装は `Arc::new(AtomicBool::new(cancel.load()))` でスナップショットを渡しており、
-    // 長時間 walk 中に SupervisorHandle::drop() が cancel を立てても伝わらなかった。
-    let t_walk = Instant::now();
-    let scan = match search_walker::scan_with_captions(
-        ScanParams {
-            favorite_id,
-            root: favorite_root.to_path_buf(),
-            excluded_roots: excluded_roots.to_vec(),
-            cancel: Arc::clone(&cancel),
-            progress: Some(progress.clone()),
+    let sink = OneShot {
+        inner: crate::file_list_runtime::single_test_sink(&config, feed.clone()),
+        feed,
+    };
+    let lists = places
+        .list
+        .iter()
+        .map(|p| ListPlan {
+            place: p.clone(),
+            roots: places
+                .walks
+                .iter()
+                .filter(|w| w.place == p.root)
+                .cloned()
+                .collect(),
+            fingerprint: "helper".into(),
+        })
+        .collect();
+    let control = crate::file_list_supervisor::spawn(
+        path.clone(),
+        PlaceConfig {
+            watch: places.watches[0].clone(),
+            lists,
+            common_excluded: excluded_roots.to_vec(),
+            startup: Startup::Check,
         },
-        session.meta_db,
-        io_sem,
-        IoPriority::Low,
-        session.activity_gate,
-        session.caption_db(),
-    ) {
-        Ok(r) => r,
-        Err(e) => {
-            match &e {
-                crate::search_walker::ScanError::Cancelled => {
-                    stats.lock().unwrap().last_full_outcome = Some(FullScanOutcome::Stopped);
-                }
-                crate::search_walker::ScanError::Metadata(error) => {
-                    writer.report_failure(
-                        &format!("indexer[{favorite_id}] walker metadata read"),
-                        error,
-                    );
-                    crate::logger::log(format!("indexer[{favorite_id}]: walker scan failed: {e}"));
-                }
-            }
-            return;
-        }
-    };
-    if cancel.load(Ordering::SeqCst) {
-        stats.lock().unwrap().last_full_outcome = Some(FullScanOutcome::Stopped);
-        return;
-    }
-    let walk_ms = t_walk.elapsed().as_millis() as u64;
-    let total_scanned = scan.total_scanned;
-    let diag = scan.diag;
-    let completeness = scan.completeness;
-    let ingest_n = scan.to_ingest.len();
-    let delete_n = scan.to_delete.len();
-    crate::logger::log(format!(
-        "indexer[{favorite_id}]: walker done in {walk_ms} ms \
-         (scanned={total_scanned}, to_ingest={ingest_n}, to_delete={delete_n}, \
-          observation={completeness:?})"
-    ));
-
-    // ingest フェーズでのみ共有 writer を lock する。walker は lock 不要なので、
-    // 複数お気に入りの walk は並列で走る。ingest だけ直列化される。
-    // UI 透明性: lock 待機中は progress を「取込待ち」に更新して、ユーザーから見て
-    // 「動いていない?」と誤解されないようにする。
-    progress.set(format!(
-        "取込待ち (他のインデクサが writer を使用中)... 候補 {ingest_n} 件"
-    ));
-    crate::logger::log(format!(
-        "indexer[{favorite_id}]: acquiring writer for ingest..."
-    ));
-    let t_ingest = Instant::now();
-    // session.apply は writer を所有する dispatcher へ bounded sub-batch を送る
-    // (docs/async-architecture.md §5.5)。タグ書き込み worker は tags.db だけを更新し、
-    // この writer を共有しない。
-    let ingest_stats = match session.apply(
-        scan.to_ingest,
-        scan.to_delete,
-        writer,
-        io_sem,
-        IoPriority::Low,
-        &cancel,
-        Some(progress),
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            crate::logger::log(format!("indexer[{favorite_id}]: ingest apply failed: {e}"));
-            return;
-        }
-    };
-    let ingest_ms = t_ingest.elapsed().as_millis() as u64;
-    #[cfg(test)]
-    FULL_SCAN_AFTER_APPLY_GATE.with(|gate| {
-        if let Some((started, release)) = gate.borrow_mut().take() {
-            let _ = started.send(());
-            let _ = release.recv();
-        }
+        sink,
+        Arc::new(GlobalIoSemaphore::new(1)),
+        || false,
+    )
+    .unwrap();
+    control.commands.send(Command::Start).unwrap();
+    let commands = control.commands.clone();
+    let request: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(move |c| {
+        let _ = commands.send(c);
     });
-    let dur_ms = t_start.elapsed().as_millis() as u64;
-    crate::logger::log(format!(
-        "indexer[{favorite_id}]: {scan_kind} scan done in {dur_ms} ms \
-         (walker={walk_ms}ms, ingest={ingest_ms}ms, scanned={total_scanned}, \
-          ingest_ok={}, ingest_failed={}, deleted={}, \
-          read_dir_err={}, entry_err={}, file_type_err={}, classification_err={}, \
-          metadata_err={}, depth_hits={}, observation={completeness:?})",
-        ingest_stats.ingested_ok,
-        ingest_stats.ingested_failed,
-        ingest_stats.deleted,
-        diag.read_dir_errors,
-        diag.entry_errors,
-        diag.file_type_errors,
-        diag.classification_errors,
-        diag.metadata_errors,
-        diag.depth_limit_hits,
-    ));
-    update_stats(stats, &ingest_stats);
-    let mut outcome = if ingest_stats.cancelled || cancel.load(Ordering::SeqCst) {
-        FullScanOutcome::Stopped
-    } else if ingest_stats.ingested_failed > 0 {
-        FullScanOutcome::Failed
-    } else if completeness == crate::search_walker::ObservationCompleteness::Complete {
-        FullScanOutcome::Complete
-    } else {
-        FullScanOutcome::Incomplete
-    };
-    if outcome == FullScanOutcome::Complete {
-        if let Err(e) = session.meta_db.mark_scanned_once(
-            &crate::metadata_ownership::root_key(favorite_root),
-            &fingerprint,
-        ) {
-            writer.report_failure(&format!("indexer[{favorite_id}] mark_scanned_once"), &e);
-            outcome = FullScanOutcome::Failed;
-            crate::logger::log(format!(
-                "indexer[{favorite_id}]: scanned_once write failed: {e}"
-            ));
-        }
-    }
-    {
-        let mut s = stats.lock().unwrap();
-        s.last_full_outcome = Some(outcome);
-        s.last_scan_duration_ms = Some(dur_ms);
-        s.last_scan_total_scanned = total_scanned;
-        s.last_scan_diag = diag;
-        if is_initial {
-            s.initial_scan_duration_ms = Some(dur_ms);
-            s.initial_metadata_bytes_read = ingest_stats.metadata_bytes_read;
-            s.initial_metadata_files_read = ingest_stats.metadata_files_read;
-        }
-        // in_full_scan のクリアは関数末尾の InFullScanGuard::drop で行う。
-    }
+    crate::index_list_feed::run_session(
+        &params, session, writer, io_sem, path, &request, &cancel, stats, progress, events,
+    );
+    control.signal_stop();
+    assert!(control.join_until(Instant::now() + Duration::from_secs(4)));
 }
 
-/// 入力: 正規化 root、自分の UUID、入れ子を含む除外 root、INDEX_VERSION、
 /// 走査対象拡張子集合 (Susie 申告分を含む)。順番・重複・ASCII 大文字小文字は同一視する。
 pub(crate) fn fts_scan_fingerprint(
     root: &std::path::Path,
@@ -965,9 +882,6 @@ pub(crate) fn apply_single_change(
     if cancel.load(Ordering::SeqCst) {
         return;
     }
-    if crate::books::path_is_under_any(&path, excluded_roots) {
-        return;
-    }
     // watcher から来るのは abs path。walker と同じ正規化で key を作る。
     let key = crate::search_index_db::normalize_path(&path);
     // Share across sibling images of this event; the next event observes renames afresh.
@@ -991,6 +905,7 @@ pub(crate) fn apply_single_change(
             stats,
             progress,
             &path,
+            excluded_roots,
             &mut path_casing,
         );
         let is_indexed_book = match session.meta_db.get(&key) {
@@ -1063,6 +978,7 @@ fn reingest_images_for_sidecar(
     stats: &Mutex<SupervisorStats>,
     progress: &ProgressReporter,
     sidecar_path: &std::path::Path,
+    excluded_roots: &[PathBuf],
     path_casing: &mut crate::path_key::ExistingPathCasingCache,
 ) {
     for img in crate::external_metadata::images_for_sidecar(sidecar_path) {
@@ -1071,9 +987,11 @@ fn reingest_images_for_sidecar(
         }
         let key = crate::search_index_db::normalize_path(&img);
         let candidate = match build_candidate_from_path_with_cache(
+            &session.list_place,
             &img,
             key,
             session.caption_db(),
+            excluded_roots,
             path_casing,
         ) {
             Ok(candidate) => candidate,
@@ -1110,24 +1028,30 @@ fn build_candidate_from_path(
     captions: Option<&crate::ai_caption_db::CaptionDb>,
 ) -> rusqlite::Result<Option<CandidateFile>> {
     build_candidate_from_path_with_cache(
+        abs_path.parent().unwrap_or(abs_path),
         abs_path,
         key,
         captions,
+        &[],
         &mut crate::path_key::ExistingPathCasingCache::default(),
     )
 }
 
 fn build_candidate_from_path_with_cache(
+    place: &std::path::Path,
     abs_path: &std::path::Path,
     key: String,
     captions: Option<&crate::ai_caption_db::CaptionDb>,
+    excluded: &[PathBuf],
     path_casing: &mut crate::path_key::ExistingPathCasingCache,
 ) -> rusqlite::Result<Option<CandidateFile>> {
     Ok(
-        match crate::index_candidate::observe_candidate(
+        match crate::index_candidate::observe_candidate_in_place(
+            place,
             abs_path,
             key,
             captions,
+            excluded,
             path_casing,
             &crate::search_walker::FsWalkerIo,
         )? {
@@ -2855,7 +2779,7 @@ mod tests {
         }
         let removed = scan();
         assert!(removed.to_ingest.is_empty());
-        assert!(removed.to_delete.is_empty());
+        assert_eq!(removed.to_delete.len(), books.len());
         reflect_derived_text(
             &mut session,
             &writer,
@@ -3208,13 +3132,19 @@ mod tests {
         let key = crate::search_index_db::normalize_path(&root.join("one.jpg"));
         let path = tmp.path().join("ai_caption.db");
         put_caption(&path, &key, "startup-pending");
+        let id = Uuid::new_v4();
+        meta.mark_scanned_once(
+            &crate::metadata_ownership::root_key(&root),
+            &fts_scan_fingerprint(&root, id, &[], &fts_scan_extensions()),
+        )
+        .unwrap();
         let handle = spawn(
             SupervisorParams {
                 derived_text_epoch: Arc::new(AtomicU64::new(0)),
                 derived_text_paths: crate::derived_text::DerivedTextPaths::with_caption_path(
                     path.clone(),
                 ),
-                favorite_id: Uuid::new_v4(),
+                favorite_id: id,
                 favorite_root: root,
                 excluded_roots: vec![],
                 enable_metadata_index: true,

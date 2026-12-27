@@ -137,6 +137,7 @@ pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
 pub(crate) mod file_list_db;
+pub(crate) mod file_list_eligibility;
 pub(crate) mod file_list_migration;
 pub(crate) mod file_list_observation;
 pub(crate) mod file_list_places;

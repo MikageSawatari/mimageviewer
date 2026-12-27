@@ -25,6 +25,7 @@ pub(crate) fn book_kind(path: &Path, metadata: &std::fs::Metadata) -> Option<Boo
         None
     }
 }
+#[cfg(test)]
 pub(crate) fn observe_candidate(
     path: &Path,
     key: String,
@@ -32,7 +33,42 @@ pub(crate) fn observe_candidate(
     cache: &mut ExistingPathCasingCache,
     io: &impl WalkerIo,
 ) -> rusqlite::Result<CandidateObservation> {
-    if crate::folder_tree::is_apple_double(path) {
+    observe_candidate_in_place(
+        path.parent().unwrap_or(path),
+        path,
+        key,
+        captions,
+        &[],
+        cache,
+        io,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn observe_candidate_in_place(
+    place: &Path,
+    path: &Path,
+    key: String,
+    captions: Option<&CaptionDb>,
+    excluded: &[PathBuf],
+    cache: &mut ExistingPathCasingCache,
+    io: &impl WalkerIo,
+) -> rusqlite::Result<CandidateObservation> {
+    observe_candidate_with_sidecar_hint(place, path, key, captions, excluded, cache, io, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn observe_candidate_with_sidecar_hint(
+    place: &Path,
+    path: &Path,
+    key: String,
+    captions: Option<&CaptionDb>,
+    excluded: &[PathBuf],
+    cache: &mut ExistingPathCasingCache,
+    io: &impl WalkerIo,
+    has_possible_sidecar: bool,
+) -> rusqlite::Result<CandidateObservation> {
+    if crate::file_list_eligibility::is_excluded(place, path, excluded) {
         return Ok(CandidateObservation::Excluded);
     }
     let restored = cache.restore(path);
@@ -62,16 +98,22 @@ pub(crate) fn observe_candidate(
         };
         kind
     };
-    if book.is_none() && crate::folder_tree::is_apple_double(path) {
-        return Ok(CandidateObservation::Excluded);
-    }
-    let (mut candidate, ms) = search_walker::candidate_from_metadata(
-        path,
-        kind,
-        &metadata,
-        true,
-        &mut search_walker::ScanDiag::default(),
-    );
+    let (mut candidate, ms) = if has_possible_sidecar {
+        search_walker::candidate_from_metadata(
+            path,
+            kind,
+            &metadata,
+            true,
+            &mut search_walker::ScanDiag::default(),
+        )
+    } else {
+        search_walker::candidate_from_metadata_without_sidecar(
+            path,
+            kind,
+            &metadata,
+            &mut search_walker::ScanDiag::default(),
+        )
+    };
     if ms.is_none() {
         return Ok(CandidateObservation::Uncertain);
     }
@@ -133,17 +175,19 @@ pub(crate) fn before_delete(
         Presence::Uncertain => return Ok(DeleteDecision::Uncertain),
         Presence::Present => {}
     }
-    if crate::books::path_is_under_any(path, excluded) {
+    if crate::file_list_eligibility::is_excluded(place, path, excluded) {
         return Ok(DeleteDecision::Delete);
     }
     if keep_existing_book {
         return Ok(DeleteDecision::Keep);
     }
-    Ok(match observe_candidate(path, key, captions, cache, io)? {
-        CandidateObservation::Eligible(c) => DeleteDecision::Ingest(c),
-        CandidateObservation::Excluded => DeleteDecision::Delete,
-        CandidateObservation::Uncertain => DeleteDecision::Uncertain,
-    })
+    Ok(
+        match observe_candidate_in_place(place, path, key, captions, excluded, cache, io)? {
+            CandidateObservation::Eligible(c) => DeleteDecision::Ingest(c),
+            CandidateObservation::Excluded => DeleteDecision::Delete,
+            CandidateObservation::Uncertain => DeleteDecision::Uncertain,
+        },
+    )
 }
 
 pub(crate) struct ReflectionBatch {
@@ -234,6 +278,89 @@ pub(crate) mod tests {
             io,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn internal_ancestors_are_excluded_in_candidates_deletion_and_reflection() {
+        let t = tempfile::tempdir().unwrap();
+        let place = t.path().join("._outside/photos");
+        for child in ["._inside/a.jpg", "mimageviewer.meta.miv/a.jpg"] {
+            let path = place.join(child);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"image").unwrap();
+            let key = crate::search_index_db::normalize_path(&path);
+            assert!(matches!(
+                observe_candidate_in_place(
+                    &place,
+                    &path,
+                    key.clone(),
+                    None,
+                    &[],
+                    &mut ExistingPathCasingCache::default(),
+                    &FsWalkerIo
+                )
+                .unwrap(),
+                CandidateObservation::Excluded
+            ));
+            assert!(matches!(
+                before_delete(
+                    &place,
+                    &path,
+                    key.clone(),
+                    true,
+                    None,
+                    &[],
+                    &mut ExistingPathCasingCache::default(),
+                    &FsWalkerIo
+                )
+                .unwrap(),
+                DeleteDecision::Delete
+            ));
+            let batch = reflection_batch_with_gate(
+                &[(key.clone(), 1, false)],
+                &place,
+                None,
+                &[],
+                &mut ExistingPathCasingCache::default(),
+                &FsWalkerIo,
+                &std::sync::atomic::AtomicBool::new(false),
+                None,
+            )
+            .unwrap();
+            assert_eq!(batch.delete, vec![key]);
+        }
+        let allowed = place.join("a.jpg");
+        std::fs::write(&allowed, b"image").unwrap();
+        assert!(matches!(
+            decide(&place, &allowed, &FsWalkerIo),
+            DeleteDecision::Ingest(_)
+        ));
+    }
+
+    #[test]
+    fn confirmed_no_sidecar_observation_does_not_repeat_short_name_probes() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("IMG_0001.jpg");
+        std::fs::write(&path, b"image").unwrap();
+        let (candidate, probes) = crate::external_metadata::count_sidecar_probes(|| {
+            observe_candidate_with_sidecar_hint(
+                t.path(),
+                &path,
+                crate::search_index_db::normalize_path(&path),
+                None,
+                &[],
+                &mut ExistingPathCasingCache::default(),
+                &FsWalkerIo,
+                false,
+            )
+            .unwrap()
+        });
+        assert_eq!(probes, 0);
+        let CandidateObservation::Eligible(c) = candidate else {
+            panic!("image")
+        };
+        assert_eq!(c.diff_size, c.file_size);
+        assert_eq!(c.diff_mtime, c.mtime);
     }
 
     #[test]

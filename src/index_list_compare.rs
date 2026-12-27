@@ -11,7 +11,7 @@ use crate::{
     search_walker::{CandidateFile, WalkerIo},
 };
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -61,6 +61,8 @@ pub(crate) struct CompareResult {
     pub total_reread: usize,
     pub reread: usize,
     pub failed: usize,
+    /// The apply transaction itself failed; unlike an individual bad file, stop submissions.
+    pub apply_failed: bool,
     pub deleted: usize,
     pub skipped: usize,
     pub recheck_paths: BTreeSet<PathBuf>,
@@ -74,6 +76,8 @@ pub(crate) struct CompareScope<'a> {
     pub list_place: &'a Path,
     pub gate: Option<&'a crate::activity_gate::ActivityGate>,
     pub captions: Option<&'a CaptionDb>,
+    pub keep_existing_books: bool,
+    pub observed_books: Option<&'a HashSet<String>>,
     pub cancel: &'a AtomicBool,
 }
 
@@ -99,7 +103,22 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
     mut apply: impl FnMut(Vec<CandidateFile>, Vec<String>) -> Result<IngestStats, E>,
 ) -> rusqlite::Result<CompareResult> {
     let mut result = CompareResult::default();
-    let Some(range) = intersection(scope.owned, scope.changed) else {
+    let empty_owned = !scope.owned.contains(&scope.owned.root);
+    let physical = OwnedRange {
+        root: scope.owned.root.clone(),
+        exclusions: vec![],
+    };
+    let Some(range) = intersection(
+        if empty_owned { &physical } else { scope.owned },
+        if empty_owned {
+            &OwnedRange {
+                root: scope.changed.root.clone(),
+                exclusions: vec![],
+            }
+        } else {
+            scope.changed
+        },
+    ) else {
         return Ok(result);
     };
     if scope.cancel.load(Ordering::Relaxed) {
@@ -112,8 +131,9 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
         .into_iter()
         .map(|r| (r.path.clone(), r))
         .collect();
+    let inventory_range = if empty_owned { scope.owned } else { &range };
     // Keep the metadata map intact during the count; buffer no inventory rows.
-    list.visit_range_until(&range, |stamp| {
+    list.visit_range_until(inventory_range, |stamp| {
         if scope.cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
             return ControlFlow::Break(());
@@ -139,7 +159,7 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
     let mut batch = Vec::with_capacity(BATCH);
     let mut error = None;
     let mut running = true;
-    list.visit_range_until(&range, |stamp| {
+    list.visit_range_until(inventory_range, |stamp| {
         if scope.cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
             return ControlFlow::Break(());
@@ -184,6 +204,14 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
     let mut cache = ExistingPathCasingCache::default();
     if running && !result.cancelled {
         for (key, row) in remaining {
+            if matches!(row.kind, IndexKind::Zip | IndexKind::Folder)
+                && scope
+                    .observed_books
+                    .is_some_and(|books| books.contains(&key))
+            {
+                continue;
+            }
+
             if scope.cancel.load(Ordering::Relaxed) {
                 result.cancelled = true;
                 break;
@@ -193,7 +221,7 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                 scope.list_place,
                 &actual,
                 key.clone(),
-                matches!(row.kind, IndexKind::Zip | IndexKind::Folder),
+                scope.keep_existing_books && matches!(row.kind, IndexKind::Zip | IndexKind::Folder),
                 scope.captions,
                 &excluded,
                 &mut cache,
@@ -271,8 +299,8 @@ fn reread<E: std::fmt::Display>(
             result.cancelled = true;
             return Ok(false);
         }
-        let actual = list
-            .real_path(&stamp.path)?
+        let (spelling, has_sidecar) = list.observation_hint(&stamp.path)?;
+        let actual = spelling
             .map(PathBuf::from)
             .unwrap_or_else(|| io_path(scope.favorite_root, &stamp.path));
         let observed =
@@ -284,12 +312,20 @@ fn reread<E: std::fmt::Display>(
             result.recheck_paths.insert(actual.clone());
             continue;
         }
-        match index_candidate::observe_candidate(
+        match index_candidate::observe_candidate_with_sidecar_hint(
+            scope.list_place,
             &actual,
             stamp.path.clone(),
             scope.captions,
+            &scope
+                .owned
+                .exclusions
+                .iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>(),
             &mut cache,
             io,
+            has_sidecar,
         )? {
             CandidateObservation::Eligible(c) => {
                 if c.kind.index_kind() != stamp.kind
@@ -341,6 +377,7 @@ fn submit<E: std::fmt::Display>(
         Err(e) => {
             crate::logger::log(format!("index list comparison apply: {e}"));
             result.failed += count;
+            result.apply_failed = true;
             false
         }
     }
@@ -414,8 +451,50 @@ mod tests {
             list_place: root,
             gate: None,
             captions: None,
+            keep_existing_books: true,
+            observed_books: None,
             cancel,
         }
+    }
+    #[test]
+    fn fully_excluded_owner_compares_residual_rows_even_when_inventory_still_contains_them() {
+        let (_t, root, list, meta) = fixture();
+        let path = root.join("old.jpg");
+        let c = listed(&list, &path);
+        meta.upsert_meta_ok(
+            &c.key,
+            uuid::Uuid::from_u128(1),
+            &root,
+            c.kind.index_kind(),
+            c.diff_mtime,
+            c.diff_size,
+        )
+        .unwrap();
+        let own = OwnedRange {
+            root: root_key(&root),
+            exclusions: vec![root_key(&root)],
+        };
+        let cancel = AtomicBool::new(false);
+        let io = crate::file_list_scan::tests::CountingIo::default();
+        let result = compare(
+            &list,
+            &meta,
+            context(&own, &own, &root, &cancel),
+            &io,
+            |c, d| {
+                assert!(c.is_empty());
+                assert_eq!(d, vec![crate::search_index_db::normalize_path(&path)]);
+                meta.delete_paths(&d).unwrap();
+                Ok::<_, String>(IngestStats {
+                    deleted: d.len(),
+                    ..Default::default()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(result.deleted, 1);
+        assert!(meta.get(&c.key).unwrap().is_none());
+        assert!(io.reads.borrow().is_empty());
     }
     #[test]
     fn legacy_conditions_include_status_kind_owner_root_and_both_signature_values() {

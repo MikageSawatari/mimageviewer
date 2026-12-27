@@ -217,14 +217,12 @@ impl FileListDb {
             rows
         })
     }
-    /// A candidate batch can resolve stored spelling in the active visit snapshot
-    /// without opening a nested transaction or adding columns to ListStamp.
-    pub(crate) fn real_path(&self, key: &str) -> rusqlite::Result<Option<String>> {
+    /// Reuse the traversal's sidecar observation when rebuilding its candidate.
+    /// Migrated rows have unknown body values and retain conservative probing.
+    pub(crate) fn observation_hint(&self, key: &str) -> rusqlite::Result<(Option<String>, bool)> {
         let (folder, name) = split_key(key)?;
-        self.conn
-            .prepare_cached("SELECT CASE WHEN f.real_path IS NOT NULL AND l.real_name IS NOT NULL THEN f.real_path || '/' || l.real_name END FROM folders f JOIN list_files l ON l.folder_id=f.id WHERE f.path=?1 AND l.name=?2")?
-            .query_row(params![folder,name], |r| r.get::<_, Option<String>>(0))
-            .optional().map(Option::flatten)
+        self.conn.prepare_cached("SELECT CASE WHEN f.real_path IS NOT NULL AND l.real_name IS NOT NULL THEN f.real_path || '/' || l.real_name END, CASE WHEN l.body_size IS NOT NULL AND l.body_mtime_ms IS NOT NULL AND l.sig_size=l.body_size AND l.sig_mtime=l.body_mtime_ms/1000 THEN 0 ELSE 1 END FROM folders f JOIN list_files l ON l.folder_id=f.id WHERE f.path=?1 AND l.name=?2")?
+            .query_row(params![folder,name],|r|Ok((r.get(0)?,r.get(1)?))).optional().map(|v|v.unwrap_or((None,true)))
     }
 
     pub(crate) fn contains_file(&self, key: &str) -> rusqlite::Result<bool> {

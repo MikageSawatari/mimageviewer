@@ -637,7 +637,6 @@ impl FtsMetaDb {
 
     /// 別指紋の Full は旧索引を書き換える前に完走印を失効させる。
     /// 同一指紋の Full の取消・失敗は、以前の完走印を保持する。
-    #[cfg(test)]
     pub(crate) fn prepare_full_scan(&self, root: &str, fingerprint: &str) -> rusqlite::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -659,6 +658,7 @@ impl FtsMetaDb {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_scanned_once_for_root(&self, root: &str) -> rusqlite::Result<()> {
         self.conn
             .lock()
@@ -830,6 +830,17 @@ impl FtsMetaDb {
         )?;
         tx.commit()?;
         Ok(deleted)
+    }
+
+    /// A single indexed prefix probe also finds books absent from file_list.db.
+    pub(crate) fn has_descendants(&self, key: &str) -> rusqlite::Result<bool> {
+        let start = format!("{}/", key.trim_end_matches('/'));
+        let end = format!("{}0", key.trim_end_matches('/'));
+        self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE path >= ?1 AND path < ?2 LIMIT 1)",
+            params![start, end],
+            |r| r.get(0),
+        )
     }
 
     /// Read only the owned intervals; descendants excluded by SQL are never materialized.

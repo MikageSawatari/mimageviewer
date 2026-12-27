@@ -185,6 +185,10 @@ impl ProgressReporter {
     /// 進捗カウントだけクリア (フェーズ完了時)。メッセージは触らない。
     /// `set_count(0, 0)` の名前付きバージョン。
     pub fn clear_count(&self) {
+        // A comparison owns the whole count across bounded ingest submissions.
+        if self.ingest_offset.is_some() {
+            return;
+        }
         if let Ok(mut g) = self.inner.lock() {
             g.count = None;
         }
@@ -258,6 +262,29 @@ mod tests {
         batch.set_msg_and_count("削除 (1/2)", 1, 2);
         assert_eq!(p.snapshot_eta().unwrap().current, 1);
         assert_eq!(p.snapshot_eta().unwrap().total, 2);
+    }
+    #[test]
+    fn bounded_ingest_submissions_keep_rate_samples_until_outer_completion() {
+        let p = ProgressReporter::new();
+        let a = p.with_offset(0, 1000);
+        a.set_count(1, 1000);
+        a.clear_count();
+        assert!(p.snapshot_eta().is_some());
+        let b = p.with_offset(500, 1000);
+        b.set_count(501, 1000);
+        assert_eq!(
+            p.inner
+                .lock()
+                .unwrap()
+                .count
+                .as_ref()
+                .unwrap()
+                .samples
+                .len(),
+            2
+        );
+        p.clear();
+        assert!(p.snapshot_eta().is_none());
     }
     use std::thread::sleep;
 

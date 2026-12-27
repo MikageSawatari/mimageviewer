@@ -14,6 +14,14 @@ pub(crate) enum WalkExtent {
     Partial,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OriginSnapshot {
+    pub range: OwnedRange,
+    pub outcome: Option<crate::file_list_supervisor::WalkOutcome>,
+    pub total_scanned: usize,
+    pub diag: ScanDiag,
+}
+
 struct QueuedDirectory {
     origin: usize,
     path: PathBuf,
@@ -41,7 +49,6 @@ pub(crate) struct ScanSession<'a> {
 }
 
 pub(crate) struct FolderStep {
-    #[cfg(test)]
     pub path: PathBuf,
     #[cfg(test)]
     pub changed: usize,
@@ -62,6 +69,9 @@ impl<'a> ScanSession<'a> {
                 .count()
                 .cmp(&a.range.root.split('/').count())
                 .then_with(|| a.range.root.cmp(&b.range.root))
+        });
+        roots.retain(|r| {
+            !crate::file_list_eligibility::is_excluded(place, &r.path, &common_excluded)
         });
         roots.dedup_by(|a, b| a.range.root == b.range.root);
         if roots.is_empty()
@@ -135,17 +145,26 @@ impl<'a> ScanSession<'a> {
     pub(crate) fn is_finished(&self) -> bool {
         self.queue.is_empty() && self.coalesced.is_empty()
     }
-    pub(crate) fn observations(&self) -> Vec<(OwnedRange, usize, ScanDiag)> {
-        self.roots
-            .iter()
-            .zip(&self.origin_stats)
-            .map(|(r, (n, d))| (r.range.clone(), *n, *d))
-            .collect()
+    fn covered_origin(&self, index: usize) -> bool {
+        self.visited[index].is_empty()
+            && !self.queue.iter().any(|e| e.origin == index)
+            && !self.coalesced.contains_key(&self.roots[index].range.root)
+            && self.roots.iter().enumerate().any(|(other, root)| {
+                other != index
+                    && root.range.contains(&self.roots[index].range.root)
+                    && self.visited[other].contains(&crate::fs_entry::directory_visit_key(
+                        &self.roots[index].path,
+                    ))
+            })
     }
     /// Drain only origins whose work has settled, without waiting for the place.
     pub(crate) fn take_finished_roots(&mut self) -> Vec<(OwnedRange, bool)> {
         let mut done = Vec::new();
         for (index, root) in self.roots.iter().enumerate() {
+            if self.covered_origin(index) {
+                self.reported_origins.insert(index);
+                continue;
+            }
             if self.reported_origins.contains(&index)
                 || self.queue.iter().any(|entry| entry.origin == index)
                 || self.coalesced.keys().any(|key| root.range.contains(key))
@@ -159,6 +178,42 @@ impl<'a> ScanSession<'a> {
             done.push((root.range.clone(), complete));
         }
         done
+    }
+    pub(crate) fn origin_snapshots(&self) -> Vec<OriginSnapshot> {
+        use crate::file_list_supervisor::WalkOutcome;
+        self.roots
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.covered_origin(*i))
+            .map(|(i, r)| {
+                let pending = self.queue.iter().any(|e| e.origin == i)
+                    || self.coalesced.keys().any(|k| r.range.contains(k));
+                let (total_scanned, diag) = self.origin_stats[i];
+                let outcome = if pending {
+                    None
+                } else if self.failed_origins.contains(&i)
+                    || self.visited[i].is_empty()
+                    || diag.completeness() != ObservationCompleteness::Complete
+                {
+                    Some(WalkOutcome::Incomplete)
+                } else {
+                    Some(WalkOutcome::Complete)
+                };
+                OriginSnapshot {
+                    range: r.range.clone(),
+                    outcome,
+                    total_scanned,
+                    diag,
+                }
+            })
+            .collect()
+    }
+    pub(crate) fn cancel_pending(&mut self) {
+        self.fail_unreported_origins();
+        self.failures += 1;
+        self.queue.clear();
+        self.coalesced.clear();
+        self.restore_mark = None;
     }
     pub(crate) fn set_protected_roots(&mut self, roots: Vec<String>) {
         self.protected = roots;
@@ -391,13 +446,6 @@ pub(crate) enum ChangeResult {
     Excluded,
 }
 
-fn excluded(place: &Path, path: &Path, common: &[PathBuf]) -> bool {
-    path.components().skip(place.components().count()).any(|c| {
-        crate::fs_entry::is_internal_app_entry_name(c.as_os_str())
-            || c.as_os_str().to_string_lossy().starts_with("._")
-    }) || crate::books::path_is_under_any(path, common)
-}
-
 /// Observe current existence, independently of the watcher's event kind. The
 /// added/rename flag only controls whether an existing directory needs a walk.
 #[cfg(test)]
@@ -413,6 +461,7 @@ pub(crate) fn apply_change(
     apply_change_protected(db, place, path, added_or_renamed, common, &[], io, casing)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_change_protected(
     db: &FileListDb,
@@ -424,6 +473,39 @@ pub(crate) fn apply_change_protected(
     io: &impl WalkerIo,
     casing: &mut crate::path_key::ExistingPathCasingCache,
 ) -> rusqlite::Result<ChangeResult> {
+    apply_change_cancellable(
+        db,
+        place,
+        path,
+        added_or_renamed,
+        common,
+        protected,
+        io,
+        casing,
+        &AtomicBool::new(false),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_change_cancellable(
+    db: &FileListDb,
+    place: &Path,
+    path: &Path,
+    added_or_renamed: bool,
+    common: &[PathBuf],
+    protected: &[String],
+    io: &impl WalkerIo,
+    casing: &mut crate::path_key::ExistingPathCasingCache,
+    cancel: &AtomicBool,
+) -> rusqlite::Result<ChangeResult> {
+    macro_rules! writing {
+        ($operation:expr) => {{
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(ChangeResult::Uncertain);
+            }
+            $operation
+        }};
+    }
     let key = root_key(path);
     if !contains(&root_key(place), &key) {
         return Ok(ChangeResult::Excluded);
@@ -442,10 +524,14 @@ pub(crate) fn apply_change_protected(
         crate::file_list_observation::Presence::Absent => false,
         crate::file_list_observation::Presence::Uncertain => return Ok(ChangeResult::Uncertain),
     };
-    let removed_absent = if !exists { db.delete_range(&scope)? } else { 0 };
-    if excluded(place, path, common) {
+    let removed_absent = if !exists {
+        writing!(db.delete_range(&scope)?)
+    } else {
+        0
+    };
+    if crate::file_list_eligibility::is_excluded(place, path, common) {
         let removed = if exists {
-            db.delete_range(&scope)?
+            writing!(db.delete_range(&scope)?)
         } else {
             removed_absent
         };
@@ -471,7 +557,7 @@ pub(crate) fn apply_change_protected(
         None
     };
     if metadata.as_ref().is_some_and(|m| m.is_dir()) {
-        let removed = db.delete_file(path)?;
+        let removed = writing!(db.delete_file(path)?);
         return Ok(if added_or_renamed {
             ChangeResult::Walk {
                 range: scope,
@@ -489,7 +575,7 @@ pub(crate) fn apply_change_protected(
         // The sidecar may have replaced a directory, including one whose
         // ancestor row was omitted by migration. Still refresh sibling images.
         let removed = if exists {
-            db.delete_range(&scope)?
+            writing!(db.delete_range(&scope)?)
         } else {
             removed_absent
         };
@@ -509,7 +595,7 @@ pub(crate) fn apply_change_protected(
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(&row.path));
             if let Some(file) = observe_file(&actual, io, casing) {
-                if db.upsert_file_protected(&file, protected)? > 0 {
+                if writing!(db.upsert_file_protected(&file, protected)?) > 0 {
                     changed.push(file.path);
                 }
             }
@@ -538,7 +624,7 @@ pub(crate) fn apply_change_protected(
     let path = actual.as_path();
     let metadata = metadata.expect("existing path was observed above");
     let Some(kind) = search_walker::inventory_kind(path) else {
-        return Ok(if db.delete_range(&scope)? > 0 {
+        return Ok(if writing!(db.delete_range(&scope)?) > 0 {
             ChangeResult::Removed(scope)
         } else {
             ChangeResult::Excluded
@@ -559,7 +645,7 @@ pub(crate) fn apply_change_protected(
     };
     let file = list_file(candidate, ms);
     let removed_scope = db.has_descendants(&key)?;
-    let changed = db.upsert_file_protected(&file, protected)?;
+    let changed = writing!(db.upsert_file_protected(&file, protected)?);
     Ok(if removed_scope && changed > 0 {
         ChangeResult::Removed(scope)
     } else if changed > 0 {

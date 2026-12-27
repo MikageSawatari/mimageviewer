@@ -433,3 +433,74 @@ fn unreadable_inner_origin_reports_incomplete_without_poisoning_the_outer_origin
     assert!(done[0].1);
     assert!(db.walked(&root).unwrap().is_none());
 }
+
+#[test]
+fn cancellation_after_metadata_does_not_publish_a_single_change() {
+    struct CancelIo<'a>(&'a AtomicBool);
+    impl WalkerIo for CancelIo<'_> {
+        type Entries = std::vec::IntoIter<io::Result<fs::DirEntry>>;
+        fn read_dir(&self, _: &Path) -> io::Result<Self::Entries> {
+            unreachable!()
+        }
+        fn file_type(&self, e: &fs::DirEntry) -> io::Result<fs::FileType> {
+            e.file_type()
+        }
+        fn metadata(&self, e: &fs::DirEntry) -> io::Result<fs::Metadata> {
+            e.metadata()
+        }
+        fn path_metadata(&self, p: &Path) -> io::Result<fs::Metadata> {
+            let m = fs::metadata(p)?;
+            self.0.store(true, Ordering::SeqCst);
+            Ok(m)
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("image.jpg");
+    fs::write(&path, b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        apply_change_cancellable(
+            &db,
+            t.path(),
+            &path,
+            false,
+            &[],
+            &[],
+            &CancelIo(&stop),
+            &mut Default::default(),
+            &stop
+        )
+        .unwrap(),
+        ChangeResult::Uncertain
+    );
+    assert!(db.read_range(&scope(t.path())).unwrap().is_empty());
+}
+
+#[test]
+fn a_superseded_explicit_origin_does_not_report_incomplete_or_compare_twice() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let child = root.join("child");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(child.join("a.jpg"), b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut scan = ScanSession::begin(
+        &db,
+        &root,
+        vec![origin(&root, &child, vec![])],
+        vec![],
+        WalkExtent::Partial,
+    )
+    .unwrap();
+    scan.extend_roots(vec![origin(&root, &root, vec![])]);
+    drain(&mut scan, &FsWalkerIo);
+    let snapshots = scan.origin_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0].outcome,
+        Some(crate::file_list_supervisor::WalkOutcome::Complete)
+    );
+    assert_eq!(snapshots[0].total_scanned, 1);
+    assert_eq!(scan.take_finished_roots().len(), 1);
+}

@@ -2366,6 +2366,29 @@ fn manual_full_requests() -> &'static std::sync::Mutex<Vec<Uuid>> {
     REQUESTS.get_or_init(Default::default)
 }
 impl SimilarIndexNotifier {
+    #[cfg(test)]
+    pub(crate) fn hold_worker_for_test(&self) {
+        self.scheduler
+            .upgrade()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap()
+            .phase = SchedulerPhase::Starting;
+    }
+    #[cfg(test)]
+    pub(crate) fn reserve_kind_for_test(&self) -> Option<&'static str> {
+        let scheduler = self.scheduler.upgrade().unwrap();
+        let mut state = scheduler.state.lock().unwrap();
+        let plan = state.take_next_job()?;
+        let kind = match plan.running.kind {
+            ReconcileJobKind::Full(_) => "full",
+            ReconcileJobKind::Delta => "delta",
+            _ => "purge",
+        };
+        state.phase = SchedulerPhase::Starting;
+        Some(kind)
+    }
     pub(crate) fn set_skip_offline_change_scan(&self, skip: bool) {
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler

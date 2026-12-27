@@ -58,7 +58,6 @@ pub(crate) struct View {
     pub pending: Option<Configuration>,
     pub busy: bool,
     pub shutdown: Option<Instant>,
-    pub must_scan_roots: HashSet<String>,
     pub reconciliation_ms: u64,
     pub failed_cleaned: usize,
     checks: PendingChecks,
@@ -125,7 +124,6 @@ impl Runtime {
                 pending: Some(initial),
                 busy: true,
                 shutdown: None,
-                must_scan_roots: HashSet::new(),
                 reconciliation_ms: 0,
                 failed_cleaned: 0,
                 checks: PendingChecks::Idle,
@@ -511,7 +509,10 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
         };
         let initial_configuration = startup;
         shared.checkpoint(&next, "snapshot");
-        let migration_source = if startup {
+        let migration_needed = startup
+            && !crate::file_list_runtime::plan(&next).list.is_empty()
+            && crate::file_list_runtime::migration_needed(&stores);
+        let migration_source = if migration_needed {
             match stores
                 .meta
                 .database_path()
@@ -526,8 +527,9 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
         } else {
             None
         };
+        let migration_source_failed = migration_needed && migration_source.is_none();
         if startup {
-            if migration_source.is_some() {
+            {
                 let t = Instant::now();
                 let cleanup = span(Lane::Metadata, Stage::MetadataCleanup);
                 let cleanup_result = startup_cleanup(&stores, &next);
@@ -537,7 +539,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                     Outcome::Error
                 });
                 match cleanup_result {
-                    Ok(roots) => shared.state.lock().unwrap().must_scan_roots.extend(roots),
+                    Ok(_) => {}
                     Err(e) => crate::logger::log(format!("metadata startup cleanup failed: {e}")),
                 }
                 let reconciliation = span(Lane::Metadata, Stage::MetadataReconciliation);
@@ -561,10 +563,6 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                 }
                 shared.state.lock().unwrap().reconciliation_ms = t.elapsed().as_millis() as u64;
                 crate::perf::emit_ms("startup", "fts_reconciliation", 0, t);
-            } else {
-                crate::logger::log(
-                    "file list: startup cleanup deferred because source snapshot is unavailable",
-                );
             }
             startup = false;
         }
@@ -596,7 +594,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             }
         }
         if let Some(owner) = places.as_mut() {
-            owner.join_group(&group, Instant::now() + Duration::from_secs(4));
+            owner.join_group(&group);
         }
         for id in &group {
             if let Some(h) = handles.remove(id) {
@@ -774,7 +772,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             let mut place_config = next.clone();
             place_config.skip_offline_change_scan =
                 initial_configuration && startup_skip_offline_change_scan;
-            match crate::file_list_runtime::Owner::prepare_group_with_source(
+            match crate::file_list_runtime::Owner::prepare_group_cancellable(
                 &place_config,
                 feeds,
                 &stores,
@@ -786,6 +784,8 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                     Some(&group)
                 },
                 migration_source.as_ref(),
+                migration_source_failed,
+                || shared.state.lock().unwrap().shutdown.is_some(),
             ) {
                 Ok(mut owner) => {
                     if shared.state.lock().unwrap().shutdown.is_some() {
@@ -1391,7 +1391,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn startup_repair_marker_loss_survives_normal_stop_before_full_scan() {
+    fn startup_repair_marker_loss_survives_normal_stop_before_comparison() {
         let tmp = tempfile::tempdir().unwrap();
         let mut stores = stores(tmp.path());
         let f = favorite(1, tmp.path().join("images"), true);
@@ -1408,6 +1408,9 @@ pub(crate) mod tests {
         stores
             .meta
             .mark_scanned_once(&old_root, "old complete")
+            .unwrap();
+        image::RgbImage::new(1, 1)
+            .save(f.path.join("wrong-owner.png"))
             .unwrap();
         let path = crate::search_index_db::normalize_path(&f.path.join("wrong-owner.png"));
         stores
@@ -1426,15 +1429,6 @@ pub(crate) mod tests {
         initial.skip_offline_change_scan = true;
         let mut runtime = Runtime::start(stores.clone(), initial.clone()).unwrap();
         settled(&runtime);
-        assert!(
-            runtime
-                .shared
-                .state
-                .lock()
-                .unwrap()
-                .must_scan_roots
-                .contains(&root)
-        );
         assert_eq!(stores.meta.scanned_once(&root).unwrap(), None);
         assert_eq!(stores.meta.scanned_once(&old_root).unwrap(), None);
         runtime.shutdown();
@@ -1442,24 +1436,37 @@ pub(crate) mod tests {
         stores.meta =
             Arc::new(crate::fts_meta::FtsMetaDb::open_at(&tmp.path().join("meta.db")).unwrap());
         stores.gate.set_paused(false);
-        let mut restarted = Runtime::start(stores, initial).unwrap();
+        let mut restarted = Runtime::start(stores.clone(), initial.clone()).unwrap();
         settled(&restarted);
         initial_done(&restarted);
         assert!(
-            restarted
-                .shared
-                .state
-                .lock()
-                .unwrap()
-                .must_scan_roots
-                .is_empty()
-        );
-        assert!(
-            !restarted.shared.state.lock().unwrap().controls[&f.id]
+            restarted.shared.state.lock().unwrap().controls[&f.id]
                 .snapshot_stats()
                 .initial_scan_skipped
         );
+        assert_eq!(stores.meta.get(&path).unwrap().unwrap().favorite_id, f.id);
         restarted.shutdown();
+        stores
+            .meta
+            .upsert_meta_ok(
+                &path,
+                Uuid::from_u128(99),
+                &tmp.path().join("old"),
+                crate::fts_index::IndexKind::Image,
+                1,
+                1,
+            )
+            .unwrap();
+        let mut third = Runtime::start(stores.clone(), initial).unwrap();
+        settled(&third);
+        initial_done(&third);
+        assert!(
+            third.shared.state.lock().unwrap().controls[&f.id]
+                .snapshot_stats()
+                .initial_scan_skipped
+        );
+        assert_eq!(stores.meta.get(&path).unwrap().unwrap().favorite_id, f.id);
+        third.shutdown();
     }
 
     #[test]
@@ -1753,9 +1760,25 @@ pub(crate) mod tests {
         assert!(control.same_instance(&runtime.shared.state.lock().unwrap().controls[&old.id]));
         runtime.signal_shutdown();
         assert!(control.is_cancelled());
-        release.send(()).unwrap();
+        let stopping = Instant::now();
         runtime.shutdown();
-        assert!(runtime.shared.state.lock().unwrap().controls.is_empty());
+        assert!(
+            stopping.elapsed() < Duration::from_secs(6),
+            "shutdown must detach the blocked reconfiguration worker"
+        );
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut view = runtime.shared.state.lock().unwrap();
+        while !view.controls.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "released old worker did not finish");
+            view = runtime
+                .shared
+                .changed
+                .wait_timeout(view, remaining)
+                .unwrap()
+                .0;
+        }
     }
     #[test]
     fn startup_cleanup_returns_current_owner_roots_and_removes_orphans() {

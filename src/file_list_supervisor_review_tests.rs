@@ -77,10 +77,7 @@ fn held_offline_or_repairing_start_forces_one_walk_despite_matching_mark() {
                 .unwrap();
             assert!(matches!(
                 &events[ready - 1],
-                PlaceEvent::WalkFinished {
-                    outcome: WalkOutcome::Complete,
-                    ..
-                }
+                PlaceEvent::RangeFinished {origins,..} if origins.iter().any(|o|o.outcome==Some(WalkOutcome::Complete))
             ));
         }
     }
@@ -147,7 +144,15 @@ fn inner_origin_finishes_before_the_outer_origin_starts_reading() {
             let origins = events
                 .iter()
                 .filter_map(|e| match e {
-                    PlaceEvent::OriginFinished { range, outcome } => Some((range, outcome)),
+                    PlaceEvent::RangeFinished { range, origins, .. } => Some((
+                        range,
+                        origins
+                            .iter()
+                            .find(|o| o.range == *range)
+                            .unwrap()
+                            .outcome
+                            .unwrap(),
+                    )),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -155,16 +160,11 @@ fn inner_origin_finishes_before_the_outer_origin_starts_reading() {
             assert_eq!(origins[0].0.root, root_key(&inner));
             assert_eq!(
                 origins[0].1,
-                &if incomplete {
+                if incomplete {
                     WalkOutcome::Incomplete
                 } else {
                     WalkOutcome::Complete
                 }
-            );
-            assert!(
-                !events
-                    .iter()
-                    .any(|e| matches!(e, PlaceEvent::WalkFinished { .. }))
             );
         }
         drain(&mut runtime);
@@ -172,18 +172,18 @@ fn inner_origin_finishes_before_the_outer_origin_starts_reading() {
         let origins = events
             .iter()
             .filter_map(|e| match e {
-                PlaceEvent::OriginFinished { range, .. } => Some(range.root.clone()),
+                PlaceEvent::RangeFinished { range, .. } => Some(range.root.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();
         // The last origin is reported only by the final completion, once.
-        assert_eq!(origins, vec![root_key(&inner)]);
+        assert_eq!(origins, vec![root_key(&inner), root_key(&root)]);
         assert_eq!(
             events
                 .iter()
-                .filter(|e| matches!(e, PlaceEvent::WalkFinished { .. }))
+                .filter(|e| matches!(e, PlaceEvent::RangeFinished { .. }))
                 .count(),
-            1
+            2
         );
     }
 }
@@ -226,6 +226,8 @@ fn unreadable_recheck_cannot_start_an_inventory_index_compare_loop() {
             list_place: &root,
             gate: None,
             captions: None,
+            keep_existing_books: true,
+            observed_books: None,
             cancel: &cancel,
         },
         &runtime.io,
@@ -324,10 +326,7 @@ fn single_write_failure_during_walk_cannot_restore_the_mark() {
     assert!(db.walked(&root).unwrap().is_none());
     assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
         e,
-        PlaceEvent::WalkFinished {
-            outcome: WalkOutcome::Incomplete,
-            ..
-        }
+        PlaceEvent::RangeFinished {origins,..} if origins.iter().any(|o|o.outcome==Some(WalkOutcome::Incomplete))
     )));
 }
 
@@ -366,7 +365,7 @@ fn removed_sidecar_delivers_folder_change_so_consumers_apply_single_then_compare
     std::fs::remove_file(&sidecar).unwrap();
     r.change(sidecar.clone(), ChangeKind::Remove, false, true);
     assert!(
-        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::FolderChange {path,kind:ChangeKind::Remove,range}) if path==&sidecar && range.contains(&root_key(&sidecar)))
+        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::FolderChange {path,kind:ChangeKind::Remove,range,..}) if path==&sidecar && range.contains(&root_key(&sidecar)))
     );
     assert_eq!(db.directory_images(&root).unwrap()[0].sig_size, 5);
 }
@@ -393,7 +392,7 @@ fn known_absent_watch_paths_compare_subtrees_even_without_inventory_rows() {
         let events = sink.0.lock().unwrap();
         assert_eq!(events.len(), 1);
         assert!(
-            matches!(&events[0],PlaceEvent::FolderChange {path:p,kind:observed,range}
+            matches!(&events[0],PlaceEvent::FolderChange {path:p,kind:observed,range,..}
             if p==&path && *observed==kind && range.contains(&root_key(&path)) && range.contains(&root_key(&path.join("book.zip"))))
         );
         drop(events);
@@ -407,7 +406,7 @@ fn known_absent_watch_paths_compare_subtrees_even_without_inventory_rows() {
 }
 
 #[test]
-fn still_present_file_or_uncertain_absence_stays_a_single_change() {
+fn still_present_file_is_single_and_uncertain_absence_is_folder_change() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");
     std::fs::create_dir(&root).unwrap();
@@ -420,14 +419,14 @@ fn still_present_file_or_uncertain_absence_stays_a_single_change() {
     sink.0.lock().unwrap().clear();
     runtime.change(path.clone(), ChangeKind::Remove, false, true);
     assert!(
-        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::Change {path:p,kind:ChangeKind::Remove}) if p==&path)
+        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::Change {path:p,kind:ChangeKind::Remove,..}) if p==&path)
     );
     std::fs::remove_file(&path).unwrap();
     runtime.io.fault = crate::file_list_scan::tests::Fault::Exists(path.clone());
     sink.0.lock().unwrap().clear();
     runtime.change(path.clone(), ChangeKind::Remove, false, true);
     assert!(
-        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::Change {path:p,kind:ChangeKind::Remove}) if p==&path)
+        matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::FolderChange {path:p,kind:ChangeKind::Remove,..}) if p==&path)
     );
 }
 
@@ -646,14 +645,132 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
     assert_eq!(checkpoints, 1);
     assert_eq!(events.len(), 3);
     assert!(r.io.reads.borrow().is_empty());
-    r.command(Command::Start);
-    assert!(r.work.is_empty());
-    while let Ok(c) = events.try_recv() {
-        r.change(c.path, c.kind, c.added_or_renamed, true);
-    }
+    r.command_with_events(Command::Start, &events);
+    assert!(events.is_empty());
     drain(&mut r);
     assert!(db.directory_images(&old).unwrap().is_empty());
     assert_eq!(db.directory_images(&new).unwrap().len(), 1);
     assert_eq!(db.directory_images(&root).unwrap()[0].sig_size, 5);
     assert_eq!(r.io.reads.borrow().as_slice(), &[new]);
+}
+
+#[test]
+fn initial_registration_waits_for_factory_and_can_be_cancelled() {
+    struct Blocked {
+        entered: Sender<()>,
+        release: Receiver<()>,
+    }
+    impl WatchFactory for Blocked {
+        fn start(
+            &mut self,
+            _: &Path,
+            _: Sender<DebouncedChange>,
+        ) -> Result<Box<dyn WatchHandle>, String> {
+            self.entered.send(()).unwrap();
+            self.release.recv().unwrap();
+            Err("blocked registration failed".into())
+        }
+    }
+    for cancel in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let (entered, ready) = crossbeam_channel::bounded(1);
+        let (release, wait) = crossbeam_channel::bounded(1);
+        let (sink, _) = crossbeam_channel::unbounded::<PlaceEvent>();
+        let control = spawn_using(
+            t.path().join("list.db"),
+            config(&root, false),
+            sink,
+            Arc::new(GlobalIoSemaphore::new(1)),
+            || false,
+            Blocked {
+                entered,
+                release: wait,
+            },
+            TestClock::default(),
+            CountingIo::default(),
+        )
+        .unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let (done, result) = crossbeam_channel::bounded(1);
+        let waiter = std::thread::spawn(move || {
+            let registered = control.wait_registered(|| signal.load(Ordering::SeqCst));
+            done.send(registered).unwrap();
+            control
+        });
+        assert!(result.try_recv().is_err());
+        if cancel {
+            cancelled.store(true, Ordering::SeqCst);
+            assert!(!result.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
+        release.send(()).unwrap();
+        if !cancel {
+            assert!(result.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
+        assert!(
+            waiter
+                .join()
+                .unwrap()
+                .join_until(Instant::now() + Duration::from_secs(4))
+        );
+    }
+}
+
+#[test]
+fn whole_place_walk_sets_missing_mark_and_watch_only_directory_notice_is_scoped() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.phase = Phase::Running;
+    r.command(Command::Walk(root.clone()));
+    drain(&mut r);
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+    r.config.lists.clear();
+    let sink = Sink::default();
+    r.sink = sink.clone();
+    for path in [root.clone(), root.join("missing")] {
+        r.change(path.clone(), ChangeKind::Upsert, true, true);
+        assert!(
+            matches!(sink.0.lock().unwrap().last(),Some(PlaceEvent::FolderChange {path:p,from_watch:true,..}) if p==&path)
+        );
+    }
+}
+
+#[test]
+fn start_drains_accepted_notifications_before_initial_decision() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let image = root.join("a.jpg");
+    std::fs::write(&image, b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    db.mark_walked(&root, "f").unwrap();
+    let sink = Sink::default();
+    let mut r = review_runtime(&db, &root, sink.clone());
+    r.config.startup = Startup::SkipMatching;
+    let (tx, rx) = crossbeam_channel::unbounded();
+    tx.send(DebouncedChange {
+        favorite_id: uuid::Uuid::nil(),
+        path: image,
+        kind: ChangeKind::Upsert,
+        added_or_renamed: false,
+    })
+    .unwrap();
+    r.command_with_events(Command::Start, &rx);
+    let e = sink.0.lock().unwrap();
+    let change = e
+        .iter()
+        .position(|e| matches!(e, PlaceEvent::Change { .. }))
+        .unwrap();
+    let initial = e
+        .iter()
+        .position(|e| matches!(e, PlaceEvent::Initial { .. }))
+        .unwrap();
+    assert!(change < initial);
+    assert_eq!(db.directory_images(&root).unwrap().len(), 1);
 }
