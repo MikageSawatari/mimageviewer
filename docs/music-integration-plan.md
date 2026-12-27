@@ -268,6 +268,13 @@ gate と同一制約のため据え置き。実機検証 (音が鳴る / seek / 
   invalidate（`docs/ui-responsiveness.md` §4 準拠）。
 
 ### 5.4 音楽ビュー（フルスクリーン）— timeline canvas + 上情報バー + 下シークバー
+
+§1.1360: ブックマーク・チャプターの印は、可視行の波形・拍線の後、再生位置線の前に painter で重ねる。
+行画像、TimelineTextureCacheKey、analysis_version、再ラスタ要求には含めない。
+読み込み済みの現在のファイルのブックマークと player.info().chapters を借用し、名前を複製しない。
+1.5 px 未満の印をまとめ、波形部分（下のすき間を含む）の印にホバーすると名前と時刻（最大5件と残数）を示す。
+値の帯では従来どおり解析値だけを示す。
+入力 widget は追加せず、K1 により既存のシーク・スクロール操作を維持する。
 - 音声フルスクリーンは通常 egui viewport に描く（D3）。構成:
   - **上情報バー（常時）**: ファイル名 / 再生位置・長さ / 音量・ミュート / **VST3 トグル** /
     normalize / Row 秒数切替。動画は `native_presenter/overlay_draw.rs` の `draw_native_top_bar`

@@ -58,6 +58,214 @@ const TIMELINE_ROW_TEXTURE_UPLOAD_BUDGET_PER_FRAME: usize = 1;
 const BEAT_GRID_MIN_CONFIDENCE: f32 = 0.55;
 const TRANSIENT_ACCENT_MIN: f32 = 0.42;
 
+// Overlay appearance only: never part of the raster or its cache key.
+const MARKER_STYLE: TimelineMarkerStyle = TimelineMarkerStyle {
+    width: 8.0,
+    height: 6.0,
+    line_width: 1.0,
+    line_alpha: 90,
+    outline: egui::Color32::from_rgb(25, 28, 32),
+    outline_width: 1.0,
+    merge_distance: 1.5,
+    hover_distance: 5.0,
+    hover_lines: 5,
+    font_size: 12.0,
+    padding: 6.0,
+    corner_radius: 3.0,
+    hover_bg: egui::Color32::from_rgb(25, 28, 32),
+    hover_text: egui::Color32::WHITE,
+};
+struct TimelineMarkerStyle {
+    width: f32,
+    height: f32,
+    line_width: f32,
+    line_alpha: u8,
+    outline: egui::Color32,
+    outline_width: f32,
+    merge_distance: f32,
+    hover_distance: f32,
+    hover_lines: usize,
+    font_size: f32,
+    padding: f32,
+    corner_radius: f32,
+    hover_bg: egui::Color32,
+    hover_text: egui::Color32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineMarkerKind {
+    Bookmark,
+    Chapter,
+}
+#[derive(Clone, Copy)]
+pub struct TimelineMarker<'a> {
+    pub time: f64,
+    pub kind: TimelineMarkerKind,
+    pub name: Option<&'a str>,
+}
+
+/// Same row/x convention as draw_playhead, including exact row boundaries.
+fn timeline_marker_position(
+    time: f64,
+    duration: f64,
+    row_secs: f64,
+    rows: usize,
+    graph: egui::Rect,
+) -> Option<(usize, f32)> {
+    if !time.is_finite() || time < 0.0 || time > duration || row_secs <= 0.0 {
+        return None;
+    }
+    let row = (time / row_secs).floor() as usize;
+    if row >= rows {
+        return None;
+    }
+    let x = graph.left() + ((time - row as f64 * row_secs) / row_secs) as f32 * graph.width();
+    Some((row, x))
+}
+
+fn timeline_marker_groups<'a>(
+    mut markers: Vec<(f32, TimelineMarker<'a>)>,
+) -> Vec<Vec<(f32, TimelineMarker<'a>)>> {
+    markers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut groups: Vec<Vec<(f32, TimelineMarker<'a>)>> = Vec::new();
+    for marker in markers {
+        if let Some(last) = groups.last_mut()
+            && marker.0 - last[0].0 < MARKER_STYLE.merge_distance
+        {
+            last.push(marker);
+        } else {
+            groups.push(vec![marker]);
+        }
+    }
+    groups
+}
+
+// Hover uses the drawn representative x; collapsed markers remain discoverable.
+fn timeline_marker_hover<'a>(
+    groups: &[Vec<(f32, TimelineMarker<'a>)>],
+    x: f32,
+) -> Vec<TimelineMarker<'a>> {
+    let nearest = groups
+        .iter()
+        .map(|g| (g[0].0 - x).abs())
+        .filter(|d| *d <= MARKER_STYLE.hover_distance)
+        .min_by(f32::total_cmp);
+    let Some(nearest) = nearest else {
+        return Vec::new();
+    };
+    groups
+        .iter()
+        .filter(|g| ((g[0].0 - x).abs() - nearest).abs() < 0.001)
+        .flat_map(|g| g.iter().map(|(_, m)| *m))
+        .collect()
+}
+
+fn draw_timeline_markers<'a>(
+    painter: &egui::Painter,
+    row: usize,
+    rect: egui::Rect,
+    duration: f64,
+    row_secs: f64,
+    rows: usize,
+    markers: impl Iterator<Item = TimelineMarker<'a>> + Clone,
+    hover: Option<egui::Pos2>,
+) -> Vec<TimelineMarker<'a>> {
+    let groups = timeline_marker_groups(
+        markers
+            .clone()
+            .filter_map(|m| {
+                let (r, x) = timeline_marker_position(m.time, duration, row_secs, rows, rect)?;
+                (r == row).then_some((x, m))
+            })
+            .collect(),
+    );
+    let style = &MARKER_STYLE;
+    for group in &groups {
+        let (x, m) = group[0];
+        let color = match m.kind {
+            TimelineMarkerKind::Bookmark => crate::video_jump::BOOKMARK_MARKER_COLOR,
+            TimelineMarkerKind::Chapter => crate::video_jump::CHAPTER_MARKER_COLOR,
+        };
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(
+                style.line_width,
+                egui::Color32::from_rgba_unmultiplied(
+                    color.r(),
+                    color.g(),
+                    color.b(),
+                    style.line_alpha,
+                ),
+            ),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(x - style.width / 2.0, rect.top()),
+                egui::pos2(x + style.width / 2.0, rect.top()),
+                egui::pos2(x, rect.top() + style.height),
+            ],
+            color,
+            egui::Stroke::new(style.outline_width, style.outline),
+        ));
+    }
+    hover
+        .filter(|p| {
+            rect.contains(*p) && p.y < rect.top() + TIMELINE_WAVEFORM_H + TIMELINE_INNER_GAP
+        })
+        .map(|pos| timeline_marker_hover(&groups, pos.x))
+        .unwrap_or_default()
+}
+
+fn draw_timeline_marker_label<'a>(
+    painter: &egui::Painter,
+    selected: &[TimelineMarker<'a>],
+    pos: egui::Pos2,
+    markers: impl Iterator<Item = TimelineMarker<'a>> + Clone,
+) {
+    let style = &MARKER_STYLE;
+    let mut lines: Vec<String> = selected
+        .iter()
+        .take(style.hover_lines)
+        .map(|m| {
+            let name = m.name.filter(|n| !n.is_empty()).unwrap_or(match m.kind {
+                TimelineMarkerKind::Bookmark => "ブックマーク",
+                TimelineMarkerKind::Chapter => "チャプター",
+            });
+            format!(
+                "{}  {}",
+                crate::video_jump::format_jump_entry_time(m.time, markers.clone().map(|m| m.time)),
+                name
+            )
+        })
+        .collect();
+    if selected.len() > style.hover_lines {
+        lines.push(format!("ほか {} 件", selected.len() - style.hover_lines));
+    }
+    let galley = painter.layout(
+        lines.join("\n"),
+        egui::FontId::proportional(style.font_size),
+        style.hover_text,
+        (painter.clip_rect().width() - style.padding * 2.0).max(1.0),
+    );
+    let size = galley.size() + egui::vec2(style.padding * 2.0, style.padding * 2.0);
+    let clip = painter.clip_rect();
+    let origin = egui::pos2(
+        pos.x.min(clip.right() - size.x).max(clip.left()),
+        (pos.y + style.padding)
+            .min(clip.bottom() - size.y)
+            .max(clip.top()),
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(origin, size),
+        style.corner_radius,
+        style.hover_bg,
+    );
+    painter.galley(
+        origin + egui::vec2(style.padding, style.padding),
+        galley,
+        style.hover_text,
+    );
+}
+
 /// 音楽ビューの解析 bin 幅 (ラボと同じ 10ms)。App の解析ワーカーが `analyze_audio_file_with_config`
 /// に渡す config と揃えて使う。
 pub const MUSIC_ANALYSIS_BIN_SECS: f64 = 0.010;
@@ -604,7 +812,7 @@ pub struct MusicTimelineOutcome {
 /// 再生中で、playhead 行が画面内にあって画面外へ出かけている (部分クリップ) ときだけ追従
 /// スクロールする。手動スクロール中 (呼び出し側のクールダウン) は false で渡される。
 #[allow(clippy::too_many_arguments)]
-pub fn draw_music_timeline(
+pub fn draw_music_timeline<'a>(
     ui: &mut egui::Ui,
     analysis: &Arc<TimelineAnalysis>,
     bass: &Option<Arc<TimelineBassTrack>>,
@@ -622,6 +830,7 @@ pub fn draw_music_timeline(
     // (実機 FB 2026-07)。ラベルは波形左端に右寄せで描く。
     left_label_w: f32,
     scheme: MusicNoteColorScheme,
+    markers: impl Iterator<Item = TimelineMarker<'a>> + Clone,
 ) -> MusicTimelineOutcome {
     let mut seek_request = None;
     let row_secs = row_secs.max(1.0);
@@ -777,6 +986,17 @@ pub fn draw_music_timeline(
         }
     }
 
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("timeline_marker_1360_input"),
+            markers
+                .clone()
+                .map(|m| (m.time, m.kind, m.name.map(str::to_owned)))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let mut marker_hover = None;
     let mut displayed_texture_rows = 0_usize;
     for (row, row_rect) in visible_rows {
         let row_start = row as f64 * row_secs;
@@ -807,6 +1027,21 @@ pub fn draw_music_timeline(
             text_color,
         );
         draw_beat_grid(&painter, row_rect, row_start, row_secs, analysis);
+        if clip_rect.intersects(row_rect) {
+            let selected = draw_timeline_markers(
+                &painter,
+                row,
+                row_rect,
+                duration_secs,
+                row_secs,
+                rows,
+                markers.clone(),
+                response.hover_pos(),
+            );
+            if !selected.is_empty() {
+                marker_hover = Some(selected);
+            }
+        }
     }
     if pending_raster {
         ui.ctx()
@@ -823,6 +1058,9 @@ pub fn draw_music_timeline(
     );
 
     if let Some(pos) = response.hover_pos() {
+        if let Some(selected) = marker_hover {
+            draw_timeline_marker_label(&painter, &selected, pos, markers.clone());
+        }
         draw_timeline_metric_hover(
             &painter,
             pos,
@@ -2579,6 +2817,309 @@ pub fn format_row_secs(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_marker_1360_row_and_x() {
+        let graph = egui::Rect::from_min_size(egui::pos2(20.0, 10.0), egui::vec2(300.0, 500.0));
+        for (time, expected) in [
+            (0.0, Some((0, 20.0))),
+            (15.0, Some((0, 170.0))),
+            (30.0, Some((1, 20.0))),
+            (75.0, Some((2, 170.0))),
+            (-1.0, None),
+            (75.01, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(
+                timeline_marker_position(time, 75.0, 30.0, 3, graph),
+                expected
+            );
+        }
+        assert_eq!(timeline_marker_position(60.0, 60.0, 30.0, 2, graph), None);
+    }
+
+    #[test]
+    fn timeline_marker_1360_hover_names_time_and_limit() {
+        let ctx = egui::Context::default();
+        let selected: Vec<_> = (0..8)
+            .map(|i| TimelineMarker {
+                time: 12.0,
+                kind: if i == 0 {
+                    TimelineMarkerKind::Chapter
+                } else {
+                    TimelineMarkerKind::Bookmark
+                },
+                name: (i == 2).then_some("named"),
+            })
+            .collect();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_timeline_marker_label(
+                ui.painter(),
+                &selected,
+                egui::pos2(20.0, 20.0),
+                selected.iter().copied(),
+            );
+        });
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(text.lines().count(), 6);
+        assert!(text.contains("0:12.000  チャプター"));
+        assert!(text.contains("0:12.000  ブックマーク"));
+        assert!(text.contains("0:12.000  named"));
+        assert!(text.ends_with("ほか 3 件"));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn timeline_marker_1360_waveform_name_and_metrics_value_hover() {
+        let ctx = egui::Context::default();
+        let analysis = Arc::new(TimelineAnalysis {
+            bins: vec![WaveformBin {
+                start_secs: 0.0,
+                duration_secs: 30.0,
+                loudness_db: -12.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut cache = TimelineTextureCache::default();
+        let markers = [TimelineMarker {
+            time: 20.0,
+            kind: TimelineMarkerKind::Bookmark,
+            name: Some("marker hover 1360"),
+        }];
+        let frame = |cache: &mut TimelineTextureCache, pos: Option<egui::Pos2>, with_markers| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    events: pos.map(egui::Event::PointerMoved).into_iter().collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_music_timeline(
+                        ui,
+                        &analysis,
+                        &None,
+                        1,
+                        30.0,
+                        10.0,
+                        false,
+                        false,
+                        cache,
+                        30.0,
+                        true,
+                        0.0,
+                        MusicNoteColorScheme::default(),
+                        markers
+                            .iter()
+                            .copied()
+                            .take(if with_markers { 1 } else { 0 }),
+                    );
+                },
+            );
+            let labels: Vec<String> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            labels
+        };
+        frame(&mut cache, None, true);
+        let (_, graph, _, _, _): (egui::Rect, egui::Rect, egui::Rect, f32, f32) = ctx
+            .data(|d| d.get_temp(egui::Id::unique("music_click_1211_timeline_geometry")))
+            .unwrap();
+        let x = graph.left() + (20.0 / 30.0) as f32 * graph.width();
+        let metrics_top = graph.top() + TIMELINE_WAVEFORM_H + TIMELINE_INNER_GAP;
+        for y in [graph.top() + 10.0, metrics_top - 1.0] {
+            let labels = frame(&mut cache, Some(egui::pos2(x, y)), true);
+            assert!(labels.iter().any(|text| text.contains("marker hover 1360")));
+            assert!(!labels.iter().any(|text| text.contains('%')));
+        }
+        for y in [metrics_top, metrics_top + 10.0] {
+            let pos = Some(egui::pos2(x, y));
+            let baseline = frame(&mut cache, pos, false);
+            assert!(baseline.iter().any(|text| text.contains('%')));
+            let labels = frame(&mut cache, pos, true);
+            assert_eq!(labels, baseline);
+            assert!(!labels.iter().any(|text| text.contains("marker hover 1360")));
+        }
+    }
+
+    #[test]
+    fn timeline_marker_1360_group_hover_and_shape_bound() {
+        let marker = |time| TimelineMarker {
+            time,
+            kind: TimelineMarkerKind::Bookmark,
+            name: None,
+        };
+        let groups = timeline_marker_groups(vec![
+            (10.0, marker(1.0)),
+            (10.5, marker(2.0)),
+            (13.0, marker(3.0)),
+            (20.0, marker(4.0)),
+        ]);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            timeline_marker_hover(&groups, 10.0)
+                .iter()
+                .map(|m| m.time)
+                .collect::<Vec<_>>(),
+            vec![1.0, 2.0]
+        );
+        assert_eq!(timeline_marker_hover(&groups, 11.5).len(), 3);
+        assert_eq!(timeline_marker_hover(&groups, 12.5)[0].time, 3.0);
+        assert!(timeline_marker_hover(&groups, 26.0).is_empty());
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 116.0));
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter_at(rect);
+            draw_timeline_markers(
+                &painter,
+                0,
+                rect,
+                30.0,
+                30.0,
+                1,
+                (0..1000).map(|i| marker(i as f64 * 0.03)),
+                None,
+            );
+        });
+        // Inspect actual painter output: exactly a line and triangle per group.
+        let count = output.shapes.len();
+        output.drop_without_applying_deltas();
+        assert!(
+            count > 2 && count <= 2 * (100.0 / MARKER_STYLE.merge_distance).ceil() as usize + 4
+        );
+    }
+
+    #[test]
+    fn timeline_marker_1360_draw_keeps_rows_and_click_seek() {
+        let analysis = Arc::new(TimelineAnalysis {
+            bins: bass_boundary_bins(),
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let mut cache = TimelineTextureCache::default();
+        let markers = [TimelineMarker {
+            time: 15.0,
+            kind: TimelineMarkerKind::Bookmark,
+            name: Some("middle"),
+        }];
+        let frame = |cache: &mut TimelineTextureCache, with_markers: bool, events| {
+            let mut outcome = MusicTimelineOutcome::default();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    outcome = draw_music_timeline(
+                        ui,
+                        &analysis,
+                        &None,
+                        1,
+                        30.0,
+                        20.0,
+                        false,
+                        false,
+                        cache,
+                        30.0,
+                        true,
+                        0.0,
+                        MusicNoteColorScheme::default(),
+                        markers
+                            .iter()
+                            .copied()
+                            .take(if with_markers { 1 } else { 0 }),
+                    );
+                },
+            );
+            let painted_marker = output.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Path(path) => {
+                    path.points.len() == 3 && path.fill == crate::video_jump::BOOKMARK_MARKER_COLOR
+                }
+                _ => false,
+            });
+            assert_eq!(painted_marker, with_markers);
+            output.drop_without_applying_deltas();
+            outcome
+        };
+        frame(&mut cache, false, vec![]);
+        let key = cache.key.unwrap();
+        cache.cancel_worker();
+        let (image, _) = render_timeline_row_image(
+            0.0,
+            30.0,
+            &analysis.bins,
+            None,
+            None,
+            key.width_px,
+            key.waveform_h_px,
+            key.gap_px,
+            key.metrics_h_px,
+            key.dark,
+        );
+        cache.rows[0] = Some(TimelineRowTexture {
+            key,
+            row_version: cache.row_versions[0],
+            texture: ctx.load_texture("marker-test", image, egui::TextureOptions::LINEAR),
+            represented_bins: 1,
+            bass_hints: vec![],
+        });
+        cache.pending[0] = None;
+        let id = cache.rows[0].as_ref().unwrap().texture.id();
+        frame(&mut cache, true, vec![]);
+        assert!(cache.row_is_fresh(0, key));
+        assert_eq!(cache.rows[0].as_ref().unwrap().texture.id(), id);
+        let (_, graph, _, _, _): (egui::Rect, egui::Rect, egui::Rect, f32, f32) = ctx
+            .data(|d| d.get_temp(egui::Id::unique("music_click_1211_timeline_geometry")))
+            .unwrap();
+        let pos = egui::pos2(graph.center().x, graph.top() + 3.0);
+        for with_markers in [false, true] {
+            frame(
+                &mut cache,
+                with_markers,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            let outcome = frame(
+                &mut cache,
+                with_markers,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!((outcome.seek_request.unwrap() - 15.0).abs() < 0.001);
+        }
+    }
     use music_core::bass::{TIMELINE_BASS_SEGMENT_FRAMES, TimelineBassSegment};
 
     fn bass_segment(track: &TimelineBassTrack, index: usize, midi: u8) -> TimelineBassSegment {
@@ -3329,8 +3870,20 @@ mod tests {
                     ctx.root_ui(|root_ui| {
                         egui::CentralPanel::default().show(root_ui, |ui| {
                             let outcome = draw_music_timeline(
-                                ui, &analysis, &bass, version, 30.0, 20.0, false, false, cache,
-                                30.0, true, 0.0, scheme,
+                                ui,
+                                &analysis,
+                                &bass,
+                                version,
+                                30.0,
+                                20.0,
+                                false,
+                                false,
+                                cache,
+                                30.0,
+                                true,
+                                0.0,
+                                scheme,
+                                std::iter::empty(),
                             );
                             drawn = outcome.displayed_texture_rows;
                         })

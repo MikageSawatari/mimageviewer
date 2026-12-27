@@ -70118,6 +70118,37 @@ impl App {
                 .music_timeline_scroll_cooldown_until
                 .is_none_or(|t| now >= t);
             let analysis = self.music_analysis.as_ref().unwrap();
+            // Borrow metadata; use the source match from music_bookmark_starts_for.
+            let marker_player = match self.fs_cache.get(&fs_idx) {
+                Some(FsCacheEntry::Video { player, .. }) if self.fullscreen_idx == Some(fs_idx) => {
+                    Some(player)
+                }
+                _ => None,
+            };
+            let bookmarks = if marker_player.is_some_and(|p| {
+                self.music_bookmarks_loaded_for.as_deref() == Some(p.path().as_path())
+            }) {
+                self.music_bookmarks.as_slice()
+            } else {
+                &[]
+            };
+            let chapters = marker_player
+                .and_then(|p| p.info())
+                .map(|i| i.chapters.as_slice())
+                .unwrap_or(&[]);
+            use crate::ui_music_timeline::{TimelineMarker, TimelineMarkerKind};
+            let markers = bookmarks
+                .iter()
+                .map(|b| TimelineMarker {
+                    time: b.pts_secs,
+                    kind: TimelineMarkerKind::Bookmark,
+                    name: b.title.as_deref(),
+                })
+                .chain(chapters.iter().map(|c| TimelineMarker {
+                    time: c.start_secs,
+                    kind: TimelineMarkerKind::Chapter,
+                    name: c.title.as_deref(),
+                }));
             let cache = &mut self.music_timeline_cache;
             let mut outcome = crate::ui_music_timeline::MusicTimelineOutcome::default();
             #[cfg(test)]
@@ -70172,6 +70203,7 @@ impl App {
                         dark,
                         left_gutter,
                         self.settings.music_note_color_scheme,
+                        markers.clone(),
                     );
                     if let Some(offset) = center_offset
                         && outcome.seek_request.is_none()
