@@ -1235,5 +1235,5 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         .map(|key| key.ini_name())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 84);
+    assert_eq!(actual.len(), 85);
 }

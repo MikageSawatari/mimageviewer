@@ -17,6 +17,7 @@
 | `FsToggleWindowMode` | `toggle_window_mode` | `execute_page_overview_key_action` |
 | `ToggleDetachedViewerMode` | `toggle_detached_viewer` | `execute_page_overview_key_action` |
 | `ToggleAlwaysOnTop` | `key:ToggleAlwaysOnTop` | `execute_page_overview_key_action` |
+| `ToggleOtherMediaPlayback` | `key:ToggleOtherMediaPlayback` | `execute_page_overview_key_action` |
 | `ViewCvdSimToggle` | `key:ViewCvdSimToggle` | `execute_page_overview_key_action` |
 | `ViewCvdSimCycle` | `key:ViewCvdSimCycle` | `execute_page_overview_key_action` |
 | `ViewCvdSimProtan` | `key:ViewCvdSimProtan` | `execute_page_overview_key_action` |

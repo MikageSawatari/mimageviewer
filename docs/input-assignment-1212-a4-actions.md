@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 84 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 85 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -31,6 +31,7 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | --- | --- | --- | --- | --- |
 | `FsOpenFolderInExplorer` | execute_d2_key_action | execute_d2_key_action | execute_d2_key_action | Common owner; no context menu or media editor/modal; no-repeat (D2) |
 | `ToggleAlwaysOnTop` | toggle_always_on_top | toggle_always_on_top | toggle_always_on_top | Common owner; before music editor gate; no-repeat |
+| `ToggleOtherMediaPlayback` | toggle_other_media_playback | toggle_other_media_playback | toggle_other_media_playback | Common owner; rejected by music editors and modals; no-repeat |
 | `ViewCvdSimToggle` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |
 | `ViewCvdSimCycle` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |
 | `ViewCvdSimProtan` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |
