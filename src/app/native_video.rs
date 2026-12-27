@@ -3635,9 +3635,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,
@@ -17451,9 +17450,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,

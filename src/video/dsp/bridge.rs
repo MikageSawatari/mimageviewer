@@ -710,6 +710,25 @@ pub struct Bridge {
 
 type GuiSignalWake = Arc<dyn Fn() + Send + Sync>;
 
+fn publish_latency_change(
+    slot: u64,
+    samples: u32,
+    cached: &AtomicU32,
+    by_slot: &Mutex<HashMap<u64, u32>>,
+    wake: Option<&GuiSignalWake>,
+) {
+    if slot == 0 {
+        cached.store(samples, Ordering::Release);
+    }
+    if let Ok(mut values) = by_slot.lock() {
+        values.insert(slot, samples);
+    }
+    // No GUI result or visibility signal is fabricated. The callback only repaints.
+    if let Some(wake) = wake {
+        wake();
+    }
+}
+
 fn route_gui_signal(
     event: &Event,
     user_hidden_tx: &crossbeam_channel::Sender<GuiVisibilitySignal>,
@@ -979,13 +998,8 @@ impl Bridge {
                             latency_samples,
                             slot_id,
                         }) => {
-                            if slot_id == 0 {
-                                cached_latency_for_pump
-                                    .store(latency_samples, Ordering::Release);
-                            }
-                            if let Ok(mut map) = cached_latency_by_slot_for_pump.lock() {
-                                map.insert(slot_id, latency_samples);
-                            }
+                            publish_latency_change(slot_id, latency_samples, &cached_latency_for_pump,
+                                &cached_latency_by_slot_for_pump, gui_signal_wake.as_ref());
                             // 通知ログ (mIV 側 audio-pump が次に total_latency_samples を
                             // 呼んだ時に拾う想定)
                             crate::logger::log(format!(
@@ -1194,6 +1208,14 @@ impl Bridge {
                 Err(e) => return Err(format!("reset ack: {e}")),
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cached_latency_for_test(&self, slot: u64, samples: u32) {
+        self.cached_latency_by_slot
+            .lock()
+            .unwrap()
+            .insert(slot, samples);
     }
 
     /// audio-pump が定期 polling する用: bridge から非同期通知された最新の
@@ -2603,5 +2625,30 @@ mod now_playing_wire_tests {
                 .unwrap(),
             data
         );
+    }
+}
+
+#[cfg(test)]
+mod latency_wake_tests {
+    use super::*;
+    #[test]
+    fn latency_wakes_after_publication_for_sound_and_user_slots_without_gui_events() {
+        for slot in [0, 9] {
+            let cached = AtomicU32::new(0);
+            let values = Arc::new(Mutex::new(HashMap::new()));
+            let calls = Arc::new(AtomicU32::new(0));
+            let read_values = values.clone();
+            let wake_calls = calls.clone();
+            let wake: GuiSignalWake = Arc::new(move || {
+                assert_eq!(read_values.try_lock().unwrap().get(&slot), Some(&107_520));
+                wake_calls.fetch_add(1, Ordering::AcqRel);
+            });
+            publish_latency_change(slot, 107_520, &cached, &values, Some(&wake));
+            assert_eq!(calls.load(Ordering::Acquire), 1);
+            assert_eq!(
+                cached.load(Ordering::Acquire),
+                if slot == 0 { 107_520 } else { 0 }
+            );
+        }
     }
 }

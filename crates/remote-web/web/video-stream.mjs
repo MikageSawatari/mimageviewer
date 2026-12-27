@@ -34,6 +34,7 @@ const PLAYBACK_STALL_TIMEOUT_MS = 15000;
 const PLAYBACK_RESUME_PROGRESS_SECS = 0.25;
 const STARTUP_MEDIA_SEGMENT_TIMEOUT_MS = 15000;
 const PLAYLIST_RECOVERY_TIMEOUT_MS = 15000;
+const STREAM_NOT_READY_RETRY_MS = 250;
 const PLAYLIST_RECOVERY_BACKOFF_BASE_MS = 250;
 const PLAYLIST_RECOVERY_BACKOFF_MAX_MS = 2000;
 const SEEK_THUMBNAIL_POLL_MS = 120;
@@ -770,6 +771,12 @@ function playlistRecoveryRemainingMs(budget, nowMs) {
   return Math.max(0, Number(budget?.deadlineMs) - Number(nowMs));
 }
 
+function videoWaitingRetryDelayMs(status, code, retryDelayMs) {
+  return status === 503 && code === "stream_not_ready"
+    ? STREAM_NOT_READY_RETRY_MS
+    : retryDelayMs;
+}
+
 function playlistRecoveryDelayMs(attempt, retryDelayMs) {
   const exponent = Math.min(3, Math.max(0, Number(attempt) - 1));
   const backoff = Math.min(
@@ -836,6 +843,10 @@ export async function resolveVideoPlaylist({
     onDecision(decision, detail);
     if (decision.kind === "generation_mismatch") {
       latestState = await fetchState(session, signal);
+      const stateAt = now();
+      if (playlistRecoveryRemainingMs(recoveryBudget, stateAt) <= 0) {
+        return playlistRecoveryExhausted(recoveryBudget, attempts, stateAt);
+      }
       const currentSession = Number(latestState?.session ?? session);
       const generation = Number(latestState?.generation);
       if (!Number.isFinite(currentSession) || !Number.isFinite(generation)) {
@@ -868,9 +879,11 @@ export async function resolveVideoPlaylist({
     }
     // Any readiness probe through this resolver, including recovery initiated
     // by hls.js errors, ignores Retry-After/backoff for stream_not_ready only.
-    const retryDelayMs = response.status === 503 && detail.error === "stream_not_ready"
-      ? 250
-      : playlistRecoveryDelayMs(attempts, decision.retryDelayMs);
+    const retryDelayMs = videoWaitingRetryDelayMs(
+      response.status,
+      detail.error,
+      playlistRecoveryDelayMs(attempts, decision.retryDelayMs)
+    );
     await delay(Math.min(retryDelayMs, remainingMs), signal);
   }
   return playlistRecoveryExhausted(recoveryBudget, attempts, now());
@@ -1799,8 +1812,11 @@ export class VideoStreamViewer {
     this.audioProcessing = videoAudioProcessingPresentation();
     this.lastAnnouncedAudioWarning = "";
     this.lastState = null;
-    this.timelineAnchor = { sourcePositionSecs: 0, mediaTimeSecs: 0 };
-    this.timelineAnchorGeneration = null;
+    this.timelineAnchor = {
+      session: null, generation: null,
+      sourcePositionSecs: 0, mediaTimeSecs: 0, pendingPositionSecs: 0,
+    };
+    this.attachedMedia = null;
     this.playbackControlState = videoPlaybackControlTransition(
       VideoPlaybackControlState.STOPPED,
       { type: "reset", playRequested: true }
@@ -2365,7 +2381,9 @@ export class VideoStreamViewer {
     this.generation = started.generation;
     this.audioTracks = Array.isArray(started.audio_tracks) ? started.audio_tracks : [];
     this.audioTrack = started.audio_track ?? null;
-    let playlistUrl = started.playlist;
+    let playlistTarget = {
+      session: this.session, generation: this.generation, url: started.playlist,
+    };
     this.duration = Math.max(0, Number(started.duration_secs) || 0);
     this.bufferTargetSecs = hlsBufferConfig(started.buffer_target_secs).maxBufferLength;
     this.encoder = String(started.encoder ?? "");
@@ -2375,15 +2393,18 @@ export class VideoStreamViewer {
     this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.seekInput.max = String(this.duration);
-    this.setTimelineAnchor(this.generation, Math.max(0, Number(started.source_origin_secs) || 0));
-    this.updateDiagnostics(started);
-    this.menu.setMediaState(this.menuState());
-
     const startSeekTarget = videoStartSeekTarget({
       requestedPositionSecs: positionSecs,
       sourceOriginSecs: started.source_origin_secs,
       durationSecs: this.duration,
     });
+    this.setTimelineAnchor(
+      this.generation,
+      Math.max(0, Number(started.source_origin_secs) || 0),
+      startSeekTarget ?? Math.max(0, Number(started.source_origin_secs) || 0)
+    );
+    this.updateDiagnostics(started);
+    this.menu.setMediaState(this.menuState());
     if (startSeekTarget !== null) {
       try {
         const sought = await this.requestWithWaiting(() => this.apiPostJson(
@@ -2391,9 +2412,15 @@ export class VideoStreamViewer {
           { session: this.session, position_secs: startSeekTarget },
           this.abortController.signal
         ));
-        this.generation = sought.generation;
-        playlistUrl = sought.playlist;
-        this.setTimelineAnchor(this.generation, startSeekTarget);
+        if (this.adoptSeekResponse(started.session, sought, startSeekTarget)) {
+          playlistTarget = {
+            session: this.session, generation: sought.generation, url: sought.playlist,
+          };
+        } else {
+          // Quality/state may already own a newer stream. Join that attachment
+          // before completing start's progress owner and playback restoration.
+          playlistTarget = this.generationSwitch.currentTarget();
+        }
       } catch (error) {
         if (error?.name === "AbortError" || this.destroyed) return;
         this.showOperationalError(error, "同じ位置から再開できませんでした");
@@ -2401,11 +2428,7 @@ export class VideoStreamViewer {
       }
     }
 
-    const attached = await this.switchGeneration({
-      session: this.session,
-      generation: this.generation,
-      url: playlistUrl,
-    });
+    const attached = playlistTarget && await this.switchGeneration(playlistTarget);
     if (!attached || this.destroyed) return;
     // This is the owner attested by the successful stream start, not the app's current
     // session at report time. Keep the previous owner until the new stream is attached.
@@ -2422,8 +2445,13 @@ export class VideoStreamViewer {
     this.captureVideoHealth("hud");
   }
 
-  async requestWithWaiting(operation, isCurrent = () => true) {
+  async requestWithWaiting(operation, isCurrent = () => true, {
+    signal = this.abortController.signal,
+    budget = null,
+  } = {}) {
     while (!this.destroyed && isCurrent()) {
+      // The generation switch handles exhaustion through its existing failure path.
+      if (budget && playlistRecoveryRemainingMs(budget, performance.now()) <= 0) return null;
       try {
         return await operation();
       } catch (error) {
@@ -2436,8 +2464,15 @@ export class VideoStreamViewer {
           error?.code
         );
         if (decision.kind !== "waiting") throw error;
+        const remainingMs = budget
+          ? playlistRecoveryRemainingMs(budget, performance.now())
+          : Infinity;
+        if (remainingMs <= 0) return null;
         this.showNotice(decision.message, "waiting");
-        await abortableDelay(decision.retryDelayMs, this.abortController.signal);
+        const retryDelayMs = budget
+          ? videoWaitingRetryDelayMs(error?.status, error?.code, decision.retryDelayMs)
+          : decision.retryDelayMs;
+        await abortableDelay(Math.min(retryDelayMs, remainingMs), signal);
       }
     }
     const error = new Error("aborted");
@@ -2456,6 +2491,18 @@ export class VideoStreamViewer {
       generation: null,
       url: "",
     });
+  }
+
+  async fetchGenerationState(operation) {
+    return this.requestWithWaiting(
+      () => this.apiJson(
+        "/api/video/state",
+        { session: this.session },
+        operation.signal
+      ),
+      () => operation.isCurrent(),
+      { signal: operation.signal, budget: operation.budget }
+    );
   }
 
   async performGenerationSwitch(operation) {
@@ -2480,11 +2527,7 @@ export class VideoStreamViewer {
       }
       let mediaState;
       try {
-        mediaState = await this.apiJson(
-          "/api/video/state",
-          { session: this.session },
-          operation.signal
-        );
+        mediaState = await this.fetchGenerationState(operation);
       } catch (error) {
         if (
           operation.isCurrent() &&
@@ -2576,11 +2619,7 @@ export class VideoStreamViewer {
         headers: { Accept: HLS_MIME },
         signal,
       }),
-      fetchState: (session, signal) => this.apiJson(
-        "/api/video/state",
-        { session },
-        signal
-      ),
+      fetchState: () => this.fetchGenerationState(operation),
       onDecision: (decision) => {
         if (operation.isCurrent() && decision.retry) {
           this.showNotice(decision.message, "waiting");
@@ -2634,6 +2673,7 @@ export class VideoStreamViewer {
       this.beginPlaybackStartupWatch("native");
       this.video.src = url;
       this.video.load();
+      this.attachedMedia = { session: operation.target.session, generation: operation.target.generation };
       return true;
     }
 
@@ -2658,6 +2698,7 @@ export class VideoStreamViewer {
     this.beginPlaybackStartupWatch("hls_js");
     hls.loadSource(url);
     hls.attachMedia(this.video);
+    this.attachedMedia = { session: operation.target.session, generation: operation.target.generation };
     return true;
   }
 
@@ -2954,6 +2995,12 @@ export class VideoStreamViewer {
   }
 
   currentPosition() {
+    if (this.destroyed) return 0;
+    if (!this.attachedMedia ||
+        this.attachedMedia.session !== this.timelineAnchor.session ||
+        this.attachedMedia.generation !== this.timelineAnchor.generation) {
+      return this.timelineAnchor.pendingPositionSecs;
+    }
     return videoTimelinePosition({
       anchorSourcePositionSecs: this.timelineAnchor.sourcePositionSecs,
       anchorMediaTimeSecs: this.timelineAnchor.mediaTimeSecs,
@@ -3087,6 +3134,12 @@ export class VideoStreamViewer {
   }
 
   finishSeekPreviewForAttachedGeneration() {
+    // Both readiness events and a late seek response use the same media-state
+    // check. A fresh attachment has no frame yet; keep its cover until ready.
+    const ready = this.playRequested
+      ? this.video.readyState >= 3 && !this.video.paused && !this.awaitingUserActivation
+      : this.video.readyState >= 2;
+    if (!ready) return;
     const generation = this.generationSwitch.attachedTarget()?.generation;
     this.releaseSeekPreview(
       this.seekPreviewOwner.playbackGenerationStarted(generation)
@@ -3187,9 +3240,11 @@ export class VideoStreamViewer {
     }
     if (this.destroyed || this.pendingRemoteSeek !== pending) return;
     this.pendingRemoteSeek = null;
-    this.generation = sought.generation;
+    if (!this.adoptSeekResponse(pending.session, sought, plan.positionSecs)) {
+      this.cancelSeekPreview(request);
+      return;
+    }
     this.seekPreviewOwner.bindGeneration(request, sought.generation);
-    this.setTimelineAnchor(sought.generation, plan.positionSecs);
     try {
       const attached = await this.switchGeneration({
         session: this.session,
@@ -3197,7 +3252,10 @@ export class VideoStreamViewer {
         url: sought.playlist,
       });
       if (!attached) this.cancelSeekPreview(request);
-      else this.emitProgress();
+      else {
+        this.finishSeekPreviewForAttachedGeneration();
+        this.emitProgress();
+      }
     } catch (error) {
       this.cancelSeekPreview(request);
       throw error;
@@ -3314,9 +3372,20 @@ export class VideoStreamViewer {
     await this.refreshGeneration();
   }
 
-  setTimelineAnchor(generation, sourcePositionSecs) {
-    this.timelineAnchor = { sourcePositionSecs, mediaTimeSecs: 0 };
-    this.timelineAnchorGeneration = generation;
+  adoptSeekResponse(session, sought, positionSecs) {
+    if (session === this.session && Number(sought.generation) < Number(this.generation)) return false;
+    this.generation = sought.generation;
+    this.setTimelineAnchor(sought.generation, positionSecs);
+    return true;
+  }
+
+  setTimelineAnchor(generation, sourcePositionSecs, pendingPositionSecs = sourcePositionSecs) {
+    // Only the media identity decides whether its clock belongs to this anchor.
+    // Until it does, show the intended position even during start's internal seek.
+    this.timelineAnchor = {
+      session: this.session, generation,
+      sourcePositionSecs, mediaTimeSecs: 0, pendingPositionSecs,
+    };
     // A new generation starts at its origin, which is its first previous position.
     this.endPositionSample = { generation, positionSecs: sourcePositionSecs };
   }
@@ -3349,7 +3418,7 @@ export class VideoStreamViewer {
     this.seekInput.max = String(this.duration);
     if (
       shouldReanchorVideoTimeline({
-        anchoredGeneration: this.timelineAnchorGeneration,
+        anchoredGeneration: this.timelineAnchor.generation,
         stateGeneration: mediaState.generation,
       })
     ) {
@@ -4127,6 +4196,10 @@ export class VideoStreamViewer {
   }
 
   stopPlaylistPlayback() {
+    // Capture before destroy/load can reset currentTime. Never rewrite the origin:
+    // force reattachment of the same generation retains its original media mapping.
+    this.timelineAnchor.pendingPositionSecs = this.currentPosition();
+    this.attachedMedia = null;
     this.destroyHls();
     this.video.pause();
     this.video.removeAttribute("src");

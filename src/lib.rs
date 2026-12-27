@@ -2474,6 +2474,12 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     Arc::clone(&raw_develop_executor),
                 )
             });
+            #[cfg(windows)]
+            {
+                let repaint = cc.egui_ctx.clone();
+                app.dsp_bridge
+                    .set_gui_result_wake(Arc::new(move || repaint.request_repaint()));
+            }
             app.install_hq_startup(&hq_models, hq_startup_notice);
             app.depth_export_workers = Some(depth_export_workers);
             app.install_loop_anim_draft_writer(loop_anim_draft_writer, &cc.egui_ctx);

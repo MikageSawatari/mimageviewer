@@ -39,14 +39,16 @@
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="visualizer" class="page-title">Visualizer</h1>
+<div class="box info"><div class="box-body">歌詞のふりがなは、LRCに <code>漢字(かんじ)</code>、<code>漢字[かんじ]</code>、<code>漢字《かんじ》</code> のように書いて表示できます。</div></div>
+<div class="box info"><div class="box-body">Rhythm Analyzer と3D表示の拍は、再生中の音から検出します。</div></div>
 <div class="box info"><div class="box-body">mImageViewer の音響調整を使用中は、再生中の曲名・アルバム名・アーティスト名と代表画像をこの表示へ自動で渡します。曲名が無ければ拡張子を除いたファイル名を使い、ほかの情報が無ければ空欄になります。画像は長辺1024ピクセルまでで、動く画像は最初の一枚を使います。先に文字を渡し、画像の準備ができたら表示します。音楽は同名画像・MP3表紙、動画は一覧と同じ代表画像を使います。一時停止やシークでは情報を残し、PCでの停止・閉じる・再生終了では消します。リモートは最後の曲が終わっても情報を残し、次曲への切替中は空になることがあります。Edit 中の文字は配置を調整するための見本です。自分で選ぶ背景画像も使用できます。</div></div>
-<p>Visualizerは、mIV Soundで処理した音声を自由にカスタマイズできる画面に表示します。波形、スペクトラム、流れるスペクトログラム、ステレオイメージ、音符のスペクトログラムを、代表画像や曲情報と並べて表示できます。表示を変えても音は変わりません。</p>
+<p>Visualizerは、mIV Soundで処理した音声を自由にカスタマイズできる画面に表示します。波形、スペクトラム、流れるスペクトログラム、ステレオイメージ、音符のスペクトログラムを、代表画像や曲情報と並べて表示できます。音を立体的な3D映像として見せることもできます。表示を変えても音は変わりません。</p>
 <h2 id="開き方と表示">開き方と表示</h2>
-<p>mIV Sound 画面のヘッダーにある <strong>Visualizer</strong> ボタンを選びます。初めて開いたときは <strong>mIV Original</strong> を表示します。<strong>設定 &gt; 環境設定... &gt; 起動</strong> の <strong>起動時の表示</strong> は <strong>前回の表示 (デフォルト)</strong> が初期設定です。前回の Visualizer または Effect Pipeline の表示を引き継ぎ、特定の表示に固定することもできます。 Visualizerを選択し、<strong>表示領域に最大化して起動</strong>をオンにすると、次回から表示領域いっぱいにVisualizerが開きます。</p>
+<p>mIV Sound 画面のヘッダーにある <strong>Visualizer</strong> ボタンを選びます。初めて開いたときは <strong>mIV Original</strong> を表示します。<strong>設定 &gt; 環境設定... &gt; 起動</strong> の <strong>起動時の表示</strong> は <strong>前回の表示 (デフォルト)</strong> が初期設定です。前回の Visualizer または Effect Pipeline の表示を引き継ぎ、特定の表示に固定することもできます。 <strong>mIV Original</strong> は、曲がった鍵盤へ鳴っている音が流れ込む3D表示です。左上に代表画像と曲名、右上にスペクトラム、下に歌詞を表示します。<strong>mIV Original 2D</strong> は3Dを使わずに、同じ情報を平面で表示します。</p>
 <p>まずは組み込みのプリセットを選んでください。プリセットは16:9、21:9、4:3、1:1、9:16の比率ごとに分かれ、現在のアプリ表示領域の縦横比に近いグループほど上に表示されます。プリセットを選ぶと、現在のレイアウトが置き換わります。グラフには、有効なすべてのエフェクトを通った、出力直前の音声信号が表示されます。</p>
-<p>どの比率にも <strong>mIV Original</strong> と、共通の11種類のプリセットがあります。<strong>mIV Original</strong> は、代表画像、曲情報、歌詞と音声グラフをまとめた初期表示です。</p>
+<p>どの比率にも <strong>mIV Original</strong>、<strong>mIV Original 2D</strong> と、共通の11種類のプリセットがあります。</p>
 <ul>
 <li><p><strong>Mastering Console</strong>: 左右を重ねたスペクトラム、スペクトログラム、ステレオ表示、ラウドネスメーター、セグメント表示のレベルメーターを暗色のパネルに並べます。</p></li>
 <li><p><strong>Spectral Studio</strong>: 大きな高解像度スペクトログラムと縦向きのバースペクトラムの組み合わせです。</p></li>
@@ -59,8 +61,10 @@
 <li><p><strong>Phase Galaxy</strong>: 位相マップを、光りながら回転する星のように見せます。</p></li>
 <li><p><strong>Chroma Mandala</strong>: クロマスパイラルを万華鏡のように見せます。</p></li>
 <li><p><strong>Groove Lounge</strong>: アルバムアートと曲情報に、検出したコード名・キーと演奏に合わせて光るドラムセットを組み合わせます。落ち着いた青緑と金色で、控えめなスペクトラムと経過時間も表示します。</p></li></ul>
-<p>このほかの10種類は、それぞれが最も映える比率に用意されています。</p>
+<p>このほかの12種類は、それぞれが最も映える比率に用意されています。</p>
 <ul>
+<li><p><strong>Nocturne</strong> (16:9, 9:16) — <strong>Live Staff</strong> でメロディーと低音を追いながら、コードと調を確認できます。縦長ではアルバムアートも表示します。</p></li>
+<li><p><strong>Nocturne Paper</strong> (16:9, 9:16) — Nocturne と同じ配置で、印刷した楽譜のように白地に黒で譜面と文字を表示します。</p></li>
 <li><p><strong>Fretboard</strong>（21:9、9:16）: 検出した音をギターのネック上に示し、ビート表示を添えます。21:9ではネックの上にピアノロール表示も加わります。</p></li>
 <li><p><strong>Power Amp</strong>（21:9、16:9）: 黒いアンプのフロントパネルに青く光るVUメーターを並べます。</p></li>
 <li><p><strong>Round Dials</strong>（1:1、9:16）: 真鍮の縁に収めた丸型のVUメーターです。</p></li>
@@ -71,6 +75,19 @@
 <li><p><strong>Counter Gallery</strong>（16:9）：機械式、LED、VFD、LCD、ドットマトリクス、フリップ、ニキシー管風の8つのカウンターを同時に表示します。30 fpsで計算したフレーム表示も含みます。動きを見比べたり、眺めて楽しんだり、気に入ったCounterだけを自分のレイアウトにコピーしたりできます。</p></li>
 <li><p><strong>Listening Room</strong>（16:9）：大きなアルバムアートと曲情報に、経過時間、控えめなスペクトラムの帯を添えたレイアウトです。グラファイト色の背景に温かみのある色を組み合わせています。</p></li>
 <li><p><strong>MIDI Monitor</strong> (21:9, 9:16): MIDI表示用の組み込みレイアウトです。mIV Sound ではMIDIミキサーとイベント一覧に演奏情報は表示されません。mImageViewer で再生中の曲の情報と再生位置を表示し、21:9では歌詞も表示します。</p></li></ul>
+<p><a href="visualizer.html#3d-graphs">3Dグラフ</a>を主役にしたプリセットも11種類あります。</p>
+<ul>
+<li><p><strong>Aurora Ridges</strong>（16:9）: スペクトラムが光る稜線になり、遠くへ連なっていきます。</p></li>
+<li><p><strong>Note Valley</strong>（16:9）: 検出した音が光のリボンになって、谷の中を流れます。</p></li>
+<li><p><strong>Light Piano</strong>（16:9）: 光る鍵盤から音が流れ出す様子を、高い位置から眺めます。</p></li>
+<li><p><strong>Reactor</strong>（16:9）: 回転する球の表面が、スペクトラムに合わせて盛り上がります。</p></li>
+<li><p><strong>Harmony Lattice</strong>（16:9）: 音名を並べた格子が、和音に合わせて光ります。コード名も表示します。</p></li>
+<li><p><strong>Neon Skyline</strong>（21:9）: スペクトラムのバーを正面から眺め、床に映り込む夜の街並みのように見せます。</p></li>
+<li><p><strong>Night Runway</strong>（21:9）: 暗い滑走路の上を、拍と打点が流れていきます。</p></li>
+<li><p><strong>Helix</strong>（1:1）: 1オクターブで1周する、回転するらせんに音が並びます。</p></li>
+<li><p><strong>Halo</strong>（1:1）: 輪に並んだスペクトラムのバーを、真上から眺めます。</p></li>
+<li><p><strong>Warp Tunnel</strong>（9:16）: スペクトラムの輪郭が、トンネルの奥へ遠ざかっていきます。</p></li>
+<li><p><strong>Silk Waves</strong>（9:16）: 幾重にも重なる波形に、立体的なステレオ表示を組み合わせます。</p></li></ul>
 <p>表示領域にポインターを重ねると <strong>⛶</strong> が現れます。押すと、指定した縦横比を保ったまま mIV Sound の表示領域いっぱいに拡大します。端が切り取られることがあります。再度 <strong>⛶</strong> を押すか、<strong>Esc</strong> で元に戻ります。</p>
 
 <h2 id="midiの表示">MIDIの表示</h2>
@@ -84,7 +101,7 @@
 <ul>
 <li><p>表示の比率、背景色、背景画像を選びます（大きな画像は自動的に縮小されます）。<strong>テーマの色</strong>では、トレースのパレットを変えずに、このレイアウトのグラフの基調色、淡いグラフの塗り、細かいグリッド線と主要なグリッド線、グラフのラベル、軸タイトル、メーターの目盛りの色を変えられます。変更していない色には、mIV SoundのUIテーマに関係なく、既定のダークテーマの色が使われます。元に戻すには<strong>既定の色を使用</strong>をクリックします。</p></li>
 <li><p><strong>グラフスケール</strong>（×0.50～×3.00、既定値×1.00）: グラフは小さなウィンドウから4Kまで、比例して拡大・縮小されます。<strong>グラフスケール</strong>は、レイアウト全体の線、目盛り、ピークの印、グラフのラベルを拡大・縮小します。Title、Album、Artist、Textはそれぞれの文字サイズを保ちます。</p></li>
-<li><p><strong>Oscilloscope</strong>、<strong>Spectrum</strong>、<strong>Spectrogram</strong>、<strong>Stereo</strong>、<strong>Level Meter</strong>、<strong>Analog Meter</strong>、<strong>Notes</strong>、<strong>MIDI</strong>、<strong>MIDI Event List</strong>、<strong>Drums</strong>、<strong>Guitar</strong>、<strong>Chroma Spiral</strong>、<strong>Phase Map</strong>、<strong>Rhythm Analyzer</strong>のグラフ、または<strong>Lyrics</strong>、<strong>Artwork</strong>、<strong>Title</strong>、<strong>Album</strong>、<strong>Artist</strong>、<strong>Counter</strong>、<strong>Key</strong>、<strong>Chord</strong>、<strong>Text</strong>、<strong>Shape</strong>を追加します。アイテムはドラッグで移動し、ハンドルをドラッグしてサイズを変えます（<strong>Shift</strong>で縦横比を保ち、<strong>Ctrl</strong>で中心を基準にサイズを変えます）。位置を揃えるには<strong>グリッドに吸着</strong>を使い、吸着を無視するには<strong>Alt</strong>を押しながらドラッグします。重なり順は<strong>上へ移動</strong>、<strong>下へ移動</strong>、<strong>最前面へ</strong>、<strong>最背面へ</strong>で変えます（一覧で下にあるアイテムほど手前に表示されます）。選択中のアイテムを複製するには、<strong>Ctrl+D</strong>を押すか、<strong>Altを押しながらドラッグ</strong>します。</p></li>
+<li><p><strong>Oscilloscope</strong>、<strong>Spectrum</strong>、<strong>Spectrogram</strong>、<strong>Stereo</strong>、<strong>Level Meter</strong>、<strong>Analog Meter</strong>、<strong>Notes</strong>、<strong>Live Staff</strong>、<strong>MIDI</strong>、<strong>MIDI Event List</strong>、<strong>Drums</strong>、<strong>Guitar</strong>、<strong>Chroma Spiral</strong>、<strong>Phase Map</strong>、<strong>Rhythm Analyzer</strong>、<strong>Tuning Meter</strong>のグラフ、<a href="visualizer.html#3d-graphs">3Dグラフ</a>（<strong>Spectrum 3D</strong>、<strong>Notes 3D</strong>、<strong>Oscilloscope 3D</strong>、<strong>Stereo 3D</strong>、<strong>Chroma Spiral 3D</strong>、<strong>Rhythm Analyzer 3D</strong>、<strong>Tonnetz 3D</strong>）、または<strong>Lyrics</strong>、<strong>Artwork</strong>、<strong>Title</strong>、<strong>Album</strong>、<strong>Artist</strong>、<strong>Counter</strong>、<strong>Key</strong>、<strong>Chord</strong>、<strong>Text</strong>、<strong>Shape</strong>を追加します。アイテムはドラッグで移動し、ハンドルをドラッグしてサイズを変えます（<strong>Shift</strong>で縦横比を保ち、<strong>Ctrl</strong>で中心を基準にサイズを変えます）。位置を揃えるには<strong>グリッドに吸着</strong>を使い、吸着を無視するには<strong>Alt</strong>を押しながらドラッグします。重なり順は<strong>上へ移動</strong>、<strong>下へ移動</strong>、<strong>最前面へ</strong>、<strong>最背面へ</strong>で変えます（一覧で下にあるアイテムほど手前に表示されます）。選択中のアイテムを複製するには、<strong>Ctrl+D</strong>を押すか、<strong>Altを押しながらドラッグ</strong>します。</p></li>
 <li><p>複数のアイテムを選ぶには、キャンバスまたは一覧で<strong>Shift+クリック</strong>します（一覧では<strong>Ctrl+クリック</strong>も使えます）。キャンバスの空いた所で選択範囲をドラッグして選ぶこともできます（<strong>Shift+ドラッグ</strong>で選択に追加）。アイテムが重なっている所では、<strong>Ctrl+クリック</strong>で、ポインターの下にあるアイテムを順に選べます。<strong>Ctrl+A</strong>ですべて選択し、<strong>Esc</strong>で選択を解除します。移動、削除、複製、切り取り、コピー、貼り付けは、選択中のすべてのアイテムに適用されます。選択中のアイテムがすべて同じ種類のときは、右側での変更がすべてのアイテムに反映され、端揃えや中央揃えのボタンも使えます。</p></li>
 <li><p><strong>元に戻す</strong>と<strong>やり直す</strong>（<strong>Ctrl+Z</strong> / <strong>Ctrl+Y</strong>）で、現在のセッション中のレイアウト編集、プリセットの読み込み、リンクの読み込みを取り消したりやり直したりできます。<strong>アイテムを切り取り</strong>、<strong>アイテムをコピー</strong>、<strong>アイテムを貼り付け</strong>（<strong>Ctrl+X</strong>、<strong>Ctrl+C</strong>、<strong>Ctrl+V</strong>）では、クリップボードを通してアイテムを移せます。<strong>アイテムを貼り付け</strong>では、クリップボードにあるVisualizerの共有リンクも読み込めます。選択中のアイテムを削除するには<strong>Delete</strong>を押します。キャンバスを右クリック（または長押し）すると、これらのコマンドをすぐに使えます。</p></li>
 <li><p>各グラフは、既定で出力チャンネル1–2を表示します。単一のチャンネルを選ぶと、そのチャンネルをグラフ全体に表示します（Level MeterとAnalog Meterでは1本のバーまたは1つのメーターになります）。どちらの軸も反転できます。</p></li>
@@ -115,15 +132,21 @@
 <li><p><strong>行間</strong>（50～300%、既定値100%）は行の間隔を調整します。<strong>フェードイン時間</strong>（0～10秒、既定値1秒）と<strong>フェードアウト時間</strong>（0～10秒、既定値3秒）は、各曲の始めと終わりでLyricsアイテムをフェードさせます。0にすると、そのフェードは無効になります。</p></li></ul>
 <p><strong>Video</strong> は追加メニューにありません。既存または読み込んだ Video アイテムは編集できますが、mImageViewer の映像は渡されません。<strong>映像がないときはアートワークを表示</strong>を有効にすると、渡された代表画像を表示できます。</p>
 <p>パネル、枠、区切り線を作るには<strong>Shape</strong>（<strong>長方形</strong>、<strong>楕円</strong>、<strong>三角形</strong>、横向きの<strong>直線</strong>）を追加します。<strong>塗りつぶしの不透明度</strong>、<strong>枠線の色</strong>、<strong>枠線の太さ</strong>、<strong>枠線の不透明度</strong>、<strong>角の半径</strong>を調整できます。<strong>楕円</strong>の幅と高さを同じにすると円に、<strong>塗りつぶしの不透明度</strong>を0%にすると枠だけに、<strong>枠線の太さ</strong>を0にすると枠線なしになります。</p>
-<h2 id="グラフを調整して読む">グラフを調整して読む</h2>
+<p><a id="グラフを調整して読む"></a></p>
+<h2 id="tune-and-read-the-graphs">グラフを調整して読む</h2>
 <p><strong>Spectrum</strong>は周波数ごとのレベルを示し、ピークの印が徐々に下がります。<strong>向き</strong>は<strong>横</strong>（既定）と<strong>縦</strong>を切り替えます。<strong>表示</strong>は<strong>線</strong>または<strong>棒</strong>を選びます。<strong>棒</strong>では、<strong>バンド数</strong>（8～128、既定値48）で棒の本数を、<strong>1目盛りのdB</strong>（0.5～12 dB、既定値1 dB、0で<strong>連続</strong>）で1ブロックの大きさを設定します（小さいほど細かい段になります）。<strong>量子化</strong>（既定でオン）は、測定したレベルを変えずに、棒とピークをブロック単位にそろえます。<strong>ポイント数</strong>は解析サイズで、増やすと近い周波数を分けやすくなりますが、反応は遅くなります。<strong>周波数スケール</strong>は<strong>対数（HQ）</strong>（既定）、<strong>対数</strong>、<strong>線形</strong>を選び、<strong>最大周波数</strong>は上限（1～40 kHz、既定値40 kHz）を設定します。<strong>スムージング</strong>は最大1オクターブの幅でならして曲線を穏やかにし（既定値0）、<strong>dB範囲</strong>は表示する最も小さいレベルを設定します（既定値−96 dB。より小さい負の値にすると静かな成分まで見えます）。<strong>鍵盤</strong>はピアノの目安を加え、<strong>鍵盤の長さ</strong>で鍵盤の長さを設定します（既定値の100%は実際のピアノの鍵盤の半分、200%で実物と同じ）。<strong>鍵盤</strong>、<strong>軸とグリッド</strong>、<strong>軸のラベルと数値</strong>は既定でオフです。</p>
 <p><strong>Spectrogram</strong>は、縦方向の周波数を時間とともに流して表示します。Spectrumと同じ<strong>ポイント数</strong>（既定値4096）、<strong>周波数スケール</strong>（既定値<strong>対数（HQ）</strong>）、<strong>dB範囲</strong>、<strong>最大周波数</strong>、<strong>鍵盤</strong>、軸の設定を使います。</p>
 <p><strong>Stereo</strong>は、ステレオイメージをひし形の上の点で示します（両チャンネルに共通する音は縦方向、左右の差は横方向に広がります）。ピークの輪郭も描きます。<strong>ピーク</strong>、<strong>相関</strong>、<strong>バランス</strong>（いずれも既定でオン）は、ピークの輪郭、相関バー（左右が一致すると+1、逆相では−1）、バランスバー（どちらが大きいかをdBで表示）の表示を切り替えます。<strong>窓幅</strong>（10～1000 ms、既定値100 ms）は表示する直近の音の長さです。短いほど瞬間的な変化に追従し、長いほど表示が安定します。</p>
+<p><strong>表示</strong>の初期設定は<strong>従来の点</strong>で、窓幅に合わせて点が薄くなります。<strong>CRT の点</strong>は各サンプルを点で示し、<strong>CRT のリサージュ</strong>は隣り合う点を直線で結びます。どちらのCRT表示でも、動きが遅い部分や軌跡が重なる部分ほど明るくなります。<strong>残光時間</strong>（1～1000 ms、初期値20 ms）は、明るさが10%に減衰するまでの時間です。長くすると窓幅の範囲内で残像が長く残ります。</p>
 <p><strong>Level Meter</strong>は、各チャンネルのレベル（既定値−48～0 dB、<strong>dB範囲</strong>は−144～−48 dB）を横または縦に表示します。バーは連続またはセグメント表示（<strong>1目盛りのdB</strong>）で、ピークホールドの印と、5秒間表示される<strong>OVERLOAD</strong>の警告があります。<strong>軸とグリッド</strong>、<strong>軸のラベルと数値</strong>、<strong>レベル値</strong>（保持したピーク値。<strong>ピーク</strong>がオフのときは現在のレベル）で、目盛りと数値の表示を切り替えます。3つとも既定でオフですが、<strong>OVERLOAD</strong>は常に表示されます。色は<strong>単色</strong>、<strong>グラデーション</strong>、<strong>ヒートマップ</strong>に対応しています。</p>
 <p><strong>Oscilloscope</strong>は、<strong>表示時間</strong>（1～10000 ms、既定値10 ms）にわたる波形の振幅を描きます。短い時間では線で、長い時間では最小値と最大値の間を帯で描きます。<strong>トリガーモード</strong>は、<strong>自動</strong>（既定。トリガーがなくても更新を続ける）、<strong>通常</strong>（信号が<strong>トリガーエッジ</strong>の向きに<strong>トリガーレベル</strong>を横切るまで直前の波形を保持する）、<strong>オフ</strong>（連続してスクロールする波形。トリガーの設定は無視される）から選びます。<strong>トリガーレベル</strong>（−1～1、既定値0）、<strong>トリガーエッジ</strong>（<strong>立ち上がり</strong>（既定） / <strong>立ち下がり</strong>）、<strong>ホールドオフ</strong>（0.1～10 ms、既定値0.1 ms。長いほど短い間隔での再トリガーを抑える）で、波形を取り込む位置を決めます。<strong>表示レベル</strong>（−96～0 dB、既定値0 dB）は下げるほど小さな波形を大きく表示し、<strong>垂直オフセット</strong>（−1～1、既定値0）は正の値で波形を上へ動かします。</p>
 <p><strong>Notes</strong>は、検出した音高を1～10秒の<strong>表示時間</strong>にわたって<strong>横</strong>または<strong>縦</strong>の配置で表示します。<strong>音高分解能</strong>（<strong>1/12オクターブ</strong>または<strong>高分解能</strong>）、<strong>音量</strong>（既定でオン。各音の相対的な音量をバーの太さで示す）、<strong>最低音</strong> / <strong>最高音</strong>を設定でき、<strong>鍵盤</strong>と軸も表示できます。</p>
 <p>Notes にコードレーンと <strong>Key</strong> を表示するには、<strong>Chords &amp; Key</strong>（初期値オフ）をオンにします。<strong>Key</strong> は現在の区間から推定したキーを表示し、判定できないときは非表示になります。音名とコード名は、現在の瞬時キーに合わせて # と ♭ を使い分けます。表示の読み方は <a href="analyzer-note-spectrogram.html">Note Spectrogram</a> を参照してください。</p>
 <p><strong>Key</strong> と <strong>Chord</strong> を追加すると、Notes を配置せずにキーとコード名を独立したテキストとして表示できます。<strong>Key</strong> は現在の区間から推定したキー（例: F major）、<strong>Chord</strong> は現在の瞬時キーに合う音名表記で、最新の確定したコード名（例: B♭/D）を表示します。結果が得られていない項目は空欄になります。<strong>チャンネル</strong>を選択でき、Title と同じフォント、サイズ、配置、縁取り、影、色の設定を使えます。 <strong>音符の色</strong>を選ぶと、Keyは主音、Chordはコードのルート音に対応する色で表示されます。配色はNote Spectrogramと共通です。</p>
+<p><strong>Live Staff</strong> では、楕円の符頭が音の始まりを、右へ延びる線が音の長さを表します。右側に現れた音は左へ流れます。検出直後の音は、推定結果に応じて徐々に濃くなったり消えたりします。音が重なるときは符頭を横にずらし、短い縦線で発音位置を示します。臨時記号が混み合うときは符頭の中に表示します。</p>
+<p><strong>譜表</strong> では大譜表・ト音譜表・ヘ音譜表を選べます。「<strong>大譜表（音高を連続表示）</strong>」を選ぶと、上下の五線の間隔が線間2つ分になり、中央のドとその前後のシ・レが等間隔に並びます。速いフレーズでは <strong>表示時間</strong>（1～10秒）を短くすると音の間隔が広がります。<strong>最低音</strong> と <strong>最高音</strong> で音域を絞ると五線が大きくなります。余分な音がちらつくときは <strong>検出しきい値</strong> を上げてください。<strong>臨時記号</strong> は推定した調に合わせる自動表示のほか、♯か♭に固定できます。<strong>符頭の大きさ</strong>、<strong>五線の不透明度</strong>、<strong>持続線の太さ</strong>（0で非表示）を調整できます。<strong>音量</strong> をオンにすると音量に応じて持続線の太さが変わります。<strong>現在位置の線</strong> で再生位置を示せます。</p>
+<p><strong>持続線にピッチを反映</strong> をオンにすると、符頭の位置はそのままで、ビブラートなどの細かな音程の変化が持続線の上下の動きでわかります。<strong>コード名をスクロール表示</strong> をオンにすると、五線の上にコード名が音符と一緒に流れます。解析が進むと、表示済みのコード名が修正されることがあります。短すぎて名前が入らない区間の前後が同じコードなら、名前は一度だけ表示されます。</p>
+<p><strong>Nocturne</strong> では「<strong>調号を表示</strong>」を使い、画面内の音をすべて現在の推定調で表示します。まず音部記号の右にある♯・♭を確認してください。調号と異なる音にだけ、その音に限って有効な臨時記号が付きます。♮は調号の変化を取り消し、𝄪は半音二つ分上げます。例えば嬰ト短調の導音はファ𝄪です。調が分からない間は各音に臨時記号を表示します。</p>
 <p><strong>Guitar</strong>は、検出した音高を指板上に示します。ギター、ベース、ウクレレの<strong>チューニング</strong>をプリセットから選ぶか、<strong>開放弦</strong>を入力し（最大10弦）、<strong>最低フレット</strong>、<strong>最高フレット</strong>、<strong>カポ</strong>を設定します。<strong>ポジション表示</strong>では、<strong>すべてのポジション</strong>（該当するフレットすべて）、<strong>押さえ方を1つ</strong>（音ごとに弾ける位置を1つ。音どうしを別の弦に分け、指の開きが小さく、直前の手の位置に近い位置を選ぶ）、<strong>押さえ方1つ＋他の候補</strong>（ほかの位置を薄く表示）を選びます。<strong>コード</strong>では、検出したコードの押さえ方の候補を、選択したチューニング、カポ、フレット範囲に合わせて表示します。押さえ方は最新の確定したコードに追従し、コードが検出されなくなると消えます。<strong>ラベル</strong>は<strong>なし</strong>、<strong>音名 (♯)</strong>、<strong>音名 (♭)</strong>、<strong>音名（検出したスケール）</strong>（検出したキーに合わせて # と ♭ を使い分ける）、<strong>ルート</strong>からの<strong>度数</strong>から選びます。<strong>ルート</strong>を<strong>自動 (最低音)</strong>にすると検出した最低音に追従し、特定の音を選ぶと<strong>スケールガイド</strong>を重ねられます。<strong>検出しきい値</strong>（10～90%、既定値50%）は、音が表示されるのに必要な強さです。余計な音がちらつくときは上げてください。<strong>音量で円の大きさを変える</strong>は、大きな音ほど円を大きく描きます（最も小さな音は3分の1の大きさ）。ほかに、<strong>減衰時間</strong>（0～2秒）、<strong>配置</strong>（横向きのタブ譜または縦向きのコードダイアグラム）、<strong>フレットレス</strong>（チョーキング、ビブラート、スライドに合わせて音程を連続的に配置）、<strong>実際のフレット間隔</strong>、<strong>指板の塗りつぶし</strong>、<strong>ポジションマーク</strong>、<strong>フレット番号</strong>、<strong>弦名</strong>、<strong>左右反転</strong>を調整できます。</p>
 <p><strong>Drums</strong>は、Kick、Snare、Hi-hat、Tom、Cymbalsの打点を検出すると、その楽器が光る3Dドラムセットです。音楽を聴きながらドラムの動きを目で追えます。打点を見逃したり、ほかの音をドラムと間違えたりすることがあります。特にタムは誤検出が多いため、光り方は参考として見てください。Rhythm Analyzerではタムを除く4種類だけを表示します。</p>
 <ul>
@@ -140,9 +163,66 @@
 <p><strong>Rhythm Analyzer</strong>は、<a href="analyzer-rhythm-analyzer.html">Rhythm Analyzer</a>エフェクトと同じ解析で、テンポ、1拍ごとの発音タイミング、帯域ごとの細かなタイミングのずれを表示します。ここでは<strong>Metronome Click</strong>は使えません。<strong>最低 BPM</strong>（40～192、既定値40）と<strong>最高 BPM</strong>（50～240、既定値240）はテンポを探す範囲で、どちらかを変えると解析が最初からやり直しになります。<strong>スパン(拍)</strong>（4、6、8、12、16。既定値8）は、<strong>タイミングレーン</strong>と<strong>エコー行</strong>の1行に表示する拍数です。<strong>テンポグラム</strong>、<strong>タイミングレーン</strong>、<strong>エコー行</strong>、<strong>ビートレンズ</strong>は、それぞれのパネルの表示を切り替えます（既定でオンなのは<strong>タイミングレーン</strong>と<strong>ビートレンズ</strong>）。縦長のアイテムではパネルが縦に積み重なり、横長のアイテムでは<strong>ビートレンズ</strong>が<strong>タイミングレーン</strong>の横に並びます。さらにVisualizerでは、中央で光る<strong>ビート</strong>の円と、重ねて表示する<strong>BPM</strong>の文字を使えます。どちらも4つのグラフパネルをすべてオフにしても表示できます。BPMとビートレンズには、音から約1～2秒遅れて確定した解析が表示されます。BPMの文字にはTitleと同じ文字の設定を使います。 <strong>表示</strong>で<strong>周波数帯域</strong>（初期値）と<strong>ドラム</strong>を切り替えられます。切り替えてもテンポ解析は続きます。<strong>ドラム</strong>では3つの打点パネルを Kick、Snare、Hi-hat、Cymbals に分け、タムは表示しません。拍の位置がまだ求まらなくても、認識した打点は表示されます。打点の見逃しや、他の音をドラムと間違えることがあります。</p>
 <ul>
 <li><p><strong>ビートの円</strong>: <strong>円のサイズ</strong>（10～100%、既定値90%）、<strong>枠線の太さ</strong>（0～20、既定値2。0で枠線を隠す）、<strong>塗りつぶしの不透明度</strong>（既定値30%）、<strong>枠線の不透明度</strong>（既定値100%）、<strong>パレットの色を使う</strong>（またはカスタムの<strong>塗りつぶしの色</strong> / <strong>枠線の色</strong>）、<strong>BPMを円内に収める</strong>（中央配置のBPMの文字を円内に収まるよう縮小）、<strong>点灯を保つ時間</strong>（0～1000 ms、既定値0 ms。最大の点灯をフェード前に保つ時間）、<strong>減衰時間</strong>（10～2000 ms、既定値90 ms）を調整できます。<strong>円周を回る点</strong>は既定でオンです。音声解析による拍に合わせて、1拍ごとに円周を1周する点の表示を切り替えられます。</p></li></ul>
-<p>Spectrum、Spectrogram、Stereoの<strong>入力ゲイン</strong>（−24～+24 dB）は、グラフの表示だけを拡大・縮小し、再生音には影響しません。Spectrum、Level Meter、Chroma Spiralには<strong>減衰時間</strong>（20 dBあたり0～5秒）があり、Spectrum、Level Meter、Stereoには<strong>ピーク</strong>、<strong>ピークホールド</strong>（0～10秒）、<strong>ピーク減衰時間</strong>（20 dBあたり0.1～10秒、Stereoは1～10秒）があります。</p>
-<p><strong>色の種類</strong>では、SpectrumとChroma Spiralは固定の<strong>音符の色</strong>と<strong>ヒートマップ</strong>、Spectrogram、Level Meter、Phase Mapは<strong>ヒートマップ</strong>、Notes、Guitar、Key、Chordは<strong>音符の色</strong>にも対応しています。Drumsを除き、色の設定があるその他のアイテムは<strong>単色</strong>と<strong>グラデーション</strong>だけです。<strong>グラデーション</strong>では、Spectrum、Spectrogram、Notes、Guitar、Chroma Spiral、Phase Mapは<strong>グラデーションの方向</strong>（<strong>周波数</strong>、<strong>強度</strong>（弱い信号から強い信号へ色を割り当てる）、<strong>放射状</strong>）を選べ、その他のアイテムは<strong>直線</strong>と<strong>放射状</strong>を選べます。<strong>グラデーションの角度 (°)</strong>（−180°～+180°、既定値0°）は、放射状以外のグラデーションを回転させます。正の値で時計回りです。<strong>周波数</strong>を選んだNotes、Guitar、Chroma Spiralでは、<strong>全範囲</strong>または<strong>1オクターブ</strong>の色の割り当ても選べます。</p>
+<p><strong>Tuning Meter</strong>は、<a href="analyzer-tuning-meter.html">Tuning Meter</a>エフェクトと同じ解析で、再生中の音楽のチューニングをA4の周波数で表示します。<strong>基準 A4</strong>（400～480 Hz、既定値440 Hz）はグラフの中央、<strong>平均時間</strong>（2～60 s、既定値10 s）は推定に反映する直近の音楽の長さです。<strong>数値の読み</strong>で、グラフの上の数字の表示を切り替えます。</p>
+<p>Spectrum、Spectrogram、Stereo、Spectrum 3D、Stereo 3Dの<strong>入力ゲイン</strong>（−24～+24 dB）は、グラフの表示だけを拡大・縮小し、再生音には影響しません。Spectrum、Level Meter、Chroma Spiral、Spectrum 3Dには<strong>減衰時間</strong>（20 dBあたり0～5秒）があり、Spectrum、Level Meter、Stereoには<strong>ピーク</strong>、<strong>ピークホールド</strong>（0～10秒）、<strong>ピーク減衰時間</strong>（20 dBあたり0.1～10秒、Stereoは1～10秒）があります。</p>
+<p><strong>色の種類</strong>では、SpectrumとChroma Spiral、およびそれぞれの3D版は固定の<strong>音符の色</strong>と<strong>ヒートマップ</strong>、Spectrogram、Level Meter、Phase Mapは<strong>ヒートマップ</strong>、Notes、Live Staff、Guitar、Key、Chord、Notes 3D、Tonnetz 3Dは<strong>音符の色</strong>にも対応しています。Drumsを除き、色の設定があるその他のアイテムは<strong>単色</strong>と<strong>グラデーション</strong>だけです。<strong>グラデーション</strong>では、Spectrum、Spectrogram、Notes、Live Staff、Guitar、Chroma Spiral、Phase Mapは<strong>グラデーションの方向</strong>（<strong>周波数</strong>、<strong>強度</strong>（弱い信号から強い信号へ色を割り当てる）、<strong>放射状</strong>）を選べ、その他の2Dのアイテムは<strong>直線</strong>と<strong>放射状</strong>を選べます。3Dグラフでは、Spectrum 3D、Notes 3D、Chroma Spiral 3D、Tonnetz 3Dは<strong>周波数</strong>と<strong>強度</strong>、それ以外は<strong>直線</strong>と<strong>強度</strong>から選びます。<strong>グラデーションの角度 (°)</strong>（−180°～+180°、既定値0°）は、2Dのアイテムで放射状以外のグラデーションを回転させます。正の値で時計回りです。<strong>周波数</strong>を選んだNotes、Live Staff、Guitar、Chroma Spiral、Notes 3D、Chroma Spiral 3D、Tonnetz 3Dでは、<strong>全範囲</strong>または<strong>1オクターブ</strong>の色の割り当ても選べます。</p>
 
+<h2 id="3d-graphs">3Dグラフ</h2>
+<p>3Dグラフは、音を奥行きのある立体的な映像で見せます。多くのグラフでは、いま鳴っている音が手前に現れ、過ぎた音が奥へ流れていくので、フレーズやリズムの移り変わりを目で追えます。値を正確に読み取りたいときは、2Dのグラフが向いています。無音の間は、床や鍵盤、球、格子など、土台になる形だけが残ります。</p>
+<p>3D表示を利用できないときは、<strong>mIV Original 2D</strong> など、3Dを使わないプリセットを選んでください。</p>
+<h3 id="見た目を選ぶ">見た目を選ぶ</h3>
+<p>まず<strong>配置</strong>と<strong>形状</strong>を選び、続いて奥行きと高さを調整します。各グラフには、使える選択肢だけが表示されます。</p>
+<ul>
+<li><p><strong>配置</strong>: 音をどこに並べるかを決めます。</p>
+<ul>
+<li><p><strong>平面</strong>: 左右が音の位置、手前から奥が時間の流れです。</p></li>
+<li><p><strong>谷</strong>: 平面の両端がせり上がり、谷のような形になります。</p></li>
+<li><p><strong>リング</strong>: 床に寝かせた輪です。いまの音が外側にあり、過ぎた音は中心へ向かいます。</p></li>
+<li><p><strong>トンネル</strong>: アイテムの縦横比に合わせた形の、立てた輪です。いまの音が入口にあり、過ぎた音は奥へ遠ざかります。強い音は、トンネルの中央に向かって盛り上がります。</p></li>
+<li><p><strong>球</strong>: いまの音が赤道を取り巻き、過ぎた音は両極へ向かいます。</p></li>
+<li><p><strong>らせん</strong>（Chroma Spiral 3Dのみ）: 1オクターブごとに1周しながら上っていきます。</p></li></ul></li>
+<li><p><strong>形状</strong>: 値の描き方を決めます。</p>
+<ul>
+<li><p><strong>棒</strong>: 1本ずつ独立した棒で、それぞれの大きさを見比べやすい形です。</p></li>
+<li><p><strong>線</strong>: 各時刻の値を結んだ稜線です。手前の稜線が奥の稜線を隠します。</p></li>
+<li><p><strong>面</strong>: なめらかに起伏する、ひと続きの面です。</p></li>
+<li><p><strong>リボン</strong>: 同じ位置の値を時間方向につないだ帯です。音が強いところほど太く、明るくなります。</p></li></ul></li>
+<li><p><strong>時間の奥行き</strong>（0～10秒）: 奥行きの中に、どれだけ過去の音まで表示するかを決めます。長くすると、より長い流れを見渡せます。0にすると、いまの音だけを表示します。このとき球は、全体が脈打つように動きます。</p></li>
+<li><p><strong>高さ</strong>（0～200%）: 強い音がどれだけ高く盛り上がるかを決めます。山が奥を隠してしまうときは下げてください。0%にすると平らな光の模様になり、真上から見るとスペクトログラムのように見えます。</p></li>
+<li><p><strong>ブルーム</strong>（0～200%、既定値100%）: 明るい部分から広がる光の強さです。下げると輪郭がくっきりします。</p></li>
+<li><p><strong>床</strong>: <strong>オフ</strong>、<strong>グリッド</strong>、<strong>鏡面</strong>から選びます。鏡面にすると、グラフが床に映り込みます。</p></li>
+<li><p><strong>鍵盤</strong>（Spectrum 3DとNotes 3Dの、平面と谷で使用可能）: 手前にピアノの鍵盤を表示します。<strong>軸のラベルと数値</strong>（既定でオン）は、周波数、音名、L・Rなどの目印を表示します。</p></li></ul>
+<h3 id="視点を決める">視点を決める</h3>
+<p><strong>視点</strong>で<strong>正面</strong>、<strong>斜め</strong>、<strong>低い位置</strong>、<strong>真上</strong>のどれかを選び、そこから細かく調整します。</p>
+<ul>
+<li><p><strong>水平角度</strong>（−180°～180°）: グラフを見る向きを、周囲をぐるりと回るように変えます。</p></li>
+<li><p><strong>見下ろす角度</strong>（0°～90°）: 大きくするほど視点が高くなります。0°は真横、90°は真上です。</p></li>
+<li><p><strong>距離</strong>（30～200%）: 小さくするほど近づきます。100%ではグラフの主な部分がアイテムいっぱいに収まり、さらに小さくするとトンネルやリングの中に入り込めます。</p></li>
+<li><p><strong>カメラの動き</strong>: <strong>静止</strong>、<strong>揺れ</strong>（左右にゆるやかに揺れる）、<strong>回転</strong>（回り続ける）から選びます。速さは<strong>動きの速さ</strong>（25～400%、既定値100%）で変えられます。</p></li></ul>
+<p>グラフを直接動かして視点を変えることもできます。<strong>Edit</strong>で3Dグラフを1つだけ選び、キャンバスのツールバーにある<strong>視点を回す</strong>を選びます。左右のドラッグで水平角度、上下のドラッグで見下ろす角度が変わります。距離はマウスホイールか<strong>−</strong>と<strong>+</strong>で変え、矢印キーでは少しずつ向きを変えられます。操作している間、カメラの動きは止まります。終えるには、もう一度<strong>視点を回す</strong>を選ぶか、<strong>Esc</strong>を押します。</p>
+<p>視点を調整する前に<strong>配置</strong>を変えると、その配置に合った視点に切り替わります。自分で調整した視点は、配置を変えても保たれます。</p>
+<h3 id="試してみたい組み合わせ">試してみたい組み合わせ</h3>
+<div class="table-wrap"><table><thead>
+<tr><th style="text-align:left">見え方</th><th style="text-align:left">グラフ</th><th style="text-align:left">設定</th></tr>
+</thead><tbody>
+<tr><td style="text-align:left">鏡の床に映る夜景</td><td style="text-align:left">Spectrum 3D</td><td style="text-align:left">棒、平面、時間の奥行き0、正面、鏡面、鍵盤オフ</td></tr>
+<tr><td style="text-align:left">低い位置から眺める光の地形</td><td style="text-align:left">Spectrum 3D</td><td style="text-align:left">面、平面、時間の奥行き4、低い位置</td></tr>
+<tr><td style="text-align:left">トンネルの中を進む映像</td><td style="text-align:left">Spectrum 3D</td><td style="text-align:left">面または線、トンネル、時間の奥行き4</td></tr>
+<tr><td style="text-align:left">中心へ向かう波紋</td><td style="text-align:left">Spectrum 3D</td><td style="text-align:left">線、リング、時間の奥行き3、真上</td></tr>
+<tr><td style="text-align:left">脈打つ球</td><td style="text-align:left">Spectrum 3D</td><td style="text-align:left">面、球、時間の奥行き0、回転</td></tr>
+<tr><td style="text-align:left">光るスペクトログラム</td><td style="text-align:left">Spectrum 3D</td><td style="text-align:left">面、平面、時間の奥行き8、高さ0、真上</td></tr>
+<tr><td style="text-align:left">鍵盤に立つ光の柱</td><td style="text-align:left">Notes 3D</td><td style="text-align:left">棒、平面、時間の奥行き0、低い位置、鏡面、鍵盤オン</td></tr>
+<tr><td style="text-align:left">音符のトンネル</td><td style="text-align:left">Notes 3D</td><td style="text-align:left">リボン、トンネル、時間の奥行き6</td></tr>
+<tr><td style="text-align:left">円形の波形</td><td style="text-align:left">Oscilloscope 3D</td><td style="text-align:left">線、リング、時間の奥行き0、真上</td></tr></tbody></table></div>
+<h3 id="各3dグラフの読み方">各3Dグラフの読み方</h3>
+<ul>
+<li><p><strong>Spectrum 3D</strong>: 左が低音、右が高音で、高さと明るさがレベルを表します。リングとトンネルでは左右対称に折り返して並べ、リングは手前が低音で奥が高音、トンネルは下が低音で上が高音です。球では、この折り返しを赤道に沿って繰り返します。<strong>最大周波数</strong>（1～40 kHz、既定値20 kHz）は表示する上限、<strong>バンド数</strong>（8～128、既定値64）は棒とリボンの本数です。球では、低音から高音までで最大32本です。</p></li>
+<li><p><strong>Notes 3D</strong>: 左から右へ音が高くなり、検出した音が鳴りながら奥へ流れていきます。リボンでは音が光の帯になり、強い音ほど明るく太くなります。ほかの形状では、強い音ほど明るく高くなります。音の出だしで光が瞬き、鳴っている間は対応する鍵盤が光って沈みます。<strong>最低音</strong>と<strong>最高音</strong>で範囲を絞ると、見たい音域を広く表示できます。</p></li>
+<li><p><strong>Oscilloscope 3D</strong>: いまの波形が手前にあり、過去の波形がその奥に並びます。<strong>表示時間</strong>（1～10000 ms、既定値20 ms）は1本の波形の長さ、<strong>時間の奥行き</strong>はどこまで過去の波形を並べるかを決めます。小さな波形を大きく見せるには、<strong>表示レベル</strong>（−96～0 dB、既定値−6 dB）を下げます。</p></li>
+<li><p><strong>Stereo 3D</strong>: 高さが、それぞれの方向にある音の強さを表します。平面と谷では、中央が左右に共通する音、両端が左右で逆極性の音です。リングと球では、共通する音が正面、左と右の音が両横、逆極性の音が背面に現れます。トンネルでは、共通する音が下、左と右の音が両横、逆極性の音が上です。モノラルの音では、共通する音の位置だけが盛り上がります。既定の面と球では、半透明の膜が音の強い方向へふくらんで明るくなり、過ぎた音の流れに合わせて、光の輪が赤道から両極へ進みます。</p></li>
+<li><p><strong>Chroma Spiral 3D</strong>: 高さが、いま鳴っている各音の強さを表します。1オクターブで1周するので、同じ音名は同じ方向に揃います。平面では床に寝かせた渦巻きになり、内側ほど低いオクターブです。らせんでは、上へ行くほど高いオクターブになり、音が鳴ると、同じ音名を縦につなぐ線が光ります。表示する範囲は<strong>最低オクターブ</strong>と<strong>最高オクターブ</strong>で決めます。このグラフが表示するのは、いまの音だけです。</p></li>
+<li><p><strong>Rhythm Analyzer 3D</strong>: レーンごとにリズムの各パートが並びます。打点は、手前でレーンの幅いっぱいの光の幕になって立ち上がり、低い線になって奥へ流れます。強い打点ほど高く明るくなります。拍の位置が分かると、全レーンを横切る細い線が拍を示します。それまでの線は、等間隔の目安です。<strong>表示</strong>では、3つの<strong>周波数帯域</strong>（既定）と<strong>ドラム</strong>（Kick、Snare、Hi-hat、Cymbals）を切り替えられます。打点の見逃しや誤検出があるのは、2Dの<a href="visualizer.html#tune-and-read-the-graphs">Rhythm Analyzer</a>と同じです。</p></li>
+<li><p><strong>Tonnetz 3D</strong>: 音名を並べた格子の上に、和音を図形として映し出します。横に隣り合う音は完全5度、斜めに隣り合う音は長3度または短3度の関係です。鳴っている音は強さに応じて盛り上がって光り、線は両端の音が、三角形はメジャーまたはマイナーの三和音をなす3音が揃うと光ります。コードが変わると、鳴っている音が中央付近に来るように格子が滑らかに動きます。同じ音名は格子の中に繰り返し現れ、離れた場所のものは淡く光るだけです。</p></li></ul>
 <h2 id="動きと演出を加える">動きと演出を加える</h2>
 <p>どのアイテムや背景にも視覚効果を追加でき、順序を入れ替えて見た目を作れます。</p>
 <ul>
@@ -150,7 +230,8 @@
 <li><p><strong>Edge Fade</strong>: アイテムの周辺を、<strong>長方形</strong>（<strong>上</strong>、<strong>下</strong>、<strong>左</strong>、<strong>右</strong>のフェード幅、0～100%）または<strong>円形</strong>（<strong>フェード幅</strong>、0～100%）の形で徐々に透明にします（既定値は上下10%、左右0%、円形20%）。常に最後に適用され、アイテムの範囲外にはみ出す部分も表示しません。</p></li>
 <li><p><strong>Transform</strong>: アイテムまたは背景を、その中心を基準に拡大・縮小（<strong>横方向の倍率</strong> / <strong>縦方向の倍率</strong>、0～300%、既定値100%で変化なし）、傾斜（<strong>横方向の傾斜（°）</strong> / <strong>縦方向の傾斜（°）</strong>、−60°～+60°）、回転（<strong>回転角度（°）</strong>、−180°～+180°。正の値で時計回り）、移動（<strong>横方向の移動</strong> / <strong>縦方向の移動</strong>、−100%～+100%。正の値で右または下へ）させます。傾斜、回転、移動の既定値は0です。</p></li>
 <li><p><strong>Trail Feedback</strong>: 繰り返される残像の大きさを変え（<strong>ズーム</strong>、−2%～+2%、既定値+2%。正の値で拡大）、回転させ（<strong>回転角度（°）</strong>、−3°～+3°、既定値1.15°。正の値で時計回り）、流します（<strong>横方向の流れ</strong> / <strong>縦方向の流れ</strong>、−1%～+1%、既定値0%。正の値で右または下へ）。</p></li></ul>
-<p>演出は一定の強さで動かすほか、<strong>Time</strong>、音声全体の強さを表す<strong>Level</strong>、低域・中域・高域の強さを表す<strong>Bass</strong>・<strong>Mid</strong>・<strong>Treble</strong>に反応させることもできます。<strong>Beat</strong>は検出した拍の間隔に同期して滑らかに強弱が変わり、<strong>Width</strong>は音の左右への広がりに反応します。<strong>強さ</strong>（0～1）は演出の強さです。<strong>Opacity</strong>ではアイテムの見え方そのもの（1で完全に表示）を表し、<strong>Transform</strong>では0で変化なし、1で設定をすべて適用します。<strong>Trail Feedback</strong>では0で大きさの変化・回転・流れが止まり、短い残像だけが残ります。<strong>反応の深さ</strong>は選んだ変調源によって演出が<strong>強さ</strong>からどれだけ動くかを、<strong>速さ</strong>は<strong>Time</strong>による変化の速さを設定します。動きが重くなったら、<strong>画質</strong>を下げるか<strong>自動</strong>にしてください。</p>
+<p>演出は一定の強さで動かすほか、<strong>Time</strong>、音声全体の強さを表す<strong>Level</strong>、低域・中域・高域の強さを表す<strong>Bass</strong>・<strong>Mid</strong>・<strong>Treble</strong>に反応させることもできます。<strong>Beat</strong>は拍の位置で最も強くなり、拍と拍の間では滑らかに弱まります。再生中の音から検出した拍に合わせて動きます。<strong>Width</strong>は音の左右への広がりに反応します。<strong>強さ</strong>（0～1）は演出の強さです。<strong>Opacity</strong>ではアイテムの見え方そのもの（1で完全に表示）を表し、<strong>Transform</strong>では0で変化なし、1で設定をすべて適用します。<strong>Trail Feedback</strong>では0で大きさの変化・回転・流れが止まり、短い残像だけが残ります。<strong>反応の深さ</strong>は選んだ変調源によって演出が<strong>強さ</strong>からどれだけ動くかを、<strong>速さ</strong>は<strong>Time</strong>による変化の速さを設定します。動きが重くなったら、<strong>画質</strong>を下げるか<strong>自動</strong>にしてください。</p>
+
 <h3 id="color-adjustとcolor-map">Color AdjustとColor Map</h3>
 <p><strong>Color Adjust</strong>はアートワークや動画の色を整え、<strong>Color Map</strong>は画像の明るさに応じて色を置き換えます。どちらもアイテムと背景に使えます。<strong>強さ</strong>は元の画像（0）と効果をすべて適用した画像（1、既定値）の混合比です。上記の変調設定で、この混合比を動かすこともできます。</p>
 <p><strong>Color Adjust</strong>の初期設定では、画像は変化しません。</p>

@@ -77,8 +77,52 @@ fn sound_catalog_version_and_all_input_digests_match_distribution() {
 }
 
 #[test]
+fn sound_catalog_offers_only_what_miv_sound_can_use() {
+    let effect = |name: &str| catalog().effects.iter().find(|e| e.effect_type == name);
+    // Hidden in the add-effect list as well; saved chains still load them.
+    for hidden in [
+        "RoomTuningReverbPlugin",
+        "SpeakerDistortionCorrectionPlugin",
+        "SoundFontPlayerPlugin",
+    ] {
+        assert!(effect(hidden).is_none(), "{hidden}");
+    }
+    // mIV Sound processes two channels, so only the stereo layout works.
+    let speakers = effect("SpeakerVirtualizerPlugin").expect("Speaker Virtualizer");
+    let keys = speakers
+        .parameters
+        .iter()
+        .map(|p| p.key.as_str())
+        .collect::<BTreeSet<_>>();
+    for surround in ["su", "ra", "ha", "lg"] {
+        assert!(!keys.contains(surround), "{surround}");
+    }
+    let bundled: serde_json::Value = serde_json::from_str(BUNDLED).unwrap();
+    let parameter = |effect: &str, key: &str| {
+        bundled["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == effect)
+            .unwrap()["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap()
+            .clone()
+    };
+    let layouts = parameter("SpeakerVirtualizerPlugin", "ly");
+    let layouts = layouts["options"].as_array().unwrap();
+    assert_eq!(layouts.len(), 1);
+    assert_eq!(layouts[0]["value"], "2.0");
+    // The generator's inert DOM must still build this larger UI.
+    assert_eq!(parameter("HeadphoneEQPlugin", "mb")["unit"], "dB");
+}
+
+#[test]
 fn sound_catalog_contains_addable_effects_and_preserves_native_dsp_lookup() {
-    assert_eq!(catalog().effects.len(), 114);
+    assert_eq!(catalog().effects.len(), 122);
     let mut previous = "";
     for effect in &catalog().effects {
         assert!(previous < effect.effect_type.as_str());

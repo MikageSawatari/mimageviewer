@@ -9868,6 +9868,17 @@ static MAIN_UNREADABLE_THIS_SESSION: AtomicBool = AtomicBool::new(false);
 /// (上書き後の live 値こそが保存すべき値になるため)。
 static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    static SAVE_ATTEMPTS_FOR_TEST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts full-save entry on this test thread, including suppressed/failed saves.
+#[cfg(test)]
+pub(crate) fn save_attempts_for_test() -> u64 {
+    SAVE_ATTEMPTS_FOR_TEST.with(|attempts| attempts.get())
+}
+
 // Serializes the user-save backup claim together with the write. Browser saves
 // only hold this during persistence, never during registration, picking or copy.
 static SETTINGS_WRITE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -12806,6 +12817,8 @@ impl Settings {
     /// [`SAVE_GENERATION`] を進める唯一の場所。抑止による早期 return も、DB エラーも、
     /// 同じ返り値 1 本を通るので「書けていないのに世代が進む」経路を作れない。
     fn save_internal(&self, allow_rotation: bool) -> bool {
+        #[cfg(test)]
+        SAVE_ATTEMPTS_FOR_TEST.with(|attempts| attempts.set(attempts.get() + 1));
         let Ok(_write) = SETTINGS_WRITE_GATE.lock() else {
             settings_diag_log("settings: write gate poisoned");
             return false;

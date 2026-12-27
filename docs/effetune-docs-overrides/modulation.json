@@ -1,0 +1,218 @@
+[
+  {
+    "operation": "replace_inline",
+    "anchor": "MIDI ファイルの再生時は、ファイルの拍の位置とテンポの変化を優先します。それ以外では、**Rhythm Analyzer** が検出した拍を利用できます。同じバスとチャンネルで Swing の直前に置き、検出範囲を 40～240 BPM にして **Metronome Click** をオフにしてください。どちらも使えない場合は Swing が音声から拍を検出します。",
+    "replacement": "Swing は再生中の音から検出した拍を使います。**Rhythm Analyzer** が検出した拍を使うには、同じバスとチャンネルで Swing の直前に置き、検出範囲を40～240 BPMにして **Metronome Click** をオフにしてください。それ以外では Swing 自身が音から拍を検出します。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "swing"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "3本とも **0%** でも音声に 280 ms の遅延が加わります。映像とのずれが気になる場合は Swing をオフにしてください。音声ファイルは元の長さで書き出されます。最後の音が途中で切れないように、処理前に元のファイルの末尾に 1 秒の無音を追加してください。",
+    "replacement": "3本とも **0%** でも音声に280 msの遅延が加わります。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "swing"
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p>MIDI を練習に使う場合は、<a href=\"others.html#soundfont-player\"><strong>SoundFont Player</strong></a> の <strong>SoundFont Library…</strong> で SoundFont を読み込み、<strong>Effect Pipeline</strong> でその後ろに <strong>Just Intonation</strong> を置きます。</p></li>",
+    "replacement": "",
+    "scope_heading_id": "just-intonation",
+    "reason": "Exclude standalone-only operation from the bundled manual."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "約0.25秒の遅延が加わります。音声ファイルの書き出しは入力ファイルの長さで終了します。曲の終わりまで収めるには、使用する効果の合計遅延以上の無音を入力ファイルの末尾に足してから書き出してください。",
+    "replacement": "約0.25秒の遅延が加わります。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "mode-swap"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "約0.25秒の固定遅延が加わります。音声ファイルの書き出しは入力ファイルの長さで終了するため、曲の終わりまで収めるには、使用するエフェクトの合計遅延以上の無音を入力ファイルの末尾に追加してください。",
+    "replacement": "約0.25秒の遅延が加わります。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "pitch-correction"
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "just-intonation",
+    "anchor": "<h3 id=\"音質調整のヒント-4\">音質調整のヒント</h3>",
+    "replacement": "<h3 id=\"just-intonation-音質調整のヒント-4\">音質調整のヒント</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "just-intonation",
+    "anchor": "<h3 id=\"パラメーター\">パラメーター</h3>",
+    "replacement": "<h3 id=\"just-intonation-パラメーター\">パラメーター</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "just-intonation",
+    "anchor": "<h3 id=\"対応条件と注意点\">対応条件と注意点</h3>",
+    "replacement": "<h3 id=\"just-intonation-対応条件と注意点\">対応条件と注意点</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "mode-swap",
+    "anchor": "<h3 id=\"聴き比べのコツ\">聴き比べのコツ</h3>",
+    "replacement": "<h3 id=\"mode-swap-聴き比べのコツ\">聴き比べのコツ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "mode-swap",
+    "anchor": "<h3 id=\"パラメーター-1\">パラメーター</h3>",
+    "replacement": "<h3 id=\"mode-swap-パラメーター-1\">パラメーター</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "mode-swap",
+    "anchor": "<h4 id=\"swap\">Swap</h4>",
+    "replacement": "<h4 id=\"mode-swap-swap\">Swap</h4>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "mode-swap",
+    "anchor": "<h4 id=\"scales\">Scales</h4>",
+    "replacement": "<h4 id=\"mode-swap-scales\">Scales</h4>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "mode-swap",
+    "anchor": "<h3 id=\"状態表示\">状態表示</h3>",
+    "replacement": "<h3 id=\"mode-swap-状態表示\">状態表示</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "mode-swap",
+    "anchor": "<h3 id=\"対応条件と注意点-1\">対応条件と注意点</h3>",
+    "replacement": "<h3 id=\"mode-swap-対応条件と注意点-1\">対応条件と注意点</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "phaser",
+    "anchor": "<h3 id=\"音質調整のヒント-5\">音質調整のヒント</h3>",
+    "replacement": "<h3 id=\"音質調整のヒント-4\">音質調整のヒント</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "pitch-correction",
+    "anchor": "<h3 id=\"音質調整のヒント-6\">音質調整のヒント</h3>",
+    "replacement": "<h3 id=\"pitch-correction-音質調整のヒント-6\">音質調整のヒント</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "pitch-correction",
+    "anchor": "<h3 id=\"パラメーター-2\">パラメーター</h3>",
+    "replacement": "<h3 id=\"pitch-correction-パラメーター-2\">パラメーター</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "pitch-correction",
+    "anchor": "<h3 id=\"状態表示-1\">状態表示</h3>",
+    "replacement": "<h3 id=\"pitch-correction-状態表示-1\">状態表示</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "pitch-correction",
+    "anchor": "<h3 id=\"対応条件と注意点-2\">対応条件と注意点</h3>",
+    "replacement": "<h3 id=\"pitch-correction-対応条件と注意点-2\">対応条件と注意点</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "rotary-speaker",
+    "anchor": "<h3 id=\"音質調整のヒント-7\">音質調整のヒント</h3>",
+    "replacement": "<h3 id=\"音質調整のヒント-5\">音質調整のヒント</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "swing",
+    "anchor": "<h3 id=\"音質調整のヒント-8\">音質調整のヒント</h3>",
+    "replacement": "<h3 id=\"swing-音質調整のヒント-8\">音質調整のヒント</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "swing",
+    "anchor": "<h3 id=\"パラメーター-3\">パラメーター</h3>",
+    "replacement": "<h3 id=\"swing-パラメーター-3\">パラメーター</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "swing",
+    "anchor": "<h3 id=\"対応条件と注意点-3\">対応条件と注意点</h3>",
+    "replacement": "<h3 id=\"swing-対応条件と注意点-3\">対応条件と注意点</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**オーディオ設定** の **サンプルレート** を 48 kHz または 96 kHz に設定し、**Effect Pipeline** の上部に **48000 Hz** または **96000 Hz** と表示されていることを確認します。表示される実際の処理レートは、設定値や音源ファイルのサンプルレートと異なる場合があります。",
+    "replacement": "**Effect Pipeline** の上部に **48000 Hz** または **96000 Hz** と表示されているときに効果がかかります。ほかの処理レートでは音がそのまま通ります。",
+    "reason": "The standalone audio settings do not exist in mIV Sound.",
+    "scope_heading_id": "just-intonation"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "Just Intonation は、練習用の録音や MIDI から作った伴奏の音程を純正律に近づけます。音と音の周波数比が単純な整数比に近づくと、平均律で鳴らした持続和音のうなりが弱まることがあります。",
+    "replacement": "Just Intonation は、録音された音楽や伴奏の音程を純正律に近づけます。音と音の周波数比が単純な整数比に近づくと、平均律で鳴らした持続和音のうなりが弱まることがあります。",
+    "reason": "mIV Sound plays no MIDI.",
+    "scope_heading_id": "just-intonation"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "対応するサンプルレートは 44.1、48、88.2、96、176.4、192 kHz です。ほかのレートでは効果がかからないので、48 kHz に設定してみてください。",
+    "replacement": "対応するサンプルレートは 44.1、48、88.2、96、176.4、192 kHz です。ほかのレートでは効果がかからず、音がそのまま通ります。",
+    "reason": "The standalone audio settings do not exist in mIV Sound.",
+    "scope_heading_id": "swing"
+  },
+  {
+    "operation": "replace_paragraph",
+    "anchor": "Python、JavaScript、AudioWorklet で使う場合は、[DSP ライブラリの API リファレンス（英語）](/dsp/effects/just-intonation/#contract)を参照してください。",
+    "replacement": "",
+    "reason": "The DSP library is for developers.",
+    "scope_heading_id": "just-intonation"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "練習用の音源や MIDI 伴奏の音程を純正律に近づける",
+    "replacement": "音楽や伴奏の音程を純正律に近づける",
+    "reason": "mIV Sound plays no MIDI."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**チャンネル** の初期設定 **Stereo** は、最初の 2 チャンネルを処理します。モノラル出力の場合も **Stereo** のままで、その 1 チャンネルを処理できます。使用できる出力に応じて **3+4** などのペアも選べます。**All** を選んだ場合や、**Left** などで単一チャンネルを指定した場合は、エフェクトがバイパスされます。",
+    "replacement": "**チャンネル** は初期設定の **Stereo** のまま使います。**All** や、**Left** などの単一チャンネルを選ぶと、エフェクトがバイパスされます。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "just-intonation"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**Channel** は、モノラルまたは最初のステレオペアなら **Stereo** を選びます。**3+4** など、利用可能な別のペアも選べます。",
+    "replacement": "**Channel** は **Stereo** のまま使います。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "mode-swap"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**チャンネル** では、モノラル出力または最初のステレオペアなら **Stereo** を選びます。利用可能な別のステレオペアも選べます。",
+    "replacement": "**チャンネル** は **Stereo** のまま使います。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "pitch-correction"
+  }
+]

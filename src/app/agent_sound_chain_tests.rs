@@ -240,3 +240,49 @@ fn sound_chain_ui_admits_ticket_and_worker_waits_without_loading_or_saving() {
         );
     }
 }
+
+#[test]
+fn sound_chain_ui_admits_get_ticket_while_latency_is_over_limit() {
+    struct HighLatency;
+    impl crate::video::dsp::TestAudioProcessor for HighLatency {
+        fn reset(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn latency(&self) -> u32 {
+            107_520
+        }
+        fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
+            output.copy_from_slice(input);
+            Ok(())
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut app = setup_app();
+    app.initialized = true;
+    app.indexer_init = IndexerInit::Unavailable;
+    app.settings.agent_level = AgentLevel::ReadOnly;
+    app.settings.agent_allow_settings = true;
+    app.install_agent_changes(ChangeController::new(), &ctx);
+    let bridge = crate::effetune::new_bridge();
+    bridge.install_audio_processor_for_test(Arc::new(HighLatency));
+    app.effetune.runtime = EffetuneRuntime::Loading {
+        origin: LoadOrigin::SoundAgent,
+        open_gui_when_ready: None,
+    };
+    app.effetune.set_test_load_bridge_completion(bridge);
+    app.effetune.poll();
+    assert!(app.effetune_latency_exceeded().is_some());
+    assert!(
+        app.admit_agent_sound_chain(
+            SoundRequest::Get(GetInput::default()),
+            "latency-fixture".into(),
+            None,
+            &ctx
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        app.effetune.runtime,
+        EffetuneRuntime::Running { .. }
+    ));
+}

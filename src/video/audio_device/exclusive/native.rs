@@ -79,14 +79,33 @@ impl Drop for Mmcss {
         }
     }
 }
-struct Started(IAudioClient);
+struct Started {
+    request_id: u64,
+    resources: Option<(IAudioClient, IAudioRenderClient, IMMDevice)>,
+}
 impl Drop for Started {
     fn drop(&mut self) {
+        let Some((client, output, device)) = self.resources.take() else {
+            return;
+        };
+        let stop_started = Instant::now();
         unsafe {
-            if let Err(error) = self.0.Stop() {
+            if let Err(error) = client.Stop() {
                 crate::logger::log(format!("exclusive stop: {error}"));
             }
         }
+        let stop_ms = stop_started.elapsed().as_secs_f64() * 1000.0;
+        let release_started = Instant::now();
+        drop((output, client, device));
+        let com_release_ms = release_started.elapsed().as_secs_f64() * 1000.0;
+        super::super::event(
+            "exclusive_stop",
+            self.request_id,
+            &[
+                ("stop_ms", stop_ms.into()),
+                ("com_release_ms", com_release_ms.into()),
+            ],
+        );
     }
 }
 struct WasapiExclusive {
@@ -95,10 +114,7 @@ struct WasapiExclusive {
     stop: Arc<Event>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
-impl PhysicalOutput for WasapiExclusive {
-    // fill_output gates transport pause; keep the endpoint and events until Release (D5).
-    fn pause(&self) {}
-}
+impl PhysicalOutput for WasapiExclusive {}
 impl Drop for WasapiExclusive {
     fn drop(&mut self) {
         unsafe {
@@ -330,6 +346,12 @@ pub(in crate::video) fn open(
                         })?;
                         let frames = unsafe { client.GetBufferSize()? };
                         let output: IAudioRenderClient = unsafe { client.GetService()? };
+                        // Keep Stop and all endpoint COM releases under one owner on this thread.
+                        let started = Started {
+                            request_id,
+                            resources: Some((client, output, device)),
+                        };
+                        let (client, output, _) = started.resources.as_ref().unwrap();
                         let mut samples = vec![0.0; frames as usize * 2];
                         let mut converter = Converter::default();
                         let mut write = |available: u32| -> windows::core::Result<()> {
@@ -349,7 +371,6 @@ pub(in crate::video) fn open(
                                 Ok(())
                             })
                         };
-                        let _started = Started(client.clone());
                         let mut opened = OpenedFormat::shared(rate, id, label);
                         opened.backend = BackendKind::WasapiExclusive;
                         opened.encoding = candidate.encoding.sample_encoding();
