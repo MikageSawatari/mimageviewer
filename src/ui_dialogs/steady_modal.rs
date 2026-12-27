@@ -186,6 +186,8 @@ mod tests {
         let ctx = egui::Context::default();
         let draw = |screen: egui::Vec2, extra: f32, must_be_visible: bool| {
             let mut result = Rect::NOTHING;
+            // The pass that notices the new screen is discarded; only the last pass is shown.
+            let mut visible = false;
             let output =
                 ctx.run_ui(
                     egui::RawInput {
@@ -196,9 +198,7 @@ mod tests {
                         let response =
                             steady_modal(root.ctx(), egui::Id::unique("screen_dependent_modal"))
                                 .show(root.ctx(), |ui| {
-                                    if must_be_visible {
-                                        assert!(ui.is_visible());
-                                    }
+                                    visible = ui.is_visible();
                                     ui.allocate_exact_size(
                                         egui::vec2(300.0, screen.y * 0.6 + extra),
                                         egui::Sense::hover(),
@@ -208,6 +208,7 @@ mod tests {
                     },
                 );
             crate::egui_output::discard_headless_output(output);
+            assert!(visible || !must_be_visible);
             result
         };
         for _ in 0..4 {

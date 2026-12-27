@@ -185,7 +185,8 @@ fn assert_no_modal_aliases(file: &str, source: &str) {
 fn assert_raw_modals_are_exempt(file: &str, source: &str) {
     let code = production_code(source);
     let raw = regex::Regex::new(r"\bModal\s*::\s*new\s*\(").unwrap();
-    let functions = regex::Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
+    let functions =
+        regex::Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^{};]*>)?\s*\(").unwrap();
     for found in raw.find_iter(&code) {
         let owner = functions
             .captures_iter(&code)
@@ -287,7 +288,7 @@ fn dialog_stability_construction_parser_ignores_tests_and_literals() {
 fn dialog_stability_raw_modal_exemptions_are_bounded() {
     assert_raw_modals_are_exempt(
         "src/ui_dialogs/mod.rs",
-        "fn show_startup_modal() { egui::Modal::new(id).show(ctx, body); }",
+        "fn show_startup_modal<R>(body: impl FnOnce(&mut Ui) -> R) { egui::Modal::new(id).show(ctx, body); }",
     );
     assert_raw_modals_are_exempt(
         "src/ui_dialogs/example.rs",

@@ -315,9 +315,10 @@ pub(super) fn render_transfer_explanation(
     ui.small("操作カスタマイズは、設定メニューの専用画面から書き出せます。");
     if action == PreferencesTransferAction::Export {
         // Keep the status rows when replacing progress with the result.
-        let height = ui.spacing().interact_size.y
+        let row = |style| crate::ui_dialogs::text_row_height(ui.ctx(), &style);
+        let height = ui.spacing().interact_size.y.max(row(egui::TextStyle::Body))
             + ui.spacing().item_spacing.y
-            + ui.text_style_height(&egui::TextStyle::Small);
+            + row(egui::TextStyle::Small);
         ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
             ui.set_min_height(height);
             if busy {

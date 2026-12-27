@@ -57,6 +57,7 @@ pub(super) fn prepare_previous(h: &mut Harness, case: &Case) {
         h.snapshot.marker("削除の確認"),
         "previous single confirmation must really be visible"
     );
+    h.delete_previous_height = h.snapshot.rect.map(|rect| rect.height());
     // context_menu::apply_delete_confirm_action(Cancel), without dispatching any input.
     h.env.show_delete_confirm = false;
     h.env.delete_targets.clear();
@@ -131,16 +132,30 @@ pub(super) fn observe_opening(h: &mut Harness, case: &Case, report: &mut probe::
     let Some(label) = label else {
         return;
     };
-    if h.delete_opening_frames == 0
-        && !case.name.ends_with("_fresh")
-        && label.rect.height() <= label.interact.height() + probe::EPSILON
-    {
-        h.issue(
-            case,
-            report,
-            "opening",
-            "first 120-target list already fits: previous small Area size was not reused",
-        );
+    // The previous small window must not limit the first visible list.
+    let clipped = label.rect.height() > label.interact.height() + probe::EPSILON;
+    if h.delete_opening_frames == 0 && !case.name.ends_with("_fresh") {
+        let height = h.snapshot.rect.map(|rect| rect.height());
+        if !h
+            .delete_previous_height
+            .zip(height)
+            .is_some_and(|(previous, now)| previous + probe::EPSILON < now)
+        {
+            h.issue(
+                case,
+                report,
+                "opening",
+                "120-target list did not open after a smaller confirmation",
+            );
+        }
+        if case.name == "delete_confirm_many" && clipped {
+            h.issue(
+                case,
+                report,
+                "opening",
+                "first 120-target list is clipped by the previous small size",
+            );
+        }
     }
     h.delete_opening_frames += 1;
     log_size(

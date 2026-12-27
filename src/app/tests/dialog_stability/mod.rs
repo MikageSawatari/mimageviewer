@@ -393,6 +393,8 @@ impl Screen {
 }
 struct Harness {
     delete_opening_frames: usize,
+    /// Window height of the single-target confirmation shown before `delete_confirm_many`.
+    delete_previous_height: Option<f32>,
     delete_list_clip: Option<egui::Rect>,
     animated_clock: Option<animated::Clock>,
     fixed_clock: animated::Clock,
@@ -502,6 +504,7 @@ impl Harness {
         let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
         Self {
             delete_opening_frames: 0,
+            delete_previous_height: None,
             delete_list_clip: None,
             _display_output_dir_guard: None,
             _output_dir_guard: output_dir_guard,

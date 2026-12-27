@@ -279,12 +279,10 @@ fn draw_auto_tag_removal_dialog(
         .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
         .default_width(380.0_f32.min((ctx.content_rect().width() - 100.0).max(180.0)))
         .collapsible(false)
-        .resizable(false);
-    let window = if matches!(phase, AutoTagRemovalPhase::Deleting) {
-        window
-    } else {
-        window.open(&mut open)
-    };
+        .resizable(false)
+        // Removing the button while deleting would also change the title height.
+        .open(&mut open)
+        .close_button_enabled(!matches!(phase, AutoTagRemovalPhase::Deleting));
     window.show(ctx, |ui| {
         let confirmation = auto_tag_removal_confirmation(999999);
         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -491,8 +489,15 @@ mod tests {
             );
         harness.run_steps(4);
         harness.get_by_label("AI のタグを消しています…");
-        assert!(harness.query_by_label("キャンセル").is_none());
-        assert!(harness.query_by_label("Close window").is_none());
+        for label in ["消す", "キャンセル", "Close window"] {
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label}"
+            );
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            assert!(harness.state().auto_tag_removal_dialog_visible(), "{label}");
+        }
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
         assert!(harness.state().auto_tag_removal_dialog_visible());

@@ -516,7 +516,13 @@ mod image_combine_tests {
         h.run();
         assert_eq!(before, h.get_by_label("全体の比率").rect());
         assert!(h.get_by_label("セルの比率").accesskit_node().is_disabled());
-        h.get_by_label("全体の比率に合わせる");
+        assert_eq!(
+            h.get_by_label("セルの比率")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("全体の比率に合わせる")
+        );
         assert_eq!(h.state().options.cell_ratio, CellRatio::Ratio(4, 5));
         h.state_mut().options.canvas_ratio = None;
         h.run();

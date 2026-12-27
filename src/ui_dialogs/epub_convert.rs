@@ -977,7 +977,8 @@ impl App {
                                 }
                             });
                             ui.add_enabled(confirming, egui::Checkbox::new(&mut state.suppress_confirm_next_time, "次回から表示しない"));
-                            let progress_height = ui.spacing().interact_size.y;
+                            let text_height = super::text_row_height(ui.ctx(), &egui::TextStyle::Body);
+                            let progress_height = ui.spacing().interact_size.y.max(text_height);
                             ui.allocate_ui(egui::vec2(ui.available_width(), progress_height), |ui| {
                                 ui.set_min_height(progress_height);
                                 match &state.phase {
@@ -1003,8 +1004,8 @@ impl App {
                                 }
                                 if ui.button("キャンセル").clicked() { close = true; }
                             });
-                            ui.allocate_ui(egui::vec2(ui.available_width(), ui.text_style_height(&egui::TextStyle::Body)), |ui| {
-                                ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
+                            ui.allocate_ui(egui::vec2(ui.available_width(), text_height), |ui| {
+                                ui.set_min_height(text_height);
                                 if summary.is_some_and(|summary| summary.sibling_pdf_exists) {
                                     ui.weak("同じ名前の PDF があるため保存できません");
                                 }

@@ -259,8 +259,7 @@ impl App {
         let mut close = can_close && escape;
         let mut save = false;
         let style = ctx.global_style();
-        let text_height =
-            ctx.fonts_mut(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
+        let text_height = super::text_row_height(ctx, &egui::TextStyle::Body);
         let button_height = style
             .spacing
             .interact_size
@@ -284,19 +283,21 @@ impl App {
             + button_height
             + 6.0
             + 2.0 * style.spacing.item_spacing.y
-            + footer_height;
-        let mut window = egui::Window::new("クリップボードの画像を選んで保存")
+            + footer_height
+            + super::window_decoration_height(ctx);
+        let default_pos = ctx.content_rect().min + egui::vec2(60.0, 40.0);
+        let window = egui::Window::new("クリップボードの画像を選んで保存")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("clipboard-capture-selection"))
-            .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
+            .default_pos(default_pos)
             .default_width(720.0)
-            .default_height(initial_height)
+            .default_height(initial_height.min(ctx.content_rect().bottom() - default_pos.y))
             .min_width(450.0)
             .resizable(true)
-            .collapsible(false);
-        if can_close {
-            window = window.open(&mut open);
-        }
+            .collapsible(false)
+            // Removing the button while saving would also change the title height.
+            .open(&mut open)
+            .close_button_enabled(can_close);
         let domain = url::Url::parse(&selection.snapshot.html.page_url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
@@ -410,7 +411,7 @@ fn draw_selection_contents(
         .collect();
     let columns = ((ui.available_width() / 150.0) as usize).max(1);
     let rows = visible.len().div_ceil(columns);
-    let text_height = ui.text_style_height(&egui::TextStyle::Body);
+    let text_height = super::text_row_height(ui.ctx(), &egui::TextStyle::Body);
     let button_height = ui
         .spacing()
         .interact_size
@@ -582,17 +583,15 @@ fn draw_capture_cell(ui: &mut egui::Ui, cell: &mut CaptureCell, enabled: bool) {
 mod tests {
     use super::*;
     use base64::Engine;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     fn settle_pointer_target(
         harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
         label: &str,
     ) {
-        // Window sizes are outer sizes in egui 0.37. Resize expands to the last
-        // content size, while the non-shrinking ScrollArea initially fills its
-        // available height before the footer is laid out. `run` only waits for
-        // repaint requests; it does not establish that this layout has converged.
-        // Keep the real pointer route, but measure its target after convergence.
+        // `run` only waits for repaint requests; it does not establish that this
+        // layout has converged. Keep the real pointer route, but measure its target
+        // after convergence. A dialog that keeps growing must fail here.
         let mut previous = harness.get_by_label(label).rect();
         let mut stable_passes = 0;
         for _ in 0..16 {
@@ -934,7 +933,12 @@ mod tests {
         harness.get_by_label("閉じる").click();
         harness.run();
         assert!(harness.state().capture_selection_open());
-        assert!(harness.query_by_label("Close window").is_none());
+        assert!(
+            harness
+                .get_by_label("Close window")
+                .accesskit_node()
+                .is_disabled()
+        );
         let ctx = harness.ctx.clone();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while harness.state().capture_selection_open() {

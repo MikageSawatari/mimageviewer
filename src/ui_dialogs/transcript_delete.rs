@@ -239,12 +239,10 @@ fn draw_transcript_delete_dialog(
         .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
         .default_width(380.0_f32.min((ctx.content_rect().width() - 100.0).max(180.0)))
         .collapsible(false)
-        .resizable(false);
-    let window = if matches!(state, TranscriptDeleteState::Deleting { .. }) {
-        window
-    } else {
-        window.open(&mut open)
-    };
+        .resizable(false)
+        // Removing the button while deleting would also change the title height.
+        .open(&mut open)
+        .close_button_enabled(!matches!(state, TranscriptDeleteState::Deleting { .. }));
     window.show(ctx, |ui| {
         let confirmation = transcript_delete_confirmation(999999, 999999);
         let font = egui::TextStyle::Body.resolve(ui.style());
