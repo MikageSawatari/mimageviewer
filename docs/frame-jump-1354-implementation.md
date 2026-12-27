@@ -2,7 +2,7 @@
 
 小・中・大の設定（既定 5・10・30、使用時に 1〜300 へ丸める）と、既定キーなしの 6 操作を追加した。読み込みと使用では保存済みの値を書き換えない。環境設定の欄は相対シークの欄と同じで、範囲外の値は開いた時に、実際に使われる数 (1 または 300) へ直る。範囲外の値は画面でも取り込みでも作れない。1 フレーム操作と複数フレーム操作のキーが重なる場合は、同じフレームに押下と反復が届いても 1 フレーム操作を優先する。フレーム移動を受けたフレームでは、別のキーによる秒シークも抑止する。新しい項目なので移行処理はない。各入力の動きをそろえる判断は K1 による。
 
-テストは未実行。コンパイル・実動画・実機・画像の比較も未確認。cargo の使用は fmt のみ。製品 exe の起動、git add・commit・push、サブエージェントの使用は行っていない。
+テスト・画像・レビューの結果は `docs/next-release-backlog.md` の §1.1354。実動画と実機は未確認。設定の 3 つの欄は、数を編集する間に「フレーム」の文字が消えても右の欄が動かないように、「300 フレーム」が入る同じ幅にした。
 
 ## 変更ファイルと理由
 
@@ -58,7 +58,7 @@
 
 ## 件数の数え方
 
-Rust テストを実行した結果ではなく、ソースの表を数えた結果。
+ソースの表を数えた結果。件数の検査も同じ数で通っている。
 
 | 対象 | 数え方・結果 |
 | --- | --- |
@@ -77,17 +77,4 @@ Rust テストを実行した結果ではなく、ソースの表を数えた結
 
 ## 見本の画像
 
-画像は再生成していない。操作カスタマイズは一覧の件数表示があるため、未絞り込みの操作一覧が背景に出る以下の系列は変わる見込み（`tests/snapshots/` 内の各 dark・light・small・200 等の既存ファイル）。
-
-- `operation_screen_detail_*`, `operation_screen_empty.png`, `operation_screen_family*`
-- `operation_screen_key_before_*`, `operation_screen_key_unused_*`, `operation_screen_key_overlap_*`, `operation_screen_key_fixed_*`
-- `operation_screen_full_*`, `operation_screen_button*`, `operation_screen_direction*`
-- `operation_screen_draw_*`, `operation_screen_discard_*`, `operation_screen_remove_*`, `operation_screen_clear_*`
-
-新しい設定欄を含めて動画ページ全体を描く場合も高さ・後続の配置が変わる。既存の `preferences_video_*` と `seekbar_wheel_preferences_video_dark` は個別部品の fixture なので、その名前だけで更新対象とはしていない。画像比較は未実施であり、実際に変わるファイルの確定は未了。
-
-## 未確認
-
-`cargo fmt`、`python scripts/check_ui_glyphs.py`、`git diff --check` は実行し、いずれも終了コード 0。グリフ検査の出力は `ok: no dangerous glyphs found in UI strings.`。
-
-追加・更新した全 Rust テスト、型検査、全件ゲート、実動画・実入力・スナップショット比較は未実行。検証バイナリも作成していない。復号を待つテストは追加していない。既存の復号側の制限は今回の対象外。
+変わったのは、操作の件数が写る `operation_screen_*` の 30 枚 (件数とスクロールの位置だけ) と、環境設定「動画」の頁全体を描く `seekbar_wheel_preferences_video_dark` の 1 枚。
