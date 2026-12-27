@@ -3054,6 +3054,7 @@ prime の提示成功時は GPU の所有だけを更新する。`NativePresentC
 
 - startup timeline の成功確定、present の wall / PTS 記録、drift / offset / underrun 診断、present 統計・HUD の perf sample・summary / fullscreen_present の出力。
 - `last_displayed_pts_bits` / `displayed_frame_seq`、`first_presented_out`、engine の `FirstFrameReady` と既存の満杯時の保留、seek override / fallback anchor の更新。
+  音の無い再生で遅れて出たフレームへ時計を戻すのは、選んだ時点で次のフレームが届いていない (デコードが間に合っていない) 時だけ (§1.1362、[§1.1114 の計画](audio-output-1114-plan.md) §9.5)。
 - source の初回提示で navigation preview の clear を 40ms 後へ予約、output の `first present probe` を 1 回記録 (記録する開始時刻は prime の開始)。
 
 再生状態の通知は `publish_native_frame_readiness` を hidden hold とも共有する。hidden hold は既存どおり
