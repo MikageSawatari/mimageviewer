@@ -3907,6 +3907,7 @@ impl App {
         self.invalidate_idx_state_and_queues();
         self.clear_page_edit_state();
         if let Some((snapshot, mut projection)) = page_edits {
+            self.adopt_read_page_edit_presence(&snapshot);
             self.page_edit_snapshot = Some(Box::new(snapshot));
             self.adjustment_page_params = std::mem::take(&mut projection.adjustment);
             self.export_crop_page_settings = std::mem::take(&mut projection.export_crop);

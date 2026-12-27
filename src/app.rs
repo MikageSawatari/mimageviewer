@@ -50953,6 +50953,9 @@ impl App {
                 .as_mut()
                 .and_then(|metadata| metadata.page_edits.take())
         });
+        if let Some((snapshot, _)) = prepared_page_edits.as_ref() {
+            self.adopt_read_page_edit_presence(snapshot);
+        }
         self.page_edit_snapshot = prepared_page_edits
             .as_mut()
             .map(|(snapshot, _)| Box::new(std::mem::take(snapshot)));
@@ -50969,6 +50972,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(params) = page_map.get(&key) {
+                            self.adjusted_page_keys.insert(key.clone());
                             self.adjustment_page_params.insert(idx, params.clone());
                         }
                     }
@@ -51030,6 +51034,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(settings) = page_map.get(&key) {
+                            self.export_crop_page_keys.insert(key.clone());
                             self.export_crop_page_settings.insert(idx, *settings);
                             self.export_crop_pages.insert(idx);
                         }
@@ -51088,6 +51093,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if mask_keys.contains(&key) {
+                            self.mask_page_keys.insert(key.clone());
                             self.mask_pages.insert(idx);
                         }
                     }
@@ -51106,6 +51112,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if conceal_keys.contains(&key) {
+                            self.conceal_page_keys.insert(key.clone());
                             self.conceal_pages.insert(idx);
                         }
                     }
@@ -51124,6 +51131,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if comic_keys.contains(&key) {
+                            self.comic_page_keys.insert(key.clone());
                             self.comic_pages.insert(idx);
                         }
                     }
@@ -54230,6 +54238,35 @@ impl App {
         self.projected_viewer_context_id()
     }
 
+    // Called only as a read result is adopted into its accepted viewer/list projection.
+    // Legacy ZIP migration can introduce spellings missing from the startup rollup.
+    fn adopt_read_page_edit_presence(&mut self, snapshot: &page_edit_snapshot::PageEditSnapshot) {
+        if !snapshot
+            .stamp
+            .is_some_and(|stamp| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp))
+        {
+            return;
+        }
+        self.adjusted_page_keys
+            .extend(snapshot.adjustment.keys().cloned());
+        self.export_crop_page_keys
+            .extend(snapshot.export_crop.keys().cloned());
+        self.mask_page_keys.extend(snapshot.mask.iter().cloned());
+        self.conceal_page_keys
+            .extend(snapshot.conceal.iter().cloned());
+        self.comic_page_keys.extend(snapshot.comic.iter().cloned());
+        self.local_adjust_page_keys.extend(
+            snapshot
+                .local_adjust
+                .iter()
+                .filter(|key| {
+                    !snapshot.volatile_keys.contains(*key)
+                        && !self.local_adjust_write_pending.contains_key(*key)
+                })
+                .cloned(),
+        );
+    }
+
     pub(crate) fn install_prepared_page_edits(
         &mut self,
         prepared: page_edit_snapshot::StablePageEditProjection,
@@ -54242,6 +54279,7 @@ impl App {
             projection,
             ..
         } = prepared;
+        self.adopt_read_page_edit_presence(&snapshot);
         self.page_edit_snapshot = Some(Box::new(snapshot));
         self.adjustment_page_params = projection.adjustment;
         self.export_crop_page_settings = projection.export_crop;
@@ -54701,6 +54739,12 @@ impl App {
             }
         }
         current.stamp = Some(prepared.stamp);
+        // Only the reread keys are fresh. The rest of `current` can name keys that a
+        // sibling removed and this list's order cannot reconcile (e.g. search hits).
+        let mut read = prepared.snapshot;
+        read.stamp = Some(prepared.stamp);
+        read.volatile_keys = current.volatile_keys.clone();
+        self.adopt_read_page_edit_presence(&read);
         self.page_edit_snapshot = Some(current);
         for index in changed {
             self.bump_erase_mask_generation(index);
@@ -54919,6 +54963,9 @@ impl App {
 
         for (idx, key) in key_by_idx {
             if existing.contains(&key) {
+                if !self.local_adjust_write_pending.contains_key(&key) {
+                    self.local_adjust_page_keys.insert(key.clone());
+                }
                 self.local_adjust_pages.insert(idx);
             }
         }
@@ -54972,6 +55019,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(params) = page_map.get(&key) {
+                            self.adjusted_page_keys.insert(key.clone());
                             self.adjustment_page_params.insert(idx, params.clone());
                         }
                     }
@@ -54985,6 +55033,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(settings) = page_map.get(&key) {
+                            self.export_crop_page_keys.insert(key.clone());
                             self.export_crop_page_settings.insert(idx, *settings);
                             self.export_crop_pages.insert(idx);
                         }
@@ -54999,6 +55048,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if mask_keys.contains(&key) {
+                            self.mask_page_keys.insert(key.clone());
                             self.mask_pages.insert(idx);
                         }
                     }
@@ -55011,6 +55061,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if conceal_keys.contains(&key) {
+                            self.conceal_page_keys.insert(key.clone());
                             self.conceal_pages.insert(idx);
                         }
                     }
@@ -55023,6 +55074,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if comic_keys.contains(&key) {
+                            self.comic_page_keys.insert(key.clone());
                             self.comic_pages.insert(idx);
                         }
                     }
@@ -85179,13 +85231,33 @@ impl App {
         false
     }
 
+    fn thumbnail_edit_preview_key(&self, idx: usize, explicit_key: Option<&str>) -> Option<String> {
+        if !self.settings.edit_preview_cache_enabled
+            || self.edit_preview_cache.is_none()
+            || matches!(self.items.get(idx), Some(GridItem::Audio(_)))
+        {
+            return None;
+        }
+        if let Some(key) = explicit_key {
+            return Some(key.to_owned());
+        }
+        let badges = self.grid_edit_badges(idx);
+        // 色調補正は thumb_adjust_tex で再現し、永続プレビューには含めない。
+        if badges.local_adjust || badges.mask || badges.conceal || badges.comic || badges.crop {
+            self.page_path_key(idx)
+        } else {
+            None
+        }
+    }
+
     fn attach_edit_preview_to_request(&mut self, req: &mut LoadRequest) {
         if self.attach_audio_thumbnail_source_to_request(req) {
             return;
         }
         req.relative_page_provenance = self.relative_page_provenance_for_idx(req.idx);
-        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
-            req.edit_preview_key = None;
+        req.edit_preview_key =
+            self.thumbnail_edit_preview_key(req.idx, req.edit_preview_key.as_deref());
+        if req.edit_preview_key.is_none() {
             req.edit_preview_validate_container = false;
             if let Some(key) = req.pinned_page_adjustment_key.as_ref() {
                 self.thumb_edit_preview_keys.insert(req.idx, key.clone());
@@ -85193,14 +85265,6 @@ impl App {
                 self.thumb_edit_preview_keys.remove(&req.idx);
             }
             return;
-        }
-        if req.edit_preview_key.is_none() {
-            let badges = self.grid_edit_badges(req.idx);
-            // 色調補正は既存の thumb_adjust_tex が安価に再現する。永続プレビューには
-            // source 解像度の edit-result + 注釈 + 最後段 crop だけを含める。
-            if badges.local_adjust || badges.mask || badges.conceal || badges.comic || badges.crop {
-                req.edit_preview_key = self.page_path_key(req.idx);
-            }
         }
         if let Some(key) = req
             .edit_preview_key
@@ -95599,14 +95663,14 @@ impl App {
             has_annotations,
             has_crop,
         };
-        // Do not resurrect previews from a context that has not adopted newly added edits.
+        // Do not resurrect previews from a context that has not adopted added or removed edits.
         if (self.comic_page_keys.contains(&item_key) && !self.comic_docs.contains_key(&item_key))
             || (self.local_adjust_page_keys.contains(&item_key)
-                && !self.local_adjust_pages.contains(&idx))
-            || (self.mask_page_keys.contains(&item_key) && !self.mask_pages.contains(&idx))
-            || (self.conceal_page_keys.contains(&item_key) && !self.conceal_pages.contains(&idx))
+                != self.local_adjust_pages.contains(&idx))
+            || (self.mask_page_keys.contains(&item_key) != self.mask_pages.contains(&idx))
+            || (self.conceal_page_keys.contains(&item_key) != self.conceal_pages.contains(&idx))
             || (self.export_crop_page_keys.contains(&item_key)
-                && !self.export_crop_pages.contains(&idx))
+                != self.export_crop_pages.contains(&idx))
         {
             return Some(EditPreviewCloseUpdate::Skip {
                 observation: EditPreviewCloseObservation {
@@ -95943,6 +96007,21 @@ impl App {
                 }
                 continue;
             }
+            let matching: Vec<usize> = matching
+                .into_iter()
+                .filter(|&idx| {
+                    // Direct pages must recheck their current edits. Only a parent inherits
+                    // an explicit key from the request that resolved its manual representative.
+                    let explicit_key = self
+                        .page_path_key(idx)
+                        .is_none()
+                        .then(|| self.thumb_edit_preview_keys.get(&idx).map(String::as_str))
+                        .flatten();
+                    self.thumbnail_edit_preview_key(idx, explicit_key)
+                        .as_deref()
+                        == Some(item_key.as_str())
+                })
+                .collect();
             let all_previews_loaded = matching.iter().all(|&idx| {
                 matches!(
                     self.thumbnails.get(idx),

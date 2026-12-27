@@ -1841,12 +1841,19 @@ panic せず、既存の Warning として通知する。
 通知の適用は mounted と at rest の全 context を既存 mount 境界で巡回する。鍵の集合に対し
 各一覧・代表キーを一度ずつ走査し、対象番号を一括退去する。各読込キューの除外も一度だけ行う。
 adjusted は通常ページの補正済みテクスチャと固定代表を全 context で失効する。
-閉じる／ページ替えの保存時は、共通の最新有無にある local-adjust / mask / conceal / crop が
-context 側に欠けていれば `skip_stale_context_editing_state` を記録し、Save も Delete も送らない。
+閉じる／ページ替えの保存時は、local-adjust / mask / conceal / crop の共通 page key 集合と
+context の idx 集合で有無が食い違えば (追加・削除の両方向)、
+`skip_stale_context_editing_state` を記録し、Save も Delete も送らない (§1.1334)。
+CP932 ZIP のキー移行後は、物理一覧の DB hydration と、採用済みの有効な書き込み stamp を持つ
+page-edit snapshot から、確認できたキーを共通集合へ追加する (削除はしない)。
+local-adjust の保存待ち／volatile なキーは読み取りで補わず、新しいメモリ上の有無を優先する。
 これにより取り込み前の別窓から古いプレビューが復活しない。反映後の保存は通常の判定へ戻る。
 取り込みの実行中かどうかは判定に使わない。フォルダ単位で止めると対象外のページの保存まで失われるため。
 削除 ACK から共通の有無への反映までに別窓が閉じる経路は §1.1327 に残る。
 注釈は共通集合に鍵があって文書項目が未読込なら同じ Skip とし、空 Vec の明示削除は拒まない。
+保存通知後の待ち直しは、要求への付加と共通の `thumbnail_edit_preview_key` 判定で
+プレビューを頼む項目だけを待つ。編集の無いページは通常画像を残して待ちを終える。
+手動代表画像を継ぐ親の明示キーは引き続き待つ。10 秒の期限と再描画間隔は変えない (K2・K5)。
 旧 epoch の後着サムネイルは既存受理境界で拒否する。独立した preview-clear phase は持たない。
 結果を返さない commit 停止だけは live / discarded とも復旧 worker が全件 clear の ACK を待つ。
 UI thread の待機は追加しない。編集の commit 後、プレビュー削除の完了前に終了すると (トレイからの終了を含む)、
