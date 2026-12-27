@@ -722,7 +722,8 @@ export class VideoSeekPreviewOwner {
     if (
       this.state.kind === "playback" ||
       !Number.isFinite(attachedGeneration) ||
-      attachedGeneration !== this.state.expectedGeneration
+      !Number.isFinite(this.state.expectedGeneration) ||
+      attachedGeneration < this.state.expectedGeneration
     ) {
       return false;
     }

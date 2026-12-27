@@ -2245,6 +2245,20 @@ test("relative seek preview returns to the landed playback position", () => {
   assert.equal(owner.displayedPosition(32.8), 32.8);
 });
 
+test("seek preview waits for a bound generation and accepts newer playback", () => {
+  const owner = new VideoSeekPreviewOwner();
+  const request = owner.request(544);
+  for (const generation of [0, 7, 8, 9, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(owner.playbackGenerationStarted(generation), false);
+    assert.equal(owner.displayedPosition(43), 544);
+  }
+  assert.equal(owner.bindGeneration(request, 8), true);
+  assert.equal(owner.playbackGenerationStarted(7), false);
+  assert.equal(owner.displayedPosition(43), 544);
+  assert.equal(owner.playbackGenerationStarted(9), true);
+  assert.equal(owner.displayedPosition(544.5), 544.5);
+});
+
 test("failed relative seek does not strand or clear a newer requested position", () => {
   const owner = new VideoSeekPreviewOwner();
   const stale = owner.requestRelative(42.774, -10, 284.5);
@@ -2330,6 +2344,85 @@ test("playlist 409 refreshes generation from state and recovers", async () => {
     "/stream/2/3/index.m3u8",
   ]);
   assert.equal(stateCalls, 1);
+});
+
+test("viewer clears seek preview when playlist 409 advances the switching generation", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/video/thumbnail");
+    assert.deepEqual(JSON.parse(options.body), { session: 2, position_secs: null });
+    return jsonResponse(200, {});
+  });
+  const viewer = Object.assign(Object.create(VideoStreamViewer.prototype), {
+    session: 2,
+    duration: 600,
+    seekDragState: { kind: "idle" },
+    seekPreviewOwner: new VideoSeekPreviewOwner(),
+    seekPreview: {},
+    seekPreviewImage: { removeAttribute(name) { delete this[name]; } },
+    seekPreviewLabel: {},
+    seekInput: { setAttribute() {} },
+    counter: {},
+    currentPosition: () => 544.5,
+  });
+  const request = viewer.seekPreviewOwner.request(544);
+  viewer.seekPreviewOwner.acceptThumbnail(request, {
+    actualPtsSecs: 544,
+    objectUrl: "blob:seek-preview",
+  });
+  viewer.seekPreviewOwner.bindGeneration(request, 23);
+  viewer.renderSeekPreview();
+  viewer.updateProgress();
+  assert.equal(viewer.seekPreview.hidden, false);
+  assert.equal(viewer.seekPreviewImage.hidden, false);
+  assert.equal(viewer.seekPreviewLabel.textContent, "移動先 9:04");
+  assert.equal(viewer.seekInput.value, "544");
+
+  const requested = [];
+  viewer.generationSwitch = new VideoGenerationSwitchOwner({
+    stopCurrent: () => {},
+    runSwitch: async (operation) => {
+      const result = await resolveVideoPlaylist({
+        initialUrl: operation.target.url,
+        session: viewer.session,
+        signal: operation.signal,
+        budget: operation.budget,
+        fetchPlaylist: async (url) => {
+          requested.push(url);
+          return requested.length === 1
+            ? jsonResponse(409, { error: "stream_generation_mismatch" })
+            : new Response("#EXTM3U", { status: 200 });
+        },
+        fetchState: async () => ({ session: 2, generation: 24 }),
+        onTarget: (target) => operation.updateTarget(target),
+        delay: async () => {},
+      });
+      assert.equal(operation.target.generation, 24);
+      assert.equal(viewer.seekPreviewOwner.current().expectedGeneration, 23);
+      return result.ok;
+    },
+  });
+  assert.equal(await viewer.generationSwitch.request({
+    session: 2, generation: 23, url: "/stream/2/23/index.m3u8",
+  }), true);
+  assert.deepEqual(requested, [
+    "/stream/2/23/index.m3u8",
+    "/stream/2/24/index.m3u8",
+  ]);
+  assert.equal(viewer.generationSwitch.attachedTarget().generation, 24);
+  assert.equal(viewer.seekPreview.hidden, false, "attachment alone must not clear the preview");
+
+  viewer.finishSeekPreviewForAttachedGeneration();
+  assert.deepEqual(viewer.seekPreviewOwner.current(), { kind: "playback" });
+  assert.equal(viewer.seekPreview.hidden, true);
+  assert.equal(viewer.seekPreviewImage.hidden, true);
+  assert.equal(viewer.seekPreviewImage.src, undefined);
+  assert.equal(viewer.seekPreviewOwner.displayedPosition(544.5), 544.5);
+  assert.equal(viewer.seekInput.value, "544.5");
+  viewer.currentPosition = () => 546;
+  viewer.updateProgress();
+  assert.equal(viewer.seekInput.value, "546");
+  assert.equal(viewer.counter.value, "9:06 / 10:00");
+  await viewer.seekThumbnailClear;
 });
 
 test("four seconds of playlist 503 remains waiting inside the recovery budget", async () => {
