@@ -117,12 +117,15 @@ pub(crate) fn button_press_origin(
 }
 
 /// Modifiers of the last accepted click release near this response in this pass.
-/// Consumed/mismatched events and non-pointer activation retain the current modifiers.
+/// Without a pointer click by this button, or with consumed/mismatched events, retain the current modifiers.
 /// Releases outside the expanded rect (including distant releases without a move event) fall back to current modifiers.
 pub(crate) fn click_modifiers(
     response: &egui::Response,
     button: egui::PointerButton,
 ) -> egui::Modifiers {
+    if !response.clicked_by(button) {
+        return response.ctx.input(|input| input.modifiers);
+    }
     let radius = response.ctx.global_style().interaction.interact_radius
         + response.ctx.options(|o| o.input_options.max_click_dist);
     // The press selects the target within interact_radius; the release may move up to max_click_dist.
@@ -5429,8 +5432,17 @@ mod click_modifier_tests {
         )
     }
 
+    fn warmed_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            test_response(ui);
+        })
+        .drop_without_applying_deltas();
+        ctx
+    }
+
     fn check(events: Vec<Event>, current: Modifiers, button: PointerButton, expected: Modifiers) {
-        egui::Context::default()
+        warmed_context()
             .run_ui(
                 egui::RawInput {
                     events,
@@ -5439,6 +5451,10 @@ mod click_modifier_tests {
                 |ui| {
                     ui.ctx().input_mut(|i| i.modifiers = current);
                     let response = test_response(ui);
+                    assert_eq!(
+                        response.clicked_by(button),
+                        ui.input(|i| i.pointer.button_clicked(button))
+                    );
                     assert_eq!(click_modifiers(&response, button), expected);
                 },
             )
@@ -5446,6 +5462,14 @@ mod click_modifier_tests {
     }
 
     fn button_pass(ctx: &egui::Context, events: Vec<Event>) -> [egui::Response; 2] {
+        button_pass_with_other_left(ctx, events, 220.0)
+    }
+
+    fn button_pass_with_other_left(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        other_left: f32,
+    ) -> [egui::Response; 2] {
         let mut responses = None;
         ctx.run_ui(
             egui::RawInput {
@@ -5462,7 +5486,10 @@ mod click_modifier_tests {
                     egui::Button::new("star 5"),
                 );
                 let other = ui.put(
-                    egui::Rect::from_min_max(Pos2::new(220.0, 20.0), Pos2::new(320.0, 50.0)),
+                    egui::Rect::from_min_max(
+                        Pos2::new(other_left, 20.0),
+                        Pos2::new(other_left + 100.0, 50.0),
+                    ),
                     egui::Button::new("other"),
                 );
                 responses = Some([target, other]);
@@ -5551,6 +5578,39 @@ mod click_modifier_tests {
         assert!(other.clicked_by(PointerButton::Primary));
         assert!(target.clicked_with_keyboard_or_accessibility());
         assert!(!target.clicked_by(PointerButton::Primary));
+        assert_eq!(
+            click_modifiers(&target, PointerButton::Primary),
+            Modifiers::NONE
+        );
+    }
+
+    #[test]
+    fn click_modifiers_ignores_adjacent_ctrl_click_during_accesskit_activation() {
+        let ctx = egui::Context::default();
+        let [target, other] = button_pass_with_other_left(&ctx, vec![], 124.0);
+        assert_eq!(
+            other.interact_rect.left() - target.interact_rect.right(),
+            4.0
+        );
+        let pos = Pos2::new(other.interact_rect.left() + 1.0, other.rect.center().y);
+        let radius = ctx.global_style().interaction.interact_radius
+            + ctx.options(|o| o.input_options.max_click_dist);
+        assert!(target.interact_rect.expand(radius).contains(pos));
+        let mut events = click_at(pos, Modifiers::CTRL);
+        events.push(Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node: target.id.accesskit_id(),
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: None,
+            },
+        ));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        let [target, other] = button_pass_with_other_left(&ctx, events, 124.0);
+        assert!(other.clicked_by(PointerButton::Primary));
+        assert!(target.clicked_with_keyboard_or_accessibility());
+        assert!(!target.clicked_by(PointerButton::Primary));
+        assert_eq!(ctx.input(|input| input.modifiers), Modifiers::NONE);
         assert_eq!(
             click_modifiers(&target, PointerButton::Primary),
             Modifiers::NONE
@@ -5711,7 +5771,7 @@ mod click_modifier_tests {
     #[test]
     fn click_modifiers_falls_back_for_consumed_or_mismatched_releases() {
         for mismatch in [0, 1, 2] {
-            egui::Context::default()
+            warmed_context()
                 .run_ui(
                     egui::RawInput {
                         events: vec![
@@ -5740,6 +5800,7 @@ mod click_modifier_tests {
                             }
                         });
                         let response = test_response(ui);
+                        assert!(response.clicked_by(PointerButton::Primary));
                         assert_eq!(
                             click_modifiers(&response, PointerButton::Primary),
                             Modifiers::SHIFT
