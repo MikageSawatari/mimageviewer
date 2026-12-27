@@ -1831,6 +1831,9 @@ presenter に作り直さず、detached viewport host を広げて child present
 へ追従させる。
 静止画の fullscreen viewport と detached viewport は装飾・サイズ・taskbar 表示が異なるため、表示形態が
 変わるときは既存 viewport を隠して ViewportId 世代を進め、新しい表示先として作り直す。
+Standalone 全画面の taskbar は新規作成時だけ指定する (画像・音楽は true、動画の黒い覆いは false)。
+画像・音楽と動画の覆いが同じ窓を引き継ぐときや待機・非表示時は taskbar を省き、
+backend の属性差分による窓の再生成を起こさない (§1.1309)。Detached の builder は変更しない。
 静止画 / PDF / ZIP 画像の fullscreen viewport と detached viewport はどちらも hidden
 状態で作成し、`DWMWA_TRANSITIONS_FORCEDISABLED` を適用してから `Visible(true)` を送る。
 これにより OBS などの window capture には映らない DWM の表示フェード / 出現アニメーションを
