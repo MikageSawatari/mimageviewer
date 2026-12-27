@@ -264,6 +264,10 @@ enum ConfirmationAction {
     Cancel,
 }
 
+fn auto_tag_removal_confirmation(count: usize) -> String {
+    format!("AI が付けたタグと内容の区分を {count} 件から消します。この操作は元に戻せません。")
+}
+
 fn draw_auto_tag_removal_dialog(
     ctx: &egui::Context,
     phase: &AutoTagRemovalPhase,
@@ -275,35 +279,49 @@ fn draw_auto_tag_removal_dialog(
         .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
         .default_width(380.0_f32.min((ctx.content_rect().width() - 100.0).max(180.0)))
         .collapsible(false)
-        .resizable(false);
-    let window = if matches!(phase, AutoTagRemovalPhase::Deleting) {
-        window
-    } else {
-        window.open(&mut open)
-    };
-    window.show(ctx, |ui| match phase {
-        AutoTagRemovalPhase::Counting { .. } => {
-            ui.label("AI のタグを数えています…");
-            if ui.button("キャンセル").clicked() || escape {
+        .resizable(false)
+        // Removing the button while deleting would also change the title height.
+        .open(&mut open)
+        .close_button_enabled(!matches!(phase, AutoTagRemovalPhase::Deleting));
+    window.show(ctx, |ui| {
+        let confirmation = auto_tag_removal_confirmation(999999);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let height = ui
+            .painter()
+            .layout(
+                confirmation,
+                font,
+                ui.visuals().text_color(),
+                ui.available_width(),
+            )
+            .size()
+            .y;
+        let text = match phase {
+            AutoTagRemovalPhase::Counting { .. } => "AI のタグを数えています…".into(),
+            AutoTagRemovalPhase::Confirm { count, .. } => auto_tag_removal_confirmation(*count),
+            AutoTagRemovalPhase::Deleting => "AI のタグを消しています…".into(),
+        };
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.set_min_height(height);
+            ui.label(text);
+        });
+        let confirming = matches!(phase, AutoTagRemovalPhase::Confirm { .. });
+        let deleting = matches!(phase, AutoTagRemovalPhase::Deleting);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(confirming, egui::Button::new("消す"))
+                .clicked_by(egui::PointerButton::Primary)
+            {
+                action = ConfirmationAction::Remove;
+            }
+            if ui
+                .add_enabled(!deleting, egui::Button::new("キャンセル"))
+                .clicked()
+                || (!deleting && escape)
+            {
                 action = ConfirmationAction::Cancel;
             }
-        }
-        AutoTagRemovalPhase::Confirm { count, .. } => {
-            ui.label(format!(
-                "AI が付けたタグと内容の区分を {count} 件から消します。この操作は元に戻せません。"
-            ));
-            ui.horizontal(|ui| {
-                if ui.button("消す").clicked_by(egui::PointerButton::Primary) {
-                    action = ConfirmationAction::Remove;
-                }
-                if ui.button("キャンセル").clicked() || escape {
-                    action = ConfirmationAction::Cancel;
-                }
-            });
-        }
-        AutoTagRemovalPhase::Deleting => {
-            ui.label("AI のタグを消しています…");
-        }
+        });
     });
     if !open {
         action = ConfirmationAction::Cancel;
@@ -315,7 +333,36 @@ fn draw_auto_tag_removal_dialog(
 mod tests {
     use super::*;
     use crate::app::{AppTestEnvForTest, setup_app_for_test};
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn counting_reserves_disabled_action_and_rejects_its_click() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, action| {
+                    let next = draw_auto_tag_removal_dialog(
+                        ui.ctx(),
+                        &AutoTagRemovalPhase::Counting {
+                            rx: mpsc::channel().1,
+                        },
+                        false,
+                    );
+                    if next != ConfirmationAction::None {
+                        *action = next;
+                    }
+                },
+                ConfirmationAction::None,
+            );
+        harness.run_steps(4);
+        assert!(harness.get_by_label("消す").accesskit_node().is_disabled());
+        harness.get_by_label("消す").click();
+        harness.run_steps(2);
+        assert!(*harness.state() == ConfirmationAction::None);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(2);
+        assert!(*harness.state() == ConfirmationAction::Cancel);
+    }
 
     #[test]
     fn auto_tag_removal_folder_count_returns_actual_child_keys_for_fifo() {
@@ -442,8 +489,15 @@ mod tests {
             );
         harness.run_steps(4);
         harness.get_by_label("AI のタグを消しています…");
-        assert!(harness.query_by_label("キャンセル").is_none());
-        assert!(harness.query_by_label("Close window").is_none());
+        for label in ["消す", "キャンセル", "Close window"] {
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label}"
+            );
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            assert!(harness.state().auto_tag_removal_dialog_visible(), "{label}");
+        }
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
         assert!(harness.state().auto_tag_removal_dialog_visible());

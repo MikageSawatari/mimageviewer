@@ -67860,9 +67860,9 @@ impl App {
                     "EXIF の縮小画像は外します。外せなかったときや、XMP などに縮小画像が残っていそうなときは、",
                     "書き出しの後で知らせます (隠した部分が縮小画像に残ることがあります)。",
                 ));
-                if !metadata_possible {
-                    ui.small("形式変換、PDF、見開き合成、魚眼ではメタデータ保持は無効です");
-                }
+                ui.small(if metadata_possible { " " } else {
+                    "形式変換、PDF、見開き合成、魚眼ではメタデータ保持は無効です"
+                });
 
                 ui.add_space(6.0);
                 ui.label("出力サイズ");

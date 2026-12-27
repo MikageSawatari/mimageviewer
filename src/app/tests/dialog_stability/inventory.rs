@@ -175,10 +175,17 @@ const ALLOWED_ATTRIBUTES: &[(&str, &str, &str)] = &[(
     "Windows-only suite, matching app/tests.rs",
 )];
 
+const REVIEW_IMAGES_ATTRIBUTE: (&str, &str, &str) = (
+    "gpu_tests.rs",
+    r#"#[ignore = "review PNGs; requires MIV_REVIEW_IMAGES_DIR and an offscreen GPU renderer"]"#,
+    "Explicit opt-in before/after review images; not an ordinary dialog case",
+);
+
 fn attribute_errors(file: &str, source: &str) -> Vec<String> {
     let code = super::super::typing::source_code_only_for_inventory(source);
     let attributes = regex::Regex::new(r"#!?\s*(\[)").unwrap();
     let mut errors = Vec::new();
+    let mut review_images_attribute_seen = false;
     for attribute in attributes.captures_iter(&code) {
         let start = attribute.get(0).unwrap().start();
         let open = attribute.get(1).unwrap().start();
@@ -197,7 +204,13 @@ fn attribute_errors(file: &str, source: &str) -> Vec<String> {
             && ALLOWED_ATTRIBUTES
                 .iter()
                 .any(|&(path, expected, _)| path == file && expected == full);
-        if forbidden && !allowed {
+        let review_images_allowed = file == REVIEW_IMAGES_ATTRIBUTE.0
+            && &source[start..=close] == REVIEW_IMAGES_ATTRIBUTE.1
+            && !review_images_attribute_seen;
+        if review_images_allowed {
+            review_images_attribute_seen = true;
+        }
+        if forbidden && !allowed && !review_images_allowed {
             errors.push(format!(
                 "{file}: forbidden attribute at byte {start}: {full}"
             ));
@@ -356,6 +369,49 @@ fn dialog_stability_test_exclusion_attributes_are_rejected() {
     assert_eq!(
         attribute_errors("mod.rs", "fn first() {} #![cfg(windows)]").len(),
         1
+    );
+}
+
+#[test]
+fn dialog_stability_review_images_ignore_is_exact_and_unique() {
+    let source = include_str!("gpu_tests.rs");
+    assert!(attribute_errors("gpu_tests.rs", source).is_empty());
+    for extra in [
+        "#[ignore]",
+        "#[ignore = \"another\"]",
+        REVIEW_IMAGES_ATTRIBUTE.1,
+    ] {
+        assert_eq!(
+            attribute_errors(
+                "gpu_tests.rs",
+                &format!("{source}\n{extra}\n#[test] fn another() {{}}")
+            )
+            .len(),
+            1
+        );
+    }
+    assert_eq!(
+        attribute_errors("other.rs", REVIEW_IMAGES_ATTRIBUTE.1).len(),
+        1
+    );
+    assert_eq!(
+        attribute_errors("gpu_tests.rs", &source.replace("review PNGs;", "changed;")).len(),
+        1
+    );
+    let name = "dialog_stability_1277_review_images";
+    assert_eq!(
+        case_test_names(source)
+            .iter()
+            .filter(|found| found.as_str() == name)
+            .count(),
+        1
+    );
+    // Wrapper and release membership checks only inspect registered cases.
+    assert!(wrapper_run_errors(source, &["about"]).is_empty());
+    assert!(
+        !super::cases()
+            .iter()
+            .any(|case| format!("dialog_stability_{}", case.name) == name)
     );
 }
 
@@ -977,6 +1033,7 @@ fn dialog_stability_inventory_case_references_exist() {
             }
         }
     }
+    // Includes steady_modal callers as well as Window and startup constructors.
     referenced.extend(super::construction::case_names());
     assert_eq!(
         available, referenced,

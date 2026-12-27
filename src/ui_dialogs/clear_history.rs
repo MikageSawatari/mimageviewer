@@ -1,6 +1,7 @@
 //! Shared history deletion commands and the Grid-only reading-history confirmation.
 
 use crate::app::App;
+use crate::ui_dialogs::steady_modal;
 use eframe::egui;
 
 impl App {
@@ -129,7 +130,7 @@ impl App {
         let dialog_width = (ctx.content_rect().width() - 32.0).clamp(240.0, 520.0);
         // Match delete confirmation: absorb backdrop clicks without dismissing the modal.
         // The ordinary context inherits the resolved OS theme and its warning text color.
-        egui::Modal::new(egui::Id::unique("reading_history_clear_confirm")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("reading_history_clear_confirm")).show(ctx, |ui| {
             ui.set_min_width(dialog_width.min(320.0));
             ui.set_max_width(dialog_width);
             ui.heading("閲覧履歴のクリア");

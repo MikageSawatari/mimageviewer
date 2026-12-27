@@ -24,6 +24,8 @@ pub use hq_model_addon::draw_hq_model_snapshot_fixture;
 pub(crate) mod mangajanai_addon;
 pub(crate) mod measured_footer;
 mod modal_backdrop;
+mod steady_modal;
+pub(crate) use steady_modal::steady_modal;
 mod model_addon;
 mod name_part;
 pub(crate) mod sana_colorize_addon;
@@ -133,6 +135,34 @@ fn non_overlapping_dialog_scroll_style(
             .max(scroll.bar_inner_margin + scroll.bar_width);
     }
     scroll
+}
+
+/// Height of one text row as widgets lay it out. `Fonts::row_height` is not rounded to pixels,
+/// so reserving with it leaves less room than the drawn row and a resizable Window then grows
+/// by the difference on every frame.
+pub(crate) fn text_row_height(
+    ctx: &eframe::egui::Context,
+    text_style: &eframe::egui::TextStyle,
+) -> f32 {
+    let font = text_style.resolve(&ctx.global_style());
+    ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(" ".into(), font, eframe::egui::Color32::PLACEHOLDER)
+            .size()
+            .y
+    })
+}
+
+/// Outer height that `egui::Window` adds around its contents: frame, title row and margins.
+fn window_decoration_height(ctx: &eframe::egui::Context) -> f32 {
+    let style = ctx.global_style();
+    let frame = eframe::egui::Frame::window(&style);
+    let heading = eframe::egui::TextStyle::Heading;
+    let title = text_row_height(ctx, &heading)
+        .max(ctx.fonts_mut(|fonts| fonts.row_height(&heading.resolve(&style))))
+        .max(style.spacing.icon_width);
+    // The title row has its own copy of the inner margin, and one stroke separates it.
+    title + 2.0 * frame.inner_margin.sum().y + 3.0 * frame.stroke.width
 }
 
 /// Center startup modals using the measured size from this frame, not a stale

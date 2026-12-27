@@ -4,6 +4,7 @@
 //! 非同期 ownership を接続する。Collection Grid を通常 folder に擬装せず、元ファイルも
 //! 変更しない。
 
+use crate::ui_dialogs::steady_modal;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
@@ -4454,7 +4455,7 @@ impl App {
             CollectionDialogOperation::Name { action, mut draft } => {
                 let mut keep = true;
                 let mut submit = false;
-                egui::Modal::new(egui::Id::unique("collection_name_modal")).show(ctx, |ui| {
+                steady_modal(ctx, egui::Id::unique("collection_name_modal")).show(ctx, |ui| {
                     let field_label = ui.heading(match action {
                         NameAction::Create => "コレクションを作成",
                         NameAction::Rename { .. } => "コレクション名を変更",
@@ -4489,7 +4490,7 @@ impl App {
                 name,
             } => {
                 let mut decision = None;
-                egui::Modal::new(egui::Id::unique("collection_delete_modal")).show(ctx, |ui| {
+                steady_modal(ctx, egui::Id::unique("collection_delete_modal")).show(ctx, |ui| {
                     ui.heading("コレクションを削除");
                     ui.label(format!("「{name}」の定義と参照を削除します。"));
                     ui.label("元のファイルやフォルダは削除しません。");
@@ -4565,7 +4566,7 @@ impl App {
                     return;
                 }
                 let mut decision = None;
-                egui::Modal::new(egui::Id::unique("collection_import_preview_modal")).show(ctx, |ui| {
+                steady_modal(ctx, egui::Id::unique("collection_import_preview_modal")).show(ctx, |ui| {
                     ui.heading("インポート内容の確認");
                     ui.label(format!("追加先: {}", self.collection_ui.catalog.as_ref().and_then(|catalog| catalog.definitions.iter().find(|item| item.id == collection_id)).map(|item| item.name.as_str()).unwrap_or("不明")));
                     ui.weak("この確認までは対象ファイルやフォルダへアクセスしていません。確認後に存在と種類を調べます。");
@@ -5326,7 +5327,7 @@ fn draw_collection_remove_confirm(
     escape_pressed: bool,
 ) -> Option<bool> {
     let mut decision = None;
-    let response = egui::Modal::new(egui::Id::unique("collection_remove_modal")).show(ctx, |ui| {
+    let response = steady_modal(ctx, egui::Id::unique("collection_remove_modal")).show(ctx, |ui| {
         match kind {
             CollectionRemoveConfirmKind::Selection => {
                 ui.heading("コレクションから外す");

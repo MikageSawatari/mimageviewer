@@ -284,8 +284,9 @@ impl App {
                 let mut cancel = false;
                 egui::Window::new("見つからない元の画像")
                     .id(egui::Id::unique("image_combine_reopen_missing"))
-                    .open(&mut open).collapsible(false).resizable(true)
+                    .open(&mut open).collapsible(false).resizable([true, false])
                     .default_pos(ctx.content_rect().min + egui::vec2(20.0, 20.0))
+                    .default_height(ctx.content_rect().height())
                     .default_width(600.0_f32.min((ctx.content_rect().width() - 56.0).max(1.0)))
                     .max_width((ctx.content_rect().width() - 56.0).max(1.0))
                     .show(ctx, |ui| {

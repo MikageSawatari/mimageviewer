@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::ui_dialogs::steady_modal;
 use eframe::egui;
 
 #[doc(hidden)]
@@ -13,7 +14,7 @@ fn draw_confirmation(
     bytes: u64,
 ) -> (bool, bool, egui::Rect) {
     let response =
-        egui::Modal::new(egui::Id::unique("book_video_append_confirm")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("book_video_append_confirm")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 32.0).clamp(240.0, 420.0));
             ui.heading("動画を本へ追加");
             ui.label("追加先の本:");

@@ -1,5 +1,6 @@
 //! サブ展開を開始する前に、対象・走査階層・走査時フィルタを確認するモーダル。
 
+use crate::ui_dialogs::steady_modal;
 use eframe::egui;
 
 use crate::app::{
@@ -291,7 +292,7 @@ impl App {
         let enter_pressed = self.dialog_enter_pressed(ctx);
 
         let response =
-            egui::Modal::new(egui::Id::unique("subfolder_expansion_dialog")).show(ctx, |ui| {
+            steady_modal(ctx, egui::Id::unique("subfolder_expansion_dialog")).show(ctx, |ui| {
                 ui.set_min_width(460.0);
                 ui.heading("サブ展開");
                 ui.add_space(8.0);

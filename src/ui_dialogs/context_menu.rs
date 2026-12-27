@@ -6,6 +6,7 @@ mod d2_tests;
 
 #[path = "context_menu/d2_action.rs"]
 mod d2_action;
+use crate::ui_dialogs::steady_modal;
 use d2_action::{bookmark_explorer_target, explorer_target, launch_explorer};
 use eframe::egui;
 
@@ -266,7 +267,7 @@ fn show_delete_confirm_modal(
     let dialog_width = (content_rect.width() - 32.0).clamp(240.0, 520.0);
     let target_list_height = (content_rect.height() - 180.0).clamp(100.0, 320.0);
     let has_target_list = label.contains("\n\n対象:");
-    egui::Modal::new(egui::Id::unique("delete_confirm_modal")).show(ctx, |ui| {
+    steady_modal(ctx, egui::Id::unique("delete_confirm_modal")).show(ctx, |ui| {
         ui.set_min_width(dialog_width.min(320.0));
         ui.set_max_width(dialog_width);
         ui.heading("削除の確認");
@@ -3113,7 +3114,7 @@ impl crate::app::App {
         let canceling = pending.cancel.load(std::sync::atomic::Ordering::Relaxed);
 
         let mut cancel_requested = false;
-        egui::Modal::new(egui::Id::unique("delete_progress_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("delete_progress_modal")).show(ctx, |ui| {
             ui.set_min_width(280.0);
             ui.heading("削除中");
             ui.add_space(4.0);

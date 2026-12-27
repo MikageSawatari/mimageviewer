@@ -192,7 +192,8 @@ mIV が「本」と認識するフォルダ (コードの参照):
    - 読めなかったフォルダがあれば「読めなかったフォルダ R 個は数えていません。」
    - ボタン: 「タグを付ける」「キャンセル」。Esc はキャンセル。**Enter では始めない**
      (重い処理の確定を Enter に割り当てない。「AI が付けたタグを消す」の確認と同じ)。
-   - 対象が 0 件なら「タグを付ける画像がありません」と「閉じる」だけ。
+   - 対象が 0 件なら「タグを付ける画像がありません」と、押せない「タグを付ける」と「閉じる」。
+     「閉じる」は、数えている間の「キャンセル」と同じ場所に出す (§1.1277)。
 4. 「タグを付ける」で `request_auto_tags(targets)` を呼ぶ。以降は今の流れのまま (モデルが無ければ追加モデルの準備、
    作成中なら後ろに足す、進捗の小窓を開く)。モーダルを閉じる。
    今の `request_auto_tags` の判定 (取り込み中・Remote・`Stopping`・`Removing` の拒否) はそのまま使い、拒否されたら理由をトーストで出す。
@@ -522,7 +523,7 @@ folder_targets_cancel_and_exit_drop_receiver_without_join_and_discard_late_resul
 folder_targets_remote_during_count_or_confirmation_rejects_both_purposes
 folder_targets_only_selected_folders_enter_counting_background_and_direct_items_stay_unchanged
 folder_targets_confirmation_small_windows_all_buttons_visible_and_enter_never_starts
-folder_targets_zero_confirmation_has_close_only_and_eta_starts_after_ten
+folder_targets_zero_confirmation_never_starts_and_eta_starts_after_ten
 folder_targets_count_label_omits_zero_parts
 folder_targets_confirm_hands_exact_targets_to_running_jobs_and_rejects_stopping
 folder_targets_disconnected_count_worker_reports_failure_and_releases_modal

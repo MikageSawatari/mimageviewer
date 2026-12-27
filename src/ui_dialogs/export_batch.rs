@@ -107,6 +107,8 @@ fn draw_batch_window(
             );
             let footer = batch_footer_height(ui, destination_error.or(state.error.as_deref()));
             let body = super::startup_dialog_scroll_body(ui, "batch_export_body", footer, |ui| {
+                // Reserve the scrollbar gutter even when the body fits.
+                ui.set_width(preset_width);
                 draw_batch_body(ui, state, &mut owner, &mut action);
             });
             #[cfg(test)]
@@ -197,15 +199,25 @@ fn draw_destination(
     owner: &mut EnterOwner,
     action: &mut BatchDialogAction,
 ) {
-    let folder = matches!(destination, BatchDestination::Folder { .. });
-    let response = ui.radio(folder, "フォルダ");
-    if response.clicked() && !folder {
-        *destination = BatchDestination::Folder {
-            path: Default::default(),
-            keep_structure: false,
-        };
-    }
-    owner.widget(&response);
+    ui.horizontal_wrapped(|ui| {
+        let folder = matches!(destination, BatchDestination::Folder { .. });
+        let response = ui.radio(folder, "フォルダ");
+        if response.clicked() && !folder {
+            *destination = BatchDestination::Folder {
+                path: Default::default(),
+                keep_structure: false,
+            };
+        }
+        owner.widget(&response);
+        let same = matches!(destination, BatchDestination::SameAsSource { .. });
+        let response = ui.radio(same, "元と同じフォルダ");
+        if response.clicked() && !same {
+            *destination = BatchDestination::SameAsSource {
+                subfolder: String::new(),
+            };
+        }
+        owner.widget(&response);
+    });
     if let BatchDestination::Folder {
         path,
         keep_structure,
@@ -230,14 +242,6 @@ fn draw_destination(
         });
         owner.widget(&ui.checkbox(keep_structure, "元のフォルダ構造を保つ"));
     }
-    let same = matches!(destination, BatchDestination::SameAsSource { .. });
-    let response = ui.radio(same, "元と同じフォルダ");
-    if response.clicked() && !same {
-        *destination = BatchDestination::SameAsSource {
-            subfolder: String::new(),
-        };
-    }
-    owner.widget(&response);
     if let BatchDestination::SameAsSource { subfolder } = destination {
         let label = ui.label("サブフォルダ (空なら元のフォルダの直下)");
         let mut output = crate::ime_focus::show_singleline(ui, subfolder, None, |edit| {
