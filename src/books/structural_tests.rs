@@ -1218,6 +1218,15 @@ fn folder1246_book_manager_shared_drive_keeps_existing_replacement_rules_and_par
                 )],
             )
             .unwrap();
+        // Only a store whose key drops the drive letter is shared with the other drive.
+        for (name, label) in [("source", "B"), ("target", "A")] {
+            f.trim
+                .execute(
+                    "INSERT INTO view_trim_books (book_key, state_json) VALUES (?1, ?2)",
+                    params![crate::path_key::normalize(&f.root.join(name)), label],
+                )
+                .unwrap();
+        }
         crate::rename_key_migration::FOLDER1246_OTHER_FIXED_DRIVE.with(|p| p.set(Some(true)));
         let _reset = Reset;
         let result = rename_book_at(&f.data, &f.root, "source", "target").unwrap();
@@ -1262,6 +1271,21 @@ fn folder1246_book_manager_shared_drive_keeps_existing_replacement_rules_and_par
             .unwrap();
         assert!(json.contains("B.jpg"));
         assert!(!json.contains("A.jpg"));
+        let shared = f
+            .trim
+            .prepare("SELECT book_key, state_json FROM view_trim_books")
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            shared,
+            [(
+                crate::path_key::normalize(&f.root.join("target")),
+                "B".to_owned()
+            )]
+        );
         let mappings = edit_moves
             .iter()
             .map(|m| (m.from.clone(), m.to.clone()))
