@@ -90,7 +90,7 @@ fn rotate_generation_backups_with_snapshot(
     log(&format!("rotate_backups: snapshot -> {}", bak1.display()));
     // 4. 新しい bak1 ができて、保持する世代がそろってから余りを削除する。
     // 途中の失敗で穴が空いている時は、余りが唯一の古い控えなので残す。
-    if (1..=generations).all(|n| bak(n).exists()) {
+    if (1..=generations).all(|n| bak(n).is_file()) {
         for n in (generations + 1)..=MAX_GENERATIONS {
             let path = bak(n);
             if let Err(error) = std::fs::remove_file(&path)
