@@ -5465,7 +5465,7 @@ const BOOK_VIDEO_CONFIRM_BYTES: u64 = 1_000_000_000;
 pub(crate) struct BookVideoAppendConfirmation {
     scope: crate::app::book_shelf::ShelfScope,
     pub(crate) book_name: String,
-    sources: Vec<crate::books::BookPageSource>,
+    sources: Vec<crate::books::BookAppendPage>,
     skipped_containers: usize,
     pub(crate) video_count: usize,
     pub(crate) video_bytes: u64,
@@ -66501,15 +66501,22 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let source = crate::books::BookPageSource::ClipboardImage {
-            basename: "clipboard".to_string(),
-            format: self.settings.capture_format,
-            jpeg_matte: crate::capture::JpegMatte::from_fs_transparent_bg_mode(
-                self.fs_transparent_bg_mode,
-            ),
-        };
-        self.start_book_append(ctx, vec![source]);
+        let page = self.clipboard_book_append_page();
+        self.start_book_append(ctx, vec![page]);
         self.show_feedback_warning("クリップボードの画像を追加先の本へ追加中".to_string());
+    }
+
+    fn clipboard_book_append_page(&self) -> crate::books::BookAppendPage {
+        crate::books::BookAppendPage {
+            source: crate::books::BookPageSource::ClipboardImage {
+                basename: "clipboard".to_string(),
+                format: self.settings.capture_format,
+                jpeg_matte: crate::capture::JpegMatte::from_fs_transparent_bg_mode(
+                    self.fs_transparent_bg_mode,
+                ),
+            },
+            origin: crate::book_page_origin::BookPageOrigin::None,
+        }
     }
 
     pub(crate) fn add_fullscreen_image_to_active_book(
@@ -66548,15 +66555,21 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
-        else {
+        let Some(page) = self.video_frame_book_append_page(fs_idx) else {
             self.show_feedback_warning("動画フレームを追加できません".to_string());
             return;
         };
+        self.start_book_append(ctx, vec![page]);
+        self.show_feedback_warning("動画フレームを追加先の本へ追加中".to_string());
+    }
+
+    fn video_frame_book_append_page(&self, fs_idx: usize) -> Option<crate::books::BookAppendPage> {
+        let (path, target_secs, user_rotation) = self.video_frame_capture_request(fs_idx)?;
         let format = self.settings.capture_format;
         let jpeg_matte =
             crate::capture::JpegMatte::from_fs_transparent_bg_mode(self.fs_transparent_bg_mode);
         let basename = crate::capture::basename_for_path(&path);
+        let origin = self.book_origin_for_file(&path);
         let source = crate::books::BookPageSource::VideoFrame {
             path,
             target_secs,
@@ -66565,8 +66578,7 @@ impl App {
             format,
             jpeg_matte,
         };
-        self.start_book_append(ctx, vec![source]);
-        self.show_feedback_warning("動画フレームを追加先の本へ追加中".to_string());
+        Some(crate::books::BookAppendPage { source, origin })
     }
 
     /// 集約グリッドの `GridItem::Stack` セルが指すスタックのメンバー画像 (実ファイル) のパス列を返す。
@@ -66591,7 +66603,7 @@ impl App {
         &mut self,
         path: &std::path::Path,
         target_book_folder: &std::path::Path,
-    ) -> Result<crate::books::BookPageSource, String> {
+    ) -> Result<crate::books::BookAppendPage, String> {
         let original_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -66599,11 +66611,16 @@ impl App {
             .unwrap_or_else(|| "page".to_string());
         // 同じ本への自己追加だけを拒否する。別本のページも後段編集があれば通常画像と
         // 同じ full composite 判定へ通す。
-        if let Some(book_folder) = self.compiled_book_page_folder(path) {
+        let origin = if let Some(book_folder) = self.compiled_book_page_folder(path) {
             if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                 return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
             }
-        }
+            crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path.to_path_buf())
+        } else {
+            crate::book_page_origin::BookPageOrigin::Recorded(
+                crate::book_page_origin::PageOrigin::File(path.to_path_buf()),
+            )
+        };
         let key = crate::adjustment_db::normalize_path(path);
         let rotation = self
             .rotation_db
@@ -66652,6 +66669,7 @@ impl App {
                 edits,
             })
         }
+        .map(|source| crate::books::BookAppendPage { source, origin })
     }
 
     /// メンバーパスの有効補正パラメータ (`effective_params(idx)` のパスベース版)。
@@ -66933,37 +66951,71 @@ impl App {
         idx: usize,
         mode: BookAddMode,
         target_book_folder: &std::path::Path,
-    ) -> Result<crate::books::BookPageSource, String> {
+    ) -> Result<crate::books::BookAppendPage, String> {
         let item = self
             .items
             .get(idx)
             .cloned()
             .ok_or_else(|| "このアイテムは追加できません".to_string())?;
+        // K1: images and videos from a compiled book inherit the page's origin.
+        let origin = match &item {
+            GridItem::Image(path) | GridItem::Video(path) => {
+                if let Some(book_folder) = self.compiled_book_page_folder(path) {
+                    if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
+                        return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
+                    }
+                    crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path.clone())
+                } else {
+                    crate::book_page_origin::BookPageOrigin::Recorded(
+                        crate::book_page_origin::PageOrigin::File(path.clone()),
+                    )
+                }
+            }
+            GridItem::ZipImage {
+                zip_path,
+                entry_name,
+            } => {
+                let archive = if self
+                    .current_folder
+                    .as_ref()
+                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, zip_path))
+                {
+                    self.archive_source_override.as_ref().unwrap_or(zip_path)
+                } else {
+                    zip_path
+                };
+                crate::book_page_origin::BookPageOrigin::Recorded(
+                    crate::book_page_origin::PageOrigin::ArchiveEntry {
+                        archive: archive.clone(),
+                        entry: entry_name.clone(),
+                    },
+                )
+            }
+            GridItem::PdfPage {
+                pdf_path, page_num, ..
+            } => crate::book_page_origin::BookPageOrigin::Recorded(
+                crate::book_page_origin::PageOrigin::DocumentPage {
+                    document: pdf_path.clone(),
+                    page: *page_num,
+                },
+            ),
+            _ => return Err("このアイテムは本へ追加できません".to_string()),
+        };
         if let GridItem::Video(path) = &item {
             if mode != BookAddMode::Grid {
                 return Err("動画は再生中のフレーム追加を使ってください".to_string());
             }
-            if path
-                .parent()
-                .is_some_and(|parent| crate::folder_tree::path_eq(parent, target_book_folder))
-            {
-                return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
-            }
-            return Ok(crate::books::BookPageSource::File {
-                src: path.clone(),
-                original_name: path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("page")
-                    .to_owned(),
+            return Ok(crate::books::BookAppendPage {
+                source: crate::books::BookPageSource::File {
+                    src: path.clone(),
+                    original_name: path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("page")
+                        .to_owned(),
+                },
+                origin,
             });
-        }
-        if let GridItem::Image(path) = &item
-            && let Some(book_folder) = self.compiled_book_page_folder(path)
-        {
-            if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
-                return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
-            }
         }
         let key = self
             .page_path_key(idx)
@@ -67072,7 +67124,10 @@ impl App {
             }
             _ => Err("このアイテムは本へ追加できません".to_string()),
         }
-        .map(|source| source.qualify(composition_check))
+        .map(|source| crate::books::BookAppendPage {
+            source: source.qualify(composition_check),
+            origin,
+        })
     }
 
     /// グリッド選択を一括エクスポートの入力へ変換する。戻り値は
@@ -67372,6 +67427,19 @@ impl App {
                 )
             }
             _ => false,
+        }
+    }
+
+    fn book_origin_for_file(
+        &self,
+        path: &std::path::Path,
+    ) -> crate::book_page_origin::BookPageOrigin {
+        if self.compiled_book_page_folder(path).is_some() {
+            crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path.to_path_buf())
+        } else {
+            crate::book_page_origin::BookPageOrigin::Recorded(
+                crate::book_page_origin::PageOrigin::File(path.to_path_buf()),
+            )
         }
     }
 
@@ -98464,11 +98532,446 @@ mod tests {
         let source = app
             .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
             .unwrap();
-        assert!(matches!(source, crate::books::BookPageSource::File { src, .. } if src == video));
+        assert!(
+            matches!(source.source, crate::books::BookPageSource::File { src, .. } if src == video)
+        );
+        assert!(
+            matches!(source.origin, crate::book_page_origin::BookPageOrigin::Recorded(crate::book_page_origin::PageOrigin::File(path)) if path == video)
+        );
         assert!(
             app.book_page_source_for_idx(&ctx, 0, BookAddMode::Fullscreen, &target)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn book_page_origins_follow_real_grid_fullscreen_and_stack_sources() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        let target = root.join("target");
+        let outside = app.tmp.path().join("source.jpg");
+        let other_page = root.join("other/0001.jpg");
+        let ctx = egui::Context::default();
+        for path in [outside, other_page] {
+            let expected = if path.parent() == Some(root.join("other").as_path()) {
+                BookPageOrigin::CopyFromBookPage(path.clone())
+            } else {
+                BookPageOrigin::Recorded(PageOrigin::File(path.clone()))
+            };
+            app.items = vec![GridItem::Image(path.clone())];
+            for composited in [false, true] {
+                let params = crate::adjustment::AdjustParams {
+                    brightness: if composited { 20.0 } else { 0.0 },
+                    ..Default::default()
+                };
+                app.adjustment_page_params.insert(0, params.clone());
+                app.settings.global_preset = params;
+                for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                    let page = app
+                        .book_page_source_for_idx(&ctx, 0, mode, &target)
+                        .unwrap();
+                    assert_eq!(page.origin, expected);
+                    assert_eq!(
+                        matches!(page.source, crate::books::BookPageSource::Composited { .. }),
+                        composited
+                    );
+                }
+                // The stack path resolves global defaults when there is no page DB entry.
+                let page = app
+                    .book_page_source_for_stack_member(&path, &target)
+                    .unwrap();
+                assert_eq!(page.origin, expected);
+            }
+        }
+        let same_page = target.join("0001.jpg");
+        for item in [
+            GridItem::Image(same_page.clone()),
+            GridItem::Video(target.join("0002.mp4")),
+        ] {
+            app.items = vec![item];
+            assert_eq!(
+                app.book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                    .err()
+                    .unwrap(),
+                BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT
+            );
+        }
+        assert_eq!(
+            app.book_page_source_for_stack_member(&same_page, &target)
+                .err()
+                .unwrap(),
+            BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT
+        );
+        let other_video = root.join("other/0002.mp4");
+        app.items = vec![GridItem::Video(other_video.clone())];
+        let page = app
+            .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+            .unwrap();
+        assert_eq!(page.origin, BookPageOrigin::CopyFromBookPage(other_video));
+    }
+
+    #[test]
+    fn book_page_origins_keep_archive_entry_and_document_identity_before_baking() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let cached = app.tmp.path().join("cache.zip");
+        let original = app.tmp.path().join("original.rar");
+        let other = app.tmp.path().join("another.zip");
+        let document = app.tmp.path().join("converted-epub.pdf");
+        let target = app.tmp.path().join("books/target");
+        app.current_folder = Some(cached.clone());
+        app.archive_source_override = Some(original.clone());
+        let ctx = egui::Context::default();
+        for composited in [false, true] {
+            app.settings.global_preset.brightness = if composited { 20.0 } else { 0.0 };
+            for (zip, expected) in [
+                (cached.clone(), original.clone()),
+                (other.clone(), other.clone()),
+            ] {
+                app.items = vec![GridItem::ZipImage {
+                    zip_path: zip,
+                    entry_name: "nested.zip/A.jpg".into(),
+                }];
+                for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                    let page = app
+                        .book_page_source_for_idx(&ctx, 0, mode, &target)
+                        .unwrap();
+                    assert_eq!(
+                        page.origin,
+                        BookPageOrigin::Recorded(PageOrigin::ArchiveEntry {
+                            archive: expected.clone(),
+                            entry: "nested.zip/A.jpg".into()
+                        })
+                    );
+                    assert_eq!(
+                        matches!(page.source, crate::books::BookPageSource::Composited { .. }),
+                        composited
+                    );
+                }
+            }
+        }
+        app.items = vec![GridItem::PdfPage {
+            pdf_path: document.clone(),
+            page_num: 7,
+            content_type: None,
+        }];
+        for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+            let page = app
+                .book_page_source_for_idx(&ctx, 0, mode, &target)
+                .unwrap();
+            assert_eq!(
+                page.origin,
+                BookPageOrigin::Recorded(PageOrigin::DocumentPage {
+                    document: document.clone(),
+                    page: 7
+                })
+            );
+        }
+        // An override is only meaningful for its current ZIP, even when rows are gathered elsewhere.
+        app.current_folder = Some(other);
+        app.items = vec![GridItem::ZipImage {
+            zip_path: cached.clone(),
+            entry_name: "A.jpg".into(),
+        }];
+        let page = app
+            .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+            .unwrap();
+        assert_eq!(
+            page.origin,
+            BookPageOrigin::Recorded(PageOrigin::ArchiveEntry {
+                archive: cached,
+                entry: "A.jpg".into()
+            })
+        );
+    }
+
+    // Persist values returned by the product entry producers, rather than constructing
+    // a parallel test-only origin selection path.
+    fn persist_book_entry_origin(
+        data: &std::path::Path,
+        destination: &std::path::Path,
+        page: crate::books::BookAppendPage,
+        expected: Option<crate::book_page_origin::PageOrigin>,
+    ) {
+        crate::book_page_origin::OriginWriter::new(data)
+            .prepare_destination(destination, page.origin)
+            .unwrap();
+        assert_eq!(
+            crate::book_page_origin::read(data, destination).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn book_entry_file_stack_and_clipboard_origins_persist_and_replace_stale_rows() {
+        use crate::book_page_origin::{BookPageOrigin, OriginWriter, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let root = app.tmp.path().join("books");
+        let target = root.join("target");
+        app.settings.book_root = Some(root.clone());
+        let source = app.tmp.path().join("MixedCase.JPG");
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Image(source.clone())];
+        for composited in [false, true] {
+            app.settings.global_preset.brightness = if composited { 20.0 } else { 0.0 };
+            for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                let page = app
+                    .book_page_source_for_idx(&ctx, 0, mode, &target)
+                    .unwrap();
+                persist_book_entry_origin(
+                    &data,
+                    &target.join("image.jpg"),
+                    page,
+                    Some(PageOrigin::File(source.clone())),
+                );
+            }
+            let page = app
+                .book_page_source_for_stack_member(&source, &target)
+                .unwrap();
+            persist_book_entry_origin(
+                &data,
+                &target.join("stack.jpg"),
+                page,
+                Some(PageOrigin::File(source.clone())),
+            );
+        }
+        let inherited = PageOrigin::ArchiveEntry {
+            archive: app.tmp.path().join("before.rar"),
+            entry: "Nested/Page.JPG".into(),
+        };
+        for (name, video) in [("image.jpg", false), ("video.mp4", true)] {
+            let book_page = root.join("source").join(name);
+            OriginWriter::new(&data)
+                .prepare_destination(&book_page, BookPageOrigin::Recorded(inherited.clone()))
+                .unwrap();
+            app.items = vec![if video {
+                GridItem::Video(book_page.clone())
+            } else {
+                GridItem::Image(book_page.clone())
+            }];
+            let page = app
+                .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                .unwrap();
+            persist_book_entry_origin(&data, &target.join(name), page, Some(inherited.clone()));
+            if !video {
+                let page = app
+                    .book_page_source_for_stack_member(&book_page, &target)
+                    .unwrap();
+                persist_book_entry_origin(
+                    &data,
+                    &target.join("copied-stack.jpg"),
+                    page,
+                    Some(inherited.clone()),
+                );
+            }
+        }
+        let stale = target.join("clipboard.jpg");
+        OriginWriter::new(&data)
+            .prepare_destination(&stale, BookPageOrigin::Recorded(inherited))
+            .unwrap();
+        persist_book_entry_origin(&data, &stale, app.clipboard_book_append_page(), None);
+    }
+
+    #[test]
+    fn book_entry_converted_archive_origins_persist_for_current_and_gathered_rows() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let original = app.tmp.path().join("Original.RAR");
+        std::fs::write(&original, b"archive source fixture").unwrap();
+        let db = crate::archive_cache::ArchiveCacheDb::open().unwrap();
+        let cached = db.reserve_cache_zip_path(&original).unwrap();
+        std::fs::write(&cached, b"converted ZIP fixture").unwrap();
+        let metadata = std::fs::metadata(&original).unwrap();
+        db.record(
+            &original,
+            crate::ui_helpers::mtime_secs(&metadata),
+            metadata.len() as i64,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &cached,
+            std::fs::metadata(&cached).unwrap().len() as i64,
+            1,
+            false,
+        )
+        .unwrap();
+        assert!(db.snapshot_for_cached_zip(&cached).unwrap().is_current());
+        let target = app.tmp.path().join("books/target");
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        let ctx = egui::Context::default();
+        for current in [
+            cached.clone(),
+            PathBuf::from(cached.to_string_lossy().to_uppercase()),
+            app.tmp.path().join("gathered-stars"),
+        ] {
+            app.current_folder = Some(current.clone());
+            app.archive_source_override = Some(original.clone());
+            app.items = vec![GridItem::ZipImage {
+                zip_path: cached.clone(),
+                entry_name: "inner.zip/MixedCase.JPG".into(),
+            }];
+            for composited in [false, true] {
+                app.settings.global_preset.brightness = if composited { 20.0 } else { 0.0 };
+                for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                    let page = app
+                        .book_page_source_for_idx(&ctx, 0, mode, &target)
+                        .unwrap();
+                    let expected_input = if crate::folder_tree::path_eq(&current, &cached) {
+                        original.clone()
+                    } else {
+                        cached.clone()
+                    };
+                    assert_eq!(
+                        page.origin,
+                        BookPageOrigin::Recorded(PageOrigin::ArchiveEntry {
+                            archive: expected_input,
+                            entry: "inner.zip/MixedCase.JPG".into()
+                        })
+                    );
+                    persist_book_entry_origin(
+                        &data,
+                        &target.join("archive.jpg"),
+                        page,
+                        Some(PageOrigin::ArchiveEntry {
+                            archive: original.clone(),
+                            entry: "inner.zip/MixedCase.JPG".into(),
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn book_entry_pdf_password_stays_in_render_source_and_out_of_origin_database() {
+        use crate::book_page_origin::PageOrigin;
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let document = app.tmp.path().join("Original.PDF");
+        let password = "entry-origin-secret-must-not-persist";
+        app.pdf_passwords.set(&document, password);
+        assert_eq!(app.pdf_open_password(&document).as_deref(), Some(password));
+        app.current_folder = Some(document.clone());
+        // A stale archive override must never replace the row's PDF path.
+        app.archive_source_override = Some(app.tmp.path().join("unrelated.epub"));
+        app.items = vec![GridItem::PdfPage {
+            pdf_path: document.clone(),
+            page_num: 7,
+            content_type: None,
+        }];
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        let destination = root.join("target/document.jpg");
+        for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+            let page = app
+                .book_page_source_for_idx(&egui::Context::default(), 0, mode, &root.join("target"))
+                .unwrap();
+            let crate::books::BookPageSource::Composited {
+                source:
+                    crate::books::CompositeSource::PdfPage {
+                        pdf_path,
+                        password: render_password,
+                        ..
+                    },
+                ..
+            } = &page.source
+            else {
+                panic!("expected PDF render source");
+            };
+            assert_eq!(pdf_path, &document);
+            assert_eq!(render_password.as_deref(), Some(password));
+            persist_book_entry_origin(
+                &data,
+                &destination,
+                page,
+                Some(PageOrigin::DocumentPage {
+                    document: document.clone(),
+                    page: 7,
+                }),
+            );
+        }
+        let connection = rusqlite::Connection::open(data.join("book_page_origin.db")).unwrap();
+        let row: (String, String, String, String) = connection
+            .query_row(
+                "SELECT page_key,container,kind,page FROM book_page_origins",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row.1, document.to_string_lossy());
+        assert_eq!(row.2, "document_page");
+        assert_eq!(row.3, "7");
+        assert!(!format!("{row:?}").contains(password));
+        let bytes = std::fs::read(data.join("book_page_origin.db")).unwrap();
+        assert!(
+            !bytes
+                .windows(password.len())
+                .any(|window| window == password.as_bytes())
+        );
+    }
+
+    #[test]
+    fn clipboard_book_page_has_no_origin_without_reading_clipboard() {
+        let app = crate::app::setup_app_for_test();
+        let page = app.clipboard_book_append_page();
+        assert!(matches!(
+            page.source,
+            crate::books::BookPageSource::ClipboardImage { .. }
+        ));
+        assert_eq!(page.origin, crate::book_page_origin::BookPageOrigin::None);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn video_frame_book_page_origin_uses_player_path_including_current_book() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        app.settings.active_book_name = "current".into();
+        // Numeric slots may already describe a different navigation target.
+        app.items = vec![GridItem::Video(app.tmp.path().join("stale.mp4"))];
+        for path in [
+            app.tmp.path().join("playing.mp4"),
+            root.join("other/0001.mp4"),
+            root.join("current/0001.mp4"),
+        ] {
+            let player =
+                crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            let inherited = PageOrigin::File(app.tmp.path().join("original-before-book.mp4"));
+            if path.starts_with(&root) {
+                crate::book_page_origin::OriginWriter::new(&data)
+                    .prepare_destination(&path, BookPageOrigin::Recorded(inherited.clone()))
+                    .unwrap();
+            }
+            let page = app.video_frame_book_append_page(0).unwrap();
+            let expected = if path.starts_with(&root) {
+                BookPageOrigin::CopyFromBookPage(path.clone())
+            } else {
+                BookPageOrigin::Recorded(PageOrigin::File(path.clone()))
+            };
+            assert_eq!(page.origin, expected);
+            assert!(
+                matches!(&page.source, crate::books::BookPageSource::VideoFrame { path: source, .. } if source == &path)
+            );
+            let persisted = if path.starts_with(&root) {
+                inherited
+            } else {
+                PageOrigin::File(path)
+            };
+            persist_book_entry_origin(&data, &root.join("target/frame.jpg"), page, Some(persisted));
+        }
     }
 
     #[test]

@@ -1271,6 +1271,7 @@ fn store_label_for_file(file: &str) -> Option<&'static str> {
         "comic.db" => "テキスト注釈",
         "combine.db" => "画像の結合の設定",
         "loop_animation.db" => "ループアニメーションの設定",
+        "book_page_origin.db" => "本のページの元の場所",
         "export_crop.db" => "書き出し範囲",
         "edit_preview_cache.db" => "編集後の表示キャッシュ",
         "tags.db" => "タグ",
@@ -3012,6 +3013,59 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn book_page_origin_orphan_cleanup_preserves_other_pages_and_origin_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        crate::book_page_origin::initialize_database_at(&data.join("book_page_origin.db")).unwrap();
+        let absent = tmp.path().join("missing-page.png");
+        let present = tmp.path().join("present-page.png");
+        std::fs::write(&present, b"page bytes").unwrap();
+        let absent_key = crate::adjustment_db::normalize_path(&absent);
+        let present_key = crate::adjustment_db::normalize_path(&present);
+        let conn = rusqlite::Connection::open(data.join("book_page_origin.db")).unwrap();
+        for key in [&absent_key, &present_key] {
+            conn.execute("INSERT INTO book_page_origins VALUES (?1, 'c:/missing-original.zip', 'archive_entry', 'chapter/page.png')", [key]).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let scan = run_scan_at(&data, Path::new(""), &cancel, &progress(PHASE_SCANNING)).unwrap();
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        assert_eq!(scan.scanned_rows, 2);
+        assert_eq!(scan.orphan_total(), 1);
+        assert_eq!(scan.candidates[0].key, absent_key);
+        assert_eq!(scan.candidates[0].store, "本のページの元の場所");
+        let report = run_delete_at(
+            &data,
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        let rows: Vec<(String, String, String, String)> = conn
+            .prepare(
+                "SELECT page_key, container, kind, page FROM book_page_origins ORDER BY page_key",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(
+                present_key,
+                "c:/missing-original.zip".into(),
+                "archive_entry".into(),
+                "chapter/page.png".into()
+            )]
+        );
+    }
+
     #[test]
     fn loop_animation_orphan_cleanup_removes_draft_and_recipe_and_marks_output_index() {
         use crate::loop_anim::store;

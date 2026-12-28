@@ -17,6 +17,8 @@ pub const MAX_BOOK_PAGES: usize = 9999;
 
 #[cfg(test)]
 mod export_append_tests;
+#[cfg(test)]
+mod origin_tests;
 
 #[cfg(test)]
 mod structural_tests;
@@ -39,6 +41,7 @@ pub struct BookPageEntry {
 
 #[derive(Clone, Debug)]
 pub struct BookAppendSummary {
+    pub(crate) origin_recording_failed: bool,
     pub shelf: Option<crate::book_order::BookShelfCompletion>,
     pub book_name: String,
     pub folder: PathBuf,
@@ -392,6 +395,21 @@ pub struct BookOpPending {
 pub(crate) enum BookAppendOrigin {
     User,
     Export,
+}
+
+pub(crate) struct BookAppendPage {
+    pub(crate) source: BookPageSource,
+    pub(crate) origin: crate::book_page_origin::BookPageOrigin,
+}
+#[cfg(test)]
+pub(crate) fn pages_without_origin(sources: Vec<BookPageSource>) -> Vec<BookAppendPage> {
+    sources
+        .into_iter()
+        .map(|source| BookAppendPage {
+            source,
+            origin: crate::book_page_origin::BookPageOrigin::None,
+        })
+        .collect()
 }
 
 /// The physical operation owned by a pending book worker. A delete retains its
@@ -1654,14 +1672,21 @@ fn append_pages(
 ) -> Result<BookOpResult, String> {
     let data_dir = crate::data_dir::get();
     let stores = crate::book_append_undo::AppendMetadataStores::existing_at(&data_dir);
-    append_pages_at_with_raw_and_shelf(data_dir, root, book_name, sources, stores, Some(raw))
+    append_pages_at_with_raw_and_shelf(
+        data_dir,
+        root,
+        book_name,
+        pages_without_origin(sources),
+        stores,
+        Some(raw),
+    )
 }
 
 pub(crate) fn append_pages_at_with_raw_and_shelf(
     data_dir: PathBuf,
     root: PathBuf,
     book_name: String,
-    sources: Vec<BookPageSource>,
+    sources: Vec<BookAppendPage>,
     stores: crate::book_append_undo::AppendMetadataStores,
     raw: Option<&crate::raw::RawDecodeContext>,
 ) -> Result<BookOpResult, String> {
@@ -1698,9 +1723,12 @@ pub(crate) fn append_exported_file(
         data_dir,
         root,
         book_name,
-        vec![BookPageSource::File {
-            src: source,
-            original_name: filename,
+        vec![BookAppendPage {
+            source: BookPageSource::File {
+                src: source,
+                original_name: filename,
+            },
+            origin: crate::book_page_origin::BookPageOrigin::None,
         }],
         stores,
         None,
@@ -1715,7 +1743,7 @@ fn append_pages_with_control(
     data_dir: PathBuf,
     root: PathBuf,
     book_name: String,
-    sources: Vec<BookPageSource>,
+    sources: Vec<BookAppendPage>,
     stores: crate::book_append_undo::AppendMetadataStores,
     raw: Option<&crate::raw::RawDecodeContext>,
     export_cancel: Option<&AtomicBool>,
@@ -1812,7 +1840,14 @@ fn append_pages_at_with_raw_observed(
     observe: impl FnMut(AppendPageBoundary, &Path),
 ) -> Result<BookOpResult, String> {
     append_pages_controlled(
-        data_dir, root, book_name, sources, stores, raw, observe, None,
+        data_dir,
+        root,
+        book_name,
+        pages_without_origin(sources),
+        stores,
+        raw,
+        observe,
+        None,
     )
 }
 
@@ -1822,7 +1857,7 @@ fn append_pages_controlled(
     data_dir: PathBuf,
     root: PathBuf,
     book_name: String,
-    sources: Vec<BookPageSource>,
+    sources: Vec<BookAppendPage>,
     stores: crate::book_append_undo::AppendMetadataStores,
     raw: Option<&crate::raw::RawDecodeContext>,
     mut observe: impl FnMut(AppendPageBoundary, &Path),
@@ -1843,9 +1878,12 @@ fn append_pages_controlled(
     let mut accepted = Vec::with_capacity(sources.len());
     let mut skipped_hidden = 0;
     let mut resolver = crate::book_composition::CompositionOutputResolver::default();
-    for source in sources {
-        match source.permitted_source(&mut resolver)? {
-            Some(source) => accepted.push(source),
+    for page in sources {
+        match page.source.permitted_source(&mut resolver)? {
+            Some(source) => accepted.push(BookAppendPage {
+                source,
+                origin: page.origin,
+            }),
             None => skipped_hidden += 1,
         }
     }
@@ -1886,6 +1924,8 @@ fn append_pages_controlled(
     }
 
     let mut metadata = crate::book_append_undo::AppendMetadataWriter::open_at(&data_dir, stores)?;
+    let mut origins = crate::book_page_origin::OriginWriter::new(&data_dir);
+    let mut origin_recording_failed = false;
     let mut cache_errors = Vec::new();
     let mut first_path = None;
     let mut edit_copies = Vec::new();
@@ -1895,7 +1935,7 @@ fn append_pages_controlled(
     let mut ai_notes = crate::ai::upscale_selection::AiNoteCounts::default();
     let mut restore_declines =
         crate::content_identity::InternalByteCopyDeclineRecorder::new(&data_dir);
-    for (offset, mut source) in sources.into_iter().enumerate() {
+    for (offset, BookAppendPage { mut source, origin }) in sources.into_iter().enumerate() {
         let page_no = start + offset;
         let dest = destination_for_source(&folder, page_no, &source)?;
         let byte_copy_source = match &source {
@@ -1917,6 +1957,10 @@ fn append_pages_controlled(
         // This single raw-file owner covers ordinary exports and full book copies.
         // Composited outputs only clear stale recipes; they never copy editor drafts.
         metadata.prepare_recipe_destination(&dest, byte_copy_source.as_deref())?;
+        if let Err(error) = origins.prepare_destination(&dest, origin) {
+            origin_recording_failed = true;
+            crate::logger::log(format!("[book-page-origin] {}: {error}", dest.display()));
+        }
         if let Some(copy) = copy {
             let mapping = BookPathMapping {
                 from: copy.path().to_path_buf(),
@@ -2014,6 +2058,7 @@ fn append_pages_controlled(
             .ok()
     });
     let mut summary = BookAppendSummary {
+        origin_recording_failed,
         shelf: None,
         book_name,
         folder,
@@ -5050,7 +5095,7 @@ mod tests {
                 data,
                 root.to_owned(),
                 name.into(),
-                sources,
+                pages_without_origin(sources),
                 stores,
                 None,
             )

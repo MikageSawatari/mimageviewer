@@ -62372,7 +62372,7 @@ impl App {
     pub(crate) fn start_book_append(
         &mut self,
         ctx: &egui::Context,
-        sources: Vec<crate::books::BookPageSource>,
+        sources: Vec<crate::books::BookAppendPage>,
     ) {
         let book_name = self.active_book_name();
         self.start_book_append_to_named(ctx, book_name, sources, 0);
@@ -62383,7 +62383,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         book_name: String,
-        sources: Vec<crate::books::BookPageSource>,
+        sources: Vec<crate::books::BookAppendPage>,
         skipped_containers: usize,
     ) {
         let scope = self.shelf_scope();
@@ -62401,7 +62401,7 @@ impl App {
         ctx: &egui::Context,
         scope: book_shelf::ShelfScope,
         book_name: String,
-        sources: Vec<crate::books::BookPageSource>,
+        sources: Vec<crate::books::BookAppendPage>,
         skipped_containers: usize,
     ) -> bool {
         if !self.admit_existing_book_name(&book_name) {
@@ -62888,7 +62888,14 @@ impl App {
                 if append.is_none() {
                     self.loop_anim_index_stale = true;
                 }
-                let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
+                let origin_recording_failed = append
+                    .as_ref()
+                    .is_some_and(|summary| summary.origin_recording_failed);
+                let mut result = self.apply_loop_anim_export_outcome_with_book_origin(
+                    outcome,
+                    effects,
+                    origin_recording_failed,
+                );
                 if result.published.is_some() && result.notice.is_empty() {
                     result.notice = book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
                     self.show_feedback_toast(result.notice.clone());
@@ -62914,7 +62921,10 @@ impl App {
                 applied,
             }) => {
                 self.loop_anim_index_stale = true;
-                self.complete_flipbook_book_export(outcome, applied);
+                let origin_recording_failed = append
+                    .as_ref()
+                    .is_some_and(|summary| summary.origin_recording_failed);
+                self.complete_flipbook_book_export(outcome, applied, origin_recording_failed);
                 if let Some(summary) = append {
                     return self.complete_book_op_result(
                         ctx,

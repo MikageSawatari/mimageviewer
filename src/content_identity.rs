@@ -2911,6 +2911,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn book_page_origin_alone_is_not_restorable_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("0001_source.png");
+        let target = dir.path().join("0002_same-bytes.png");
+        let key = crate::adjustment_db::normalize_path(&source);
+        let target_key = crate::adjustment_db::normalize_path(&target);
+        crate::book_page_origin::initialize_database_at(&dir.path().join("book_page_origin.db"))
+            .unwrap();
+        let connection =
+            rusqlite::Connection::open(dir.path().join("book_page_origin.db")).unwrap();
+        connection.execute("INSERT INTO book_page_origins VALUES (?1, 'c:/original.zip', 'archive_entry', 'chapter/page.png')", [&key]).unwrap();
+        let present = crate::rename_key_migration::ledger_keys_with_restorable_rows_at(
+            dir.path(),
+            std::slice::from_ref(&key),
+        );
+        assert!(!present.contains(&key));
+        let report = crate::rename_key_migration::copy_stores_at(
+            dir.path(),
+            &[crate::rename_key_migration::StoreCopyPathMapping::exact(
+                &source, &target,
+            )],
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.rows, 0);
+        let rows: Vec<(String, String, String, String)> = connection
+            .prepare(
+                "SELECT page_key, container, kind, page FROM book_page_origins ORDER BY page_key",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(
+                key,
+                "c:/original.zip".into(),
+                "archive_entry".into(),
+                "chapter/page.png".into()
+            )]
+        );
+        assert!(rows.iter().all(|row| row.0 != target_key));
+    }
+
     /// 本当に何も残っていない復元元は、これまでどおり flag を下ろして候補から外す。
     #[test]
     fn a_restore_origin_with_nothing_behind_it_is_still_dropped() {

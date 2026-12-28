@@ -191,16 +191,16 @@ impl App {
         };
         self.clear_rename_dialog_state();
         self.rename_pending = Some(RenamePending {
-            rx: if target_is_file {
-                match self.start_stale_destination_parking(ctx, owner, target, name) {
-                    Ok(pending) => RenamePhase::Parking(pending),
-                    Err(message) => {
-                        self.report_rename_worker_warning(&message);
-                        return;
-                    }
-                }
+            rx: match if target_is_file {
+                self.start_stale_destination_parking(ctx, owner, target, name)
             } else {
-                start_shell_rename(owner, target, name).into()
+                self.start_folder_origin_cleanup(ctx, owner, target, name)
+            } {
+                Ok(pending) => RenamePhase::Parking(pending),
+                Err(message) => {
+                    self.report_rename_worker_warning(&message);
+                    return;
+                }
             },
             collection_scope,
         });

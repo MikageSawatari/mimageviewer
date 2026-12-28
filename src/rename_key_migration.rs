@@ -1277,6 +1277,19 @@ const fn optional_legacy_store(
 /// hard purge も走査するため、rename と purge の対象が将来ずれない。PDF パスワードだけは
 /// JSON の SHA-256 キーなので、この表と並ぶ専用処理を両経路が共有する。
 pub(crate) const STORES: &[StoreDescriptor] = &[
+    StoreDescriptor {
+        copies_with_content_identity: false,
+        table_availability: StoreTableAvailability::OptionalInLegacySchema,
+        ..store(
+            "book_page_origin.db",
+            "book_page_origins",
+            "page_key",
+            true,
+            StoreKeyNormalization::KeepDrive,
+            BookStorePolicy::Follow,
+            true,
+        )
+    },
     store(
         "folder_order.db",
         "folder_order_items",
@@ -6628,6 +6641,7 @@ mod tests {
                 .map(|s| s.table)
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([
+                "book_page_origins",
                 "ratings",
                 "page_params",
                 "masks",
@@ -9134,7 +9148,7 @@ mod tests {
             .count();
         assert_eq!(
             STORES.len(),
-            38,
+            39,
             "folder order、watched、endpoint / page-alone preference、logical shift、文字起こし・自動タグ2表・ループアニメーション2表を含む現行 descriptor 数"
         );
         assert_eq!(covered, 35);

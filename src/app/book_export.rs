@@ -8,13 +8,17 @@ impl App {
         &mut self,
         outcome: crate::flipbook::export_worker::FlipbookExportOutcome,
         applied: mpsc::Sender<crate::flipbook::export_worker::FlipbookExportOutcome>,
+        origin_recording_failed: bool,
     ) {
         use crate::flipbook::export_worker::FlipbookExportOutcome as Outcome;
-        let (notice, failed) = match &outcome {
+        let (mut notice, failed) = match &outcome {
             Outcome::Published(_) => (BOOK_EXPORT_SUCCESS_NOTICE.to_owned(), false),
             Outcome::Cancelled => ("書き出しをキャンセルしました".into(), false),
             Outcome::Failed(reason) => (format!("書き出せませんでした: {reason}"), true),
         };
+        if matches!(&outcome, Outcome::Published(_)) && origin_recording_failed {
+            notice.push_str("\n元の場所を記録できませんでした");
+        }
         if failed {
             self.show_feedback_error(notice.clone());
         } else {
@@ -141,6 +145,94 @@ mod tests {
             app.poll_book_op_pending(ctx);
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn book_export_origin_failure_notice_is_merged_once_for_both_export_owners() {
+        for flipbook in [false, true] {
+            for recipe_failed in [false, true] {
+                if flipbook && recipe_failed {
+                    continue;
+                }
+                let mut app = shelf();
+                let root = app.book_root_path();
+                let target = app.reserve_book_export("target".into()).unwrap();
+                let temporary = app.tmp.path().join("encoded.gif");
+                std::fs::write(&temporary, b"encoded").unwrap();
+                let mut append = crate::books::append_exported_file(
+                    crate::data_dir::get(),
+                    root,
+                    "target".into(),
+                    temporary,
+                    "animation.gif".into(),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+                append.origin_recording_failed = true;
+                let path = append.first_path.clone().unwrap();
+                if flipbook {
+                    let (applied, rx) = mpsc::channel();
+                    target
+                        .tx
+                        .send(Ok(crate::books::BookOpResult::FlipbookExport {
+                            append: Some(Box::new(append)),
+                            outcome:
+                                crate::flipbook::export_worker::FlipbookExportOutcome::Published(
+                                    crate::depth_export::DepthExportSummary {
+                                        output: path,
+                                        bytes: Some(7),
+                                        skipped: false,
+                                    },
+                                ),
+                            applied,
+                        }))
+                        .unwrap();
+                    drain(&mut app, &egui::Context::default());
+                    assert!(rx.try_recv().is_ok());
+                    assert!(rx.try_recv().is_err());
+                } else {
+                    let (applied, rx) = mpsc::channel();
+                    let recipe = if recipe_failed {
+                        RecipeSave::Failed {
+                            reason: "test recipe failure".into(),
+                        }
+                    } else {
+                        RecipeSave::Saved {
+                            effects: Default::default(),
+                        }
+                    };
+                    target
+                        .tx
+                        .send(Ok(crate::books::BookOpResult::LoopAnimExport {
+                            append: Some(Box::new(append)),
+                            outcome: LoopAnimExportOutcome::Published {
+                                path,
+                                recipe,
+                                bytes: Some(7),
+                            },
+                            applied,
+                        }))
+                        .unwrap();
+                    drain(&mut app, &egui::Context::default());
+                    let LoopAnimExportOutcome::BookApplied { notice, .. } = rx.try_recv().unwrap()
+                    else {
+                        panic!("missing applied outcome");
+                    };
+                    assert_eq!(notice, app.fs_feedback_toast.as_ref().unwrap().0);
+                    assert!(rx.try_recv().is_err());
+                }
+                let message = &app.fs_feedback_toast.as_ref().unwrap().0;
+                assert_eq!(message.matches("元の場所を記録できませんでした").count(), 1);
+                if recipe_failed {
+                    assert!(message.contains("構成を保存できなかった"));
+                } else {
+                    assert!(message.starts_with(BOOK_EXPORT_SUCCESS_NOTICE));
+                }
+                app.fs_feedback_toast = None;
+                app.poll_book_op_pending(&egui::Context::default());
+                assert!(app.fs_feedback_toast.is_none());
+            }
         }
     }
 

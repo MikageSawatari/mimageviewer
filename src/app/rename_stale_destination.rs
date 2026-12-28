@@ -31,6 +31,33 @@ fn source_covers_destination(source: &Path, destination: &Path) -> bool {
             .is_some_and(|tail| tail.starts_with('/') || tail.starts_with("::"))
 }
 impl App {
+    /// Only generic migrations still own origin rows. Read the UI-owned jobs,
+    /// never the journal or filesystem, before dispatching folder cleanup.
+    pub(crate) fn folder_origin_cleanup_has_pending_source(&self, destination: &Path) -> bool {
+        let in_flight = match &self.rename_migration_in_flight {
+            Some(RenameMigrationInFlight::Generic { job, .. })
+            | Some(RenameMigrationInFlight::Collection { job, .. }) => Some(job),
+            None => None,
+        };
+        let destination = crate::path_key::normalize_keep_drive(destination);
+        let covers = |parent: &str, child: &str| {
+            parent == child
+                || child
+                    .strip_prefix(parent)
+                    .is_some_and(|tail| tail.starts_with('/') || tail.starts_with("::"))
+        };
+        self.rename_migration_queue
+            .iter()
+            .chain(self.rename_migration_boot_retry.iter())
+            .chain(in_flight)
+            .filter(|job| job.generic_pending)
+            .flat_map(|job| &job.mappings)
+            .any(|mapping| {
+                let source = crate::path_key::normalize_keep_drive(&mapping.old_path);
+                covers(&source, &destination) || covers(&destination, &source)
+            })
+    }
+
     pub(crate) fn adopt_stale_destination_parking(
         &mut self,
         destination: &Path,

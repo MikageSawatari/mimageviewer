@@ -811,10 +811,10 @@ fn book_shelf_returned_book_append_then_order_conflict_reloads_and_next_save_suc
             data.clone(),
             root.clone(),
             "B".into(),
-            vec![crate::books::BookPageSource::File {
+            crate::books::pages_without_origin(vec![crate::books::BookPageSource::File {
                 src: source,
                 original_name: "returned-source.jpg".into(),
-            }],
+            }]),
             crate::book_append_undo::AppendMetadataStores::existing_at(&data),
             None,
         )

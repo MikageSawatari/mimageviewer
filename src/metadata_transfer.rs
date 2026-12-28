@@ -8440,6 +8440,96 @@ mod tests {
     }
 
     #[test]
+    fn book_page_origins_are_excluded_from_metadata_export_and_import() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("images");
+        let source_data = temp.path().join("source-data");
+        let destination_data = temp.path().join("destination-data");
+        fs::create_dir_all(&root).unwrap();
+        init_data_dir(&source_data);
+        init_data_dir(&destination_data);
+        let page = root.join("0001_page.png");
+        fs::write(&page, b"page bytes").unwrap();
+        set_rating(&source_data, &page, 4);
+        let key = crate::adjustment_db::normalize_path(&page);
+        let source_origin = temp.path().join("PRIVATE-BOOK-ORIGIN-1345.zip");
+        let destination_origin = temp.path().join("keep-destination.pdf");
+        let save = |data: &Path, container: &Path, kind: &str, location: &str| {
+            crate::book_page_origin::initialize_database_at(&data.join("book_page_origin.db"))
+                .unwrap();
+            let conn = Connection::open(data.join("book_page_origin.db")).unwrap();
+            conn.execute(
+                "INSERT INTO book_page_origins VALUES (?1, ?2, ?3, ?4)",
+                params![key, container.to_string_lossy(), kind, location],
+            )
+            .unwrap();
+        };
+        save(
+            &source_data,
+            &source_origin,
+            "archive_entry",
+            "PRIVATE-ENTRY-1345.png",
+        );
+        let cancel = AtomicBool::new(false);
+        export_at(&source_data, &root, false, &cancel, no_progress).unwrap();
+        let bundle = root.join(SIDECAR_FILENAME);
+        let manifest = read_bundle_manifest(&root, &cancel).unwrap();
+        let shards = bundle_generation_dir(&bundle, &manifest.generation).join(SHARDS_DIRNAME);
+        for file in fs::read_dir(shards).unwrap() {
+            let text = fs::read_to_string(file.unwrap().path()).unwrap();
+            for private in [
+                "PRIVATE-BOOK-ORIGIN-1345",
+                "PRIVATE-ENTRY-1345",
+                "book_page_origins",
+            ] {
+                assert!(
+                    !text.contains(private),
+                    "origin leaked into metadata: {private}"
+                );
+            }
+        }
+        let imported = import_at(&destination_data, &root, &cancel, no_progress).unwrap();
+        assert_eq!(imported.failed_entries, 0);
+        assert!(!destination_data.join("book_page_origin.db").exists());
+        save(&destination_data, &destination_origin, "document_page", "7");
+        let repeated = import_at(&destination_data, &root, &cancel, no_progress).unwrap();
+        assert_eq!(repeated.failed_entries, 0);
+        for (data, expected) in [
+            (
+                &source_data,
+                (
+                    source_origin.to_string_lossy().into_owned(),
+                    "archive_entry",
+                    "PRIVATE-ENTRY-1345.png",
+                ),
+            ),
+            (
+                &destination_data,
+                (
+                    destination_origin.to_string_lossy().into_owned(),
+                    "document_page",
+                    "7",
+                ),
+            ),
+        ] {
+            let conn = Connection::open(data.join("book_page_origin.db")).unwrap();
+            let rows: Vec<(String, String, String, String)> = conn.prepare(
+                "SELECT page_key, container, kind, page FROM book_page_origins ORDER BY page_key")
+                .unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+                .unwrap().collect::<Result<_, _>>().unwrap();
+            assert_eq!(
+                rows,
+                vec![(
+                    key.clone(),
+                    expected.0,
+                    expected.1.into(),
+                    expected.2.into()
+                )]
+            );
+        }
+    }
+
+    #[test]
     fn loop_animation_drafts_and_recipes_are_excluded_from_metadata_transfer() {
         use crate::loop_anim::store;
         let tmp = tempfile::tempdir().unwrap();

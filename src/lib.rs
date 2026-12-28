@@ -241,6 +241,7 @@ pub mod book_composition;
 pub(crate) mod book_export;
 mod book_fs_journal;
 pub mod book_order;
+pub(crate) mod book_page_origin;
 pub mod book_resume_db;
 pub mod book_resume_key;
 pub(crate) mod book_scope;

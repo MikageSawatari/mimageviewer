@@ -444,6 +444,9 @@ impl App {
         if summary.undo_files.is_none() {
             message.push_str("\nこの追加は取り消せません");
         }
+        if summary.origin_recording_failed {
+            message.push_str("\n元の場所を記録できませんでした");
+        }
         if !export {
             self.show_feedback_warning_with_duration(message, 4.5);
         }
@@ -694,6 +697,7 @@ mod tests {
             created_videos: Vec::new(),
             undo_files: Some(receipt.files.clone()),
             metadata_copy: Default::default(),
+            origin_recording_failed: false,
         };
         (app, receipt, summary)
     }
@@ -802,10 +806,10 @@ mod tests {
                 data.clone(),
                 root,
                 initial.book_name,
-                vec![crate::books::BookPageSource::File {
+                crate::books::pages_without_origin(vec![crate::books::BookPageSource::File {
                     src: source,
                     original_name: "delta-source.jpg".into(),
-                }],
+                }]),
                 crate::book_append_undo::AppendMetadataStores::existing_at(&data),
                 None,
             )
@@ -979,6 +983,26 @@ mod tests {
                 .0
                 .starts_with("「book」に 1 ページ追加しました (フォルダ・本 2 件は対象外)")
         );
+    }
+
+    #[test]
+    fn book_origin_failure_notice_survives_append_refresh_once_with_other_warnings() {
+        let (mut app, receipt, mut summary) = fixture();
+        summary.origin_recording_failed = true;
+        summary.erase_fallback_pages = 2;
+        summary.skipped_hidden = 3;
+        let tx = hold(&mut app, &receipt);
+        tx.send(Ok(BookOpResult::Append(summary))).unwrap();
+        let ctx = egui::Context::default();
+        drain_append(&mut app, &ctx);
+        let message = &app.fs_feedback_toast.as_ref().unwrap().0;
+        assert!(message.starts_with("「book」に 1 ページ追加しました"));
+        assert!(message.contains("2 ページの消しゴム補完"));
+        assert!(message.contains("非表示の 3 ページ"));
+        assert_eq!(message.matches("元の場所を記録できませんでした").count(), 1);
+        app.fs_feedback_toast = None;
+        app.poll_book_op_pending(&ctx);
+        assert!(app.fs_feedback_toast.is_none());
     }
 
     #[test]
