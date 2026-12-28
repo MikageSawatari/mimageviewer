@@ -425,6 +425,7 @@ pub(crate) mod local_adjust_parameter_edit;
 pub(crate) mod local_adjust_write_worker;
 pub(crate) mod log_writer;
 pub mod logger;
+pub(crate) mod media_tag_text;
 pub(crate) mod media_tags;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_app_icon_color_settings_snapshot_fixture;
