@@ -146,6 +146,8 @@ impl UntrustedServer {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         count.fetch_add(1, Ordering::Relaxed);
+                        // Windows では accept した接続が待ち受け側の非ブロッキング設定を引き継ぐ。
+                        stream.set_nonblocking(false).unwrap();
                         stream
                             .set_read_timeout(Some(Duration::from_secs(3)))
                             .unwrap();
