@@ -738,8 +738,9 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 **入力 3 層化**:
 
 §1.1371: 共通の動画窓処理は Alt (左右を含む)・F10 の `WM_KEYUP` / `WM_SYSKEYUP` を、`KeyUp` 転送後に処理済みとする。
-winit が自分のメニュー無しの窓でする扱いにそろえる。既定処理が最外窓へ `SC_KEYMENU` を送り、本体の UI スレッドがメニューループに入る、
-という Windows 内部の経路は推定 (サブ PC2 の Claude が v6.7.0 で見た記録の menu owner が本体の窓だったことと合う)。配置で分けない (K1・K5)。
+winit が自分のメニュー無しの窓でする扱いにそろえる。既定処理が最外窓へ `SC_KEYMENU` を送ることは Microsoft の `WM_SYSKEYUP` の説明にある。それで本体の UI スレッドが
+メニューループに入ったままになったという部分は推定 (サブ PC2 の Claude が v6.7.0 で見た記録の menu owner が本体の窓だったことと合う)。配置で分けない (K1・K5)。
+Shift+F10 の割り当ては押した時に動くので変わらない。動画の窓も本体の窓も `WM_CONTEXTMENU` は使っていない。
 `WM_SYSKEYDOWN` (Alt+F4)・`WM_SYSCHAR` (Alt+Space)・IME・他の key-up・HUD の処理は維持する。
 
 動画の native メニューが `Canceled` で戻った場合、`TrackPopupMenuEx` の呼出直前から戻った直後までの `GetTickCount` を結果の `shown_ticks` で返す。組み立て・Shell 問い合わせ・後片付けを範囲に含めず、表示せず取り消した結果には範囲を付けない。左押下の `GetMessageTime` が両端を含む範囲内なら捨てる（32 bit の折り返し対応、§1.1335）。閉じた直後の同じ tick の押下は区別しない。物理ボタン状態・処理時点の経過時間には依存しない。

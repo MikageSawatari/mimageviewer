@@ -3719,6 +3719,19 @@ mod tests {
         }
     }
 
+    /// USER32 may post a system command instead of sending it (Alt+F4 does). Deliver
+    /// what is already queued on this thread to the capturing subclass, then take all.
+    fn take_menu_key_commands() -> Vec<(usize, u32)> {
+        let mut msg = MSG::default();
+        while unsafe { PeekMessageW(&mut msg, None, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_REMOVE) }
+            .as_bool()
+        {
+            assert_eq!(msg.message, WM_SYSCOMMAND);
+            unsafe { DispatchMessageW(&msg) };
+        }
+        MENU_KEY_COMMANDS.with_borrow_mut(std::mem::take)
+    }
+
     fn menu_key_test_lparam(scan: u32, alt: bool, released: bool, extended: bool) -> LPARAM {
         LPARAM(
             (1_u32
@@ -3753,12 +3766,11 @@ mod tests {
                 ),
                 LRESULT(0)
             );
-            MENU_KEY_COMMANDS.with_borrow(|commands| {
-                assert!(
-                    !commands.iter().any(|(_, command)| *command == SC_KEYMENU),
-                    "vk={vk:#x}: {commands:?}"
-                );
-            });
+            let commands = take_menu_key_commands();
+            assert!(
+                !commands.iter().any(|(_, command)| *command == SC_KEYMENU),
+                "vk={vk:#x}: {commands:?}"
+            );
             let events = fixture.receiver.drain();
             let keys: Vec<_> = events
                 .iter()
@@ -3789,12 +3801,11 @@ mod tests {
             VK_F4.0 as u32,
             menu_key_test_lparam(0x3e, true, false, false),
         );
-        MENU_KEY_COMMANDS.with_borrow(|commands| {
-            assert!(
-                commands.iter().any(|(_, command)| *command == SC_CLOSE),
-                "{commands:?}"
-            );
-        });
+        let commands = take_menu_key_commands();
+        assert!(
+            commands.iter().any(|(_, command)| *command == SC_CLOSE),
+            "{commands:?}"
+        );
         assert!(fixture.faults.snapshot().is_empty());
     }
 
@@ -3826,18 +3837,17 @@ mod tests {
             let expected = unsafe {
                 DefWindowProcW(fixture.presenter.hwnd(), msg, WPARAM(value as usize), bits)
             };
-            let expected_commands = MENU_KEY_COMMANDS.with_borrow_mut(std::mem::take);
+            let expected_commands = take_menu_key_commands();
             assert_eq!(
                 fixture.send(msg, value, bits),
                 expected,
                 "msg={msg:#x} value={value:#x}"
             );
-            MENU_KEY_COMMANDS.with_borrow(|commands| {
-                assert_eq!(
-                    *commands, expected_commands,
-                    "msg={msg:#x} value={value:#x}"
-                );
-            });
+            assert_eq!(
+                take_menu_key_commands(),
+                expected_commands,
+                "msg={msg:#x} value={value:#x}"
+            );
             assert!(fixture.faults.snapshot().is_empty());
         }
     }
@@ -3868,12 +3878,11 @@ mod tests {
                 ),
                 LRESULT(0)
             );
-            MENU_KEY_COMMANDS.with_borrow(|commands| {
-                assert!(
-                    !commands.iter().any(|(_, command)| *command == SC_KEYMENU),
-                    "vk={vk:#x}: {commands:?}"
-                );
-            });
+            let commands = take_menu_key_commands();
+            assert!(
+                !commands.iter().any(|(_, command)| *command == SC_KEYMENU),
+                "vk={vk:#x}: {commands:?}"
+            );
             let count = |fixture: &MenuKeyTestWindow, down: bool| {
                 fixture
                     .receiver
