@@ -264,26 +264,25 @@ mod tests {
             let (finished, result) = mpsc::channel();
             env.tag_view_pending = Some(TagViewPending::for_test(cancel.clone(), result));
             let stale_path = env.tmp.path().join("manual-only.jpg");
-            let prepared = PreparedTagViewResult::prepare(
-                TagViewResult {
-                    query: "manual-only".into(),
-                    kind_filter: TagViewKindFilter::All,
-                    summaries: Vec::new(),
-                    auto_summaries: Vec::new(),
-                    entries: vec![TagViewEntry {
-                        path: stale_path.clone(),
-                        kind: TagViewItemKind::Image,
-                        mtime: 17,
-                        file_size: 23,
-                        applied_at_ms: Some(20),
-                    }],
-                    truncated: false,
-                    video_thumb_overrides: Default::default(),
-                },
-                &env.settings,
-            );
+            let found = TagViewResult {
+                query: "manual-only".into(),
+                kind_filter: TagViewKindFilter::All,
+                summaries: Vec::new(),
+                auto_summaries: Vec::new(),
+                entries: vec![TagViewEntry {
+                    path: stale_path.clone(),
+                    kind: TagViewItemKind::Image,
+                    mtime: 17,
+                    file_size: 23,
+                    applied_at_ms: Some(20),
+                }],
+                truncated: false,
+                video_thumb_overrides: Default::default(),
+            };
+            let prepared = PreparedTagViewResult::prepare(found.clone(), &env.settings);
             if queued {
-                assert!(finished.send(Ok(prepared.clone())).is_ok());
+                let first = PreparedTagViewResult::prepare(found, &env.settings);
+                assert!(finished.send(Ok(first)).is_ok());
             }
             env.tag_apply_suggestion_key = Some("manual-only".into());
             let suggestion = env.auto_tag_suggestions.pending_for_test("manual-only", 0);

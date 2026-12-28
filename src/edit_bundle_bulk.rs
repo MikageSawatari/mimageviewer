@@ -713,6 +713,9 @@ impl App {
     /// `cursor_idx` はチェックが空のときの対象。チェックがあればそちらが対象になる
     /// ([`select_bulk_target_indices`])。
     pub(crate) fn request_bulk_paste_page_edit_bundle(&mut self, cursor_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if self.edit_bundle_bulk_pending.is_some()
             || self.edit_bundle_copy_pending.is_some()
             || self.edit_bundle_apply_pending.is_some()
@@ -897,6 +900,13 @@ impl App {
         dropped_non_targets: usize,
         op: BulkPageEditOp,
     ) {
+        // The kept values below are read from the owner, so the owner must have them.
+        if op.needs_bundle_worker()
+            && self.with_owner_viewer_context(owner_context_id, |app| app.admit_saved_page_edits())
+                == Some(false)
+        {
+            return;
+        }
         if self.reject_edit_tool_page_targets(targets.iter().map(|target| target.page_key.as_str()))
         {
             return;
@@ -2411,6 +2421,47 @@ mod tests {
             })
             .expect("別 context を mount できる");
         assert_eq!(other_params, None, "別ウィンドウの bundle は変えない");
+    }
+
+    /// §1.1367: another mounted window must neither block nor admit the owner's bulk edit.
+    #[test]
+    #[cfg(windows)]
+    fn a_bulk_edit_waits_only_for_the_saved_edits_of_its_owner() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for owner_waits in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.items = vec![image("owner.png")];
+            let owner = app.edit_request_owner_context();
+            let (targets, dropped) = app.bulk_page_edit_targets(0);
+            assert_eq!(targets.len(), 1);
+            let other = app.build_window_context_for_test(941, |ctx| {
+                ctx.items = vec![image("other.png")];
+                if !owner_waits {
+                    ctx.schedule_row_page_edit_prepare(0, None);
+                }
+            });
+            if owner_waits {
+                app.schedule_row_page_edit_prepare(0, None);
+            }
+            app.with_owner_viewer_context(other, |mounted| {
+                assert_eq!(mounted.saved_page_edits_pending(), !owner_waits);
+                mounted.start_bulk_page_edit(
+                    owner,
+                    targets,
+                    dropped,
+                    BulkPageEditOp::Reset {
+                        kinds: ResetKinds {
+                            comic: true,
+                            ..Default::default()
+                        },
+                    },
+                );
+                assert_eq!(mounted.edit_bundle_bulk_pending.is_some(), !owner_waits);
+                mounted.finish_bulk_page_edit_for_exit();
+                mounted.edit_bundle_bulk_pending = None;
+            })
+            .expect("別 context を mount できる");
+        }
     }
 
     fn run_for_summary(

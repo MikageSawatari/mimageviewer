@@ -1274,7 +1274,9 @@ impl App {
         self.end_page_edit_tools_for_item_adoption("snapshot_activate", continue_local);
         self.normalize_direct_media_basis_for_snapshot();
         let accepted_policy = self.page_identity_index.policy.clone();
-        let source_had_exact_page_edits = self.page_edit_snapshot.is_some();
+        // A list still waiting for its first read is read by exact page key as well.
+        let source_had_exact_page_edits =
+            self.page_edit_snapshot.is_some() || self.saved_page_edits_pending();
         // Step 1: capture (= visible_indices から SnapshotEntry を構築)。
         let captured_entries: Vec<SnapshotEntry> = self
             .visible_indices
@@ -1530,8 +1532,8 @@ impl App {
         //
         // A prepared virtual source carries exact page keys, so its subset must use the same
         // worker projection. A physical folder / Ctrl+F source keeps its prefix rehydrate.
-        // A search result that has not accepted its first prepared snapshot cannot use a
-        // physical prefix; clear only that unprepared fallback.
+        // A search result with no exact-key read at all cannot use a physical prefix; clear
+        // only that unprepared fallback.
         if source_had_exact_page_edits {
             self.prepare_page_edits_for_current_virtual_items();
         } else if let Some((origin, is_search_view)) = self

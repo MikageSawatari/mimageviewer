@@ -180,6 +180,30 @@ service は `Mutex<Option<Request>> + Condvar`
 起動失敗・submit 失敗・現役 receiver の切断は `Failed` とし、ログと `reject_message` で通知する。
 `execute_tag_view` は `None` のときだけ作成し、`Failed` を自動再起動・再試行しない。
 
+§1.1367: タグ検索は `PageEditAvailability::for_app` を要求に捕捉し、worker が
+`prepare_while` で行の並びを確定してから、同じ items の正確なキーで保存済み編集を読む。
+補正・切り取り・消しゴム・隠蔽加工・テキスト等を `PreparedTagViewResult.page_edits` に載せる。
+取消は既存の request cancel を共用する。読み取り中の書き込みは None、読取失敗は1行のログと
+None とし、検索結果自体は返す。`tag_view/search_ready` の `page_edits_ms` がこの読み取り時間。
+UI は Some かつ `PAGE_EDIT_WRITES.accepts(stamp)` の結果だけを一覧と同時に採用する。
+判定は、前の一覧の保存・片付けが終わった後の採用の時点で行う (片付けが書いた編集を古い値で隠さない)。
+再検索では既存の保存・片付けを通し、未保存レイヤーの volatile overlay がある時だけ、補正レイヤーの有無を重ねる
+(ほかの項目は worker の投影をそのまま使い、UI スレッドで全件を作り直さない)。
+None または古い stamp は既存 `schedule_row_page_edit_prepare` へ渡し、古い編集を表示しない。
+通常 loader の仮の場所でも、prepared edits と aggregate の両方が無ければ prefix 読みをせず
+同じ予約へ進む。編集を最初から渡さない実フォルダ・ZIP・PDF・本の既存経路は維持する。
+実フォルダのファイル名スタックのように、準備済みの編集を渡したのに採用の時点で古くなっていた一覧も、同じ予約へ進む
+(prefix 読みへ落とすと、UI スレッドで DB を読む)。表示トリムだけは、準備済みの古い値を読み直しまで表示に使い、
+読み直しで置き換える。古い値を土台にした保存は、待ちの間の変更を断ることで防ぐ
+([変更受付](preset-and-adjustment.md))。テストは `filename_stack_ui` の `stack_grouping_1367`。
+後から届いた値による全画面の失効は既存 `poll_page_edit_reconciliation` が所有し、専用の再描画経路は設けない。
+最初の読み取りを待つ間に行がその場で動いて `items_generation` が進んだとき (行の入れ替えではないので予約は残る) は、
+古い予約を捨てるだけにせず、今の行で予約し直す。捨てると、保存済みの値を持たない一覧で編集を受け付けてしまう。
+`push_tail_item_row`・`truncate_item_rows` は世代も件数も変えないことがあるので、自分で予約し直す。
+書き手が動いている間は、読んでも採用できないので `Building` のまま待つ (書き手の終了が再描画を起こす)。
+待ちの間に一覧をスナップショットへ固定した時も、固定した行を正確なキーで読み直す。
+テストは `prepared_search_adoption` の `tag_view_1367`。
+
 worker は同じ data dir の `TagsDb::open_at` 接続1本と `AutoTagIndexCache` を持つ。
 明示読み取り transaction 内で main の実表を読んで snapshot を固定し、
 `PRAGMA main.data_version`、policy・settings_version の一致を確認して索引を再利用する。
