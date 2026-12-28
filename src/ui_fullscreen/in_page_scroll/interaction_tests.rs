@@ -308,7 +308,7 @@ fn mixed_image_to_audio_or_video_keeps_legacy_consumer_and_discards_accepted_scr
                 },
             );
             seed(&ctx, &mut app);
-            let initial_timeline = app.music_timeline_row_secs;
+            let initial_timeline = app.settings.music_timeline_row_secs();
             frame(
                 &ctx,
                 vec![
@@ -342,13 +342,18 @@ fn mixed_image_to_audio_or_video_keeps_legacy_consumer_and_discards_accepted_scr
                     assert_eq!(app.fullscreen_idx, Some(1));
                     assert!(result.page_nav.is_none());
                     assert!(!result.close);
-                    let state = (app.fs_zoom, app.fs_pan, app.music_timeline_row_secs);
+                    let state = (
+                        app.fs_zoom,
+                        app.fs_pan,
+                        app.settings.music_timeline_row_secs(),
+                    );
                     if audio {
-                        assert_ne!(app.music_timeline_row_secs, initial_timeline);
-                        let after = app.music_timeline_row_secs;
+                        assert_ne!(app.settings.music_timeline_row_secs(), initial_timeline);
+                        let after = app.settings.music_timeline_row_secs();
                         app.handle_music_timeline_ctrl_wheel_after_hud(ctx, 1, true);
                         assert_eq!(
-                            app.music_timeline_row_secs, after,
+                            app.settings.music_timeline_row_secs(),
+                            after,
                             "claimed Ctrl input cannot replay after HUD"
                         );
                     } else {

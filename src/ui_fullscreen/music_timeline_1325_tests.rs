@@ -56,7 +56,7 @@ fn music_centered_1325(app: &mut App, ctx: &egui::Context, viewport: egui::Viewp
     let expected = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
         position,
         3600.0,
-        app.music_timeline_row_secs,
+        app.settings.music_timeline_row_secs(),
         probe.clip.height(),
     )
     .unwrap();

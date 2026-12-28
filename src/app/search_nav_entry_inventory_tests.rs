@@ -420,6 +420,12 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsFixedJumpNext
         | FsFixedJumpPrevNoRtl
         | FsFixedJumpNextNoRtl
+        | FsPageJumpBackSmall
+        | FsPageJumpForwardSmall
+        | FsPageJumpBackMedium
+        | FsPageJumpForwardMedium
+        | FsPageJumpBackLarge
+        | FsPageJumpForwardLarge
         | FsStackJumpPrev
         | FsStackJumpNext
         | RatingItem1
@@ -646,6 +652,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoSeekStripToggle
         | VideoSeekStripNone
         | VideoSeekStripThumbnails
+        | VideoTimelineRangeNarrower
+        | VideoTimelineRangeWider
         | VideoSeekStripWaveform
         | VideoScaleFilterNext
         | VideoAnime4kRemeasure

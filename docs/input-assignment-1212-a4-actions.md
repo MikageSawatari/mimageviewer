@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 91 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 93 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -96,6 +96,8 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | `VideoSeekStripNone` | execute_native_video_resolved_action | apply_video_seek_strip_action / sync_native_video_seek_strip | Rejected (video only) | Video only; common owner, !context menu |
 | `VideoSeekStripThumbnails` | execute_native_video_resolved_action | apply_video_seek_strip_action / sync_native_video_seek_strip | Rejected (video only) | Video only; common owner, !context menu |
 | `VideoSeekStripWaveform` | execute_native_video_resolved_action | apply_video_seek_strip_action / sync_native_video_seek_strip | Rejected (video only) | Video only; common owner, !context menu |
+| `VideoTimelineRangeNarrower` | apply_video_timeline_range_action | apply_video_timeline_range_action | step_music_timeline_row_secs | Always; common owner; no-repeat; music: !text/IME, !modal, !context menu, !bookmark, !normalize; video: owning open window range, !VST |
+| `VideoTimelineRangeWider` | apply_video_timeline_range_action | apply_video_timeline_range_action | step_music_timeline_row_secs | Always; common owner; no-repeat; music: !text/IME, !modal, !context menu, !bookmark, !normalize; video: owning open window range, !VST |
 | `VideoScaleFilterNext` | execute_native_video_resolved_action | apply_egui_video_extra_key | Rejected (video only) | Video only; common owner, !context menu |
 | `VideoAnime4kRemeasure` | execute_native_video_resolved_action | apply_egui_video_extra_key | Rejected (video only) | Video only; common owner, !context menu |
 | `VideoAdjustSlot1` | dispatch_video_adjust_slot_key | dispatch_video_adjust_slot_key | Rejected (video only) | Video only; !context menu, !wants, !normalize, !hidden presenter; no-repeat |
@@ -136,7 +138,7 @@ discard draw requests execute viewer Key actions BeforeRender.
 Image and Video LegacyLocation are Connected. Opened-screen mouse validation,
 persistence and runtime use the same route table; closed-screen legacy behavior is
 unchanged. Browser A6/A7 retain the 48c24aa2c navigation-only wrapper for legacy IDs.
-None of the 91 canonical Key actions returns DetachedCloseOwner; the separate
+None of the 93 canonical Key actions returns DetachedCloseOwner; the separate
 legacy close ID remains the responsibility of browse-nav-bundle.
 
 ## Written tests (not executed)
@@ -201,3 +203,15 @@ Additional review regressions (written, not executed):
 - `assigned_native_browser_ingress_overrides_hidden_presenter_once_and_restores_surface`
 
 D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は712。
+
+§1.1297 source inventory (tests not executed in this implementation session): public Press 715;
+Video canonical Key rows 93; Settings fields 579. Export wire 205 / anchors 78 / MCP rows 265 unchanged.
+`VideoSeekStripWaveform` occurrences audited: enum/ALL_ACTIONS, category, ini name,
+label, context, trigger, default chords, Video screen classification, search navigation inventory,
+native resolution/dispatch/body and egui body are paired with the new range actions.
+The five `VIDEO_SEEK_STRIP_ACTIONS`, requested-view reducer and reopen-span contract
+remain display-mode operations; range actions use their own executor. VideoOnly condition,
+its explicit expected list and egui_video_only_key intentionally exclude range actions, because
+music receives them. Existing physical egui mode consumer keeps the five-action list; the new
+no-repeat consumer calls the same executor as assignments. Script permissions and RingActionId
+remain unchanged. 音楽の行長読み出しと印の row_secs は同じ Settings getter を使う。

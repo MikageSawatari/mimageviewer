@@ -1751,6 +1751,19 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "spread/page-jump-steps",
+        SpreadMode,
+        "複数ページ移動の数",
+        [
+            "複数ページ",
+            "ページ移動",
+            "10 ページ",
+            "100 ページ",
+            "500 ページ",
+            "小中大"
+        ]
+    ),
+    entry!(
         "spread/page-jump",
         SpreadMode,
         "ページジャンプ量",
@@ -3467,6 +3480,32 @@ fn frame_jump_1354_search_aliases() {
             ))
             .iter()
             .any(|e| e.anchor == "video/frame-jump-steps")
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn page_jump_1312_search_aliases() {
+    for query in [
+        "複数ページ",
+        "ページ移動",
+        "10 ページ",
+        "100 ページ",
+        "500 ページ",
+        "小中大",
+    ] {
+        assert!(
+            search_preferences(query, |page| (
+                "カテゴリ",
+                0,
+                PreferencesPage::ALL
+                    .iter()
+                    .position(|p| *p == page)
+                    .unwrap()
+            ))
+            .iter()
+            .any(|e| e.anchor == "spread/page-jump-steps")
         );
     }
 }

@@ -65,6 +65,12 @@ pub(super) fn image_action_is_navigation(key: KeyAction) -> bool {
             | FsFixedJumpNext
             | FsFixedJumpPrev
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsFixedJumpPrevNoRtl
             | FsStackJumpNext
             | FsStackJumpPrev
@@ -1246,7 +1252,16 @@ impl App {
         forward: bool,
         action: &mut FsKeyAction,
     ) {
-        if let Some(new_idx) = self.fullscreen_large_jump_target(fs_idx, forward) {
+        let target = self.fullscreen_large_jump_target(fs_idx, forward);
+        self.apply_image_jump_target(target, forward, action);
+    }
+    pub(super) fn apply_image_jump_target(
+        &mut self,
+        target: Option<usize>,
+        forward: bool,
+        action: &mut FsKeyAction,
+    ) {
+        if let Some(new_idx) = target {
             action.jump_to = Some(new_idx);
         } else {
             self.fs_boundary_hint = Some(FsBoundaryHint::Edge {

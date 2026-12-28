@@ -13,6 +13,13 @@ impl App {
         close_owner: &mut Option<super::super::DetachedCloseOwner>,
         hud_activity: &mut bool,
     ) -> NativeResolvedAction {
+        #[cfg(test)]
+        if crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return NativeResolvedAction {
+                outcome: NativeVideoKeyOutcome::Action(action),
+                accepted: true,
+            };
+        }
         let mut accepted = true;
         let resolved_action = Some(action);
         let outcome = match action {
@@ -526,6 +533,11 @@ impl App {
                     self.apply_video_seek_strip_action(fs_idx, KeyAction::VideoSeekStripWaveform);
                 self.sync_native_video_seek_strip(ctx, fs_idx);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripWaveform)
+            }
+            KeyAction::VideoTimelineRangeNarrower | KeyAction::VideoTimelineRangeWider => {
+                accepted = self.apply_video_timeline_range_action(ctx, fs_idx, action);
+                *hud_activity = false; // The shared range executor updates activity only on change.
+                NativeVideoKeyOutcome::Action(action)
             }
             KeyAction::VideoBookmark => {
                 self.add_native_video_bookmark(fs_idx, None);

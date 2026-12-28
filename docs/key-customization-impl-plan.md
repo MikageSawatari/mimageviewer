@@ -1136,3 +1136,5 @@ KeyHold も Win32 edge の extended bit を正本にする。KeyHold の押下�
 
 修飾: Ctrl/Shift/Alt (左右不問) と RightCtrl/RightShift/RightAlt (右側限定)。
 Win キーは対象外。右 Alt は RightAlt として指定できる。
+
+§1.1297: `VideoTimelineRangeNarrower` / `VideoTimelineRangeWider` は FsVideo / Press、既定なし。音楽も対象。登録・拒否条件は [キー仕様](keymap-spec.md#シークストリップ音楽の波形の表示範囲-11297) を参照。

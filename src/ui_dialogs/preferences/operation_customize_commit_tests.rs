@@ -571,3 +571,111 @@ fn frame_jump_1354_out_of_range_draft_shows_the_count_in_use_and_edits_clamp() {
         assert_eq!(h.state().settings.video_frame_jump_large_frames, 300);
     }
 }
+
+#[test]
+fn page_jump_1312_out_of_range_draft_shows_the_count_in_use_and_edits_clamp() {
+    use egui_kittest::kittest::Queryable;
+    let app = crate::app::setup_app_for_test();
+    let mut state = preferences_state_for_test(&app.settings);
+    state.settings.fullscreen_page_jump_small_pages = 0;
+    state.settings.fullscreen_page_jump_large_pages = 10000;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(800.0, 400.0))
+        .build_ui_state(
+            |ui, state: &mut PreferencesState| {
+                pages::draw_fullscreen_page_jump_settings(ui, &mut state.settings);
+            },
+            state,
+        );
+    // Same as the relative seek fields: the draft becomes the count already in use.
+    h.run();
+    assert_eq!(h.state().settings.fullscreen_page_jump_small_pages, 1);
+    assert_eq!(h.state().settings.fullscreen_page_jump_large_pages, 9999);
+    for (label, text) in [("小", "0"), ("大", "10000")] {
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+            .focus();
+        h.run();
+        h.get_by_label(label).type_text(text);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().settings.fullscreen_page_jump_small_pages, 1);
+        assert_eq!(h.state().settings.fullscreen_page_jump_large_pages, 9999);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn page_jump_1312_edit_ok_save_and_assigned_execute() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    let state = preferences_state_for_test(&app.settings);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(800.0, 400.0))
+        .build_ui_state(
+            |ui, state: &mut PreferencesState| {
+                pages::draw_fullscreen_page_jump_settings(ui, &mut state.settings);
+            },
+            state,
+        );
+    h.run();
+    let before = h
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "中")
+        .rect();
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "小")
+        .focus();
+    h.run();
+    h.get_by_label("小").type_text("17");
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "中")
+            .rect(),
+        before
+    );
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let mut state = preferences_state_for_test(&app.settings);
+    state.settings = h.state().settings.clone();
+    app.pref_state = Some(Box::new(state));
+    app.apply_preferences_dialog(&h.ctx);
+    assert_eq!(Settings::load().fullscreen_page_jump_small_pages, 17);
+    app.items = (0..30)
+        .map(|i| crate::grid_item::GridItem::Image(app.tmp.path().join(format!("{i}.png"))))
+        .collect();
+    app.visible_indices = (0..30).collect();
+    app.details_order = (0..30).collect();
+    app.rebuild_page_identities_for_test();
+    app.fullscreen_idx = Some(1);
+    let ctx = egui::Context::default();
+    crate::test_ui::run_1212_pass(
+        &ctx,
+        egui::RawInput {
+            focused: true,
+            ..Default::default()
+        },
+        |ctx| {
+            use crate::app::assigned_action::{
+                AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
+            };
+            let result = app.run_assigned_action(
+                ctx,
+                AssignedPress {
+                    screen: crate::keymap::OperationScreenId::Image,
+                    surface: AssignedSurface::Image,
+                    action: crate::keymap::KeyAction::FsPageJumpForwardSmall,
+                    operation_id: None,
+                    repeat: false,
+                    source: "page1312-preferences",
+                },
+                RingScriptPhase::DrawOwned,
+            );
+            let AssignedOutcome::Fullscreen { action, .. } = result else {
+                panic!("page jump rejected");
+            };
+            assert_eq!(action.jump_to, Some(18));
+        },
+    )
+    .drop_without_applying_deltas();
+}

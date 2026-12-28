@@ -8654,6 +8654,9 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         ui.small(format!("{image_jump_hint}割合は画像・ZIP/PDF ページの総数から計算します。動画フルスクリーンでは {video_keys}は 1 秒シークのままです。", image_jump_hint = { let keys = shortcut_keymap.ui_chord_label(KeyAction::FsFixedJumpPrev).into_iter().chain(shortcut_keymap.ui_chord_label(KeyAction::FsFixedJumpNext)).collect::<Vec<_>>().join(" / "); if keys.is_empty() { String::new() } else { format!("画像フルスクリーンの {keys} で前後へジャンプする量です。") } }, video_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::VideoSeekBackSmall,KeyAction::VideoSeekForwardSmall], "", true).unwrap_or_else(|| "前後移動".to_owned())));
     });
     ui.add_space(8.0);
+    anchored(ui, state, "spread/page-jump-steps", |ui, state| {
+        draw_fullscreen_page_jump_settings(ui, &mut state.settings);
+    });
     anchored(ui, state, "spread/spread-gap", |ui, state| {
         let s = &mut state.settings;
         ui.horizontal(|ui| {
@@ -11885,17 +11888,7 @@ pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings
     ui.label("複数フレーム移動の数");
     // The suffix is hidden while a field is edited. Reserve the widest count so the
     // fields to its right stay where they are.
-    let widest = format!("{} フレーム", crate::settings::VIDEO_FRAME_JUMP_MAX);
-    let font = ui.style().drag_value_text_style.resolve(ui.style());
-    let text_width = ui
-        .painter()
-        .layout_no_wrap(widest, font, egui::Color32::WHITE)
-        .size()
-        .x;
-    let field_size = egui::vec2(
-        text_width + 2.0 * ui.spacing().button_padding.x,
-        ui.spacing().interact_size.y,
-    );
+    let field_size = jump_count_field_size(ui, crate::settings::VIDEO_FRAME_JUMP_MAX, "フレーム");
     ui.horizontal_wrapped(|ui| {
         for (label, value) in [
             ("小", &mut s.video_frame_jump_small_frames),
@@ -11916,4 +11909,43 @@ pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings
         }
     });
     ui.small("操作カスタマイズの「動画を複数フレーム戻す / 進める」の小・中・大で動く数です。最初はどのキーにも割り当てていません。1 フレームずつの移動は変わりません。");
+}
+
+fn jump_count_field_size(ui: &egui::Ui, maximum: u32, unit: &str) -> egui::Vec2 {
+    let widest = format!("{maximum} {unit}");
+    let font = ui.style().drag_value_text_style.resolve(ui.style());
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(widest, font, egui::Color32::WHITE)
+        .size()
+        .x;
+    egui::vec2(
+        text_width + 2.0 * ui.spacing().button_padding.x,
+        ui.spacing().interact_size.y,
+    )
+}
+
+pub(super) fn draw_fullscreen_page_jump_settings(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.label("複数ページ移動の数");
+    let field_size = jump_count_field_size(ui, crate::settings::FULLSCREEN_PAGE_JUMP_MAX, "ページ");
+    ui.horizontal_wrapped(|ui| {
+        for (name, value) in [
+            ("小", &mut s.fullscreen_page_jump_small_pages),
+            ("中", &mut s.fullscreen_page_jump_medium_pages),
+            ("大", &mut s.fullscreen_page_jump_large_pages),
+        ] {
+            let label = ui.label(name);
+            ui.add(
+                egui::DragValue::new(value)
+                    .range(
+                        crate::settings::FULLSCREEN_PAGE_JUMP_MIN
+                            ..=crate::settings::FULLSCREEN_PAGE_JUMP_MAX,
+                    )
+                    .suffix(" ページ")
+                    .min_size(field_size),
+            )
+            .labelled_by(label.id);
+        }
+    });
+    ui.small("操作カスタマイズの「画像を複数ページ戻す / 進める」の小・中・大で動く数です。「進める」は右→左の本でも先へ動きます。最初はどのキーにも割り当てていません。");
 }

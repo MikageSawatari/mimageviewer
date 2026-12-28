@@ -1764,3 +1764,8 @@ presenter の hard close 検出で音楽ビューへ復帰、`CloseFullscreen` /
 非交差・同一配置・実時間・音量drag終端回帰も維持する。3トラックの実row snapshotを543 / 360ptで
 追加する。native動画の同じ不具合のv4.4.0照合・固定省略順は
 [動画HUD追補](video-architecture.md#複数トラックと狭いnative動画hud2026-10-09)を参照。
+
+
+## シークストリップ・音楽の波形の表示範囲 (§1.1297)
+
+音楽と動画の音声モードの行長は App から Settings へ移した。`Settings::music_timeline_row_secs()` が唯一の読み口で、不正値は保存値を残して 30 秒として使う。ホイールと新しい 2 操作は `step_music_timeline_row_secs` を共有する (K1)。上部バーは従来どおり setter に直接渡し、知らせを出さない。setter は変更時だけ再アンカーして 1 回保存する。別の保存待ちは設けない (K5)。印も波形もこの getter の値を受け取る。入力条件は [キー仕様](keymap-spec.md#シークストリップ音楽の波形の表示範囲-11297) を参照。

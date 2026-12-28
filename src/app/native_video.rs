@@ -513,7 +513,7 @@ impl VideoSeekStripSession {
 
 #[cfg(all(test, windows))]
 impl App {
-    pub(in crate::app) fn seed_video_seek_strip_context_for_test(
+    pub(crate) fn seed_video_seek_strip_context_for_test(
         &mut self,
         video_path: std::path::PathBuf,
         worker: crate::video::seek_strip_wave::SeekStripWaveWorker,
@@ -6986,10 +6986,7 @@ impl App {
                 if !self.seek_strip_event_stamp_is_current(fs_idx, stamp, false) {
                     return None;
                 }
-                if self.step_video_seek_strip_ranges(fs_idx, &steps) {
-                    self.mark_native_video_hud_activity(ctx);
-                    self.sync_native_video_seek_strip(ctx, fs_idx);
-                }
+                self.apply_video_seek_strip_range_steps(ctx, fs_idx, &steps);
             }
             crate::video::NativeVideoOutputEvent::SeekStripPresentation(presentation) => {
                 let (stamp, visible, window) = match presentation {
@@ -11330,6 +11327,49 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(crate) fn apply_video_timeline_range_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        action: KeyAction,
+    ) -> bool {
+        let VideoSeekStripRuntime::Open(session) = &self.video_seek_strip_runtime else {
+            return false;
+        };
+        if session.owner_fs_idx != fs_idx
+            || !session.span.has_range_setting()
+            || self.settings.video_seek_strip_state.mode() != Some(session.center.mode())
+            || self.video_audio_vst_active_for(fs_idx)
+        {
+            return false;
+        }
+        let step = match action {
+            KeyAction::VideoTimelineRangeNarrower => {
+                crate::video::seek_strip::SeekStripRangeStep::Narrower
+            }
+            KeyAction::VideoTimelineRangeWider => {
+                crate::video::seek_strip::SeekStripRangeStep::Wider
+            }
+            _ => return false,
+        };
+        self.apply_video_seek_strip_range_steps(ctx, fs_idx, &[step]);
+        true
+    }
+
+    #[cfg(windows)]
+    fn apply_video_seek_strip_range_steps(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        steps: &[crate::video::seek_strip::SeekStripRangeStep],
+    ) {
+        if self.step_video_seek_strip_ranges(fs_idx, steps) {
+            self.mark_native_video_hud_activity(ctx);
+            self.sync_native_video_seek_strip(ctx, fs_idx);
+        }
+    }
+
+    #[cfg(windows)]
     fn step_video_seek_strip_ranges(
         &mut self,
         fs_idx: usize,
@@ -11341,7 +11381,10 @@ impl App {
         let VideoSeekStripRuntime::Open(session) = &self.video_seek_strip_runtime else {
             return false;
         };
-        if session.owner_fs_idx != fs_idx {
+        if session.owner_fs_idx != fs_idx
+            || !session.span.has_range_setting()
+            || self.video_audio_vst_active_for(fs_idx)
+        {
             return false;
         }
         let mode = session.center.mode();
@@ -14168,6 +14211,8 @@ impl App {
                 KeyAction::VideoBookmark,
                 KeyAction::VideoToggleAudioMode,
                 KeyAction::VideoNextAudioTrack,
+                KeyAction::VideoTimelineRangeNarrower,
+                KeyAction::VideoTimelineRangeWider,
             ] {
                 if matches(action) {
                     return Some(action);
@@ -14352,6 +14397,20 @@ impl App {
         }
         let mut hud_activity = true;
         if let Some(rating_key) = rating_key {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::admissions_active() {
+                for action in KeyAction::all()
+                    .iter()
+                    .copied()
+                    .filter(|a| a.context() == crate::keymap::KeyContext::Rating)
+                {
+                    if self.keymap.matches_vk_action(action, &key)
+                        && crate::ui_fullscreen::root_key_effect_probe::admission(action)
+                    {
+                        return NativeVideoKeyOutcome::Action(action);
+                    }
+                }
+            }
             return self.execute_native_video_rating_key(ctx, fs_idx, rating_key);
         }
         if !key.repeat && !self.video_audio_mode_hides_native_presenter_for(fs_idx) {
@@ -14360,6 +14419,12 @@ impl App {
                     .iter()
                     .position(|action| *action == resolved)
             }) {
+                #[cfg(test)]
+                if crate::ui_fullscreen::root_key_effect_probe::admission(
+                    VIDEO_ADJUST_SLOT_ACTIONS[slot_idx],
+                ) {
+                    return NativeVideoKeyOutcome::Action(VIDEO_ADJUST_SLOT_ACTIONS[slot_idx]);
+                }
                 self.dispatch_video_adjust_slot_key(
                     ctx,
                     slot_idx,
@@ -14377,6 +14442,10 @@ impl App {
             && !key.repeat
             && resolved_action == Some(KeyAction::FsToggleMetadata)
         {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::admission(KeyAction::FsToggleMetadata) {
+                return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
+            }
             self.execute_native_video_metadata_key(ctx, fs_idx);
             return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
         }
@@ -15319,6 +15388,34 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoNextAudioTrack,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoTimelineRangeNarrower, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoTimelineRangeNarrower,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoTimelineRangeWider, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoTimelineRangeWider,
                     close_owner,
                     &mut hud_activity,
                 )
@@ -25237,6 +25334,221 @@ mod native_video_key_observation_tests {
         assert!(app.seek_strip_expected_session_is_current(fs_idx, 1, None));
         assert!(!app.seek_strip_expected_session_is_current(fs_idx, 2, None));
         assert!(!app.seek_strip_expected_session_is_current(fs_idx, 1, Some(current)));
+    }
+
+    #[test]
+    fn timeline_range_1297_video_native_assigned_and_wheel_modes_and_rejections() {
+        use crate::app::assigned_action::{
+            AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
+        };
+        use crate::settings::{VideoSeekStripMode, VideoSeekStripState};
+        use crate::video::seek_strip::{SeekStripCenter, SeekStripRangeStep};
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        let _serial = crate::key_input::lock_test_input();
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        for mode in [VideoSeekStripMode::Thumbnails, VideoSeekStripMode::Waveform] {
+            for (action, step) in [
+                (
+                    KeyAction::VideoTimelineRangeNarrower,
+                    SeekStripRangeStep::Narrower,
+                ),
+                (
+                    KeyAction::VideoTimelineRangeWider,
+                    SeekStripRangeStep::Wider,
+                ),
+            ] {
+                for invalid in ["none", "whole", "closed", "owner", "vst", "endpoint"] {
+                    for route in 0..4 {
+                        let assigned = route == 1 || route == 3;
+                        let ctx = egui::Context::default();
+                        let mut app = crate::app::setup_app_for_test();
+                        let path = app.tmp.path().join("range.mp4");
+                        app.items = vec![crate::app::GridItem::Video(path.clone())];
+                        app.rebuild_page_identities_for_test();
+                        app.visible_indices = vec![0];
+                        app.fullscreen_idx = Some(0);
+                        app.fs_cache.insert(
+                            0,
+                            crate::fs_animation::FsCacheEntry::Video {
+                                player: Box::new(strip_player_with_audio_for_test(path.clone())),
+                                load_seq: 0,
+                            },
+                        );
+                        app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                            "[FsVideo]\n{} = F16\n",
+                            action.ini_name()
+                        ));
+                        app.settings.video_seek_strip_state = match mode {
+                            VideoSeekStripMode::Thumbnails => VideoSeekStripState::Thumbnails,
+                            VideoSeekStripMode::Waveform => VideoSeekStripState::Waveform,
+                        };
+                        app.settings.video_seek_strip_span = SeekStripSpan::Window;
+                        let worker = crate::video::seek_strip_wave::SeekStripWaveWorker::spawn(
+                            path.clone(),
+                            Some(0),
+                            Some(0),
+                            None,
+                        );
+                        let mut session =
+                            VideoSeekStripSession::for_wave_holdover_test(path, worker);
+                        session.center = match mode {
+                            VideoSeekStripMode::Thumbnails => {
+                                SeekStripCenter::Thumbnails { center_index: 0.0 }
+                            }
+                            VideoSeekStripMode::Waveform => SeekStripCenter::Waveform {
+                                center_time_secs: 0.0,
+                            },
+                        };
+                        if invalid == "whole" {
+                            session.span = SeekStripSpan::Whole;
+                        }
+                        if invalid == "owner" {
+                            session.owner_fs_idx = 1;
+                        }
+                        app.video_seek_strip_runtime =
+                            VideoSeekStripRuntime::Open(Box::new(session));
+                        if invalid == "closed" {
+                            app.video_seek_strip_runtime = VideoSeekStripRuntime::Closed;
+                        }
+                        if invalid == "vst" {
+                            app.video_audio_vst = Some(crate::app::VideoAudioVstState {
+                                fs_idx: 0,
+                                phase: crate::app::VideoAudioVstPhase::Active,
+                            });
+                        }
+                        let initial = if invalid == "endpoint" {
+                            crate::video::seek_strip::step_seek_strip_range(
+                                mode,
+                                if step == SeekStripRangeStep::Narrower {
+                                    0.0
+                                } else {
+                                    1e9
+                                },
+                                step,
+                            )
+                            .unwrap()
+                        } else {
+                            30.0
+                        };
+                        app.settings.video_seek_strip_min_interval_secs = initial;
+                        app.settings.video_seek_strip_waveform_span_secs = initial;
+                        let expected = if ["none", "endpoint"].contains(&invalid) {
+                            crate::video::seek_strip::step_seek_strip_range(mode, initial, step)
+                                .unwrap_or(initial)
+                        } else {
+                            initial
+                        };
+                        let generation = crate::settings::save_generation();
+                        if route >= 2 {
+                            if let Some(crate::fs_animation::FsCacheEntry::Video {
+                                player, ..
+                            }) = app.fs_cache.get_mut(&0)
+                            {
+                                drop(player.take_native_output());
+                            }
+                        }
+                        // The same step invoked by the wheel provides the control value.
+                        app.step_video_seek_strip_ranges(0, &[step]);
+                        let wheel_value = match mode {
+                            VideoSeekStripMode::Thumbnails => {
+                                app.settings.video_seek_strip_min_interval_secs
+                            }
+                            VideoSeekStripMode::Waveform => {
+                                app.settings.video_seek_strip_waveform_span_secs
+                            }
+                        };
+                        assert_eq!(wheel_value, expected);
+                        app.settings.video_seek_strip_min_interval_secs = initial;
+                        app.settings.video_seek_strip_waveform_span_secs = initial;
+                        if route >= 2 {
+                            crate::test_ui::run_1212_pass(
+                                &ctx,
+                                egui::RawInput {
+                                    focused: true,
+                                    events: if assigned {
+                                        vec![]
+                                    } else {
+                                        vec![egui::Event::Key {
+                                            key: egui::Key::F16,
+                                            physical_key: None,
+                                            pressed: true,
+                                            repeat: false,
+                                            modifiers: egui::Modifiers::NONE,
+                                        }]
+                                    },
+                                    ..Default::default()
+                                },
+                                |ctx| {
+                                    if assigned {
+                                        app.run_assigned_action(
+                                            ctx,
+                                            AssignedPress {
+                                                screen: crate::keymap::OperationScreenId::Video,
+                                                surface: AssignedSurface::EguiVideo,
+                                                action,
+                                                operation_id: None,
+                                                repeat: false,
+                                                source: "range1297",
+                                            },
+                                            RingScriptPhase::DrawOwned,
+                                        );
+                                    } else {
+                                        app.handle_fs_key_input(ctx, 0, false);
+                                    }
+                                },
+                            )
+                            .drop_without_applying_deltas();
+                            crate::key_input::clear_test_frame();
+                        } else if assigned {
+                            let result = app.run_assigned_native_video_action(
+                                &ctx,
+                                AssignedPress {
+                                    screen: crate::keymap::OperationScreenId::Video,
+                                    surface: AssignedSurface::NativeVideo,
+                                    action,
+                                    operation_id: None,
+                                    repeat: false,
+                                    source: "range1297",
+                                },
+                                RingScriptPhase::BeforeRender,
+                            );
+                            assert_eq!(
+                                matches!(result, AssignedOutcome::Executed { .. }),
+                                ["none", "endpoint"].contains(&invalid)
+                            );
+                        } else {
+                            let key = crate::video::native_window::NativeVideoKeyEvent {
+                                receipt: crate::mouse_seek_debug::gamepad_receipt(),
+                                virtual_key: 0x7f,
+                                scan_code: 0,
+                                extended: false,
+                                shift: false,
+                                ctrl: false,
+                                alt: false,
+                                repeat: false,
+                            };
+                            app.dispatch_native_video_key_event(&ctx, 0, key.clone());
+                            let mut repeat = key;
+                            repeat.repeat = true;
+                            app.dispatch_native_video_key_event(&ctx, 0, repeat);
+                        }
+                        let actual = match mode {
+                            VideoSeekStripMode::Thumbnails => {
+                                app.settings.video_seek_strip_min_interval_secs
+                            }
+                            VideoSeekStripMode::Waveform => {
+                                app.settings.video_seek_strip_waveform_span_secs
+                            }
+                        };
+                        assert_eq!(
+                            actual, wheel_value,
+                            "{action:?} mode={mode:?} invalid={invalid} assigned={assigned}"
+                        );
+                        assert_eq!(crate::settings::save_generation(), generation);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

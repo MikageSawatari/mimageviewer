@@ -1355,7 +1355,7 @@ fn assigned_native_rejected_body_preserves_hud_activity_request() {
 crate::test_parts::in_parts!(assigned_native_canonical_table_never_returns_detached_close_owner => canonical_close_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29]);
 fn canonical_close_part(part: usize, parts: usize) {
     let keys = public_keys();
-    assert_eq!(keys.len(), 91);
+    assert_eq!(keys.len(), 93);
     let mut failures = Vec::new();
     for action in crate::test_parts::rows_of(keys, part, parts) {
         let mut app = super::super::section1463_close_route_tests::fixture_for(
@@ -1505,5 +1505,140 @@ fn frame_jump_1354_native_single_frame_and_bar_preserved() {
             );
         });
         assert_eq!(moves, vec![(direction, 1)]);
+    }
+}
+
+#[test]
+fn timeline_range_all_native_peers_and_untrapped_order() {
+    use crate::ui_fullscreen::root_key_effect_probe as probe;
+    let _serial = crate::key_input::lock_test_input();
+    let ranges = [
+        KeyAction::VideoTimelineRangeNarrower,
+        KeyAction::VideoTimelineRangeWider,
+    ];
+    // This branch changes the window host directly, before the resolved effect owner.
+    const UNTRAPPED: &[(KeyAction, &str)] = &[
+        (
+            KeyAction::ToggleDetachedViewerMode,
+            "direct window-host transition; no admission substitution",
+        ),
+        (
+            KeyAction::FsMinimizeWindow,
+            "legacy native window command bypasses the resolved effect trap",
+        ),
+        (
+            KeyAction::FsQuitApplication,
+            "legacy native quit command bypasses the resolved effect trap",
+        ),
+        (
+            KeyAction::FsOpenFavoritePicker,
+            "legacy picker command bypasses the resolved effect trap",
+        ),
+    ];
+    assert_eq!(UNTRAPPED.len(), 4);
+    let source: String = include_str!("native_video.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let dispatch = source
+        .split("fndispatch_native_video_key_event_owned(")
+        .nth(1)
+        .unwrap()
+        .split("pub(crate)fnrequest_native_video_scale_settings")
+        .next()
+        .unwrap();
+    let range_pos = dispatch
+        .find("matches_vk_action(KeyAction::VideoTimelineRangeNarrower,&key)")
+        .unwrap();
+    assert_eq!(
+        dispatch[range_pos..]
+            .matches("matches_vk_action(KeyAction::")
+            .count(),
+        2,
+        "existing native arm after range arms"
+    );
+    let resolver = source
+        .split("fnresolve_native_video_key_action(")
+        .nth(1)
+        .unwrap()
+        .split("fndispatch_native_video_key_event_owned(")
+        .next()
+        .unwrap();
+    assert!(resolver.contains("KeyAction::VideoNextAudioTrack,KeyAction::VideoTimelineRangeNarrower,KeyAction::VideoTimelineRangeWider,]{"));
+
+    for (action, reason) in UNTRAPPED {
+        assert!(!reason.is_empty());
+        assert!(
+            resolver.find(&format!("KeyAction::{action:?}")).unwrap()
+                < resolver
+                    .find("KeyAction::VideoTimelineRangeNarrower")
+                    .unwrap()
+        );
+        assert!(dispatch.find(&format!("KeyAction::{action:?}")).unwrap() < range_pos);
+    }
+    let mut accepted = std::collections::BTreeSet::new();
+    for old in probe::press_peers(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, &ranges) {
+        if UNTRAPPED.iter().any(|(key, _)| *key == old) {
+            continue;
+        }
+        let mut baseline = false;
+        for (trial, range) in [None, Some(ranges[0]), Some(ranges[1])]
+            .into_iter()
+            .enumerate()
+        {
+            if trial > 0 && !baseline {
+                break;
+            }
+            let ctx = egui::Context::default();
+            let mut app = public_ready(old, false);
+            let path = app.fs_video_player(0).unwrap().path().clone();
+            let worker = crate::video::seek_strip_wave::SeekStripWaveWorker::spawn(
+                path.clone(),
+                Some(1),
+                Some(1),
+                None,
+            );
+            app.settings.video_seek_strip_state = crate::settings::VideoSeekStripState::Waveform;
+            app.settings.video_seek_strip_waveform_span_secs = 30.0;
+            app.seed_video_seek_strip_context_for_test(path, worker, 1, 9, 2);
+            if let Some(range) = range {
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = F16\n[FsVideo]\n{} = F16\n",
+                    old.context().ini_name(),
+                    old.ini_name(),
+                    range.ini_name()
+                ));
+            }
+            let (outcome, _) = probe::capture_admissions(|| {
+                app.dispatch_native_video_key_event(&ctx, 0, native_key(false))
+            });
+            let received = outcome == NativeVideoKeyOutcome::Action(old);
+            if trial == 0 {
+                baseline = received;
+                if received {
+                    accepted.insert(old.ini_name());
+                }
+            }
+            if baseline {
+                assert!(received, "{old:?} lost to {range:?}: {outcome:?}");
+                assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
+                assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
+            }
+        }
+    }
+    assert!(!accepted.is_empty());
+    for required in [
+        KeyAction::FsJumpFirst,
+        KeyAction::FsJumpLast,
+        KeyAction::VideoNextFile,
+        KeyAction::VideoPlayPause,
+        KeyAction::VideoBookmark,
+        KeyAction::VideoToggleAudioMode,
+        KeyAction::VideoNextAudioTrack,
+    ] {
+        assert!(
+            accepted.contains(required.ini_name()),
+            "missing {required:?}"
+        );
     }
 }

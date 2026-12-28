@@ -613,6 +613,9 @@ preferences_policy! {
         thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
         music_bass_analysis: MusicBassAnalysis => @prefs("音楽のベースと調の解析", "parallelism/music_bass", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
+        fullscreen_page_jump_small_pages: u32 => @prefs("複数ページ移動の数 (小)", "spread/page-jump-steps", |v, _raw| (FULLSCREEN_PAGE_JUMP_MIN..=FULLSCREEN_PAGE_JUMP_MAX).contains(v), plain, plain);
+        fullscreen_page_jump_medium_pages: u32 => @prefs("複数ページ移動の数 (中)", "spread/page-jump-steps", |v, _raw| (FULLSCREEN_PAGE_JUMP_MIN..=FULLSCREEN_PAGE_JUMP_MAX).contains(v), plain, plain);
+        fullscreen_page_jump_large_pages: u32 => @prefs("複数ページ移動の数 (大)", "spread/page-jump-steps", |v, _raw| (FULLSCREEN_PAGE_JUMP_MIN..=FULLSCREEN_PAGE_JUMP_MAX).contains(v), plain, plain);
         video_frame_jump_small_frames: u32 => @prefs("複数フレーム移動の数 (小)", "video/frame-jump-steps", |v, _raw| (VIDEO_FRAME_JUMP_MIN..=VIDEO_FRAME_JUMP_MAX).contains(v), plain, plain);
         video_frame_jump_medium_frames: u32 => @prefs("複数フレーム移動の数 (中)", "video/frame-jump-steps", |v, _raw| (VIDEO_FRAME_JUMP_MIN..=VIDEO_FRAME_JUMP_MAX).contains(v), plain, plain);
         video_frame_jump_large_frames: u32 => @prefs("複数フレーム移動の数 (大)", "video/frame-jump-steps", |v, _raw| (VIDEO_FRAME_JUMP_MIN..=VIDEO_FRAME_JUMP_MAX).contains(v), plain, plain);
@@ -863,6 +866,7 @@ preferences_policy! {
         gamepad_enabled => "既存の操作カスタマイズ共有が正本";
         margin_fit_enabled => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         ui_scale_factor => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        music_timeline_row_secs => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         music_note_color_scheme => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         ui_font => "フォント / ツール / LUT / Susie / VST の実ファイル・導入状態・任意 state に依存";
         first_setup_completed => "初回/学習/通知/保存版の内部記録";
@@ -1617,6 +1621,58 @@ mod tests {
 
     fn document(items: Value) -> String {
         json!({"format": FORMAT, "format_version": 1, "preferences": items}).to_string()
+    }
+
+    #[test]
+    fn page_jump_1312_transfer_and_range_rejection() {
+        let source = Settings {
+            fullscreen_page_jump_small_pages: 7,
+            fullscreen_page_jump_medium_pages: 23,
+            fullscreen_page_jump_large_pages: 111,
+            ..Settings::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let mut dest = Settings::default();
+        assert!(
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut dest)
+                .issues
+                .is_empty()
+        );
+        assert_eq!(
+            (
+                dest.fullscreen_page_jump_small_pages,
+                dest.fullscreen_page_jump_medium_pages,
+                dest.fullscreen_page_jump_large_pages
+            ),
+            (7, 23, 111)
+        );
+        for key in [
+            "fullscreen_page_jump_small_pages",
+            "fullscreen_page_jump_medium_pages",
+            "fullscreen_page_jump_large_pages",
+        ] {
+            let rows = capture_stage1(&dest, false, false);
+            assert!(rows.iter().any(|r| r.key == key));
+            assert!(STAGE1_MARKED_ANCHORS.contains(&(key, "spread/page-jump-steps")));
+            for value in [0, 10000] {
+                let changes = json!({key: value});
+                assert!(stage1_validate(&dest, changes.as_object().unwrap()).is_err());
+                let report = parse_preferences(&document(json!({key: value})))
+                    .unwrap()
+                    .apply_to(&mut dest);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(
+                    (
+                        dest.fullscreen_page_jump_small_pages,
+                        dest.fullscreen_page_jump_medium_pages,
+                        dest.fullscreen_page_jump_large_pages
+                    ),
+                    (7, 23, 111)
+                );
+            }
+        }
     }
 
     #[test]
@@ -2666,6 +2722,24 @@ mod tests {
         );
         settings.video_click_toggles_playback = false;
         settings.video_time_show_millis = !settings.video_time_show_millis;
+        settings.fullscreen_page_jump_small_pages =
+            if settings.fullscreen_page_jump_small_pages == 9999 {
+                1
+            } else {
+                9999
+            };
+        settings.fullscreen_page_jump_medium_pages =
+            if settings.fullscreen_page_jump_medium_pages == 9999 {
+                1
+            } else {
+                9999
+            };
+        settings.fullscreen_page_jump_large_pages =
+            if settings.fullscreen_page_jump_large_pages == 9999 {
+                1
+            } else {
+                9999
+            };
         settings.video_frame_jump_small_frames = if settings.video_frame_jump_small_frames == 300 {
             1
         } else {
@@ -3696,20 +3770,20 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 578); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
+        assert_eq!(entries.len(), 582); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            207 // §1.1354 adds three frame jump settings. Includes video_time_show_millis (§1.1354).
+            210 // §1.1312 adds three page jump settings; §1.1354 adds three frame jump settings. Includes video_time_show_millis (§1.1354).
         );
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            371 // Includes the listing shuffle seed and migration marker (§1.1314).
+            372 // Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -3797,7 +3871,7 @@ mod tests {
             );
         }
         // Three still-chrome fields are grouped into one wire key.
-        assert_eq!(wire.len(), 205); // §1.1354: 207 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(wire.len(), 208); // §1.1354: 207 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
@@ -4788,6 +4862,11 @@ mod tests {
                 .get("music_note_color_scheme")
                 .is_none()
         );
+        assert!(
+            exported_document["preferences"]
+                .get("music_timeline_row_secs")
+                .is_none()
+        );
         // The overlay's common projection is transferable. Align it before this
         // generic exclusion check, whose full runtime-owner equality stays strict.
         // The focused specified-scale test covers importing a changed common value.
@@ -4983,6 +5062,7 @@ mod tests {
     fn private_destination() -> Settings {
         let sentinel = r"C:\Users\private-alice\SECRET_PIN_184729";
         let mut settings = Settings::default();
+        settings.music_timeline_row_secs = 120;
         settings.music_note_color_scheme = crate::music_note_color::MusicNoteColorScheme::Chromatic;
         settings.last_folder = Some(sentinel.into());
         settings.startup_list_restore = Some(crate::settings::StartupListRestore::V1 {
@@ -5747,6 +5827,9 @@ mod tests {
                 (0.0).to_string().parse().unwrap(),
                 (VIDEO_VOLUME_MAX).to_string().parse().unwrap(),
             ),
+            ("fullscreen_page_jump_small_pages", 1.0, 9999.0),
+            ("fullscreen_page_jump_medium_pages", 1.0, 9999.0),
+            ("fullscreen_page_jump_large_pages", 1.0, 9999.0),
             ("video_frame_jump_small_frames", 1.0, 300.0),
             ("video_frame_jump_medium_frames", 1.0, 300.0),
             ("video_frame_jump_large_frames", 1.0, 300.0),
@@ -5816,6 +5899,9 @@ mod tests {
                     | "continuous_reading_wheel_scroll_percent"
                     | "continuous_reading_key_scroll_percent"
                     | "continuous_reading_gamepad_scroll_percent_per_sec"
+                    | "fullscreen_page_jump_small_pages"
+                    | "fullscreen_page_jump_medium_pages"
+                    | "fullscreen_page_jump_large_pages"
                     | "video_frame_jump_small_frames"
                     | "video_frame_jump_medium_frames"
                     | "video_frame_jump_large_frames"

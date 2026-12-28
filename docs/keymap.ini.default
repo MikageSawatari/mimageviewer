@@ -503,6 +503,12 @@
 # FsFixedJumpNext = Shift+Right ; 設定した量だけ先へジャンプする (右→左読みで反転)
 # FsFixedJumpPrevNoRtl = PageUp ; 設定した量だけ前へジャンプする (右→左読みで反転しない)
 # FsFixedJumpNextNoRtl = PageDown ; 設定した量だけ先へジャンプする (右→左読みで反転しない)
+# FsPageJumpBackSmall = none ; 画像を複数ページ戻す (小、右→左読みで反転しない)
+# FsPageJumpForwardSmall = none ; 画像を複数ページ進める (小、右→左読みで反転しない)
+# FsPageJumpBackMedium = none ; 画像を複数ページ戻す (中、右→左読みで反転しない)
+# FsPageJumpForwardMedium = none ; 画像を複数ページ進める (中、右→左読みで反転しない)
+# FsPageJumpBackLarge = none ; 画像を複数ページ戻す (大、右→左読みで反転しない)
+# FsPageJumpForwardLarge = none ; 画像を複数ページ進める (大、右→左読みで反転しない)
 # FsStackJumpPrev = Shift+Up ; 前のスタックの先頭画像へジャンプする
 # FsStackJumpNext = Shift+Down ; 次のスタックの先頭画像へジャンプする
 # FsContinuousScrollForward = PageDown ; 連結表示中に次の画面分へスクロールする
@@ -770,6 +776,8 @@
 # VideoSeekStripNone = none ; 動画のシークストリップを非表示にする
 # VideoSeekStripThumbnails = none ; 動画のシークストリップをサムネイル表示にする
 # VideoSeekStripWaveform = none ; 動画のシークストリップを音声波形表示にする
+# VideoTimelineRangeNarrower = none ; シークストリップ・音楽の波形の表示範囲を狭くする
+# VideoTimelineRangeWider = none ; シークストリップ・音楽の波形の表示範囲を広くする
 # VideoScaleFilterNext = T ; 動画の拡大方法を順に切り替える
 # VideoAnime4kRemeasure = none ; 動画の Anime4K の性能をもう一度測定する
 # VideoBookmark = B ; 現在の再生位置にブックマークを追加する

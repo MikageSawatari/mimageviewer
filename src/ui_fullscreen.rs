@@ -26185,7 +26185,7 @@ impl App {
             loop_mode: self.settings.video_loop_mode,
             ab_repeat: self.player_ab_repeat(fs_idx),
             continuous_mode: self.video_continuous_mode,
-            row_secs: self.music_timeline_row_secs,
+            row_secs: self.settings.music_timeline_row_secs(),
             audio_effects: {
                 #[cfg(windows)]
                 {
@@ -37058,6 +37058,23 @@ impl App {
         fs_idx: usize,
         forward: bool,
     ) -> Option<usize> {
+        self.fullscreen_jump_target_with_amount(
+            fs_idx,
+            forward,
+            self.settings.fullscreen_jump_mode,
+            self.settings.fullscreen_jump_percent,
+            self.settings.fullscreen_fixed_jump_count,
+        )
+    }
+
+    fn fullscreen_jump_target_with_amount(
+        &mut self,
+        fs_idx: usize,
+        forward: bool,
+        mode: crate::settings::FullscreenJumpMode,
+        percent: u32,
+        fixed_count: usize,
+    ) -> Option<usize> {
         let nav = if std::ptr::eq(
             self.viewer_navigation_order(fs_idx),
             self.viewer_sequence_order(),
@@ -37072,9 +37089,9 @@ impl App {
         crate::ui_helpers::large_jump_page_idx_from_nav_indices(
             &nav,
             fs_idx,
-            self.settings.fullscreen_jump_mode,
-            self.settings.fullscreen_jump_percent,
-            self.settings.fullscreen_fixed_jump_count,
+            mode,
+            percent,
+            fixed_count,
             if self.viewer_unit_mode().is_spread() {
                 2
             } else {
@@ -39956,6 +39973,31 @@ impl App {
                 action.jump_to =
                     self.fullscreen_boundary_jump_target(fs_idx, key_action == FsJumpLast);
             }
+            FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge => {
+                if self.fs_music_view_active(fs_idx)
+                    || matches!(
+                        self.items.get(fs_idx),
+                        Some(GridItem::Video(_) | GridItem::Audio(_))
+                    )
+                {
+                    return assigned_image_action::ImageActionResult::Rejected;
+                }
+                let (forward, step) = key_action.page_jump().expect("page jump");
+                let count = self.settings.fullscreen_page_jump_count(step);
+                let target = self.fullscreen_jump_target_with_amount(
+                    fs_idx,
+                    forward,
+                    crate::settings::FullscreenJumpMode::FixedPages,
+                    0,
+                    count,
+                );
+                self.apply_image_jump_target(target, forward, action);
+            }
             FsFixedJumpPrev | FsFixedJumpNext => {
                 let rtl = self.input_advances_right_to_left();
                 let forward = if key_action == FsFixedJumpNext {
@@ -40027,6 +40069,12 @@ impl App {
                 | KeyAction::FsJumpLast
                 | KeyAction::FsFixedJumpPrev
                 | KeyAction::FsFixedJumpNext
+                | KeyAction::FsPageJumpBackSmall
+                | KeyAction::FsPageJumpForwardSmall
+                | KeyAction::FsPageJumpBackMedium
+                | KeyAction::FsPageJumpForwardMedium
+                | KeyAction::FsPageJumpBackLarge
+                | KeyAction::FsPageJumpForwardLarge
                 | KeyAction::FsCtrlNavPrev
                 | KeyAction::FsCtrlNavNext
                 | KeyAction::FsSiblingPrev
@@ -42934,6 +42982,7 @@ impl App {
         }
         // Geometry-changing key handlers above have finished. These local input
         // results expire in this pass, before wheel/click planning starts.
+        let mut legacy_page_scroll_received = scroll_down || scroll_up;
         if self.fs_context_menu_idx.is_none() && self.fs_in_page_scroll_surface() {
             if scroll_down {
                 self.apply_fs_page_scroll_key(ctx, KeyAction::FsPageScrollDown);
@@ -42954,6 +43003,7 @@ impl App {
                     KeyAction::FsPageNScrollPrev,
                 ] {
                     if self.keymap.consume_action(ctx, key_action) {
+                        legacy_page_scroll_received = true;
                         self.apply_fs_page_scroll_key(ctx, key_action);
                     }
                 }
@@ -42962,6 +43012,7 @@ impl App {
                     (KeyAction::FsPageScrollOrTurnPrev, false),
                 ] {
                     if let Some(input) = self.keymap.consume_action_press(ctx, key_action) {
+                        legacy_page_scroll_received = true;
                         let request = self.fs_page_scroll_or_turn_key(ctx, next, input.kind);
                         if !request.is_none() {
                             action.page_nav = request;
@@ -43284,6 +43335,86 @@ impl App {
             *navigation_operation = operation;
         }
 
+        let mut page_jump_step_action = None;
+        if navigation_allowed && !is_video_fs && !fs_music_view_active {
+            for key in [
+                KeyAction::FsPageJumpBackSmall,
+                KeyAction::FsPageJumpForwardSmall,
+                KeyAction::FsPageJumpBackMedium,
+                KeyAction::FsPageJumpForwardMedium,
+                KeyAction::FsPageJumpBackLarge,
+                KeyAction::FsPageJumpForwardLarge,
+            ] {
+                if self.keymap.consume_action(ctx, key) && page_jump_step_action.is_none() {
+                    page_jump_step_action = Some(key);
+                }
+            }
+        }
+        if !action.close
+            && !action.close_to_page_list
+            && action.ctrl_nav.is_none()
+            && action.book_nav.is_none()
+            && action.mouse_nav.is_none()
+            && action.jump_to.is_none()
+            && action.page_nav.is_none()
+            && !page_down
+            && !page_up
+            && !legacy_page_scroll_received
+            && matches!(
+                page_next_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && matches!(
+                page_prev_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && !fixed_jump_next
+            && !fixed_jump_prev
+            && !fixed_jump_next_no_rtl
+            && !fixed_jump_prev_no_rtl
+            && !stack_jump_next
+            && !stack_jump_prev
+            && !key_home
+            && !key_end
+            && matches!(
+                spread_step_next_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && matches!(
+                spread_step_prev_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && let Some(key) = page_jump_step_action
+        {
+            *navigation_operation = self.page_turn_navigation_key_operation(ctx, key);
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, key, &mut action);
+        }
+
+        #[cfg(windows)]
+        if is_video_fs || fs_music_view_active {
+            let surface = if fs_music_view_active {
+                VideoKeyActionSurface::EguiMusic
+            } else {
+                VideoKeyActionSurface::EguiVideo
+            };
+            for range_action in [
+                KeyAction::VideoTimelineRangeNarrower,
+                KeyAction::VideoTimelineRangeWider,
+            ] {
+                if self.assigned_egui_video_owner_allowed(ctx, fs_idx, range_action, false)
+                    && self.keymap.consume_action_no_repeat(ctx, range_action)
+                {
+                    self.apply_assigned_egui_video_action(
+                        ctx,
+                        fs_idx,
+                        range_action,
+                        surface,
+                        &mut action,
+                        false,
+                    );
+                }
+            }
+        }
         action
     }
 
@@ -69642,11 +69773,12 @@ impl App {
     }
 
     fn set_music_timeline_row_secs_from_input(&mut self, new_secs: f64) -> bool {
-        if (new_secs - self.music_timeline_row_secs).abs() < f64::EPSILON {
+        if (new_secs - self.settings.music_timeline_row_secs()).abs() < f64::EPSILON {
             return false;
         }
-        self.music_timeline_row_secs = new_secs;
+        self.settings.music_timeline_row_secs = new_secs as u32;
         self.music_timeline_reanchor_playhead_once = true;
+        self.settings.save();
         true
     }
 
@@ -69694,7 +69826,12 @@ impl App {
 
     fn apply_music_timeline_ctrl_wheel_delta(&mut self, wheel_y: f32) {
         let delta = if wheel_y > 0.0 { -1 } else { 1 };
-        let new_secs = crate::ui_music_timeline::step_row_secs(self.music_timeline_row_secs, delta);
+        self.step_music_timeline_row_secs(delta);
+    }
+
+    fn step_music_timeline_row_secs(&mut self, delta: i32) {
+        let new_secs =
+            crate::ui_music_timeline::step_row_secs(self.settings.music_timeline_row_secs(), delta);
         if self.set_music_timeline_row_secs_from_input(new_secs) {
             self.show_feedback_toast(crate::ui_music_timeline::format_row_secs(new_secs));
         }
@@ -70244,7 +70381,7 @@ impl App {
             );
             child.set_clip_rect(timeline_rect);
             crate::os_theme::apply_dark_ui(&mut child);
-            let row_secs = self.music_timeline_row_secs;
+            let row_secs = self.settings.music_timeline_row_secs();
             let analysis_version = self.music_analysis_version;
             // ScrollArea と同じ保存 ID で、スクロール位置の所有者の交代だけを検出する。
             // ScrollArea は salt を IdSalt で包んでから ID を作るので、同じ形で計算する。
@@ -91754,7 +91891,7 @@ mod tests {
                 },
             ] {
                 let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
-                let before_row_secs = app.music_timeline_row_secs;
+                let before_row_secs = app.settings.music_timeline_row_secs();
                 let result = run_normal_wheel_handler_test(
                     &mut app,
                     &ctx,
@@ -91781,7 +91918,7 @@ mod tests {
                 );
                 assert!(!media_wheel_seek_player(&app).intent_playing());
                 if !is_video && modifiers.ctrl {
-                    assert_ne!(app.music_timeline_row_secs, before_row_secs);
+                    assert_ne!(app.settings.music_timeline_row_secs(), before_row_secs);
                 }
             }
         }
@@ -92393,7 +92530,7 @@ mod tests {
                     app.music_playback_popup, popup,
                     "{popup:?} {modifiers:?}: opened by actual buttons"
                 );
-                let row = app.music_timeline_row_secs;
+                let row = app.settings.music_timeline_row_secs();
                 assert_eq!(
                     draw(
                         &mut app,
@@ -92412,7 +92549,8 @@ mod tests {
                     "{popup:?} {modifiers:?}: seek base"
                 );
                 assert_eq!(
-                    app.music_timeline_row_secs, row,
+                    app.settings.music_timeline_row_secs(),
+                    row,
                     "{popup:?} {modifiers:?}: row seconds"
                 );
                 assert_eq!(
@@ -92603,7 +92741,7 @@ mod tests {
             audio_before_modified
         );
 
-        let row_secs_before = app.music_timeline_row_secs;
+        let row_secs_before = app.settings.music_timeline_row_secs();
         assert_eq!(
             run_normal_wheel_handler_test(
                 &mut app,
@@ -92616,7 +92754,7 @@ mod tests {
             ),
             (FsPageNav::None, false)
         );
-        assert_ne!(app.music_timeline_row_secs, row_secs_before);
+        assert_ne!(app.settings.music_timeline_row_secs(), row_secs_before);
         assert_eq!(
             normal_wheel_test_player_volume(&app, 1),
             audio_before_modified
@@ -99501,7 +99639,7 @@ mod tests {
         use crate::video::audio_track_ui::AudioTrackRow;
 
         let mut app = crate::app::setup_app_for_test();
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let rows = [
             AudioTrackRow {
                 label: "1: 日本語 — aac 2ch".into(),
@@ -99562,7 +99700,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
         ctx.run_pass(
             egui::RawInput {
                 predicted_dt: 1.0 / 165.0,
@@ -99601,7 +99739,7 @@ mod tests {
                 });
             })
             .drop_without_applying_deltas();
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let _ = ctx
             .run_pass(
                 egui::RawInput {
@@ -99636,7 +99774,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
     }
 
     #[test]
@@ -99648,7 +99786,7 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
         crate::ime_focus::install_ime_input_policy(&ctx);
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let _ = ctx
             .run_pass(
                 egui::RawInput {
@@ -99683,7 +99821,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
     }
 
     #[test]
@@ -99720,7 +99858,7 @@ mod tests {
         });
         assert!(app.music_normalize_modal_active(0));
         let ctx = egui::Context::default();
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let _ = ctx
             .run_pass(
                 egui::RawInput {
@@ -99747,7 +99885,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
     }
 
     #[test]
@@ -118911,7 +119049,7 @@ mod music_overflow_tests {
         let expected = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
             position,
             3600.0,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             probe.clip.height(),
         )
         .unwrap();
@@ -119353,7 +119491,7 @@ mod music_overflow_tests {
                 fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
             let before = (
                 app.music_timeline_last_scroll_offset,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app),
                 volume(&app),
             );
@@ -119364,7 +119502,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app),
                     volume(&app)
                 ),
@@ -119385,7 +119523,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app),
                     volume(&app)
                 ),
@@ -119397,7 +119535,7 @@ mod music_overflow_tests {
                 let _ = frame(&mut app, &ctx, vec![], modifiers);
             }
             if modifiers.ctrl {
-                assert_ne!(app.music_timeline_row_secs, before.1);
+                assert_ne!(app.settings.music_timeline_row_secs(), before.1);
             } else {
                 assert_ne!(
                     volume(&app),
@@ -119427,7 +119565,7 @@ mod music_overflow_tests {
             let _ = open(&mut app, &ctx);
             let panel =
                 fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
-            let before_row = app.music_timeline_row_secs;
+            let before_row = app.settings.music_timeline_row_secs();
             let mut events = wheel(panel.center(), egui::Modifiers::CTRL);
             events.push(egui::Event::Key {
                 key: egui::Key::Escape,
@@ -119442,7 +119580,7 @@ mod music_overflow_tests {
                 app.fullscreen_idx, None,
                 "Escape retains its fullscreen-close operation"
             );
-            assert_eq!(app.music_timeline_row_secs, before_row);
+            assert_eq!(app.settings.music_timeline_row_secs(), before_row);
         }
     }
 
@@ -119658,7 +119796,7 @@ mod music_overflow_tests {
             let before = (
                 volume(&app),
                 app.fullscreen_idx,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app),
                 app.music_timeline_last_scroll_offset,
             );
@@ -119675,7 +119813,7 @@ mod music_overflow_tests {
                 (
                     volume(&app),
                     app.fullscreen_idx,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app),
                     app.music_timeline_last_scroll_offset
                 ),
@@ -119734,7 +119872,7 @@ mod music_overflow_tests {
             fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
         let before = (
             app.music_timeline_last_scroll_offset,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             position(&app),
         );
         let start = panel.center();
@@ -119778,7 +119916,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app)
                 ),
                 before,
@@ -119800,7 +119938,7 @@ mod music_overflow_tests {
         assert_eq!(
             (
                 app.music_timeline_last_scroll_offset,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app)
             ),
             before
@@ -120315,7 +120453,7 @@ mod music_overflow_tests {
             .center();
         let before = (
             app.music_timeline_last_scroll_offset,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             position(&app),
         );
         let touch = |phase, pos| egui::Event::Touch {
@@ -120355,7 +120493,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app)
                 ),
                 before
@@ -120383,7 +120521,7 @@ mod music_overflow_tests {
             fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
         let before = (
             app.music_timeline_last_scroll_offset,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             position(&app),
         );
         let old_loop = app.settings.video_loop_mode;
@@ -120410,7 +120548,7 @@ mod music_overflow_tests {
         assert_eq!(
             (
                 app.music_timeline_last_scroll_offset,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app)
             ),
             before

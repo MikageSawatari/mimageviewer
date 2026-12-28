@@ -61,6 +61,12 @@ impl App {
             FsContinuousScrollForward | FsContinuousScrollBack => {
                 image && self.continuous_reading_active_for_idx(idx)
             }
+            FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge => image,
             FsFixedJumpNextNoRtl | FsFixedJumpPrevNoRtl => {
                 (image || audio_page) && !self.continuous_reading_active_for_idx(idx)
             }
@@ -117,7 +123,9 @@ impl App {
         key.context() != crate::keymap::KeyContext::FsVideo
             || matches!(
                 key,
-                VideoAddToCollectionTarget
+                VideoTimelineRangeNarrower
+                    | VideoTimelineRangeWider
+                    | VideoAddToCollectionTarget
                     | VideoCloseFullscreen
                     | VideoToggleAudioMode
                     | VideoNextAudioTrack

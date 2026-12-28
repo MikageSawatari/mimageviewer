@@ -1892,6 +1892,12 @@ pub enum KeyAction {
     FsFixedJumpNext,
     FsFixedJumpPrevNoRtl,
     FsFixedJumpNextNoRtl,
+    FsPageJumpBackSmall,
+    FsPageJumpForwardSmall,
+    FsPageJumpBackMedium,
+    FsPageJumpForwardMedium,
+    FsPageJumpBackLarge,
+    FsPageJumpForwardLarge,
     FsStackJumpPrev,
     FsStackJumpNext,
     RatingItem1,
@@ -2127,6 +2133,8 @@ pub enum KeyAction {
     VideoSeekStripNone,
     VideoSeekStripThumbnails,
     VideoSeekStripWaveform,
+    VideoTimelineRangeNarrower,
+    VideoTimelineRangeWider,
     VideoScaleFilterNext,
     VideoAnime4kRemeasure,
     VideoBookmark,
@@ -2659,6 +2667,12 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsFixedJumpNext,
     KeyAction::FsFixedJumpPrevNoRtl,
     KeyAction::FsFixedJumpNextNoRtl,
+    KeyAction::FsPageJumpBackSmall,
+    KeyAction::FsPageJumpForwardSmall,
+    KeyAction::FsPageJumpBackMedium,
+    KeyAction::FsPageJumpForwardMedium,
+    KeyAction::FsPageJumpBackLarge,
+    KeyAction::FsPageJumpForwardLarge,
     KeyAction::FsStackJumpPrev,
     KeyAction::FsStackJumpNext,
     KeyAction::RatingItem1,
@@ -2893,6 +2907,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoSeekStripNone,
     KeyAction::VideoSeekStripThumbnails,
     KeyAction::VideoSeekStripWaveform,
+    KeyAction::VideoTimelineRangeNarrower,
+    KeyAction::VideoTimelineRangeWider,
     KeyAction::VideoScaleFilterNext,
     KeyAction::VideoAnime4kRemeasure,
     KeyAction::VideoBookmark,
@@ -4809,6 +4825,8 @@ impl KeyAction {
             | VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform
             | VideoScaleFilterNext
             | VideoAnime4kRemeasure
@@ -5080,6 +5098,12 @@ impl KeyAction {
             | FsFixedJumpNext
             | FsFixedJumpPrevNoRtl
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsStackJumpPrev
             | FsStackJumpNext
             | FsContinuousScrollForward
@@ -5284,6 +5308,15 @@ impl KeyAction {
 
     pub(crate) fn menu_search_alias(self) -> &'static str {
         match self {
+            Self::FsPageJumpBackSmall
+            | Self::FsPageJumpForwardSmall
+            | Self::FsPageJumpBackMedium
+            | Self::FsPageJumpForwardMedium
+            | Self::FsPageJumpBackLarge
+            | Self::FsPageJumpForwardLarge => "複数ページ ページ移動 ページジャンプ 枚数",
+            Self::VideoTimelineRangeNarrower | Self::VideoTimelineRangeWider => {
+                "1 行 行の長さ 波形 タイムライン シークストリップ 範囲 間隔"
+            }
             Self::GridOpenFavoritePicker | Self::FsOpenFavoritePicker => {
                 "お気に入りを選ぶ画面を開く お気に入り巡回"
             }
@@ -5877,6 +5910,12 @@ impl KeyAction {
             FsFixedJumpNext => "FsFixedJumpNext",
             FsFixedJumpPrevNoRtl => "FsFixedJumpPrevNoRtl",
             FsFixedJumpNextNoRtl => "FsFixedJumpNextNoRtl",
+            FsPageJumpBackSmall => "FsPageJumpBackSmall",
+            FsPageJumpForwardSmall => "FsPageJumpForwardSmall",
+            FsPageJumpBackMedium => "FsPageJumpBackMedium",
+            FsPageJumpForwardMedium => "FsPageJumpForwardMedium",
+            FsPageJumpBackLarge => "FsPageJumpBackLarge",
+            FsPageJumpForwardLarge => "FsPageJumpForwardLarge",
             FsStackJumpPrev => "FsStackJumpPrev",
             FsStackJumpNext => "FsStackJumpNext",
             RatingItem1 => "RatingItem1",
@@ -6114,6 +6153,8 @@ impl KeyAction {
             VideoSeekStripNone => "VideoSeekStripNone",
             VideoSeekStripThumbnails => "VideoSeekStripThumbnails",
             VideoSeekStripWaveform => "VideoSeekStripWaveform",
+            VideoTimelineRangeNarrower => "VideoTimelineRangeNarrower",
+            VideoTimelineRangeWider => "VideoTimelineRangeWider",
             VideoScaleFilterNext => "VideoScaleFilterNext",
             VideoAnime4kRemeasure => "VideoAnime4kRemeasure",
             VideoBookmark => "VideoBookmark",
@@ -6809,6 +6850,12 @@ impl KeyAction {
             FsFixedJumpNext => "設定した量だけ先へジャンプする (右→左読みで反転)",
             FsFixedJumpPrevNoRtl => "設定した量だけ前へジャンプする (右→左読みで反転しない)",
             FsFixedJumpNextNoRtl => "設定した量だけ先へジャンプする (右→左読みで反転しない)",
+            FsPageJumpBackSmall => "画像を複数ページ戻す (小、右→左読みで反転しない)",
+            FsPageJumpForwardSmall => "画像を複数ページ進める (小、右→左読みで反転しない)",
+            FsPageJumpBackMedium => "画像を複数ページ戻す (中、右→左読みで反転しない)",
+            FsPageJumpForwardMedium => "画像を複数ページ進める (中、右→左読みで反転しない)",
+            FsPageJumpBackLarge => "画像を複数ページ戻す (大、右→左読みで反転しない)",
+            FsPageJumpForwardLarge => "画像を複数ページ進める (大、右→左読みで反転しない)",
             FsStackJumpPrev => "前のスタックの先頭画像へジャンプする",
             FsStackJumpNext => "次のスタックの先頭画像へジャンプする",
             RatingItem1 => "星1を付ける（アイテム）",
@@ -7048,6 +7095,8 @@ impl KeyAction {
             VideoSeekStripNone => "動画のシークストリップを非表示にする",
             VideoSeekStripThumbnails => "動画のシークストリップをサムネイル表示にする",
             VideoSeekStripWaveform => "動画のシークストリップを音声波形表示にする",
+            VideoTimelineRangeNarrower => "シークストリップ・音楽の波形の表示範囲を狭くする",
+            VideoTimelineRangeWider => "シークストリップ・音楽の波形の表示範囲を広くする",
             VideoScaleFilterNext => "動画の拡大方法を順に切り替える",
             VideoAnime4kRemeasure => "動画の Anime4K の性能をもう一度測定する",
             VideoBookmark => "現在の再生位置にブックマークを追加する",
@@ -7563,6 +7612,12 @@ impl KeyAction {
             | FsFixedJumpNext
             | FsFixedJumpPrevNoRtl
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsStackJumpPrev
             | FsStackJumpNext
             | FsSlideshow
@@ -7760,6 +7815,8 @@ impl KeyAction {
             | VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform
             | VideoScaleFilterNext
             | VideoAnime4kRemeasure
@@ -8245,6 +8302,12 @@ impl KeyAction {
             | FsFixedJumpNext
             | FsFixedJumpPrevNoRtl
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsStackJumpPrev
             | FsStackJumpNext
             | RatingItem1
@@ -8473,6 +8536,8 @@ impl KeyAction {
             | VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform
             | VideoScaleFilterNext
             | VideoAnime4kRemeasure
@@ -8973,6 +9038,12 @@ impl KeyAction {
             FsFixedJumpNext => ChordList::one(Chord::shift(Right)),
             FsFixedJumpPrevNoRtl => ChordList::one(Chord::key(PageUp)),
             FsFixedJumpNextNoRtl => ChordList::one(Chord::key(PageDown)),
+            FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge => ChordList::EMPTY,
             FsStackJumpPrev => ChordList::one(Chord::shift(Up)),
             FsStackJumpNext => ChordList::one(Chord::shift(Down)),
             RatingItem1 => ChordList::one(Chord::key(F1)),
@@ -9200,6 +9271,8 @@ impl KeyAction {
             VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform => ChordList::EMPTY,
             VideoScaleFilterNext => ChordList::one(Chord::key(T)),
             VideoAnime4kRemeasure => ChordList::EMPTY,
@@ -11241,6 +11314,10 @@ impl Keymap {
                 "consume_press_count",
             );
         }
+        #[cfg(test)]
+        if count > 0 && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return 0;
+        }
         count
     }
 
@@ -11285,6 +11362,10 @@ impl Keymap {
                         "consume_page_turn",
                     );
                     Self::trace_page_turn_consume(action, result);
+                    #[cfg(test)]
+                    if crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+                        return PageTurnConsumeResult::NoMatch;
+                    }
                     return result;
                 }
                 PageTurnConsumeResult::DroppedReleasedRepeat(_) => {
@@ -11408,6 +11489,10 @@ impl Keymap {
                     chord,
                     "consume_action_press",
                 );
+                #[cfg(test)]
+                if crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+                    return None;
+                }
                 return Some(input);
             }
         }
@@ -14907,6 +14992,19 @@ mod tests {
             KeyAction::VideoSpeedCycle,
         ]);
 
+        // Music and the egui video fallback share one route after all existing key consumers (§1.1297).
+        let timeline_range_route = "forrange_actionin[KeyAction::VideoTimelineRangeNarrower,KeyAction::VideoTimelineRangeWider,]{ifself.assigned_egui_video_owner_allowed(ctx,fs_idx,range_action,false)&&self.keymap.consume_action_no_repeat(ctx,range_action)";
+        assert_eq!(
+            egui_compact.matches(timeline_range_route).count(),
+            1,
+            "egui timeline range route changed; update this inventory test with it"
+        );
+        assert!(egui_compact.contains("ifis_video_fs||fs_music_view_active{"));
+        egui_actions.extend([
+            KeyAction::VideoTimelineRangeNarrower,
+            KeyAction::VideoTimelineRangeWider,
+        ]);
+
         // Intentionally native-only actions belong here only with a reason explaining why the
         // main-window egui path must not support them. There are currently none.
         const INTENTIONAL_NATIVE_ONLY: &[(KeyAction, &str)] = &[];
@@ -17991,6 +18089,12 @@ mod tests {
             KeyAction::FsFixedJumpNext,
             KeyAction::FsFixedJumpPrevNoRtl,
             KeyAction::FsFixedJumpNextNoRtl,
+            KeyAction::FsPageJumpBackSmall,
+            KeyAction::FsPageJumpForwardSmall,
+            KeyAction::FsPageJumpBackMedium,
+            KeyAction::FsPageJumpForwardMedium,
+            KeyAction::FsPageJumpBackLarge,
+            KeyAction::FsPageJumpForwardLarge,
         ] {
             assert_eq!(action.context(), KeyContext::FsImage);
             assert_eq!(action.trigger(), KeyTrigger::Press);
@@ -23118,5 +23222,88 @@ fn frame_jump_1354_ini_defaults_order_and_contract() {
         assert!(Keymap::default().effective_chords(action).is_empty());
         let map = Keymap::from_ini_str(&format!("[FsVideo]\n{} = F16\n", action.ini_name()));
         assert_eq!(map.effective_chords(action), vec![Chord::key(KeyName::F16)]);
+    }
+}
+
+#[cfg(test)]
+mod timeline_range_1297_tests {
+    use super::*;
+    #[test]
+    fn timeline_range_1297_keymap_contract() {
+        for action in [
+            KeyAction::VideoTimelineRangeNarrower,
+            KeyAction::VideoTimelineRangeWider,
+        ] {
+            assert!(KeyAction::all().contains(&action));
+            assert_eq!(action.context(), KeyContext::FsVideo);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(action.default_chords().iter().next().is_none());
+            assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+            assert_eq!(
+                action.menu_search_alias(),
+                "1 行 行の長さ 波形 タイムライン シークストリップ 範囲 間隔"
+            );
+        }
+    }
+}
+
+impl KeyAction {
+    pub(crate) fn page_jump(self) -> Option<(bool, crate::settings::VideoSeekStep)> {
+        use crate::settings::VideoSeekStep;
+        match self {
+            Self::FsPageJumpBackSmall => Some((false, VideoSeekStep::Small)),
+            Self::FsPageJumpForwardSmall => Some((true, VideoSeekStep::Small)),
+            Self::FsPageJumpBackMedium => Some((false, VideoSeekStep::Medium)),
+            Self::FsPageJumpForwardMedium => Some((true, VideoSeekStep::Medium)),
+            Self::FsPageJumpBackLarge => Some((false, VideoSeekStep::Large)),
+            Self::FsPageJumpForwardLarge => Some((true, VideoSeekStep::Large)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn page_jump_1312_contract_and_image_consume_route() {
+    let source: String = include_str!("ui_fullscreen.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let actions = [
+        KeyAction::FsPageJumpBackSmall,
+        KeyAction::FsPageJumpForwardSmall,
+        KeyAction::FsPageJumpBackMedium,
+        KeyAction::FsPageJumpForwardMedium,
+        KeyAction::FsPageJumpBackLarge,
+        KeyAction::FsPageJumpForwardLarge,
+    ];
+    assert!(
+        source.contains(&format!(
+            "forkeyin[{}]",
+            actions
+                .iter()
+                .map(|k| format!("KeyAction::{},", k.ini_name()))
+                .collect::<String>()
+        )) || source.contains(&format!(
+            "forkeyin[{}]",
+            actions
+                .iter()
+                .map(|k| format!("KeyAction::{}", k.ini_name()))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+    );
+    assert!(source.contains("self.keymap.consume_action(ctx,key)"));
+    for action in actions {
+        assert_eq!(action.context(), KeyContext::FsImage);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert!(action.default_chords().iter().next().is_none());
+        assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+        assert!(action.page_jump().is_some());
+        assert!(Keymap::default_reference_ini().contains(&format!(
+            "# {} = none ; {}\n",
+            action.ini_name(),
+            action.description()
+        )));
     }
 }

@@ -180,7 +180,7 @@ operations! {
         GridColumnCount17, GridColumnCount18, GridColumnCount19, GridColumnCount20,
         GridToggleDetailsView,
     ];
-    B, IMAGE => [FsPagePrev, FsPageNext, FsJumpFirst, FsJumpLast, FsFixedJumpPrev, FsFixedJumpNext];
+    B, IMAGE => [FsPagePrev, FsPageNext, FsJumpFirst, FsJumpLast, FsFixedJumpPrev, FsFixedJumpNext, FsPageJumpBackSmall, FsPageJumpForwardSmall, FsPageJumpBackMedium, FsPageJumpForwardMedium, FsPageJumpBackLarge, FsPageJumpForwardLarge];
     B, GRID => [GridMoveFirst, GridMoveLast];
     C, IMAGE => [
         FsSiblingPrev, FsSiblingNext, FsCtrlNavPrev, FsCtrlNavNext,
@@ -550,6 +550,39 @@ mod tests {
         ScriptOutput {
             actions: names.iter().map(|s| (*s).into()).collect(),
             notice: Some("done".into()),
+        }
+    }
+
+    #[test]
+    fn page_jump_1312_script_navigation_contract() {
+        for action in [
+            KeyAction::FsPageJumpBackSmall,
+            KeyAction::FsPageJumpForwardSmall,
+            KeyAction::FsPageJumpBackMedium,
+            KeyAction::FsPageJumpForwardMedium,
+            KeyAction::FsPageJumpBackLarge,
+            KeyAction::FsPageJumpForwardLarge,
+        ] {
+            let name = action.ini_name();
+            assert!(validate_output(output(&[name]), scope(ScriptContext::FsImage)).is_ok());
+            assert_eq!(
+                validate_output(output(&[name, name]), scope(ScriptContext::FsImage)),
+                Err(ValidationError::MultipleNavigation)
+            );
+            assert_eq!(
+                validate_output(
+                    output(&[name, "RatingItem3"]),
+                    scope(ScriptContext::FsImage)
+                ),
+                Err(ValidationError::NavigationNotLast { index: 0 })
+            );
+            assert!(validate_output(output(&[name]), scope(ScriptContext::FsVideo)).is_err());
+            let mut event = scope(ScriptContext::FsImage);
+            event.invocation = ScriptInvocation::Event(&[ScriptEvent::Page]);
+            assert!(matches!(
+                validate_output(output(&[name]), event),
+                Err(ValidationError::EventNotAllowed { .. })
+            ));
         }
     }
 
