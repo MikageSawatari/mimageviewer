@@ -1,4 +1,41 @@
 // Included in manager::tests. The released schema/fingerprint fixture is frozen in migration tests.
+fn coverage_search_released(manager: &IndexerManager) -> Vec<String> {
+    crate::metadata_reconfiguration::tests::coverage_search(
+        manager,
+        &manager
+            .all_stats()
+            .iter()
+            .map(|s| s.favorite_id)
+            .collect::<Vec<_>>(),
+    )
+}
+struct CoverageFolders(std::path::PathBuf, Arc<std::sync::Mutex<Vec<String>>>);
+impl CoverageFolders {
+    fn new(root: &std::path::Path) -> Self {
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = paths.clone();
+        crate::search_walker::set_read_dir_hook(
+            root,
+            Arc::new(move |p| {
+                observed
+                    .lock()
+                    .unwrap()
+                    .push(crate::metadata_ownership::root_key(p))
+            }),
+        );
+        Self(root.to_owned(), paths)
+    }
+    fn paths(&self) -> Vec<String> {
+        let mut paths = self.1.lock().unwrap().clone();
+        paths.sort();
+        paths
+    }
+}
+impl Drop for CoverageFolders {
+    fn drop(&mut self) {
+        crate::search_walker::clear_read_dir_hook(&self.0);
+    }
+}
 #[test]
 fn removing_nested_favorite_directory_uses_the_outer_list_place_for_index_deletion() {
     let t = TempDir::new().unwrap();
@@ -60,7 +97,7 @@ fn list_ready(manager: &IndexerManager) {
         );
     }
 }
-fn released_list_fixture(
+pub(crate) fn released_list_fixture(
     data: &std::path::Path,
     favorites: &[FavoriteEntry],
     missing_marker: Option<Uuid>,
@@ -139,6 +176,7 @@ fn list_manager_released_startup_skip_and_default_preserve_docs_without_reingest
         let root = t.path().join("photos");
         let f = mk_fav("photos", &root, true);
         released_list_fixture(t.path(), &[f.clone()], None, false);
+        let folders = CoverageFolders::new(t.path());
         let mut manager = IndexerManager::new_at_with_options(
             t.path(),
             &[f],
@@ -156,6 +194,18 @@ fn list_manager_released_startup_skip_and_default_preserve_docs_without_reingest
         assert_eq!(manager.fts.searcher().num_docs(), 1);
         assert_eq!(manager.all_stats()[0].stats.ingested_ok, 0);
         assert_eq!(manager.all_stats()[0].stats.initial_scan_skipped, skip);
+        assert_eq!(
+            folders.paths(),
+            if skip {
+                vec![]
+            } else {
+                vec![crate::metadata_ownership::root_key(&root)]
+            }
+        );
+        assert_eq!(
+            coverage_search_released(&manager),
+            vec![crate::search_index_db::normalize_path(&root.join("a.png"))]
+        );
         let list =
             crate::file_list_db::FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
         assert!(list.walked(&root).unwrap().is_some());
@@ -167,6 +217,8 @@ fn list_manager_released_startup_skip_and_default_preserve_docs_without_reingest
             .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].body_size.is_some(), !skip);
+        assert_eq!(rows[0].body_mtime_ms.is_some(), !skip);
+        assert_eq!(rows[0].real_path.is_some(), !skip);
         manager.runtime.shutdown();
     }
 }
@@ -182,6 +234,7 @@ fn list_manager_missing_inner_marker_walks_shared_place_only_and_retries_failed_
         mk_fav("other", &other, true),
     ];
     released_list_fixture(t.path(), &fs, Some(fs[1].id), false);
+    let folders = CoverageFolders::new(t.path());
     let mut manager = IndexerManager::new_at_with_options(
         t.path(),
         &fs,
@@ -195,6 +248,13 @@ fn list_manager_missing_inner_marker_walks_shared_place_only_and_retries_failed_
     assert_eq!(crate::file_list_test_probe::count(&root), 2);
     assert_eq!(crate::file_list_test_probe::count(&other), 0);
     assert_eq!(manager.fts.searcher().num_docs(), 3);
+    let mut expected = vec![
+        crate::metadata_ownership::root_key(&root),
+        crate::metadata_ownership::root_key(&inner),
+    ];
+    expected.sort();
+    assert_eq!(folders.paths(), expected);
+    assert_eq!(coverage_search_released(&manager).len(), 3);
     manager.runtime.shutdown();
 }
 #[test]
@@ -219,6 +279,14 @@ fn list_manager_migrated_unavailable_place_never_deletes_existing_index_rows() {
         manager
             .meta_db
             .list_all_paths_for_favorite(manager.all_stats()[0].favorite_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        crate::file_list_db::FileListDb::open_at(&t.path().join("file_list.db"))
+            .unwrap()
+            .directory_images(&root)
             .unwrap()
             .len(),
         1
@@ -412,6 +480,33 @@ fn list_manager_replays_changes_collected_while_migration_is_in_progress() {
         .unwrap();
         writer.commit().unwrap();
     }
+    let deleted = root.join("deleted.png");
+    std::fs::copy(root.join("a.png"), &deleted).unwrap();
+    {
+        let key = crate::search_index_db::normalize_path(&deleted);
+        let source_key = crate::search_index_db::normalize_path(&root.join("a.png"));
+        let connection = rusqlite::Connection::open(&source).unwrap();
+        connection.execute("INSERT INTO files SELECT ?1,favorite_id,favorite_root,kind,mtime,file_size,indexed_at,index_version,index_generation,status FROM files WHERE path=?2",rusqlite::params![key,source_key]).unwrap();
+        let fts = FtsIndex::open_at(&t.path().join("fts_index")).unwrap();
+        let mut writer = fts.writer().unwrap();
+        upsert_doc(
+            &writer,
+            fts.fields(),
+            &IndexDoc {
+                path: key,
+                display_path: deleted.to_string_lossy().into_owned(),
+                container: Container::Fs,
+                zip_entry: String::new(),
+                favorite_id: favorite.id,
+                kind: IndexKind::Image,
+                mtime: 0,
+                file_size: 0,
+                norms: Default::default(),
+            },
+        )
+        .unwrap();
+        writer.commit().unwrap();
+    }
     let (registered, watching) = crossbeam_channel::bounded(1);
     crate::file_list_supervisor::set_watch_ready_hook(
         &root,
@@ -425,6 +520,10 @@ fn list_manager_replays_changes_collected_while_migration_is_in_progress() {
         Arc::new(move |_| {
             watching.recv_timeout(Duration::from_secs(10)).unwrap();
             std::fs::remove_file(hook_root.join("a.txt")).unwrap();
+            std::fs::remove_file(hook_root.join("deleted.png")).unwrap();
+            image::RgbImage::new(5, 3)
+                .save(hook_root.join("a.png"))
+                .unwrap();
             std::fs::rename(&hook_old, &hook_new).unwrap();
             image::RgbImage::new(2, 2)
                 .save(hook_root.join("fresh.png"))
@@ -457,6 +556,11 @@ fn list_manager_replays_changes_collected_while_migration_is_in_progress() {
     // sidecar changes the signature of a.png and not the number of documents.
     loop {
         if manager.fts.searcher().num_docs() == 3
+            && manager
+                .meta_db
+                .get(&crate::search_index_db::normalize_path(&deleted))
+                .unwrap()
+                .is_none()
             && manager
                 .meta_db
                 .get(&crate::search_index_db::normalize_path(

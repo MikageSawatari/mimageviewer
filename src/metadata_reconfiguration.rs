@@ -2444,6 +2444,7 @@ pub(crate) mod tests {
     include!("file_list_pause_tests.rs");
     include!("file_list_reconfiguration_extra_tests.rs");
     include!("file_list_settings_change_tests.rs");
+    include!("file_list_coverage_tests.rs");
 }
 impl Drop for Runtime {
     fn drop(&mut self) {

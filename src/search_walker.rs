@@ -382,7 +382,7 @@ pub fn scan(
     scan_with_io(params, db, io_sem, priority, activity_gate, &FsWalkerIo)
 }
 
-/// Production Full uses the session's published read-only caption connection.
+/// Test adapter; the product walks in the place worker and compares in the feed.
 #[cfg(test)]
 pub fn scan_with_captions(
     params: ScanParams,

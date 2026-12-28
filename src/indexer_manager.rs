@@ -892,7 +892,7 @@ pub(crate) struct ReconciliationReport {
 // -----------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fts_index::{Container, IndexDoc, IndexKind, QueryFilters, upsert_doc};
     use std::sync::atomic::Ordering;

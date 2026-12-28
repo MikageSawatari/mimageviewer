@@ -127,7 +127,7 @@ pub(crate) fn compare<E: std::fmt::Display>(
 }
 
 /// Publish the whole inventory reread count before the first 500-row batch.
-/// T2-b can use this for the existing overall ingest progress denominator.
+/// The feed uses it as the denominator of the overall ingest progress.
 pub(crate) fn compare_with_total<E: std::fmt::Display>(
     list: &FileListDb,
     meta: &FtsMetaDb,

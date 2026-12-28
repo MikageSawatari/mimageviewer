@@ -22,18 +22,38 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
         "root_move",
         "common_exclusion",
         "nested_inner",
+        "order",
+        "crop",
+        "separator_metadata",
+        "separator_similar",
+        "similar_add_same_root",
+        "similar_add_separate",
     ] {
         if case == "case" && !cfg!(windows) {
             continue;
         }
         let t = tempfile::tempdir().unwrap();
         let mut current = favorite(701, t.path().join("photos"), case != "metadata_on");
-        current.auto_index_similar = matches!(case, "similar_off" | "metadata_on");
+        current.auto_index_similar =
+            matches!(case, "similar_off" | "metadata_on" | "separator_similar");
         reconfiguration_png(&current.path.join("image.png"));
         let off = favorite(702, current.path.join("unused"), false);
         let neighbor = favorite(703, t.path().join("neighbor"), true);
         let extra = favorite(704, t.path().join("extra"), true);
         let inner = favorite(705, current.path.join("inner"), true);
+        let mut similar_added = favorite(
+            706,
+            if case == "similar_add_same_root" {
+                current.path.clone()
+            } else {
+                t.path().join("similar-only")
+            },
+            false,
+        );
+        similar_added.auto_index_similar = true;
+        if case == "similar_add_separate" {
+            std::fs::create_dir(&similar_added.path).unwrap();
+        }
         reconfiguration_png(&neighbor.path.join("neighbor.png"));
         if matches!(case, "active_add" | "active_remove") {
             reconfiguration_png(&extra.path.join("extra.png"));
@@ -60,6 +80,15 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
         if case == "active_remove" {
             reconfiguration_complete(&runtime, t.path(), &[&extra.path]);
         }
+        let inventory_before = settings_inventory_snapshot(t.path());
+        let current_meta_before = data
+            .meta
+            .get(&root_key(&current.path.join("image.png")))
+            .unwrap();
+        let neighbor_meta_before = data
+            .meta
+            .get(&root_key(&neighbor.path.join("neighbor.png")))
+            .unwrap();
         let old_workers = runtime
             .shared
             .state
@@ -72,6 +101,8 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
         let mut next = current.clone();
         match case {
             "name" => next.name = "renamed".into(),
+            "crop" => next.cover_auto_crop = crate::settings::FavoriteCoverAutoCropPreference::On,
+            "separator_metadata" | "separator_similar" => next.path.push(""),
             "structure" => next.auto_index_structure = !next.auto_index_structure,
             "thumbs" => next.auto_index_thumbs = !next.auto_index_thumbs,
             "similar_on" => next.auto_index_similar = true,
@@ -94,6 +125,12 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
         }
         if case == "nested_inner" {
             favorites.push(inner.clone());
+        }
+        if matches!(case, "similar_add_same_root" | "similar_add_separate") {
+            favorites.push(similar_added);
+        }
+        if case == "order" {
+            favorites.reverse();
         }
         let exclusions = if case == "common_exclusion" {
             vec![t.path().join("excluded")]
@@ -120,11 +157,124 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
         }
         let folders = reads.take();
         let expected = match case {
-            "similar_on" | "similar_off" | "metadata_on" | "active_add" | "root_move" => 1,
+            "similar_on"
+            | "similar_off"
+            | "metadata_on"
+            | "active_add"
+            | "root_move"
+            | "separator_similar"
+            | "similar_add_same_root" => 1,
             "nested_inner" | "common_exclusion" => 2,
             _ => 0,
         };
         assert_eq!(folders.len(), expected, "§6 case {case}: {folders:?}");
+        let mut actual_folders = folders.clone();
+        actual_folders.sort();
+        let mut expected_folders = match case {
+            "similar_on"
+            | "similar_off"
+            | "metadata_on"
+            | "separator_similar"
+            | "similar_add_same_root" => vec![root_key(&next.path)],
+            "active_add" => vec![root_key(&extra.path)],
+            "root_move" => vec![root_key(&next.path)],
+            "common_exclusion" => vec![root_key(&next.path), root_key(&neighbor.path)],
+            "nested_inner" => vec![root_key(&next.path), root_key(&inner.path)],
+            _ => vec![],
+        };
+        expected_folders.sort();
+        assert_eq!(
+            actual_folders, expected_folders,
+            "§6 case {case}: folder identities"
+        );
+        for (image, owner) in [
+            (
+                current.path.join("image.png"),
+                (next.auto_index_metadata && case != "root_move").then_some(next.id),
+            ),
+            (neighbor.path.join("neighbor.png"), Some(neighbor.id)),
+            (
+                extra.path.join("extra.png"),
+                (case == "active_add").then_some(extra.id),
+            ),
+            (
+                inner.path.join("inner.png"),
+                (case == "nested_inner").then_some(inner.id),
+            ),
+            (
+                t.path().join("moved/new.png"),
+                (case == "root_move").then_some(next.id),
+            ),
+        ] {
+            assert_eq!(
+                reconfiguration_list_has(t.path(), &image),
+                owner.is_some(),
+                "{case}: inventory {}",
+                image.display()
+            );
+            assert_eq!(
+                data.meta
+                    .get(&root_key(&image))
+                    .unwrap()
+                    .map(|row| row.favorite_id),
+                owner,
+                "{case}: owner {}",
+                image.display()
+            );
+            assert_eq!(
+                has_doc(&data, &root_key(&image)),
+                owner.is_some(),
+                "{case}: search {}",
+                image.display()
+            );
+        }
+        if expected == 0 {
+            let expected_inventory: Vec<_> = inventory_before
+                .iter()
+                .filter(|row| {
+                    !(case == "metadata_off"
+                        && crate::metadata_ownership::contains(&root_key(&current.path), &row.path))
+                        && !(case == "active_remove"
+                            && crate::metadata_ownership::contains(
+                                &root_key(&extra.path),
+                                &row.path,
+                            ))
+                })
+                .cloned()
+                .collect();
+            assert_eq!(
+                settings_inventory_snapshot(t.path()),
+                expected_inventory,
+                "{case}: inventory contents changed"
+            );
+            if case != "metadata_off" {
+                assert_eq!(
+                    data.meta
+                        .get(&root_key(&current.path.join("image.png")))
+                        .unwrap(),
+                    current_meta_before,
+                    "{case}: current metadata changed"
+                );
+            }
+        }
+        if case != "common_exclusion" {
+            assert_eq!(
+                data.meta
+                    .get(&root_key(&neighbor.path.join("neighbor.png")))
+                    .unwrap(),
+                neighbor_meta_before,
+                "{case}: neighbor metadata changed"
+            );
+        }
+        if case == "metadata_off" || case == "root_move" {
+            assert!(
+                list_mark(t.path(), &current.path).is_none(),
+                "{case}: retired list mark remained"
+            );
+        }
+        if case == "active_remove" {
+            assert!(list_mark(t.path(), &extra.path).is_none());
+        }
         let view = runtime.shared.state.lock().unwrap();
         if case != "common_exclusion" {
             assert!(
@@ -146,6 +296,10 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
         if matches!(
             case,
             "name"
+                | "order"
+                | "crop"
+                | "separator_metadata"
+                | "similar_add_separate"
                 | "structure"
                 | "thumbs"
                 | "skip"
@@ -171,6 +325,18 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
         drop(view);
         settings_closed(data, runtime);
     }
+}
+
+fn settings_inventory_snapshot(data: &std::path::Path) -> Vec<crate::file_list_db::ListFile> {
+    let mut rows = crate::file_list_db::FileListDb::open_at(&data.join("file_list.db"))
+        .unwrap()
+        .read_range(&crate::metadata_ownership::OwnedRange {
+            root: root_key(data),
+            exclusions: vec![],
+        })
+        .unwrap();
+    rows.sort_by(|a, b| a.path.cmp(&b.path));
+    rows
 }
 
 #[test]
@@ -1104,4 +1270,167 @@ fn settings_disabled_alias_before_migration_preserves_unchanged_place_marker() {
     assert!(!reconfiguration_list_has(t.path(), &a_image));
     assert!(has_doc(&next_data, &root_key(&b_image)));
     settings_closed(next_data, restarted);
+}
+#[test]
+fn settings_root_move_walks_both_overlapping_groups_and_preserves_the_neighbor() {
+    let t = tempfile::tempdir().unwrap();
+    let left = favorite(851, t.path().join("left"), true);
+    let right = favorite(852, t.path().join("right"), true);
+    let mut moved = favorite(853, left.path.join("old"), true);
+    let neighbor = favorite(854, t.path().join("neighbor"), true);
+    let old_image = moved.path.join("old.png");
+    let new_root = right.path.join("new");
+    let new_image = new_root.join("new.png");
+    let left_image = left.path.join("left.png");
+    let right_image = right.path.join("right.png");
+    let neighbor_image = neighbor.path.join("neighbor.png");
+    for path in [
+        &old_image,
+        &new_image,
+        &left_image,
+        &right_image,
+        &neighbor_image,
+    ] {
+        reconfiguration_png(path);
+    }
+    let data = stores(t.path());
+    let runtime = Runtime::start(
+        data.clone(),
+        Configuration::new(
+            &[left.clone(), right.clone(), moved.clone(), neighbor.clone()],
+            vec![],
+        ),
+    )
+    .unwrap();
+    reconfiguration_complete(
+        &runtime,
+        t.path(),
+        &[&left.path, &right.path, &neighbor.path],
+    );
+    let workers = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    let controls = runtime.shared.state.lock().unwrap().controls.clone();
+    let neighbor_before = data.meta.get(&root_key(&neighbor_image)).unwrap();
+    let reads = ReconfigurationReads::new(t.path());
+    moved.path = new_root.clone();
+    runtime.submit(Configuration::new(
+        &[left.clone(), right.clone(), moved.clone(), neighbor.clone()],
+        vec![],
+    ));
+    reconfiguration_complete(
+        &runtime,
+        t.path(),
+        &[&left.path, &right.path, &neighbor.path],
+    );
+    let mut actual = reads.take();
+    actual.sort();
+    let mut expected = vec![
+        root_key(&left.path),
+        root_key(old_image.parent().unwrap()),
+        root_key(&right.path),
+        root_key(&new_root),
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
+    for (path, id) in [
+        (&old_image, left.id),
+        (&new_image, moved.id),
+        (&left_image, left.id),
+        (&right_image, right.id),
+        (&neighbor_image, neighbor.id),
+    ] {
+        assert!(reconfiguration_list_has(t.path(), path));
+        assert_eq!(
+            data.meta.get(&root_key(path)).unwrap().unwrap().favorite_id,
+            id
+        );
+        assert!(has_doc(&data, &root_key(path)));
+    }
+    let view = runtime.shared.state.lock().unwrap();
+    assert!(Arc::ptr_eq(
+        &workers[&root_key(&neighbor.path)],
+        &view.place_router.workers_for_test()[&root_key(&neighbor.path)]
+    ));
+    assert!(controls[&neighbor.id].same_instance(&view.controls[&neighbor.id]));
+    drop(view);
+    assert_eq!(
+        data.meta.get(&root_key(&neighbor_image)).unwrap(),
+        neighbor_before
+    );
+    settings_closed(data, runtime);
+}
+
+#[test]
+fn healthy_runtime_manual_checks_read_exact_requested_places_and_keep_workers() {
+    let t = tempfile::tempdir().unwrap();
+    let a = favorite(861, t.path().join("a"), true);
+    let b = favorite(862, t.path().join("b"), true);
+    let image = a.path.join("child/image.png");
+    let neighbor = b.path.join("neighbor.png");
+    reconfiguration_png(&image);
+    reconfiguration_png(&neighbor);
+    let data = stores(t.path());
+    let runtime = Runtime::start(
+        data.clone(),
+        Configuration::new(&[a.clone(), b.clone()], vec![]),
+    )
+    .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&a.path, &b.path]);
+    let workers = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    let controls = runtime.shared.state.lock().unwrap().controls.clone();
+    let inventory = settings_inventory_snapshot(t.path());
+    let meta = data.meta.get(&root_key(&neighbor)).unwrap();
+    for full in [false, true] {
+        let reads = ReconfigurationReads::new(t.path());
+        let mut expected = vec![root_key(&a.path), root_key(&a.path.join("child"))];
+        if full {
+            expected.push(root_key(&b.path));
+            runtime.request_full_check();
+            runtime.wait_full_check_dispatched_for_test();
+        } else {
+            runtime.request_favorite_check(a.id);
+        }
+        reconfiguration_wait("manual confirmation did not finish requested roots", || {
+            reads.paths.lock().unwrap().len() == expected.len()
+                && list_mark(t.path(), &a.path).is_some()
+                && list_mark(t.path(), &b.path).is_some()
+                && runtime
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .controls
+                    .values()
+                    .all(|c| !c.snapshot_stats().in_full_scan)
+        });
+        let mut actual = reads.take();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        assert_eq!(settings_inventory_snapshot(t.path()), inventory);
+        assert_eq!(data.meta.get(&root_key(&neighbor)).unwrap(), meta);
+        for path in [&image, &neighbor] {
+            assert!(has_doc(&data, &root_key(path)));
+        }
+        let view = runtime.shared.state.lock().unwrap();
+        for f in [&a, &b] {
+            assert!(Arc::ptr_eq(
+                &workers[&root_key(&f.path)],
+                &view.place_router.workers_for_test()[&root_key(&f.path)]
+            ));
+            assert!(controls[&f.id].same_instance(&view.controls[&f.id]));
+        }
+    }
+    settings_closed(data, runtime);
 }

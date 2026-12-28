@@ -28,7 +28,7 @@ pub(crate) enum WalkOutcome {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PlaceEvent {
-    /// Changes before Ready are covered by the full check after Ready (T2-b).
+    /// Changes before Ready are covered by the full check after Ready.
     WatchReady,
     Initial {
         range: OwnedRange,
@@ -41,7 +41,7 @@ pub(crate) enum PlaceEvent {
         kind: ChangeKind,
         from_watch: bool,
     },
-    /// Consumers apply the single change first, then compare this range (T2-b).
+    /// Consumers apply the single change first, then compare this range.
     FolderChange {
         path: PathBuf,
         kind: ChangeKind,

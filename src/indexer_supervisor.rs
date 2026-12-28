@@ -159,7 +159,7 @@ impl SupervisorControl {
     pub fn signal_stop(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         self.feed(crate::index_list_feed::Event::Stop);
-        // Cancellation remains authoritative when the bounded notification queue is full.
+        // The cancel flag is authoritative; the event only wakes a waiting receiver.
     }
 }
 

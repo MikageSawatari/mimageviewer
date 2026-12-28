@@ -35,6 +35,113 @@ fn pause_grow_png(path: &std::path::Path) -> i64 {
 }
 
 #[test]
+fn idle_pause_resume_and_existing_directory_update_keep_rows_and_workers_without_walking() {
+    let t = tempfile::tempdir().unwrap();
+    let f = favorite(908, t.path().join("photos"), true);
+    let neighbor = favorite(909, t.path().join("neighbor"), true);
+    let folder = f.path.join("existing");
+    let image = folder.join("image.png");
+    let other_image = neighbor.path.join("other.png");
+    reconfiguration_png(&image);
+    reconfiguration_png(&other_image);
+    let data = stores(t.path());
+    let runtime = Runtime::start(
+        data.clone(),
+        Configuration::new(&[f.clone(), neighbor.clone()], vec![]),
+    )
+    .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&f.path, &neighbor.path]);
+    let router = runtime.shared.state.lock().unwrap().place_router.clone();
+    let workers = router.workers_for_test();
+    let controls = runtime.shared.state.lock().unwrap().controls.clone();
+    let before_list = [
+        pause_list_file(t.path(), &image),
+        pause_list_file(t.path(), &other_image),
+    ];
+    let before_meta = [
+        data.meta.get(&root_key(&image)).unwrap(),
+        data.meta.get(&root_key(&other_image)).unwrap(),
+    ];
+    let before_marks = [
+        list_mark(t.path(), &f.path),
+        list_mark(t.path(), &neighbor.path),
+    ];
+    let before_docs = data.fts.searcher().num_docs();
+    let before_stats = controls[&f.id].snapshot_stats();
+    assert!(!before_stats.overflowed);
+    let reads = ReconfigurationReads::new(t.path());
+    let (observed, received) = crossbeam_channel::unbounded();
+    crate::file_list_test_probe::set_before_change_hook(
+        &image,
+        Arc::new(move |_| {
+            observed.send(()).unwrap();
+        }),
+    );
+    data.gate.set_paused(true);
+    // Recheck reaches the same current-directory observation with added=false.
+    // The following image probe is a FIFO witness that the folder is finished.
+    pause_recheck(&runtime, &folder);
+    pause_recheck(&runtime, &image);
+    received.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(reads.take().is_empty());
+    data.gate.set_paused(false);
+    pause_recheck(&runtime, &folder);
+    pause_recheck(&runtime, &image);
+    received.recv_timeout(Duration::from_secs(60)).unwrap();
+    crate::file_list_test_probe::clear_before_change_hook(&image);
+    // Also exercise the item receiver's actual single-change variant. Overflow
+    // is used only as a FIFO completion witness; it does not schedule a walk.
+    controls[&f.id].feed(crate::index_list_feed::Event::Change {
+        path: folder,
+        kind: crate::search_watcher::ChangeKind::Upsert,
+    });
+    controls[&f.id].feed(crate::index_list_feed::Event::Overflow);
+    pause_until("directory update did not finish", || {
+        controls[&f.id].snapshot_stats().overflowed
+    });
+    assert!(reads.take().is_empty());
+    assert_eq!(
+        [
+            pause_list_file(t.path(), &image),
+            pause_list_file(t.path(), &other_image)
+        ],
+        before_list
+    );
+    assert_eq!(
+        [
+            data.meta.get(&root_key(&image)).unwrap(),
+            data.meta.get(&root_key(&other_image)).unwrap()
+        ],
+        before_meta
+    );
+    assert_eq!(
+        [
+            list_mark(t.path(), &f.path),
+            list_mark(t.path(), &neighbor.path)
+        ],
+        before_marks
+    );
+    assert_eq!(data.fts.searcher().num_docs(), before_docs);
+    assert!(has_doc(&data, &root_key(&image)) && has_doc(&data, &root_key(&other_image)));
+    let after_stats = controls[&f.id].snapshot_stats();
+    assert_eq!(
+        (after_stats.ingested_ok, after_stats.ingested_failed),
+        (before_stats.ingested_ok, before_stats.ingested_failed)
+    );
+    let current = runtime.shared.state.lock().unwrap();
+    let current_workers = current.place_router.workers_for_test();
+    for favorite in [&f, &neighbor] {
+        assert!(Arc::ptr_eq(
+            &workers[&root_key(&favorite.path)],
+            &current_workers[&root_key(&favorite.path)]
+        ));
+        assert!(controls[&favorite.id].same_instance(&current.controls[&favorite.id]));
+    }
+    drop(current);
+    settings_closed(data, runtime);
+}
+
+#[test]
 fn paused_runtime_reflects_single_file_changes_without_reading_or_updating_index() {
     let t = tempfile::tempdir().unwrap();
     let f = favorite(901, t.path().join("photos"), true);
@@ -131,9 +238,12 @@ fn paused_runtime_stop_and_restart(folder: bool) {
     let f = favorite(903, t.path().join("photos"), true);
     let modified = f.path.join("old.png");
     let removed = f.path.join("removed.png");
+    let rename_from = f.path.join("before.png");
+    let renamed = f.path.join("after.png");
     reconfiguration_png(&modified);
     if !folder {
         reconfiguration_png(&removed);
+        reconfiguration_png(&rename_from);
     }
     let mut config = Configuration::new(&[f.clone()], vec![]);
     config.skip_offline_change_scan = true;
@@ -160,15 +270,22 @@ fn paused_runtime_stop_and_restart(folder: bool) {
         let size = pause_grow_png(&modified);
         changed_size = Some(size);
         std::fs::remove_file(&removed).unwrap();
+        std::fs::rename(&rename_from, &renamed).unwrap();
         pause_recheck(&runtime, &modified);
         pause_recheck(&runtime, &removed);
+        pause_recheck(&runtime, &rename_from);
+        pause_recheck(&runtime, &renamed);
         pause_until("paused file changes were not reflected", || {
             reconfiguration_list_has(t.path(), &added)
                 && pause_list_file(t.path(), &modified).is_some_and(|row| row.sig_size == size)
                 && pause_list_file(t.path(), &removed).is_none()
+                && pause_list_file(t.path(), &rename_from).is_none()
+                && pause_list_file(t.path(), &renamed).is_some()
         });
         assert!(list_mark(t.path(), &f.path).is_some());
         assert!(has_doc(&data, &root_key(&removed)));
+        assert!(has_doc(&data, &root_key(&rename_from)));
+        assert!(!has_doc(&data, &root_key(&renamed)));
         assert_ne!(
             data.meta
                 .get(&root_key(&modified))
@@ -188,6 +305,8 @@ fn paused_runtime_stop_and_restart(folder: bool) {
         has_doc(&next, &root_key(&added))
             && changed_size.is_none_or(|size| {
                 !has_doc(&next, &root_key(&removed))
+                    && !has_doc(&next, &root_key(&rename_from))
+                    && has_doc(&next, &root_key(&renamed))
                     && next
                         .meta
                         .get(&root_key(&modified))
@@ -221,6 +340,46 @@ fn paused_runtime_stop_and_restart(folder: bool) {
 fn paused_file_changes_survive_shutdown_and_skip_restart_without_walking() {
     paused_runtime_stop_and_restart(false);
 }
+#[test]
+fn paused_removal_keeps_index_rows_when_the_place_disappears_before_resume() {
+    let t = tempfile::tempdir().unwrap();
+    let f = favorite(907, t.path().join("photos"), true);
+    let image = f.path.join("removed.png");
+    reconfiguration_png(&image);
+    let data = stores(t.path());
+    let runtime = Runtime::start(data.clone(), Configuration::new(&[f.clone()], vec![])).unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&f.path]);
+    data.gate.set_paused(true);
+    let control = runtime.shared.state.lock().unwrap().controls[&f.id].clone();
+    assert!(!control.snapshot_stats().overflowed);
+    std::fs::remove_file(&image).unwrap();
+    pause_recheck(&runtime, &image);
+    pause_until("paused deletion was not reflected in the inventory", || {
+        pause_list_file(t.path(), &image).is_none()
+    });
+    assert!(has_doc(&data, &root_key(&image)));
+    // The deletion remains in the receiver while ingestion is paused. Use the
+    // existing feed mouth to put an ordered completion witness behind it;
+    // this does not ask the place worker for a new full walk.
+    control.feed(crate::index_list_feed::Event::FolderChange {
+        path: image.clone(),
+        kind: crate::search_watcher::ChangeKind::Remove,
+        range: crate::metadata_ownership::OwnedRange {
+            root: root_key(&image),
+            exclusions: vec![],
+        },
+    });
+    control.feed(crate::index_list_feed::Event::Overflow);
+    std::fs::rename(&f.path, t.path().join("offline")).unwrap();
+    data.gate.set_paused(false);
+    pause_until("queued deletion did not finish after resume", || {
+        control.snapshot_stats().overflowed
+    });
+    assert!(data.meta.get(&root_key(&image)).unwrap().is_some());
+    assert!(has_doc(&data, &root_key(&image)));
+    settings_closed(data, runtime);
+}
+
 #[test]
 fn paused_folder_work_survives_shutdown_and_forces_one_full_on_skip_restart() {
     paused_runtime_stop_and_restart(true);

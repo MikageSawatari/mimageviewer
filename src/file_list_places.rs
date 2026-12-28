@@ -719,4 +719,75 @@ mod tests {
         );
         assert!(diff_places(&before, &after).is_empty());
     }
+
+    #[test]
+    fn three_future_consumers_model_only_list_requirement_and_preserve_neighbor_partition() {
+        // Bits model thumbnail/AI-tag/AI-caption consumers at the ListTarget
+        // boundary. Their product-settings wiring belongs to stage B onward.
+        for outer_exists in [false, true] {
+            for metadata in [false, true] {
+                for old_bits in 0u8..8 {
+                    for new_bits in 0u8..8 {
+                        let make = |bits: u8| {
+                            let mut targets = vec![
+                                target(1, "c:/photos/inner", metadata || bits != 0, true),
+                                target(3, "d:/neighbor", true, false),
+                            ];
+                            if outer_exists {
+                                targets.push(target(2, "c:/photos", true, false));
+                            }
+                            plan(&targets)
+                        };
+                        let old = make(old_bits);
+                        let new = make(new_bits);
+                        let old_wanted = metadata || old_bits != 0;
+                        let new_wanted = metadata || new_bits != 0;
+                        if old_wanted == new_wanted {
+                            assert_eq!(old, new);
+                        }
+                        assert!(new.list.iter().any(|p| p.root == "d:/neighbor"));
+                        assert!(new.walks.iter().any(|r| r.range.root == "d:/neighbor"));
+                        assert_eq!(
+                            new.walks.iter().any(|r| r.range.root == "c:/photos/inner"),
+                            new_wanted
+                        );
+                        if outer_exists {
+                            assert_eq!(
+                                new.list.iter().filter(|p| p.root.starts_with("c:")).count(),
+                                1
+                            );
+                            let outer = new
+                                .walks
+                                .iter()
+                                .find(|r| r.range.root == "c:/photos")
+                                .unwrap();
+                            assert_eq!(
+                                outer.range.contains("c:/photos/inner/image.png"),
+                                !new_wanted
+                            );
+                        } else {
+                            assert_eq!(
+                                new.list.iter().any(|p| p.root == "c:/photos/inner"),
+                                new_wanted
+                            );
+                        }
+                        let removed = diff_places(&old, &new);
+                        assert!(
+                            removed
+                                .iter()
+                                .all(|scope| !scope.contains("d:/neighbor/image.png"))
+                        );
+                        if !outer_exists && old_wanted && !new_wanted {
+                            assert_eq!(
+                                removed.iter().map(|r| r.root.as_str()).collect::<Vec<_>>(),
+                                vec!["c:/photos/inner"]
+                            );
+                        } else {
+                            assert!(removed.is_empty());
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
