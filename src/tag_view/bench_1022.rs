@@ -823,6 +823,7 @@ impl BenchService {
                 TagViewKindFilter::All,
                 settings.clone(),
                 Some(Arc::clone(context)),
+                Default::default(),
             )
             .expect("計測用要求の submit が成功")
     }

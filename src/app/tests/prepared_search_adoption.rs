@@ -508,6 +508,7 @@ fn prepared_index_argument_does_not_bypass_nonsearch_hydration() {
                 Vec::new(),
                 None,
                 Some(index),
+                None,
             );
         } else {
             app.start_loading_items_inner(
@@ -1055,4 +1056,685 @@ fn stale_context_edit_1321_tag_view_first_read_survives_an_accepted_edit() {
         assert_eq!(app.export_crop_page_settings.get(&0), Some(&crop(40)));
         assert_eq!(app.export_crop_page_settings.get(&1), Some(&crop(60)));
     }
+}
+
+/// §1.1367: the first tag list read the synthetic search folder instead of its rows' pages.
+#[test]
+fn tag_view_1367_every_saved_edit_reaches_the_first_list_and_a_repeated_search() {
+    let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    app.tag_view.active = true;
+    app.tag_view.last_executed = "alpha".into();
+    let paths = ["plain.jpg", "edited.jpg"].map(|name| app.tmp.path().join(name));
+    let key = crate::adjustment_db::normalize_path(&paths[1]);
+    let params = crate::adjustment::AdjustParams {
+        brightness: 15.0,
+        ..Default::default()
+    };
+    let crop = crate::export_crop::CropSettings::authored(
+        crate::export_crop::CropRect::full(40, 100),
+        crate::export_crop::CropAspectMode::Free,
+        [100, 100],
+    );
+    app.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(&key, &params)
+        .unwrap();
+    app.export_crop_db
+        .as_ref()
+        .unwrap()
+        .set(&key, crop)
+        .unwrap();
+    app.mask_db
+        .as_ref()
+        .unwrap()
+        .set(&key, &[true], &[], 1, 1)
+        .unwrap();
+    app.conceal_db
+        .as_ref()
+        .unwrap()
+        .set(&key, &[true], &[], 1, 1)
+        .unwrap();
+    app.comic_db
+        .as_ref()
+        .unwrap()
+        .set(
+            &key,
+            &[comic_core::AnnotationObject::new_text(
+                1,
+                (10.0, 10.0),
+                comic_core::TextBlock {
+                    text: "saved".into(),
+                    ..Default::default()
+                },
+            )],
+        )
+        .unwrap();
+
+    let ctx = egui::Context::default();
+    let mut missing = Vec::new();
+    for repeat in [false, true] {
+        assert_eq!(app.items_are_tag_view, repeat);
+        let result = PreparedTagViewResult::prepare(
+            tag_result(
+                paths
+                    .iter()
+                    .map(|path| tagged(path.clone(), TagViewItemKind::Image, 11))
+                    .collect(),
+            ),
+            &app.settings,
+        );
+        app.apply_prepared_tag_view_result(result);
+        assert!(!app.sidecar_restore_active());
+        assert_eq!(app.page_path_key(1).as_deref(), Some(key.as_str()));
+        // Either contract is fine here: edits installed with the rows, or a scheduled read.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.page_edit_reconcile_pending.is_some() {
+            app.poll_page_edit_reconciliation(&ctx);
+            assert!(std::time::Instant::now() < deadline, "repeat={repeat}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for (kind, present) in [
+            (
+                "adjustment",
+                app.adjustment_page_params.get(&1) == Some(&params),
+            ),
+            (
+                "crop",
+                app.export_crop_page_settings.get(&1) == Some(&crop)
+                    && app.export_crop_pages.contains(&1),
+            ),
+            ("erase", app.mask_pages.contains(&1)),
+            ("conceal", app.conceal_pages.contains(&1)),
+            ("text", app.comic_pages.contains(&1)),
+        ] {
+            if !present {
+                missing.push((repeat, kind));
+            }
+        }
+        assert!(!app.export_crop_page_settings.contains_key(&0));
+        assert!(!app.adjustment_page_params.contains_key(&0));
+    }
+    assert!(
+        missing.is_empty(),
+        "saved edits missing as (repeated search, kind): {missing:?}"
+    );
+}
+
+fn seed_tag_1367(
+    app: &mut App,
+) -> (
+    Vec<PathBuf>,
+    crate::adjustment::AdjustParams,
+    crate::export_crop::CropSettings,
+) {
+    app.tag_view.active = true;
+    app.tag_view.last_executed = "alpha".into();
+    let paths = ["plain.jpg", "edited.jpg"].map(|name| app.tmp.path().join(name));
+    let key = crate::adjustment_db::normalize_path(&paths[1]);
+    let params = crate::adjustment::AdjustParams {
+        brightness: 15.0,
+        ..Default::default()
+    };
+    let crop = crate::export_crop::CropSettings::authored(
+        crate::export_crop::CropRect::full(40, 100),
+        crate::export_crop::CropAspectMode::Free,
+        [100, 100],
+    );
+    app.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(&key, &params)
+        .unwrap();
+    app.export_crop_db
+        .as_ref()
+        .unwrap()
+        .set(&key, crop)
+        .unwrap();
+    app.mask_db
+        .as_ref()
+        .unwrap()
+        .set(&key, &[true], &[], 1, 1)
+        .unwrap();
+    app.conceal_db
+        .as_ref()
+        .unwrap()
+        .set(&key, &[true], &[], 1, 1)
+        .unwrap();
+    app.comic_db
+        .as_ref()
+        .unwrap()
+        .set(
+            &key,
+            &[comic_core::AnnotationObject::new_text(
+                1,
+                (10.0, 10.0),
+                comic_core::TextBlock {
+                    text: "saved".into(),
+                    ..Default::default()
+                },
+            )],
+        )
+        .unwrap();
+
+    for path in &paths {
+        image::RgbImage::new(100, 100).save(path).unwrap();
+    }
+    let mut tags =
+        crate::tags_db::TagsDb::open_at(&crate::data_dir::get().join("tags.db")).unwrap();
+    for path in &paths {
+        tags.set_item_tags(&crate::tags_db::item_key_for_path(path), ["alpha"], "test")
+            .unwrap();
+    }
+    (paths.into(), params, crop)
+}
+
+fn service_tag_1367(app: &mut App) -> PreparedTagViewResult {
+    let availability = page_edit_snapshot::PageEditAvailability::for_app(app);
+    let pending = app
+        .tag_view_search_service
+        .submit(
+            crate::data_dir::get(),
+            "alpha".into(),
+            TagViewKindFilter::All,
+            app.settings.thumbnail_source_discovery_snapshot(),
+            None,
+            availability,
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match pending.try_recv() {
+            Ok(result) => return result.unwrap(),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("tag service disconnected: {error}"),
+        }
+    }
+}
+
+fn finish_tag_edits_1367(app: &mut App) {
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.page_edit_reconcile_pending.is_some() {
+        app.poll_page_edit_reconciliation(&ctx);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(app.page_edit_snapshot.is_some());
+}
+
+fn assert_tag_edits_1367(
+    app: &App,
+    path: &Path,
+    params: &crate::adjustment::AdjustParams,
+    crop: crate::export_crop::CropSettings,
+) -> usize {
+    let key = crate::adjustment_db::normalize_path(path);
+    let idx = (0..app.items.len())
+        .find(|&idx| app.page_path_key(idx).as_deref() == Some(key.as_str()))
+        .unwrap();
+    assert_eq!(app.adjustment_page_params.get(&idx), Some(params));
+    assert_eq!(app.export_crop_page_settings.get(&idx), Some(&crop));
+    assert!(app.export_crop_pages.contains(&idx));
+    assert!(app.mask_pages.contains(&idx));
+    assert!(app.conceal_pages.contains(&idx));
+    assert!(app.comic_pages.contains(&idx));
+    idx
+}
+
+#[test]
+fn tag_view_1367_service_installs_all_five_edits_before_any_poll() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    for repeated in [false, true] {
+        assert_eq!(app.items_are_tag_view, repeated);
+        let result = service_tag_1367(&mut app);
+        let prepared = result
+            .page_edits
+            .as_ref()
+            .expect("actual worker carries edits");
+        assert_eq!(prepared.snapshot.adjustment.len(), 1);
+        assert_eq!(prepared.snapshot.export_crop.len(), 1);
+        assert_eq!(prepared.snapshot.mask.len(), 1);
+        assert_eq!(prepared.snapshot.conceal.len(), 1);
+        assert_eq!(prepared.snapshot.comic.len(), 1);
+        app.apply_prepared_tag_view_result(result);
+        assert!(app.page_edit_snapshot.is_some());
+        assert!(app.page_edit_reconcile_pending.is_none());
+        assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    }
+}
+
+#[test]
+fn tag_view_1367_stale_service_result_schedules_current_edits_on_first_and_repeated_search() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for repeated in [false, true] {
+        let mut app = setup_app_for_test();
+        let (paths, mut params, crop) = seed_tag_1367(&mut app);
+        if repeated {
+            let initial = service_tag_1367(&mut app);
+            app.apply_prepared_tag_view_result(initial);
+        }
+        let result = service_tag_1367(&mut app);
+        let stamp = result.page_edits.as_ref().unwrap().stamp;
+        params.brightness = 31.0;
+        app.adjustment_db
+            .as_ref()
+            .unwrap()
+            .set_page_params(&crate::adjustment_db::normalize_path(&paths[1]), &params)
+            .unwrap();
+        assert!(!crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp));
+        app.apply_prepared_tag_view_result(result);
+        assert!(app.page_edit_snapshot.is_none());
+        assert!(app.page_edit_reconcile_pending.is_some());
+        assert!(
+            app.adjustment_page_params.is_empty(),
+            "never display the stale projection"
+        );
+        assert!(app.export_crop_page_settings.is_empty());
+        finish_tag_edits_1367(&mut app);
+        assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    }
+}
+
+#[test]
+fn tag_view_1367_unprepared_synthetic_list_defers_edits_and_rejects_writes_until_ready() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let result = PreparedTagViewResult::prepare(
+        tag_result(
+            paths
+                .iter()
+                .map(|path| tagged(path.clone(), TagViewItemKind::Image, 11))
+                .collect(),
+        ),
+        &app.settings,
+    );
+    app.apply_prepared_tag_view_result(result);
+    assert!(app.page_edit_snapshot.is_none());
+    assert!(app.page_edit_reconcile_pending.is_some());
+    let key = app.page_path_key(1).unwrap();
+    let generation = app.items_generation;
+    app.page_dims_cache.record(
+        generation,
+        1,
+        crate::page_dims::PagePixelDimensions::Canonical(
+            crate::page_dims::CanonicalPageDimensions::new(100, 100),
+        ),
+    );
+    app.edit_bundle_clipboard = Some(Box::new(crate::edit_bundle::EditBundleClipboard {
+        source_label: "saved".into(),
+        bundle: crate::edit_bundle::PageEditBundle {
+            source_size: [100, 100],
+            export_crop: Some(crop),
+            ..Default::default()
+        },
+    }));
+    let snapshot = || {
+        page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+            &app.items,
+            page_edit_snapshot::PageEditAvailability::for_app(&app),
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap()
+        .snapshot
+    };
+    let before = snapshot();
+    let change = crate::undo_stack::AdjustmentChange {
+        scope: app.page_adjust_undo_scope(1),
+        before: Some(params.clone()),
+        after: None,
+    };
+    app.push_adjustment_undo_entry(vec![change], "saved edit test".into());
+    app.apply_meta_undo();
+    assert!(app.meta_undo.can_undo());
+    assert!(!app.meta_undo.can_redo());
+    let entry = app.meta_undo.pop_undo().unwrap();
+    app.meta_undo.push_redo(entry);
+    app.apply_meta_redo();
+    assert!(app.meta_undo.can_redo());
+    assert!(!app.meta_undo.can_undo());
+    let mut changed = params.clone();
+    changed.brightness = 44.0;
+    app.apply_adjustment_panel_edit_frame(
+        1,
+        AdjustScopeSelection::Page,
+        params.clone(),
+        changed,
+        true,
+        true,
+        false,
+    );
+    assert!(!app.adjustment_dragging);
+    assert!(app.adjustment_page_params.is_empty());
+    let notice = app.fs_feedback_toast.clone();
+    app.admit_saved_page_edits();
+    assert_eq!(
+        app.fs_feedback_toast, notice,
+        "repeated admission must not recreate the toast"
+    );
+    app.enter_export_crop_mode(1);
+    assert!(!app.export_crop_mode);
+    app.set_export_crop_for_idx(1, None, [100, 100]);
+    app.set_page_params(1, Default::default());
+    app.clear_page_params(1);
+    app.clear_all_page_params();
+    app.request_paste_page_edit_bundle(1);
+    app.copy_page_edit_bundle(1);
+    assert!(app.edit_bundle_copy_pending.is_none());
+    assert!(app.edit_bundle_paste_pending.is_none());
+    assert!(app.edit_bundle_apply_pending.is_none());
+    let after = page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+        &app.items,
+        page_edit_snapshot::PageEditAvailability::for_app(&app),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap()
+    .snapshot;
+    assert_eq!(before.adjustment, after.adjustment);
+    assert_eq!(before.export_crop, after.export_crop);
+    assert_eq!(before.mask, after.mask);
+    assert_eq!(before.conceal, after.conceal);
+    assert_eq!(before.comic, after.comic);
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    app.copy_page_edit_bundle(1);
+    let copy = app
+        .edit_bundle_copy_pending
+        .take()
+        .expect("copy admitted after baseline arrives");
+    let bundle = copy
+        .rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    assert_eq!(bundle.export_crop, Some(crop));
+    assert_eq!(bundle.adjust, Some(params.clone()));
+    app.edit_bundle_clipboard = Some(Box::new(crate::edit_bundle::EditBundleClipboard {
+        source_label: copy.source_label,
+        bundle,
+    }));
+    app.request_paste_page_edit_bundle(1);
+    assert!(
+        app.edit_bundle_paste_pending.is_some(),
+        "paste admitted after baseline arrives"
+    );
+    app.edit_bundle_paste_pending = None;
+    app.enter_export_crop_mode(1);
+    assert!(app.export_crop_mode);
+    assert_eq!(
+        app.export_crop_for_idx(1, [100, 100]).unwrap().rect,
+        crop.rect
+    );
+    app.reset_export_crop_mode();
+    let mut changed = params;
+    changed.brightness = 27.0;
+    let original = app.effective_params(1).clone();
+    app.apply_adjustment_panel_edit_frame(
+        1,
+        AdjustScopeSelection::Page,
+        original,
+        changed.clone(),
+        true,
+        false,
+        false,
+    );
+    assert_eq!(app.adjustment_page_params.get(&1), Some(&changed));
+    app.set_page_params(1, changed.clone());
+    assert_eq!(app.adjustment_page_params.get(&1), Some(&changed));
+    app.clear_page_params(1);
+    assert!(!app.adjustment_page_params.contains_key(&1));
+    app.set_export_crop_for_idx(1, None, [100, 100]);
+    assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn tag_view_1367_waiting_context_does_not_block_sibling_edits_or_detached_crop() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let folder = app.tmp.path().join("sibling");
+    let (sibling, _) = park_search_sibling(&mut app, folder);
+    let result = PreparedTagViewResult::prepare(
+        tag_result(
+            paths
+                .iter()
+                .map(|path| tagged(path.clone(), TagViewItemKind::Image, 11))
+                .collect(),
+        ),
+        &app.settings,
+    );
+    app.apply_prepared_tag_view_result(result);
+    assert!(app.page_edit_reconcile_pending.is_some());
+    app.with_viewer_context(sibling, |owner| {
+        assert!(owner.admit_saved_page_edits());
+        owner.set_page_params(0, params.clone());
+        assert_eq!(owner.adjustment_page_params.get(&0), Some(&params));
+    })
+    .unwrap();
+    assert!(app.page_edit_reconcile_pending.is_some());
+    assert!(app.adjustment_page_params.is_empty());
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    // Headless independent-window bundle: exercise the same tag adoption and crop entry,
+    // without creating an HWND or touching the desktop.
+    app.with_viewer_context(sibling, |owner| {
+        owner.items_are_tag_view = false;
+        let result = service_tag_1367(owner);
+        owner.apply_prepared_tag_view_result(result);
+        let idx = assert_tag_edits_1367(owner, &paths[1], &params, crop);
+        owner.enter_export_crop_mode(idx);
+        assert!(owner.export_crop_mode);
+        assert_eq!(
+            owner.export_crop_for_idx(idx, [100, 100]).unwrap().rect,
+            crop.rect
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn tag_view_1367_late_edits_invalidate_the_open_fullscreen_page() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+    let result = service_tag_1367(&mut app);
+    assert!(
+        result.page_edits.is_none(),
+        "an active writer must defer the baseline"
+    );
+    drop(write);
+    app.apply_prepared_tag_view_result(result);
+    let key = crate::adjustment_db::normalize_path(&paths[1]);
+    let idx = (0..app.items.len())
+        .find(|&idx| app.page_path_key(idx).as_deref() == Some(key.as_str()))
+        .unwrap();
+    app.fullscreen_idx = Some(idx);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    let before = app.erase_mask_generation.get(&idx).copied().unwrap_or(0);
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    assert_eq!(app.fullscreen_idx, Some(idx));
+    assert_eq!(app.viewer_presentation, ViewerPresentation::Fullscreen);
+    assert!(app.erase_mask_generation.get(&idx).copied().unwrap_or(0) > before);
+}
+
+#[cfg(windows)]
+#[test]
+fn tag_view_1367_f12_mode_keeps_the_saved_crop() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let result = service_tag_1367(&mut app);
+    app.apply_prepared_tag_view_result(result);
+    let idx = assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    app.fullscreen_idx = Some(idx);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+        owner: app.projected_viewer_context_id(),
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    });
+    // F12's shared command, with no native viewport runner.
+    app.toggle_detached_viewer_mode();
+    assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+    assert!(app.detached_viewer_window_id().is_some());
+    if app.page_edit_reconcile_pending.is_some() {
+        finish_tag_edits_1367(&mut app);
+    }
+    assert_eq!(
+        app.export_crop_for_idx(idx, [100, 100]).unwrap().rect,
+        crop.rect
+    );
+    app.enter_export_crop_mode(idx);
+    assert!(app.export_crop_mode);
+}
+
+#[test]
+fn tag_view_1367_repeated_search_preserves_volatile_layer_presence() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let initial = service_tag_1367(&mut app);
+    app.apply_prepared_tag_view_result(initial);
+    let idx = assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    let key = app.page_path_key(idx).unwrap();
+    let snapshot = app.page_edit_snapshot.as_mut().unwrap();
+    snapshot.volatile_keys.insert(key.clone());
+    snapshot.local_adjust.insert(key.clone());
+    let result = service_tag_1367(&mut app);
+    assert!(
+        !result
+            .page_edits
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .local_adjust
+            .contains(&key)
+    );
+    app.apply_prepared_tag_view_result(result);
+    assert!(app.local_adjust_pages.contains(&idx));
+    assert!(
+        app.page_edit_snapshot
+            .as_ref()
+            .unwrap()
+            .volatile_keys
+            .contains(&key)
+    );
+}
+
+#[test]
+fn tag_view_1367_prepared_install_retires_the_synthetic_reservation() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let result = PreparedTagViewResult::prepare(
+        tag_result(
+            paths
+                .iter()
+                .map(|path| tagged(path.clone(), TagViewItemKind::Image, 11))
+                .collect(),
+        ),
+        &app.settings,
+    );
+    app.apply_prepared_tag_view_result(result);
+    assert!(app.page_edit_reconcile_pending.is_some());
+    let prepared = page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+        &app.items,
+        page_edit_snapshot::PageEditAvailability::for_app(&app),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap();
+    // The same install used by Ctrl+G supersedes a loader's scheduled read.
+    app.install_prepared_page_edits(prepared);
+    assert!(app.page_edit_reconcile_pending.is_none());
+    assert_tag_edits_1367(&app, &paths[1], &params, crop);
+}
+
+fn unprepared_tag_list_1367(app: &mut App, paths: &[PathBuf]) {
+    let result = PreparedTagViewResult::prepare(
+        tag_result(
+            paths
+                .iter()
+                .map(|path| tagged(path.clone(), TagViewItemKind::Image, 11))
+                .collect(),
+        ),
+        &app.settings,
+    );
+    app.apply_prepared_tag_view_result(result);
+    assert!(app.saved_page_edits_pending());
+}
+
+#[test]
+fn tag_view_1367_rows_changed_in_place_during_the_first_read_still_get_their_edits() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for running in [false, true] {
+        let mut app = setup_app_for_test();
+        let (paths, params, crop) = seed_tag_1367(&mut app);
+        unprepared_tag_list_1367(&mut app, &paths);
+        if running {
+            // Two rows fit in one key-order step, so one poll starts the worker.
+            app.poll_page_edit_reconciliation(&egui::Context::default());
+        }
+        assert_eq!(
+            matches!(
+                app.page_edit_reconcile_pending,
+                Some(page_edit_snapshot::ReconcileStatus::Running(_))
+            ),
+            running
+        );
+        app.bump_items_generation();
+        finish_tag_edits_1367(&mut app);
+        assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    }
+}
+
+#[test]
+fn tag_view_1367_waiting_list_accepts_standards_and_complete_page_values() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    unprepared_tag_list_1367(&mut app, &paths);
+    let standard = crate::adjustment::AdjustParams {
+        contrast: 7.0,
+        ..Default::default()
+    };
+    let favorite = uuid::Uuid::from_u128(1367);
+    app.set_favorite_default(favorite, standard.clone());
+    assert_eq!(
+        app.adjustment_favorite_params.get(&favorite),
+        Some(&standard)
+    );
+    // Removing a favorite drops its standard even while a list is still being read.
+    app.clear_favorite_default(favorite);
+    assert!(!app.adjustment_favorite_params.contains_key(&favorite));
+    app.copy_params_to_global(standard.clone());
+    assert_eq!(app.settings.global_preset, standard);
+    // A drag that finishes across the list change hands over a complete value.
+    let idx = (0..app.items.len())
+        .find(|&idx| {
+            app.page_path_key(idx).as_deref()
+                == Some(crate::adjustment_db::normalize_path(&paths[1]).as_str())
+        })
+        .unwrap();
+    let target = app.page_adjustment_target_for_idx(idx).unwrap();
+    let mut finished = params;
+    finished.brightness = 62.0;
+    assert!(
+        app.set_page_params_for_target(&target, finished.clone())
+            == crate::app::EditStoreOutcome::Committed
+    );
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &finished, crop);
 }

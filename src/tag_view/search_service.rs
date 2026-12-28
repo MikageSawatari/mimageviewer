@@ -28,6 +28,7 @@ pub(super) struct SearchMetrics {
     pub(super) classify_ms: f64,
     sidecars_ms: f64,
     prepare_ms: f64,
+    page_edits_ms: f64,
 }
 
 impl SearchMetrics {
@@ -55,6 +56,7 @@ impl SearchMetrics {
                 ("classify_ms", serde_json::json!(self.classify_ms)),
                 ("sidecars_ms", serde_json::json!(self.sidecars_ms)),
                 ("prepare_ms", serde_json::json!(self.prepare_ms)),
+                ("page_edits_ms", serde_json::json!(self.page_edits_ms)),
                 ("worker_ms", serde_json::json!(Self::elapsed(worker_start))),
             ],
         );
@@ -76,6 +78,9 @@ struct Request {
     kind_filter: TagViewKindFilter,
     settings: crate::settings::Settings,
     context: Option<Arc<crate::auto_tags::AutoTagReadContext>>,
+    page_edit_availability: crate::app::page_edit_snapshot::PageEditAvailability,
+    #[cfg(test)]
+    test_epoch_scope: Option<crate::page_edit_write_epoch::TestEpochHandle>,
     cancel: Arc<AtomicBool>,
     reply: mpsc::Sender<Result<PreparedTagViewResult, String>>,
 }
@@ -176,6 +181,7 @@ impl TagViewSearchService {
         kind_filter: TagViewKindFilter,
         settings: crate::settings::Settings,
         context: Option<Arc<crate::auto_tags::AutoTagReadContext>>,
+        page_edit_availability: crate::app::page_edit_snapshot::PageEditAvailability,
     ) -> Result<TagViewPending, String> {
         let submitted_at = std::time::Instant::now();
         let mut waiting = self
@@ -199,6 +205,9 @@ impl TagViewSearchService {
             kind_filter,
             settings,
             context,
+            page_edit_availability,
+            #[cfg(test)]
+            test_epoch_scope: crate::page_edit_write_epoch::TestEpochScope::capture(),
             cancel: Arc::clone(&cancel),
             reply,
         });
@@ -317,6 +326,10 @@ fn worker_loop(shared: Arc<Shared>) {
             }
             waiting.take().expect("woken tag view request")
         };
+        #[cfg(test)]
+        let _test_epoch_scope = request
+            .test_epoch_scope
+            .map(crate::page_edit_write_epoch::TestEpochScope::enter);
         let worker_start = SearchMetrics::start();
         let mut metrics = SearchMetrics::default();
         if request.cancel.load(Ordering::Relaxed) {
@@ -350,7 +363,14 @@ fn worker_loop(shared: Arc<Shared>) {
                 request.context.as_deref(),
                 &mut metrics,
             )?;
-            finish_result(result, &request.settings, &stopped, &mut metrics)
+            finish_result(
+                result,
+                &request.settings,
+                &stopped,
+                &mut metrics,
+                request.page_edit_availability,
+                &request.cancel,
+            )
         })();
         if !shared.shutdown.load(Ordering::Relaxed) && !request.cancel.load(Ordering::Relaxed) {
             if result.is_ok() {
@@ -366,6 +386,8 @@ fn finish_result(
     settings: &crate::settings::Settings,
     stopped: &dyn Fn(SearchStage) -> bool,
     metrics: &mut SearchMetrics,
+    availability: crate::app::page_edit_snapshot::PageEditAvailability,
+    cancel: &AtomicBool,
 ) -> Result<PreparedTagViewResult, String> {
     let sidecars_start = SearchMetrics::start();
     check_search_stopped(&|| stopped(SearchStage::Sidecars))?;
@@ -399,10 +421,26 @@ fn finish_result(
     result.video_thumb_overrides = sidecars.by_video_path;
     metrics.sidecars_ms = SearchMetrics::elapsed(sidecars_start);
     let prepare_start = SearchMetrics::start();
-    let result =
-        PreparedTagViewResult::prepare_while(result, settings, &|| stopped(SearchStage::Prepare));
+    let mut result =
+        PreparedTagViewResult::prepare_while(result, settings, &|| stopped(SearchStage::Prepare))?;
     metrics.prepare_ms = SearchMetrics::elapsed(prepare_start);
-    result
+    check_search_stopped(&|| stopped(SearchStage::Prepare))?;
+    let edits_start = SearchMetrics::start();
+    result.page_edits =
+        match crate::app::page_edit_snapshot::PageEditSnapshot::load_and_project_stable(
+            &result.rows.items,
+            availability,
+            cancel,
+        ) {
+            Ok(edits) => edits,
+            Err(error) => {
+                crate::logger::log(format!("tag page edits preparation failed: {error}"));
+                None
+            }
+        };
+    metrics.page_edits_ms = SearchMetrics::elapsed(edits_start);
+    check_search_stopped(&|| stopped(SearchStage::Prepare))?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -552,6 +590,7 @@ mod tests {
                 TagViewKindFilter::All,
                 Default::default(),
                 Some(context()),
+                Default::default(),
             )
             .unwrap()
     }
@@ -631,7 +670,8 @@ mod tests {
                     "x".into(),
                     TagViewKindFilter::All,
                     Default::default(),
-                    None
+                    None,
+                    Default::default()
                 )
                 .is_err()
         );

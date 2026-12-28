@@ -180,6 +180,21 @@ service は `Mutex<Option<Request>> + Condvar`
 起動失敗・submit 失敗・現役 receiver の切断は `Failed` とし、ログと `reject_message` で通知する。
 `execute_tag_view` は `None` のときだけ作成し、`Failed` を自動再起動・再試行しない。
 
+§1.1367: タグ検索は `PageEditAvailability::for_app` を要求に捕捉し、worker が
+`prepare_while` で行の並びを確定してから、同じ items の正確なキーで保存済み編集を読む。
+補正・切り取り・消しゴム・隠蔽加工・テキスト等を `PreparedTagViewResult.page_edits` に載せる。
+取消は既存の request cancel を共用する。読み取り中の書き込みは None、読取失敗は1行のログと
+None とし、検索結果自体は返す。`tag_view/search_ready` の `page_edits_ms` がこの読み取り時間。
+UI は Some かつ `PAGE_EDIT_WRITES.accepts(stamp)` の結果だけを一覧と同時に採用する。
+再検索では既存の保存・片付けを通し、未保存レイヤーの volatile overlay を重ねる。
+None または古い stamp は既存 `schedule_row_page_edit_prepare` へ渡し、古い編集を表示しない。
+通常 loader の仮の場所でも、prepared edits と aggregate の両方が無ければ prefix 読みをせず
+同じ予約へ進む。実フォルダ・ZIP・PDF・本の既存経路は維持する。
+後から届いた値による全画面の失効は既存 `poll_page_edit_reconciliation` が所有し、専用の再描画経路は設けない。
+最初の読み取りを待つ間に行がその場で動いて `items_generation` が進んだとき (行の入れ替えではないので予約は残る) は、
+古い予約を捨てるだけにせず、今の行で予約し直す。捨てると、保存済みの値を持たない一覧で編集を受け付けてしまう。
+テストは `prepared_search_adoption` の `tag_view_1367`。
+
 worker は同じ data dir の `TagsDb::open_at` 接続1本と `AutoTagIndexCache` を持つ。
 明示読み取り transaction 内で main の実表を読んで snapshot を固定し、
 `PRAGMA main.data_version`、policy・settings_version の一致を確認して索引を再利用する。

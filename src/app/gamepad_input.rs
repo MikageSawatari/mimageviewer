@@ -9155,6 +9155,9 @@ impl App {
     }
 
     fn preview_picker_post_filter(&mut self, fs_idx: usize, picker: &mut RingPickerState) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         use crate::ring_shortcut::{
             RingPickerPostFilterLayer as Layer, RingPickerPostFilterPreviewBase,
         };
@@ -9268,6 +9271,9 @@ impl App {
         next: PostFilter,
         original_colorize: &crate::colorize::ColorizeParams,
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let scope = self.resolve_adjust_scope(fs_idx);
         let old_params = self.effective_params(fs_idx).clone();
         let params = Self::picker_post_filter_params(old_params.clone(), next, original_colorize);
@@ -9287,6 +9293,9 @@ impl App {
     }
 
     fn apply_picker_upscale_model(&mut self, fs_idx: usize, next: Option<String>) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let guidance = self.upscale_model_selection_guidance(
             crate::ai::upscale_selection::UpscaleRequest::from_saved(next.as_deref()),
         );

@@ -14623,6 +14623,9 @@ impl App {
         mut is_dragging: bool,
         reset_all_params: bool,
     ) {
+        if (changed || is_dragging || self.adjustment_dragging) && !self.admit_saved_page_edits() {
+            return;
+        }
         let was_dragging = self.adjustment_dragging;
         let write_target = adjustment_panel_write_target(
             effective_scope_selection_after,
@@ -16719,6 +16722,9 @@ impl App {
 
     /// 現在ページの実効値を場所の標準へ移し、同値になった個別設定を既存 prune で畳む。
     pub(crate) fn apply_current_params_to_standard(&mut self, fs_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let params = self.effective_params(fs_idx).clone();
         let AdjustmentStandard::Writable(scope) = self.adjustment_standard_for_idx(fs_idx) else {
             return;

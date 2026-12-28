@@ -713,6 +713,9 @@ impl App {
     /// `cursor_idx` はチェックが空のときの対象。チェックがあればそちらが対象になる
     /// ([`select_bulk_target_indices`])。
     pub(crate) fn request_bulk_paste_page_edit_bundle(&mut self, cursor_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if self.edit_bundle_bulk_pending.is_some()
             || self.edit_bundle_copy_pending.is_some()
             || self.edit_bundle_apply_pending.is_some()
@@ -897,6 +900,9 @@ impl App {
         dropped_non_targets: usize,
         op: BulkPageEditOp,
     ) {
+        if op.needs_bundle_worker() && !self.admit_saved_page_edits() {
+            return;
+        }
         if self.reject_edit_tool_page_targets(targets.iter().map(|target| target.page_key.as_str()))
         {
             return;
