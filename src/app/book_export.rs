@@ -121,6 +121,7 @@ impl App {
             rx,
             shelf_scope: Some(scope),
             intent: crate::books::BookOpIntent::Append {
+                copy_source_books: Vec::new(),
                 origin: crate::books::BookAppendOrigin::Export,
                 operation_id: self.book_append_operation_sequence,
                 source_context: self.projected_viewer_context_id(),
@@ -603,6 +604,8 @@ mod tests {
         assert!(app.book_export_refusal().is_none());
         let (tx, rx) = mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            source_path: app.tmp.path().join("before.jpg"),
+            destination_path: app.tmp.path().join("after.jpg"),
             rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
         });

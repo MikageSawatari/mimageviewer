@@ -45,6 +45,8 @@ impl From<RenameReceiver> for RenamePhase {
 }
 
 pub(crate) struct RenamePending {
+    pub(crate) source_path: PathBuf,
+    pub(crate) destination_path: PathBuf,
     pub(crate) rx: RenamePhase,
     pub(crate) collection_scope: crate::collection_store::CollectionSourceMigrationScope,
 }
@@ -77,6 +79,11 @@ impl App {
     }
 
     pub(crate) fn request_rename_dialog(&mut self, target: PathBuf, target_is_file: bool) {
+        if self.book_append_blocks_folder_rename(&target, target_is_file) {
+            self.clear_rename_dialog_state();
+            self.show_feedback_warning("製本処理中です".to_owned());
+            return;
+        }
         if let Some(reason) = crate::grid_item::structural_file_operation_path_refusal(&target) {
             self.show_feedback_warning(reason.message("名前の変更"));
             return;
@@ -176,6 +183,11 @@ impl App {
         name: String,
         target_is_file: bool,
     ) {
+        if self.book_append_blocks_folder_rename(&target, target_is_file) {
+            self.clear_rename_dialog_state();
+            self.show_feedback_warning("製本処理中です".to_owned());
+            return;
+        }
         if !self.admit_rename_migration_source_change(ctx) {
             self.clear_rename_dialog_state();
             return;
@@ -191,6 +203,8 @@ impl App {
         };
         self.clear_rename_dialog_state();
         self.rename_pending = Some(RenamePending {
+            source_path: target.clone(),
+            destination_path: target.with_file_name(&name),
             rx: match if target_is_file {
                 self.start_stale_destination_parking(ctx, owner, target, name)
             } else {
@@ -223,6 +237,8 @@ impl App {
                         }
                         self.adopt_stale_destination_parking(&parking.destination, result);
                         self.rename_pending = Some(RenamePending {
+                            source_path: pending.source_path,
+                            destination_path: pending.destination_path,
                             rx: RenamePhase::Shell {
                                 rx: start_shell_rename(parking.owner, parking.target, parking.name),
                                 parents: parking.parents,
@@ -232,6 +248,8 @@ impl App {
                     }
                     Err(mpsc::TryRecvError::Empty) => {
                         self.rename_pending = Some(RenamePending {
+                            source_path: pending.source_path,
+                            destination_path: pending.destination_path,
                             rx: RenamePhase::Parking(parking),
                             collection_scope: pending.collection_scope,
                         });
@@ -336,6 +354,8 @@ impl App {
             }
             Err(mpsc::TryRecvError::Empty) => {
                 self.rename_pending = Some(RenamePending {
+                    source_path: pending.source_path,
+                    destination_path: pending.destination_path,
                     rx: RenamePhase::Shell { rx, parents },
                     collection_scope: pending.collection_scope,
                 });
@@ -455,6 +475,203 @@ fn matches_reserved_numbered_device(stem: &str, prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{rename_extension_changed, rename_stem_utf16_len, validate_rename_item_name};
+
+    use super::{PathBuf, mpsc};
+
+    fn origin1345_hold_append(
+        app: &mut crate::app::App,
+        origin: crate::books::BookAppendOrigin,
+        target: PathBuf,
+        copy_source_books: Vec<PathBuf>,
+    ) -> mpsc::Sender<Result<crate::books::BookOpResult, String>> {
+        let (tx, rx) = mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            shelf_scope: None,
+            rx,
+            intent: crate::books::BookOpIntent::Append {
+                origin,
+                operation_id: 1,
+                source_context: app.projected_viewer_context_id_for_test(),
+                accepted_revision: app.book_append_undo_revision,
+                target_folder: target,
+                copy_source_books,
+                skipped_containers: 0,
+                observations: Default::default(),
+            },
+        });
+        tx
+    }
+
+    #[test]
+    fn origin1345_append_rejects_book_folder_rename_before_prompt_and_shell() {
+        use crate::books::BookAppendOrigin;
+        for origin in [BookAppendOrigin::User, BookAppendOrigin::Export] {
+            for kind in ["destination", "shelf", "ancestor", "copy-source", "case"] {
+                for confirmed in [false, true] {
+                    let mut app = crate::app::setup_app_for_test();
+                    let parent = app.tmp.path().join("library");
+                    let shelf = parent.join("books");
+                    let destination = shelf.join("A");
+                    let copy_source = shelf.join("source");
+                    let target = match kind {
+                        "destination" => destination.clone(),
+                        "shelf" => shelf,
+                        "ancestor" => parent,
+                        "copy-source" => copy_source.clone(),
+                        _ => PathBuf::from(destination.to_string_lossy().to_uppercase()),
+                    };
+                    let _worker =
+                        origin1345_hold_append(&mut app, origin, destination, vec![copy_source]);
+                    let revision = app.book_append_undo_revision;
+                    app.show_rename_dialog = true;
+                    app.rename_target = Some(target.clone());
+                    app.rename_target_is_file = true;
+                    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+                    let observed = calls.clone();
+                    super::RENAME_SHELL_STARTER.with(|hook| {
+                        *hook.borrow_mut() = Some(Box::new(move |_, _, _| {
+                            observed.set(observed.get() + 1);
+                            mpsc::channel().1
+                        }));
+                    });
+                    if confirmed {
+                        app.start_rename_item_after_confirmation(
+                            &eframe::egui::Context::default(),
+                            None,
+                            target,
+                            "renamed".into(),
+                            false,
+                        );
+                    } else {
+                        app.request_rename_dialog(target, false);
+                    }
+                    super::RENAME_SHELL_STARTER.with(|hook| *hook.borrow_mut() = None);
+                    assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "製本処理中です");
+                    assert!(!app.show_rename_dialog);
+                    assert!(app.rename_target.is_none());
+                    assert!(!app.rename_target_is_file);
+                    assert!(app.rename_pending.is_none());
+                    assert_eq!(calls.get(), 0);
+                    assert_eq!(app.book_append_undo_revision, revision);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn origin1345_rename_prompt_keeps_unrelated_books_pages_and_list_available() {
+        struct ResetShell;
+        impl Drop for ResetShell {
+            fn drop(&mut self) {
+                super::RENAME_SHELL_STARTER.with(|hook| *hook.borrow_mut() = None);
+            }
+        }
+        for operation in ["append", "list", "completed"] {
+            for kind in ["other", "page", "outside", "prefix", "destination"] {
+                for confirmed in [false, true] {
+                    let mut app = crate::app::setup_app_for_test();
+                    let shelf = app.tmp.path().join("books");
+                    let destination = shelf.join("A");
+                    let (target, file) = match kind {
+                        "other" => (shelf.join("B"), false),
+                        "page" => (destination.join("0001.jpg"), true),
+                        "outside" => (app.tmp.path().join("outside"), false),
+                        "prefix" => (shelf.join("AB"), false),
+                        _ => (destination.clone(), false),
+                    };
+                    let _worker = origin1345_hold_append(
+                        &mut app,
+                        crate::books::BookAppendOrigin::User,
+                        destination,
+                        Vec::new(),
+                    );
+                    if operation == "list" {
+                        app.book_op_pending.as_mut().unwrap().intent =
+                            crate::books::BookOpIntent::List { navigation: None };
+                    } else if operation == "completed" {
+                        app.book_op_pending = None;
+                    } else if kind == "destination" {
+                        continue;
+                    }
+                    app.request_rename_dialog(target.clone(), file);
+                    assert!(app.show_rename_dialog, "{operation}/{kind}");
+                    assert_eq!(app.rename_target, Some(target.clone()));
+                    assert_eq!(app.rename_target_is_file, file);
+                    assert!(app.fs_feedback_toast.is_none());
+                    if confirmed {
+                        app.rename_migration_journal_admission =
+                            crate::app::RenameMigrationJournalAdmission::Durable;
+                        let started = std::rc::Rc::new(std::cell::Cell::new(false));
+                        let observed = started.clone();
+                        super::RENAME_SHELL_STARTER.with(|hook| {
+                            *hook.borrow_mut() = Some(Box::new(move |_, _, _| {
+                                observed.set(true);
+                                mpsc::channel().1
+                            }));
+                        });
+                        let _reset = ResetShell;
+                        let ctx = eframe::egui::Context::default();
+                        app.start_rename_item_after_confirmation(
+                            &ctx,
+                            None,
+                            target.clone(),
+                            "renamed".into(),
+                            file,
+                        );
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(15);
+                        while !started.get() {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "{operation}/{kind}: Shell not started"
+                            );
+                            app.poll_rename_pending(&ctx);
+                            std::thread::yield_now();
+                        }
+                        let pending = app.rename_pending.as_ref().unwrap();
+                        assert!(matches!(&pending.rx, super::RenamePhase::Shell { .. }));
+                        assert_eq!(pending.source_path, target);
+                        assert_eq!(pending.destination_path, target.with_file_name("renamed"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn origin1345_rename_paths_survive_parking_and_shell_pending_polls() {
+        let mut app = crate::app::setup_app_for_test();
+        let source = app.tmp.path().join("old");
+        let destination = app.tmp.path().join("new");
+        let (_parking_tx, parking_rx) = mpsc::channel();
+        app.rename_pending = Some(super::RenamePending {
+            source_path: source.clone(),
+            destination_path: destination.clone(),
+            collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
+            rx: super::RenamePhase::Parking(crate::app::rename_stale_destination::ParkingPending {
+                rx: parking_rx,
+                owner: None,
+                target: source.clone(),
+                destination: destination.clone(),
+                name: "new".into(),
+                parents: Vec::new(),
+            }),
+        });
+        let ctx = eframe::egui::Context::default();
+        app.poll_rename_pending(&ctx);
+        let pending = app.rename_pending.as_ref().unwrap();
+        assert_eq!(pending.source_path, source);
+        assert_eq!(pending.destination_path, destination);
+        let (_shell_tx, shell_rx) = mpsc::channel();
+        app.rename_pending.as_mut().unwrap().rx = super::RenamePhase::Shell {
+            rx: shell_rx,
+            parents: Vec::new(),
+        };
+        app.poll_rename_pending(&ctx);
+        let pending = app.rename_pending.as_ref().unwrap();
+        assert_eq!(pending.source_path, source);
+        assert_eq!(pending.destination_path, destination);
+    }
 
     #[test]
     fn notification_rename_success_uses_complete_filename_without_parent_path() {

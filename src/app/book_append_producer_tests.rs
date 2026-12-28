@@ -51,6 +51,7 @@ pub(crate) fn followup_fixture(
     app.book_append_undo_receipt = Some(append.clone());
     let intent = match phase {
         "append" => Some(BookOpIntent::Append {
+            copy_source_books: Vec::new(),
             origin: crate::books::BookAppendOrigin::User,
             operation_id: append.operation_id,
             source_context: append.source_context,

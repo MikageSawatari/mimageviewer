@@ -30,6 +30,13 @@ fn source_covers_destination(source: &Path, destination: &Path) -> bool {
             .strip_prefix(&source)
             .is_some_and(|tail| tail.starts_with('/') || tail.starts_with("::"))
 }
+pub(crate) fn origin_path_covers(parent: &str, child: &str) -> bool {
+    parent == child
+        || child
+            .strip_prefix(parent)
+            .is_some_and(|tail| tail.starts_with('/') || tail.starts_with("::"))
+}
+
 impl App {
     /// Only generic migrations still own origin rows. Read the UI-owned jobs,
     /// never the journal or filesystem, before dispatching folder cleanup.
@@ -40,12 +47,6 @@ impl App {
             None => None,
         };
         let destination = crate::path_key::normalize_keep_drive(destination);
-        let covers = |parent: &str, child: &str| {
-            parent == child
-                || child
-                    .strip_prefix(parent)
-                    .is_some_and(|tail| tail.starts_with('/') || tail.starts_with("::"))
-        };
         self.rename_migration_queue
             .iter()
             .chain(self.rename_migration_boot_retry.iter())
@@ -54,8 +55,56 @@ impl App {
             .flat_map(|job| &job.mappings)
             .any(|mapping| {
                 let source = crate::path_key::normalize_keep_drive(&mapping.old_path);
-                covers(&source, &destination) || covers(&destination, &source)
+                origin_path_covers(&source, &destination)
+                    || origin_path_covers(&destination, &source)
             })
+    }
+
+    pub(crate) fn book_append_blocks_folder_rename(
+        &self,
+        target: &Path,
+        target_is_file: bool,
+    ) -> bool {
+        if target_is_file {
+            return false;
+        }
+        let Some(crate::books::BookOpIntent::Append {
+            target_folder,
+            copy_source_books,
+            ..
+        }) = self.book_op_pending.as_ref().map(|pending| &pending.intent)
+        else {
+            return false;
+        };
+        let target = crate::path_key::normalize_keep_drive(target);
+        std::iter::once(target_folder)
+            .chain(copy_source_books)
+            .any(|book| origin_path_covers(&target, &crate::path_key::normalize_keep_drive(book)))
+    }
+
+    pub(crate) fn book_append_rename_reflection_pending(&self, root: &Path) -> bool {
+        let root = crate::path_key::normalize_keep_drive(root);
+        let overlaps = |path: &Path| {
+            let path = crate::path_key::normalize_keep_drive(path);
+            origin_path_covers(&root, &path) || origin_path_covers(&path, &root)
+        };
+        if self.rename_pending.as_ref().is_some_and(|pending| {
+            overlaps(&pending.source_path) || overlaps(&pending.destination_path)
+        }) {
+            return true;
+        }
+        let in_flight = match &self.rename_migration_in_flight {
+            Some(RenameMigrationInFlight::Generic { job, .. })
+            | Some(RenameMigrationInFlight::Collection { job, .. }) => Some(job),
+            None => None,
+        };
+        self.rename_migration_queue
+            .iter()
+            .chain(self.rename_migration_boot_retry.iter())
+            .chain(in_flight)
+            .filter(|job| job.generic_pending)
+            .flat_map(|job| &job.mappings)
+            .any(|mapping| overlaps(&mapping.old_path) || overlaps(&mapping.new_path))
     }
 
     pub(crate) fn adopt_stale_destination_parking(

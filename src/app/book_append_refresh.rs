@@ -711,6 +711,7 @@ mod tests {
             rx,
             shelf_scope: None,
             intent: BookOpIntent::Append {
+                copy_source_books: Vec::new(),
                 origin: crate::books::BookAppendOrigin::User,
                 operation_id: receipt.operation_id,
                 source_context: receipt.source_context,

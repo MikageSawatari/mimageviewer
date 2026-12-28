@@ -943,6 +943,8 @@ pub(crate) use book_export::BOOK_EXPORT_SUCCESS_NOTICE;
 #[cfg(test)]
 mod book_export_stage3b_tests;
 #[cfg(test)]
+mod book_origin1345_admission_tests;
+#[cfg(test)]
 mod book_partial_append_tests;
 pub(crate) mod book_shelf;
 #[cfg(test)]
@@ -62415,13 +62417,28 @@ impl App {
             self.show_feedback_warning("製本処理中です".into());
             return false;
         }
+        if self.book_append_rename_reflection_pending(&scope.root) {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return false;
+        }
         if !self.admit_book_append_followup_mutation() {
             return false;
         }
         self.book_append_operation_sequence =
             self.book_append_operation_sequence.wrapping_add(1).max(1);
         let root = scope.root.clone();
+        let mut seen = std::collections::HashSet::new();
+        let copy_source_books = sources
+            .iter()
+            .filter_map(|page| match &page.origin {
+                crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path) => path.parent(),
+                _ => None,
+            })
+            .filter(|folder| seen.insert(crate::path_key::normalize_keep_drive(folder)))
+            .map(Path::to_path_buf)
+            .collect();
         let intent = crate::books::BookOpIntent::Append {
+            copy_source_books,
             origin: crate::books::BookAppendOrigin::User,
             operation_id: self.book_append_operation_sequence,
             source_context: self.projected_viewer_context_id(),

@@ -66354,13 +66354,17 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
+        let scope = self.shelf_scope();
+        if self.book_append_rename_reflection_pending(&scope.root) {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return;
+        }
         let indices = self.grid_selection_indices();
         if indices.is_empty() {
             self.show_feedback_warning("追加する画像・動画・ページを選択してください".to_string());
             return;
         }
 
-        let scope = self.shelf_scope();
         let target_folder = crate::books::book_folder(&scope.root, &book_name);
         let mut sources = Vec::new();
         let mut errors = Vec::new();

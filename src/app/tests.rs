@@ -48063,6 +48063,8 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            source_path: app.tmp.path().join("before.jpg"),
+            destination_path: app.tmp.path().join("after.jpg"),
             rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
         });
@@ -48117,6 +48119,8 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            source_path: app.tmp.path().join("old-folder"),
+            destination_path: app.tmp.path().join("new-folder"),
             rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
         });
@@ -48149,6 +48153,8 @@ mod favorite_adjustment_defaults_tests {
         ] {
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                source_path: app.tmp.path().join("cancelled"),
+                destination_path: app.tmp.path().join("cancelled-new"),
                 rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
@@ -48191,6 +48197,8 @@ mod favorite_adjustment_defaults_tests {
             let mut app = setup_app();
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                source_path: app.tmp.path().join("before.jpg"),
+                destination_path: app.tmp.path().join("after.jpg"),
                 rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });

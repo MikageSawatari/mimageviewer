@@ -40,6 +40,8 @@ fn assert_migration_admission(reopen: bool) {
         match stage {
             "renaming" => {
                 app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                    source_path: old.clone(),
+                    destination_path: source.clone(),
                     rx: rename_rx.into(),
                     collection_scope:
                         crate::collection_store::CollectionSourceMigrationScope::Exact,

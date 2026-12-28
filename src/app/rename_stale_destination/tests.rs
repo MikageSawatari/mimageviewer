@@ -307,6 +307,8 @@ fn rename_media_only_destination_through_ui(stale: StaleMediaValue) {
         .start_stale_destination_parking(&ctx, None, source.clone(), "destination.mp4".to_owned())
         .unwrap();
     env.rename_pending = Some(RenamePending {
+        source_path: parking.target.clone(),
+        destination_path: parking.destination.clone(),
         rx: RenamePhase::Parking(parking),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
     });
@@ -522,6 +524,8 @@ fn parking_pending(
         .into_owned();
     (
         RenamePending {
+            source_path: target.clone(),
+            destination_path: destination.clone(),
             rx: RenamePhase::Parking(ParkingPending {
                 rx,
                 owner: None,
@@ -631,6 +635,8 @@ fn rename1227_list_switch_retains_only_pending_parent_sidecars_in_both_phases() 
         if phase == 0 {
             let (_shell_tx, shell_rx) = mpsc::channel();
             env.rename_pending = Some(RenamePending {
+                source_path: parent.join("source.jpg"),
+                destination_path: parent.join("destination.jpg"),
                 rx: RenamePhase::Shell {
                     rx: shell_rx,
                     parents: vec![parent.clone()],
