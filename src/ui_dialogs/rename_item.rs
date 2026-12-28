@@ -205,16 +205,16 @@ impl App {
         self.rename_pending = Some(RenamePending {
             source_path: target.clone(),
             destination_path: target.with_file_name(&name),
-            rx: match if target_is_file {
-                self.start_stale_destination_parking(ctx, owner, target, name)
-            } else {
-                self.start_folder_origin_cleanup(ctx, owner, target, name)
-            } {
-                Ok(pending) => RenamePhase::Parking(pending),
-                Err(message) => {
-                    self.report_rename_worker_warning(&message);
-                    return;
+            rx: if target_is_file {
+                match self.start_stale_destination_parking(ctx, owner, target, name) {
+                    Ok(pending) => RenamePhase::Parking(pending),
+                    Err(message) => {
+                        self.report_rename_worker_warning(&message);
+                        return;
+                    }
                 }
+            } else {
+                start_shell_rename(owner, target, name).into()
             },
             collection_scope,
         });
@@ -328,6 +328,7 @@ impl App {
                     pending.collection_scope,
                     outcome.converted_archive_rels,
                     true,
+                    outcome.origin_destination_was_absent,
                 );
                 let current_matches_parent = outcome.target.parent().is_some_and(|parent| {
                     self.current_folder

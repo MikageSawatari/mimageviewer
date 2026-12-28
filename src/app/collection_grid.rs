@@ -14921,6 +14921,7 @@ mod tests {
             crate::collection_store::CollectionSourceMigrationScope::Exact,
             Vec::new(),
             true,
+            false,
         );
         let admitted_job = app
             .rename_migration_queue

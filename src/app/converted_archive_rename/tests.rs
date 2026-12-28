@@ -40,6 +40,7 @@ fn adopt_rename(app: &mut App, old: &Path, new: &Path, tree: bool) {
         },
     });
     tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+        origin_destination_was_absent: false,
         target: old.to_owned(),
         new_path: new.to_owned(),
         operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),

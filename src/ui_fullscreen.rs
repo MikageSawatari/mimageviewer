@@ -66506,8 +66506,9 @@ impl App {
             return;
         }
         let page = self.clipboard_book_append_page();
-        self.start_book_append(ctx, vec![page]);
-        self.show_feedback_warning("クリップボードの画像を追加先の本へ追加中".to_string());
+        if self.start_book_append(ctx, vec![page]) {
+            self.show_feedback_warning("クリップボードの画像を追加先の本へ追加中".to_string());
+        }
     }
 
     fn clipboard_book_append_page(&self) -> crate::books::BookAppendPage {
@@ -66546,8 +66547,9 @@ impl App {
             }
         };
         let book_name = self.active_book_name();
-        self.start_book_append_to_named(ctx, book_name, vec![source], 0);
-        self.show_feedback_warning("追加先の本へ追加中".to_string());
+        if self.start_book_append_to_named(ctx, book_name, vec![source], 0) {
+            self.show_feedback_warning("追加先の本へ追加中".to_string());
+        }
     }
 
     pub(crate) fn add_current_video_frame_to_active_book(
@@ -66563,8 +66565,9 @@ impl App {
             self.show_feedback_warning("動画フレームを追加できません".to_string());
             return;
         };
-        self.start_book_append(ctx, vec![page]);
-        self.show_feedback_warning("動画フレームを追加先の本へ追加中".to_string());
+        if self.start_book_append(ctx, vec![page]) {
+            self.show_feedback_warning("動画フレームを追加先の本へ追加中".to_string());
+        }
     }
 
     fn video_frame_book_append_page(&self, fs_idx: usize) -> Option<crate::books::BookAppendPage> {
@@ -66615,7 +66618,14 @@ impl App {
             .unwrap_or_else(|| "page".to_string());
         // 同じ本への自己追加だけを拒否する。別本のページも後段編集があれば通常画像と
         // 同じ full composite 判定へ通す。
-        let origin = if let Some(book_folder) = self.compiled_book_page_folder(path) {
+        let origin = if let Some(book_folder) = target_book_folder
+            .parent()
+            .and_then(|root| {
+                path.parent()
+                    .filter(|folder| crate::books::is_direct_book_folder(root, folder))
+            })
+            .map(std::path::Path::to_path_buf)
+        {
             if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                 return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
             }
@@ -66961,10 +66971,20 @@ impl App {
             .get(idx)
             .cloned()
             .ok_or_else(|| "このアイテムは追加できません".to_string())?;
+        if matches!(&item, GridItem::Video(_)) && mode != BookAddMode::Grid {
+            return Err("動画は再生中のフレーム追加を使ってください".to_string());
+        }
         // K1: images and videos from a compiled book inherit the page's origin.
         let origin = match &item {
             GridItem::Image(path) | GridItem::Video(path) => {
-                if let Some(book_folder) = self.compiled_book_page_folder(path) {
+                if let Some(book_folder) = target_book_folder
+                    .parent()
+                    .and_then(|root| {
+                        path.parent()
+                            .filter(|folder| crate::books::is_direct_book_folder(root, folder))
+                    })
+                    .map(std::path::Path::to_path_buf)
+                {
                     if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                         return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
                     }
@@ -67006,9 +67026,6 @@ impl App {
             _ => return Err("このアイテムは本へ追加できません".to_string()),
         };
         if let GridItem::Video(path) = &item {
-            if mode != BookAddMode::Grid {
-                return Err("動画は再生中のフレーム追加を使ってください".to_string());
-            }
             return Ok(crate::books::BookAppendPage {
                 source: crate::books::BookPageSource::File {
                     src: path.clone(),
@@ -98915,6 +98932,110 @@ mod tests {
                 .windows(password.len())
                 .any(|window| window == password.as_bytes())
         );
+    }
+
+    fn origin1345_refusing_book_entry() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        app.settings.active_book_name = "target".into();
+        app.rename_migration_queue.push_back(
+            crate::rename_key_migration::PathMigrationJob::shell_rename(
+                root.join("old"),
+                root.join("new"),
+                true,
+            ),
+        );
+        app
+    }
+
+    #[test]
+    fn origin1345_clipboard_rejection_keeps_final_refusal_notice() {
+        let mut app = origin1345_refusing_book_entry();
+        app.add_clipboard_image_to_active_book(&egui::Context::default());
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "名前変更の反映中です。完了後にやり直してください"
+        );
+    }
+
+    #[test]
+    fn origin1345_fullscreen_image_rejection_keeps_final_refusal_notice() {
+        let mut app = origin1345_refusing_book_entry();
+        app.items = vec![GridItem::Image(app.tmp.path().join("source.jpg"))];
+        app.add_fullscreen_image_to_active_book(&egui::Context::default(), 0);
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "名前変更の反映中です。完了後にやり直してください"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn origin1345_video_frame_rejection_keeps_final_refusal_notice() {
+        let mut app = origin1345_refusing_book_entry();
+        let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(
+            app.tmp.path().join("source.mp4"),
+        );
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.add_current_video_frame_to_active_book(&egui::Context::default(), 0);
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "名前変更の反映中です。完了後にやり直してください"
+        );
+    }
+
+    #[test]
+    fn origin1345_grid_sources_use_destination_shelf_without_configured_book_root() {
+        use crate::book_page_origin::BookPageOrigin;
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = None;
+        let root = app.tmp.path().join("captured-shelf");
+        let target = root.join("target");
+        let other = root.join("other/0001.jpg");
+        let ctx = egui::Context::default();
+        for item in [
+            GridItem::Image(other.clone()),
+            GridItem::Video(other.clone()),
+        ] {
+            app.items = vec![item];
+            assert_eq!(
+                app.book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                    .unwrap()
+                    .origin,
+                BookPageOrigin::CopyFromBookPage(other.clone())
+            );
+        }
+        assert_eq!(
+            app.book_page_source_for_stack_member(&other, &target)
+                .unwrap()
+                .origin,
+            BookPageOrigin::CopyFromBookPage(other)
+        );
+        let same = target.join("0001.mp4");
+        app.items = vec![GridItem::Video(same)];
+        assert_eq!(
+            app.book_page_source_for_idx(&ctx, 0, BookAddMode::Fullscreen, &target)
+                .err()
+                .unwrap(),
+            "動画は再生中のフレーム追加を使ってください"
+        );
+        assert_eq!(
+            app.book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                .err()
+                .unwrap(),
+            BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT
+        );
+        assert!(app.settings.book_root.is_none());
     }
 
     #[test]

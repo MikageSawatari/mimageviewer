@@ -58096,6 +58096,7 @@ impl App {
             scope,
             Vec::new(),
             false,
+            false,
         );
     }
 
@@ -58106,6 +58107,7 @@ impl App {
         scope: crate::collection_store::CollectionSourceMigrationScope,
         converted_archive_rels: Vec<PathBuf>,
         shell_memory_adopted: bool,
+        origin_destination_was_absent: bool,
     ) {
         self.ensure_rename_migration_journal_loaded();
         let mut job = crate::rename_key_migration::PathMigrationJob::shell_rename(
@@ -58115,6 +58117,7 @@ impl App {
         );
         job.converted_archive_rels = converted_archive_rels;
         job.shell_memory_adopted = shell_memory_adopted;
+        job.origin_destination_was_absent = origin_destination_was_absent;
         job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
@@ -58252,6 +58255,7 @@ impl App {
             let worker_new = new_path;
             let worker_tree = job.mappings[0].tree;
             let worker_rels = job.converted_archive_rels.clone();
+            let worker_origin_destination_was_absent = job.origin_destination_was_absent;
             #[cfg(test)]
             let test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
             match std::thread::Builder::new()
@@ -58261,12 +58265,13 @@ impl App {
                     let _test_epoch_scope =
                         test_epoch_scope.map(crate::page_edit_write_epoch::TestEpochScope::enter);
                     let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        crate::rename_key_migration::run_at_with_converted_archives(
+                        crate::rename_key_migration::run_at_with_origin_destination(
                             &data_dir,
                             &worker_old,
                             &worker_new,
                             worker_tree,
                             &worker_rels,
+                            worker_origin_destination_was_absent,
                         )
                     }))
                     .unwrap_or_else(|_| {
@@ -62375,9 +62380,9 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         sources: Vec<crate::books::BookAppendPage>,
-    ) {
+    ) -> bool {
         let book_name = self.active_book_name();
-        self.start_book_append_to_named(ctx, book_name, sources, 0);
+        self.start_book_append_to_named(ctx, book_name, sources, 0)
     }
 
     /// `start_book_append` の本名指定版 (ツールバーのピン留め本へ追加する用)。
@@ -62387,7 +62392,7 @@ impl App {
         book_name: String,
         sources: Vec<crate::books::BookAppendPage>,
         skipped_containers: usize,
-    ) {
+    ) -> bool {
         let scope = self.shelf_scope();
         self.start_book_append_to_named_with_scope(
             ctx,
@@ -62395,7 +62400,7 @@ impl App {
             book_name,
             sources,
             skipped_containers,
-        );
+        )
     }
 
     pub(crate) fn start_book_append_to_named_with_scope(

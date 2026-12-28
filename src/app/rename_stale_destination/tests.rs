@@ -3,141 +3,6 @@ use crate::app::tests::phase_c_support::setup_app;
 use crate::ui_dialogs::rename_item::RenamePending;
 
 #[test]
-fn book_origin1345_folder_cleanup_checks_all_pending_generic_sources() {
-    // setup_app owns the process-wide data-dir lock and a disposable override.
-    let mut env = setup_app();
-    let destination = Path::new("C:/books/A");
-    for state in 0..4 {
-        for generic_pending in [true, false] {
-            for (source, overlaps) in [
-                ("c:\\BOOKS\\a", true),
-                ("C:/books", true),
-                ("C:/books/A/001.jpg", true),
-                ("C:/books/Aardvark", false),
-                ("C:/elsewhere/A", false),
-                ("D:/books/A", false),
-            ] {
-                env.rename_migration_queue.clear();
-                env.rename_migration_boot_retry.clear();
-                env.rename_migration_in_flight = None;
-                let mut job = rename_key_migration::PathMigrationJob::shell_rename(
-                    PathBuf::from("C:/unrelated/source"),
-                    destination.to_path_buf(),
-                    true,
-                );
-                job.generic_pending = generic_pending;
-                // The protected source need not be the first mapping; a pending
-                // destination alone must never suppress stale cleanup.
-                job.mappings
-                    .push(rename_key_migration::PathMigrationMapping {
-                        old_path: PathBuf::from(source),
-                        new_path: PathBuf::from("C:/elsewhere/next"),
-                        tree: true,
-                    });
-                match state {
-                    0 => env.rename_migration_queue.push_back(job),
-                    1 => {
-                        let (_tx, rx) = mpsc::channel();
-                        env.rename_migration_in_flight =
-                            Some(RenameMigrationInFlight::Generic { job, rx });
-                    }
-                    2 => env.rename_migration_boot_retry.push(job),
-                    _ => {
-                        let (_tx, rx) = crossbeam_channel::unbounded();
-                        env.rename_migration_in_flight =
-                            Some(RenameMigrationInFlight::Collection { job, rx });
-                    }
-                }
-                assert_eq!(
-                    env.folder_origin_cleanup_has_pending_source(destination),
-                    generic_pending && overlaps,
-                    "state={state}, generic_pending={generic_pending}, source={source}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn book_origin1345_folder_cleanup_finishes_before_shell_starts() {
-    use crate::ui_dialogs::rename_item::RENAME_SHELL_STARTER;
-
-    struct ResetShell;
-    impl Drop for ResetShell {
-        fn drop(&mut self) {
-            RENAME_SHELL_STARTER.with(|hook| *hook.borrow_mut() = None);
-        }
-    }
-
-    let mut env = setup_app();
-    let source = env.tmp.path().join("B");
-    let destination = env.tmp.path().join("A");
-    std::fs::create_dir(&source).unwrap();
-    let database = env.tmp.path().join("book_page_origin.db");
-    let conn = rusqlite::Connection::open(&database).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE book_page_origins (
-            page_key TEXT PRIMARY KEY, container TEXT NOT NULL,
-            kind TEXT NOT NULL, page TEXT
-        );",
-    )
-    .unwrap();
-    let stale_key = crate::adjustment_db::normalize_path(&destination.join("001.jpg"));
-    let source_key = crate::adjustment_db::normalize_path(&source.join("001.jpg"));
-    for (key, origin) in [(&stale_key, "old-A.jpg"), (&source_key, "B.jpg")] {
-        conn.execute(
-            "INSERT INTO book_page_origins VALUES (?1, ?2, 'file', NULL)",
-            rusqlite::params![key, origin],
-        )
-        .unwrap();
-    }
-    drop(conn);
-    let started = std::rc::Rc::new(std::cell::Cell::new(false));
-    let shell_started = started.clone();
-    RENAME_SHELL_STARTER.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |_, _, _| {
-            let conn = rusqlite::Connection::open(&database).unwrap();
-            let rows = conn
-                .prepare("SELECT page_key, container FROM book_page_origins ORDER BY page_key")
-                .unwrap()
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .unwrap()
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .unwrap();
-            assert_eq!(rows, vec![(source_key.clone(), "B.jpg".to_owned())]);
-            shell_started.set(true);
-            let (_tx, rx) = mpsc::channel();
-            rx
-        }));
-    });
-    let _reset = ResetShell;
-    env.rename_migration_journal_admission = super::super::RenameMigrationJournalAdmission::Durable;
-    let ctx = eframe::egui::Context::default();
-    env.start_rename_item_after_confirmation(&ctx, None, source, "A".to_owned(), false);
-    assert!(!started.get());
-    assert!(matches!(
-        env.rename_pending.as_ref().map(|pending| &pending.rx),
-        Some(RenamePhase::Parking(_))
-    ));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while !started.get() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "cleanup did not finish"
-        );
-        env.poll_rename_pending(&ctx);
-        std::thread::yield_now();
-    }
-    assert!(matches!(
-        env.rename_pending.as_ref().map(|pending| &pending.rx),
-        Some(RenamePhase::Shell { .. })
-    ));
-    env.rename_pending = None;
-}
-
-#[test]
 fn rename1227_file_resume_family_preserves_old_directory_children() {
     let root = Path::new("C:/books/a.zip");
     for key in ["D:/books/a.zip", "D:/books/a.zip::page.jpg"] {
@@ -287,6 +152,7 @@ fn rename_media_only_destination_through_ui(stale: StaleMediaValue) {
             std::fs::rename(&target, &new_path).unwrap();
             let (tx, rx) = mpsc::channel();
             tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                origin_destination_was_absent: false,
                 target,
                 new_path,
                 operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(

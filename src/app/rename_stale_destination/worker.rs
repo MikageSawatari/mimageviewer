@@ -3,60 +3,6 @@ use crate::sidecar::{SidecarFile, SidecarImportLoad};
 use eframe::egui;
 
 impl App {
-    /// Folder F2 only clears stale page origins; all other metadata keeps its
-    /// existing folder-rename behavior. Reuse the pre-Shell worker ownership.
-    pub(crate) fn start_folder_origin_cleanup(
-        &self,
-        ctx: &egui::Context,
-        owner: Option<isize>,
-        target: PathBuf,
-        name: String,
-    ) -> Result<ParkingPending, String> {
-        let destination = target.with_file_name(&name);
-        let skip_cleanup = self.folder_origin_cleanup_has_pending_source(&destination);
-        let (tx, rx) = mpsc::channel();
-        let worker_target = target.clone();
-        let worker_destination = destination.clone();
-        let ctx = ctx.clone();
-        std::thread::Builder::new()
-            .name("rename-folder-origin-cleanup".into())
-            .spawn(move || {
-                if let Err(error) = crate::book_page_origin::clear_stale_folder_destination(
-                    &worker_target,
-                    &worker_destination,
-                    skip_cleanup,
-                ) {
-                    crate::logger::log(format!("[RENAME-ORIGIN] {error}"));
-                }
-                let _ = tx.send(ParkingResult {
-                    report: StaleDestinationReport {
-                        migration: rename_key_migration::RenameMigrationReport {
-                            rows: 0,
-                            errors: Vec::new(),
-                            converted_cache_pairs: Vec::new(),
-                            store_mutations: Default::default(),
-                            panicked: false,
-                        },
-                        scope: StaleDestinationScope::None,
-                        parked_path: PathBuf::new(),
-                        cache_pairs: Vec::new(),
-                    },
-                    sidecars: Vec::new(),
-                    sidecar_pairs: Vec::new(),
-                });
-                ctx.request_repaint();
-            })
-            .map_err(|error| format!("変更先の情報を確認する処理を開始できません: {error}"))?;
-        Ok(ParkingPending {
-            rx,
-            owner,
-            target,
-            destination,
-            name,
-            parents: Vec::new(),
-        })
-    }
-
     pub(crate) fn start_stale_destination_parking(
         &self,
         ctx: &egui::Context,

@@ -48075,6 +48075,7 @@ mod favorite_adjustment_defaults_tests {
         app.rename_target = None;
         app.rename_target_is_file = false;
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            origin_destination_was_absent: false,
             converted_archive_rels: Vec::new(),
             converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("before.jpg"),
@@ -48126,6 +48127,7 @@ mod favorite_adjustment_defaults_tests {
         });
         app.rename_target_is_file = true; // The dialog field must not override captured scope.
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            origin_destination_was_absent: false,
             converted_archive_rels: Vec::new(),
             converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("old-folder"),
@@ -48139,6 +48141,7 @@ mod favorite_adjustment_defaults_tests {
 
         for result in [
             Ok(crate::shell_file_ops::ShellRenameOutcome {
+                origin_destination_was_absent: false,
                 converted_archive_rels: Vec::new(),
                 converted_archive_enumeration_incomplete: false,
                 target: app.tmp.path().join("cancelled"),
@@ -48203,6 +48206,7 @@ mod favorite_adjustment_defaults_tests {
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
             tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                origin_destination_was_absent: false,
                 converted_archive_rels: Vec::new(),
                 converted_archive_enumeration_incomplete: false,
                 target: app.tmp.path().join("before.jpg"),

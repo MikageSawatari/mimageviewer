@@ -23,6 +23,7 @@ fn adopt_shell_success(app: &mut App, old: &Path, new: &Path) {
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
     });
     tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+        origin_destination_was_absent: false,
         target: old.to_path_buf(),
         new_path: new.to_path_buf(),
         operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),

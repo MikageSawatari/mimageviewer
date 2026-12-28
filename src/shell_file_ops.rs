@@ -940,6 +940,7 @@ fn run_transfer_items(
 
 #[derive(Debug, Clone)]
 pub struct ShellRenameOutcome {
+    pub origin_destination_was_absent: bool,
     pub target: PathBuf,
     pub new_path: PathBuf,
     pub operation: ShellTransferOutcome,
@@ -992,6 +993,12 @@ fn spawn_rename_item(
         let _ = tx_on_spawn_error.send(Err(format!("名前変更 worker を開始できません: {e}")));
     }
     rx
+}
+
+#[cfg(any(windows, test))]
+fn rename_destination_was_absent(destination: &std::path::Path) -> bool {
+    matches!(std::fs::symlink_metadata(destination),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 #[cfg(windows)]
@@ -1082,14 +1089,15 @@ fn run_rename_item(hwnd: isize, target: PathBuf, new_name: String) -> ShellRenam
         }
     };
     let fence = crate::mutation_fence::begin(&folders);
-    let operation = perform_and_query(&op, &items, log.prefix);
-    drop(fence);
-    log.finish(&operation, &items);
-
     let new_path = target
         .parent()
         .map(|parent| parent.join(&new_name))
         .unwrap_or_else(|| PathBuf::from(&new_name));
+    let origin_destination_was_absent = rename_destination_was_absent(&new_path);
+    let operation = perform_and_query(&op, &items, log.prefix);
+    drop(fence);
+    log.finish(&operation, &items);
+
     if operation.classification() == ShellOperationClassification::Completed {
         let new_path_exists = new_path.try_exists().map_err(|e| {
             format!(
@@ -1127,6 +1135,7 @@ fn run_rename_item(hwnd: isize, target: PathBuf, new_name: String) -> ShellRenam
     };
     enumeration.incomplete |= classification_failed;
     Ok(ShellRenameOutcome {
+        origin_destination_was_absent,
         target,
         new_path,
         operation,
@@ -1159,6 +1168,23 @@ fn wide_null_str(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod transfer_tests {
+    #[test]
+    fn origin1345_shell_worker_destination_absence_requires_not_found() {
+        let guard = crate::data_dir::TestDataDirGuard::new();
+        let root = guard.path();
+        let destination = root.join("destination");
+        assert!(super::rename_destination_was_absent(&destination));
+        std::fs::write(&destination, b"existing").unwrap();
+        assert!(!super::rename_destination_was_absent(&destination));
+        std::fs::remove_file(&destination).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        assert!(!super::rename_destination_was_absent(&destination));
+        assert!(!super::rename_destination_was_absent(
+            &root.join("invalid\0name")
+        ));
+        assert!(destination.is_dir());
+    }
+
     use super::*;
 
     #[test]

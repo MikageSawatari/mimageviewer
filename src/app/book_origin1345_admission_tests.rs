@@ -284,3 +284,85 @@ fn origin1345_append_captures_only_deduplicated_copy_source_books() {
         .unwrap()
         .unwrap();
 }
+
+#[test]
+fn origin1345_root_and_trailing_separators_cover_both_admission_guards_in_every_state() {
+    let mut app = setup_app_for_test();
+    app.settings.book_root = Some(app.tmp.path().join("books"));
+    for (root, changed, append_blocked, rename_blocked) in [
+        (r"D:\", r"D:\", true, true),
+        (r"D:\", r"D:\A", true, true),
+        (r"D:\", r"D:\A\page.jpg", true, false),
+        (r"D:\", r"D:A", false, false),
+        (r"D:\", r"E:\A", false, false),
+        ("D:/books/", "D:/books/", true, true),
+        ("D:/books/", "D:/books/A/", true, true),
+        ("D:/books/", "D:/books/AB", true, false),
+        ("D:/books/", "D:/books2/A", false, false),
+        ("D:/books/", "E:/books/A", false, false),
+        (r"\\server\share\", r"\\SERVER\SHARE\", true, true),
+        (r"\\server\share\", r"\\server\share\A", true, true),
+        (
+            r"\\server\share\",
+            r"\\server\share\A\page.jpg",
+            true,
+            false,
+        ),
+        (r"\\server\share\", r"\\server\share2\A", false, false),
+        (r"\\server\share\", r"\\other\share\A", false, false),
+    ] {
+        let root = PathBuf::from(root);
+        let changed = PathBuf::from(changed);
+        let outside = PathBuf::from("Z:/unrelated");
+        let (_tx, rx) = mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            shelf_scope: None,
+            intent: BookOpIntent::Append {
+                origin: crate::books::BookAppendOrigin::User,
+                operation_id: 1345,
+                source_context: app.projected_viewer_context_id(),
+                accepted_revision: app.book_append_undo_revision,
+                target_folder: root.join("A"),
+                copy_source_books: Vec::new(),
+                skipped_containers: 0,
+                observations: Default::default(),
+            },
+        });
+        assert_eq!(
+            app.book_append_blocks_folder_rename(&changed, false),
+            rename_blocked,
+            "root={}, changed={}",
+            root.display(),
+            changed.display()
+        );
+        assert!(!app.book_append_blocks_folder_rename(&changed, true));
+        app.book_op_pending = None;
+        for state in 0..6 {
+            for destination_only in [false, true] {
+                let (old, new) = if destination_only {
+                    (outside.clone(), changed.clone())
+                } else {
+                    (changed.clone(), outside.clone())
+                };
+                set_migration(&mut app, state, old.clone(), new.clone(), true);
+                assert_eq!(
+                    app.book_append_rename_reflection_pending(&root),
+                    append_blocked,
+                    "state={state}, root={}, changed={}",
+                    root.display(),
+                    changed.display()
+                );
+                if append_blocked {
+                    let mut scope = app.shelf_scope();
+                    scope.root = root.clone();
+                    assert_refused(&mut app, scope);
+                }
+                if state < 4 {
+                    set_migration(&mut app, state, old, new, false);
+                    assert!(!app.book_append_rename_reflection_pending(&root));
+                }
+            }
+        }
+    }
+}

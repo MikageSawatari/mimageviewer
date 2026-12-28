@@ -179,40 +179,6 @@ impl OriginWriter {
         transaction.commit().map_err(|e| e.to_string())
     }
 }
-pub(crate) fn clear_stale_folder_destination(
-    source: &Path,
-    destination: &Path,
-    skip_cleanup: bool,
-) -> Result<(), String> {
-    if skip_cleanup
-        || crate::adjustment_db::normalize_path(source)
-            == crate::adjustment_db::normalize_path(destination)
-    {
-        return Ok(());
-    }
-    match std::fs::symlink_metadata(destination) {
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    let Some(conn) = connect(&crate::data_dir::get(), false, true)? else {
-        return Ok(());
-    };
-    if !has_table(&conn)? {
-        return Ok(());
-    }
-    let prefix = format!(
-        "{}/",
-        crate::adjustment_db::normalize_path(destination).trim_end_matches('/')
-    );
-    conn.execute(
-        "DELETE FROM book_page_origins WHERE substr(page_key,1,length(?1))=?1",
-        [prefix],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 #[cfg(test)]
 #[path = "book_page_origin_tests.rs"]
 mod tests;

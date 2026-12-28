@@ -31,6 +31,8 @@ fn source_covers_destination(source: &Path, destination: &Path) -> bool {
             .is_some_and(|tail| tail.starts_with('/') || tail.starts_with("::"))
 }
 pub(crate) fn origin_path_covers(parent: &str, child: &str) -> bool {
+    let parent = parent.trim_end_matches('/');
+    let child = child.trim_end_matches('/');
     parent == child
         || child
             .strip_prefix(parent)
@@ -38,28 +40,6 @@ pub(crate) fn origin_path_covers(parent: &str, child: &str) -> bool {
 }
 
 impl App {
-    /// Only generic migrations still own origin rows. Read the UI-owned jobs,
-    /// never the journal or filesystem, before dispatching folder cleanup.
-    pub(crate) fn folder_origin_cleanup_has_pending_source(&self, destination: &Path) -> bool {
-        let in_flight = match &self.rename_migration_in_flight {
-            Some(RenameMigrationInFlight::Generic { job, .. })
-            | Some(RenameMigrationInFlight::Collection { job, .. }) => Some(job),
-            None => None,
-        };
-        let destination = crate::path_key::normalize_keep_drive(destination);
-        self.rename_migration_queue
-            .iter()
-            .chain(self.rename_migration_boot_retry.iter())
-            .chain(in_flight)
-            .filter(|job| job.generic_pending)
-            .flat_map(|job| &job.mappings)
-            .any(|mapping| {
-                let source = crate::path_key::normalize_keep_drive(&mapping.old_path);
-                origin_path_covers(&source, &destination)
-                    || origin_path_covers(&destination, &source)
-            })
-    }
-
     pub(crate) fn book_append_blocks_folder_rename(
         &self,
         target: &Path,
