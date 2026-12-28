@@ -2380,3 +2380,245 @@ fn folder1246_book_manager_entry_parks_the_old_book_before_renaming() {
         );
     }
 }
+
+#[test]
+fn rename1381_book_manager_entry_adopts_cache_and_keeps_root_services() {
+    use crate::book_composition::{
+        BookComposition, BookCompositionService, CompositionPageRef, PageDomain, ReadingDirection,
+    };
+    use crate::book_scope::BookScopeKey;
+    use crate::spread_shift::{ShiftOperation, SpreadShiftPageRef, SpreadShiftService};
+    use crate::undo_stack::{TagChange, UndoEntry};
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let books = data.join("books");
+    let old = books.join("Old");
+    let new = books.join("New");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("p.jpg"), b"page").unwrap();
+    std::fs::write(old.join("book.rar"), b"rar fixture").unwrap();
+    let cache = |root: &Path| {
+        crate::archive_cache::cache_zip_path_for_data_dir(&data, &root.join("book.rar"))
+    };
+    let old_cache = cache(&old);
+    let new_cache = cache(&new);
+    let old_key = crate::adjustment_db::zip_entry_key(&old_cache, "p.jpg");
+    let new_key = crate::adjustment_db::zip_entry_key(&new_cache, "p.jpg");
+    env.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(
+            &old_key,
+            &crate::adjustment::AdjustParams {
+                brightness: 23.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    env.adjusted_page_keys.insert(old_key.clone());
+    env.rating_session_writes.insert(
+        old_key.clone(),
+        crate::app::RatingSessionWrite {
+            generation: 1,
+            stars: 4,
+            explicit_user: true,
+        },
+    );
+    env.meta_undo.push(UndoEntry::Tag {
+        changes: vec![TagChange {
+            path: PathBuf::from(&old_key),
+            tag_sidecar: None,
+            before: vec![],
+            after: vec!["#tag".into()],
+        }],
+        summary: "tag".into(),
+    });
+    let (shift, shift_owner) = SpreadShiftService::spawn_at(data.clone(), None).unwrap();
+    let (composition, composition_owner) =
+        BookCompositionService::spawn_at(data.clone(), None).unwrap();
+    let root_domain = PageDomain::ImageFolder;
+    let cache_domain = PageDomain::ArchiveLevel {
+        prefix: String::new(),
+    };
+    let root_ref = CompositionPageRef::RelativePath {
+        path: "p.jpg".into(),
+    };
+    let cache_ref = CompositionPageRef::ArchiveEntry {
+        entry_name: "p.jpg".into(),
+    };
+    let root_anchor = SpreadShiftPageRef::RelativePath("p.jpg".into());
+    let cache_anchor = SpreadShiftPageRef::ArchiveEntry("p.jpg".into());
+    let timeout = std::time::Duration::from_secs(10);
+    for (path, domain, page, anchor) in [
+        (&old, &root_domain, &root_ref, &root_anchor),
+        (&old_cache, &cache_domain, &cache_ref, &cache_anchor),
+    ] {
+        let scope = BookScopeKey::folder(path).unwrap();
+        let reply = composition
+            .save(
+                scope.clone(),
+                domain.clone(),
+                BookComposition::new(ReadingDirection::Rtl, vec![page.clone()]),
+            )
+            .recv_timeout(timeout)
+            .unwrap();
+        assert!(reply.status.is_ok(), "{:?}", reply.status);
+        let sequence = shift
+            .set_shift(
+                scope.clone(),
+                anchor.clone(),
+                ShiftOperation {
+                    context_id: crate::app::ViewerContextId::for_test(1),
+                    items_generation: 1,
+                    operation_sequence: 1,
+                },
+            )
+            .unwrap();
+        let reply = shift
+            .read_after(scope, sequence)
+            .recv_timeout(timeout)
+            .unwrap();
+        assert_eq!(reply.row, Some(anchor.clone()));
+    }
+    env.spread_shift_service = Some(shift.clone());
+    env.book_composition_service = Some(composition.clone());
+    let bookmarks_path = data.join("book_bookmarks.db");
+    crate::book_bookmarks::ensure_schema_at(&bookmarks_path).unwrap();
+    let bookmarks = rusqlite::Connection::open(&bookmarks_path).unwrap();
+    for (path, kind, page_kind, title) in [
+        (&old, "compiled_book", "relative_path", "root"),
+        (&old_cache, "zip", "archive_entry", "cache"),
+    ] {
+        bookmarks.execute("INSERT INTO book_bookmarks(container_key,container_path,container_kind,page_kind,page_value,page_key,page_index_hint,created_at_ms,title) VALUES (?1,?2,?3,?4,'p.jpg','p.jpg',0,1,?5)", rusqlite::params![crate::book_bookmarks::container_key(path),path.to_string_lossy(),kind,page_kind,title]).unwrap();
+    }
+    let history_db =
+        crate::reading_history_db::ReadingHistoryDb::open_at(data.join("reading_history.db"))
+            .unwrap();
+    history_db
+        .upsert(
+            crate::reading_history_db::ReadingHistoryEntry::new(
+                old_cache.clone(),
+                crate::reading_history_db::ReadingHistoryKind::Zip,
+                None,
+                "cache-history".into(),
+                Some(1),
+                Some(2),
+            ),
+            100,
+        )
+        .unwrap();
+    let ctx = eframe::egui::Context::default();
+    env.start_book_rename(&ctx, "Old".into(), "New".into());
+    assert!(env.book_structural_op.is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while env.book_structural_op.is_some() || !env.book_bookmark_pending_requests.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "rename or bookmark adoption stalled"
+        );
+        env.poll_book_bookmarks();
+        env.poll_book_structural_op(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(new.join("book.rar").is_file() && !old.exists());
+    let adjustment = env.adjustment_db.as_ref().unwrap();
+    assert!(adjustment.get_page_params(&old_key).is_none());
+    assert_eq!(
+        adjustment.get_page_params(&new_key).unwrap().brightness,
+        23.0
+    );
+    assert!(!env.adjusted_page_keys.contains(&old_key));
+    assert!(env.adjusted_page_keys.contains(&new_key));
+    assert!(!env.rating_session_writes.contains_key(&old_key));
+    assert!(env.rating_session_writes.contains_key(&new_key));
+    let Some(UndoEntry::Tag { changes, .. }) = env.meta_undo.peek_undo() else {
+        panic!("undo")
+    };
+    assert_eq!(
+        crate::adjustment_db::normalize_path(&changes[0].path),
+        new_key
+    );
+    // FIFO reads fence both service-owned root updates before inspecting SQLite.
+    for (path, domain, page, anchor) in [
+        (&new, &root_domain, &root_ref, &root_anchor),
+        (&new_cache, &cache_domain, &cache_ref, &cache_anchor),
+    ] {
+        let scope = BookScopeKey::folder(path).unwrap();
+        let reply = composition
+            .prepare(scope.clone(), domain.clone())
+            .recv_timeout(timeout)
+            .unwrap();
+        let _ = reply.status.unwrap().unwrap();
+        let reply = shift
+            .read_after(scope, shift.watermarks().admitted)
+            .recv_timeout(timeout)
+            .unwrap();
+        assert_eq!(reply.row, Some(anchor.clone()));
+        let key = crate::path_key::normalize_keep_drive(path);
+        let comps = rusqlite::Connection::open(data.join("book_composition.db")).unwrap();
+        let rows = crate::book_composition::store::load_rows(&comps).unwrap();
+        assert_eq!(rows[&key].composition.page_order, vec![page.clone()]);
+        let shifts = rusqlite::Connection::open(data.join("spread_shift.db")).unwrap();
+        let wire: String = shifts
+            .query_row(
+                "SELECT anchor_ref FROM spread_shifts WHERE path=?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<SpreadShiftPageRef>(&wire).unwrap(),
+            *anchor
+        );
+        let title: String = bookmarks
+            .query_row(
+                "SELECT title FROM book_bookmarks WHERE container_key=?1 AND page_value='p.jpg'",
+                [&key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, if path == &new { "root" } else { "cache" });
+    }
+    let history = rusqlite::Connection::open(data.join("reading_history.db")).unwrap();
+    let stored: String = history
+        .query_row(
+            "SELECT path FROM reading_history WHERE key=?1",
+            [crate::path_key::normalize_keep_drive(&new_cache)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(PathBuf::from(stored), new_cache);
+    for path in [&old, &old_cache] {
+        let key = crate::path_key::normalize_keep_drive(path);
+        let comps = rusqlite::Connection::open(data.join("book_composition.db")).unwrap();
+        assert!(
+            !crate::book_composition::store::load_rows(&comps)
+                .unwrap()
+                .contains_key(&key)
+        );
+        let shifts = rusqlite::Connection::open(data.join("spread_shift.db")).unwrap();
+        assert_eq!(
+            shifts
+                .query_row(
+                    "SELECT COUNT(*) FROM spread_shifts WHERE path=?1",
+                    [&key],
+                    |r| r.get::<_, usize>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            bookmarks
+                .query_row(
+                    "SELECT COUNT(*) FROM book_bookmarks WHERE container_key=?1",
+                    [&key],
+                    |r| r.get::<_, usize>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+    composition_owner.shutdown_and_join();
+    shift_owner.shutdown_and_join();
+}

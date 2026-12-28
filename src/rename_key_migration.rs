@@ -3172,8 +3172,6 @@ fn run_migration_at(
             return report;
         }
     };
-    let file_only = parking.is_some_and(|(_, range)| range.file_only());
-    let parking_scope = parking.map(|(scope, _)| scope);
     let pairs = std::iter::once((old_path.to_path_buf(), new_path.to_path_buf()))
         .chain(cache_pairs.iter().cloned())
         .collect::<Vec<_>>();
@@ -3185,6 +3183,34 @@ fn run_migration_at(
         migrate_sidecar_file(old_path, new_path, &mut report);
         migrate_pdf_password(old_path, new_path, &mut report);
     }
+    migrate_rename_pairs(
+        data_dir,
+        &pairs,
+        1,
+        &resume_source_mappings(&pairs),
+        parking,
+        origin_destination_was_absent,
+        &maintenance,
+        &mut report,
+    );
+    report
+}
+
+/// Both rename owners use the same DestinationWins store pass. The logical
+/// pair (when present) precedes the cache pairs; a book rename passes only
+/// cache pairs here, leaving its logical stores to their usual owners.
+fn migrate_rename_pairs(
+    data_dir: &Path,
+    pairs: &[(PathBuf, PathBuf)],
+    first_cache_index: usize,
+    identity_mappings: &[(String, String)],
+    parking: Option<(StaleDestinationScope, StaleDestinationRange)>,
+    origin_destination_was_absent: bool,
+    maintenance: &StoreMaintenanceLease,
+    report: &mut RenameMigrationReport,
+) {
+    let file_only = parking.is_some_and(|(_, range)| range.file_only());
+    let parking_scope = parking.map(|(scope, _)| scope);
     let page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
     let rating_write = crate::rating_db::RATING_WRITES.begin();
     let tag_write = crate::tags_db::TAG_WRITES.begin();
@@ -3202,10 +3228,12 @@ fn run_migration_at(
             migrate_resume_store(
                 data_dir,
                 descriptor,
-                &pairs,
+                pairs,
+                first_cache_index,
+                identity_mappings,
                 file_only,
                 parking_scope == Some(StaleDestinationScope::KeepDriveOnly),
-                &mut report,
+                report,
             );
             continue;
         }
@@ -3213,11 +3241,12 @@ fn run_migration_at(
         migrate_store(
             data_dir,
             descriptor,
-            &pairs,
+            pairs,
+            first_cache_index,
             parking.is_some(),
             file_only,
             origin_destination_was_absent,
-            &mut report,
+            report,
         );
         if descriptor.file == "spread_shift.db" && report.errors.len() != previous_errors {
             maintenance.maintenance.invalidate_unknown_failure();
@@ -3227,10 +3256,10 @@ fn run_migration_at(
     drop(tag_write);
     drop(page_edit_write);
     if parking_scope != Some(StaleDestinationScope::OriginsOnly) {
-        migrate_book_bookmarks(data_dir, &pairs, file_only, &mut report);
+        migrate_book_bookmarks(data_dir, pairs, first_cache_index, file_only, report);
         // Archive/document refs in these stores are container-relative and unchanged;
         // their container keys were already moved by their STORES descriptor above.
-        match crate::book_composition::migrate_page_paths_at(data_dir, &pairs) {
+        match crate::book_composition::migrate_page_paths_at(data_dir, pairs) {
             Ok(rows) => {
                 report.rows += rows;
                 report.store_mutations.book_composition_changed |= rows > 0;
@@ -3240,9 +3269,9 @@ fn run_migration_at(
                 .push(format!("book_composition pages: {error}")),
         }
         match if file_only {
-            crate::spread_shift::migrate_file_page_paths_at(data_dir, &pairs)
+            crate::spread_shift::migrate_file_page_paths_at(data_dir, pairs)
         } else {
-            crate::spread_shift::migrate_page_paths_at(data_dir, &pairs)
+            crate::spread_shift::migrate_page_paths_at(data_dir, pairs)
         } {
             Ok(rows) => report.rows += rows,
             Err(error) => {
@@ -3250,11 +3279,10 @@ fn run_migration_at(
                 report.errors.push(format!("spread_shift: {error}"));
             }
         }
-        migrate_reading_history_pairs(data_dir, &pairs, &mut report);
+        migrate_reading_history_pairs(data_dir, pairs, first_cache_index, report);
     }
     report.converted_cache_pairs.sort();
     report.converted_cache_pairs.dedup();
-    report
 }
 
 /// Book workers call this after their filesystem commit, while all producers are quiescent.
@@ -3267,6 +3295,16 @@ pub(crate) fn migrate_book_paths_at(
     copies: &[(PathBuf, PathBuf)],
     guard: &StoreMaintenanceLease,
 ) -> RenameMigrationReport {
+    migrate_book_paths_with_cache_at(data_dir, moves, copies, &[], guard)
+}
+
+pub(crate) fn migrate_book_paths_with_cache_at(
+    data_dir: &Path,
+    moves: &[(PathBuf, PathBuf)],
+    copies: &[(PathBuf, PathBuf)],
+    cache_pairs: &[(PathBuf, PathBuf)],
+    guard: &StoreMaintenanceLease,
+) -> RenameMigrationReport {
     let mut report = RenameMigrationReport {
         rows: 0,
         errors: Vec::new(),
@@ -3274,7 +3312,7 @@ pub(crate) fn migrate_book_paths_at(
         store_mutations: StoreMutationEffects::default(),
         panicked: false,
     };
-    for (old, new) in moves.iter().chain(copies) {
+    for (old, new) in moves.iter().chain(copies).chain(cache_pairs) {
         guard.maintenance.invalidate_root_family(old);
         guard.maintenance.invalidate_root_family(new);
     }
@@ -3328,6 +3366,7 @@ pub(crate) fn migrate_book_paths_at(
                 &store_copies,
                 moves,
                 copies,
+                cache_pairs,
             )
         };
         match result {
@@ -3341,6 +3380,20 @@ pub(crate) fn migrate_book_paths_at(
                 descriptor.file, descriptor.table, descriptor.column
             )),
         }
+    }
+    if !cache_pairs.is_empty() {
+        let mut identity_mappings = resume_source_mappings(moves);
+        identity_mappings.extend(resume_source_mappings(cache_pairs));
+        migrate_rename_pairs(
+            data_dir,
+            cache_pairs,
+            0,
+            &identity_mappings,
+            None,
+            false,
+            guard,
+            &mut report,
+        );
     }
     report
 }
@@ -3466,24 +3519,26 @@ fn migrate_archive_resume_rows(
     columns: &[String],
     pairs: &[(PathBuf, PathBuf)],
     collision: PathMigrationCollision,
+    identity_mappings: &[(String, String)],
 ) -> rusqlite::Result<usize> {
-    migrate_archive_resume_rows_with_effects(tx, columns, pairs, collision, &mut BTreeSet::new())
-}
-
-fn migrate_archive_resume_rows_with_effects(
-    tx: &rusqlite::Transaction<'_>,
-    columns: &[String],
-    pairs: &[(PathBuf, PathBuf)],
-    collision: PathMigrationCollision,
-    changed_pairs: &mut BTreeSet<usize>,
-) -> rusqlite::Result<usize> {
-    migrate_archive_resume_rows_scoped(tx, columns, pairs, collision, changed_pairs, false)
+    migrate_archive_resume_rows_scoped(
+        tx,
+        columns,
+        pairs,
+        pairs.len(),
+        identity_mappings,
+        collision,
+        &mut BTreeSet::new(),
+        false,
+    )
 }
 
 fn migrate_archive_resume_rows_scoped(
     tx: &rusqlite::Transaction<'_>,
     columns: &[String],
     pairs: &[(PathBuf, PathBuf)],
+    first_cache_index: usize,
+    identity_mappings: &[(String, String)],
     collision: PathMigrationCollision,
     changed_pairs: &mut BTreeSet<usize>,
     file_only: bool,
@@ -3492,7 +3547,7 @@ fn migrate_archive_resume_rows_scoped(
     let cache_mapping_indices = pairs
         .iter()
         .enumerate()
-        .skip(1)
+        .skip(first_cache_index)
         .map(|(index, (old, _))| (crate::path_key::normalize_keep_drive(old), index))
         .collect::<BTreeMap<_, _>>();
     let mut staged = Vec::new();
@@ -3552,7 +3607,7 @@ fn migrate_archive_resume_rows_scoped(
             } else {
                 None
             };
-            let rewritten = rewrite_resume_identity(tx, columns, &destination, &mappings)?;
+            let rewritten = rewrite_resume_identity(tx, columns, &destination, identity_mappings)?;
             changed += rewritten;
             if rewritten > 0
                 && let Some(json) = json
@@ -3582,6 +3637,8 @@ fn migrate_resume_store(
     data_dir: &Path,
     descriptor: &StoreDescriptor,
     pairs: &[(PathBuf, PathBuf)],
+    first_cache_index: usize,
+    identity_mappings: &[(String, String)],
     file_only: bool,
     skip_legacy: bool,
     report: &mut RenameMigrationReport,
@@ -3604,7 +3661,6 @@ fn migrate_resume_store(
             false,
         )
         .map_err(|error| error.to_string())?;
-        let source_mappings = resume_source_mappings(pairs);
         let mut changed = 0;
         let mut changed_pairs = BTreeSet::new();
         // Namespace rows have a separate owner and are rewritten exactly once.
@@ -3613,6 +3669,8 @@ fn migrate_resume_store(
             &tx,
             &columns,
             pairs,
+            first_cache_index,
+            identity_mappings,
             PathMigrationCollision::DestinationWins,
             &mut changed_pairs,
             file_only,
@@ -3624,7 +3682,7 @@ fn migrate_resume_store(
             }
             let old_key = descriptor.normalize_path(old);
             let new_key = descriptor.normalize_path(new);
-            if index > 0 && !roots.contains(&old_key) {
+            if index >= first_cache_index && !roots.contains(&old_key) {
                 continue;
             }
             let mut sources = tx
@@ -3670,11 +3728,11 @@ fn migrate_resume_store(
             )
             .map_err(|error| error.to_string())?;
             for destination in destinations {
-                rows += rewrite_resume_identity(&tx, &columns, &destination, &source_mappings)
+                rows += rewrite_resume_identity(&tx, &columns, &destination, identity_mappings)
                     .map_err(|error| error.to_string())?;
             }
             if sqlite_total_changes(&tx).map_err(|error| error.to_string())? > before_changes
-                && index > 0
+                && index >= first_cache_index
             {
                 changed_pairs.insert(index);
             }
@@ -3897,7 +3955,7 @@ fn migrate_book_store(
     copies: &[(String, String)],
     raw_moves: &[(PathBuf, PathBuf)],
 ) -> Result<(usize, BTreeSet<String>), String> {
-    migrate_book_store_with_resume(db_path, descriptor, moves, copies, raw_moves, &[])
+    migrate_book_store_with_resume(db_path, descriptor, moves, copies, raw_moves, &[], &[])
 }
 
 fn migrate_book_store_with_resume(
@@ -3907,6 +3965,7 @@ fn migrate_book_store_with_resume(
     copies: &[(String, String)],
     raw_moves: &[(PathBuf, PathBuf)],
     raw_copies: &[(PathBuf, PathBuf)],
+    cache_pairs: &[(PathBuf, PathBuf)],
 ) -> Result<(usize, BTreeSet<String>), String> {
     let mut conn = open_store_for_write(db_path, descriptor)?;
     let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
@@ -3933,13 +3992,23 @@ fn migrate_book_store_with_resume(
         if !columns.iter().any(|column| column == descriptor.column) {
             return Err(rusqlite::Error::InvalidColumnName(descriptor.column.into()));
         }
-        let mut changed = rewrite_book_store_values(&tx, descriptor, &columns, raw_moves)?;
+        let mut changed = rewrite_book_store_values(
+            &tx,
+            descriptor,
+            &columns,
+            raw_moves,
+            cache_pairs,
+            db_path.parent().expect("store path has a parent"),
+        )?;
         if descriptor.table == "book_resume" {
+            let mut identity_mappings = resume_source_mappings(raw_moves);
+            identity_mappings.extend(resume_source_mappings(cache_pairs));
             changed += migrate_archive_resume_rows(
                 &tx,
                 &columns,
                 raw_moves,
                 PathMigrationCollision::SourceWins,
+                &identity_mappings,
             )?;
             // Resume is intentionally not copied with a managed book page. Its
             // destination is reset under the same existing descriptor policy.
@@ -4050,6 +4119,8 @@ fn rewrite_book_store_values(
     descriptor: &StoreDescriptor,
     columns: &[String],
     moves: &[(PathBuf, PathBuf)],
+    cache_pairs: &[(PathBuf, PathBuf)],
+    data_dir: &Path,
 ) -> rusqlite::Result<usize> {
     let mappings = moves
         .iter()
@@ -4075,7 +4146,24 @@ fn rewrite_book_store_values(
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let resume_mappings = resume_source_mappings(moves);
+        let cache_prefix = format!(
+            "{}/",
+            descriptor.normalize_path(&data_dir.join("archive_cache"))
+        );
+        let cache_roots = cache_pairs
+            .iter()
+            .flat_map(|(old, new)| [old, new])
+            .map(|path| descriptor.normalize_path(path))
+            .collect::<BTreeSet<_>>();
         for key in keys {
+            // Cache rows have their own DestinationWins pass, which rewrites
+            // identities only for rows that actually reach the destination.
+            if !cache_roots.is_empty()
+                && converted_archives::cache_container(&key, &cache_prefix)
+                    .is_some_and(|root| cache_roots.contains(&root))
+            {
+                continue;
+            }
             changed += rewrite_resume_identity(tx, columns, &key, &resume_mappings)?;
         }
     }
@@ -4121,6 +4209,7 @@ fn rewrite_book_store_values(
 fn migrate_book_bookmarks(
     data_dir: &Path,
     pairs: &[(PathBuf, PathBuf)],
+    first_cache_index: usize,
     file_only: bool,
     report: &mut RenameMigrationReport,
 ) {
@@ -4131,7 +4220,9 @@ fn migrate_book_bookmarks(
     let active = pairs
         .iter()
         .enumerate()
-        .filter(|(index, (old, new))| *index == 0 || !crate::path_key::eq_keep_drive(old, new))
+        .filter(|(index, (old, new))| {
+            *index < first_cache_index || !crate::path_key::eq_keep_drive(old, new)
+        })
         .collect::<Vec<_>>();
     let active_pairs = active
         .iter()
@@ -4147,7 +4238,7 @@ fn migrate_book_bookmarks(
             for index in changed_pairs
                 .into_iter()
                 .map(|index| active[index].0)
-                .filter(|index| *index > 0)
+                .filter(|index| *index >= first_cache_index)
             {
                 converted_archives::record_changed_pair(report, &pairs[index]);
             }
@@ -4639,6 +4730,7 @@ fn migrate_store(
     data_dir: &Path,
     descriptor: &StoreDescriptor,
     pairs: &[(PathBuf, PathBuf)],
+    first_cache_index: usize,
     parking: bool,
     file_only: bool,
     origin_destination_was_absent: bool,
@@ -4674,7 +4766,7 @@ fn migrate_store(
                 .filter_map(|(index, (old, new))| {
                     let old = descriptor.normalize_path(old);
                     let new = descriptor.normalize_path(new);
-                    (old != new && (index == 0 || roots.contains(&old)))
+                    (old != new && (index < first_cache_index || roots.contains(&old)))
                         .then_some((index, old, new))
                 })
                 .collect::<Vec<_>>();
@@ -4694,7 +4786,7 @@ fn migrate_store(
                         &tx, data_dir, descriptor, &columns, &old_key, &new_key, file_only,
                     )?;
                 }
-                let collision = if index == 0
+                let collision = if index < first_cache_index
                     && origin_destination_was_absent
                     && descriptor.origin_source_wins_on_absent_destination
                 {
@@ -4731,7 +4823,7 @@ fn migrate_store(
                     }
                     update_rating_source_paths_for_prefix(&tx, &format!("{new_key}::"))?;
                 }
-                if sqlite_total_changes(&tx)? > before_changes && index > 0 {
+                if sqlite_total_changes(&tx)? > before_changes && index >= first_cache_index {
                     changed_pairs.push(index);
                 }
                 changed += rows;
@@ -5435,6 +5527,7 @@ fn migrate_reading_history(
     migrate_reading_history_pairs(
         data_dir,
         &[(PathBuf::from(old_key), new_path.to_path_buf())],
+        1,
         report,
     );
     debug_assert_eq!(new_key, crate::adjustment_db::normalize_path(new_path));
@@ -5443,6 +5536,7 @@ fn migrate_reading_history(
 fn migrate_reading_history_pairs(
     data_dir: &Path,
     pairs: &[(PathBuf, PathBuf)],
+    first_cache_index: usize,
     report: &mut RenameMigrationReport,
 ) {
     let db_path = data_dir.join("reading_history.db");
@@ -5464,7 +5558,7 @@ fn migrate_reading_history_pairs(
         for (index, (old, new)) in pairs.iter().enumerate() {
             let old_key = descriptor.normalize_path(old);
             let new_key = descriptor.normalize_path(new);
-            if old_key == new_key || (index > 0 && !roots.contains(&old_key)) {
+            if old_key == new_key || (index >= first_cache_index && !roots.contains(&old_key)) {
                 continue;
             }
             let rows = tx.execute(
@@ -5473,7 +5567,7 @@ fn migrate_reading_history_pairs(
             )?;
             let removed = tx.execute("DELETE FROM reading_history WHERE key=?1", [&old_key])?;
             changed += rows;
-            if rows + removed > 0 && index > 0 {
+            if rows + removed > 0 && index >= first_cache_index {
                 changed_pairs.push(index);
             }
         }

@@ -126,10 +126,16 @@ App に残っている間) が、結果を App へ返す前に FS から作る�
 - `invalidate_root_family` を cache の組の両側にも呼ぶ。
 - サイドカー (`.xmp`) と PDF パスワードは元の組だけ (キャッシュ側には無い)。
 
-### 2.4 対象外とした経路
+### 2.4 製本 worker と対象外の経路
 
-- **製本 worker** (`migrate_book_paths_at`): 本のページは画像だけ (book-key-migration-plan §1.3)。
-  本のフォルダに変換書庫が入る通常の経路は無いので、cache の組を足さない。
+- **製本 worker**: §1.1381 (2026-12-29) で本全体の改名にも cache の組の移行を加える (K1)。
+  実物を改名後に列挙し、台帳を移す前に印のある変換書庫も加える (rename-stale-folder-plan §3.3・§5.2)。
+  本の組は `migrate_book_paths_at` と同じ SourceWins の専用処理・しおり journal・本の構成と見開きのずれの service が担当する。
+  cache の組だけを通常の改名と共通の DestinationWins の処理に渡し、先頭の組も cache の組として扱う。
+  読書位置の identity には両方の対応を使い、`miv:zipbook:` の本の論理キーの移行は専用処理のままとする。
+  既存のモーダル・保守 lease の範囲内で完結する。UI で DB や FS を読まず、cache の組のメモリ反映と Undo 履歴の付け替えを行う。
+  タグ表示は既存の本改名後の一覧再読込に任せる。ページの並べ替え・移動・追加・削除等の製本処理は従来どおり。
+  まれな失敗は既存のログと通知に集計する。コンパイル・自動テスト・実機確認・独立レビューは未実施。
 - **内容同一性の復元のコピー**: 元と先がどちらも変換書庫 (`ContentKind::Convertible`) の候補は、§1.885 までで 4 面を 1 transaction で写し、
   identity も書き換えている (既存テスト `convertible_restore_copies_all_four_faces_without_archive_cache_db`・
   `section1885_converted_archive_batch_rewrites_logical_and_cache_identity_paths`)。変更しない。

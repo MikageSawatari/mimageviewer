@@ -62704,6 +62704,21 @@ impl App {
         bookmark_migration_journal_id: Option<&str>,
         collection_tree_migration: Option<(&Path, &Path)>,
     ) {
+        self.apply_book_page_edit_moves_with_journal_and_cache(
+            mappings,
+            bookmark_migration_journal_id,
+            collection_tree_migration,
+            &[],
+        );
+    }
+
+    fn apply_book_page_edit_moves_with_journal_and_cache(
+        &mut self,
+        mappings: &[crate::books::BookPathMapping],
+        bookmark_migration_journal_id: Option<&str>,
+        collection_tree_migration: Option<(&Path, &Path)>,
+        cache_pairs: &[(PathBuf, PathBuf)],
+    ) {
         let mut undo_moves: Vec<_> = mappings
             .iter()
             .map(|m| crate::undo_stack::UndoPathMove {
@@ -62717,6 +62732,14 @@ impl App {
                 to: to.to_path_buf(),
             });
         }
+        undo_moves.extend(
+            cache_pairs
+                .iter()
+                .map(|(from, to)| crate::undo_stack::UndoPathMove {
+                    from: from.clone(),
+                    to: to.clone(),
+                }),
+        );
         self.apply_undo_path_moves(&undo_moves);
         self.migrate_book_page_bookmarks(mappings, bookmark_migration_journal_id);
         // Capture the final filesystem map once; SQLite and snapshot publication
@@ -63266,7 +63289,7 @@ impl App {
                 edit_moves,
                 video_moves,
                 bookmark_migration_journal_id,
-                metadata,
+                mut metadata,
                 parking,
             }) => {
                 if let Some(parking) = parking
@@ -63278,11 +63301,26 @@ impl App {
                     self.adopt_stale_destination_parking(&target_folder, *parking);
                 }
                 self.complete_changed_book_video_moves(ctx, &video_moves);
+                let cache_moves = std::mem::take(&mut metadata.converted_archive_moves);
+                let migrated_cache_pairs = std::mem::take(&mut metadata.converted_cache_pairs);
                 self.adopt_book_store_summary(metadata);
-                self.apply_book_page_edit_moves_with_journal(
+                self.rewrite_converted_archive_presence(&cache_moves);
+                if !migrated_cache_pairs.is_empty() {
+                    self.rating_cache.clear();
+                    // Bookmark invalidation advances the edit preparation revision.
+                    self.invalidate_book_bookmarks_after_path_migration();
+                    self.apply_converted_archive_rename_completion_with_memory_adoption(
+                        &migrated_cache_pairs,
+                        true,
+                    );
+                }
+                // The ordinary book adoption reloads the resume meters after
+                // both its logical scopes and the cache scopes are invalidated.
+                self.apply_book_page_edit_moves_with_journal_and_cache(
                     &edit_moves,
                     bookmark_migration_journal_id.as_deref(),
                     Some((&source_folder, &target_folder)),
+                    &cache_moves,
                 );
                 if shelf_current {
                     if self.settings.active_book_name == old_name {

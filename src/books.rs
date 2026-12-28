@@ -110,6 +110,9 @@ pub(crate) fn transfer_completion_message(
 pub struct BookStoreSummary {
     pub store_mutations: crate::rename_key_migration::StoreMutationEffects,
     pub errors: Vec<String>,
+    /// Predicted and actually migrated cache scopes for whole-book rename adoption.
+    pub(crate) converted_archive_moves: Vec<(PathBuf, PathBuf)>,
+    pub(crate) converted_cache_pairs: Vec<(PathBuf, PathBuf)>,
 }
 
 #[derive(Debug)]
@@ -1653,7 +1656,36 @@ fn rename_book_at_with_backup(
             return Err(error);
         }
     };
-    let mut metadata = maintain_book_paths(data_dir, &edit_moves, &[]);
+    // The renamed filesystem is authoritative for existing archives. The
+    // marked origins still belong to `from` until the logical migration runs.
+    let mut cache_pairs = Vec::new();
+    let mut converted_archive_moves = Vec::new();
+    let mut archive_errors = Vec::new();
+    if !case_only {
+        let enumeration = crate::rename_key_migration::collect_converted_archive_rels(&to);
+        cache_pairs = crate::rename_key_migration::converted_archive_cache_pairs(
+            data_dir,
+            &from,
+            &to,
+            true,
+            &enumeration.converted_archive_rels,
+        );
+        converted_archive_moves = cache_pairs.clone();
+        if enumeration.incomplete {
+            archive_errors.push("converted archive enumeration incomplete".to_owned());
+        }
+        match crate::rename_key_migration::stale_folder_cache_pairs(data_dir, &from, &to, true) {
+            Ok(pairs) => {
+                cache_pairs.extend(pairs);
+                cache_pairs.sort();
+                cache_pairs.dedup();
+            }
+            Err(error) => archive_errors.push(format!("parked archive ledger: {error}")),
+        }
+    }
+    let mut metadata = maintain_book_paths_with_cache(data_dir, &edit_moves, &[], &cache_pairs);
+    metadata.errors.extend(archive_errors);
+    metadata.converted_archive_moves = converted_archive_moves;
     let cache_paths = video_moves
         .iter()
         .flat_map(|mapping| [mapping.from.clone(), mapping.to.clone()])
@@ -1742,6 +1774,7 @@ fn delete_book_at_with_fs(
         metadata: BookStoreSummary {
             store_mutations: report.store_mutations,
             errors: report.errors,
+            ..Default::default()
         },
     })
 }
@@ -2637,11 +2670,25 @@ fn maintain_book_paths(
     moves: &[BookPathMapping],
     copies: &[BookPathMapping],
 ) -> BookStoreSummary {
+    maintain_book_paths_with_cache(data_dir, moves, copies, &[])
+}
+
+fn maintain_book_paths_with_cache(
+    data_dir: &Path,
+    moves: &[BookPathMapping],
+    copies: &[BookPathMapping],
+    cache_pairs: &[(PathBuf, PathBuf)],
+) -> BookStoreSummary {
     let coverage = moves
         .iter()
         .chain(copies)
         .flat_map(|mapping| [&mapping.from, &mapping.to])
         .cloned()
+        .chain(
+            cache_pairs
+                .iter()
+                .flat_map(|(old, new)| [old.clone(), new.clone()]),
+        )
         .map(crate::pdf_loader::EpubPinCoverage::PathAndDescendants)
         .collect::<Vec<_>>();
     if coverage.is_empty() {
@@ -2662,15 +2709,24 @@ fn maintain_book_paths(
             .map(|mapping| (mapping.from.clone(), mapping.to.clone()))
             .collect::<Vec<_>>()
     };
-    let report = crate::rename_key_migration::migrate_book_paths_at(
-        data_dir,
-        &pairs(moves),
-        &pairs(copies),
-        &guard,
-    );
+    let moves = pairs(moves);
+    let copies = pairs(copies);
+    let report = if cache_pairs.is_empty() {
+        crate::rename_key_migration::migrate_book_paths_at(data_dir, &moves, &copies, &guard)
+    } else {
+        crate::rename_key_migration::migrate_book_paths_with_cache_at(
+            data_dir,
+            &moves,
+            &copies,
+            cache_pairs,
+            &guard,
+        )
+    };
     BookStoreSummary {
         store_mutations: report.store_mutations,
         errors: report.errors,
+        converted_cache_pairs: report.converted_cache_pairs,
+        ..Default::default()
     }
 }
 
