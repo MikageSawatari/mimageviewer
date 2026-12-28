@@ -107,7 +107,6 @@ fn origin1345_dialog_ime_enter_escape_do_not_close_or_navigate() {
     for key in [egui::Key::Enter, egui::Key::Escape] {
         let input = egui::RawInput {
             events: vec![
-                egui::Event::Ime(egui::ImeEvent::Enabled),
                 egui::Event::Ime(egui::ImeEvent::Preedit {
                     text: "あ".into(),
                     active_range_chars: None,

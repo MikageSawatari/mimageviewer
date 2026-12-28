@@ -3066,9 +3066,10 @@ fn origin1345_landing_stale_composition_waits_then_finishes_for_current_scope() 
 fn origin1345_sibling_real_composition_adoption_preserves_main_landing() {
     use super::startup_list_restore::OriginPageTarget;
     let mut env = setup_app();
+    let main = env.tmp.path().join("main.jpg");
     env.queue_origin_page_landing(OriginPageTarget {
         request_id: 1345,
-        origin: crate::book_page_origin::PageOrigin::File(env.tmp.path().join("main.jpg")),
+        origin: crate::book_page_origin::PageOrigin::File(main),
     });
     let before = env.origin_page_landing.clone();
     let root = env.tmp.path().join("child.pdf");

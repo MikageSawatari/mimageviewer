@@ -125,17 +125,12 @@ impl StartupListIntent {
             _ => None,
         }
     }
-    pub(crate) fn without_origin_page(self) -> Self {
+    /// Drop only the page to select; the list to restore stays.
+    pub(crate) fn clear_origin_page(&mut self) {
         match self {
-            Self::RestoreList { target, cursor, .. } => Self::RestoreList {
-                target,
-                cursor,
-                origin_page: None,
-            },
-            Self::InternalHydration(intent) => {
-                Self::InternalHydration(Box::new(intent.without_origin_page()))
-            }
-            other => other,
+            Self::RestoreList { origin_page, .. } => *origin_page = None,
+            Self::InternalHydration(intent) => intent.clear_origin_page(),
+            _ => {}
         }
     }
     /// Container entry owners already distinguish an explicit open/restore from a refresh.

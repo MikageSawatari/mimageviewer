@@ -3577,7 +3577,7 @@ impl App {
             Some(super::OpenPathKind::File),
         ) {
             Ok(child) => {
-                transition.restore_intent = transition.restore_intent.without_origin_page();
+                transition.restore_intent.clear_origin_page();
                 if let SmartFolderTransitionTarget::Child { source, .. } = &mut transition.target {
                     *source = load_source;
                 }

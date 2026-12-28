@@ -797,16 +797,14 @@ impl App {
         }
         let EpubOpenContinuation::Direct {
             mut owner,
-            restore_intent,
+            mut restore_intent,
         } = continuation
         else {
             unreachable!()
         };
-        let restore_intent = if saved_sibling {
-            restore_intent.without_origin_page()
-        } else {
-            restore_intent
-        };
+        if saved_sibling {
+            restore_intent.clear_origin_page();
+        }
         if saved_sibling && let OpenRequestOwner::CollectionGridPhysical(collection) = &mut owner {
             collection.target_path = path.clone();
         }
