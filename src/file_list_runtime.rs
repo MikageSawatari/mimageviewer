@@ -266,6 +266,7 @@ pub(crate) fn migration_needed(stores: &Stores) -> bool {
             .map_or(true, |v| v.is_none()),
         Err(e) => {
             crate::logger::log(format!("file list migration preflight: {e}"));
+            stores.reporter.report_file_list_failure();
             true
         }
     }
@@ -448,6 +449,7 @@ impl Owner {
                 Ok(db) => Some(db),
                 Err(e) => {
                     crate::logger::log(format!("file_list initialization failed: {e}"));
+                    stores.reporter.report_file_list_failure();
                     None
                 }
             }
@@ -496,6 +498,7 @@ impl Owner {
             let unavailable = unavailable_deliveries(config, &feeds, &ids, &lists);
             let lists = if db.is_some() { lists } else { vec![] };
             let sink = RoutingSink {
+                reporter: stores.reporter.clone(),
                 watch: watch.clone(),
                 places: places.clone(),
                 ownership: config.ownership.clone(),
@@ -756,6 +759,7 @@ impl Owner {
     }
 }
 struct RoutingSink {
+    reporter: Arc<crate::fts_integrity::FailureReporter>,
     watch: Place,
     places: Places,
     ownership: MetadataOwnership,
@@ -971,7 +975,8 @@ impl PlaceSink for RoutingSink {
                 }
             }
             PlaceEvent::WriteFailed { place, error } => {
-                crate::logger::log(format!("file_list write {}: {error}", place.display()))
+                crate::logger::log(format!("file_list write {}: {error}", place.display()));
+                self.reporter.report_file_list_failure();
             }
         }
     }
@@ -1057,6 +1062,12 @@ pub(crate) fn cleanup(
 }
 
 #[cfg(test)]
+pub(crate) fn test_failure_reporter() -> Arc<crate::fts_integrity::FailureReporter> {
+    crate::fts_integrity::FailureReporter::new(Arc::new(
+        crate::fts_meta::FtsMetaDb::open_at(Path::new(":memory:")).unwrap(),
+    ))
+}
+#[cfg(test)]
 pub(crate) fn similar_test_sink(
     config: &Configuration,
     feed: Sender<Event>,
@@ -1066,6 +1077,7 @@ pub(crate) fn similar_test_sink(
     let places = plan(config);
     let favorite = &config.favorites[0];
     RoutingSink {
+        reporter: test_failure_reporter(),
         watch: places.watches[0].clone(),
         places,
         ownership: config.ownership.clone(),
@@ -1082,6 +1094,7 @@ pub(crate) fn single_test_sink(
 ) -> impl PlaceSink + 'static + use<> {
     let places = plan(config);
     RoutingSink {
+        reporter: test_failure_reporter(),
         watch: places.watches[0].clone(),
         places,
         ownership: config.ownership.clone(),
@@ -1211,6 +1224,7 @@ mod tests {
             .unwrap()
             .clone();
         let mut sink = RoutingSink {
+            reporter: test_failure_reporter(),
             watch: outer.clone(),
             places,
             ownership: config.ownership,
@@ -1316,6 +1330,7 @@ mod tests {
             |_| false,
         );
         let sink = RoutingSink {
+            reporter: test_failure_reporter(),
             watch: places.watches[0].clone(),
             places,
             ownership: config.ownership,
@@ -1361,4 +1376,5 @@ mod tests {
     include!("file_list_runtime_reconfigure_tests.rs");
     include!("file_list_runtime_fixes_tests.rs");
     include!("file_list_routing_review_tests.rs");
+    include!("file_list_notice_tests.rs");
 }

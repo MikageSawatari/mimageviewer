@@ -621,6 +621,15 @@ impl IndexerManager {
         self.reporter.take_notifications()
     }
 
+    pub fn take_file_list_notification(&self) -> Option<&'static str> {
+        self.reporter.take_file_list_notification()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failure_reporter_for_test(&self) -> Arc<crate::fts_integrity::FailureReporter> {
+        self.reporter.clone()
+    }
+
     /// Short memory-only projection; the UI never queries the durable DB marker.
     pub fn maintenance_state(&self) -> crate::fts_integrity::MaintenanceState {
         self.reporter.snapshot()

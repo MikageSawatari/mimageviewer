@@ -2441,6 +2441,7 @@ pub(crate) mod tests {
     include!("metadata_reconfiguration_list_tests.rs");
     include!("file_list_reconfiguration_tests.rs");
     include!("file_list_reconfiguration_fix_tests.rs");
+    include!("file_list_pause_tests.rs");
     include!("file_list_reconfiguration_extra_tests.rs");
     include!("file_list_settings_change_tests.rs");
 }

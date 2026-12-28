@@ -231,6 +231,7 @@ fn mixed_excluded_and_normal_registrations_receive_one_initial_and_can_start_sim
     ) {}
     assert_eq!(notifier.reserve_kind_for_test(), Some("full"));
     let mut sink = RoutingSink {
+        reporter: test_failure_reporter(),
         watch: owner.places.watches[0].clone(),
         places: owner.places.clone(),
         ownership: config.ownership.clone(),

@@ -38636,9 +38636,12 @@ impl App {
             .as_ref()
             .map(|manager| manager.take_notifications())
             .unwrap_or_default();
-        // Do not start the one-shot name notice's toast clock until normal UI
+        // Do not start one-shot name/list notices' toast clocks until normal UI
         // can draw it. This projection never acquires the SQLite connection.
         if !self.indexer_init.overlay_active() && self.window_visible && !minimized {
+            if let Some(manager) = self.indexer_init.as_ref() {
+                notifications.extend(manager.take_file_list_notification());
+            }
             if let Some(db) = &self.search_index_db {
                 notifications.extend(db.take_failure_notifications());
             }
@@ -119383,6 +119386,79 @@ mod index_full_check_tests {
         let shown_at = toast.1;
         app.poll_startup_diagnostics_notice(false, take_notice);
         assert_eq!(app.fs_feedback_toast.as_ref().unwrap().1, shown_at);
+    }
+
+    #[test]
+    fn file_list_failure_notice_waits_for_drawable_ui_and_survives_index_drains_once() {
+        let mut env = setup_app_for_test();
+        let app = &mut env.app;
+        let manager = crate::indexer_manager::IndexerManager::new_at(
+            &env.tmp.path().join("file-list-notice"),
+            &[],
+            crate::settings::IndexerSpeedProfile::default(),
+            Arc::clone(&app.activity_gate),
+            Vec::new(),
+        )
+        .unwrap();
+        let reporter = manager.failure_reporter_for_test();
+        reporter.report_file_list_failure();
+        let (_tx, rx) = mpsc::channel();
+        app.indexer_init = IndexerInit::Pending(StartupInitPending {
+            rx,
+            started_at: Instant::now(),
+            full_check_requested: false,
+            disposal_witness: None,
+        });
+        app.window_visible = true;
+        app.poll_indexer_notifications(false);
+        assert!(
+            app.fs_feedback_toast.is_none(),
+            "startup cover retains the notice"
+        );
+        assert!(
+            manager.take_notifications().is_empty(),
+            "item notice drain must not consume the list notice"
+        );
+        app.indexer_init = IndexerInit::Ready(manager);
+        for (visible, minimized) in [(false, false), (true, true), (false, true)] {
+            app.window_visible = visible;
+            app.poll_indexer_notifications(minimized);
+            assert!(
+                app.fs_feedback_toast.is_none(),
+                "non-drawable UI retains the notice"
+            );
+            assert!(
+                app.indexer_init
+                    .as_ref()
+                    .unwrap()
+                    .take_notifications()
+                    .is_empty()
+            );
+        }
+        app.window_visible = true;
+        app.poll_indexer_notifications(false);
+        let toast = app.fs_feedback_toast.as_ref().unwrap();
+        assert_eq!(toast.0, crate::fts_integrity::FILE_LIST_FAILURE_NOTICE);
+        assert_eq!(toast.2, 5.0);
+        let shown_at = toast.1;
+        reporter.report_file_list_failure();
+        app.poll_indexer_notifications(false);
+        assert_eq!(app.fs_feedback_toast.as_ref().unwrap().1, shown_at);
+        assert!(
+            app.indexer_init
+                .as_ref()
+                .unwrap()
+                .take_file_list_notification()
+                .is_none()
+        );
+        assert!(
+            !app.indexer_init
+                .as_ref()
+                .unwrap()
+                .clone_fts_meta()
+                .tantivy_rebuild_pending()
+                .unwrap()
+        );
     }
 
     #[test]
