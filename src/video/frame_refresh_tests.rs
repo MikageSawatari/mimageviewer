@@ -23,6 +23,7 @@ struct FakePresenter {
     layout_prepared: usize,
     prepared: Option<VideoScaleRequestIdentity>,
     prepared_presents: usize,
+    strip_policies: Vec<seek_strip::SeekStripMaterialState>,
 }
 
 impl FakePresenter {
@@ -286,8 +287,9 @@ impl NativeFrameVisualCommandPresenter for FakePresenter {
     fn set_overlay_seek_strip(
         &mut self,
         _strip: Option<native_presenter::NativeOverlaySeekStrip>,
-        _availability: seek_strip::SeekStripMaterialAvailability,
+        availability: seek_strip::SeekStripMaterialState,
     ) -> Result<bool, String> {
+        self.strip_policies.push(availability);
         Ok(false)
     }
     fn set_overlay_video_anime4k_state(
@@ -431,7 +433,7 @@ impl Harness {
         let mut compact = None;
         let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
         let mut strip = None;
-        let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+        let mut availability = seek_strip::SeekStripMaterialState::default();
         handle_native_frame_visual_state_command(
             command,
             &mut self.presenter,
@@ -873,7 +875,7 @@ fn display_mirror_1039_native_initial_prime_applies_accepted_pose_geometry_and_v
     let mut compact = None;
     let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
     let mut strip = None;
-    let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+    let mut availability = seek_strip::SeekStripMaterialState::default();
     let failure = Mutex::new(None);
     let mut timeline =
         native_startup_timeline::NativeStartupTimeline::new(std::time::Instant::now(), false);
@@ -975,7 +977,7 @@ fn native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts
     let mut compact = None;
     let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
     let mut strip = None;
-    let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+    let mut availability = seek_strip::SeekStripMaterialState::default();
     let failure = Mutex::new(None);
     let mut timeline =
         native_startup_timeline::NativeStartupTimeline::new(std::time::Instant::now(), false);
@@ -1104,7 +1106,7 @@ fn check_initial_prime_scale_notification_boundary(exit: InitialScaleStartupExit
     let mut compact = None;
     let mut status = native_presenter::NativeVideoAnime4kStatus::Waiting;
     let mut strip = None;
-    let mut availability = seek_strip::SeekStripMaterialAvailability::Unknown;
+    let mut availability = seek_strip::SeekStripMaterialState::default();
     let failure = Mutex::new(None);
     let cancel = AtomicBool::new(false);
     let requested_epoch = AtomicU64::new(11);
@@ -1708,4 +1710,21 @@ fn video_rotation_1039_source_gap_edits_and_late_metadata_do_not_commit_old_pixe
         h.presenter.applied_orientation,
         VideoOrientation::new(180, true)
     );
+}
+
+#[test]
+fn sparse_1291_visual_router_forwards_selected_mode_without_a_payload() {
+    use crate::settings::VideoSeekStripMode::Waveform;
+    let mut h = Harness::new();
+    let policy = seek_strip::SeekStripMaterialState {
+        availability: seek_strip::SeekStripMaterialAvailability::Unavailable(
+            seek_strip::StripAxisUnavailableReason::KeyframesTooSparse,
+        ),
+        selected_mode: Some(Waveform),
+    };
+    h.visual_state(NativeVideoOutputCommand::SetSeekStrip {
+        seek_strip: None,
+        material_availability: policy,
+    });
+    assert_eq!(h.presenter.strip_policies, vec![policy]);
 }
