@@ -12822,7 +12822,7 @@ mod tests {
         let mut statement = conn
             .prepare("SELECT container_key, page_key, title FROM book_bookmarks ORDER BY 1, 2")
             .unwrap();
-        let marks = statement
+        let mut marks = statement
             .query_map([], |row| {
                 Ok(format!(
                     "{}/{}={}",
@@ -12847,6 +12847,7 @@ mod tests {
                 ));
             }
         }
+        marks.sort();
         expected.sort();
         assert_eq!(
             marks, expected,

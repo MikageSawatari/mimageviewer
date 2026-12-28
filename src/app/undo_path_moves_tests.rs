@@ -319,7 +319,16 @@ fn undo_path_moves_1353_book_swap_undo_before_reload_targets_moved_page() {
     app.poll_book_structural_op(&egui::Context::default());
     assert!(app.book_structural_op.is_none());
     assert!(app.pending_reload);
-    app.execute_meta_history_action(&egui::Context::default(), true, false);
+    // The moved rows' saved edits are read again first; Undo waits for that read (1.1367).
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.saved_page_edits_pending() {
+        assert!(Instant::now() < deadline, "saved edits were not read");
+        app.service_update_registered_writers(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.pending_reload);
+    app.execute_meta_history_action(&ctx, true, false);
     assert_eq!(
         app.adjustment_db
             .as_ref()
