@@ -339,7 +339,6 @@ pub(crate) struct TagViewResult {
 }
 
 /// Worker completion: adoption must not filter or reorder these rows.
-#[derive(Clone, Debug)]
 pub(crate) struct PreparedTagViewResult {
     pub(crate) query: String,
     pub(crate) kind_filter: TagViewKindFilter,
@@ -349,6 +348,7 @@ pub(crate) struct PreparedTagViewResult {
     pub(crate) video_thumb_overrides: HashMap<String, PathBuf>,
     pub(crate) applied_times: HashMap<String, i64>,
     pub(crate) rows: crate::app::prepared_search::PreparedSearchRows,
+    pub(crate) page_edits: Option<crate::app::page_edit_snapshot::StablePageEditProjection>,
 }
 
 impl PreparedTagViewResult {
@@ -429,6 +429,7 @@ impl PreparedTagViewResult {
             video_thumb_overrides: result.video_thumb_overrides,
             applied_times,
             rows,
+            page_edits: None,
         })
     }
 }
