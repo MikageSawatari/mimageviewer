@@ -422,6 +422,21 @@ gap ではなく raw index gap に固定し、1 cell が高々 1 個の現実的
 unavailable は既存の duration 不明と同じ open gate / 1 回 toast / disabled film button を使い、
 上ドラッグと全 strip KeyAction も設定を書き換えない no-op にする。
 
+**D24 の改訂 (§1.1291、v6.9、2026-12-28)**: この制限は**場面だけ**に掛ける。波形は音声だけから作るので、
+キーフレームの間隔に関係なく出す。15 秒の値・`decide_strip_axis` の式・場面の作り方は変えない。
+- `SeekStripMaterialAvailability` は場面だけの可否。問い合わせは `allows(mode)` 1 つで、波形はいつも許す。
+- 波形の session は軸を待たずに wave worker を作る。軸が `Unavailable` / `Failed` になっても閉じず、案内も出さない。
+  可否を先に知るため、場面の worker の索引だけを見る前段は今までどおり動かす。
+- 場面は今までどおり、初めて分かった時だけ案内を出して閉じる。設定の選択は残し、波形へ勝手に替えない (K5)。
+  場面の全体表示は自前の等間隔の軸を先に持つので、worker の結果を軸の状態に関係なく見る。
+- フィルム形ボタンは長さの分からない動画だけ無効。メニューの場面の行だけを灰色にして理由を出す (K2)。
+- 入口 (キー・割り当て・メニュー・上ドラッグ) の判定は `set_video_seek_strip_view` に集める (K1)。巡回は使えない場面を飛ばし、
+  選ばれていても出せない場面は「非表示」とみなす。開閉と上ドラッグは、前に選んだものが場面なら何もしない。
+- 固定中の場所取りは、選んでいるのが波形なら可否に関係なく保つ (§1.162 と同じ理由)。そのため選んだ種類を可否と一緒に
+  presenter へ運ぶ (`SeekStripMaterialState`)。
+- 検討して採らなかった案: 場面が使えない動画で波形へ自動で切り替える。選択を動画ごとに覚える状態が増え、
+  次の動画でどちらが出るか分かりにくくなる。
+
 **D25 (stage-1 follow-up、2026-08-25)**: batch は `(file size, SHA-256(head 8 KiB + tail 8 KiB))`
 が先に検査したファイルと一致するものを `duplicate` として decode せず、一致先 path を記録する。
 全ファイル hash や container / codec / GOP 構造による dedupe は行わない。前者は 3.2 TB の全読みを招き、
@@ -566,7 +581,7 @@ enum StripAxisDecision {
   (D21)。
 - index が完全でも最大 raw GOP が 15.0 秒を越えるなら `Unavailable(KeyframesTooSparse)`。これは
   fallback 軸ではなく「この素材では strip の 1 cell = 高々 1 GOP を安価に作れる」という前提が
-  成立しない結果であり、worker は decoder request loop へ入る前に終了する (D24)。
+  成立しない結果であり、worker は decoder request loop へ入る前に終了する (D24)。止めるのは場面だけで、波形は使える (D24 の改訂)。
 - どちらも**見た目は等幅セル**なので、利用者には区別を見せない。ログと perf event には出す。
 - `TimeGrid` の interval はタイルモードと同じ `INTERVAL_CANDIDATES_SECS` から選ぶ
   ([ui_video_tile.rs](../src/ui_video_tile.rs) `pick_interval`)。
