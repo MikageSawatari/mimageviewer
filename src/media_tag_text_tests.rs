@@ -1,5 +1,340 @@
 use super::*;
 
+// Build the reference directly from the encoding table, not from any of the
+// tag repair/segmentation functions being tested. Keep duplicate byte mappings.
+fn fullwidth_reference() -> Vec<([u8; 2], char)> {
+    let mut chars = Vec::new();
+    for lead in (0x81..=0x9f).chain(0xe0..=0xfc) {
+        for trail in (0x40..=0x7e).chain(0x80..=0xfc) {
+            let pair = [lead, trail];
+            let Some(text) = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(&pair)
+            else {
+                continue;
+            };
+            let mut iter = text.chars();
+            if let Some(c) = iter.next() {
+                if iter.next().is_none() && !('\u{e000}'..='\u{f8ff}').contains(&c) {
+                    chars.push((pair, c));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        chars.len(),
+        7_724,
+        "encoding table differs from CP932 reference"
+    );
+    assert_eq!(
+        chars
+            .iter()
+            .filter(|(b, _)| matches!(b[1], 0xa0 | 0x85))
+            .count(),
+        85
+    );
+    chars
+}
+
+fn silent_frames() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for _ in 0..80 {
+        bytes.extend([0xff, 0xfb, 0x90, 0x64]);
+        bytes.extend([0; 413]);
+    }
+    bytes
+}
+
+fn latin1_mp3(fields: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (id, raw) in fields {
+        body.extend_from_slice(*id);
+        body.extend(((raw.len() + 1) as u32).to_be_bytes());
+        body.extend([0, 0, 0]); // frame flags and Latin-1 encoding marker
+        body.extend(raw);
+    }
+    let mut bytes = b"ID3\x03\x00\x00".to_vec();
+    bytes.extend(syncsafe(body.len()));
+    bytes.extend(body);
+    bytes.extend(silent_frames());
+    bytes
+}
+
+fn v1_mp3(title: &[u8], comment28: Option<&[u8]>) -> Vec<u8> {
+    let mut bytes = silent_frames();
+    bytes.extend(b"TAG");
+    for field in [title.to_vec(), sjis("歌手名"), sjis("アルバム①")] {
+        let mut field = field;
+        field.resize(30, 0);
+        field.truncate(30);
+        bytes.extend(field);
+    }
+    bytes.extend(b"2024");
+    if let Some(comment) = comment28 {
+        assert_eq!(comment.len(), 28);
+        bytes.extend(comment);
+        bytes.extend([0, 1]);
+    } else {
+        bytes.extend([0; 30]);
+    }
+    bytes.push(0xff);
+    bytes
+}
+
+fn assert_title_readers(
+    dir: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+    title: Option<&str>,
+    probe_title: Option<&str>,
+    ingest: &str,
+) {
+    ffmpeg_the_third::init().unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let input = ffmpeg_the_third::format::input(&path).unwrap();
+    let tags = crate::media_tags::read_container_tags(&input);
+    assert_eq!(tags.title.as_deref(), title, "container: {name}");
+    let index = input
+        .streams()
+        .best(ffmpeg_the_third::media::Type::Audio)
+        .unwrap()
+        .index();
+    let probe = crate::audio_decode::probe_audio_file(&path, index).unwrap();
+    assert_eq!(
+        probe
+            .tags
+            .iter()
+            .find(|(k, _)| k == "タイトル")
+            .map(|(_, v)| v.as_str()),
+        probe_title,
+        "probe: {name}"
+    );
+    assert_eq!(
+        crate::ingest_text::tag_text_1370_ingest_for_test(&input).as_deref(),
+        Some(ingest),
+        "ingest: {name}"
+    );
+}
+
+#[test]
+fn tag_text_1370_all_fullwidth_positions() {
+    let mut failures = Vec::new();
+    let mut failed = 0;
+    for (pair, c) in fullwidth_reference() {
+        for position in 0..3 {
+            let (before, after) = match position {
+                0 => ("", "日本語の文章"),
+                1 => ("日本語の", "文章"),
+                _ => ("日本語の文章", ""),
+            };
+            let expected = format!("{before}{c}{after}");
+            let mut raw = sjis(before);
+            raw.extend(pair);
+            raw.extend(sjis(after));
+            for mapped in [false, true] {
+                let value = if mapped {
+                    latin1(&raw).into_bytes()
+                } else {
+                    raw.clone()
+                };
+                let actual = decode_tag_text(&value);
+                if actual != expected {
+                    failed += 1;
+                    if failures.len() < 12 {
+                        failures.push(format!("{pair:02X?} {c:?} position={position} mapped={mapped}: {expected:?} -> {actual:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(failed, 0, "first failures:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn tag_text_1370_all_fullwidth_mp3() {
+    let mut raw = sjis("日本語の文章");
+    let mut expected = "日本語の文章".to_owned();
+    for (pair, c) in fullwidth_reference() {
+        raw.extend(pair);
+        expected.push(c);
+    }
+    raw.extend(sjis("日本語の文章"));
+    expected.push_str("日本語の文章");
+    let bytes = latin1_mp3(&[(b"TIT2", raw), (b"TPE1", sjis("歌手名"))]);
+    let dir = tempfile::tempdir().unwrap();
+    assert_title_readers(
+        dir.path(),
+        "all.mp3",
+        &bytes,
+        Some(&expected),
+        Some(&expected),
+        &format!("{expected}\n歌手名"),
+    );
+}
+
+#[test]
+fn tag_text_1370_special_trail_titles() {
+    let titles = [
+        "予定表",
+        "ソ",
+        "ポ",
+        "ソナタ",
+        "お祭りだあ",
+        "メニュ",
+        "ゼ",
+        "タ",
+    ];
+    let mut trails = Vec::new();
+    let dir = tempfile::tempdir().unwrap();
+    for (i, title) in titles.into_iter().enumerate() {
+        let raw = sjis(title);
+        // These literal titles consist solely of double-byte characters.
+        assert_eq!(raw.len(), title.chars().count() * 2);
+        trails.extend(raw.chunks_exact(2).map(|p| p[1]));
+        for v1 in [false, true] {
+            let bytes = if v1 {
+                v1_mp3(&raw, None)
+            } else {
+                latin1_mp3(&[(b"TIT2", raw.clone()), (b"TPE1", sjis("歌手名"))])
+            };
+            assert_title_readers(
+                dir.path(),
+                &format!("trail-{i}-{v1}.mp3"),
+                &bytes,
+                Some(title),
+                Some(title),
+                &format!("{title}\n歌手名"),
+            );
+        }
+    }
+    for trail in [0x5c, 0x7c, 0x5b, 0x5e, 0xa0, 0x85] {
+        assert!(trails.contains(&trail), "missing {trail:02X}");
+    }
+}
+
+#[test]
+fn tag_text_1370_v1_cut_leads_and_v11_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    let expected = "A日本語の文章日本語の文章日本"; // 1 + 14*2 = 29 bytes
+    assert_eq!(sjis(expected).len(), 29);
+    for lead in [0x81, 0x83, 0x85, 0x8f, 0x95, 0xe3] {
+        let mut raw = sjis(expected);
+        raw.push(lead);
+        let file = FileTagText { cp932: true };
+        assert_eq!(file.decode(&raw), expected);
+        assert_eq!(file.decode(latin1(&raw).as_bytes()), expected);
+        let bytes = v1_mp3(&raw, None);
+        assert_title_readers(
+            dir.path(),
+            &format!("cut-{lead:02x}.mp3"),
+            &bytes,
+            Some(expected),
+            Some(expected),
+            &format!("{expected}\n歌手名"),
+        );
+    }
+    let comment = "A日本語の文章日本語の文章日"; // 27 bytes, plus one cut lead
+    assert_eq!(sjis(comment).len(), 27);
+    let mut raw = sjis(comment);
+    raw.push(0x85);
+    let path = dir.path().join("v11.mp3");
+    std::fs::write(&path, v1_mp3(&sjis("曲名"), Some(&raw))).unwrap();
+    let input = ffmpeg_the_third::format::input(&path).unwrap();
+    assert_eq!(
+        crate::media_tags::read_container_tags(&input)
+            .description
+            .as_deref(),
+        Some(comment)
+    );
+    let index = input
+        .streams()
+        .best(ffmpeg_the_third::media::Type::Audio)
+        .unwrap()
+        .index();
+    let probe = crate::audio_decode::probe_audio_file(&path, index).unwrap();
+    assert_eq!(
+        probe
+            .tags
+            .iter()
+            .find(|(k, _)| k == "コメント")
+            .map(|(_, v)| v.as_str()),
+        Some(comment)
+    );
+    assert_eq!(
+        crate::ingest_text::tag_text_1370_ingest_for_test(&input).as_deref(),
+        Some("曲名\n歌手名\nA日本語の文章日本語の文章日")
+    );
+}
+
+#[test]
+fn tag_text_1370_whitespace_nul_and_empty_policies() {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, (raw, title, probe, ingest)) in [
+        (
+            sjis("  曲名  "),
+            Some("  曲名  "),
+            Some("曲名"),
+            "  曲名  \n歌手名",
+        ),
+        (
+            [sjis("曲名"), vec![0; 12]].concat(),
+            Some("曲名"),
+            Some("曲名"),
+            "曲名\n歌手名",
+        ),
+        (
+            [sjis("曲名"), b"\0garbage".to_vec()].concat(),
+            Some("曲名"),
+            Some("曲名"),
+            "曲名\n歌手名",
+        ),
+        (
+            sjis("　曲名　"),
+            Some("　曲名　"),
+            Some("曲名"),
+            "　曲名　\n歌手名",
+        ),
+        (b"   ".to_vec(), Some("   "), None, "歌手名"),
+        (vec![0xa0], Some("\u{a0}"), None, "歌手名"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bytes = latin1_mp3(&[(b"TIT2", raw), (b"TPE1", sjis("歌手名"))]);
+        assert_title_readers(
+            dir.path(),
+            &format!("space-{i}.mp3"),
+            &bytes,
+            title,
+            probe,
+            ingest,
+        );
+    }
+}
+
+#[test]
+fn tag_text_1370_western_real_trailing_whitespace() {
+    for suffix in [0xa0, 0x85] {
+        let mut raw = b"B\xe9nabar".to_vec();
+        raw.push(suffix);
+        let mapped = latin1(&raw);
+        let dict = dictionary(&[
+            ("title", mapped.as_bytes().to_vec()),
+            ("artist", sjis("歌手名")),
+        ]);
+        let file = FileTagText::from_dictionary(&dict);
+        assert_eq!(
+            file.dict(&dict).get("title").as_deref(),
+            Some(mapped.as_str())
+        );
+        let expected = if suffix == 0xa0 {
+            "Bénabar\u{a0}"
+        } else {
+            "Bénabar…"
+        };
+        assert_eq!(file.decode(&raw), expected);
+    }
+}
+
 fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }

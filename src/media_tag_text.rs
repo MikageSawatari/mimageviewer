@@ -1,5 +1,8 @@
 //! ファイル由来の辞書は必ずここを通す。wrapper の `get` / `iter` は
 //! `from_utf8_unchecked` を使うため、不正な UTF-8 のタグには使えない。
+//! 生バイト → 文字への復元 → trim・空判定の順を守る。復元前の U+00A0・U+0085 は
+//! CP932 の 2 バイト目や切れた先頭バイトの場合があり、先に空白として除去すると壊れる。
+//! 他ソフトが保存時に `\` を増減したタグは、元のバイトが残っていないため復元できない。
 
 use encoding_rs::{SHIFT_JIS, WINDOWS_1252};
 use ffmpeg_the_third::{DictionaryRef, ffi};

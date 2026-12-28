@@ -360,6 +360,13 @@ fn metadata_text_from_input(input: &ffmpeg_the_third::format::context::Input) ->
     }
 }
 
+#[cfg(test)]
+pub(crate) fn tag_text_1370_ingest_for_test(
+    input: &ffmpeg_the_third::format::context::Input,
+) -> Option<String> {
+    metadata_text_from_input(input)
+}
+
 fn push_metadata_value(
     out: &mut Vec<String>,
     input: &ffmpeg_the_third::format::context::Input,
