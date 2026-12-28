@@ -10746,3 +10746,10 @@ geometry は main_chrome_drawn が真で、かつ同じ pass の閲覧描画記�
 本体の受け口は描画済みの閲覧面と、同じプロセスの動画・HUD の窓を見分けて「開く」要求を送る。事前調査の成功後に既存 Activation へ渡し、独立した窓そのものを差し替える入口は作らない (K1・K5)。
 窓の寿命・持ち主・配置・状態には触れていない。既存の backend 割り当ての寿命で受け口を所有し、窓の再生成や配置の推定・待機・再試行を追加しないため、症状パッチではなく構造的修正である。
 症状パッチではなく構造的修正であることに、ClaudeCode Opus 5.6 と Codex GPT-6.3 Astra / high (独立レビュー、設計と実装、2026-12-27) が合意した。実機確認は未実施。
+
+### 2026-12-29: §1.1321 の編集の配布と行の入れ替えを viewer_context_audit に登録
+
+統合の枝 (`c01fa79e7`) で `viewer_context_audit` が 4 件の違反を出した。どれも §1.1321 (`a740a91e9`・`9e9f7153b`) で入ったもので、この監査を同枝の検証に入れていなかった。
+A2b の `take_unchanged_row_page_edits` は、唯一の呼び出し元 `replace_item_rows` が、同じ context の行ごとの編集を取り出し、行を入れ替え、同じ context へ戻す。1 回の同期呼び出しの中で終わり、別の context・窓・worker は持たない。
+A4 の `publish_accepted_local_page_edits` は crate 直下の `edit_bundle_app` が呼ぶため `pub(crate)` が要り、狭められない。`publish_accepted_crop_page_edits` も同じ。どちらも registry の中で、受け付けた 1 つの値を各 context 自身の行へ `page_key` で反映するだけで、所有は移らない。
+製品のコードは変えず、許可の一覧と理由だけを更新した。設計担当 ClaudeCode の判断で、独立レビューは受けていない。
