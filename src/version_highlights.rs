@@ -1768,6 +1768,34 @@ const TABLE: &[VersionHighlights] = &[
             },
         ],
     },
+    VersionHighlights {
+        version: "6.8.0",
+        must_read: &[
+            HighlightItem {
+                title: "操作カスタマイズの画面を作り直しました",
+                body: "キー・マウス・ジェスチャ・リングの割り当てを、1 つの画面で変えられます。今の割り当ては引き継ぎます。\
+                       キーの置き換えはなくなり、いらないキーを外してから追加します。\
+                       同じ画面に同じ形のジェスチャを 2 つ以上登録していた場合は、働いていた最初の 1 つだけを残します。",
+            },
+            HighlightItem {
+                title: "割り当てた矢印キーが優先されます",
+                body: "画像・動画・音楽を見ているとき、矢印キーに割り当てた操作が、ページ送りやシークより優先して働きます。\
+                       元の動きに戻すには、その矢印の割り当てを外してください。",
+            },
+        ],
+        highlights: &[
+            HighlightItem {
+                title: "Shift+Space で、別のウィンドウの音楽や動画を一時停止",
+                body: "一覧や画像を見たまま、別のウィンドウで流している音楽や動画を一時停止・再開できます。\
+                       Shift+Space をほかの操作に割り当てている場合は、その割り当てが優先されます。",
+            },
+            HighlightItem {
+                title: "音響調整に新しい効果と 3D のビジュアライザー",
+                body: "Pitch Correction、Swing、Mode Swap、Speaker Virtualizer などの効果が加わりました。\
+                       ビジュアライザーの初めの表示は 3D になり、これまでの表示は「mIV Original 2D」で選べます。",
+            },
+        ],
+    },
 ];
 
 #[cfg(test)]

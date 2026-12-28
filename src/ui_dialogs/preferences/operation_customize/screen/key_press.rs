@@ -103,19 +103,31 @@ fn egui_presses(
     for event in events {
         match event {
             egui::Event::ModifiersChanged(modifiers) => changed(bits(*modifiers), &mut presses),
+            // Sided modifier Key events duplicate the modifier-state/native-edge inputs.
             egui::Event::Key {
                 key,
                 pressed: true,
                 repeat: false,
                 modifiers,
                 ..
-            } => presses.push(Press {
-                kind: Kind::Key(
-                    KeyName::from_egui(*key)
-                        .ok_or_else(|| format!("このキーは割り当て対象外です: {key:?}")),
-                ),
-                modifiers: bits(*modifiers),
-            }),
+            } if !matches!(
+                key,
+                egui::Key::ShiftLeft
+                    | egui::Key::ShiftRight
+                    | egui::Key::ControlLeft
+                    | egui::Key::ControlRight
+                    | egui::Key::AltLeft
+                    | egui::Key::AltRight
+            ) =>
+            {
+                presses.push(Press {
+                    kind: Kind::Key(
+                        KeyName::from_egui(*key)
+                            .ok_or_else(|| format!("このキーは割り当て対象外です: {key:?}")),
+                    ),
+                    modifiers: bits(*modifiers),
+                })
+            }
             _ => {}
         }
     }

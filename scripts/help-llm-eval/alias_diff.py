@@ -44,6 +44,8 @@ def diff(index, product):
 
 
 def main():
+    # Section ids and aliases can hold characters outside the console code page.
+    sys.stdout.reconfigure(encoding="utf-8")
     cmd = sys.argv[1]
     index = load(sys.argv[2])
     product = load(sys.argv[3])
