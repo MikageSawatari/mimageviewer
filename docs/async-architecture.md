@@ -186,13 +186,18 @@ service は `Mutex<Option<Request>> + Condvar`
 取消は既存の request cancel を共用する。読み取り中の書き込みは None、読取失敗は1行のログと
 None とし、検索結果自体は返す。`tag_view/search_ready` の `page_edits_ms` がこの読み取り時間。
 UI は Some かつ `PAGE_EDIT_WRITES.accepts(stamp)` の結果だけを一覧と同時に採用する。
-再検索では既存の保存・片付けを通し、未保存レイヤーの volatile overlay を重ねる。
+判定は、前の一覧の保存・片付けが終わった後の採用の時点で行う (片付けが書いた編集を古い値で隠さない)。
+再検索では既存の保存・片付けを通し、未保存レイヤーの volatile overlay がある時だけ、補正レイヤーの有無を重ねる
+(ほかの項目は worker の投影をそのまま使い、UI スレッドで全件を作り直さない)。
 None または古い stamp は既存 `schedule_row_page_edit_prepare` へ渡し、古い編集を表示しない。
 通常 loader の仮の場所でも、prepared edits と aggregate の両方が無ければ prefix 読みをせず
 同じ予約へ進む。実フォルダ・ZIP・PDF・本の既存経路は維持する。
 後から届いた値による全画面の失効は既存 `poll_page_edit_reconciliation` が所有し、専用の再描画経路は設けない。
 最初の読み取りを待つ間に行がその場で動いて `items_generation` が進んだとき (行の入れ替えではないので予約は残る) は、
 古い予約を捨てるだけにせず、今の行で予約し直す。捨てると、保存済みの値を持たない一覧で編集を受け付けてしまう。
+`push_tail_item_row`・`truncate_item_rows` は世代も件数も変えないことがあるので、自分で予約し直す。
+書き手が動いている間は、読んでも採用できないので `Building` のまま待つ (書き手の終了が再描画を起こす)。
+待ちの間に一覧をスナップショットへ固定した時も、固定した行を正確なキーで読み直す。
 テストは `prepared_search_adoption` の `tag_view_1367`。
 
 worker は同じ data dir の `TagsDb::open_at` 接続1本と `AutoTagIndexCache` を持つ。

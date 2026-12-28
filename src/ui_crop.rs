@@ -304,11 +304,14 @@ impl App {
     }
 
     fn begin_export_crop_drag_snapshot(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         idx: usize,
         image_size: [usize; 2],
     ) -> Option<crate::app::ExportCropDragSnapshot> {
+        if !self.admit_saved_page_edits() {
+            return None;
+        }
         Some(crate::app::ExportCropDragSnapshot {
             owner: self.capture_page_edit_owner(idx)?,
             press_frame: ctx.cumulative_frame_nr(),
@@ -338,7 +341,7 @@ impl App {
         match end.finish() {
             OverlayDragFinish::Commit => {
                 let settings = self.export_crop_for_idx(before.idx, before.image_size);
-                self.set_export_crop_for_idx(before.idx, settings, before.image_size);
+                self.store_export_crop_for_idx(before.idx, settings, before.image_size);
             }
             OverlayDragFinish::Cancel => {
                 // Restore the exact authored settings, including their original source_size.

@@ -14623,10 +14623,11 @@ impl App {
         mut is_dragging: bool,
         reset_all_params: bool,
     ) {
-        if (changed || is_dragging || self.adjustment_dragging) && !self.admit_saved_page_edits() {
+        let was_dragging = self.adjustment_dragging;
+        // A drag that has already started owns a complete draft and is allowed to finish.
+        if !was_dragging && (changed || is_dragging) && !self.admit_saved_page_edits() {
             return;
         }
-        let was_dragging = self.adjustment_dragging;
         let write_target = adjustment_panel_write_target(
             effective_scope_selection_after,
             self.adjustment_standard_for_idx(fs_idx),
@@ -17526,6 +17527,9 @@ impl App {
             )
             .map(|stages| stages.info);
         let control_owner = self.still_panel_control_owner(fs_idx);
+        let colorize_slots_before_read = (scope_selection_before == AdjustScopeSelection::Page
+            && self.saved_page_edits_pending())
+        .then(|| self.settings.colorize_preset_slots.clone());
         let scroll_output = body_child.allocate_ui_with_layout(
             egui::vec2(body_width, body_height),
             egui::Layout::top_down(egui::Align::LEFT),
@@ -17767,6 +17771,13 @@ impl App {
             },
         );
         let (mut changed, is_dragging, settings_changed) = scroll_output.inner;
+        // A colorize slot saves the page value on screen, which is not the saved one yet.
+        if let Some(before) = colorize_slots_before_read
+            && self.settings.colorize_preset_slots.slots != before.slots
+        {
+            self.settings.colorize_preset_slots = before;
+            self.admit_saved_page_edits();
+        }
         if cvd_sim_before
             != (
                 self.cvd_sim.enabled,
@@ -17903,7 +17914,10 @@ impl App {
             self.show_feedback_toast("個別設定を解除".to_string());
         }
         // ── 保存スロット: ダイアログで名称を入力 ──
-        if let Some(slot_idx) = save_to_slot {
+        if let Some(slot_idx) = save_to_slot
+            && (scope_selection_before == AdjustScopeSelection::Standard
+                || self.admit_saved_page_edits())
+        {
             // 既存スロットがあればその名前を初期値に、なければ空で開く
             let default_name = self.settings.preset_slots.slots[slot_idx]
                 .as_ref()

@@ -1738,3 +1738,184 @@ fn tag_view_1367_waiting_list_accepts_standards_and_complete_page_values() {
     finish_tag_edits_1367(&mut app);
     assert_tag_edits_1367(&app, &paths[1], &finished, crop);
 }
+
+fn tag_index_1367(app: &App, path: &Path) -> usize {
+    let key = crate::adjustment_db::normalize_path(path);
+    (0..app.items.len())
+        .find(|&idx| app.page_path_key(idx).as_deref() == Some(key.as_str()))
+        .unwrap()
+}
+
+#[test]
+fn tag_view_1367_first_list_rereads_an_edit_saved_while_leaving_the_old_list() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let current = service_tag_1367(&mut app);
+    app.apply_prepared_tag_view_result(current);
+    let idx = assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    // Stand-in for another list: the next result takes the first-search route.
+    app.items_are_tag_view = false;
+    app.fullscreen_idx = Some(idx);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    let result = service_tag_1367(&mut app);
+    let mut dragged = params.clone();
+    dragged.brightness = 48.0;
+    app.apply_adjustment_panel_edit_frame(
+        idx,
+        AdjustScopeSelection::Page,
+        params,
+        dragged.clone(),
+        true,
+        true,
+        false,
+    );
+    assert!(app.adjustment_dragging);
+    assert!(
+        crate::page_edit_write_epoch::PAGE_EDIT_WRITES
+            .accepts(result.page_edits.as_ref().unwrap().stamp),
+        "the drag is saved only when the old list is left"
+    );
+    app.apply_prepared_tag_view_result(result);
+    assert!(app.saved_page_edits_pending());
+    assert!(app.adjustment_page_params.is_empty());
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &dragged, crop);
+}
+
+#[test]
+fn tag_view_1367_open_picker_takes_the_late_values_instead_of_overwriting_them() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let ctx = egui::Context::default();
+    let mut app = setup_app_for_test();
+    let (paths, mut params, crop) = seed_tag_1367(&mut app);
+    params.colorize.luminance_weight = 37;
+    params.upscale_model = Some("auto".into());
+    app.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(&crate::adjustment_db::normalize_path(&paths[1]), &params)
+        .unwrap();
+    unprepared_tag_list_1367(&mut app, &paths);
+    let idx = tag_index_1367(&app, &paths[1]);
+    app.fullscreen_idx = Some(idx);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.ring_picker = Some(Box::new(app.build_ring_picker_state(
+        crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
+    )));
+    let sepia = crate::adjustment::PostFilter::Sepia;
+    app.set_ring_picker_post_filter_selection_for_test(&ctx, sepia);
+    let picker = app.ring_picker.as_ref().unwrap();
+    assert!(
+        picker.dirty_rows.is_empty(),
+        "the refused choice is not kept"
+    );
+    assert_eq!(picker.post_filter, crate::adjustment::PostFilter::None);
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    let picker = app.ring_picker.as_ref().unwrap();
+    assert_eq!(picker.original.colorize, params.colorize);
+    assert_eq!(picker.upscale_model_key, params.upscale_model);
+    app.set_ring_picker_post_filter_selection_for_test(&ctx, sepia);
+    app.commit_ring_picker(&ctx);
+    params.post_filter = sepia;
+    assert_eq!(app.effective_params(idx), &params);
+}
+
+#[test]
+fn tag_view_1367_list_fixed_during_the_first_read_still_gets_its_edits() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    unprepared_tag_list_1367(&mut app, &paths);
+    app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+    assert!(app.snapshot.is_some());
+    assert!(app.saved_page_edits_pending());
+    assert!(!app.admit_saved_page_edits());
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &params, crop);
+}
+
+#[test]
+fn tag_view_1367_replaced_tail_rows_do_not_receive_the_previous_rows_edits() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    unprepared_tag_list_1367(&mut app, &paths);
+    let before = tag_index_1367(&app, &paths[1]);
+    app.poll_page_edit_reconciliation(&egui::Context::default());
+    assert!(matches!(
+        app.page_edit_reconcile_pending,
+        Some(page_edit_snapshot::ReconcileStatus::Running(_))
+    ));
+    // Same generation and same count, so only the rows themselves differ.
+    let mut rows = app.items.clone();
+    rows.reverse();
+    app.truncate_item_rows(0);
+    for row in rows {
+        app.push_tail_item_row(row);
+    }
+    finish_tag_edits_1367(&mut app);
+    let after = assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    assert_ne!(before, after);
+    assert!(!app.adjustment_page_params.contains_key(&before));
+}
+
+#[test]
+fn tag_view_1367_first_read_waits_for_an_active_writer() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    unprepared_tag_list_1367(&mut app, &paths);
+    let write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+    for _ in 0..3 {
+        app.poll_page_edit_reconciliation(&egui::Context::default());
+        assert!(
+            matches!(
+                app.page_edit_reconcile_pending,
+                Some(page_edit_snapshot::ReconcileStatus::Building(_))
+            ),
+            "no read can be accepted while the writer runs"
+        );
+    }
+    drop(write);
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &params, crop);
+}
+
+#[test]
+fn tag_view_1367_started_slider_drag_is_saved_across_a_waiting_read() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, params, crop) = seed_tag_1367(&mut app);
+    let result = service_tag_1367(&mut app);
+    app.apply_prepared_tag_view_result(result);
+    let idx = assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    app.fullscreen_idx = Some(idx);
+    let mut dragged = params.clone();
+    dragged.brightness = 48.0;
+    app.apply_adjustment_panel_edit_frame(
+        idx,
+        AdjustScopeSelection::Page,
+        params,
+        dragged.clone(),
+        true,
+        true,
+        false,
+    );
+    app.page_edit_snapshot = None;
+    app.schedule_row_page_edit_prepare(0, None);
+    assert!(app.saved_page_edits_pending());
+    app.apply_adjustment_panel_edit_frame(
+        idx,
+        AdjustScopeSelection::Page,
+        dragged.clone(),
+        dragged.clone(),
+        false,
+        false,
+        false,
+    );
+    assert!(!app.adjustment_dragging);
+    finish_tag_edits_1367(&mut app);
+    assert_tag_edits_1367(&app, &paths[1], &dragged, crop);
+}

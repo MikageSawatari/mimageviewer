@@ -39537,9 +39537,9 @@ impl App {
             return;
         }
 
-        let page_edits = result.page_edits.filter(|prepared| {
-            crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(prepared.stamp)
-        });
+        // Each branch below checks the stamp where it adopts the edits, after leaving the old
+        // list has saved whatever was still open there.
+        let page_edits = result.page_edits;
         let applied_times = result.applied_times;
         let prepared_search::PreparedSearchRows {
             items,
@@ -39607,7 +39607,8 @@ impl App {
             let overlay = self
                 .page_edit_snapshot
                 .as_ref()
-                .map(|snapshot| snapshot.volatile_overlay());
+                .map(|snapshot| snapshot.volatile_overlay())
+                .filter(|overlay| !overlay.volatile_keys.is_empty());
             let selected_key = self
                 .selected
                 .and_then(|idx| self.items.get(idx))
@@ -39660,7 +39661,7 @@ impl App {
             }) {
                 if let Some(overlay) = overlay.as_ref() {
                     prepared.snapshot.apply_volatile_overlay(overlay);
-                    prepared.projection = prepared.snapshot.project_order();
+                    prepared.projection.local_adjust = prepared.snapshot.project_local_adjust();
                 }
                 self.install_prepared_page_edits(prepared);
             } else {
@@ -51078,6 +51079,12 @@ impl App {
             cancel,
             restore_started_at,
         } = continuation;
+        // Leaving the old list may have saved an edit after these were read.
+        let direct_page_edits = direct_page_edits.filter(|(snapshot, _)| {
+            snapshot
+                .stamp
+                .is_some_and(|stamp| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp))
+        });
         let mut prepared_page_edits = direct_page_edits.or_else(|| {
             prepared_subfolder
                 .as_mut()
@@ -54381,6 +54388,7 @@ impl App {
         self.comic_pages = projection.comic;
         self.local_adjust_pages = projection.local_adjust;
         self.reproject_page_edit_owners();
+        self.refresh_open_picker_adjustment_values();
     }
 
     /// Reconcile only the mounted bundle. Parked bundles retain their compact order and check
@@ -54439,6 +54447,16 @@ impl App {
                 self.page_edit_reconcile_pending =
                     Some(page_edit_snapshot::ReconcileStatus::Building(build));
                 ctx.request_repaint();
+                return;
+            }
+            // A read cannot be accepted while a writer runs. Its guard repaints on completion.
+            if crate::page_edit_write_epoch::PAGE_EDIT_WRITES
+                .sample()
+                .active_writers
+                != 0
+            {
+                self.page_edit_reconcile_pending =
+                    Some(page_edit_snapshot::ReconcileStatus::Building(build));
                 return;
             }
             // Only the row keys are read so far; an edit accepted meanwhile is read below.
@@ -96997,6 +97015,17 @@ impl App {
         }
         // A panel/auto-crop/other persisted edit supersedes a canvas gesture.
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::SettingsChanged);
+        self.store_export_crop_for_idx(idx, settings, image_size);
+    }
+
+    /// Stores a complete value. A drag that has already started ends here without asking
+    /// `admit_saved_page_edits` again: its draft was built from loaded values.
+    pub(crate) fn store_export_crop_for_idx(
+        &mut self,
+        idx: usize,
+        settings: Option<crate::export_crop::CropSettings>,
+        image_size: [usize; 2],
+    ) {
         let key = match self.page_path_key(idx) {
             Some(key) => key,
             None => return,

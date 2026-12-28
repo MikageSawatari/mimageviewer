@@ -355,9 +355,6 @@ impl App {
     }
 
     pub(crate) fn copy_global_default_to_favorite_for(&mut self, pages: &[ShortcutAdjustPage]) {
-        if !self.admit_saved_page_edits() {
-            return;
-        }
         let Some(anchor) = pages.first() else {
             return;
         };
