@@ -12284,6 +12284,43 @@ mod tests {
     }
 
     #[test]
+    fn origin1345_collection_missing_probe_reports_modal_interruption_without_navigation() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.png");
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot =
+            collection_with_sources(&client, &[(missing.clone(), CollectionResolvedKind::Image)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let request = collection_jump_request(&app, &missing);
+        assert!(app.begin_context_jump_to_folder(request).is_none());
+        let before = (
+            app.current_folder.clone(),
+            app.items_generation,
+            app.selected,
+            app.folder_nav_history_snapshot(),
+        );
+        app.show_operation_customize = true;
+        origin1345_finish_missing_collection_scan(&mut app);
+        assert!(app.origin_missing_prompt.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            super::super::book_origin_jump::ORIGIN_JUMP_INTERRUPTED_MESSAGE
+        );
+        assert_eq!(
+            (
+                app.current_folder.clone(),
+                app.items_generation,
+                app.selected,
+                app.folder_nav_history_snapshot()
+            ),
+            before
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
     fn origin1345_collection_stale_missing_request_keeps_root_without_dialog() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();

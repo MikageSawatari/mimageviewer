@@ -8,6 +8,9 @@ use crate::ui_dialogs::origin_missing::{
     OriginMissingKind, OriginMissingPage, OriginMissingPrompt,
 };
 
+pub(super) const ORIGIN_JUMP_INTERRUPTED_MESSAGE: &str =
+    "別の画面を開いていたため、元の場所へ移動できませんでした。もう一度選択してください";
+
 #[derive(Debug)]
 pub(super) struct OriginMissingScan(pub OriginMissingPrompt);
 impl std::fmt::Display for OriginMissingScan {
@@ -148,7 +151,9 @@ impl App {
                 "サイドカー復元中のため、元の場所へ移動できませんでした。復元完了後にもう一度選択してください".into());
         } else if !self.snapshot_scope_allows_open(path, &OpenRequestOwner::Navigation) {
             self.show_snapshot_out_of_scope_open_feedback();
-        } else if !self.common_modal_dialog_open() {
+        } else if self.common_modal_dialog_open() {
+            self.show_feedback_warning(ORIGIN_JUMP_INTERRUPTED_MESSAGE.into());
+        } else {
             self.origin_missing_prompt = Some(Box::new(missing.0.clone()));
         }
         true

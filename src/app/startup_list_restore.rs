@@ -308,6 +308,52 @@ impl App {
         }
     }
 
+    /// A decision belongs to the current scope and, for installed rows, generation.
+    fn origin_page_composition_pending(&self) -> bool {
+        use super::book_composition_runtime::ViewerBookComposition as C;
+        if self.book_composition_service.is_none() {
+            return false;
+        }
+        let Some((scope, _)) = self.composition_scope_domain() else {
+            return false;
+        };
+        if self.book_composition_permission.pending() {
+            return true;
+        }
+        !match &self.book_composition {
+            C::Accepted {
+                scope: accepted,
+                generation,
+                ..
+            }
+            | C::Ignored {
+                scope: accepted,
+                generation,
+                ..
+            } => accepted == &scope && *generation == self.items_generation,
+            C::Blocked {
+                scope: accepted, ..
+            } => accepted == &scope,
+            C::Automatic | C::Preparing { .. } | C::Projecting { .. } => false,
+        }
+    }
+
+    pub(super) fn cancel_origin_page_landing_for_intent(&mut self, intent: &StartupListIntent) {
+        let Some(page) = intent.origin_page() else {
+            return;
+        };
+        let matches = self
+            .origin_page_landing
+            .as_ref()
+            .is_some_and(|landing| match landing {
+                OriginPageLanding::Waiting { target, .. } => target.request_id == page.request_id,
+                OriginPageLanding::Finished { request_id, .. } => *request_id == page.request_id,
+            });
+        if matches {
+            self.cancel_origin_page_landing();
+        }
+    }
+
     fn origin_page_open_in_progress(&self, request_id: u64) -> bool {
         let matches = |intent: &StartupListIntent| {
             intent
@@ -331,6 +377,9 @@ impl App {
                 .zip_enumerate_pending
                 .as_ref()
                 .is_some_and(|pending| matches(&pending.presentation.restore_intent()))
+            || matches!(self.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(request))
+                    if matches(&request.restore_intent))
     }
 
     pub(super) fn show_missing_archive_origin(
@@ -358,7 +407,7 @@ impl App {
         }));
     }
 
-    pub(super) fn poll_origin_page_landing(&mut self) {
+    pub(super) fn poll_origin_page_landing(&mut self, ctx: &egui::Context) {
         use crate::book_page_origin::PageOrigin;
         let Some(OriginPageLanding::Waiting {
             target,
@@ -396,13 +445,7 @@ impl App {
         }
         if self.origin_page_open_in_progress(target.request_id)
             || self.pdf_enumerate_pending.is_some()
-            || self.book_composition.is_pending()
-            || self.book_composition_permission.pending()
-            || (matches!(
-                self.book_composition,
-                super::book_composition_runtime::ViewerBookComposition::Automatic
-            ) && self.book_composition_service.is_some()
-                && self.composition_scope_domain().is_some())
+            || self.origin_page_composition_pending()
         {
             return;
         }
@@ -435,6 +478,7 @@ impl App {
             });
         if let Some(index) = selected {
             self.select_item_after_load(index);
+            ctx.request_repaint();
             return;
         }
         let (path, identity) = match &target.origin {
@@ -473,6 +517,7 @@ impl App {
         } else {
             self.show_missing_archive_origin(target.origin);
         }
+        ctx.request_repaint();
     }
 
     /// Replace only the return refresh's cursor; preserve its scope and search state.
@@ -1091,7 +1136,7 @@ mod origin1345_tests {
             } else {
                 app.selected = Some(123);
             }
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             assert!(app.origin_page_landing.is_none());
             assert!(app.origin_missing_prompt.is_none());
         }
@@ -1114,7 +1159,7 @@ mod origin1345_tests {
             app.selected = None;
             app.settings.restore_last_cursor = false;
             app.queue_origin_page_landing(target(9, if missing { "gone.jpg" } else { "B.JPG" }));
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             if missing {
                 assert!(matches!(
                     app.origin_missing_prompt.as_deref(),
@@ -1128,7 +1173,7 @@ mod origin1345_tests {
                 assert_eq!(app.selected, Some(1));
                 app.selected = Some(0);
             }
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             assert!(app.origin_missing_prompt.is_none());
             if !missing {
                 assert_eq!(app.selected, Some(0));
@@ -1155,7 +1200,7 @@ mod origin1345_tests {
             if unverified {
                 app.mark_origin_page_unverified();
             }
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             assert!(app.origin_missing_prompt.is_none());
             assert!(app.fs_feedback_toast.is_some());
         }
@@ -1182,7 +1227,7 @@ mod origin1345_tests {
                     page,
                 },
             });
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             if page == 1 {
                 assert_eq!(app.selected, Some(1));
                 assert!(app.origin_missing_prompt.is_none());
@@ -1237,7 +1282,7 @@ mod origin1345_tests {
                 },
             });
             let initial_generation = app.items_generation;
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             assert_eq!(app.selected, Some(0));
             assert!(matches!(
                 app.origin_page_landing,
@@ -1266,12 +1311,12 @@ mod origin1345_tests {
                 app.items_generation != initial_generation,
                 actual_count != 2
             );
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             assert!(
                 matches!(app.selected.and_then(|index|app.items.get(index)),Some(GridItem::PdfPage{page_num,..}) if *page_num==page)
             );
             app.selected = Some(0);
-            app.poll_origin_page_landing();
+            app.poll_origin_page_landing(&egui::Context::default());
             assert_eq!(app.selected, Some(0));
             assert!(app.origin_missing_prompt.is_none());
         }
@@ -1286,7 +1331,7 @@ mod origin1345_tests {
         app.queue_origin_page_landing(page.clone());
         app.mark_origin_page_unverified();
         app.origin1345_install_pending_conversion_for_test(intent(page));
-        app.poll_origin_page_landing();
+        app.poll_origin_page_landing(&egui::Context::default());
         assert!(matches!(
             app.origin_page_landing,
             Some(OriginPageLanding::Waiting { .. })
@@ -1294,8 +1339,51 @@ mod origin1345_tests {
         assert!(app.origin_missing_prompt.is_none());
         assert!(app.cancel_archive_convert_for_navigation("origin1345_test_navigation"));
         app.retire_replaced_main_list_requests(None);
-        app.poll_origin_page_landing();
+        app.poll_origin_page_landing(&egui::Context::default());
         assert!(app.origin_page_landing.is_none());
         assert!(app.origin_missing_prompt.is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_landing_terminal_repaints_without_new_input() {
+        for result in 0..3 {
+            let mut app = setup_app_for_test();
+            app.book_composition_service = None;
+            app.zip_nav = Some(crate::zip_tree::ZipNavState::new(tree(&["page.jpg"])));
+            app.items = if result == 0 {
+                vec![GridItem::ZipImage {
+                    zip_path: "C:/source.zip".into(),
+                    entry_name: "page.jpg".into(),
+                }]
+            } else {
+                Vec::new()
+            };
+            app.visible_indices = (0..app.items.len()).collect();
+            app.selected = None;
+            app.queue_origin_page_landing(target(
+                1345,
+                if result == 2 {
+                    "absent.jpg"
+                } else {
+                    "page.jpg"
+                },
+            ));
+            let ctx = egui::Context::default();
+            for _ in 0..4 {
+                ctx.run_pass(egui::RawInput::default(), |_| {})
+                    .drop_without_applying_deltas();
+            }
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                assert!(!ctx.has_requested_repaint());
+                app.poll_origin_page_landing(ctx);
+                assert!(ctx.has_requested_repaint());
+            })
+            .drop_without_applying_deltas();
+            match result {
+                0 => assert_eq!(app.selected, Some(0)),
+                1 => assert!(app.fs_feedback_toast.is_some()),
+                _ => assert!(app.origin_missing_prompt.is_some()),
+            }
+        }
     }
 }

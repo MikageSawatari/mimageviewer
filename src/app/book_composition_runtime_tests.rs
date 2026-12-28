@@ -2924,7 +2924,7 @@ fn origin1345_real_composition_projection_waits_then_selects_or_reports_hidden_a
             },
         });
         admit_projection(&mut env, &service, &scope);
-        env.poll_origin_page_landing();
+        env.poll_origin_page_landing(&egui::Context::default());
         assert!(matches!(
             env.origin_page_landing,
             Some(OriginPageLanding::Waiting { .. })
@@ -2933,11 +2933,11 @@ fn origin1345_real_composition_projection_waits_then_selects_or_reports_hidden_a
         assert!(env.origin_missing_prompt.is_none());
         if outcome == 2 {
             env.selected = Some(2);
-            env.poll_origin_page_landing();
+            env.poll_origin_page_landing(&egui::Context::default());
             assert!(env.origin_page_landing.is_none());
         }
         settle_projection(&mut env);
-        env.poll_origin_page_landing();
+        env.poll_origin_page_landing(&egui::Context::default());
         assert!(env.origin_missing_prompt.is_none());
         if outcome == 0 {
             assert!(matches!(
@@ -2956,4 +2956,108 @@ fn origin1345_real_composition_projection_waits_then_selects_or_reports_hidden_a
         }
         owner.shutdown_and_join();
     }
+}
+
+#[test]
+fn origin1345_landing_stale_composition_waits_then_finishes_for_current_scope() {
+    use super::startup_list_restore::{OriginPageLanding, OriginPageTarget};
+    let mut env = setup_app();
+    let root = env.tmp.path().join("origin1345-scope.pdf");
+    let scope = install_document(&mut env, &root);
+    let data = env.tmp.path().join("origin1345-current-data");
+    let (service, owner) = runtime(&mut env, &data);
+    adopt(&mut env, &service, &scope);
+    let token = service.snapshot().token_for(&scope);
+    let other = BookScopeKey::document(&env.tmp.path().join("other.pdf")).unwrap();
+    for state in 0..7 {
+        let generation = env.items_generation;
+        env.book_composition = match state {
+            0 | 1 | 2 => ViewerBookComposition::Accepted {
+                scope: if state == 2 {
+                    other.clone()
+                } else {
+                    scope.clone()
+                },
+                token,
+                record: None,
+                layout: crate::book_composition::CompositionProjectionOutcome::Automatic,
+                source: env.composition_source(),
+                generation: if state == 1 {
+                    generation.wrapping_sub(1)
+                } else {
+                    generation
+                },
+                cause: Default::default(),
+            },
+            3 | 4 => ViewerBookComposition::Ignored {
+                scope: scope.clone(),
+                _source: env.composition_source(),
+                generation: if state == 4 {
+                    generation.wrapping_sub(1)
+                } else {
+                    generation
+                },
+            },
+            _ => ViewerBookComposition::Blocked {
+                scope: if state == 6 {
+                    other.clone()
+                } else {
+                    scope.clone()
+                },
+                token,
+                error: "fixture".into(),
+            },
+        };
+        env.origin_page_landing = None;
+        env.selected = Some(0);
+        env.queue_origin_page_landing(OriginPageTarget {
+            request_id: 1345,
+            origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                document: root.clone(),
+                page: 3,
+            },
+        });
+        env.poll_origin_page_landing(&egui::Context::default());
+        let stale = matches!(state, 1 | 2 | 4 | 6);
+        assert_eq!(
+            matches!(
+                env.origin_page_landing,
+                Some(OriginPageLanding::Waiting { .. })
+            ),
+            stale
+        );
+        if stale {
+            assert_eq!(env.selected, Some(0));
+            adopt(&mut env, &service, &scope);
+            env.poll_origin_page_landing(&egui::Context::default());
+            assert!(matches!(
+                env.origin_page_landing,
+                Some(OriginPageLanding::Finished { .. })
+            ));
+        }
+    }
+    for no_service in [true, false] {
+        env.book_composition = ViewerBookComposition::Automatic;
+        if no_service {
+            env.book_composition_service = None;
+        } else {
+            env.book_composition_service = Some(service.clone());
+            env.projection_recipe = book_materialization::ProjectionRecipe::default();
+        }
+        env.origin_page_landing = None;
+        env.selected = Some(0);
+        env.queue_origin_page_landing(OriginPageTarget {
+            request_id: 1346,
+            origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                document: root.clone(),
+                page: 3,
+            },
+        });
+        env.poll_origin_page_landing(&egui::Context::default());
+        assert!(matches!(
+            env.origin_page_landing,
+            Some(OriginPageLanding::Finished { .. })
+        ));
+    }
+    owner.shutdown_and_join();
 }

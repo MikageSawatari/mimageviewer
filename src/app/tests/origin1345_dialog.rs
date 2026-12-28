@@ -124,7 +124,6 @@ fn origin1345_dialog_ime_enter_escape_do_not_close_or_navigate() {
         };
         let _ = ctx.run_pass(input, |ctx| {
             assert!(crate::ime_focus::ime_input_active(ctx));
-            assert!(!app.dialog_enter_pressed(ctx));
             assert!(!app.dialog_escape_pressed(ctx));
             app.show_origin_missing_dialog(ctx);
         });

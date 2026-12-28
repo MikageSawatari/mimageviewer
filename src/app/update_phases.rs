@@ -2194,7 +2194,7 @@ impl App {
         // Run at the old post-presentation position, including early-return frames.
         self.poll_composition_editor_operations(ctx);
         self.poll_book_composition_service(ctx);
-        self.poll_origin_page_landing();
+        self.poll_origin_page_landing(ctx);
     }
 
     pub(crate) fn foreground_archive_convert_dialog(&mut self, ctx: &egui::Context) {

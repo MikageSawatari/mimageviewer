@@ -982,6 +982,8 @@ mod list_order_virtual_tests;
 #[cfg(test)]
 mod list_order_worker_tests;
 mod location_jump;
+#[cfg(all(test, windows))]
+mod origin1345_preflight_tests;
 pub(crate) use drive_jump::DriveJumpInput;
 #[cfg(all(test, windows))]
 mod drive_jump_priority_tests;
@@ -42585,6 +42587,7 @@ impl App {
                     crate::logger::log(format!(
                         "converted history backing preflight failed: {error}"
                     ));
+                    self.cancel_origin_page_landing_for_intent(&request.restore_intent);
                     self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                     self.release_failed_physical_navigation_lock(
                         request.fs_navigation_lock_owner(),
@@ -42948,6 +42951,7 @@ impl App {
                 ));
                 self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                 if let HistoryNavigationTransition::Physical(request) = &transition {
+                    self.cancel_origin_page_landing_for_intent(&request.restore_intent);
                     self.foreground_consumed_external_view_terminal(
                         request.navigation.viewer_adoption(),
                     );
@@ -43922,6 +43926,7 @@ impl App {
             payload,
             collection_navigation::PhysicalHistoryPreflightPayload::Zip(_)
         ) {
+            self.cancel_origin_page_landing_for_intent(&request.restore_intent);
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
@@ -43934,6 +43939,7 @@ impl App {
                 Some(backing_path),
             );
         } else {
+            self.cancel_origin_page_landing_for_intent(&request.restore_intent);
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
         }
     }
@@ -46220,11 +46226,20 @@ impl App {
             };
             let request_id = NEXT_HISTORY_ARCHIVE_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
             let phase = if let Some(backing_path) = self.try_archive_cache_lookup(zip_path) {
-                let Ok(preflight) =
-                    self.start_physical_history_preflight(backing_path.clone(), None)
-                else {
-                    return;
-                };
+                let preflight =
+                    match self.start_physical_history_preflight(backing_path.clone(), None) {
+                        Ok(preflight) => preflight,
+                        Err(error) => {
+                            if restore_intent.origin_page().is_some() {
+                                self.cancel_origin_page_landing_for_intent(&restore_intent);
+                                crate::logger::log(format!(
+                                    "converted origin backing preflight could not start: {error}"
+                                ));
+                                self.show_feedback_warning("[書庫を読み込めませんでした]".into());
+                            }
+                            return;
+                        }
+                    };
                 PhysicalHistoryPhase::ArchivePreflighting {
                     backing_path,
                     preflight,

@@ -32,7 +32,6 @@ pub enum OriginMissingAction {
 pub fn draw_origin_missing_dialog(
     ctx: &egui::Context,
     prompt: &OriginMissingPrompt,
-    _enter: bool,
     escape: bool,
 ) -> OriginMissingAction {
     let mut open = true;
@@ -95,10 +94,9 @@ impl crate::app::App {
         if self.origin_missing_prompt.is_none() {
             return;
         }
-        let enter = self.dialog_enter_pressed(ctx);
         let escape = self.dialog_escape_pressed(ctx);
         let prompt = self.origin_missing_prompt.as_ref().unwrap();
-        let action = draw_origin_missing_dialog(ctx, prompt, enter, escape);
+        let action = draw_origin_missing_dialog(ctx, prompt, escape);
         if escape {
             Self::consume_dialog_key(ctx, egui::Key::Escape);
         }
@@ -163,8 +161,18 @@ mod tests {
             (false, true, OriginMissingAction::Close),
         ] {
             let mut observed = OriginMissingAction::None;
-            let _ = ctx.run_pass(egui::RawInput::default(), |ctx| {
-                observed = draw_origin_missing_dialog(ctx, &prompt, enter, escape);
+            let mut input = egui::RawInput::default();
+            if enter {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run_pass(input, |ctx| {
+                observed = draw_origin_missing_dialog(ctx, &prompt, escape);
             });
             assert_eq!(observed, expected);
         }
