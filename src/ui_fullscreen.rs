@@ -67040,7 +67040,14 @@ impl App {
         let key = self
             .page_path_key(idx)
             .ok_or_else(|| "このアイテムは追加できません".to_string())?;
-        let params = self.effective_params(idx).clone();
+        let params = self
+            .effective_params_with_compiled_book_page(idx, || {
+                matches!(
+                    &origin,
+                    crate::book_page_origin::BookPageOrigin::CopyFromBookPage(_)
+                )
+            })
+            .clone();
         let rotation = self.get_rotation(idx);
         let needs_composite = crate::books::page_requires_full_composite(
             &params,
@@ -98993,6 +99000,110 @@ mod tests {
             app.fs_feedback_toast.as_ref().unwrap().0,
             "名前変更の反映中です。完了後にやり直してください"
         );
+    }
+
+    #[test]
+    fn origin1345_book_source_reuses_shelf_classification_and_preserves_adjustment_priority() {
+        use crate::adjustment::AdjustParams;
+        use crate::app::{
+            main_drop::take_books_root_resolutions_for_test, with_effective_params_count_for_test,
+        };
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("shelf");
+        let outside = app.tmp.path().join("pictures");
+        let favorite = crate::settings::FavoriteEntry::new("outside".into(), outside.clone());
+        let favorite_id = favorite.id;
+        app.settings.favorites.push(favorite);
+        app.settings.book_root = Some(root.clone());
+        app.settings.global_preset = AdjustParams {
+            brightness: 29.0,
+            ..Default::default()
+        };
+        for compiled in [true, false] {
+            app.items = vec![GridItem::Image(if compiled {
+                root.join("source/0001.jpg")
+            } else {
+                outside.join("image.jpg")
+            })];
+            for favorite_on in [true, false] {
+                app.adjustment_favorite_params.clear();
+                if favorite_on {
+                    app.adjustment_favorite_params.insert(
+                        favorite_id,
+                        AdjustParams {
+                            brightness: 17.0,
+                            ..Default::default()
+                        },
+                    );
+                }
+                for individual in [false, true] {
+                    app.adjustment_page_params.clear();
+                    if individual {
+                        app.adjustment_page_params.insert(
+                            0,
+                            AdjustParams {
+                                brightness: 41.0,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    let (expected, ordinary_calls) =
+                        with_effective_params_count_for_test(|| app.effective_params(0).clone());
+                    assert_eq!(ordinary_calls, 1);
+                    assert_eq!(
+                        expected.brightness,
+                        if individual {
+                            41.0
+                        } else if compiled {
+                            0.0
+                        } else if favorite_on {
+                            17.0
+                        } else {
+                            29.0
+                        }
+                    );
+                    take_books_root_resolutions_for_test();
+                    let (page, calls) = with_effective_params_count_for_test(|| {
+                        app.book_page_source_for_idx(
+                            &egui::Context::default(),
+                            0,
+                            BookAddMode::Grid,
+                            &root.join("target"),
+                        )
+                        .unwrap()
+                    });
+                    assert_eq!(calls, 1);
+                    assert_eq!(take_books_root_resolutions_for_test(), 0);
+                    match page.source {
+                        crate::books::BookPageSource::File { .. } => {
+                            assert_eq!(expected, AdjustParams::default())
+                        }
+                        crate::books::BookPageSource::Composited { edits, .. } => {
+                            assert_eq!(edits.params, expected)
+                        }
+                        _ => panic!("unexpected image source"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn origin1345_effective_params_keeps_individual_before_lazy_book_classification() {
+        let mut app = crate::app::setup_app_for_test();
+        let params = crate::adjustment::AdjustParams {
+            brightness: 41.0,
+            ..Default::default()
+        };
+        app.adjustment_page_params.insert(0, params.clone());
+        let (actual, calls) = crate::app::with_effective_params_count_for_test(|| {
+            app.effective_params_with_compiled_book_page(0, || {
+                panic!("individual must precede classification")
+            })
+            .clone()
+        });
+        assert_eq!(actual, params);
+        assert_eq!(calls, 1);
     }
 
     #[test]

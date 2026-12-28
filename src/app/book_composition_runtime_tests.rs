@@ -3061,3 +3061,26 @@ fn origin1345_landing_stale_composition_waits_then_finishes_for_current_scope() 
     }
     owner.shutdown_and_join();
 }
+
+#[test]
+fn origin1345_sibling_real_composition_adoption_preserves_main_landing() {
+    use super::startup_list_restore::OriginPageTarget;
+    let mut env = setup_app();
+    env.queue_origin_page_landing(OriginPageTarget {
+        request_id: 1345,
+        origin: crate::book_page_origin::PageOrigin::File(env.tmp.path().join("main.jpg")),
+    });
+    let before = env.origin_page_landing.clone();
+    let root = env.tmp.path().join("child.pdf");
+    let data = env.tmp.path().join("origin1345-child-composition");
+    let (service, owner) = runtime(&mut env, &data);
+    let child = env.build_window_context_for_test(134598, |_| {});
+    env.with_viewer_context(child, |app| {
+        let scope = install_document(app, &root);
+        adopt(app, &service, &scope);
+        assert_eq!(app.origin_page_landing, before);
+    })
+    .unwrap();
+    assert_eq!(env.origin_page_landing, before);
+    owner.shutdown_and_join();
+}

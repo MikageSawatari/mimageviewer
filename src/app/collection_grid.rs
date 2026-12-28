@@ -12263,6 +12263,23 @@ mod tests {
         app.shutdown_collection_runtime_for_exit();
     }
 
+    #[cfg(windows)]
+    fn origin1345_poll_missing_collection_scan(app: &mut App) {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let ready = loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing origin scan stalled"
+            );
+            if let Some(ready) = app.poll_folder_pane_open(&ctx) {
+                break ready;
+            }
+            std::thread::yield_now();
+        };
+        assert!(app.resolve_main_folder_open_ready(&ctx, ready).is_none());
+    }
+
     fn origin1345_finish_missing_collection_scan(app: &mut App) {
         let pending = app.folder_pane_open_pending.take().unwrap();
         let result = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -12441,7 +12458,7 @@ mod tests {
         let request = collection_jump_request(&app, &source);
         std::fs::remove_file(&source).unwrap();
         assert!(app.begin_context_jump_to_folder(request).is_none());
-        origin1345_finish_missing_collection_scan(&mut app);
+        origin1345_poll_missing_collection_scan(&mut app);
         assert_eq!(app.items_generation, generation);
         assert!(matches!(
             app.top_level_grid_view.surface(),
@@ -12475,6 +12492,9 @@ mod tests {
         let request = collection_jump_request(&app, &missing);
         assert!(app.begin_context_jump_to_folder(request.clone()).is_none());
         assert!(app.context_folder_jump_pending());
+        #[cfg(windows)]
+        origin1345_poll_missing_collection_scan(&mut app);
+        #[cfg(not(windows))]
         origin1345_finish_missing_collection_scan(&mut app);
         assert!(matches!(
             app.top_level_grid_view.surface(),

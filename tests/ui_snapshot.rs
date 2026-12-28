@@ -481,6 +481,28 @@ fn origin1345_missing_dialog_renderer_button_actions() {
     }
 }
 
+#[test]
+fn origin1345_steady_modal_absorbs_background_pointer_input() {
+    use mimageviewer::ui_dialogs::origin_missing::*;
+    let prompt = OriginMissingPrompt { kind: OriginMissingKind::Collection, path: "C:/missing.jpg".into(), page: None, parent_exists: false };
+    let mut harness = test_ui::builder().with_context_setup(install_app_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(move |ui, state: &mut (bool, egui::Pos2)| {
+            let response = ui.button("background");
+            state.1 = response.rect.center();
+            if response.clicked() { state.0 = true; }
+            draw_origin_missing_dialog(ui.ctx(), &prompt, false);
+        }, (false, egui::Pos2::ZERO));
+    harness.run();
+    let pos = harness.state().1;
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    harness.run();
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    harness.run();
+    assert!(!harness.state().0);
+}
+
 macro_rules! origin1345_missing_snapshot_tests {
     ($(($name:ident, $theme:ident, $kind:literal, $parent:literal, $scale:literal, $long:literal)),* $(,)?) => {
         $(#[test]

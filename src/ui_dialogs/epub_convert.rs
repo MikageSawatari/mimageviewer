@@ -802,6 +802,11 @@ impl App {
         else {
             unreachable!()
         };
+        let restore_intent = if saved_sibling {
+            restore_intent.without_origin_page()
+        } else {
+            restore_intent
+        };
         if saved_sibling && let OpenRequestOwner::CollectionGridPhysical(collection) = &mut owner {
             collection.target_path = path.clone();
         }
@@ -1570,6 +1575,73 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn origin1345_epub_saved_sibling_drops_only_origin_page_while_conversion_keeps_it() {
+        use crate::app::{OriginPageTarget, StartupListIntent};
+        for saved_sibling in [false, true] {
+            for recorded in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                let (mut state, tx, _) = fake_state(EpubConvertPhase::Saving(None));
+                let source = state.src_path.clone();
+                let cursor = crate::settings::ListCursorHint {
+                    name: "previous.jpg".into(),
+                    rows_above: Some(2),
+                };
+                let origin_page = recorded.then(|| OriginPageTarget {
+                    request_id: 1345,
+                    origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                        document: source.clone(),
+                        page: 8,
+                    },
+                });
+                let target = crate::settings::StartupListTarget::PhysicalList {
+                    logical_path: source.clone(),
+                    zip_prefix: None,
+                };
+                state.continuation = EpubOpenContinuation::Direct {
+                    owner: OpenRequestOwner::Navigation,
+                    restore_intent: StartupListIntent::RestoreList {
+                        target: target.clone(),
+                        cursor: Some(cursor.clone()),
+                        origin_page: origin_page.clone(),
+                    },
+                };
+                app.epub_convert = Some(state);
+                if saved_sibling {
+                    tx.send(EpubConvertMsg::SaveDone(Ok(epub_convert::SavedPdf {
+                        path: source.with_extension("pdf"),
+                        reused_cache: false,
+                        user_data_errors: Vec::new(),
+                        metadata: Default::default(),
+                    })))
+                    .unwrap();
+                } else {
+                    tx.send(EpubConvertMsg::ConvertDone(Ok(PublishOutcome::Published)))
+                        .unwrap();
+                }
+                egui::Context::default()
+                    .run_pass(Default::default(), |ctx| app.show_epub_convert_dialog(ctx))
+                    .drop_without_applying_deltas();
+                let phase = &app
+                    .pdf_enumerate_pending
+                    .as_deref()
+                    .expect("saved or converted PDF reading")
+                    .5;
+                let crate::app::PdfOpenPhase::ColdCandidate { restore_intent, .. } = phase else {
+                    panic!("cold PDF");
+                };
+                assert_eq!(
+                    restore_intent,
+                    &StartupListIntent::RestoreList {
+                        target,
+                        cursor: Some(cursor),
+                        origin_page: if saved_sibling { None } else { origin_page }
+                    }
+                );
+            }
+        }
     }
 
     #[test]

@@ -428,3 +428,30 @@ fn origin1345_shared_worker_probe_checks_exact_origin_and_parent_independently()
         (false, false)
     );
 }
+
+#[test]
+fn origin1345_container_directory_is_missing_but_file_origin_keeps_directory_support() {
+    let temp = tempfile::tempdir().unwrap();
+    for name in ["original.zip", "original.pdf", "original.epub"] {
+        let path = temp.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(
+            super::probe_origin(&PageOrigin::File(path.clone())),
+            (true, true)
+        );
+        assert_eq!(
+            super::probe_origin(&PageOrigin::ArchiveEntry {
+                archive: path.clone(),
+                entry: "page.jpg".into()
+            }),
+            (false, true)
+        );
+        assert_eq!(
+            super::probe_origin(&PageOrigin::DocumentPage {
+                document: path,
+                page: 0
+            }),
+            (false, true)
+        );
+    }
+}

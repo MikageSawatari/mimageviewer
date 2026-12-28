@@ -174,7 +174,10 @@ fn origin1345_cached_and_converted_backing_failure_keeps_only_failure_notice() {
             .unwrap();
         let ctx = egui::Context::default();
         app.poll_collection_history_transition(&ctx);
-        assert!(app.origin_page_landing.is_none());
+        assert!(matches!(
+            app.origin_page_landing,
+            Some(OriginPageLanding::Finished { .. })
+        ));
         let failure = app.fs_feedback_toast.as_ref().unwrap().0.clone();
         app.poll_origin_page_landing(&ctx);
         assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, failure);
@@ -255,7 +258,8 @@ fn origin1345_backing_start_failure_and_rejected_commit_retire_only_matching_lan
             let payload = if terminal == 1 {
                 PhysicalHistoryPreflightPayload::Folder(scan_directory(app.tmp.path()))
             } else {
-                app.items_generation += 1;
+                app.top_level_grid_view
+                    .replace_surface(top_level_grid_view::TopLevelGridSurface::DriveList);
                 PhysicalHistoryPreflightPayload::Zip(
                     crate::zip_loader::PreparedZipEnumeration::prepare(
                         backing.clone(),
@@ -271,7 +275,23 @@ fn origin1345_backing_start_failure_and_rejected_commit_retire_only_matching_lan
                 payload,
             );
         }
-        assert!(app.origin_page_landing.is_none());
+        let failure = app
+            .fs_feedback_toast
+            .as_ref()
+            .map(|notice| notice.0.clone());
+        app.finish_main_list_open(intent.clone());
+        app.poll_origin_page_landing(&egui::Context::default());
+        assert_eq!(
+            app.fs_feedback_toast
+                .as_ref()
+                .map(|notice| notice.0.clone()),
+            failure
+        );
+        assert!(app.origin_missing_prompt.is_none());
+        assert!(matches!(
+            app.origin_page_landing,
+            Some(OriginPageLanding::Finished { .. })
+        ));
         app.queue_origin_page_landing(OriginPageTarget {
             request_id: 9999,
             origin: PageOrigin::File("unrelated.jpg".into()),

@@ -131,3 +131,31 @@ fn origin1345_dialog_ime_enter_escape_do_not_close_or_navigate() {
         assert!(app.folder_pane_open_pending.is_none());
     }
 }
+
+#[test]
+fn origin1345_dialog_is_common_modal_and_blocks_grid_input() {
+    let mut app = phase_c_support::setup_app();
+    assert!(!app.common_modal_dialog_open());
+    app.origin_missing_prompt = Some(prompt(app.tmp.path().join("missing.jpg"), true));
+    assert!(app.common_modal_dialog_open());
+    assert!(!app.grid_item_input_allowed());
+    app.apply_origin_missing_action(&egui::Context::default(), OriginMissingAction::Close);
+    assert!(!app.common_modal_dialog_open());
+}
+
+#[cfg(windows)]
+#[test]
+fn origin1345_dialog_display_and_clipboard_share_windows_path_text() {
+    let mut app = phase_c_support::setup_app();
+    let path = PathBuf::from("C:/mixed/separators/file.jpg");
+    let displayed = origin_missing_path_text(&path);
+    assert_eq!(displayed, "C:\\mixed\\separators\\file.jpg");
+    app.origin_missing_prompt = Some(prompt(path, true));
+    let ctx = egui::Context::default();
+    let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+        app.apply_origin_missing_action(ctx, OriginMissingAction::CopyPath)
+    });
+    assert!(output.platform_output.commands.iter().any(
+        |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &displayed)
+    ));
+}

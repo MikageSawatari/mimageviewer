@@ -182,6 +182,8 @@ fn origin1345_pending_blocks_item_and_book_structure_and_cancels_without_source_
 #[test]
 fn origin1345_archive_continuation_carries_page_target_into_classified_open() {
     let mut app = setup_app_for_test();
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.restore_last_cursor = false;
     let archive = app.tmp.path().join("original.zip");
     let file = std::fs::File::create(&archive).unwrap();
     let mut writer = zip::ZipWriter::new(file);
@@ -197,12 +199,38 @@ fn origin1345_archive_continuation_carries_page_target_into_classified_open() {
         entry: "chapter/page.png".into(),
     };
     app.adopt_book_page_origin_reply(Ok(Some((origin.clone(), true, true))), nav, 1345);
-    let pending = app
-        .zip_enumerate_pending
-        .as_ref()
-        .expect("classified archive open");
+    let Some(HistoryNavigationTransition::Physical(request)) =
+        app.top_level_grid_view.history_navigation_transition()
+    else {
+        panic!("ordinary ZIP uses physical history preflight");
+    };
     assert!(
-        matches!(pending.presentation.restore_intent(), StartupListIntent::RestoreList { origin_page: Some(target), .. }
+        matches!(&request.restore_intent, StartupListIntent::RestoreList { origin_page: Some(target), .. }
         if target.request_id == 1345 && target.origin == origin)
     );
+    app.book_composition_service = None;
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app
+        .top_level_grid_view
+        .history_navigation_transition()
+        .is_some()
+        || app.zip_enumerate_pending.is_some()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ZIP origin preflight stalled"
+        );
+        app.poll_collection_history_transition(&ctx);
+        app.poll_zip_enumerate();
+        app.poll_sidecar_restore(&ctx);
+        std::thread::yield_now();
+    }
+    app.finish_page_identity_preparation_for_test();
+    app.poll_origin_page_landing(&ctx);
+    assert!(
+        matches!(app.selected.and_then(|index| app.items.get(index)),
+        Some(GridItem::ZipImage { entry_name, .. }) if entry_name == "chapter/page.png")
+    );
+    assert!(app.fullscreen_idx.is_none());
 }

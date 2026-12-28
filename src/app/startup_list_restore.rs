@@ -50,7 +50,7 @@ pub(crate) struct OriginPageTarget {
     pub(crate) origin: crate::book_page_origin::PageOrigin,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OriginPageLanding {
     Waiting {
         target: OriginPageTarget,
@@ -67,22 +67,38 @@ pub(crate) enum OriginPageLanding {
 
 /// Match against the complete enumeration, with exact spelling taking priority.
 pub(super) fn origin_archive_entry(tree: &crate::zip_tree::ZipTree, name: &str) -> Option<String> {
-    fn visit(node: &crate::zip_tree::ZipTreeNode, names: &mut Vec<String>) {
-        names.extend(node.images.iter().map(|entry| entry.entry_name.clone()));
-        for child in node.dirs.values() {
-            visit(child, names);
+    fn visit<'a>(
+        node: &'a crate::zip_tree::ZipTreeNode,
+        name: &str,
+        folded: &mut Option<&'a str>,
+        ambiguous: &mut bool,
+    ) -> Option<&'a str> {
+        for entry in &node.images {
+            let candidate = entry.entry_name.as_str();
+            if candidate == name {
+                return Some(candidate);
+            }
+            if candidate.eq_ignore_ascii_case(name) {
+                if folded.is_some() {
+                    *ambiguous = true;
+                } else {
+                    *folded = Some(candidate);
+                }
+            }
         }
+        for child in node.dirs.values() {
+            if let Some(exact) = visit(child, name, folded, ambiguous) {
+                return Some(exact);
+            }
+        }
+        None
     }
-    let mut names = Vec::new();
-    visit(&tree.raw_source().root, &mut names);
-    if let Some(exact) = names.iter().find(|candidate| candidate.as_str() == name) {
-        return Some(exact.clone());
-    }
-    let mut matches = names
-        .into_iter()
-        .filter(|candidate| candidate.eq_ignore_ascii_case(name));
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
+    let mut folded = None;
+    let mut ambiguous = false;
+    let exact = visit(&tree.raw_source().root, name, &mut folded, &mut ambiguous);
+    exact
+        .or_else(|| if ambiguous { None } else { folded })
+        .map(str::to_owned)
 }
 
 pub(super) fn origin_page_zip_nav(
@@ -107,6 +123,19 @@ impl StartupListIntent {
         match self.materialization_intent() {
             Self::RestoreList { origin_page, .. } => origin_page.as_ref(),
             _ => None,
+        }
+    }
+    pub(crate) fn without_origin_page(self) -> Self {
+        match self {
+            Self::RestoreList { target, cursor, .. } => Self::RestoreList {
+                target,
+                cursor,
+                origin_page: None,
+            },
+            Self::InternalHydration(intent) => {
+                Self::InternalHydration(Box::new(intent.without_origin_page()))
+            }
+            other => other,
         }
     }
     /// Container entry owners already distinguish an explicit open/restore from a refresh.
@@ -239,10 +268,16 @@ enum MainListRestoreEvent {
 
 impl App {
     pub(super) fn cancel_origin_page_landing(&mut self) {
+        if !self.main_folder_history_available() {
+            return;
+        }
         self.origin_page_landing = None;
     }
 
     pub(super) fn queue_origin_page_landing(&mut self, target: OriginPageTarget) {
+        if !self.main_folder_history_available() {
+            return;
+        }
         let seen = self
             .origin_page_landing
             .as_ref()
@@ -269,6 +304,9 @@ impl App {
     }
 
     pub(super) fn mark_origin_page_unverified(&mut self) {
+        if !self.main_folder_history_available() {
+            return;
+        }
         if let Some(OriginPageLanding::Waiting {
             absence_unverified, ..
         }) = &mut self.origin_page_landing
@@ -279,6 +317,9 @@ impl App {
 
     /// Check user movement before a continuation replaces indices and selection.
     pub(super) fn prepare_origin_page_row_replacement(&mut self) {
+        if !self.main_folder_history_available() {
+            return;
+        }
         if let Some(OriginPageLanding::Waiting {
             generation,
             selected,
@@ -296,6 +337,9 @@ impl App {
 
     /// Composition and warm PDF verification continue the same installed source.
     pub(super) fn carry_origin_page_projection(&mut self, previous_generation: u64) {
+        if !self.main_folder_history_available() {
+            return;
+        }
         if let Some(OriginPageLanding::Waiting {
             generation,
             selected,
@@ -339,18 +383,68 @@ impl App {
     }
 
     pub(super) fn cancel_origin_page_landing_for_intent(&mut self, intent: &StartupListIntent) {
+        if !self.main_folder_history_available() {
+            return;
+        }
         let Some(page) = intent.origin_page() else {
             return;
         };
-        let matches = self
+        self.finish_origin_page_landing(page.request_id);
+    }
+
+    pub(super) fn finish_origin_page_landing(&mut self, request_id: u64) {
+        if !self.main_folder_history_available() {
+            return;
+        }
+        let generation = self
             .origin_page_landing
             .as_ref()
-            .is_some_and(|landing| match landing {
-                OriginPageLanding::Waiting { target, .. } => target.request_id == page.request_id,
-                OriginPageLanding::Finished { request_id, .. } => *request_id == page.request_id,
+            .and_then(|landing| match landing {
+                OriginPageLanding::Waiting {
+                    target, generation, ..
+                } if target.request_id == request_id => Some(*generation),
+                OriginPageLanding::Finished {
+                    request_id: old,
+                    generation,
+                } if *old == request_id => Some(*generation),
+                _ => None,
             });
-        if matches {
-            self.cancel_origin_page_landing();
+        if let Some(generation) = generation {
+            self.origin_page_landing = Some(OriginPageLanding::Finished {
+                request_id,
+                generation,
+            });
+        }
+    }
+
+    pub(super) fn origin_page_request_for_pdf(
+        &self,
+        path: &Path,
+        phase: &PdfOpenPhase,
+    ) -> Option<u64> {
+        if !self.main_folder_history_available() {
+            return None;
+        }
+        match phase {
+            PdfOpenPhase::ColdCandidate { restore_intent, .. } => {
+                restore_intent.origin_page().map(|target| target.request_id)
+            }
+            PdfOpenPhase::CommittedVerification { .. } => self
+                .origin_page_landing
+                .as_ref()
+                .and_then(|landing| match landing {
+                    OriginPageLanding::Waiting { target, .. }
+                        if crate::folder_tree::path_eq(path, target.origin.container()) =>
+                    {
+                        Some(target.request_id)
+                    }
+                    _ => None,
+                }),
+        }
+    }
+    pub(super) fn cancel_origin_page_landing_for_pdf(&mut self, path: &Path, phase: &PdfOpenPhase) {
+        if let Some(id) = self.origin_page_request_for_pdf(path, phase) {
+            self.finish_origin_page_landing(id);
         }
     }
 
@@ -408,6 +502,9 @@ impl App {
     }
 
     pub(super) fn poll_origin_page_landing(&mut self, ctx: &egui::Context) {
+        if !self.main_folder_history_available() {
+            return;
+        }
         use crate::book_page_origin::PageOrigin;
         let Some(OriginPageLanding::Waiting {
             target,
@@ -428,23 +525,33 @@ impl App {
             return;
         }
         if self.archive_convert.as_ref().is_some_and(|state| {
-            matches!(
+            state.restore_intent.origin_page().is_some_and(|page| page.request_id == target.request_id) && matches!(
                 state.phase,
                 crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Error { .. }
             )
         }) || self.epub_convert.as_ref().is_some_and(|state| {
-            matches!(
+            matches!(&state.continuation, crate::ui_dialogs::epub_convert::EpubOpenContinuation::Direct { restore_intent, .. } if restore_intent.origin_page().is_some_and(|page| page.request_id == target.request_id)) && matches!(
                 state.phase,
                 crate::ui_dialogs::epub_convert::EpubConvertPhase::Error(_)
                     | crate::ui_dialogs::epub_convert::EpubConvertPhase::SaveError(_)
                     | crate::ui_dialogs::epub_convert::EpubConvertPhase::Stale
             )
         }) {
-            self.cancel_origin_page_landing();
+            self.finish_origin_page_landing(target.request_id);
             return;
         }
         if self.origin_page_open_in_progress(target.request_id)
-            || self.pdf_enumerate_pending.is_some()
+            || self
+                .pdf_enumerate_pending
+                .as_deref()
+                .is_some_and(|pending| match &pending.5 {
+                    PdfOpenPhase::ColdCandidate { restore_intent, .. } => restore_intent
+                        .origin_page()
+                        .is_some_and(|page| page.request_id == target.request_id),
+                    PdfOpenPhase::CommittedVerification { .. } => {
+                        crate::folder_tree::path_eq(&pending.0, target.origin.container())
+                    }
+                })
             || self.origin_page_composition_pending()
         {
             return;
@@ -454,7 +561,20 @@ impl App {
             generation,
         });
         // Warm PDF verification can end at a password/error dialog without a final page list.
-        if self.pdf_password_request.is_some() {
+        if self
+            .pdf_password_request
+            .as_ref()
+            .is_some_and(|request| match &request.owner {
+                PdfPasswordRequestOwner::Legacy(intent) => intent
+                    .origin_page()
+                    .is_some_and(|page| page.request_id == target.request_id),
+                PdfPasswordRequestOwner::Direct(call) => call
+                    .restore_intent
+                    .origin_page()
+                    .is_some_and(|page| page.request_id == target.request_id),
+                PdfPasswordRequestOwner::StagedHistory(_) => false,
+            })
+        {
             return;
         }
         let canonical = match &target.origin {
@@ -498,7 +618,14 @@ impl App {
             id: 0,
             container_key: String::new(),
             container_path: path,
-            container_kind: crate::book_bookmarks::BookContainerKind::Zip,
+            container_kind: if matches!(
+                target.origin,
+                crate::book_page_origin::PageOrigin::DocumentPage { .. }
+            ) {
+                crate::book_bookmarks::BookContainerKind::Pdf
+            } else {
+                crate::book_bookmarks::BookContainerKind::Zip
+            },
             page_identity: identity,
             page_index_hint: 0,
             created_at_ms: 0,
@@ -1385,5 +1512,74 @@ mod origin1345_tests {
                 _ => assert!(app.origin_missing_prompt.is_some()),
             }
         }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_mounted_sibling_cannot_mutate_main_landing() {
+        let mut app = setup_app_for_test();
+        let page = target(1345, "main.jpg");
+        app.queue_origin_page_landing(page.clone());
+        app.mark_origin_page_unverified();
+        let before = app.origin_page_landing.clone();
+        let child = app.build_window_context_for_test(134599, |_| {});
+        app.with_viewer_context(child, |owner| {
+            assert!(!owner.main_folder_history_available());
+            owner.queue_origin_page_landing(target(99, "child.jpg"));
+            owner.mark_origin_page_unverified();
+            owner.prepare_origin_page_row_replacement();
+            owner.carry_origin_page_projection(owner.items_generation);
+            owner.cancel_origin_page_landing_for_intent(&intent(page.clone()));
+            owner.cancel_origin_page_landing_for_pdf(
+                Path::new("C:/child.pdf"),
+                &PdfOpenPhase::CommittedVerification {
+                    placeholder_count: 1,
+                },
+            );
+            owner.cancel_origin_page_landing();
+            owner.poll_origin_page_landing(&egui::Context::default());
+            assert_eq!(owner.origin_page_landing, before);
+        })
+        .unwrap();
+        assert_eq!(app.origin_page_landing, before);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_failed_request_does_not_requeue_on_duplicate_finish() {
+        let mut app = setup_app_for_test();
+        let page = target(1345, "main.jpg");
+        let request = intent(page.clone());
+        app.queue_origin_page_landing(page.clone());
+        app.mark_origin_page_unverified();
+        app.cancel_origin_page_landing_for_intent(&request);
+        app.finish_main_list_open(request);
+        app.queue_origin_page_landing(page);
+        assert!(matches!(
+            app.origin_page_landing,
+            Some(OriginPageLanding::Finished {
+                request_id: 1345,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_unrelated_converter_error_and_pdf_password_do_not_finish_request() {
+        let mut app = setup_app_for_test();
+        app.book_composition_service = None;
+        let page = target(1345, "main.jpg");
+        app.queue_origin_page_landing(page);
+        app.origin1345_install_pending_conversion_for_test(intent(target(999, "other.jpg")));
+        app.archive_convert.as_mut().unwrap().phase =
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Error {
+                message: "other request".into(),
+            };
+        app.pdf_password_request = Some(PdfPasswordRequest::legacy("C:/other.pdf".into()));
+        app.poll_origin_page_landing(&egui::Context::default());
+        assert!(matches!(
+            app.origin_page_landing,
+            Some(OriginPageLanding::Finished { .. })
+        ));
+        assert!(app.origin_missing_prompt.is_some());
     }
 }

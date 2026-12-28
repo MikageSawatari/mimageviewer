@@ -956,6 +956,8 @@ mod book_video_completion_tests;
 mod origin1345_journal_tests;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
+#[cfg(test)]
+pub(crate) use startup_list_restore::OriginPageTarget;
 pub(crate) mod top_level_grid_view;
 pub(crate) use startup_list_restore::StartupListIntent;
 mod agent_favorite;
@@ -982,6 +984,8 @@ mod list_order_virtual_tests;
 #[cfg(test)]
 mod list_order_worker_tests;
 mod location_jump;
+#[cfg(all(test, windows))]
+mod origin1345_adoption_tests;
 #[cfg(all(test, windows))]
 mod origin1345_preflight_tests;
 pub(crate) use drive_jump::DriveJumpInput;
@@ -48825,7 +48829,10 @@ impl App {
         // ここに None で到達するが、将来 pending を cancel 後に再利用する経路が
         // 追加されても古い結果を適用しないための念押し。
         if handle.cancel.load(Ordering::Relaxed) {
-            self.cancel_origin_page_landing();
+            let origin_request = self.origin_page_request_for_pdf(pdf_path, phase);
+            if let Some(id) = origin_request {
+                self.finish_origin_page_landing(id);
+            }
             let mut pending = self.pdf_enumerate_pending.take().unwrap();
             let restore = pending.4.take();
             let phase = pending.5;
@@ -48867,7 +48874,10 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => {
                 // ワーカーが切断 (通常起きない)
                 let path = pdf_path.clone();
-                self.cancel_origin_page_landing();
+                let origin_request = self.origin_page_request_for_pdf(pdf_path, phase);
+                if let Some(id) = origin_request {
+                    self.finish_origin_page_landing(id);
+                }
                 self.foreground_consumed_external_view_terminal(viewer_adoption);
                 let mut pending = self.pdf_enumerate_pending.take().unwrap();
                 let restore = pending.4.take();
@@ -48989,7 +48999,7 @@ impl App {
                     return;
                 }
                 if matches!(phase, PdfOpenPhase::CommittedVerification { .. }) {
-                    self.cancel_origin_page_landing();
+                    self.cancel_origin_page_landing_for_pdf(&pdf_path, &phase);
                 }
                 let route = self.route_pdf_open_failure(
                     owner.as_ref().clone(),
@@ -106005,6 +106015,15 @@ impl App {
     ///
     /// 所有権が必要な呼び出し側は `.clone()` する。毎フレーム呼ばれるので無用なクローンを避ける。
     pub(crate) fn effective_params(&self, idx: usize) -> &crate::adjustment::AdjustParams {
+        self.effective_params_with_compiled_book_page(idx, || self.idx_is_compiled_book_page(idx))
+    }
+
+    /// Reuse a caller's shelf classification; evaluate it only after page overrides.
+    pub(crate) fn effective_params_with_compiled_book_page(
+        &self,
+        idx: usize,
+        compiled_book_page: impl FnOnce() -> bool,
+    ) -> &crate::adjustment::AdjustParams {
         #[cfg(test)]
         EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| {
             if let Some(value) = count.get() {
@@ -106013,7 +106032,12 @@ impl App {
         });
         resolve_effective_params(
             self.adjustment_page_params.get(&idx),
-            || self.location_default_adjust_params(idx),
+            || {
+                self.location_default_adjust_params_with_compiled_book_page(
+                    idx,
+                    compiled_book_page(),
+                )
+            },
             &self.settings.global_preset,
         )
     }
@@ -106024,7 +106048,18 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<&crate::adjustment::AdjustParams> {
-        if self.idx_is_compiled_book_page(idx) {
+        self.location_default_adjust_params_with_compiled_book_page(
+            idx,
+            self.idx_is_compiled_book_page(idx),
+        )
+    }
+
+    fn location_default_adjust_params_with_compiled_book_page(
+        &self,
+        idx: usize,
+        compiled_book_page: bool,
+    ) -> Option<&crate::adjustment::AdjustParams> {
+        if compiled_book_page {
             return Some(Self::book_page_default_adjust_params());
         }
         self.favorite_default_for_idx(idx)
@@ -106061,7 +106096,14 @@ impl App {
 
     /// 指定 idx に適用される、最近祖先の ON お気に入り標準への参照を返す。
     fn favorite_default_for_idx(&self, idx: usize) -> Option<&crate::adjustment::AdjustParams> {
-        let fav_id = self.active_favorite_default_id_for_idx(idx)?;
+        // Called only after the compiled-book case has already been handled.
+        let container_path = self.non_book_adjust_container_path_for_idx(idx)?;
+        let fav_id = active_favorite_default_id_for_path(
+            &container_path,
+            &self.settings.favorites,
+            None,
+            |id| self.adjustment_favorite_params.contains_key(&id),
+        )?;
         self.adjustment_favorite_params.get(&fav_id)
     }
 
@@ -106071,6 +106113,10 @@ impl App {
         if self.idx_is_compiled_book_page(idx) {
             return None;
         }
+        self.non_book_adjust_container_path_for_idx(idx)
+    }
+
+    fn non_book_adjust_container_path_for_idx(&self, idx: usize) -> Option<std::path::PathBuf> {
         match self.items.get(idx)? {
             GridItem::Image(p) | GridItem::Video(p) => Some(p.parent()?.to_path_buf()),
             GridItem::ZipImage { zip_path, .. } => Some(zip_path.clone()),

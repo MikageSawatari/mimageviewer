@@ -1355,7 +1355,7 @@ scroll、address、history、cache は走査中に保持し、失敗・断線・
 退役しない。成功採用は `OpenRequestOwner::Navigation` に限り、物理 Folder として Collection→Path
 履歴を作る。元項目の存在は走査の worker が走査前に確認する。無ければ移動せず、本のページと共通の
 ダイアログに登録パスを出す ([§1.1345 §4.4](book-page-origin-plan.md#44-元の場所が見つかりませんのダイアログ))。
-不在の結果にも `collection_jump_origin_is_current` の確認を適用し、古い要求は再選択案内だけにする。
+不在の結果にも `collection_jump_origin_is_current` の確認を適用する。同じコレクションの内容が更新された古い要求は再選択を案内し、別の画面へ移っていれば何も出さずに破棄する。
 元項目があるが表示設定で除外される場合は親 Folder への移動を成功とし、既存の exact 不在通知を出す。
 
 2026-09-21 の再レビュー補正では、欠損・未対応・読取失敗の placeholder も、登録済み exact path を

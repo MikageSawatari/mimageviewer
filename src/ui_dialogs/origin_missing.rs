@@ -29,6 +29,13 @@ pub enum OriginMissingAction {
     Close,
 }
 
+pub fn origin_missing_path_text(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().to_string();
+    #[cfg(windows)]
+    let text = text.replace('/', "\\");
+    text
+}
+
 pub fn draw_origin_missing_dialog(
     ctx: &egui::Context,
     prompt: &OriginMissingPrompt,
@@ -45,14 +52,16 @@ pub fn draw_origin_missing_dialog(
             || (response.clicked() && !ime_keyboard_click)
     };
     let width = 600.0_f32.min((ctx.content_rect().width() - 80.0).max(1.0));
-    egui::Window::new("元の場所が見つかりません")
-        .id(egui::Id::unique("origin_missing"))
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .default_width(width).max_width(width)
-        .default_height((ctx.content_rect().height() - 80.0).max(1.0))
-        .open(&mut open).collapsible(false).resizable(false)
-        .show(ctx, |ui| {
+    super::steady_modal(ctx, egui::Id::unique("origin_missing")).show(ctx, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.heading("元の場所が見つかりません");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = ui.button("×");
+                    close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Close window"));
+                    if clicked(close) { open = false; }
+                });
+            });
             ui.label(match prompt.kind {
                 OriginMissingKind::BookPage => "このページを追加した元のファイルが見つかりませんでした。名前の変更・移動・削除をした可能性があります。",
                 OriginMissingKind::Collection => "登録した元の項目が見つかりませんでした。名前の変更・移動・削除をした可能性があります。",
@@ -61,7 +70,7 @@ pub fn draw_origin_missing_dialog(
             let footer = super::startup_dialog_footer_height(ui, &["パスをコピー", "元のフォルダを開く", "閉じる"], 8.0);
             super::startup_dialog_scroll_body(ui, "origin_missing_body", footer, |ui| {
                 ui.label("元のパス");
-                let path = prompt.path.to_string_lossy().to_string();
+                let path = origin_missing_path_text(&prompt.path);
                 let mut text = path.as_str();
                 ui.add(egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).desired_rows(2));
                 if let Some(page) = &prompt.page {
@@ -113,10 +122,7 @@ impl crate::app::App {
         };
         match action {
             OriginMissingAction::CopyPath => {
-                let text = prompt.path.to_string_lossy().to_string();
-                #[cfg(windows)]
-                let text = text.replace('/', "\\");
-                ctx.copy_text(text);
+                ctx.copy_text(origin_missing_path_text(&prompt.path));
             }
             OriginMissingAction::OpenParent => {
                 if !prompt.parent_exists {
