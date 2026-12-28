@@ -114,9 +114,18 @@ impl App {
     pub(crate) fn apply_loop_anim_export_outcome_with_effects(
         &mut self,
         outcome: LoopAnimExportOutcome,
-        mut effects: crate::rename_key_migration::StoreMutationEffects,
+        effects: crate::rename_key_migration::StoreMutationEffects,
     ) -> Applied {
-        let (published, notice, error) = match outcome {
+        self.apply_loop_anim_export_outcome_with_book_origin(outcome, effects, false)
+    }
+
+    pub(crate) fn apply_loop_anim_export_outcome_with_book_origin(
+        &mut self,
+        outcome: LoopAnimExportOutcome,
+        mut effects: crate::rename_key_migration::StoreMutationEffects,
+        origin_recording_failed: bool,
+    ) -> Applied {
+        let (published, mut notice, error) = match outcome {
             LoopAnimExportOutcome::BookApplied { path, notice } => {
                 return Applied {
                     published: path,
@@ -158,6 +167,12 @@ impl App {
             }
         };
         self.apply_content_identity_store_mutations(effects);
+        if published.is_some() && origin_recording_failed {
+            if notice.is_empty() {
+                notice = crate::app::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
+            }
+            notice.push_str("\n元の場所を記録できませんでした");
+        }
         if !notice.is_empty() {
             if error {
                 self.show_feedback_error(notice.clone());

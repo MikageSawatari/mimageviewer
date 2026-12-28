@@ -1447,6 +1447,12 @@ mod tests {
 
     const RAW_TEXT_EDIT_EXEMPTIONS: &[RawTextEditExemption] = &[
         RawTextEditExemption {
+            path: "src/ui_dialogs/origin_missing.rs",
+            line_anchor: "multiline(&mut text)",
+            expected_occurrences: 1,
+            reason: "元のパスと書庫内の名前は読み取り専用・文字入力なし。選択とコピーだけを行う",
+        },
+        RawTextEditExemption {
             path: "src/app/assigned_image_window_tests.rs",
             line_anchor: "singleline(&mut text)",
             expected_occurrences: 2,

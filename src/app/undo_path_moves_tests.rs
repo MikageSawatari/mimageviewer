@@ -12,10 +12,13 @@ fn key(path: &Path) -> String {
 fn rename_result(app: &mut App, from: &Path, to: &Path) {
     let (tx, rx) = mpsc::channel();
     app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+        source_path: from.to_path_buf(),
+        destination_path: to.to_path_buf(),
         rx: rx.into(),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
     });
     tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+        origin_destination_was_absent: false,
         target: from.into(),
         new_path: to.into(),
         operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
@@ -713,6 +716,8 @@ fn undo_path_moves_1353_shell_and_migration_gate_preserve_requested_history() {
                 rename_result(app, &a, &c);
             } else {
                 app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                    source_path: a.clone(),
+                    destination_path: c.clone(),
                     rx: rx.into(),
                     collection_scope:
                         crate::collection_store::CollectionSourceMigrationScope::Exact,
@@ -759,6 +764,8 @@ fn undo_path_moves_1353_empty_requested_history_does_not_warn() {
                 rename_result(app, &a, &c);
             } else {
                 app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                    source_path: a.clone(),
+                    destination_path: c.clone(),
                     rx: rx.into(),
                     collection_scope:
                         crate::collection_store::CollectionSourceMigrationScope::Exact,

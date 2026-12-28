@@ -83,6 +83,8 @@ mod converted_archives;
 mod image_combine_tests;
 #[cfg(test)]
 mod loop_anim_tests;
+#[cfg(test)]
+mod origin1345_tests;
 pub(crate) use converted_archives::{
     collect_converted_archive_rels, converted_archive_cache_pairs,
 };
@@ -103,6 +105,9 @@ pub(crate) struct PathMigrationJob {
     /// Set only by App admission; recovered jobs cannot establish destination provenance.
     #[serde(skip)]
     pub(crate) enqueued_at_ms: Option<i64>,
+    /// An absent Shell destination whose generic migration has not started yet.
+    #[serde(default, skip_serializing_if = "origin_migration_not_pending")]
+    pub(crate) origin_destination_was_absent: bool,
     /// The legacy path-keyed stores have not completed yet. Collection-only book moves start
     /// with this false; normal Shell rename starts true.
     pub(crate) generic_pending: bool,
@@ -111,11 +116,16 @@ pub(crate) struct PathMigrationJob {
     pub(crate) converted_archive_rels: Vec<PathBuf>,
 }
 
+fn origin_migration_not_pending(value: &bool) -> bool {
+    !*value
+}
+
 impl PathMigrationJob {
     pub(crate) fn shell_rename(old_path: PathBuf, new_path: PathBuf, tree: bool) -> Self {
         Self {
             shell_memory_adopted: false,
             enqueued_at_ms: None,
+            origin_destination_was_absent: false,
             generic_pending: true,
             converted_archive_rels: Vec::new(),
             mappings: vec![PathMigrationMapping {
@@ -130,6 +140,7 @@ impl PathMigrationJob {
         (!mappings.is_empty()).then_some(Self {
             shell_memory_adopted: false,
             enqueued_at_ms: None,
+            origin_destination_was_absent: false,
             generic_pending: false,
             converted_archive_rels: Vec::new(),
             mappings,
@@ -1162,6 +1173,7 @@ pub(crate) struct StoreDescriptor {
     pub(crate) copies_with_content_identity: bool,
     /// False for actor-owned order records, which must survive queued renames.
     pub(crate) orphan_cleanup: bool,
+    pub(crate) origin_source_wins_on_absent_destination: bool,
     pub(crate) restore_family: StoreRestoreFamily,
     table_availability: StoreTableAvailability,
 }
@@ -1239,6 +1251,7 @@ const fn store(
         copies_with_book_page,
         copies_with_content_identity: unique,
         orphan_cleanup: true,
+        origin_source_wins_on_absent_destination: false,
         restore_family: StoreRestoreFamily::VirtualPages,
         table_availability: StoreTableAvailability::Required,
     }
@@ -1266,6 +1279,7 @@ const fn optional_legacy_store(
         copies_with_book_page,
         copies_with_content_identity: unique,
         orphan_cleanup: true,
+        origin_source_wins_on_absent_destination: false,
         restore_family: StoreRestoreFamily::VirtualPages,
         table_availability: StoreTableAvailability::OptionalInLegacySchema,
     }
@@ -1277,6 +1291,20 @@ const fn optional_legacy_store(
 /// hard purge も走査するため、rename と purge の対象が将来ずれない。PDF パスワードだけは
 /// JSON の SHA-256 キーなので、この表と並ぶ専用処理を両経路が共有する。
 pub(crate) const STORES: &[StoreDescriptor] = &[
+    StoreDescriptor {
+        origin_source_wins_on_absent_destination: true,
+        copies_with_content_identity: false,
+        table_availability: StoreTableAvailability::OptionalInLegacySchema,
+        ..store(
+            "book_page_origin.db",
+            "book_page_origins",
+            "page_key",
+            true,
+            StoreKeyNormalization::KeepDrive,
+            BookStorePolicy::Follow,
+            true,
+        )
+    },
     store(
         "folder_order.db",
         "folder_order_items",
@@ -1638,6 +1666,7 @@ pub(crate) const STORES: &[StoreDescriptor] = &[
         copies_with_book_page: false,
         copies_with_content_identity: true,
         orphan_cleanup: true,
+        origin_source_wins_on_absent_destination: false,
         restore_family: StoreRestoreFamily::VirtualPages,
         table_availability: StoreTableAvailability::Required,
     },
@@ -2386,6 +2415,7 @@ pub(crate) fn park_stale_destination_with_probes_at(
         &result.parked_path,
         &result.cache_pairs,
         Some(result.scope),
+        false,
         || crate::pdf_loader::acquire_epub_pin_ranges(&coverage),
     );
     result
@@ -2727,15 +2757,31 @@ pub(crate) fn run_at_with_converted_archives(
     tree: bool,
     rels: &[PathBuf],
 ) -> RenameMigrationReport {
+    run_at_with_origin_destination(data_dir, old_path, new_path, tree, rels, false)
+}
+
+pub(crate) fn run_at_with_origin_destination(
+    data_dir: &Path,
+    old_path: &Path,
+    new_path: &Path,
+    tree: bool,
+    rels: &[PathBuf],
+    origin_destination_was_absent: bool,
+) -> RenameMigrationReport {
     let cache_pairs = converted_archive_cache_pairs(data_dir, old_path, new_path, tree, rels);
     let coverage = std::iter::once((old_path.to_path_buf(), new_path.to_path_buf()))
         .chain(cache_pairs.iter().cloned())
         .flat_map(|(old, new)| [old, new])
         .map(crate::pdf_loader::EpubPinCoverage::PathAndDescendants)
         .collect::<Vec<_>>();
-    run_at_with_cache_pairs_and_epub_acquisition(data_dir, old_path, new_path, &cache_pairs, || {
-        crate::pdf_loader::acquire_epub_pin_ranges(&coverage)
-    })
+    run_at_with_cache_pairs_and_epub_acquisition(
+        data_dir,
+        old_path,
+        new_path,
+        &cache_pairs,
+        origin_destination_was_absent,
+        || crate::pdf_loader::acquire_epub_pin_ranges(&coverage),
+    )
 }
 
 #[cfg(test)]
@@ -2751,6 +2797,7 @@ fn run_at_with_epub_acquisition(
         old_path,
         new_path,
         &cache_pairs,
+        false,
         acquire_epub,
     )
 }
@@ -2760,6 +2807,7 @@ fn run_at_with_cache_pairs_and_epub_acquisition(
     old_path: &Path,
     new_path: &Path,
     cache_pairs: &[(PathBuf, PathBuf)],
+    origin_destination_was_absent: bool,
     acquire_epub: impl FnOnce() -> crate::pdf_loader::EpubRangeLease,
 ) -> RenameMigrationReport {
     run_migration_at(
@@ -2768,6 +2816,7 @@ fn run_at_with_cache_pairs_and_epub_acquisition(
         new_path,
         cache_pairs,
         None,
+        origin_destination_was_absent,
         acquire_epub,
     )
 }
@@ -2778,6 +2827,7 @@ fn run_migration_at(
     new_path: &Path,
     cache_pairs: &[(PathBuf, PathBuf)],
     parking: Option<StaleDestinationScope>,
+    origin_destination_was_absent: bool,
     acquire_epub: impl FnOnce() -> crate::pdf_loader::EpubRangeLease,
 ) -> RenameMigrationReport {
     let mut report = RenameMigrationReport {
@@ -2829,7 +2879,14 @@ fn run_migration_at(
             continue;
         }
         let previous_errors = report.errors.len();
-        migrate_store(data_dir, descriptor, &pairs, parking.is_some(), &mut report);
+        migrate_store(
+            data_dir,
+            descriptor,
+            &pairs,
+            parking.is_some(),
+            origin_destination_was_absent,
+            &mut report,
+        );
         if descriptor.file == "spread_shift.db" && report.errors.len() != previous_errors {
             maintenance.maintenance.invalidate_unknown_failure();
         }
@@ -4248,6 +4305,7 @@ fn migrate_store(
     descriptor: &StoreDescriptor,
     pairs: &[(PathBuf, PathBuf)],
     file_only: bool,
+    origin_destination_was_absent: bool,
     report: &mut RenameMigrationReport,
 ) {
     let db_path = data_dir.join(descriptor.file);
@@ -4299,13 +4357,16 @@ fn migrate_store(
                         &tx, data_dir, descriptor, &columns, &old_key, &new_key,
                     )?;
                 }
+                let collision = if index == 0
+                    && origin_destination_was_absent
+                    && descriptor.origin_source_wins_on_absent_destination
+                {
+                    PathMigrationCollision::SourceWins
+                } else {
+                    PathMigrationCollision::DestinationWins
+                };
                 let mut rows = migrate_store_family_scoped(
-                    &tx,
-                    descriptor,
-                    &old_key,
-                    &new_key,
-                    PathMigrationCollision::DestinationWins,
-                    file_only,
+                    &tx, descriptor, &old_key, &new_key, collision, file_only,
                 )?;
                 if file_only {
                     for chapter in stale_archive_chapter_keys(&tx, descriptor, &old_key)
@@ -6628,6 +6689,7 @@ mod tests {
                 .map(|s| s.table)
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([
+                "book_page_origins",
                 "ratings",
                 "page_params",
                 "masks",
@@ -9134,7 +9196,7 @@ mod tests {
             .count();
         assert_eq!(
             STORES.len(),
-            38,
+            39,
             "folder order、watched、endpoint / page-alone preference、logical shift、文字起こし・自動タグ2表・ループアニメーション2表を含む現行 descriptor 数"
         );
         assert_eq!(covered, 35);
@@ -9960,6 +10022,7 @@ mod tests {
             copies_with_book_page: false,
             copies_with_content_identity: true,
             orphan_cleanup: true,
+            origin_source_wins_on_absent_destination: false,
             restore_family: StoreRestoreFamily::VirtualPages,
             table_availability: StoreTableAvailability::Required,
         };
@@ -10038,6 +10101,7 @@ mod tests {
             copies_with_book_page: false,
             copies_with_content_identity: true,
             orphan_cleanup: true,
+            origin_source_wins_on_absent_destination: false,
             restore_family: StoreRestoreFamily::VirtualPages,
             table_availability: StoreTableAvailability::Required,
         };

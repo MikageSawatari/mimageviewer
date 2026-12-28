@@ -1373,6 +1373,7 @@ impl App {
         }
         let selected = self.selected.and_then(new_index);
         let previous_generation = self.items_generation;
+        self.prepare_origin_page_row_replacement();
         self.install_prepared_aggregate_items_with_page_edits(
             recipe,
             items,
@@ -1410,6 +1411,7 @@ impl App {
             self.schedule_row_page_edit_prepare(0, None);
         }
         self.move_grid_cursor(selected, super::GridCursorIntent::Automatic);
+        self.carry_origin_page_projection(previous_generation);
         for (index, layers) in &self.local_adjust_page_layers {
             if layers.is_empty() {
                 self.local_adjust_pages.remove(index);

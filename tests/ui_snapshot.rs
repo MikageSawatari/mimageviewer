@@ -410,6 +410,145 @@ fn quick_folder_missing_949_long_path_small_viewport() {
     }
 }
 
+fn origin1345_missing_dialog_scene(
+    name: Option<&str>,
+    theme: mimageviewer::os_theme::ResolvedTheme,
+    kind_name: &str,
+    parent_exists: bool,
+    scale: f32,
+    long_path: bool,
+) {
+    use mimageviewer::ui_dialogs::origin_missing::*;
+    let (kind, page) = match kind_name {
+        "book" => (OriginMissingKind::BookPage, None),
+        "archive" => (OriginMissingKind::ArchivePage, Some(OriginMissingPage::ArchiveEntry("深い階層/さらに深い階層/元の画像.jpg".repeat(8)))),
+        "document" => (OriginMissingKind::ArchivePage, Some(OriginMissingPage::DocumentPage(42))),
+        "collection" => (OriginMissingKind::Collection, None),
+        _ => unreachable!(),
+    };
+    let extension = match kind_name {
+        "archive" => "zip",
+        "document" => "pdf",
+        _ => "jpg",
+    };
+    let prompt = OriginMissingPrompt {
+        kind,
+        path: if long_path { format!("C:/写真/{}元のファイル.{extension}", "とても長い名前のフォルダ/".repeat(35)).into() } else { format!("C:/pictures/original.{extension}").into() },
+        page,
+        parent_exists,
+    };
+    let egui_theme = match theme {
+        mimageviewer::os_theme::ResolvedTheme::Light => egui::Theme::Light,
+        mimageviewer::os_theme::ResolvedTheme::Dark => egui::Theme::Dark,
+    };
+    let mut harness = test_ui::builder()
+        .with_context_setup(move |ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, theme);
+        })
+        // The harness sets its own theme after the setup above, so name it here too.
+        .with_theme(egui_theme)
+        .with_size(egui::vec2(1093.0 / scale, 614.0 / scale))
+        .with_pixels_per_point(scale)
+        .build_ui(move |ui| { draw_origin_missing_dialog(ui.ctx(), &prompt, false); });
+    harness.run();
+    assert_eq!(harness.ctx.theme(), egui_theme);
+    for label in ["パスをコピー", "元のフォルダを開く", "閉じる"] {
+        let node = harness.get_by_label(label);
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0 / scale, 614.0 / scale)).contains_rect(node.rect()), "{label} must remain visible");
+    }
+    if let Some(name) = name { harness.snapshot(name); }
+}
+
+#[test]
+fn origin1345_missing_dialog_renderer_button_actions() {
+    use mimageviewer::ui_dialogs::origin_missing::*;
+    for (label, parent_exists, expected) in [
+        ("パスをコピー", true, OriginMissingAction::CopyPath),
+        ("元のフォルダを開く", true, OriginMissingAction::OpenParent),
+        ("元のフォルダを開く", false, OriginMissingAction::None),
+        ("閉じる", true, OriginMissingAction::Close),
+        ("Close window", true, OriginMissingAction::Close),
+    ] {
+        let prompt = OriginMissingPrompt {
+            kind: OriginMissingKind::Collection, path: "C:/missing.jpg".into(),
+            page: None, parent_exists,
+        };
+        let mut harness = test_ui::builder()
+            .with_context_setup(install_app_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(move |ui, action: &mut OriginMissingAction| {
+                let result = draw_origin_missing_dialog(ui.ctx(), &prompt, false);
+                if result != OriginMissingAction::None { *action = result; }
+            }, OriginMissingAction::None);
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+        assert_eq!(*harness.state(), expected, "{label}, parent={parent_exists}");
+    }
+}
+
+#[test]
+fn origin1345_steady_modal_absorbs_background_pointer_input() {
+    use mimageviewer::ui_dialogs::origin_missing::*;
+    let prompt = OriginMissingPrompt { kind: OriginMissingKind::Collection, path: "C:/missing.jpg".into(), page: None, parent_exists: false };
+    let mut harness = test_ui::builder().with_context_setup(install_app_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(move |ui, state: &mut (bool, egui::Pos2)| {
+            let response = ui.button("background");
+            state.1 = response.rect.center();
+            if response.clicked() { state.0 = true; }
+            draw_origin_missing_dialog(ui.ctx(), &prompt, false);
+        }, (false, egui::Pos2::ZERO));
+    harness.run();
+    let pos = harness.state().1;
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    harness.run();
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    harness.run();
+    assert!(!harness.state().0);
+}
+
+macro_rules! origin1345_missing_snapshot_tests {
+    ($(($name:ident, $theme:ident, $kind:literal, $parent:literal, $scale:literal, $long:literal)),* $(,)?) => {
+        $(#[test]
+        fn $name() {
+            origin1345_missing_dialog_scene(
+                Some(stringify!($name)), mimageviewer::os_theme::ResolvedTheme::$theme,
+                $kind, $parent, $scale, $long,
+            );
+        })*
+    };
+}
+
+origin1345_missing_snapshot_tests! {
+    (origin1345_missing_light_book_short, Light, "book", true, 1.0, false),
+    (origin1345_missing_light_book_long_no_parent, Light, "book", false, 1.0, true),
+    (origin1345_missing_light_archive_long, Light, "archive", true, 1.0, true),
+    (origin1345_missing_light_document, Light, "document", true, 1.0, false),
+    (origin1345_missing_light_collection, Light, "collection", true, 1.0, false),
+    (origin1345_missing_dark_book_short, Dark, "book", true, 1.0, false),
+    (origin1345_missing_dark_archive_long, Dark, "archive", true, 1.0, true),
+    (origin1345_missing_light_archive_long_scale_2, Light, "archive", true, 2.0, true),
+}
+
+#[test]
+fn origin1345_missing_dialog_all_combinations_keep_footer_visible_without_images() {
+    use mimageviewer::os_theme::ResolvedTheme;
+    for theme in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+        for kind in ["book", "archive", "document", "collection"] {
+            for parent_exists in [false, true] {
+                for scale in [1.0, 2.0] {
+                    for long_path in [false, true] {
+                        origin1345_missing_dialog_scene(None, theme, kind, parent_exists, scale, long_path);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn mangajanai_panel_dark() {
     use mimageviewer::ai::upscale_selection::{

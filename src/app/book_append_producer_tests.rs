@@ -51,6 +51,7 @@ pub(crate) fn followup_fixture(
     app.book_append_undo_receipt = Some(append.clone());
     let intent = match phase {
         "append" => Some(BookOpIntent::Append {
+            copy_source_books: Vec::new(),
             origin: crate::books::BookAppendOrigin::User,
             operation_id: append.operation_id,
             source_context: append.source_context,
@@ -95,6 +96,7 @@ pub(crate) fn assert_followup_terminal(
             worker
                 .unwrap()
                 .send(Ok(BookOpResult::Append(crate::books::BookAppendSummary {
+                    origin_recording_failed: false,
                     ai_notes: Default::default(),
                     shelf: None,
                     book_name: "book".into(),

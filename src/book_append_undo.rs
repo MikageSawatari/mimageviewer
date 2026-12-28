@@ -734,6 +734,7 @@ mod tests {
         let fixture = Fixture::new();
         let receipt = fixture.receipt(1);
         let mut summary = crate::books::BookAppendSummary {
+            origin_recording_failed: false,
             ai_notes: Default::default(),
             shelf: None,
             book_name: "book".into(),
@@ -844,6 +845,58 @@ mod tests {
             store::read_recipe(&data, &fixture.source).unwrap(),
             Some(recipe)
         );
+    }
+
+    #[test]
+    fn book_page_origin_append_undo_removes_only_created_page_origins() {
+        use crate::book_page_origin::{BookPageOrigin, OriginWriter, PageOrigin, read};
+        let _data_guard = crate::data_dir::TestDataDirGuard::new();
+        let fixture = Fixture::new();
+        let data = crate::data_dir::get();
+        let receipt = fixture.receipt(2);
+        let destinations: Vec<_> = receipt
+            .files
+            .created
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        let origin = PageOrigin::File(fixture.source.clone());
+        let mut writer = OriginWriter::new(&data);
+        for destination in destinations.iter().chain(std::iter::once(&fixture.source)) {
+            writer
+                .prepare_destination(destination, BookPageOrigin::Recorded(origin.clone()))
+                .unwrap();
+        }
+        drop(writer);
+        let result = undo_append_with(
+            &data,
+            receipt,
+            |paths| {
+                for path in paths {
+                    fs::remove_file(path).unwrap();
+                }
+                crate::delete_worker::DeleteChunkOutcome {
+                    succeeded: paths.to_vec(),
+                    failed: Vec::new(),
+                    shell_aborted: false,
+                    retryable: false,
+                }
+            },
+            |scopes, guard| {
+                crate::rename_key_migration::purge_removed_scopes_guarded_at(
+                    &data,
+                    scopes,
+                    &[],
+                    guard,
+                )
+            },
+        )
+        .unwrap();
+        assert!(result.purge_errors.is_empty(), "{:?}", result.purge_errors);
+        for destination in destinations {
+            assert_eq!(read(&data, &destination).unwrap(), None);
+        }
+        assert_eq!(read(&data, &fixture.source).unwrap(), Some(origin));
     }
 
     #[test]

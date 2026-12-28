@@ -4099,6 +4099,39 @@ mod tests {
     }
 
     #[test]
+    fn book_page_origins_are_not_settings_transfer_fields() {
+        let settings = Settings::default();
+        let exported = export_preferences(&settings).unwrap();
+        assert!(exported.issues.is_empty());
+        let mut document: Value = serde_json::from_str(&exported.json).unwrap();
+        for key in [
+            "book_page_origins",
+            "book_page_origin",
+            "book_page_origin.db",
+        ] {
+            assert!(!wire_keys().contains(&key));
+            assert!(!exported.json.contains(key));
+            document["preferences"][key] = json!({
+                "page_key": "c:/books/private/0001.png",
+                "container": "c:/PRIVATE-ORIGIN-1345.zip",
+                "kind": "archive_entry",
+                "page": "PRIVATE-ENTRY-1345.png"
+            });
+        }
+        let parsed = parse_preferences(&document.to_string()).unwrap();
+        assert_eq!(parsed.unknown_count, 3);
+        let mut destination = Settings::default();
+        let report = parsed.apply_to(&mut destination);
+        assert_eq!(report.unknown_count, 3);
+        assert!(report.issues.is_empty());
+        assert_excluded_unchanged(&settings, &destination);
+        let repeated = export_preferences(&destination).unwrap();
+        assert_eq!(repeated.json, exported.json);
+        assert!(!repeated.json.contains("PRIVATE-ORIGIN-1345"));
+        assert!(!repeated.json.contains("PRIVATE-ENTRY-1345"));
+    }
+
+    #[test]
     fn image_combine_paths_and_presets_are_excluded_from_transfer() {
         let entries = classifications();
         let wire = wire_keys();

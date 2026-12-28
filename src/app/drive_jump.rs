@@ -14,6 +14,10 @@ pub(super) enum DriveJumpRootOrigin {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DriveJumpRequest {
+    BookPageOrigin {
+        data: PathBuf,
+        page: PathBuf,
+    },
     LastLocation {
         drive_key: String,
         remembered: Option<PathBuf>,
@@ -27,6 +31,7 @@ pub(super) enum DriveJumpRequest {
 impl DriveJumpRequest {
     fn kind(&self) -> &'static str {
         match self {
+            Self::BookPageOrigin { .. } => "book_page_origin",
             Self::LastLocation { .. } => "last_location",
             Self::Root {
                 origin: DriveJumpRootOrigin::DriveLetter(_),
@@ -60,6 +65,9 @@ fn resolve_drive_jump_with(
 ) -> DriveJumpResolution {
     let mut warnings = Vec::new();
     let (target, fallback) = match request {
+        DriveJumpRequest::BookPageOrigin { .. } => {
+            unreachable!("origin has its own worker resolution")
+        }
         DriveJumpRequest::LastLocation {
             drive_key,
             remembered,
@@ -118,16 +126,20 @@ fn resolve_drive_jump_with(
     }
 }
 
+enum DriveJumpReply {
+    Drive(DriveJumpResolution),
+    Origin(Result<Option<(crate::book_page_origin::PageOrigin, bool, bool)>, String>),
+}
 enum DriveJumpPhase {
-    Resolving(mpsc::Receiver<DriveJumpResolution>),
-    Ready(DriveJumpResolution),
+    Resolving(mpsc::Receiver<DriveJumpReply>),
+    Ready(DriveJumpReply),
 }
 
 /// Existing viewer-to-root navigation transport, before main admission. No
 /// worker or main-list ticket belongs to the outgoing viewer payload.
 #[derive(Debug)]
 pub(crate) struct DriveJumpInput {
-    request: DriveJumpRequest,
+    pub(super) request: DriveJumpRequest,
     source: &'static str,
     ctx: egui::Context,
 }
@@ -166,6 +178,25 @@ fn trace_resolution(kind: &str, outcome: &str, elapsed: Duration, seq: u64) {
 }
 
 impl App {
+    pub(crate) fn request_book_page_origin_jump(
+        &mut self,
+        ctx: &egui::Context,
+        page: PathBuf,
+    ) -> Option<AddressBarNav> {
+        if self.book_append_rename_reflection_pending(&page) {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return None;
+        }
+        self.start_drive_jump(
+            ctx,
+            DriveJumpRequest::BookPageOrigin {
+                data: crate::data_dir::get(),
+                page,
+            },
+            "book_page_origin",
+        )
+    }
+
     pub(crate) fn apply_switch_drive_letter(
         &mut self,
         ctx: &egui::Context,
@@ -259,6 +290,12 @@ impl App {
         } = input;
         // Recheck the winning input on main: separate-viewer candidates were
         // prepared with the outgoing payload, before returning to this owner.
+        if let DriveJumpRequest::BookPageOrigin { page, .. } = &request
+            && self.book_append_rename_reflection_pending(page)
+        {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return;
+        }
         if self.prepare_drive_jump_input(&ctx) {
             self.admit_drive_jump(&ctx, request, source);
         }
@@ -338,14 +375,31 @@ impl App {
                     trace_resolution(request_w.kind(), "stale", started_at.elapsed(), perf_seq);
                     return;
                 }
-                #[cfg(test)]
-                let resolution = resolver.as_ref().map_or_else(
-                    || resolve_drive_jump(&request_w),
-                    |resolver| resolver(&request_w),
-                );
-                #[cfg(not(test))]
-                let resolution = resolve_drive_jump(&request_w);
-                let resolved_outcome = resolution.outcome;
+                let resolution = if let DriveJumpRequest::BookPageOrigin { data, page } = &request_w
+                {
+                    DriveJumpReply::Origin(crate::book_page_origin::read(data, page).map(
+                        |origin| {
+                            origin.map(|origin| {
+                                let (exists, parent_exists) =
+                                    crate::book_page_origin::probe_origin(&origin);
+                                (origin, exists, parent_exists)
+                            })
+                        },
+                    ))
+                } else {
+                    #[cfg(test)]
+                    let result = resolver.as_ref().map_or_else(
+                        || resolve_drive_jump(&request_w),
+                        |resolver| resolver(&request_w),
+                    );
+                    #[cfg(not(test))]
+                    let result = resolve_drive_jump(&request_w);
+                    DriveJumpReply::Drive(result)
+                };
+                let resolved_outcome = match &resolution {
+                    DriveJumpReply::Drive(r) => r.outcome,
+                    DriveJumpReply::Origin(_) => "origin",
+                };
                 let delivered = !cancel_w.load(Ordering::Relaxed) && tx.send(resolution).is_ok();
                 let outcome = if delivered && !cancel_w.load(Ordering::Relaxed) {
                     resolved_outcome
@@ -433,9 +487,15 @@ impl App {
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
+                let message = if matches!(pending.request, DriveJumpRequest::BookPageOrigin { .. })
+                {
+                    "元の場所を調べられませんでした"
+                } else {
+                    "ドライブへの移動を解決できませんでした"
+                };
                 self.retire_drive_jump();
                 crate::logger::log("[drive-jump] resolver disconnected");
-                self.show_feedback_warning("ドライブへの移動を解決できませんでした".into());
+                self.show_feedback_warning(message.into());
             }
         }
     }
@@ -467,6 +527,28 @@ impl App {
         let DriveJumpPhase::Ready(resolution) = &pending.phase else {
             unreachable!()
         };
+        let resolution = match resolution {
+            DriveJumpReply::Origin(result) => {
+                // Fixed lists already explain their refusal. Other modal changes
+                // during a slow probe must give the caller a visible terminal.
+                if self.location_jump_snapshot_blocked() {
+                    return;
+                }
+                if self.location_jump_admission_blocked() {
+                    self.show_feedback_warning(
+                        super::book_origin_jump::ORIGIN_JUMP_INTERRUPTED_MESSAGE.into(),
+                    );
+                    return;
+                }
+                self.adopt_book_page_origin_reply(
+                    result.clone(),
+                    pending.navigation.clone(),
+                    pending.perf_seq,
+                );
+                return;
+            }
+            DriveJumpReply::Drive(resolution) => resolution,
+        };
         for warning in &resolution.warnings {
             self.show_feedback_warning(warning.clone());
         }
@@ -487,6 +569,7 @@ impl App {
                 kind,
                 navigation,
                 MainListRequestStage::Continuation,
+                StartupListIntent::ExplicitList,
             );
         } else {
             self.open_direct_navigation_target_classified(
@@ -566,6 +649,124 @@ pub(super) fn finish_drive_jump_for_test(app: &mut App, ctx: &egui::Context) {
         app.post_render_main_navigation(ctx, update_phases::MainFrameNavigation::default());
         assert!(Instant::now() < deadline, "drive resolver did not finish");
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod origin1345_completion_tests {
+    use super::*;
+
+    fn install(app: &mut App, request: DriveJumpRequest, phase: DriveJumpPhase) {
+        let navigation = app.capture_main_list_navigation(
+            MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+            app.copied_destination_source_proof(),
+        );
+        app.drive_jump_pending = Some(Box::new(DriveJumpPending {
+            request,
+            navigation,
+            cancel: Arc::new(AtomicBool::new(false)),
+            phase,
+            started_at: Instant::now(),
+            perf_seq: 1345,
+        }));
+    }
+
+    fn origin_request() -> DriveJumpRequest {
+        DriveJumpRequest::BookPageOrigin {
+            data: "unused-data".into(),
+            page: "unused-page".into(),
+        }
+    }
+
+    #[test]
+    fn origin1345_ready_probe_reports_modal_interruption_without_navigation() {
+        for preferences in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.current_folder = Some(app.tmp.path().join("book"));
+            let before = (
+                app.current_folder.clone(),
+                app.items_generation,
+                app.selected,
+                app.folder_nav_history_snapshot(),
+            );
+            install(
+                &mut app,
+                origin_request(),
+                DriveJumpPhase::Ready(DriveJumpReply::Origin(Ok(None))),
+            );
+            if preferences {
+                app.show_operation_customize = true;
+            } else {
+                app.show_delete_confirm = true;
+            }
+            app.adopt_ready_drive_jump();
+            assert!(app.drive_jump_pending.is_none());
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().unwrap().0,
+                super::super::book_origin_jump::ORIGIN_JUMP_INTERRUPTED_MESSAGE
+            );
+            assert!(app.origin_missing_prompt.is_none());
+            assert!(app.folder_pane_open_pending.is_none());
+            assert_eq!(
+                (
+                    app.current_folder.clone(),
+                    app.items_generation,
+                    app.selected,
+                    app.folder_nav_history_snapshot()
+                ),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn origin1345_snapshot_refusal_keeps_its_own_notice() {
+        let mut app = crate::app::setup_app_for_test();
+        crate::app::tests::seed_snapshot_context(
+            &mut app,
+            "C:/origin1345",
+            &["C:/origin1345/page.jpg"],
+        );
+        app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+        assert!(app.is_snapshot_active());
+        install(
+            &mut app,
+            origin_request(),
+            DriveJumpPhase::Ready(DriveJumpReply::Origin(Ok(None))),
+        );
+        app.adopt_ready_drive_jump();
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "スナップショット中は他のフォルダに移動できません"
+        );
+    }
+
+    #[test]
+    fn origin1345_disconnected_probe_has_origin_notice_and_drive_notice_is_unchanged() {
+        for origin in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (tx, rx) = mpsc::channel();
+            drop(tx);
+            let request = if origin {
+                origin_request()
+            } else {
+                DriveJumpRequest::Root {
+                    path: "Z:/".into(),
+                    origin: DriveJumpRootOrigin::CurrentLocation,
+                }
+            };
+            install(&mut app, request, DriveJumpPhase::Resolving(rx));
+            app.poll_drive_jump(&egui::Context::default());
+            assert!(app.drive_jump_pending.is_none());
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().unwrap().0,
+                if origin {
+                    "元の場所を調べられませんでした"
+                } else {
+                    "ドライブへの移動を解決できませんでした"
+                }
+            );
+        }
     }
 }
 
