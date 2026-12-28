@@ -986,6 +986,7 @@ impl App {
     fn view_trim_original_request_is_current(&mut self, request: OriginalViewTrimRequest) -> bool {
         let anchor = request.requested_fs_idx;
         if self.fullscreen_idx != Some(anchor)
+            || self.saved_page_edits_pending()
             || self.resolve_visible_spread_pair(anchor) != request.spread_pair
             || self.view_trim_original_state_fingerprint(anchor, request.spread_pair)
                 != request.state_fingerprint
@@ -1339,6 +1340,20 @@ impl App {
         self.view_trim_save_pending = true;
     }
 
+    /// The toolbar button's result. Closing is always allowed.
+    pub(crate) fn apply_view_trim_mode_toggle(&mut self, active: bool) {
+        if active && !self.view_trim_mode {
+            if self.fs_exclusive_view.is_plane_view() {
+                self.show_feedback_toast("魚眼を終了してから表示トリムを編集してください".into());
+                return;
+            }
+            if !self.admit_saved_page_edits() {
+                return;
+            }
+        }
+        self.view_trim_mode = active;
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(crate) fn draw_view_trim_controls(
         &mut self,
@@ -1645,6 +1660,18 @@ impl App {
                 }
             });
 
+        // The left panel tab, and a panel left open when rows are re-read, reach here without
+        // the toolbar. A change stores the whole page value, so its base must be the saved one.
+        if (base_mode_changed
+            || changed
+            || auto_requested
+            || reset_requested
+            || clear_page_requested
+            || create_page_requested)
+            && !self.admit_saved_page_edits()
+        {
+            return;
+        }
         if base_mode_changed {
             if !self.admit_book_append_followup_mutation() {
                 return;
