@@ -526,6 +526,9 @@ tray-icon = "0.20"
 # 起動時 / 定期的なバージョン更新確認 (GitHub Releases API)。
 # rustls-tls 指定で OpenSSL に依存しない (CRT 静的リンク方針との両立)。
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+# ureq の TLS に渡す設定 (証明書の判定は Windows に任せる。§1.1368)。rustls は ureq と同じ版・ring だけ。
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 semver = "1"
 # Same nonblocking publisher lock as the launcher runtime collector.
 fs4 = "0.13"
