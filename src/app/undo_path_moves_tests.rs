@@ -265,6 +265,76 @@ fn undo_path_moves_1353_deleted_then_reused_name_does_not_restore_stale_tag() {
     );
 }
 
+fn assert_edit_read_notice(app: &App) {
+    assert_eq!(
+        app.fs_feedback_toast
+            .as_ref()
+            .map(|(text, _, _)| text.as_str()),
+        Some("保存した編集を読み込んでいます。終わってから編集してください")
+    );
+}
+
+fn finish_saved_edit_read(app: &mut App, ctx: &egui::Context) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.saved_page_edits_pending() {
+        assert!(Instant::now() < deadline, "saved edits were not read");
+        app.service_update_registered_writers(ctx);
+        std::thread::yield_now();
+    }
+}
+
+/// Ratings and tags do not depend on the edits being read, so their Undo and Redo pass.
+#[test]
+fn undo_path_moves_1353_rating_and_tag_history_pass_while_saved_edits_are_read() {
+    let mut env = setup_app();
+    let a = env.tmp.path().join("A.jpg");
+    std::fs::write(&a, b"A").unwrap();
+    let app = &mut env.app;
+    install(app, std::slice::from_ref(&a));
+    seed_tags(app, &a, &["#after"]);
+    app.meta_undo.push(UndoEntry::Tag {
+        changes: vec![tag_change(&a)],
+        summary: "tag".into(),
+    });
+    app.meta_undo.push(UndoEntry::Rating {
+        changes: vec![crate::undo_stack::RatingChange {
+            path_key: key(&a),
+            source_path: a.clone(),
+            meta: None,
+            xmp_target: None,
+            before: 2,
+            after: 4,
+        }],
+        origin: None,
+        summary: "rating".into(),
+    });
+    app.prepare_page_edits_for_current_virtual_items();
+    let ctx = egui::Context::default();
+    let rating = |app: &App| app.rating_db.as_ref().unwrap().get(&key(&a));
+    let tags = |app: &App| {
+        app.tags_db
+            .as_ref()
+            .unwrap()
+            .display_tags_for_item(&key(&a))
+    };
+
+    assert!(app.saved_page_edits_pending());
+    app.execute_meta_history_action(&ctx, true, false);
+    assert_eq!(rating(app), 2);
+    app.execute_meta_history_action(&ctx, true, false);
+    finish_tags(app);
+    assert_eq!(tags(app), ["#before"]);
+    assert!(!app.meta_undo.can_undo());
+
+    app.execute_meta_history_action(&ctx, false, true);
+    finish_tags(app);
+    assert_eq!(tags(app), ["#after"]);
+    app.execute_meta_history_action(&ctx, false, true);
+    assert_eq!(rating(app), 4);
+    assert!(!app.meta_undo.can_redo());
+    assert!(app.saved_page_edits_pending());
+}
+
 #[test]
 fn undo_path_moves_1353_book_swap_undo_before_reload_targets_moved_page() {
     let mut env = setup_app();
@@ -316,14 +386,45 @@ fn undo_path_moves_1353_book_swap_undo_before_reload_targets_moved_page() {
     app.poll_book_structural_op(&egui::Context::default());
     assert!(app.book_structural_op.is_none());
     assert!(app.pending_reload);
-    app.execute_meta_history_action(&egui::Context::default(), true, false);
-    assert_eq!(
+    let ctx = egui::Context::default();
+    let page = |app: &App, path: &Path| {
         app.adjustment_db
             .as_ref()
             .unwrap()
-            .get_page_params(&key(&b)),
-        Some(before)
-    );
+            .get_page_params(&key(path))
+    };
+    // The moved rows' saved edits are being read again, so the page Undo is refused
+    // with a notice and keeps its entry (1.1367).
+    assert!(app.saved_page_edits_pending());
+    app.fs_feedback_toast = None;
+    app.execute_meta_history_action(&ctx, true, false);
+    assert!(app.meta_undo.can_undo());
+    assert!(!app.meta_undo.can_redo());
+    assert_eq!(page(app, &b), Some(after.clone()));
+    assert_edit_read_notice(app);
+
+    finish_saved_edit_read(app, &ctx);
+    assert!(app.pending_reload);
+    app.execute_meta_history_action(&ctx, true, false);
+    assert!(!app.meta_undo.can_undo());
+    assert!(app.meta_undo.can_redo());
+    assert_eq!(page(app, &b), Some(before.clone()));
+    assert_eq!(page(app, &a), Some(other.clone()));
+
+    // Redo follows the same rule.
+    app.prepare_page_edits_for_current_virtual_items();
+    assert!(app.saved_page_edits_pending());
+    app.fs_feedback_toast = None;
+    app.execute_meta_history_action(&ctx, false, true);
+    assert!(app.meta_undo.can_redo());
+    assert!(!app.meta_undo.can_undo());
+    assert_eq!(page(app, &b), Some(before));
+    assert_edit_read_notice(app);
+    finish_saved_edit_read(app, &ctx);
+    app.execute_meta_history_action(&ctx, false, true);
+    assert!(app.meta_undo.can_undo());
+    assert!(!app.meta_undo.can_redo());
+    assert_eq!(page(app, &b), Some(after));
     assert_eq!(
         app.adjustment_db
             .as_ref()
