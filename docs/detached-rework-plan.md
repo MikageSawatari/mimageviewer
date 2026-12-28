@@ -1466,7 +1466,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-28: §1.1361 同じ窓の `SetCapture` の取り直しを、喪失と扱わない
 
-別ウィンドウの動画も使う presenter / HUD の窓の `WM_CAPTURECHANGED` で、lparam が自分の窓なら後始末をしない。押しているボタンの離しを作っていた原因を除く構造的な修正で、guard・待ち・状態は足していない。detached の述語・viewport・窓の寿命・配置・App 側の入力の持ち主は変えない。本当の喪失と `WM_CANCELMODE` は今までどおり。実機は未確認。
+別ウィンドウの動画も使う presenter / HUD の窓の `WM_CAPTURECHANGED` で、lparam が自分の窓なら後始末をしない。押しているボタンの離しを作っていた原因を除く構造的な修正で、guard・待ち・状態は足していない。detached の述語・viewport・窓の寿命・配置・App 側の入力の持ち主は変えない。本当の喪失と `WM_CANCELMODE` は今までどおり。実機は未確認。「症状パッチではなく構造的な修正である」ことに、設計担当 (ClaudeCode Opus 5.6) とレビュー担当 (Codex Sol / xhigh) が合意した。テストの結果はバックログ §1.1361。
 
 ### 2026-12-27: §1.1335 他の役目に使った左押下と OS の組の2打目
 
