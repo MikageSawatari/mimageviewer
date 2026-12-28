@@ -1822,6 +1822,140 @@ fn tag_view_1367_open_picker_takes_the_late_values_instead_of_overwriting_them()
     assert_eq!(app.effective_params(idx), &params);
 }
 
+/// Moves only the "上" slider of the view trim controls, as the left panel tab does.
+fn set_view_trim_top_1367(app: &mut App, idx: usize, percent: f64) {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(460.0, 680.0))
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui(|ui| {
+            let ctx = ui.ctx().clone();
+            app.draw_view_trim_controls(
+                ui,
+                &ctx,
+                idx,
+                crate::ui_fullscreen::SpreadPair::Single,
+                420.0,
+                640.0,
+            );
+        });
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "上")
+        .set_value_accesskit(percent);
+    harness.run_steps(3);
+}
+
+#[test]
+fn tag_view_1367_view_trim_waits_for_the_value_saved_after_the_search_was_read() {
+    use crate::view_trim::{ViewTrimBookPreference, ViewTrimMargins, ViewTrimPageOverride};
+    const REFUSED: &str = "保存した編集を読み込んでいます。終わってから編集してください";
+    let trim = |left, top| {
+        ViewTrimPageOverride::from_margins(ViewTrimMargins {
+            left,
+            top,
+            ..Default::default()
+        })
+    };
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, _, _) = seed_tag_1367(&mut app);
+    let key = crate::adjustment_db::normalize_path(&paths[1]);
+    let saved = |app: &App| app.view_trim_db.as_ref().unwrap().get_page_override(&key);
+    // 1. The search reads the left margin 10 %.
+    app.view_trim_db
+        .as_ref()
+        .unwrap()
+        .set_page_override(&key, trim(0.10, 0.0))
+        .unwrap();
+    let result = service_tag_1367(&mut app);
+    // 2. Another window saves 20 % before the list is shown.
+    app.view_trim_db
+        .as_ref()
+        .unwrap()
+        .set_page_override(&key, trim(0.20, 0.0))
+        .unwrap();
+    app.apply_prepared_tag_view_result(result);
+    let idx = tag_index_1367(&app, &paths[1]);
+    app.fullscreen_idx = Some(idx);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.view_trim_book_preference = ViewTrimBookPreference::Manual;
+    assert!(app.saved_page_edits_pending());
+    assert_eq!(
+        app.view_trim_page_overrides.get(&idx),
+        Some(&trim(0.10, 0.0)),
+        "the outdated value stays on screen until the read finishes"
+    );
+    // 3. While it is read, neither the toolbar nor the left panel tab starts from 10 %.
+    app.apply_view_trim_mode_toggle(true);
+    assert!(!app.view_trim_mode);
+    let refused = |app: &App| {
+        app.fs_feedback_toast
+            .as_ref()
+            .is_some_and(|(text, _, _)| text == REFUSED)
+    };
+    assert!(refused(&app));
+    app.fs_feedback_toast = None;
+    set_view_trim_top_1367(&mut app, idx, 5.0);
+    assert!(refused(&app));
+    assert!(app.view_trim_dirty_page_overrides.is_empty());
+    assert!(!app.view_trim_save_pending);
+    assert_eq!(saved(&app), Some(trim(0.20, 0.0)));
+    // 4. After the read, changing only the top keeps the left margin 20 %.
+    finish_tag_edits_1367(&mut app);
+    app.view_trim_book_preference = ViewTrimBookPreference::Manual;
+    app.apply_view_trim_mode_toggle(true);
+    assert!(app.view_trim_mode);
+    set_view_trim_top_1367(&mut app, idx, 5.0);
+    app.persist_pending_view_trim_state();
+    let stored = saved(&app).unwrap().margins;
+    assert!((stored.left - 0.20).abs() < 1e-5, "{stored:?}");
+    assert!((stored.top - 0.05).abs() < 1e-5, "{stored:?}");
+}
+
+#[test]
+fn tag_view_1367_open_view_trim_panel_refuses_changes_when_a_first_read_begins() {
+    use crate::view_trim::{ViewTrimBookPreference, ViewTrimMargins, ViewTrimPageOverride};
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let (paths, _, _) = seed_tag_1367(&mut app);
+    let key = crate::adjustment_db::normalize_path(&paths[1]);
+    let trim = ViewTrimPageOverride::from_margins(ViewTrimMargins {
+        left: 0.20,
+        ..Default::default()
+    });
+    app.view_trim_db
+        .as_ref()
+        .unwrap()
+        .set_page_override(&key, trim)
+        .unwrap();
+    let result = service_tag_1367(&mut app);
+    app.apply_prepared_tag_view_result(result);
+    let idx = tag_index_1367(&app, &paths[1]);
+    app.fullscreen_idx = Some(idx);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.view_trim_book_preference = ViewTrimBookPreference::Manual;
+    app.apply_view_trim_mode_toggle(true);
+    assert!(app.view_trim_mode);
+    // The same list is read again in place, so the panel stays open without saved values.
+    app.prepare_page_edits_for_current_virtual_items();
+    assert!(app.saved_page_edits_pending());
+    assert!(app.view_trim_page_overrides.is_empty());
+    app.view_trim_book_settings.enabled = true;
+    let book = app.view_trim_book_settings;
+    set_view_trim_top_1367(&mut app, idx, 5.0);
+    assert_eq!(app.view_trim_book_settings, book);
+    assert!(app.view_trim_page_overrides.is_empty());
+    app.apply_view_trim_mode_toggle(false);
+    assert!(!app.view_trim_mode, "closing is always allowed");
+    finish_tag_edits_1367(&mut app);
+    assert_eq!(app.view_trim_page_overrides.get(&idx), Some(&trim));
+    assert_eq!(
+        app.view_trim_db.as_ref().unwrap().get_page_override(&key),
+        Some(trim)
+    );
+}
+
 #[test]
 fn tag_view_1367_list_fixed_during_the_first_read_still_gets_its_edits() {
     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();

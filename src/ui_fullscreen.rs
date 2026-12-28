@@ -33239,11 +33239,7 @@ impl App {
                                 frame_close_response.take(),
                             Some(&mut depth_controls),
 );
-                            if view_trim_mode_edit != self.view_trim_mode {
-                                if view_trim_mode_edit && self.fs_exclusive_view.is_plane_view() {
-                                    self.show_feedback_toast("魚眼を終了してから表示トリムを編集してください".into());
-                                } else { self.view_trim_mode = view_trim_mode_edit; }
-                            }
+                            self.apply_view_trim_mode_toggle(view_trim_mode_edit);
                             if top_bar_lock_pressed {
                                 self.settings.fullscreen_top_bar_locked =
                                     !self.settings.fullscreen_top_bar_locked;
