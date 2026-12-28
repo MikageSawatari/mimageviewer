@@ -1,4 +1,49 @@
 // Included inside metadata_reconfiguration::tests.
+#[test]
+fn removing_registered_inner_below_internal_name_walks_outer_once_and_removes_inner_rows_and_mark()
+{
+    let t = tempfile::tempdir().unwrap();
+    let outer = favorite(481, t.path().join("photos"), true);
+    let internal = outer.path.join("._work");
+    let inner = favorite(482, internal.join("inner"), true);
+    let normal_image = outer.path.join("normal.png");
+    let inner_image = inner.path.join("inside.png");
+    reconfiguration_png(&normal_image);
+    reconfiguration_png(&inner_image);
+    let reads = ReconfigurationReads::new(&outer.path);
+    let stores = stores(t.path());
+    let mut runtime = Runtime::start(
+        stores,
+        Configuration::new(&[outer.clone(), inner.clone()], vec![]),
+    )
+    .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
+    assert!(reconfiguration_list_has(t.path(), &inner_image));
+    assert!(reconfiguration_list_has(t.path(), &normal_image));
+    reads.take();
+
+    runtime.submit(Configuration::new(&[outer.clone()], vec![]));
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+
+    let observed = reads.take();
+    assert_eq!(observed, vec![root_key(&outer.path)]);
+    assert!(!observed.contains(&root_key(&inner.path)));
+    assert!(!observed.contains(&root_key(&internal)));
+    let db = crate::file_list_db::FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
+    assert!(
+        db.read_range(&crate::metadata_ownership::OwnedRange {
+            root: root_key(&inner.path),
+            exclusions: vec![],
+        })
+        .unwrap()
+        .is_empty()
+    );
+    assert!(db.walked(&inner.path).unwrap().is_none());
+    assert!(db.walked(&outer.path).unwrap().is_some());
+    assert!(db.contains_file(&root_key(&normal_image)).unwrap());
+    runtime.shutdown();
+}
+
 fn extra_wait_for_store_release(
     writer: std::sync::Weak<crate::fts_writer_dispatcher::FtsWriterDispatcher>,
     fts: std::sync::Weak<crate::fts_index::FtsIndex>,
@@ -41,12 +86,13 @@ fn startup_pending_change_without_owner(phase_to_block: &'static str) {
 
     let (entered, reached) = crossbeam_channel::bounded(1);
     let (release, resume) = crossbeam_channel::bounded(0);
-    let hook = Arc::new(move |_: &Configuration, phase| {
-        if phase == phase_to_block {
-            entered.send(()).unwrap();
-            resume.recv().unwrap();
-        }
-    });
+    let hook: Arc<dyn Fn(&Configuration, &'static str) + Send + Sync> =
+        Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == phase_to_block {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        });
     let second_stores = stores(t.path());
     let mut second = Runtime::start_inner(second_stores.clone(), original, Some(hook)).unwrap();
     reached.recv_timeout(Duration::from_secs(60)).unwrap();
@@ -123,7 +169,7 @@ fn shutdown_wakes_reconfigure_wait_while_read_is_blocked_and_submit_stays_nonblo
     let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
     crate::search_walker::set_read_dir_hook(
         &outer.path,
-        Arc::new(move |_| {
+        Arc::new(move |_: &std::path::Path| {
             if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 entered.send(()).unwrap();
                 resume.recv().unwrap();
@@ -137,14 +183,15 @@ fn shutdown_wakes_reconfigure_wait_while_read_is_blocked_and_submit_stays_nonblo
     reading.recv_timeout(Duration::from_secs(60)).unwrap();
     let (waiting, at_wait) = crossbeam_channel::bounded(1);
     let (cancelled, wait_cancelled) = crossbeam_channel::bounded(1);
-    *runtime.shared.gate.lock().unwrap() = Some(Arc::new(move |_: &Configuration, phase| {
-        if phase == "awaiting_reconfigure" {
-            let _ = waiting.send(());
-        }
-        if phase == "reconfigure_wait_cancelled" {
-            let _ = cancelled.send(());
-        }
-    }));
+    *runtime.shared.gate.lock().unwrap() =
+        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "awaiting_reconfigure" {
+                let _ = waiting.send(());
+            }
+            if phase == "reconfigure_wait_cancelled" {
+                let _ = cancelled.send(());
+            }
+        }));
     let next = Configuration::new(&[outer.clone(), inner.clone()], vec![]);
     runtime.submit(next.clone());
     at_wait.recv_timeout(Duration::from_secs(60)).unwrap();

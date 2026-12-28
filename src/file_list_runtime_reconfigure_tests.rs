@@ -112,7 +112,7 @@ fn owner_extension_change_rebuilds_the_fingerprint_and_walks_once() {
     let counted = reads.clone();
     crate::search_walker::set_read_dir_hook(
         &root,
-        Arc::new(move |path| counted.lock().unwrap().push(path.to_owned())),
+        Arc::new(move |path: &Path| counted.lock().unwrap().push(path.to_owned())),
     );
     owner.extension_override = Some(vec!["jpg".into(), "added-test-format".into()]);
     assert!(owner.reconfigure(

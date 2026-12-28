@@ -11,7 +11,7 @@ fn reconfigure_acknowledges_after_current_folder_without_reading_old_pending_chi
     let (release, resume) = crossbeam_channel::bounded(0);
     crate::search_walker::set_read_dir_hook(
         &root,
-        Arc::new(move |path| {
+        Arc::new(move |path: &Path| {
             observed.lock().unwrap().push(path.to_owned());
             entered.send(()).unwrap();
             resume.recv().unwrap();
