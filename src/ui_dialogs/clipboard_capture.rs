@@ -609,101 +609,131 @@ mod tests {
 
     #[test]
     fn clipboard_saving_keeps_both_action_buttons_in_place() {
-        for expanded in [false, true] {
-            let app = crate::app::setup_app_for_test();
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(900.0, if expanded { 1200.0 } else { 700.0 }))
-                .build_ui_state(
-                    |ui, app: &mut crate::app::AppTestEnvForTest| {
-                        if app.capture_selection.is_none() {
-                            app.dialog_stability_clipboard(ui.ctx(), false);
-                            let selection = app.capture_selection.as_mut().unwrap();
-                            let CaptureCell::Ready { image, texture, .. } = &selection.cells[0]
-                            else {
-                                unreachable!()
-                            };
-                            let (image, texture) = (image.clone(), texture.clone());
-                            selection.cells.extend((1..20).map(|_| CaptureCell::Ready {
-                                image: image.clone(),
-                                texture: texture.clone(),
-                                selected: false,
-                            }));
-                            selection.fetched = selection.cells.len();
-                        }
-                        app.show_capture_selection_dialog(ui.ctx());
-                    },
-                    app,
-                );
-            harness.run_steps(8);
-            let id = egui::Id::unique("clipboard-capture-selection");
-            let initial_window = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
-            if expanded {
-                // Drag the real bottom edge; do not seed remembered Window sizes.
-                let start = initial_window.center_bottom();
-                let end = start + egui::vec2(0.0, 220.0);
-                harness.hover_at(start);
-                harness.run_steps(2);
-                harness.event(egui::Event::PointerButton {
-                    pos: start,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.run_steps(1);
-                harness.event(egui::Event::PointerMoved(end));
-                harness.run_steps(3);
-                harness.event(egui::Event::PointerButton {
-                    pos: end,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.run_steps(8);
-            }
-            let window = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
-            let save = harness.get_by_label("選んだ 1 枚を保存").rect();
-            let close = harness.get_by_label("閉じる").rect();
-            let list = harness.get_by_role(egui::accesskit::Role::ScrollBar).rect();
-            if expanded {
-                assert!(window.height() > initial_window.height() + 150.0);
-                assert!((list.height() - 460.0).abs() <= 1.0, "list={list:?}");
-                assert!(
-                    window.bottom() - close.bottom() > 100.0,
-                    "window={window:?}, close={close:?}"
-                );
-            }
-            harness
-                .state_mut()
-                .capture_selection
-                .as_mut()
-                .unwrap()
-                .phase = SelectionPhase::Saving {
-                completed: 0,
-                total: 1,
+        assert_saving_keeps_action_buttons_in_place(false);
+    }
+
+    #[test]
+    fn clipboard_saving_keeps_both_action_buttons_in_place_after_dragging_taller() {
+        assert_saving_keeps_action_buttons_in_place(true);
+    }
+
+    fn assert_saving_keeps_action_buttons_in_place(drag_taller: bool) {
+        let app = crate::app::setup_app_for_test();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, if drag_taller { 1200.0 } else { 700.0 }))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    if app.capture_selection.is_none() {
+                        app.dialog_stability_clipboard(ui.ctx(), false);
+                        let selection = app.capture_selection.as_mut().unwrap();
+                        let CaptureCell::Ready { image, texture, .. } = &selection.cells[0] else {
+                            unreachable!()
+                        };
+                        let (image, texture) = (image.clone(), texture.clone());
+                        selection.cells.extend((1..20).map(|_| CaptureCell::Ready {
+                            image: image.clone(),
+                            texture: texture.clone(),
+                            selected: false,
+                        }));
+                        selection.fetched = selection.cells.len();
+                    }
+                    app.show_capture_selection_dialog(ui.ctx());
+                },
+                app,
+            );
+        harness.run_steps(8);
+        let id = egui::Id::unique("clipboard-capture-selection");
+        let window_rect = |harness: &egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>| {
+            harness.ctx.memory(|memory| memory.area_rect(id)).unwrap()
+        };
+        if drag_taller {
+            // Drag the real bottom edge; do not seed remembered Window sizes. The drawn
+            // frame follows its contents and the list stops at 460 points, so the frame
+            // itself cannot get taller. The size asked for by the drag is still kept, and
+            // that spare room is what used to let an added row push the buttons down.
+            // Shrinking first shows that the drag really holds the edge.
+            let opened = window_rect(&harness);
+            let start = opened.center_bottom();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
             };
+            harness.hover_at(start);
+            harness.run_steps(2);
+            harness.event(button(start, true));
+            harness.run_steps(1);
+            harness.event(egui::Event::PointerMoved(start - egui::vec2(0.0, 120.0)));
+            harness.run_steps(4);
+            let shrunk = window_rect(&harness);
+            assert!(
+                (opened.height() - shrunk.height() - 120.0).abs() <= 2.0,
+                "dragging the bottom edge up 120 must shrink the window: opened={} shrunk={}",
+                opened.height(),
+                shrunk.height()
+            );
+            let end = start + egui::vec2(0.0, 220.0);
+            harness.event(egui::Event::PointerMoved(end));
+            harness.run_steps(4);
+            harness.event(button(end, false));
             harness.run_steps(8);
-            assert_eq!(
-                harness.ctx.memory(|memory| memory.area_rect(id)).unwrap(),
-                window
-            );
-            assert_eq!(harness.get_by_label("選んだ 1 枚を保存").rect(), save);
-            assert_eq!(harness.get_by_label("閉じる").rect(), close);
-            assert_eq!(
-                harness.get_by_role(egui::accesskit::Role::ScrollBar).rect(),
-                list
-            );
+            let dragged = window_rect(&harness);
             assert!(
-                harness
-                    .get_by_label("選んだ 1 枚を保存")
-                    .accesskit_node()
-                    .is_disabled()
+                (dragged.height() - opened.height()).abs() <= 2.0,
+                "the frame must follow its contents: opened={} dragged={}",
+                opened.height(),
+                dragged.height()
             );
+        }
+        let window = window_rect(&harness);
+        let save = harness.get_by_label("選んだ 1 枚を保存").rect();
+        let close = harness.get_by_label("閉じる").rect();
+        let list = harness.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+        if drag_taller {
             assert!(
-                harness
-                    .get_by_label("閉じる")
-                    .accesskit_node()
-                    .is_disabled()
+                (list.height() - 460.0).abs() <= 1.0,
+                "the list must be at its limit: height={}",
+                list.height()
+            );
+        }
+        harness
+            .state_mut()
+            .capture_selection
+            .as_mut()
+            .unwrap()
+            .phase = SelectionPhase::Saving {
+            completed: 0,
+            total: 1,
+        };
+        harness.run_steps(8);
+        assert_eq!(
+            harness.get_by_label("閉じる").rect(),
+            close,
+            "saving moved the close button"
+        );
+        assert_eq!(
+            harness.get_by_label("選んだ 1 枚を保存").rect(),
+            save,
+            "saving moved the save button"
+        );
+        assert_eq!(
+            window_rect(&harness),
+            window,
+            "saving changed the window (heights: {} -> {})",
+            window.height(),
+            window_rect(&harness).height()
+        );
+        assert_eq!(
+            harness.get_by_role(egui::accesskit::Role::ScrollBar).rect(),
+            list,
+            "saving changed the list"
+        );
+        for label in ["選んだ 1 枚を保存", "閉じる"] {
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label} must be disabled while saving"
             );
         }
     }
