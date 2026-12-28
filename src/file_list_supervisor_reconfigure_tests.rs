@@ -224,7 +224,12 @@ fn stopping_a_taken_change_cancels_io_wait_while_the_permit_is_still_held() {
         release.send(()).unwrap();
         // The permit remains unavailable until after join. This observes actual
         // queueing, and avoids relying on how quickly the worker reaches acquire.
+        let deadline = Instant::now() + Duration::from_secs(3);
         while sem.waiting_for_test(crate::io_semaphore::IoPriority::Low) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "change never reached the I/O permit wait"
+            );
             std::thread::yield_now();
         }
         control.signal_stop();

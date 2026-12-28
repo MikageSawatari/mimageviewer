@@ -105,13 +105,8 @@ fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, Option<S
 pub(crate) fn relevant_changed(old: &Configuration, next: &Configuration) -> bool {
     !change_group(old, next, &ChangeGroup::default()).is_empty()
 }
-/// Transitive nesting across old and new active favorites, independent of plans.
-pub(crate) fn change_group(
-    old: &Configuration,
-    next: &Configuration,
-    seeds: &ChangeGroup,
-) -> ChangeGroup {
-    let paths: Vec<_> = [old, next]
+fn active_paths(old: &Configuration, next: &Configuration) -> Vec<(Uuid, String)> {
+    [old, next]
         .into_iter()
         .flat_map(|config| {
             config
@@ -119,7 +114,15 @@ pub(crate) fn change_group(
                 .iter()
                 .filter_map(|f| signature(config, f.id).map(|(path, _, _)| (f.id, path)))
         })
-        .collect();
+        .collect()
+}
+/// Transitive nesting across old and new active favorites, independent of plans.
+pub(crate) fn change_group(
+    old: &Configuration,
+    next: &Configuration,
+    seeds: &ChangeGroup,
+) -> ChangeGroup {
+    let paths = active_paths(old, next);
     let active: ChangeGroup = paths.iter().map(|(id, _)| *id).collect();
     let mut group: ChangeGroup = seeds.intersection(&active).copied().collect();
     let common = old
@@ -188,7 +191,7 @@ fn watch_plan(
     let ids = places
         .targets
         .iter()
-        .filter(|t| belongs(&root_key(&t.path)))
+        .filter(|t| (t.wants_list || t.wants_similar_watch) && belongs(&root_key(&t.path)))
         .map(|t| t.favorite_id)
         .collect();
     let lists = places
@@ -278,12 +281,10 @@ pub(crate) fn plan_change(
     previous: &Places,
     group: &ChangeGroup,
 ) -> Places {
-    let affected: HashSet<_> = old
-        .favorites
-        .iter()
-        .chain(&next.favorites)
-        .filter(|f| group.contains(&f.id))
-        .map(|f| root_key(&f.path))
+    let affected: HashSet<_> = active_paths(old, next)
+        .into_iter()
+        .filter(|(id, _)| group.contains(id))
+        .map(|(_, path)| path)
         .collect();
     // Every listed place is also watched: a link boundary must split the watch.
     // A list-only root inside a shared watch is not a link boundary.
@@ -477,10 +478,10 @@ impl Owner {
             vec![]
         };
         for watch in &places.watches {
-            let (ids, lists) = watch_plan(&places, watch, config, &extensions);
-            if selected.is_some_and(|g| ids.is_disjoint(g)) {
+            if selected.is_some_and(|group| !watch_in_group(&places, watch, group)) {
                 continue;
             }
+            let (ids, lists) = watch_plan(&places, watch, config, &extensions);
             let registrations = similar
                 .iter()
                 .filter(|(id, _)| ids.contains(id))
@@ -982,6 +983,19 @@ pub(crate) fn clear_group_marks(
     group: &ChangeGroup,
     stores: &Stores,
 ) -> Result<(), String> {
+    let indexed_roots: HashSet<_> = [old, next]
+        .into_iter()
+        .flat_map(|places| places.targets.iter())
+        .filter(|target| group.contains(&target.favorite_id))
+        .map(|target| root_key(&target.path))
+        .collect();
+    for root in indexed_roots {
+        if let Err(error) = stores.meta.clear_scanned_once_for_root(&root) {
+            crate::logger::log(format!(
+                "file list clearing index scan mark {root}: {error}"
+            ));
+        }
+    }
     let roots: HashSet<_> = [old, next]
         .into_iter()
         .flat_map(|places| {

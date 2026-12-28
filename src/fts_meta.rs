@@ -658,7 +658,6 @@ impl FtsMetaDb {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn clear_scanned_once_for_root(&self, root: &str) -> rusqlite::Result<()> {
         self.conn
             .lock()

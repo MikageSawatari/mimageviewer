@@ -129,6 +129,14 @@ pub(crate) fn plan_places(
             .entry(root_key(&target.path))
             .or_insert_with(|| target.path.clone());
     }
+    let links = std::cell::RefCell::new(BTreeMap::new());
+    let is_link = |path: &Path| {
+        let key = root_key(path);
+        *links
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| is_link(path))
+    };
     let mut list = group(&list_roots, &common, &originals, &is_link);
     let watches = group(&watch_roots, &common, &originals, &is_link);
     let original = |root: &str| {
@@ -313,6 +321,28 @@ mod tests {
     use super::*;
     use crate::metadata_ownership::metadata_ownership;
     use crate::settings::FavoriteEntry;
+
+    #[test]
+    fn one_plan_reuses_link_answers_for_list_and_watch_grouping() {
+        let calls = std::cell::RefCell::new(BTreeMap::new());
+        let targets = [
+            target(1, "c:/photos", true, false),
+            target(2, "c:/photos/gap/inner", true, false),
+        ];
+        let places = plan_places(&targets, &[], |path| {
+            *calls.borrow_mut().entry(root_key(path)).or_insert(0) += 1;
+            false
+        });
+        assert_eq!(places.list, places.watches);
+        assert_eq!(calls.borrow().len(), 2);
+        assert!(calls.borrow().values().all(|count| *count == 1));
+        // The memo is local to a plan, so the next plan inspects both paths anew.
+        plan_places(&targets, &[], |path| {
+            *calls.borrow_mut().entry(root_key(path)).or_insert(0) += 1;
+            true
+        });
+        assert_eq!(calls.borrow()["c:/photos/gap/inner"], 2);
+    }
 
     #[test]
     fn delivery_preserves_event_and_registered_drive_root_spelling() {

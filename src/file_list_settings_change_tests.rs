@@ -820,3 +820,207 @@ fn unrelated_change_keeps_shared_similar_watch_and_inner_inventory() {
     drop(view);
     settings_closed(data, runtime);
 }
+#[test]
+fn settings_move_disabled_registration_under_unchanged_place_does_not_replan_it() {
+    let t = tempfile::tempdir().unwrap();
+    let mut a = favorite(811, t.path().join("a"), true);
+    let b = favorite(812, t.path().join("b"), true);
+    let c = favorite(813, b.path.join("inner"), true);
+    let retired = a.path.clone();
+    let old_image = retired.join("a.png");
+    let b_image = b.path.join("b.png");
+    let c_image = c.path.join("c.png");
+    for image in [&old_image, &b_image, &c_image] {
+        reconfiguration_png(image);
+    }
+    let data = stores(t.path());
+    let runtime = Runtime::start(
+        data.clone(),
+        Configuration::new(&[a.clone(), b.clone(), c.clone()], vec![]),
+    )
+    .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&a.path, &b.path]);
+    let old_workers = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    let old_controls = runtime.shared.state.lock().unwrap().controls.clone();
+    let b_mark = list_mark(t.path(), &b.path).unwrap();
+    let _boundary = ReconfigurationLinkBoundary::new(c.path.clone());
+    // Reclassifying B's child would split it. An inactive moved A must not
+    // bridge these places and cause B to be planned again.
+    a.path = c.path.join("disabled");
+    a.auto_index_metadata = false;
+    let reads = ReconfigurationReads::new(t.path());
+    runtime.submit(Configuration::new(&[a, b.clone(), c.clone()], vec![]));
+    reconfiguration_complete(&runtime, t.path(), &[&b.path]);
+    assert!(reads.take().is_empty());
+    let view = runtime.shared.state.lock().unwrap();
+    let workers = view.place_router.workers_for_test();
+    assert_eq!(workers.len(), 1);
+    assert!(Arc::ptr_eq(
+        &old_workers[&root_key(&b.path)],
+        &workers[&root_key(&b.path)]
+    ));
+    assert!(old_controls[&b.id].same_instance(&view.controls[&b.id]));
+    assert!(old_controls[&c.id].same_instance(&view.controls[&c.id]));
+    drop(view);
+    assert!(list_mark(t.path(), &retired).is_none());
+    assert!(!reconfiguration_list_has(t.path(), &old_image));
+    assert_eq!(list_mark(t.path(), &b.path), Some(b_mark));
+    assert!(has_doc(&data, &root_key(&b_image)) && has_doc(&data, &root_key(&c_image)));
+    settings_closed(data, runtime);
+}
+
+#[test]
+fn settings_link_classification_is_recomputed_after_join_in_both_directions() {
+    let t = tempfile::tempdir().unwrap();
+    let mut outer = favorite(831, t.path().join("photos"), true);
+    let inner = favorite(832, outer.path.join("inner"), true);
+    let inside = inner.path.join("inside.png");
+    reconfiguration_png(&inside);
+    reconfiguration_png(&outer.path.join("outside.png"));
+    let data = stores(t.path());
+    let runtime = Runtime::start(
+        data.clone(),
+        Configuration::new(&[outer.clone(), inner.clone()], vec![]),
+    )
+    .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    let boundary_path = inner.path.clone();
+    *runtime.shared.gate.lock().unwrap() = Some(Arc::new(
+        move |config: &Configuration, phase: &'static str| {
+            if phase == "joined" {
+                let split = config
+                    .favorites
+                    .iter()
+                    .find(|f| f.id == Uuid::from_u128(831))
+                    .unwrap()
+                    .auto_index_similar;
+                crate::file_list_runtime::set_link_boundary_for_test(&boundary_path, split);
+            }
+        },
+    ));
+    let _clear_boundary = ReconfigurationLinkBoundary(inner.path.clone());
+    outer.auto_index_similar = true;
+    runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
+    let split = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    assert_eq!(split.len(), 2);
+    assert!(
+        split.contains_key(&root_key(&outer.path)) && split.contains_key(&root_key(&inner.path))
+    );
+    assert!(has_doc(&data, &root_key(&inside)));
+    outer.auto_index_similar = false;
+    runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    let merged = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    assert_eq!(merged.len(), 1);
+    assert!(merged.contains_key(&root_key(&outer.path)));
+    assert!(list_mark(t.path(), &inner.path).is_none());
+    assert!(has_doc(&data, &root_key(&inside)));
+    settings_closed(data, runtime);
+}
+#[test]
+fn settings_interrupted_startup_migration_invalidates_only_changed_legacy_scan_marker() {
+    for database_already_exists in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let mut b = favorite(821, t.path().join("b"), true);
+        let c = favorite(822, t.path().join("c"), true);
+        let b_image = b.path.join("b.png");
+        let c_image = c.path.join("c.png");
+        for image in [&b_image, &c_image] {
+            reconfiguration_png(image);
+        }
+        let data = stores(t.path());
+        let extensions = indexer_supervisor::fts_scan_extensions();
+        for (favorite, image) in [(&b, &b_image), (&c, &c_image)] {
+            let key = root_key(image);
+            data.meta
+                .upsert_meta_ok(
+                    &key,
+                    favorite.id,
+                    &favorite.path,
+                    crate::fts_index::IndexKind::Image,
+                    1,
+                    1,
+                )
+                .unwrap();
+            seed_documents(&data, [(key, favorite.id)]);
+            let fingerprint = indexer_supervisor::fts_scan_fingerprint(
+                &favorite.path,
+                favorite.id,
+                &[],
+                &extensions,
+            );
+            data.meta
+                .mark_scanned_once(&root_key(&favorite.path), &fingerprint)
+                .unwrap();
+        }
+        if database_already_exists {
+            let db =
+                crate::file_list_db::FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
+            assert!(
+                db.state(crate::file_list_migration::MIGRATED)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let (entered, at_snapshot) = crossbeam_channel::bounded(1);
+        let (release, resume) = crossbeam_channel::bounded(0);
+        let hook = Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "snapshot" {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        });
+        let mut original = Configuration::new(&[b.clone(), c.clone()], vec![]);
+        original.skip_offline_change_scan = true;
+        let runtime = Runtime::start_inner(data.clone(), original, Some(hook)).unwrap();
+        at_snapshot.recv_timeout(Duration::from_secs(60)).unwrap();
+        b.auto_index_similar = true;
+        let mut saved = Configuration::new(&[b.clone(), c.clone()], vec![]);
+        saved.skip_offline_change_scan = true;
+        runtime.submit(saved.clone());
+        runtime.signal_shutdown();
+        release.send(()).unwrap();
+        settings_closed(data, runtime);
+        let added = b.path.join("added-while-closed.png");
+        reconfiguration_png(&added);
+        let reads = ReconfigurationReads::new(t.path());
+        let next_data = stores(t.path());
+        let restarted = Runtime::start(next_data.clone(), saved).unwrap();
+        reconfiguration_complete(&restarted, t.path(), &[&b.path, &c.path]);
+        assert_eq!(
+            reads.take(),
+            vec![root_key(&b.path)],
+            "DB existed without migration mark: {database_already_exists}"
+        );
+        assert!(reconfiguration_list_has(t.path(), &added));
+        assert!(has_doc(&next_data, &root_key(&added)));
+        assert!(list_mark(t.path(), &c.path).is_some());
+        assert!(
+            crate::file_list_db::FileListDb::open_at(&t.path().join("file_list.db"))
+                .unwrap()
+                .state(crate::file_list_migration::MIGRATED)
+                .unwrap()
+                .is_some()
+        );
+        settings_closed(next_data, restarted);
+    }
+}

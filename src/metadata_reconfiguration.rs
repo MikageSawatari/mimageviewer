@@ -827,9 +827,8 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
             continue;
         }
         let mut group = crate::file_list_runtime::ChangeGroup::default();
-        let planned = loop {
+        loop {
             group = crate::file_list_runtime::change_group(&old, &next, &group);
-            let planned = crate::file_list_runtime::plan_change(&old, &next, &applied, &group);
             interrupted = Some((next.clone(), group.clone()));
             for id in &group {
                 if let Some(h) = handles.get(id) {
@@ -865,8 +864,9 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
                 next = latest;
                 continue;
             }
-            break planned;
-        };
+            break;
+        }
+        let planned = crate::file_list_runtime::plan_change(&old, &next, &applied, &group);
         if let Err(e) = crate::file_list_runtime::cleanup(&applied, &planned, &group, &stores) {
             crate::logger::log(format!("file list cleanup: {e}"));
         }
