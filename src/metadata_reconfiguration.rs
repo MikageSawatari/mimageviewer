@@ -1815,11 +1815,11 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let old = favorite(1, tmp.path().join("old"), true);
         std::fs::create_dir(&old.path).unwrap();
-        let mut runtime = Runtime::start(
-            stores(tmp.path()),
-            Configuration::new(&[old.clone()], Vec::new()),
-        )
-        .unwrap();
+        let stores = stores(tmp.path());
+        let writer = Arc::downgrade(&stores.writer);
+        let fts = Arc::downgrade(&stores.fts);
+        let mut runtime =
+            Runtime::start(stores, Configuration::new(&[old.clone()], Vec::new())).unwrap();
         settled(&runtime);
         let control = runtime.shared.state.lock().unwrap().controls[&old.id].clone();
         let (entered, rx) = mpsc::channel();
@@ -1845,18 +1845,19 @@ pub(crate) mod tests {
             "shutdown must detach the blocked reconfiguration worker"
         );
         release.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut view = runtime.shared.state.lock().unwrap();
-        while !view.controls.is_empty() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "released old worker did not finish");
-            view = runtime
-                .shared
-                .changed
-                .wait_timeout(view, remaining)
-                .unwrap()
-                .0;
-        }
+        // Shutdown leaves the group join early, so the display-only control stays
+        // listed. The stores are released only when the reconfiguration worker and
+        // every index worker have ended and nothing can write any more.
+        extra_wait_for_store_release(writer, fts);
+        let view = runtime.shared.state.lock().unwrap();
+        assert!(
+            view.controls.values().all(|c| c.same_instance(&control)),
+            "shutdown must not start a replacement"
+        );
+        assert!(
+            view.place_router.workers_for_test().is_empty(),
+            "no place worker may stay reachable"
+        );
     }
     #[test]
     fn startup_cleanup_returns_current_owner_roots_and_removes_orphans() {
