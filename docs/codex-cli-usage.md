@@ -26,7 +26,7 @@ GPT-6.3 Astra / highを明示する (2026-12-16 から。それまではGPT-6.1 
 
 1. **初回のレビューで Astra / high を使うもの**: 利用者のデータ (設定・タグ・★・コレクション・本の構成・名前の変更や削除)、
    出荷済みデータの移行、非同期・所有境界・複数ウィンドウ、共有の土台、大きな設計 (実装前の設計レビューを含む)。
-   それ以外 (小さな直し、表示・文言だけの変更、テストだけの変更) は、実装とは別の会話の `gpt-6.1-sol` / `xhigh` / read-only と agy で見る。迷ったら Astra。
+   それ以外 (小さな直し、表示・文言だけの変更、テストだけの変更) は、実装とは別の会話の `gpt-6.1-sol` / `xhigh` / read-only と agy で見る (レビューの Sol は比べていないので 6.1 のまま)。迷ったら Astra。
 2. **再確認は原則 1 回**: 指摘と、それを直した差分だけを渡す。2 回目以降を Astra に頼むのは、P1 か、データが失われる・壊れる指摘が残ったときだけ。
    それ以外は担当 (ClaudeCode) がコードで確かめ、必要なら Sol で見る。Sol に替えるときは新しい会話にし、指摘・直した差分・判断の根拠を渡す。
 3. **ACCEPT の条件を依頼文に先に書く**: 「出荷済みの版より悪くなる点」と「今回の目的を果たせていない点」だけを条件にする。前からある問題は別に挙げてもらい、別の項目として起票する。
@@ -302,9 +302,9 @@ awk '/^codex$/{found=1; next} found' /tmp/codex-out.txt
 codex exec --model gpt-6.3-astra -c 'model_reasoning_effort="high"' --sandbox read-only -c 'mcp_servers.mimageviewer.enabled=false' -o <FILE> "<review prompt>"
 ```
 
-実装・テスト担当は `gpt-6.1-sol` / `high` を明示し、上のread-onlyレビューとは別の担当・会話にする
-(`codex exec --model gpt-6.1-sol -c 'model_reasoning_effort="high"' --sandbox workspace-write ...`)。
-`gpt-6.1-sol` には Codex CLI 0.159.0 以上、`gpt-6.3-astra` には 0.178.0 で動作を確かめた (2026-12-16)。
+実装・テスト担当は `gpt-6.2-sol` / `high` (2026-12-29 から。それまでは `gpt-6.1-sol`) を明示し、上のread-onlyレビューとは別の担当・会話にする
+(`codex exec --model gpt-6.2-sol -c 'model_reasoning_effort="high"' --sandbox workspace-write ...`)。
+`gpt-6.2-sol` は 0.180.0 で動作を確かめた (2026-12-29)。`gpt-6.1-sol` には Codex CLI 0.159.0 以上、`gpt-6.3-astra` には 0.178.0 で動作を確かめた (2026-12-16)。
 `--json` の出力には model の行が出ないので、使われた model は `~/.codex/sessions/<日付>/rollout-*.jsonl` の
 `"model"` と `"effort"` で確かめる。resume は model と effort を引き継がないので毎回付け直す。
 Astraの追加確認が必要な場合だけ、上のmodelを `gpt-6-astra`、effortを `medium` に変え、
