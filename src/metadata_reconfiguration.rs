@@ -2167,15 +2167,35 @@ pub(crate) mod tests {
         ));
         settled(&runtime);
         let removed = runtime.shared.state.lock().unwrap().controls.clone();
-        assert!(!disabled[&outer.id].same_instance(&removed[&outer.id]));
+        // Unlike the published version, removing an all-off favorite is a no-op (§6).
+        assert!(disabled[&outer.id].same_instance(&removed[&outer.id]));
         assert!(disabled[&unrelated.id].same_instance(&removed[&unrelated.id]));
+        runtime.submit(Configuration::new(
+            &[outer.clone(), unrelated.clone(), inner.clone()],
+            Vec::new(),
+        ));
+        settled(&runtime);
+        let readded = runtime.shared.state.lock().unwrap().controls.clone();
+        assert!(!removed[&outer.id].same_instance(&readded[&outer.id]));
+        assert!(removed[&unrelated.id].same_instance(&readded[&unrelated.id]));
+        assert!(readded.contains_key(&inner.id));
+        runtime.submit(Configuration::new(
+            &[outer.clone(), unrelated.clone()],
+            Vec::new(),
+        ));
+        settled(&runtime);
+        let active_removed = runtime.shared.state.lock().unwrap().controls.clone();
+        assert!(!readded[&outer.id].same_instance(&active_removed[&outer.id]));
+        assert!(readded[&unrelated.id].same_instance(&active_removed[&unrelated.id]));
+        assert!(!active_removed.contains_key(&inner.id));
         runtime.submit(Configuration::new(
             &[outer.clone(), unrelated.clone()],
             vec![outer.path.join("private")],
         ));
         settled(&runtime);
         let excluded = runtime.shared.state.lock().unwrap().controls.clone();
-        assert!(!removed[&unrelated.id].same_instance(&excluded[&unrelated.id]));
+        assert!(!active_removed[&outer.id].same_instance(&excluded[&outer.id]));
+        assert!(!active_removed[&unrelated.id].same_instance(&excluded[&unrelated.id]));
         runtime.shutdown();
     }
     #[test]

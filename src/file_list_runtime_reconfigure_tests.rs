@@ -19,6 +19,51 @@ fn unchanged_configuration_and_case_only_paths_do_not_form_a_group() {
     assert!(!relevant_changed(&old, &next));
     assert!(group(&old, &next).is_empty());
 }
+
+#[test]
+fn similar_registration_key_changes_rebuild_only_the_overlapping_group() {
+    for metadata in [false, true] {
+        for (path, changed) in [("C:/Photos/", true), ("c:/PHOTOS", false)] {
+            let mut favorite = reconfigure_favorite(1, Path::new("C:/Photos"));
+            favorite.auto_index_metadata = metadata;
+            favorite.auto_index_similar = true;
+            let inner = reconfigure_favorite(2, Path::new("C:/Photos/inner"));
+            let unrelated = reconfigure_favorite(3, Path::new("D:/Other"));
+            let old = Configuration::new(
+                &[favorite.clone(), inner.clone(), unrelated.clone()],
+                vec![],
+            );
+            favorite.path = path.into();
+            let next = Configuration::new(&[favorite.clone(), inner.clone(), unrelated], vec![]);
+            assert_eq!(relevant_changed(&old, &next), changed);
+            let expected = if changed {
+                HashSet::from([favorite.id, inner.id])
+            } else {
+                HashSet::new()
+            };
+            assert_eq!(
+                group(&old, &next),
+                expected,
+                "metadata={metadata}, path={path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn metadata_only_trailing_separator_change_does_not_form_a_group() {
+    let favorite = reconfigure_favorite(1, Path::new("C:/Photos"));
+    let old = Configuration::new(&[favorite.clone()], vec![]);
+    let mut changed = favorite;
+    changed.path.push("");
+    assert_ne!(
+        crate::search_index_db::normalize_path(&old.favorites[0].path),
+        crate::search_index_db::normalize_path(&changed.path)
+    );
+    let next = Configuration::new(&[changed], vec![]);
+    assert!(!relevant_changed(&old, &next));
+    assert!(group(&old, &next).is_empty());
+}
 #[test]
 fn all_disabled_favorites_are_neither_seeds_nor_overlap_bridges() {
     let a = reconfigure_favorite(1, Path::new("c:/photos/a"));

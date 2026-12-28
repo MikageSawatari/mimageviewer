@@ -84,14 +84,22 @@ impl Router {
     }
 }
 pub(crate) type ChangeGroup = HashSet<Uuid>;
-fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, bool)> {
+fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, Option<String>)> {
     let f = config.favorites.iter().find(|f| f.id == id)?;
     let metadata = config
         .ownership
         .favorites
         .get(&id)
         .is_some_and(|o| o.effective_metadata);
-    (metadata || f.auto_index_similar).then(|| (root_key(&f.path), metadata, f.auto_index_similar))
+    // Match the scheduler's registration key: discarding it must rebuild the group.
+    (metadata || f.auto_index_similar).then(|| {
+        (
+            root_key(&f.path),
+            metadata,
+            f.auto_index_similar
+                .then(|| crate::search_index_db::normalize_path(&f.path)),
+        )
+    })
 }
 /// False for names, order and other values that no watch or list depends on.
 pub(crate) fn relevant_changed(old: &Configuration, next: &Configuration) -> bool {
