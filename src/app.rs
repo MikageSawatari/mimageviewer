@@ -943,6 +943,8 @@ pub(crate) use book_export::BOOK_EXPORT_SUCCESS_NOTICE;
 #[cfg(test)]
 mod book_export_stage3b_tests;
 #[cfg(test)]
+mod book_origin1345_admission_tests;
+#[cfg(test)]
 mod book_partial_append_tests;
 pub(crate) mod book_shelf;
 #[cfg(test)]
@@ -950,8 +952,12 @@ mod book_shelf_tests;
 mod book_structural_op;
 #[cfg(test)]
 mod book_video_completion_tests;
+#[cfg(test)]
+mod origin1345_journal_tests;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
+#[cfg(test)]
+pub(crate) use startup_list_restore::OriginPageTarget;
 pub(crate) mod top_level_grid_view;
 pub(crate) use startup_list_restore::StartupListIntent;
 mod agent_favorite;
@@ -966,6 +972,9 @@ mod agent_sound_chain_tests;
 #[cfg(test)]
 mod agent_stack_script_tests;
 mod agent_view_state;
+mod book_origin_jump;
+#[cfg(all(test, windows))]
+mod book_origin_jump_tests;
 mod drive_jump;
 mod list_order_navigation;
 #[cfg(test)]
@@ -975,6 +984,10 @@ mod list_order_virtual_tests;
 #[cfg(test)]
 mod list_order_worker_tests;
 mod location_jump;
+#[cfg(all(test, windows))]
+mod origin1345_adoption_tests;
+#[cfg(all(test, windows))]
+mod origin1345_preflight_tests;
 pub(crate) use drive_jump::DriveJumpInput;
 #[cfg(all(test, windows))]
 mod drive_jump_priority_tests;
@@ -19576,6 +19589,10 @@ pub struct App {
     /// Monotonic switch intent identity; even a same-path Current shortcut retires older replay.
     /// Shared main surface-switch epoch; row publication and phase handoff never advance it.
     pub(crate) quick_folder_switch_sequence: u64,
+    /// Shared missing-original prompt; paths are probed by the requesting worker.
+    pub(crate) origin_missing_prompt:
+        Option<Box<crate::ui_dialogs::origin_missing::OriginMissingPrompt>>,
+    pub(super) origin_page_landing: Option<startup_list_restore::OriginPageLanding>,
     /// §1.949: boxed so the rarely-open prompt keeps `App` under its stack footprint bound.
     pub(crate) quick_folder_missing_prompt: Option<Box<QuickFolderMissingPrompt>>,
     /// 検索クローズで検索前フォルダへ復帰する `load_folder` を履歴に積まないための
@@ -23558,6 +23575,8 @@ impl App {
             quick_folder_workspaces,
             active_quick_folder_slot,
             quick_folder_switch_sequence: 0,
+            origin_missing_prompt: None,
+            origin_page_landing: None,
             quick_folder_missing_prompt: None,
             suppress_nav_record_for_search_restore: false,
             folder_history: std::collections::HashMap::new(),
@@ -26620,6 +26639,7 @@ impl App {
             self.network_data_dir_notice_visible() => "network_data_dir_notice",
             self.show_context_shortcuts_help => "context_shortcuts_help",
             self.show_toolbar_reset_confirm => "toolbar_reset_confirm",
+            self.origin_missing_prompt.is_some() => "origin_missing",
             self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
             self.ref_board_manager_visible() => "ref_board_manager",
@@ -41128,6 +41148,9 @@ impl App {
         if !self.main_folder_history_available() {
             return;
         }
+        if explicit_request {
+            self.cancel_origin_page_landing();
+        }
         // Iterate the same inventory as the read-only admission query. Do not skip an
         // inactive entry: native cleanup also retires progress and sibling return owners.
         for kind in MainListRequestKind::ALL {
@@ -42591,6 +42614,7 @@ impl App {
                     crate::logger::log(format!(
                         "converted history backing preflight failed: {error}"
                     ));
+                    self.cancel_origin_page_landing_for_intent(&request.restore_intent);
                     self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                     self.release_failed_physical_navigation_lock(
                         request.fs_navigation_lock_owner(),
@@ -42954,6 +42978,7 @@ impl App {
                 ));
                 self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                 if let HistoryNavigationTransition::Physical(request) = &transition {
+                    self.cancel_origin_page_landing_for_intent(&request.restore_intent);
                     self.foreground_consumed_external_view_terminal(
                         request.navigation.viewer_adoption(),
                     );
@@ -43928,6 +43953,7 @@ impl App {
             payload,
             collection_navigation::PhysicalHistoryPreflightPayload::Zip(_)
         ) {
+            self.cancel_origin_page_landing_for_intent(&request.restore_intent);
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
@@ -43940,6 +43966,7 @@ impl App {
                 Some(backing_path),
             );
         } else {
+            self.cancel_origin_page_landing_for_intent(&request.restore_intent);
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
         }
     }
@@ -45802,31 +45829,37 @@ impl App {
     ) -> PreparedZipGrid {
         let sort = BOOK_READING_PAGE_ORDER;
         existing_keys.extend(pinned_keys);
-        let (nav, refresh_position) = match restore_intent.materialization_intent() {
-            StartupListIntent::RefreshList {
-                target:
-                    crate::settings::StartupListTarget::PhysicalList {
-                        zip_prefix: Some(prefix),
-                        ..
-                    },
-                ..
-            } => crate::zip_tree::ZipNavState::refresh_prefix(tree, prefix),
-            StartupListIntent::RestoreList {
-                target:
-                    crate::settings::StartupListTarget::PhysicalList {
-                        zip_prefix: Some(prefix),
-                        ..
-                    },
-                ..
-            } => (
-                crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), prefix)
-                    .unwrap_or_else(|| crate::zip_tree::ZipNavState::new(tree)),
-                crate::zip_tree::ZipRefreshPosition::Open,
-            ),
-            _ => (
-                crate::zip_tree::ZipNavState::new(tree),
-                crate::zip_tree::ZipRefreshPosition::Open,
-            ),
+        let (nav, refresh_position) = if let Some(nav) =
+            startup_list_restore::origin_page_zip_nav(tree.clone(), &restore_intent)
+        {
+            (nav, crate::zip_tree::ZipRefreshPosition::Open)
+        } else {
+            match restore_intent.materialization_intent() {
+                StartupListIntent::RefreshList {
+                    target:
+                        crate::settings::StartupListTarget::PhysicalList {
+                            zip_prefix: Some(prefix),
+                            ..
+                        },
+                    ..
+                } => crate::zip_tree::ZipNavState::refresh_prefix(tree, prefix),
+                StartupListIntent::RestoreList {
+                    target:
+                        crate::settings::StartupListTarget::PhysicalList {
+                            zip_prefix: Some(prefix),
+                            ..
+                        },
+                    ..
+                } => (
+                    crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), prefix)
+                        .unwrap_or_else(|| crate::zip_tree::ZipNavState::new(tree)),
+                    crate::zip_tree::ZipRefreshPosition::Open,
+                ),
+                _ => (
+                    crate::zip_tree::ZipNavState::new(tree),
+                    crate::zip_tree::ZipRefreshPosition::Open,
+                ),
+            }
         };
         let (items, image_metas) = book_materialization::materialize_archive_level(
             &nav.tree,
@@ -46115,6 +46148,10 @@ impl App {
         has_foreign_archives: bool,
         restore_intent: StartupListIntent,
     ) {
+        if has_foreign_archives && let Some(page) = restore_intent.origin_page() {
+            self.queue_origin_page_landing(page.clone());
+            self.mark_origin_page_unverified();
+        }
         let offer_foreign = has_foreign_archives
             && self
                 .zip_nav
@@ -46216,11 +46253,20 @@ impl App {
             };
             let request_id = NEXT_HISTORY_ARCHIVE_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
             let phase = if let Some(backing_path) = self.try_archive_cache_lookup(zip_path) {
-                let Ok(preflight) =
-                    self.start_physical_history_preflight(backing_path.clone(), None)
-                else {
-                    return;
-                };
+                let preflight =
+                    match self.start_physical_history_preflight(backing_path.clone(), None) {
+                        Ok(preflight) => preflight,
+                        Err(error) => {
+                            if restore_intent.origin_page().is_some() {
+                                self.cancel_origin_page_landing_for_intent(&restore_intent);
+                                crate::logger::log(format!(
+                                    "converted origin backing preflight could not start: {error}"
+                                ));
+                                self.show_feedback_warning("[書庫を読み込めませんでした]".into());
+                            }
+                            return;
+                        }
+                    };
                 PhysicalHistoryPhase::ArchivePreflighting {
                     backing_path,
                     preflight,
@@ -48534,6 +48580,8 @@ impl App {
         )>,
     ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
+        self.prepare_origin_page_row_replacement();
+        let origin_landing_generation = self.items_generation;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
         let placeholder_count = self.pdf_placeholder_count.take();
         let need_rebuild = !rows_already_installed
@@ -48756,6 +48804,7 @@ impl App {
             let outcome = self.open_deferred_fullscreen_after_enumerate(deferred);
             self.handle_deferred_fs_open_outcome(outcome);
         }
+        self.carry_origin_page_projection(origin_landing_generation);
         self.finish_main_list_open(restore_intent);
         Ok(())
     }
@@ -48803,6 +48852,10 @@ impl App {
         // ここに None で到達するが、将来 pending を cancel 後に再利用する経路が
         // 追加されても古い結果を適用しないための念押し。
         if handle.cancel.load(Ordering::Relaxed) {
+            let origin_request = self.origin_page_request_for_pdf(pdf_path, phase);
+            if let Some(id) = origin_request {
+                self.finish_origin_page_landing(id);
+            }
             let mut pending = self.pdf_enumerate_pending.take().unwrap();
             let restore = pending.4.take();
             let phase = pending.5;
@@ -48844,6 +48897,10 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => {
                 // ワーカーが切断 (通常起きない)
                 let path = pdf_path.clone();
+                let origin_request = self.origin_page_request_for_pdf(pdf_path, phase);
+                if let Some(id) = origin_request {
+                    self.finish_origin_page_landing(id);
+                }
                 self.foreground_consumed_external_view_terminal(viewer_adoption);
                 let mut pending = self.pdf_enumerate_pending.take().unwrap();
                 let restore = pending.4.take();
@@ -48963,6 +49020,9 @@ impl App {
                     self.fs_nav_after_pdf_enumerate = None;
                     self.finish_visible_container_fs_nav_failed();
                     return;
+                }
+                if matches!(phase, PdfOpenPhase::CommittedVerification { .. }) {
+                    self.cancel_origin_page_landing_for_pdf(&pdf_path, &phase);
                 }
                 let route = self.route_pdf_open_failure(
                     owner.as_ref().clone(),
@@ -58138,6 +58198,7 @@ impl App {
         {
             if suppress_generic(job) {
                 job.generic_pending = false;
+                job.origin_destination_was_absent = false;
                 changed += 1;
             }
         }
@@ -58168,6 +58229,7 @@ impl App {
             scope,
             Vec::new(),
             false,
+            false,
         );
     }
 
@@ -58178,6 +58240,7 @@ impl App {
         scope: crate::collection_store::CollectionSourceMigrationScope,
         converted_archive_rels: Vec<PathBuf>,
         shell_memory_adopted: bool,
+        origin_destination_was_absent: bool,
     ) {
         self.ensure_rename_migration_journal_loaded();
         let mut job = crate::rename_key_migration::PathMigrationJob::shell_rename(
@@ -58187,6 +58250,7 @@ impl App {
         );
         job.converted_archive_rels = converted_archive_rels;
         job.shell_memory_adopted = shell_memory_adopted;
+        job.origin_destination_was_absent = origin_destination_was_absent;
         job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
@@ -58314,7 +58378,7 @@ impl App {
             };
             let old_path = old_path.to_path_buf();
             let new_path = new_path.to_path_buf();
-            let job = self
+            let mut job = self
                 .rename_migration_queue
                 .pop_front()
                 .expect("front exists");
@@ -58324,6 +58388,8 @@ impl App {
             let worker_new = new_path;
             let worker_tree = job.mappings[0].tree;
             let worker_rels = job.converted_archive_rels.clone();
+            let worker_origin_destination_was_absent =
+                std::mem::take(&mut job.origin_destination_was_absent);
             #[cfg(test)]
             let test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
             match std::thread::Builder::new()
@@ -58333,12 +58399,13 @@ impl App {
                     let _test_epoch_scope =
                         test_epoch_scope.map(crate::page_edit_write_epoch::TestEpochScope::enter);
                     let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        crate::rename_key_migration::run_at_with_converted_archives(
+                        crate::rename_key_migration::run_at_with_origin_destination(
                             &data_dir,
                             &worker_old,
                             &worker_new,
                             worker_tree,
                             &worker_rels,
+                            worker_origin_destination_was_absent,
                         )
                     }))
                     .unwrap_or_else(|_| {
@@ -58359,6 +58426,7 @@ impl App {
                 }
                 Err(e) => {
                     crate::logger::log(format!("[RENAME-MIG] spawn failed (requeue): {e}"));
+                    job.origin_destination_was_absent = worker_origin_destination_was_absent;
                     self.rename_migration_queue.push_front(job);
                 }
             }
@@ -62446,10 +62514,10 @@ impl App {
     pub(crate) fn start_book_append(
         &mut self,
         ctx: &egui::Context,
-        sources: Vec<crate::books::BookPageSource>,
-    ) {
+        sources: Vec<crate::books::BookAppendPage>,
+    ) -> bool {
         let book_name = self.active_book_name();
-        self.start_book_append_to_named(ctx, book_name, sources, 0);
+        self.start_book_append_to_named(ctx, book_name, sources, 0)
     }
 
     /// `start_book_append` の本名指定版 (ツールバーのピン留め本へ追加する用)。
@@ -62457,9 +62525,9 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         book_name: String,
-        sources: Vec<crate::books::BookPageSource>,
+        sources: Vec<crate::books::BookAppendPage>,
         skipped_containers: usize,
-    ) {
+    ) -> bool {
         let scope = self.shelf_scope();
         self.start_book_append_to_named_with_scope(
             ctx,
@@ -62467,7 +62535,7 @@ impl App {
             book_name,
             sources,
             skipped_containers,
-        );
+        )
     }
 
     pub(crate) fn start_book_append_to_named_with_scope(
@@ -62475,7 +62543,7 @@ impl App {
         ctx: &egui::Context,
         scope: book_shelf::ShelfScope,
         book_name: String,
-        sources: Vec<crate::books::BookPageSource>,
+        sources: Vec<crate::books::BookAppendPage>,
         skipped_containers: usize,
     ) -> bool {
         if !self.admit_existing_book_name(&book_name) {
@@ -62489,13 +62557,28 @@ impl App {
             self.show_feedback_warning("製本処理中です".into());
             return false;
         }
+        if self.book_append_rename_reflection_pending(&scope.root) {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return false;
+        }
         if !self.admit_book_append_followup_mutation() {
             return false;
         }
         self.book_append_operation_sequence =
             self.book_append_operation_sequence.wrapping_add(1).max(1);
         let root = scope.root.clone();
+        let mut seen = std::collections::HashSet::new();
+        let copy_source_books = sources
+            .iter()
+            .filter_map(|page| match &page.origin {
+                crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path) => path.parent(),
+                _ => None,
+            })
+            .filter(|folder| seen.insert(crate::path_key::normalize_keep_drive(folder)))
+            .map(Path::to_path_buf)
+            .collect();
         let intent = crate::books::BookOpIntent::Append {
+            copy_source_books,
             origin: crate::books::BookAppendOrigin::User,
             operation_id: self.book_append_operation_sequence,
             source_context: self.projected_viewer_context_id(),
@@ -62962,7 +63045,14 @@ impl App {
                 if append.is_none() {
                     self.loop_anim_index_stale = true;
                 }
-                let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
+                let origin_recording_failed = append
+                    .as_ref()
+                    .is_some_and(|summary| summary.origin_recording_failed);
+                let mut result = self.apply_loop_anim_export_outcome_with_book_origin(
+                    outcome,
+                    effects,
+                    origin_recording_failed,
+                );
                 if result.published.is_some() && result.notice.is_empty() {
                     result.notice = book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
                     self.show_feedback_toast(result.notice.clone());
@@ -62988,7 +63078,10 @@ impl App {
                 applied,
             }) => {
                 self.loop_anim_index_stale = true;
-                self.complete_flipbook_book_export(outcome, applied);
+                let origin_recording_failed = append
+                    .as_ref()
+                    .is_some_and(|summary| summary.origin_recording_failed);
+                self.complete_flipbook_book_export(outcome, applied, origin_recording_failed);
                 if let Some(summary) = append {
                     return self.complete_book_op_result(
                         ctx,
@@ -68332,7 +68425,7 @@ impl App {
     /// Dispatch a winning context-menu jump with its source and success-only exit intent.
     /// The source rows remain owned and visible during classification, scan and conversion;
     /// the common adoption boundary dismisses a temporary view only when usable rows install.
-    fn begin_context_jump_to_folder(
+    pub(crate) fn begin_context_jump_to_folder(
         &mut self,
         request: crate::ui_dialogs::context_menu::JumpToFolderRequest,
     ) -> Option<PathBuf> {
@@ -68341,6 +68434,7 @@ impl App {
             None,
             None,
             MainListRequestStage::Admission,
+            StartupListIntent::ExplicitList,
         )
     }
 
@@ -68352,6 +68446,7 @@ impl App {
         kind: OpenPathKind,
         navigation: MainListNavigation,
         stage: MainListRequestStage,
+        restore_intent: StartupListIntent,
     ) {
         use crate::ui_dialogs::context_menu::{
             JumpToFolderDestination, JumpToFolderRequest, JumpToFolderSelection,
@@ -68372,6 +68467,7 @@ impl App {
             Some(kind),
             Some(navigation),
             stage,
+            restore_intent,
         );
     }
 
@@ -68381,6 +68477,7 @@ impl App {
         classified_kind: Option<OpenPathKind>,
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
+        restore_intent: StartupListIntent,
     ) -> Option<PathBuf> {
         use crate::ui_dialogs::context_menu::JumpToFolderDestination;
 
@@ -68456,7 +68553,7 @@ impl App {
                             Some(navigation),
                             None,
                             classified_kind,
-                            StartupListIntent::ExplicitList,
+                            restore_intent,
                             stage,
                             DirectoryScanRoute::MainWorker,
                         );
@@ -68467,7 +68564,7 @@ impl App {
                             OpenRequestOwner::Navigation,
                             Some(navigation),
                             None,
-                            StartupListIntent::ExplicitList,
+                            restore_intent,
                         );
                     }
                     None
@@ -69025,6 +69122,13 @@ impl App {
             self.folder_order
                 .listing_input_for_stack(self.stack_mode_requested)
         });
+        let collection_source = match purpose {
+            FolderOpenScanPurpose::JumpToPhysicalFolder {
+                selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::ExactPath(source),
+                origin: Some(_),
+            } => Some(source.clone()),
+            _ => None,
+        };
         let (tx, rx) = mpsc::channel();
         let seq = self.input_seq;
         let perf_purpose = purpose.perf_tag();
@@ -69065,7 +69169,28 @@ impl App {
         };
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let (scan, policy_mixed) = policy.scan_checked(&path, Some(&cancel));
+            let missing = collection_source.and_then(|source| {
+                let origin = crate::book_page_origin::PageOrigin::File(source);
+                let (exists, parent_exists) = crate::book_page_origin::probe_origin(&origin);
+                (!exists).then(|| {
+                    book_origin_jump::missing_prompt(
+                        origin,
+                        crate::ui_dialogs::origin_missing::OriginMissingKind::Collection,
+                        parent_exists,
+                    )
+                })
+            });
+            let (scan, policy_mixed) = if let Some(prompt) = missing {
+                (
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        book_origin_jump::OriginMissingScan(prompt),
+                    )),
+                    false,
+                )
+            } else {
+                policy.scan_checked(&path, Some(&cancel))
+            };
             let scan = scan.map(|mut scan| {
                 scan.folder_order_input = folder_order_snapshot.unwrap_or_else(|| {
                     crate::folder_order::FolderOrderListingInput::read_worker(
@@ -69420,6 +69545,9 @@ impl App {
         ctx: &egui::Context,
         mut ready: FolderPaneOpenReady,
     ) -> Option<ResolvedMainFolderOpen> {
+        if self.consume_missing_origin_scan(&ready.path, &ready.purpose, &ready.scan) {
+            return None;
+        }
         let detached_lease = ready.purpose.detached_loading_lease();
         let scan = match ready.scan {
             Ok(scan) => scan,
@@ -105997,6 +106125,15 @@ impl App {
     ///
     /// 所有権が必要な呼び出し側は `.clone()` する。毎フレーム呼ばれるので無用なクローンを避ける。
     pub(crate) fn effective_params(&self, idx: usize) -> &crate::adjustment::AdjustParams {
+        self.effective_params_with_compiled_book_page(idx, || self.idx_is_compiled_book_page(idx))
+    }
+
+    /// Reuse a caller's shelf classification; evaluate it only after page overrides.
+    pub(crate) fn effective_params_with_compiled_book_page(
+        &self,
+        idx: usize,
+        compiled_book_page: impl FnOnce() -> bool,
+    ) -> &crate::adjustment::AdjustParams {
         #[cfg(test)]
         EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| {
             if let Some(value) = count.get() {
@@ -106005,7 +106142,12 @@ impl App {
         });
         resolve_effective_params(
             self.adjustment_page_params.get(&idx),
-            || self.location_default_adjust_params(idx),
+            || {
+                self.location_default_adjust_params_with_compiled_book_page(
+                    idx,
+                    compiled_book_page(),
+                )
+            },
             &self.settings.global_preset,
         )
     }
@@ -106016,7 +106158,18 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<&crate::adjustment::AdjustParams> {
-        if self.idx_is_compiled_book_page(idx) {
+        self.location_default_adjust_params_with_compiled_book_page(
+            idx,
+            self.idx_is_compiled_book_page(idx),
+        )
+    }
+
+    fn location_default_adjust_params_with_compiled_book_page(
+        &self,
+        idx: usize,
+        compiled_book_page: bool,
+    ) -> Option<&crate::adjustment::AdjustParams> {
+        if compiled_book_page {
             return Some(Self::book_page_default_adjust_params());
         }
         self.favorite_default_for_idx(idx)
@@ -106053,7 +106206,14 @@ impl App {
 
     /// 指定 idx に適用される、最近祖先の ON お気に入り標準への参照を返す。
     fn favorite_default_for_idx(&self, idx: usize) -> Option<&crate::adjustment::AdjustParams> {
-        let fav_id = self.active_favorite_default_id_for_idx(idx)?;
+        // Called only after the compiled-book case has already been handled.
+        let container_path = self.non_book_adjust_container_path_for_idx(idx)?;
+        let fav_id = active_favorite_default_id_for_path(
+            &container_path,
+            &self.settings.favorites,
+            None,
+            |id| self.adjustment_favorite_params.contains_key(&id),
+        )?;
         self.adjustment_favorite_params.get(&fav_id)
     }
 
@@ -106063,6 +106223,10 @@ impl App {
         if self.idx_is_compiled_book_page(idx) {
             return None;
         }
+        self.non_book_adjust_container_path_for_idx(idx)
+    }
+
+    fn non_book_adjust_container_path_for_idx(&self, idx: usize) -> Option<std::path::PathBuf> {
         match self.items.get(idx)? {
             GridItem::Image(p) | GridItem::Video(p) => Some(p.parent()?.to_path_buf()),
             GridItem::ZipImage { zip_path, .. } => Some(zip_path.clone()),
@@ -114235,6 +114399,7 @@ impl App {
         // of fullscreen_idx or main_viewer_blocked. Fullscreen input saw its modal gate.
         self.discard_stale_quick_folder_missing_prompt();
         self.show_quick_folder_missing_dialog(ctx);
+        self.show_origin_missing_dialog(ctx);
         // Esc/Enter/短い右クリックは root/embedded/fullscreen viewport のどこで処理されても
         // `pending_return_to_parent` を立てる。`handle_keyboard` だけで消化すると、
         // フルスクリーン入力が root 側で処理されたフレームや専用 viewport の repaint だけが

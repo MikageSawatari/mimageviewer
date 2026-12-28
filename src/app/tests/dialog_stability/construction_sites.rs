@@ -1,5 +1,6 @@
 // Static source-audited construction inventory; counts include shared helper calls.
 const SITES: &[Site] = &[
+    Site { file: "src/ui_dialogs/origin_missing.rs", function: "draw_origin_missing_dialog", count: 1, cases: &["origin1345_missing"], reason: "Shared book and collection missing-origin dialog." },
     Site { file: "src/ui_dialogs/steady_modal.rs", function: "steady_modal", count: 1, cases: &[], reason: "Shared Modal placement; callers retain their own dialog cases. Unit tests cover opening, content size, screen and viewport changes." },
     Site { file: "src/ui_dialogs/preferences/operation_customize/screen/windows.rs", function: "show", count: 1, cases: &["operation_screen_key", "operation_screen_button", "operation_screen_direction", "operation_screen_gesture", "operation_screen_action", "operation_screen_right_drag", "operation_screen_remove", "operation_screen_reset", "operation_screen_discard"], reason: "App small-window scenes; dialog_stability_operation_screen_key, dialog_stability_operation_screen_action, operation_screen_app_assignments_save_reload_and_resolve." },
     Site { file: "src/ui_dialogs/book_video_append.rs", function: "draw_confirmation", count: 1, cases: &["book_video_append_confirm", "book_video_append_confirm_long_name"], reason: "draw_book_video_append_snapshot_fixture delegates to this single Modal constructor." },

@@ -129,7 +129,7 @@ fn startup_default_previous_missing_folder_uses_nearest_ancestor_without_old_cur
     let (tx, result) = hold_result(&mut app);
     assert_scanned(&result, &ancestor);
     assert!(matches!(&result.default_target,
-        Some(DefaultStartupTarget::Folder { intent: StartupListIntent::RestoreList { target, cursor: None }, cursor: None })
+        Some(DefaultStartupTarget::Folder { intent: StartupListIntent::RestoreList { origin_page: None, target, cursor: None }, cursor: None })
         if *target == physical(&ancestor)));
     tx.send(result).unwrap();
     settle(&mut app);
@@ -251,6 +251,7 @@ fn startup_default_desktop_and_previous_desktop_fallback_keep_typed_list_continu
                     ));
                     scanned.default_target = Some(DefaultStartupTarget::Folder {
                         intent: StartupListIntent::RestoreList {
+                            origin_page: None,
                             target: physical(&disposable),
                             cursor: None,
                         },

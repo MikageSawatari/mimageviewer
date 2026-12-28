@@ -88,6 +88,8 @@ pub(crate) mod transcript_delete;
 pub(crate) mod transcript_job;
 #[doc(hidden)]
 pub use omitted_entries::draw_omitted_entries_snapshot_fixture;
+#[doc(hidden)]
+pub mod origin_missing;
 mod pdf_password;
 mod pdf_worker_notice;
 pub(crate) mod preferences;

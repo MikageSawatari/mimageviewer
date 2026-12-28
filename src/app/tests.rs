@@ -1,3 +1,4 @@
+mod origin1345_dialog;
 mod pdf_password_1230_tests;
 mod pdf_password_1244_open_tests;
 mod pdf_password_1244_tests;
@@ -48063,6 +48064,8 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            source_path: app.tmp.path().join("before.jpg"),
+            destination_path: app.tmp.path().join("after.jpg"),
             rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
         });
@@ -48073,6 +48076,7 @@ mod favorite_adjustment_defaults_tests {
         app.rename_target = None;
         app.rename_target_is_file = false;
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            origin_destination_was_absent: false,
             converted_archive_rels: Vec::new(),
             converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("before.jpg"),
@@ -48117,11 +48121,14 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            source_path: app.tmp.path().join("old-folder"),
+            destination_path: app.tmp.path().join("new-folder"),
             rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
         });
         app.rename_target_is_file = true; // The dialog field must not override captured scope.
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            origin_destination_was_absent: false,
             converted_archive_rels: Vec::new(),
             converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("old-folder"),
@@ -48135,6 +48142,7 @@ mod favorite_adjustment_defaults_tests {
 
         for result in [
             Ok(crate::shell_file_ops::ShellRenameOutcome {
+                origin_destination_was_absent: false,
                 converted_archive_rels: Vec::new(),
                 converted_archive_enumeration_incomplete: false,
                 target: app.tmp.path().join("cancelled"),
@@ -48149,6 +48157,8 @@ mod favorite_adjustment_defaults_tests {
         ] {
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                source_path: app.tmp.path().join("cancelled"),
+                destination_path: app.tmp.path().join("cancelled-new"),
                 rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
@@ -48191,10 +48201,13 @@ mod favorite_adjustment_defaults_tests {
             let mut app = setup_app();
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                source_path: app.tmp.path().join("before.jpg"),
+                destination_path: app.tmp.path().join("after.jpg"),
                 rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
             tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                origin_destination_was_absent: false,
                 converted_archive_rels: Vec::new(),
                 converted_archive_enumeration_incomplete: false,
                 target: app.tmp.path().join("before.jpg"),
