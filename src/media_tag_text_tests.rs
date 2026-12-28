@@ -814,6 +814,9 @@ pub(crate) fn raw_metadata_input() -> (tempfile::TempDir, ffmpeg_the_third::form
 fn tag_text_1370_synthetic_mp3_readers_agree() {
     use ffmpeg_the_third as ffmpeg;
     ffmpeg::init().unwrap();
+    // FFmpeg maps each byte marked Latin-1 to the same code point, so the windows-1252
+    // apostrophe stays U+0092, as before this change.
+    const WESTERN: &str = "Café Don\u{92}t";
     let dir = tempfile::tempdir().unwrap();
     for case in 0..7 {
         let western = case == 3;
@@ -821,24 +824,14 @@ fn tag_text_1370_synthetic_mp3_readers_agree() {
         let title = if matches!(case, 4 | 5) {
             "猫".to_owned()
         } else if western {
-            // FFmpeg maps each byte marked Latin-1 to the same code point, so the
-            // windows-1252 apostrophe stays U+0092, as before this change.
-            "Café Don\u{92}t".to_owned()
+            WESTERN.to_owned()
         } else if case == 1 {
             format!("A{}", "夜".repeat(14))
         } else {
             "夜空のテスト".to_owned()
         };
-        let artist = if western {
-            "Café Don’t"
-        } else {
-            "歌手名"
-        };
-        let album = if western {
-            "Café Don’t"
-        } else {
-            "アルバム①"
-        };
+        let artist = if western { WESTERN } else { "歌手名" };
+        let album = if western { WESTERN } else { "アルバム①" };
         let encode = |text: &str| {
             if case == 6 {
                 text.as_bytes().to_vec()
