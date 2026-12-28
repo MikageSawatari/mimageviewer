@@ -1872,3 +1872,9 @@ launcher へ `--browser-view <left,top,right,bottom,maximized> -- <path>` を渡
 一覧のシャッフルは `Settings.listing_shuffle_seed` をアプリ全体で保持し、利用者の選択入口だけが
 `choose_sort_order` で更新する。`ListingOrderRequest::Shuffle` が種を捕捉し、正規化したパスの順位を
 `ListingRowKey` に入れて比較する。ページ順・コレクション独自のシャッフルは独立している。
+
+## フォルダ改名先の残存記録 (§1.1246、検証待ち)
+
+[フォルダ版設計](rename-stale-folder-plan.md) に従い、rename_key_migrationの退避範囲をStaleDestinationRange::{File,Folder}で共有する。退避中かどうかと範囲は別に扱い、Fileの区切りは::、Folderは/と::。通常のDestinationWinsと、本の管理の専用移行は保持する。別固定driveとの共有で全体を見送る場合も、drive付きのbook_page_originsだけはOriginsOnlyで退避する。
+
+変換書庫の組はworkerがedit_originとconverted_archivesの範囲検索から作る。通常の親改名にはkind=convertibleかつ退避印のあるedit_originだけを補う。UIの失効は主rootの範囲とcache rootの集合で行い、控えの所有者は正規化した親mapで引く。Undo履歴の退避名への移し替えは行わない。

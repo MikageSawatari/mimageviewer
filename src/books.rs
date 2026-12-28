@@ -110,6 +110,8 @@ pub(crate) fn transfer_completion_message(
 pub struct BookStoreSummary {
     pub store_mutations: crate::rename_key_migration::StoreMutationEffects,
     pub errors: Vec<String>,
+    /// All predicted cache scopes for whole-book rename adoption, including marked origins.
+    pub(crate) converted_cache_pairs: Vec<(PathBuf, PathBuf)>,
 }
 
 #[derive(Debug)]
@@ -131,6 +133,11 @@ pub struct BookTransferSummary {
 
 #[derive(Debug)]
 pub(crate) enum BookOpResult {
+    RenamePreparationFailed {
+        destination: PathBuf,
+        parking: Box<crate::app::rename_stale_destination::ParkingResult>,
+        error: String,
+    },
     ShelfList(crate::book_order::BookShelfSnapshot),
     ShelfOrderSaved(
         Result<crate::book_order::BookOrderToken, crate::book_order::BookOrderWriteError>,
@@ -179,6 +186,7 @@ pub(crate) enum BookOpResult {
         video_moves: Vec<BookPathMapping>,
         bookmark_migration_journal_id: Option<String>,
         metadata: BookStoreSummary,
+        parking: Option<Box<crate::app::rename_stale_destination::ParkingResult>>,
     },
     Deleted {
         name: String,
@@ -1473,14 +1481,33 @@ fn create_book_unordered_at(
     Ok(BookOpResult::Created { name, path })
 }
 
+#[cfg(test)]
 pub(crate) fn rename_book(
     root: &Path,
     old_name: &str,
     new_name: &str,
 ) -> Result<BookOpResult, String> {
+    rename_book_with_backup(root, old_name, new_name, false, Default::default(), false)
+}
+pub(crate) fn rename_book_with_backup(
+    root: &Path,
+    old_name: &str,
+    new_name: &str,
+    backup: bool,
+    loaded_names: std::collections::HashMap<String, Vec<String>>,
+    memory_has_rows: bool,
+) -> Result<BookOpResult, String> {
     validate_existing_book_name(old_name)?;
     let before = crate::book_order::read_snapshot(root);
-    let result = rename_book_at(&crate::data_dir::get(), root, old_name, new_name)?;
+    let result = rename_book_at_with_backup(
+        &crate::data_dir::get(),
+        root,
+        old_name,
+        new_name,
+        backup,
+        loaded_names,
+        memory_has_rows,
+    )?;
     let mutation = match &result {
         BookOpResult::Renamed {
             old_name, new_name, ..
@@ -1493,11 +1520,33 @@ pub(crate) fn rename_book(
     Ok(with_shelf_completion(root, before, mutation, result))
 }
 
+#[cfg(test)]
+thread_local! { static RENAME1246_BEFORE_FS: std::cell::RefCell<Option<Box<dyn Fn(&Path)>>> = const { std::cell::RefCell::new(None) }; }
+#[cfg(test)]
 pub(crate) fn rename_book_at(
     data_dir: &Path,
     root: &Path,
     old_name: &str,
     new_name: &str,
+) -> Result<BookOpResult, String> {
+    rename_book_at_with_backup(
+        data_dir,
+        root,
+        old_name,
+        new_name,
+        false,
+        Default::default(),
+        false,
+    )
+}
+fn rename_book_at_with_backup(
+    data_dir: &Path,
+    root: &Path,
+    old_name: &str,
+    new_name: &str,
+    backup: bool,
+    loaded_names: std::collections::HashMap<String, Vec<String>>,
+    memory_has_rows: bool,
 ) -> Result<BookOpResult, String> {
     validate_existing_book_name(old_name)?;
     let old_name = old_name.to_owned();
@@ -1512,6 +1561,7 @@ pub(crate) fn rename_book_at(
             new_name,
             source_folder: folder.clone(),
             target_folder: folder,
+            parking: None,
             edit_moves: Vec::new(),
             video_moves: Vec::new(),
             bookmark_migration_journal_id: None,
@@ -1570,9 +1620,69 @@ pub(crate) fn rename_book_at(
         }]
     };
     let plan = BookFsOperationPlan::new(steps);
-    let migration = PreparedBookmarkMigration::prepare(data_dir, job_id, &edit_moves, &plan)?;
-    let bookmark_migration_journal_id = migration.execute(&plan)?;
-    let mut metadata = maintain_book_paths(data_dir, &edit_moves, &[]);
+    let parking = (!case_only).then(|| {
+        Box::new(
+            crate::app::rename_stale_destination::park_book_destination_at(
+                data_dir,
+                &from,
+                &to,
+                backup,
+                loaded_names,
+                memory_has_rows,
+            ),
+        )
+    });
+    let migrated = (|| {
+        let migration = PreparedBookmarkMigration::prepare(data_dir, job_id, &edit_moves, &plan)?;
+        #[cfg(test)]
+        RENAME1246_BEFORE_FS.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(&from);
+            }
+        });
+        migration.execute(&plan)
+    })();
+    let bookmark_migration_journal_id = match migrated {
+        Ok(id) => id,
+        Err(error) => {
+            if let Some(parking) = parking {
+                return Ok(BookOpResult::RenamePreparationFailed {
+                    destination: to,
+                    parking,
+                    error,
+                });
+            }
+            return Err(error);
+        }
+    };
+    // The renamed filesystem is authoritative for existing archives. The
+    // marked origins still belong to `from` until the logical migration runs.
+    let mut cache_pairs = Vec::new();
+    let mut archive_errors = Vec::new();
+    if !case_only {
+        let enumeration = crate::rename_key_migration::collect_converted_archive_rels(&to);
+        cache_pairs = crate::rename_key_migration::converted_archive_cache_pairs(
+            data_dir,
+            &from,
+            &to,
+            true,
+            &enumeration.converted_archive_rels,
+        );
+        if enumeration.incomplete {
+            archive_errors.push("converted archive enumeration incomplete".to_owned());
+        }
+        match crate::rename_key_migration::stale_folder_cache_pairs(data_dir, &from, &to, true) {
+            Ok(pairs) => {
+                cache_pairs.extend(pairs);
+                cache_pairs.sort();
+                cache_pairs.dedup();
+            }
+            Err(error) => archive_errors.push(format!("parked archive ledger: {error}")),
+        }
+    }
+    let mut metadata = maintain_book_paths_with_cache(data_dir, &edit_moves, &[], &cache_pairs);
+    metadata.errors.extend(archive_errors);
+    metadata.converted_cache_pairs = cache_pairs;
     let cache_paths = video_moves
         .iter()
         .flat_map(|mapping| [mapping.from.clone(), mapping.to.clone()])
@@ -1592,6 +1702,7 @@ pub(crate) fn rename_book_at(
         video_moves,
         bookmark_migration_journal_id,
         metadata,
+        parking,
     })
 }
 
@@ -1660,6 +1771,7 @@ fn delete_book_at_with_fs(
         metadata: BookStoreSummary {
             store_mutations: report.store_mutations,
             errors: report.errors,
+            ..Default::default()
         },
     })
 }
@@ -2555,11 +2667,25 @@ fn maintain_book_paths(
     moves: &[BookPathMapping],
     copies: &[BookPathMapping],
 ) -> BookStoreSummary {
+    maintain_book_paths_with_cache(data_dir, moves, copies, &[])
+}
+
+fn maintain_book_paths_with_cache(
+    data_dir: &Path,
+    moves: &[BookPathMapping],
+    copies: &[BookPathMapping],
+    cache_pairs: &[(PathBuf, PathBuf)],
+) -> BookStoreSummary {
     let coverage = moves
         .iter()
         .chain(copies)
         .flat_map(|mapping| [&mapping.from, &mapping.to])
         .cloned()
+        .chain(
+            cache_pairs
+                .iter()
+                .flat_map(|(old, new)| [old.clone(), new.clone()]),
+        )
         .map(crate::pdf_loader::EpubPinCoverage::PathAndDescendants)
         .collect::<Vec<_>>();
     if coverage.is_empty() {
@@ -2580,15 +2706,23 @@ fn maintain_book_paths(
             .map(|mapping| (mapping.from.clone(), mapping.to.clone()))
             .collect::<Vec<_>>()
     };
-    let report = crate::rename_key_migration::migrate_book_paths_at(
-        data_dir,
-        &pairs(moves),
-        &pairs(copies),
-        &guard,
-    );
+    let moves = pairs(moves);
+    let copies = pairs(copies);
+    let report = if cache_pairs.is_empty() {
+        crate::rename_key_migration::migrate_book_paths_at(data_dir, &moves, &copies, &guard)
+    } else {
+        crate::rename_key_migration::migrate_book_paths_with_cache_at(
+            data_dir,
+            &moves,
+            &copies,
+            cache_pairs,
+            &guard,
+        )
+    };
     BookStoreSummary {
         store_mutations: report.store_mutations,
         errors: report.errors,
+        ..Default::default()
     }
 }
 

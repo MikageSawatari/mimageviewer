@@ -360,6 +360,316 @@ fn structural_worker_rename_moves_folder_rows_and_journals_missing_bookmarks() {
 }
 
 #[test]
+fn rename1381_parked_archive_survives_list_and_book_manager_roundtrip() {
+    use crate::rename_key_migration::{StoreCopyPathMapping, copy_stores_at, run_at_with_shape};
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let f = Fixture::new();
+    let p = f.root.join("P");
+    let q = f.root.join("Q");
+    fs::create_dir(&p).unwrap();
+    let relative = Path::new("A (前の項目 20261228-213045)/book.rar");
+    let marked = p.join(relative);
+    f.identity.execute(
+        "INSERT INTO edit_origin(file_key,size,head_hash,hashed_mtime,kind,last_edit_at) VALUES (?1,0,'',0,'convertible',0)",
+        [crate::path_key::normalize_keep_drive(&marked)],
+    ).unwrap();
+    let cache = |source: &Path| crate::archive_cache::cache_zip_path_for_data_dir(&f.data, source);
+    let page = |source: &Path| crate::adjustment_db::zip_entry_key(&cache(source), "p.jpg");
+    f.adjustment
+        .execute(
+            "INSERT INTO page_params(page_path,params_json) VALUES (?1,'parked')",
+            [page(&marked)],
+        )
+        .unwrap();
+    fs::rename(&p, &q).unwrap();
+    let report = run_at_with_shape(&f.data, &p, &q, true);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let get = |key: String| {
+        f.adjustment
+            .query_row(
+                "SELECT params_json FROM page_params WHERE page_path=?1",
+                [key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .unwrap()
+    };
+    assert_eq!(get(page(&q.join(relative))).as_deref(), Some("parked"));
+    assert!(get(page(&marked)).is_none());
+    let BookOpResult::Renamed { metadata, .. } =
+        rename_book_at(&f.data, &f.root, "Q", "P").unwrap()
+    else {
+        panic!("rename")
+    };
+    assert_metadata(&metadata);
+    assert!(p.is_dir() && !q.exists() && !marked.exists());
+    assert_eq!(get(page(&marked)).as_deref(), Some("parked"));
+    assert!(get(page(&q.join(relative))).is_none());
+    let origin: String = f
+        .identity
+        .query_row("SELECT file_key FROM edit_origin", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(origin, crate::path_key::normalize_keep_drive(&marked));
+    let restored = f.root.join("restored.rar");
+    let copied = copy_stores_at(
+        &f.data,
+        &[
+            StoreCopyPathMapping::exact(&marked, &restored),
+            StoreCopyPathMapping::virtual_prefix(cache(&marked), cache(&restored)),
+        ],
+    );
+    assert!(copied.errors.is_empty(), "{:?}", copied.errors);
+    assert_eq!(get(page(&restored)).as_deref(), Some("parked"));
+}
+
+#[test]
+fn rename1381_existing_archives_move_edits_ratings_and_both_resume_identities() {
+    use crate::book_resume_key::BookResumeKey;
+    use crate::rename_key_migration::resume_identity_tests::{
+        SAVED_PAGE, archive_pages, assert_restored, read_position, record_position,
+    };
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let f = Fixture::new();
+    let old = f.root.join("source");
+    let new = f.root.join("target");
+    fs::create_dir_all(old.join("nested")).unwrap();
+    let rating = crate::rating_db::RatingDb::open_at(f.data.join("rating.db")).unwrap();
+    let cache = |source: &Path| crate::archive_cache::cache_zip_path_for_data_dir(&f.data, source);
+    let archives = [("first.rar", true), ("nested/second.rar", false)];
+    let prefix = vec!["Chapter".to_owned()];
+    for (relative, logical) in archives {
+        let source = old.join(relative);
+        fs::write(&source, b"rar fixture").unwrap();
+        let backing = cache(&source);
+        let key = crate::adjustment_db::zip_entry_key(&backing, "p.jpg");
+        f.adjustment
+            .execute(
+                "INSERT INTO page_params(page_path,params_json) VALUES (?1,?2)",
+                params![key, relative],
+            )
+            .unwrap();
+        rating.set(&key, 4).unwrap();
+        for (key, pages) in [
+            (
+                BookResumeKey::legacy(&backing),
+                archive_pages(&backing, &[]),
+            ),
+            (
+                BookResumeKey::archive(&source, &prefix).unwrap(),
+                archive_pages(&backing, &prefix),
+            ),
+        ] {
+            record_position(
+                &f.data,
+                &key,
+                &pages,
+                logical.then_some(source.as_path()),
+                SAVED_PAGE,
+            );
+        }
+    }
+    let BookOpResult::Renamed {
+        metadata,
+        edit_moves,
+        ..
+    } = rename_book_at(&f.data, &f.root, "source", "target").unwrap()
+    else {
+        panic!("rename")
+    };
+    assert_metadata(&metadata);
+    assert_eq!(edit_moves.len(), 1);
+    assert_eq!(metadata.converted_cache_pairs.len(), 2);
+    for (relative, logical) in archives {
+        let source = old.join(relative);
+        let target = new.join(relative);
+        assert!(target.is_file());
+        let old_backing = cache(&source);
+        let new_backing = cache(&target);
+        let old_key = crate::adjustment_db::zip_entry_key(&old_backing, "p.jpg");
+        let new_key = crate::adjustment_db::zip_entry_key(&new_backing, "p.jpg");
+        let actual: String = f
+            .adjustment
+            .query_row(
+                "SELECT params_json FROM page_params WHERE page_path=?1",
+                [&new_key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(actual, relative);
+        assert_eq!(rating.get(&new_key), 4);
+        assert_eq!(rating.get(&old_key), 0);
+        assert_eq!(
+            f.adjustment
+                .query_row(
+                    "SELECT COUNT(*) FROM page_params WHERE page_path=?1",
+                    [&old_key],
+                    |row| row.get::<_, usize>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert!(read_position(&f.data, &BookResumeKey::legacy(&old_backing)).is_none());
+        assert!(
+            read_position(&f.data, &BookResumeKey::archive(&source, &prefix).unwrap()).is_none()
+        );
+        assert_restored(
+            &f.data,
+            &BookResumeKey::legacy(&new_backing),
+            &archive_pages(&new_backing, &[]),
+            logical.then_some(target.as_path()),
+            SAVED_PAGE,
+        );
+        assert_restored(
+            &f.data,
+            &BookResumeKey::archive(&target, &prefix).unwrap(),
+            &archive_pages(&new_backing, &prefix),
+            logical.then_some(target.as_path()),
+            SAVED_PAGE,
+        );
+    }
+}
+
+#[test]
+fn rename1381_cache_destination_wins_even_with_no_source_for_another_page() {
+    use crate::book_resume_key::BookResumeKey;
+    use crate::rename_key_migration::resume_identity_tests::{
+        archive_pages, read_position, record_position,
+    };
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let f = Fixture::new();
+    let source = f.page("source", "book.rar", b"rar fixture");
+    let target = f.root.join("target/book.rar");
+    let cache = |source: &Path| crate::archive_cache::cache_zip_path_for_data_dir(&f.data, source);
+    let old = cache(&source);
+    let new = cache(&target);
+    for (backing, entry, value) in [
+        (&old, "p.jpg", "source"),
+        (&new, "p.jpg", "destination"),
+        (&new, "other.jpg", "destination-only"),
+    ] {
+        f.adjustment
+            .execute(
+                "INSERT INTO page_params(page_path,params_json) VALUES (?1,?2)",
+                params![crate::adjustment_db::zip_entry_key(backing, entry), value],
+            )
+            .unwrap();
+    }
+    record_position(
+        &f.data,
+        &BookResumeKey::legacy(&old),
+        &archive_pages(&old, &[]),
+        Some(&source),
+        1,
+    );
+    let key = BookResumeKey::legacy(&new);
+    let destination = record_position(&f.data, &key, &archive_pages(&new, &[]), Some(&source), 2);
+    let BookOpResult::Renamed { metadata, .. } =
+        rename_book_at(&f.data, &f.root, "source", "target").unwrap()
+    else {
+        panic!("rename")
+    };
+    assert_metadata(&metadata);
+    for (entry, value) in [("p.jpg", "destination"), ("other.jpg", "destination-only")] {
+        let actual: String = f
+            .adjustment
+            .query_row(
+                "SELECT params_json FROM page_params WHERE page_path=?1",
+                [crate::adjustment_db::zip_entry_key(&new, entry)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(actual, value);
+    }
+    assert_eq!(
+        f.adjustment
+            .query_row(
+                "SELECT COUNT(*) FROM page_params WHERE page_path=?1",
+                [crate::adjustment_db::zip_entry_key(&old, "p.jpg")],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(read_position(&f.data, &key), Some(destination));
+    assert!(read_position(&f.data, &BookResumeKey::legacy(&old)).is_none());
+}
+
+#[test]
+fn rename1381_no_archives_and_case_only_leave_cache_rows_unchanged() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for case_only in [false, true] {
+        let f = Fixture::new();
+        let source = f.page(
+            "Source",
+            if case_only { "book.rar" } else { "p.jpg" },
+            b"fixture",
+        );
+        let target = if case_only { "source" } else { "target" };
+        let cache = crate::archive_cache::cache_zip_path_for_data_dir(
+            &f.data,
+            &source.with_file_name("book.rar"),
+        );
+        let key = crate::adjustment_db::zip_entry_key(&cache, "p.jpg");
+        f.adjustment
+            .execute(
+                "INSERT INTO page_params(page_path,params_json) VALUES (?1,'untouched')",
+                [&key],
+            )
+            .unwrap();
+        let BookOpResult::Renamed { metadata, .. } =
+            rename_book_at(&f.data, &f.root, "Source", target).unwrap()
+        else {
+            panic!("rename")
+        };
+        assert_metadata(&metadata);
+        assert!(metadata.converted_cache_pairs.is_empty());
+        let row: (String, String) = f
+            .adjustment
+            .query_row("SELECT page_path,params_json FROM page_params", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, (key, "untouched".into()));
+        assert_eq!(
+            f.adjustment
+                .query_row("SELECT COUNT(*) FROM page_params", [], |r| r
+                    .get::<_, usize>(0))
+                .unwrap(),
+            1
+        );
+    }
+}
+
+#[test]
+fn rename1381_unreadable_ledger_reports_one_added_error_and_renames() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let books = temp.path().join("books");
+    fs::create_dir_all(books.join("source")).unwrap();
+    fs::create_dir(&data).unwrap();
+    fs::write(books.join("source/book.rar"), b"fixture").unwrap();
+    fs::write(data.join("content_identity.db"), b"not a database").unwrap();
+    let BookOpResult::Renamed { metadata, .. } =
+        rename_book_at(&data, &books, "source", "target").unwrap()
+    else {
+        panic!("rename")
+    };
+    assert!(books.join("target/book.rar").is_file());
+    assert!(!books.join("source").exists());
+    assert_eq!(
+        metadata
+            .errors
+            .iter()
+            .filter(|error| error.starts_with("parked archive ledger: "))
+            .count(),
+        1,
+        "{:?}",
+        metadata.errors
+    );
+}
+
+#[test]
 fn structural_worker_delete_purges_metadata_but_preserves_missing_bookmark_on_recreation() {
     let fixture = Fixture::new();
     let page = fixture.page("source", "0001_same.jpg", b"old");
@@ -1071,4 +1381,312 @@ fn reorder_caller_page_now_protected_is_rejected() {
     assert!(flush_reorder_at(&fixture.data, fixture.root.join("source"), vec![a]).is_err());
     assert_hidden_page_files(&fixture.root.join("source"), &[("0001_a.png", b"a")]);
     assert!(!fixture.data.join("book_bookmarks.db").exists());
+}
+
+#[test]
+fn folder1246_book_manager_parks_old_rows_before_source_wins_and_returns_preparation_on_fs_failure()
+{
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RENAME1246_BEFORE_FS.with(|hook| *hook.borrow_mut() = None);
+        }
+    }
+    for fail in [false, true] {
+        let fixture = Fixture::new();
+        let source = fixture.page("source", "0001_same.jpg", b"B");
+        fixture.seed(&source, "B");
+        let old = fixture.root.join("target/0001_same.jpg");
+        fixture.seed(&old, "A");
+        let _reset = Reset;
+        if fail {
+            let moved = fixture.root.join("externally-moved");
+            RENAME1246_BEFORE_FS.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |from| fs::rename(from, &moved).unwrap()))
+            });
+        }
+        let result = rename_book_at(&fixture.data, &fixture.root, "source", "target").unwrap();
+        let parking = match result {
+            BookOpResult::Renamed {
+                parking, metadata, ..
+            } if !fail => {
+                assert_metadata(&metadata);
+                parking.unwrap()
+            }
+            BookOpResult::RenamePreparationFailed { parking, error, .. } if fail => {
+                assert!(!error.is_empty());
+                parking
+            }
+            result => panic!("unexpected {result:?}"),
+        };
+        assert!(
+            parking.report.migration.errors.is_empty(),
+            "{:?}",
+            parking.report.migration.errors
+        );
+        fixture.assert_page(&parking.report.parked_path.join("0001_same.jpg"), Some("A"));
+        fixture.assert_page(if fail { &source } else { &old }, Some("B"));
+    }
+}
+#[test]
+fn folder1246_book_manager_loaded_only_parent_backup_is_preparation_material() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let fixture = Fixture::new();
+    fixture.page("source", "0001_same.jpg", b"B");
+    let loaded = std::collections::HashMap::from([(
+        crate::path_key::normalize_keep_drive(&fixture.root),
+        vec!["target".to_owned()],
+    )]);
+    let result = rename_book_at_with_backup(
+        &fixture.data,
+        &fixture.root,
+        "source",
+        "target",
+        true,
+        loaded,
+        false,
+    )
+    .unwrap();
+    let BookOpResult::Renamed {
+        parking: Some(parking),
+        ..
+    } = result
+    else {
+        panic!("rename")
+    };
+    assert_eq!(
+        parking.report.scope,
+        crate::rename_key_migration::StaleDestinationScope::All
+    );
+}
+
+#[test]
+fn folder1246_book_manager_shared_drive_keeps_existing_replacement_rules_and_parks_origins() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            crate::rename_key_migration::FOLDER1246_OTHER_FIXED_DRIVE.with(|p| p.set(None));
+        }
+    }
+    for converted in [false, true] {
+        let f = Fixture::new();
+        let b = f.page("source", "0001_same.jpg", b"B");
+        let a = f.root.join("target/0001_same.jpg");
+        f.seed(&b, "B");
+        f.seed(&a, "A");
+        for (page, label) in [(&a, "A"), (&b, "B")] {
+            crate::book_page_origin::OriginWriter::new(&f.data)
+                .prepare_destination(
+                    page,
+                    crate::book_page_origin::BookPageOrigin::Recorded(
+                        crate::book_page_origin::PageOrigin::File(f.root.join(label)),
+                    ),
+                )
+                .unwrap();
+        }
+        crate::book_composition::initialize_database_at(&f.data.join("book_composition.db"))
+            .unwrap();
+        let comps = Connection::open(f.data.join("book_composition.db")).unwrap();
+        for (name, label) in [("source", "B.jpg"), ("target", "A.jpg")] {
+            let value = crate::book_composition::BookComposition::new(
+                crate::book_composition::ReadingDirection::Ltr,
+                vec![crate::book_composition::CompositionPageRef::RelativePath {
+                    path: label.into(),
+                }],
+            );
+            crate::book_composition::store::replace_row_in(
+                &comps,
+                "book_compositions",
+                &crate::path_key::normalize_keep_drive(&f.root.join(name)),
+                &crate::book_composition::PageDomain::ImageFolder,
+                &value,
+            )
+            .unwrap();
+        }
+        if converted {
+            let src = f.root.join("target/old.rar");
+            f.identity.execute("INSERT INTO edit_origin(file_key,size,head_hash,hashed_mtime,kind,last_edit_at) VALUES (?1,0,'',0,'convertible',0)",[crate::path_key::normalize_keep_drive(&src)]).unwrap();
+            let cache = crate::archive_cache::cache_zip_path_for_data_dir(&f.data, &src);
+            f.adjustment
+                .execute(
+                    "INSERT INTO page_params(page_path,params_json) VALUES (?1,'old-cache')",
+                    [crate::adjustment_db::normalize_path(&PathBuf::from(
+                        format!("{}::p.jpg", cache.display()),
+                    ))],
+                )
+                .unwrap();
+        }
+        let marks = f.bookmark("source", "0001_same.jpg");
+        drop(f.bookmark("target", "0001_same.jpg"));
+        marks
+            .execute(
+                "UPDATE book_bookmarks SET title=CASE WHEN container_key=?1 THEN 'B' ELSE 'A' END",
+                [crate::path_key::normalize_keep_drive(
+                    &f.root.join("source"),
+                )],
+            )
+            .unwrap();
+        // Only a store whose key drops the drive letter is shared with the other drive.
+        for (name, label) in [("source", "B"), ("target", "A")] {
+            f.trim
+                .execute(
+                    "INSERT INTO view_trim_books (book_key, state_json) VALUES (?1, ?2)",
+                    params![crate::path_key::normalize(&f.root.join(name)), label],
+                )
+                .unwrap();
+        }
+        crate::rename_key_migration::FOLDER1246_OTHER_FIXED_DRIVE.with(|p| p.set(Some(true)));
+        let _reset = Reset;
+        let result = rename_book_at(&f.data, &f.root, "source", "target").unwrap();
+        let BookOpResult::Renamed {
+            parking: Some(parking),
+            edit_moves,
+            metadata,
+            ..
+        } = result
+        else {
+            panic!("rename")
+        };
+        assert_metadata(&metadata);
+        assert_eq!(
+            parking.report.scope,
+            if converted {
+                crate::rename_key_migration::StaleDestinationScope::OriginsOnly
+            } else {
+                crate::rename_key_migration::StaleDestinationScope::KeepDriveOnly
+            }
+        );
+        f.assert_page(&a, Some("B"));
+        for (page, label) in [
+            (&a, "B"),
+            (&parking.report.parked_path.join("0001_same.jpg"), "A"),
+        ] {
+            assert_eq!(
+                crate::book_page_origin::read(&f.data, page).unwrap(),
+                Some(crate::book_page_origin::PageOrigin::File(
+                    f.root.join(label)
+                ))
+            );
+        }
+        // The app moves the book's own page order through this service when it adopts
+        // the rename result (`apply_book_page_edit_moves_with_journal_and_cache`).
+        let (service, owner) =
+            crate::book_composition::BookCompositionService::spawn_at(f.data.clone(), None)
+                .unwrap();
+        service
+            .rename_book_root_with_collision(
+                &f.root.join("source"),
+                &f.root.join("target"),
+                crate::rename_key_migration::PathMigrationCollision::SourceWins,
+            )
+            .unwrap();
+        // The reply of a later read shows that the move has been written.
+        let _ = service
+            .prepare(
+                crate::book_scope::BookScopeKey::folder(&f.root.join("target")).unwrap(),
+                crate::book_composition::PageDomain::ImageFolder,
+            )
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        owner.shutdown_and_join();
+        let composition = |path: &Path| {
+            comps
+                .query_row(
+                    "SELECT composition_json FROM book_compositions WHERE book_key=?1",
+                    [crate::path_key::normalize_keep_drive(path)],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .unwrap()
+        };
+        let json = composition(&f.root.join("target")).unwrap();
+        assert!(json.contains("B.jpg"));
+        assert!(!json.contains("A.jpg"));
+        assert_eq!(composition(&f.root.join("source")), None);
+        // Only when the old rows are left in place (another drive shares them) does
+        // the renamed book replace the old book's page order, as it did before.
+        assert_eq!(
+            composition(&parking.report.parked_path).map(|json| json.contains("A.jpg")),
+            (!converted).then_some(true)
+        );
+        let shared = f
+            .trim
+            .prepare("SELECT book_key, state_json FROM view_trim_books")
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            shared,
+            [(
+                crate::path_key::normalize(&f.root.join("target")),
+                "B".to_owned()
+            )]
+        );
+        let mappings = edit_moves
+            .iter()
+            .map(|m| (m.from.clone(), m.to.clone()))
+            .collect::<Vec<_>>();
+        crate::book_bookmarks::migrate_paths_at(&f.data.join("book_bookmarks.db"), &mappings)
+            .unwrap();
+        let got = marks
+            .prepare("SELECT container_key,page_value,title FROM book_bookmarks ORDER BY 1,2")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let target = crate::path_key::normalize_keep_drive(&f.root.join("target"));
+        let mut expected = vec![(
+            target,
+            "0001_same.jpg".to_owned(),
+            if converted {
+                "A".to_owned()
+            } else {
+                "B".to_owned()
+            },
+        )];
+        if !converted {
+            expected.push((
+                crate::path_key::normalize_keep_drive(&parking.report.parked_path),
+                "0001_same.jpg".to_owned(),
+                "A".to_owned(),
+            ));
+        }
+        expected.sort();
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
+fn folder1246_book_manager_case_only_rename_never_parks_its_own_rows_or_backup() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let f = Fixture::new();
+    let page = f.page("Source", "0001_same.jpg", b"B");
+    f.seed(&page, "B");
+    let loaded = std::collections::HashMap::from([(
+        crate::path_key::normalize_keep_drive(&f.root),
+        vec!["source".into()],
+    )]);
+    let result =
+        rename_book_at_with_backup(&f.data, &f.root, "Source", "source", true, loaded, false)
+            .unwrap();
+    let BookOpResult::Renamed {
+        parking, metadata, ..
+    } = result
+    else {
+        panic!("rename")
+    };
+    assert!(parking.is_none());
+    assert_metadata(&metadata);
+    f.assert_page(&f.root.join("source/0001_same.jpg"), Some("B"));
 }

@@ -146,25 +146,37 @@ pub(crate) fn converted_archive_cache_pairs(
 
 /// Read the cache root once per descriptor transaction. Extract the fixed
 /// h2/hash/filename container before either slash descendants or virtual pages.
-fn cache_container(key: &str, root_prefix: &str) -> Option<String> {
+pub(super) fn cache_container(key: &str, root_prefix: &str) -> Option<String> {
     let suffix = key.strip_prefix(root_prefix)?.split("::").next()?;
     let parts = suffix.split('/').take(3).collect::<Vec<_>>();
     (parts.len() == 3).then(|| format!("{root_prefix}{}", parts.join("/")))
 }
 
 pub(super) fn cache_roots_in_store(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     data_dir: &Path,
     descriptor: &StoreDescriptor,
     resume_identity: bool,
+    parent_references: bool,
 ) -> rusqlite::Result<BTreeSet<String>> {
     let prefix = format!(
         "{}/",
         descriptor.normalize_path(&data_dir.join("archive_cache"))
     );
     let upper = prefix_upper_bound(&prefix).expect("nonempty cache root");
+    let reference = if parent_references {
+        match descriptor.table {
+            "book_compositions" => Some("composition_json"),
+            "spread_shifts" => Some("anchor_ref"),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let columns = if resume_identity {
         format!("{}, page_identity", descriptor.column)
+    } else if let Some(column) = reference {
+        format!("{}, {column}", descriptor.column)
     } else {
         descriptor.column.to_owned()
     };
@@ -179,7 +191,53 @@ pub(super) fn cache_roots_in_store(
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         if let Some(root) = cache_container(&key, &prefix) {
-            roots.insert(root);
+            if !parent_references || !descriptor.is_reading_history() || key == root {
+                roots.insert(root);
+            }
+        }
+        if reference.is_some() && !resume_identity {
+            let json: String = row.get(1)?;
+            let references: Vec<String> = if descriptor.table == "book_compositions" {
+                let value: serde_json::Value = serde_json::from_str(&json)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+                if value["domain"]["kind"] == "image_folder" {
+                    let composition: crate::book_composition::BookComposition =
+                        serde_json::from_value(value["composition"].clone()).map_err(|error| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+                        })?;
+                    composition
+                        .page_order
+                        .iter()
+                        .chain(composition.hidden_pages.iter())
+                        .chain(composition.page_overrides.iter().map(|entry| &entry.page))
+                        .filter_map(|page| {
+                            if let crate::book_composition::CompositionPageRef::RelativePath {
+                                path,
+                            } = page
+                            {
+                                Some(path.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                match serde_json::from_str::<crate::spread_shift::SpreadShiftPageRef>(&json)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?
+                {
+                    crate::spread_shift::SpreadShiftPageRef::RelativePath(path) => vec![path],
+                    _ => Vec::new(),
+                }
+            };
+            for relative in references {
+                let full = Path::new(&key).join(relative.replace('\\', "/"));
+                if let Some(root) = cache_container(&descriptor.normalize_path(&full), &prefix) {
+                    roots.insert(root);
+                }
+            }
         }
         if resume_identity {
             let json: Option<String> = row.get(1)?;
@@ -205,4 +263,78 @@ pub(super) fn cache_roots_in_store(
 pub(super) fn record_changed_pair(report: &mut RenameMigrationReport, pair: &(PathBuf, PathBuf)) {
     // The operation owner deduplicates once after all stores commit.
     report.converted_cache_pairs.push(pair.clone());
+}
+
+/// Worker-only indexed ledger snapshot. No filesystem traversal and no writes.
+pub(crate) fn stale_folder_cache_pairs(
+    data: &Path,
+    old: &Path,
+    new: &Path,
+    marked_only: bool,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let old_key = crate::path_key::normalize_keep_drive(old);
+    let prefix = format!("{old_key}/");
+    let upper = prefix_upper_bound(&prefix).expect("slash delimiter");
+    let mut sources = BTreeSet::new();
+    let identity = data.join("content_identity.db");
+    if identity.exists() {
+        let conn = rusqlite::Connection::open_with_flags(
+            identity,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT file_key FROM edit_origin WHERE kind='convertible' AND file_key>=?1 AND file_key<?2").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params![prefix, upper], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let key = row.map_err(|e| e.to_string())?;
+            if !marked_only || stale_destination_original_path(Path::new(&key)).is_some() {
+                sources.insert(key);
+            }
+        }
+    }
+    if !marked_only {
+        let cache = data.join("archive_cache.db");
+        if cache.exists() {
+            let conn = rusqlite::Connection::open_with_flags(
+                cache,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(|e| e.to_string())?;
+            let stripped = format!("{}/", crate::path_key::normalize(old));
+            let upper = prefix_upper_bound(&stripped).expect("slash delimiter");
+            let mut stmt = conn.prepare("SELECT src_path FROM converted_archives WHERE src_path_key>=?1 AND src_path_key<?2").map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params![stripped, upper], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let key = crate::path_key::normalize_keep_drive(Path::new(
+                    &row.map_err(|e| e.to_string())?,
+                ));
+                if key.starts_with(&prefix) {
+                    sources.insert(key);
+                }
+            }
+        }
+    }
+    let mut pairs = if marked_only {
+        Vec::new()
+    } else {
+        converted_archive_cache_pairs(data, old, new, false, &[])
+    };
+    for source in sources {
+        let destination = new.join(&source[prefix.len()..]);
+        pairs.push((
+            crate::archive_cache::cache_zip_path_for_data_dir(data, Path::new(&source)),
+            crate::archive_cache::cache_zip_path_for_data_dir(data, &destination),
+        ));
+    }
+    pairs.sort();
+    pairs.dedup();
+    Ok(pairs)
 }

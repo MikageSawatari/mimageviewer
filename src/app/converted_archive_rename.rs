@@ -112,6 +112,24 @@ impl App {
         self.update_rotation_page_owner(rotations);
     }
 
+    /// Book rename commits its stores while the modal owns the operation.
+    /// Only adopt shared metadata here; retained reader contexts keep their edits.
+    pub(super) fn adopt_book_converted_archive_rename(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let keys = CacheKeyMappings::new(pairs);
+        self.rewrite_converted_archive_presence_with_map(&keys);
+        keys.rewrite_map(&mut self.rating_session_writes);
+        let meter_roots = pairs
+            .iter()
+            .flat_map(|(old, new)| [old, new])
+            .map(|path| crate::path_key::normalize(path))
+            .collect();
+        self.book_resume_meters
+            .remove_converted_roots(meter_roots, false);
+    }
+
     pub(super) fn apply_converted_archive_rename_completion_with_memory_adoption(
         &mut self,
         pairs: &[(PathBuf, PathBuf)],
@@ -134,7 +152,8 @@ impl App {
             .flat_map(|(old, new)| [old, new])
             .map(|path| crate::path_key::normalize(path))
             .collect();
-        self.book_resume_meters.remove_converted_roots(meter_roots);
+        self.book_resume_meters
+            .remove_converted_roots(meter_roots, false);
         self.refresh_converted_archive_context(&keys);
         #[cfg(test)]
         LAST_BATCH_VISITS.with(|stats| {

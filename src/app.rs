@@ -56056,7 +56056,7 @@ impl App {
         &mut self,
         removed: &[std::path::PathBuf],
     ) {
-        self.purge_video_resume_positions_for_rename_scope(removed, true, false);
+        self.purge_video_resume_positions_for_rename_scope(removed, true, false, None);
     }
 
     fn purge_video_resume_positions_for_rename_destination(
@@ -56064,7 +56064,7 @@ impl App {
         removed: &[PathBuf],
         include_shared: bool,
     ) {
-        self.purge_video_resume_positions_for_rename_scope(removed, include_shared, true);
+        self.purge_video_resume_positions_for_rename_scope(removed, include_shared, true, None);
     }
 
     fn purge_video_resume_positions_for_rename_scope(
@@ -56072,6 +56072,7 @@ impl App {
         removed: &[PathBuf],
         include_shared: bool,
         file_only: bool,
+        cache_roots: Option<&HashSet<String>>,
     ) {
         if removed.is_empty() {
             return;
@@ -56084,13 +56085,27 @@ impl App {
             }
         } else if include_shared {
             self.book_resume_meters.remove_scopes(removed);
+        } else {
+            self.book_resume_meters.remove_archive_scopes(removed);
         }
-        let tree_matches = removed_path_key_matcher(removed);
+        let tree_matches = removed_path_key_matcher(if cache_roots.is_some() {
+            &removed[..1]
+        } else {
+            removed
+        });
+        let parked_matches = rename_stale_destination::destination_matcher(
+            removed.first().map(PathBuf::as_path),
+            cache_roots,
+            file_only,
+        );
         let roots: Vec<_> = removed
             .iter()
             .map(|path| crate::adjustment_db::normalize_path(path))
             .collect();
         let matches_key = |key: &str| {
+            if cache_roots.is_some() {
+                return parked_matches(key);
+            }
             if file_only {
                 roots.iter().any(|root| {
                     key == root
@@ -56169,6 +56184,7 @@ impl App {
             true,
             true,
             false,
+            None,
         );
     }
 
@@ -56179,7 +56195,14 @@ impl App {
     ) {
         // Exact and virtual sidecar roots were parked before this boundary. Never purge
         // slash descendants belonging to an older directory with the same name.
-        self.purge_shared_metadata_for_rename_scope(removed, &[], include_shared, false, true);
+        self.purge_shared_metadata_for_rename_scope(
+            removed,
+            &[],
+            include_shared,
+            false,
+            true,
+            None,
+        );
     }
 
     fn purge_shared_metadata_for_rename_scope(
@@ -56189,13 +56212,26 @@ impl App {
         include_shared: bool,
         sidecars: bool,
         file_only: bool,
+        cache_roots: Option<&HashSet<String>>,
     ) {
-        let tree_matches = removed_path_key_matcher(removed);
+        let tree_matches = removed_path_key_matcher(if cache_roots.is_some() {
+            &removed[..1]
+        } else {
+            removed
+        });
+        let parked_matches = rename_stale_destination::destination_matcher(
+            removed.first().map(PathBuf::as_path),
+            cache_roots,
+            file_only,
+        );
         let roots: Vec<_> = removed
             .iter()
             .map(|path| crate::adjustment_db::normalize_path(path))
             .collect();
         let matches_key = |key: &str| {
+            if cache_roots.is_some() {
+                return parked_matches(key);
+            }
             if file_only {
                 roots.iter().any(|root| {
                     key == root
@@ -56243,13 +56279,15 @@ impl App {
                         key,
                         crate::book_resume_key::BookResumeKey::ArchiveLevel { .. }
                     ))
-                    && removed.iter().any(|path| {
+                    && (removed.iter().any(|path| {
                         if file_only {
                             key.matches_file_family(path)
                         } else {
                             key.matches_source_family(path, true)
                         }
-                    })
+                    }) || cache_roots.is_some_and(|roots| {
+                        rename_stale_destination::resume_cache_root_contains(roots, key, file_only)
+                    }))
             })
         {
             self.last_book_resume = None;
@@ -62486,11 +62524,42 @@ impl App {
             return;
         }
         let root = self.book_root_path();
+        let memory_has_rows = self.stale_destination_memory_has_rows(
+            &crate::books::book_folder(&root, &crate::books::normalize_book_name(&new_name)),
+            crate::rename_key_migration::StaleDestinationRange::Folder,
+        );
+        let backup =
+            self.settings.sidecar_backup_enabled || self.settings.tag_sidecar_backup_enabled;
+        let mut loaded_names = std::collections::HashMap::<String, Vec<String>>::new();
+        if backup {
+            for (parent, sidecar) in &self.sidecars {
+                let names = loaded_names
+                    .entry(crate::path_key::normalize_keep_drive(parent))
+                    .or_default();
+                names.extend(
+                    sidecar
+                        .items()
+                        .keys()
+                        .map(|name| name.split("::").next().unwrap_or(name).to_owned()),
+                );
+                names.sort();
+                names.dedup();
+            }
+        }
         self.start_book_op(
             ctx,
             "book-rename",
             crate::books::BookOpIntent::SourceMutation,
-            move || crate::books::rename_book(&root, &old_name, &new_name),
+            move || {
+                crate::books::rename_book_with_backup(
+                    &root,
+                    &old_name,
+                    &new_name,
+                    backup,
+                    loaded_names,
+                    memory_has_rows,
+                )
+            },
         );
     }
 
@@ -62691,6 +62760,21 @@ impl App {
         bookmark_migration_journal_id: Option<&str>,
         collection_tree_migration: Option<(&Path, &Path)>,
     ) {
+        self.apply_book_page_edit_moves_with_journal_and_cache(
+            mappings,
+            bookmark_migration_journal_id,
+            collection_tree_migration,
+            &[],
+        );
+    }
+
+    fn apply_book_page_edit_moves_with_journal_and_cache(
+        &mut self,
+        mappings: &[crate::books::BookPathMapping],
+        bookmark_migration_journal_id: Option<&str>,
+        collection_tree_migration: Option<(&Path, &Path)>,
+        cache_pairs: &[(PathBuf, PathBuf)],
+    ) {
         let mut undo_moves: Vec<_> = mappings
             .iter()
             .map(|m| crate::undo_stack::UndoPathMove {
@@ -62704,6 +62788,14 @@ impl App {
                 to: to.to_path_buf(),
             });
         }
+        undo_moves.extend(
+            cache_pairs
+                .iter()
+                .map(|(from, to)| crate::undo_stack::UndoPathMove {
+                    from: from.clone(),
+                    to: to.clone(),
+                }),
+        );
         self.apply_undo_path_moves(&undo_moves);
         self.migrate_book_page_bookmarks(mappings, bookmark_migration_journal_id);
         // Capture the final filesystem map once; SQLite and snapshot publication
@@ -63237,6 +63329,14 @@ impl App {
                 self.show_feedback_toast(format!("本を作成しました: {name}"));
                 crate::logger::log(format!("book created: {}", path.display()));
             }
+            Ok(crate::books::BookOpResult::RenamePreparationFailed {
+                destination,
+                parking,
+                error,
+            }) => {
+                self.adopt_stale_destination_parking(&destination, *parking);
+                self.show_feedback_error(error);
+            }
             Ok(crate::books::BookOpResult::Renamed {
                 old_name,
                 new_name,
@@ -63245,14 +63345,31 @@ impl App {
                 edit_moves,
                 video_moves,
                 bookmark_migration_journal_id,
-                metadata,
+                mut metadata,
+                parking,
             }) => {
+                if let Some(parking) = parking
+                    && !crate::rename_key_migration::same_metadata_key(
+                        &source_folder,
+                        &target_folder,
+                    )
+                {
+                    self.adopt_stale_destination_parking(&target_folder, *parking);
+                }
                 self.complete_changed_book_video_moves(ctx, &video_moves);
+                let cache_pairs = std::mem::take(&mut metadata.converted_cache_pairs);
                 self.adopt_book_store_summary(metadata);
-                self.apply_book_page_edit_moves_with_journal(
+                if !cache_pairs.is_empty() {
+                    self.invalidate_book_bookmarks_after_path_migration();
+                    self.adopt_book_converted_archive_rename(&cache_pairs);
+                }
+                // The ordinary book adoption reloads the resume meters after
+                // both its logical scopes and the cache scopes are invalidated.
+                self.apply_book_page_edit_moves_with_journal_and_cache(
                     &edit_moves,
                     bookmark_migration_journal_id.as_deref(),
                     Some((&source_folder, &target_folder)),
+                    &cache_pairs,
                 );
                 if shelf_current {
                     if self.settings.active_book_name == old_name {
