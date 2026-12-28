@@ -156,6 +156,8 @@ fn origin1345_cached_and_converted_backing_wait_then_select_only_new_listing() {
             .send(Ok(PhysicalHistoryPreflightPayload::Zip(enumeration)))
             .unwrap();
         app.poll_collection_history_transition(&ctx);
+        // The landing is queued again once the installed listing is hydrated.
+        app.finish_page_identity_preparation_for_test();
         app.poll_origin_page_landing(&ctx);
         assert_eq!(app.selected, Some(1));
         assert!(
