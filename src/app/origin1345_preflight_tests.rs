@@ -3,12 +3,14 @@ use super::*;
 use crate::book_page_origin::PageOrigin;
 use collection_navigation::{PhysicalHistoryPreflight, PhysicalHistoryPreflightPayload};
 
-fn zip(path: &Path, entry: &str) {
+fn zip(path: &Path, entries: &[&str]) {
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    writer
-        .start_file(entry, zip::write::SimpleFileOptions::default())
-        .unwrap();
-    std::io::Write::write_all(&mut writer, b"fixture").unwrap();
+    for entry in entries {
+        writer
+            .start_file(*entry, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, b"fixture").unwrap();
+    }
     writer.finish().unwrap();
 }
 
@@ -22,8 +24,8 @@ fn fixture(cached: bool) -> (AppTestEnvForTest, PathBuf, PathBuf, StartupListInt
         .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
     let outer = app.tmp.path().join("outer.zip");
     let backing = app.tmp.path().join("expanded.zip");
-    zip(&outer, "outer.jpg");
-    zip(&backing, "inner/page.jpg");
+    zip(&outer, &["outer.jpg"]);
+    zip(&backing, &["inner/0001.jpg", "inner/page.jpg"]);
     app.load_folder_and_finish_for_test(outer.clone());
     app.book_composition_service = None;
     if cached {
@@ -38,7 +40,7 @@ fn fixture(cached: bool) -> (AppTestEnvForTest, PathBuf, PathBuf, StartupListInt
                 crate::archive_converter::ArchiveFormat::Zip,
                 &backing,
                 std::fs::metadata(&backing).unwrap().len() as i64,
-                1,
+                2,
                 false,
             )
             .unwrap();
@@ -75,8 +77,8 @@ fn fixture(cached: bool) -> (AppTestEnvForTest, PathBuf, PathBuf, StartupListInt
         tx.send(
             crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ConvertDone(Ok((
                 crate::archive_converter::ArchiveImageSummary {
-                    image_count: 1,
-                    total_uncompressed_bytes: 7,
+                    image_count: 2,
+                    total_uncompressed_bytes: 14,
                     nested_archive_count: 0,
                 },
                 backing.clone(),
@@ -155,6 +157,7 @@ fn origin1345_cached_and_converted_backing_wait_then_select_only_new_listing() {
             .unwrap();
         app.poll_collection_history_transition(&ctx);
         app.poll_origin_page_landing(&ctx);
+        assert_eq!(app.selected, Some(1));
         assert!(
             matches!(app.selected.and_then(|index| app.items.get(index)),
             Some(GridItem::ZipImage { entry_name, .. }) if entry_name == "inner/page.jpg")

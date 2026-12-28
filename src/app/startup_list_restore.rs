@@ -1471,12 +1471,18 @@ mod origin1345_tests {
         for result in 0..3 {
             let mut app = setup_app_for_test();
             app.book_composition_service = None;
-            app.zip_nav = Some(crate::zip_tree::ZipNavState::new(tree(&["page.jpg"])));
+            app.zip_nav = Some(crate::zip_tree::ZipNavState::new(tree(&[
+                "first.jpg",
+                "page.jpg",
+            ])));
             app.items = if result == 0 {
-                vec![GridItem::ZipImage {
-                    zip_path: "C:/source.zip".into(),
-                    entry_name: "page.jpg".into(),
-                }]
+                ["first.jpg", "page.jpg"]
+                    .into_iter()
+                    .map(|entry_name| GridItem::ZipImage {
+                        zip_path: "C:/source.zip".into(),
+                        entry_name: entry_name.into(),
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -1502,7 +1508,7 @@ mod origin1345_tests {
             })
             .drop_without_applying_deltas();
             match result {
-                0 => assert_eq!(app.selected, Some(0)),
+                0 => assert_eq!(app.selected, Some(1)),
                 1 => assert!(app.fs_feedback_toast.is_some()),
                 _ => assert!(app.origin_missing_prompt.is_some()),
             }

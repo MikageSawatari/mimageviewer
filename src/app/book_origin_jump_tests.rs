@@ -188,6 +188,10 @@ fn origin1345_archive_continuation_carries_page_target_into_classified_open() {
     let file = std::fs::File::create(&archive).unwrap();
     let mut writer = zip::ZipWriter::new(file);
     writer
+        .start_file("chapter/0001.png", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut writer, b"first-page-fixture").unwrap();
+    writer
         .start_file("chapter/page.png", zip::write::SimpleFileOptions::default())
         .unwrap();
     std::io::Write::write_all(&mut writer, b"fixture").unwrap();
@@ -228,6 +232,7 @@ fn origin1345_archive_continuation_carries_page_target_into_classified_open() {
     }
     app.finish_page_identity_preparation_for_test();
     app.poll_origin_page_landing(&ctx);
+    assert_eq!(app.selected, Some(1));
     assert!(
         matches!(app.selected.and_then(|index| app.items.get(index)),
         Some(GridItem::ZipImage { entry_name, .. }) if entry_name == "chapter/page.png")
