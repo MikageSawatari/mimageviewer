@@ -6406,6 +6406,17 @@ fn receive_native_visible_frames(
     false
 }
 
+/// Whether the decoder had already made a frame that is still in the future when the current one
+/// was selected. Call it right after `select_native_frame_candidate`: the present that follows
+/// waits for the display, and a frame that arrives during that wait may already be late.
+#[cfg(windows)]
+fn native_decoder_is_ahead(source: &PresenterSourceState) -> bool {
+    // Selection takes every due frame, so what stays queued is in the future. Frames left in the
+    // channel by the queue cap do not count: their time is unknown, and trusting them would let
+    // the clock run away from a decoder that is behind.
+    !source.queue.is_empty()
+}
+
 #[cfg(windows)]
 fn select_native_frame_candidate(
     source: &mut PresenterSourceState,
@@ -6669,7 +6680,13 @@ mod native_initial_startup_tests {
             if newer_seek {
                 source.clock.request_seek(20.0);
             }
-            publish_native_frame_readiness(&mut source, serial, 8.0, &AtomicBool::new(false));
+            publish_native_frame_readiness(
+                &mut source,
+                serial,
+                8.0,
+                false,
+                &AtomicBool::new(false),
+            );
             assert_eq!(source.clock.is_seeking(), newer_seek);
             assert_eq!(
                 source.clock.now_secs(),
@@ -6694,11 +6711,11 @@ mod native_initial_startup_tests {
         source.clock.set_playing(true);
         source.clock.set_fallback_anchor(10.0);
         source.first_frame_event_last_epoch = Some(serial);
-        publish_native_frame_readiness(&mut source, serial, 9.8, &AtomicBool::new(true));
+        publish_native_frame_readiness(&mut source, serial, 9.8, false, &AtomicBool::new(true));
         assert_eq!(source.clock.anchor_pts_for_test(), 9.8);
         source.clock.request_seek(20.0);
         let serial = source.clock.current_seek_serial();
-        publish_native_frame_readiness(&mut source, serial, 8.0, &AtomicBool::new(true));
+        publish_native_frame_readiness(&mut source, serial, 8.0, false, &AtomicBool::new(true));
         assert!(source.clock.is_seeking());
     }
 
@@ -6713,7 +6730,7 @@ mod native_initial_startup_tests {
             }
             source.clock.set_playing(true);
             let first = AtomicBool::new(false);
-            publish_native_frame_readiness(&mut source, 0, 2.0, &first);
+            publish_native_frame_readiness(&mut source, 0, 2.0, false, &first);
             assert!((source.clock.now_secs() - 2.0).abs() < 0.05);
             assert!(matches!(
                 events.try_recv(),
@@ -6725,21 +6742,61 @@ mod native_initial_startup_tests {
             let before = source.clock.now_secs();
             for _ in 0..500 {
                 let pts = source.clock.now_secs() + 0.3;
-                publish_native_frame_readiness(&mut source, 0, pts, &first);
+                publish_native_frame_readiness(&mut source, 0, pts, false, &first);
             }
             assert!(
                 (source.clock.now_secs() - before - start.elapsed().as_secs_f64()).abs() < 0.01
             );
             // Late frames still reset the wall anchor, as in released playback.
             let late = source.clock.now_secs() - 0.2;
-            publish_native_frame_readiness(&mut source, 0, late, &first);
+            publish_native_frame_readiness(&mut source, 0, late, false, &first);
             assert!((source.clock.now_secs() - late).abs() < 0.05);
             source.clock.notify_audio_active();
             let before = source.clock.now_secs();
             // A late frame would reset a silent clock, so this distinguishes the audio gate.
-            publish_native_frame_readiness(&mut source, 0, before - 0.2, &first);
+            publish_native_frame_readiness(&mut source, 0, before - 0.2, false, &first);
             assert!((source.clock.now_secs() - before).abs() < 0.05);
         }
+    }
+
+    /// §1.1362: sends `frames` through the production receive / select / publish steps of a silent
+    /// video playing at 5.0, and returns the frame shown and the clock anchor after it.
+    #[cfg(windows)]
+    fn silent_anchor_after_present(frames: &[f64]) -> (f64, f64) {
+        let (mut source, tx, _events) = source_fixture();
+        source.clock.set_playing(true);
+        source.clock.set_fallback_anchor(5.0);
+        source.first_frame_event_last_epoch = Some(0);
+        for pts in frames {
+            tx.send(frame(0, *pts)).unwrap();
+        }
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        receive_native_visible_frames(&mut source, &mut timeline);
+        let (shown, _, _) = select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        let ahead = native_decoder_is_ahead(&source);
+        let shown = shown.unwrap().pts_secs;
+        publish_native_frame_readiness(&mut source, 0, shown, ahead, &AtomicBool::new(true));
+        (shown, source.clock.anchor_pts_for_test())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn silent_speed_1362_waiting_for_the_display_does_not_pull_the_clock_back() {
+        assert_eq!(silent_anchor_after_present(&[4.7, 4.8, 60.0]), (4.8, 5.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn silent_speed_1362_slow_decoder_still_pulls_the_clock_back() {
+        assert_eq!(silent_anchor_after_present(&[4.8]), (4.8, 4.8));
+        assert_eq!(silent_anchor_after_present(&[4.7, 4.8]), (4.8, 4.8));
+        // The queue cap leaves late frames in the channel. They are not a lead.
+        let late: Vec<f64> = (0..MAX_NATIVE_SOURCE_QUEUE + 2)
+            .map(|index| 4.8 + index as f64 * 0.01)
+            .collect();
+        let shown = late[MAX_NATIVE_SOURCE_QUEUE - 1];
+        assert_eq!(silent_anchor_after_present(&late), (shown, shown));
     }
 
     #[cfg(windows)]
@@ -6755,19 +6812,19 @@ mod native_initial_startup_tests {
         source.engine_event_tx = EngineEventSender::new(tx, Arc::new(VideoUiWake::default()));
         source.clock.set_playing(true);
         let first = AtomicBool::new(false);
-        publish_native_frame_readiness(&mut source, 0, 2.0, &first);
+        publish_native_frame_readiness(&mut source, 0, 2.0, false, &first);
         assert!(source.pending_first_frame_event.is_some());
         for _ in 0..100 {
-            publish_native_frame_readiness(&mut source, 0, 2.5, &first);
+            publish_native_frame_readiness(&mut source, 0, 2.5, false, &first);
         }
         assert!(source.clock.now_secs() < 2.1);
         rx.try_recv().unwrap();
-        publish_native_frame_readiness(&mut source, 0, 2.5, &first);
+        publish_native_frame_readiness(&mut source, 0, 2.5, false, &first);
         assert!(rx.try_recv().is_ok());
         assert!(source.clock.now_secs() < 2.1);
         source.clock.request_seek(10.0);
         let serial = source.clock.current_seek_serial();
-        publish_native_frame_readiness(&mut source, serial, 10.5, &first);
+        publish_native_frame_readiness(&mut source, serial, 10.5, false, &first);
         assert!(!source.clock.is_seeking());
         assert!((source.clock.now_secs() - 10.5).abs() < 0.05);
     }
@@ -6982,6 +7039,7 @@ mod native_initial_startup_tests {
             outcome,
             Instant::now(),
             drops,
+            false,
             source.source_epoch,
             frame.seek_serial,
         );
@@ -7453,6 +7511,7 @@ fn publish_native_frame_readiness(
     source: &mut PresenterSourceState,
     serial: u64,
     pts: f64,
+    decoder_ahead: bool,
     first_presented_out: &AtomicBool,
 ) -> bool {
     source
@@ -7486,6 +7545,7 @@ fn publish_native_frame_readiness(
         now_for_clear,
         source.clock.is_seeking(),
         first_of_serial,
+        decoder_ahead,
     ) && !frame_step_active
         && !source.clock.is_audio_active()
     {
@@ -7918,6 +7978,7 @@ struct NativePresentCompletion {
     started: std::time::Instant,
     total_ms: f64,
     late_drop_delta: u32,
+    decoder_ahead: bool,
 }
 
 #[cfg(windows)]
@@ -7926,6 +7987,7 @@ impl NativePresentCompletion {
         outcome: native_presenter::NativePresentOutcome,
         started: std::time::Instant,
         late_drop_delta: u32,
+        decoder_ahead: bool,
         source_epoch: u64,
         seek_serial: u64,
     ) -> Self {
@@ -7938,6 +8000,7 @@ impl NativePresentCompletion {
             started,
             total_ms: started.elapsed().as_secs_f64() * 1000.0,
             late_drop_delta,
+            decoder_ahead,
         }
     }
 
@@ -7970,6 +8033,7 @@ impl NativePresentCompletion {
             started: present_t0,
             total_ms,
             late_drop_delta,
+            decoder_ahead,
         } = self;
         // A completed hidden submission may have been superseded while the
         // pump showed/published the window. No readiness, clock or diagnostic
@@ -8109,7 +8173,7 @@ impl NativePresentCompletion {
             *last_summary_log = Instant::now();
         }
         let first_present_for_source =
-            publish_native_frame_readiness(source, serial, pts, first_presented_out);
+            publish_native_frame_readiness(source, serial, pts, decoder_ahead, first_presented_out);
         // Keep the deferred-navigation preview covering the old source until
         // the first frame from the new source has actually reached the
         // presenter and has had a short compositor window to latch.
@@ -8417,6 +8481,7 @@ fn prime_initial_native_frame(
             source.first_frame_event_last_epoch != Some(source.last_seen_serial);
         let (frame, late_drop_delta, _) =
             select_native_frame_candidate(source, false, waiting_for_first_frame, startup_timeline);
+        let decoder_ahead = native_decoder_is_ahead(source);
         let completion = if let Some(frame) = frame {
             startup_timeline.mark(StartupMilestone::FirstPresentCall);
             let started = Instant::now();
@@ -8426,6 +8491,7 @@ fn prime_initial_native_frame(
                         outcome,
                         started,
                         late_drop_delta,
+                        decoder_ahead,
                         source.source_epoch,
                         frame.seek_serial,
                     );
@@ -11578,6 +11644,7 @@ fn run_native_video_output(
                 waiting_for_first_frame,
                 &mut startup_timeline,
             );
+            let decoder_ahead = native_decoder_is_ahead(&source);
 
             // A decoded frame naturally applies a settled resize through present().
             // Otherwise, re-present the one typed Visible frame exactly once.
@@ -11633,10 +11700,12 @@ fn run_native_video_output(
                     // FirstFrameReady / seek override clear) は続ける。でないと音声モード中に
                     // seek すると engine が映像 FirstFrameReady 待ちで Buffering 固着する。
                     // 通常 present / 初回公開と同じ transport 通知 helper を使う。
+                    // The hidden path takes every delivered frame, so none is left ahead.
                     let first_hidden_present_for_source = publish_native_frame_readiness(
                         &mut source,
                         serial,
                         pts,
+                        false,
                         &first_presented_out,
                     );
                     // Inc 7 (音声モード連続再生 EOF): source-swap 直後は navigation preview
@@ -11678,6 +11747,7 @@ fn run_native_video_output(
                             outcome,
                             present_t0,
                             late_drop_delta,
+                            decoder_ahead,
                             source.source_epoch,
                             serial,
                         );
@@ -13196,6 +13266,7 @@ impl VideoPlayer {
         serial: u64,
         pts: f64,
         first_of_serial: bool,
+        decoder_ahead: bool,
         wait_audio_event: &str,
         skip_clear_event: &str,
     ) {
@@ -13235,6 +13306,7 @@ impl VideoPlayer {
                 now_for_clear,
                 self.clock.is_seeking(),
                 first_of_serial,
+                decoder_ahead,
             ) {
                 self.clock.set_fallback_anchor(pts);
                 self.clock.clear_seek_target_override(serial);
@@ -16849,6 +16921,8 @@ impl VideoPlayer {
             next_due = Some(std::time::Duration::from_secs_f64(until));
             break;
         }
+        // Same rule as `native_decoder_is_ahead`: what the selection above left is in the future.
+        let decoder_ahead = !self.future_frames.is_empty();
 
         // Only the presentation fallback consumes this receiver here. RemoteHeadless
         // owns the real receiver on its worker; our empty dummy cannot prove its tail.
@@ -16979,6 +17053,7 @@ impl VideoPlayer {
                         serial,
                         pts,
                         first_of_serial,
+                        decoder_ahead,
                         "seek_override_wait_audio_gpu",
                         "seek_override_skip_clear_gpu",
                     );
@@ -17004,6 +17079,7 @@ impl VideoPlayer {
                         frame.seek_serial,
                         frame.pts_secs,
                         first_of_serial,
+                        decoder_ahead,
                         "seek_override_wait_audio_cpu",
                         "seek_override_skip_clear_cpu",
                     );
@@ -17398,7 +17474,7 @@ mod tests {
             player
                 .frame_step_active
                 .store(active, super::Ordering::Release);
-            player.update_egui_frame_clock(serial, pts, true, wait, skip);
+            player.update_egui_frame_clock(serial, pts, true, false, wait, skip);
             assert!(!player.clock.is_seeking());
             assert_eq!(player.position(), 10.0);
             assert!(!player.clock.is_pending_frame_step(serial));
@@ -17453,10 +17529,17 @@ mod tests {
         player.clock.request_frame_step_seek(0.0, 10.0, -1);
         let old = player.current_seek_serial();
         player.clock.request_seek(20.0);
-        player.update_egui_frame_clock(old, 8.0, true, "wait", "skip");
+        player.update_egui_frame_clock(old, 8.0, true, false, "wait", "skip");
         assert!(player.clock.is_seeking());
         assert_eq!(player.position(), 20.0);
-        player.update_egui_frame_clock(player.current_seek_serial(), 8.0, true, "wait", "skip");
+        player.update_egui_frame_clock(
+            player.current_seek_serial(),
+            8.0,
+            true,
+            false,
+            "wait",
+            "skip",
+        );
         assert!(player.clock.is_seeking());
         player
             .clock
@@ -17474,7 +17557,7 @@ mod tests {
         player.clock.mark_audio_lane_lost();
         player.clock.set_playing(true);
         player.clock.set_fallback_anchor(10.0);
-        player.update_egui_frame_clock(serial, 9.8, false, "wait", "skip");
+        player.update_egui_frame_clock(serial, 9.8, false, false, "wait", "skip");
         assert_eq!(player.clock.anchor_pts_for_test(), 9.8);
     }
 
@@ -23554,6 +23637,25 @@ mod tests {
             let expected = if audio_active { 5.0 } else { 4.8 };
             assert!((player.clock.now_secs() - expected).abs() < 0.05);
         }
+    }
+
+    /// §1.1362: a late frame means a slow display, not a slow decoder, while the next one waits.
+    #[test]
+    fn silent_speed_1362_tick_keeps_the_clock_while_the_decoder_is_ahead() {
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test("late.mp4".into());
+        #[cfg(windows)]
+        {
+            player.native_output = None;
+        }
+        player.clock.set_playing(true);
+        player.clock.mark_audio_inactive();
+        player.clock.set_fallback_anchor(5.0);
+        player.first_frame_event_last_epoch = Some(0);
+        player.future_frames.push_back(test_video_frame(0, 4.8));
+        player.future_frames.push_back(test_video_frame(0, 60.0));
+        player.tick(&egui::Context::default());
+        assert_eq!(player.future_frames.len(), 1);
+        assert_eq!(player.clock.anchor_pts_for_test(), 5.0);
     }
 
     #[cfg(windows)]

@@ -1517,6 +1517,45 @@ fn spent_press_1335_right_drag_cancel_then_double_then_unpaired_press() {
     }
 }
 
+/// §1.1361: feeds the App the button events that the real presenter HWND publishes when the left
+/// button cancels a right drag. The HWND used to add a synthetic right release in the middle, so
+/// the physical one opened the context menu.
+#[test]
+fn capture_retake_1361_canceled_right_drag_release_opens_no_menu() {
+    use crate::ring_shortcut::{RightDragMode, ViewerShortRightClickAction};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    };
+    let _input = crate::key_input::lock_test_input();
+    let events =
+        crate::video::native_window::browser_key_echo_tests::presenter_button_events_for_test(&[
+            (WM_RBUTTONDOWN, 0),
+            (WM_LBUTTONDOWN, 0),
+            (WM_LBUTTONUP, 0),
+            (WM_RBUTTONUP, 0),
+        ]);
+    for mode in [RightDragMode::RingShortcut, RightDragMode::MouseGesture] {
+        for playing in [false, true] {
+            let (mut app, ctx, _probe) = mirror_fixture(playing);
+            app.settings.video_click_toggles_playback = true;
+            app.settings.ring_shortcuts.right_drag_video = Some(mode.clone());
+            app.settings.ring_shortcuts.short_right_click_video =
+                ViewerShortRightClickAction::ContextMenu;
+            for event in &events {
+                app.handle_native_video_mouse_button(&ctx, 0, *event);
+            }
+            assert!(app.fs_context_menu_idx.is_none());
+            assert!(app.mouse_ring_flick.is_none());
+            assert!(app.mouse_gesture.is_none());
+            assert_eq!(
+                app.native_video_secondary_press_start,
+                NativeVideoSecondaryPress::Idle
+            );
+            assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
+        }
+    }
+}
+
 #[test]
 fn spent_press_1335_older_press_preserves_menu_interval_until_dismissal_and_double() {
     let _input = crate::key_input::lock_test_input();

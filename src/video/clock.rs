@@ -359,14 +359,23 @@ pub(super) fn with_audio_output_wall_for_test<T>(wall: Instant, body: impl FnOnc
     body()
 }
 
+/// 音声の無い再生で、表示したフレームの時刻へ時計を合わせ直してよいか。
+///
+/// `decoder_ahead` は、そのフレームを選んだ時点で次のフレームがもう届いていたか。届いているなら
+/// デコードは間に合っており、表示が時計より遅れたのは画面の更新を待った分なので、時計を戻さない
+/// (§1.1362: 毎回戻すと、画面の更新回数より速く再生できない)。届いていなければデコードが
+/// 間に合っていないので、遅れに合わせて時計を戻す (§1.1114 から残している動き)。
 pub(crate) fn fallback_anchor_allowed(
     pts: f64,
     now: f64,
     seeking: bool,
     first_of_serial: bool,
+    decoder_ahead: bool,
 ) -> bool {
     pts_clears_seek_override(pts, now)
-        && (seeking || first_of_serial || pts <= now + DISPLAY_LEAD_TOLERANCE_SECS)
+        && (seeking
+            || first_of_serial
+            || (!decoder_ahead && pts <= now + DISPLAY_LEAD_TOLERANCE_SECS))
 }
 
 /// `clear_seek_target_override` の 4 通りの結果を 1 つの perf event で記録するヘルパ。
@@ -1694,11 +1703,13 @@ mod tests {
                     (9.25, true, true),
                     (9.249, true, false),
                 ] {
-                    assert_eq!(
-                        fallback_anchor_allowed(pts, 10.0, seeking, first),
-                        eligible && (seeking || first || near),
-                        "pts={pts}, seeking={seeking}, first={first}"
-                    );
+                    for ahead in [false, true] {
+                        assert_eq!(
+                            fallback_anchor_allowed(pts, 10.0, seeking, first, ahead),
+                            eligible && (seeking || first || (near && !ahead)),
+                            "pts={pts}, seeking={seeking}, first={first}, ahead={ahead}"
+                        );
+                    }
                 }
             }
         }

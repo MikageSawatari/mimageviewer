@@ -62,7 +62,7 @@ const SITES: &[Site] = &[
     Site { file: "src/ui_dialogs/editing_addon.rs", function: "editing_addon_window", count: 1, cases: &["editing_addon_install"], reason: "" },
     Site { file: "src/ui_dialogs/epub_batch_convert.rs", function: "show_epub_batch_convert_dialog", count: 1, cases: &["epub_batch_convert"], reason: "" },
     Site { file: "src/ui_dialogs/epub_convert.rs", function: "show_epub_convert_dialog", count: 1, cases: &["epub_convert"], reason: "" },
-    Site { file: "src/ui_dialogs/export_batch.rs", function: "draw_batch_window", count: 1, cases: &["export_batch", "export_batch_file_time", "export_batch_watermark_modes", "export_batch_watermark_text", "export_batch_watermark_image"], reason: "" },
+    Site { file: "src/ui_dialogs/export_batch.rs", function: "draw_batch_window", count: 1, cases: &["export_batch", "export_batch_file_time", "export_batch_watermark_modes", "export_batch_watermark_text", "export_batch_watermark_image", "export_batch_destination"], reason: "" },
     Site { file: "src/ui_dialogs/export_batch.rs", function: "draw_progress_window", count: 1, cases: &["export_pending"], reason: "" },
     Site { file: "src/ui_dialogs/fav_add.rs", function: "show_fav_add_dialog_window", count: 1, cases: &["fav_add"], reason: "" },
     Site { file: "src/ui_dialogs/favorites_editor.rs", function: "show_favorites_editor_dialog", count: 2, cases: &["favorites_editor", "favorite_delete_confirm"], reason: "" },
