@@ -167,7 +167,7 @@ impl SupervisorControl {
 pub struct SupervisorHandle {
     control: SupervisorControl,
     thread: Option<JoinHandle<()>>,
-    finished_rx: std::sync::mpsc::Receiver<()>,
+    finished_rx: crossbeam_channel::Receiver<()>,
     #[cfg(test)]
     fixture_owner: Option<crate::file_list_runtime::Owner>,
 }
@@ -187,11 +187,17 @@ impl SupervisorHandle {
         drop(self);
     }
 
-    /// Worker-side reconfiguration waits here after signal_stop.
-    pub fn join(mut self) {
-        self.signal_stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+    pub(crate) fn join_or_shutdown(
+        mut self,
+        shutdown: &crossbeam_channel::Receiver<()>,
+    ) -> Result<(), Self> {
+        let finished = self.finished_rx.clone();
+        crossbeam_channel::select_biased! {
+            recv(shutdown) -> _ => Err(self),
+            recv(finished) -> _ => {
+                if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+                Ok(())
+            }
         }
     }
 
@@ -207,13 +213,13 @@ impl SupervisorHandle {
 
 fn join_thread_until<T>(
     thread: JoinHandle<T>,
-    finished_rx: &std::sync::mpsc::Receiver<()>,
+    finished_rx: &crossbeam_channel::Receiver<()>,
     deadline: Instant,
 ) -> Option<std::thread::Result<T>> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     match finished_rx.recv_timeout(remaining) {
-        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some(thread.join()),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => Some(thread.join()),
+        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
             drop(thread);
             None
         }
@@ -272,7 +278,7 @@ pub(crate) fn spawn_connected(
     let stats = Arc::new(Mutex::new(SupervisorStats::default()));
     let progress = ProgressReporter::new();
     let (feed_tx, feed_rx) = crossbeam_channel::unbounded();
-    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let (finished_tx, finished_rx) = crossbeam_channel::unbounded();
     #[cfg(test)]
     let test_request = {
         let request = request.clone();
@@ -1387,7 +1393,7 @@ mod tests {
     #[test]
     fn bounded_join_detaches_when_deadline_is_exhausted() {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = crossbeam_channel::unbounded();
         let worker = std::thread::spawn(move || {
             release_rx.recv().unwrap();
             finished_tx.send(()).unwrap();

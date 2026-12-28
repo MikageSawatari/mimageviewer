@@ -25,3 +25,59 @@ pub(crate) fn count(root: &Path) -> usize {
         .map(|(_, n)| n)
         .sum()
 }
+type BeforeReconcile = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+fn reconcile_hooks() -> &'static Mutex<HashMap<String, BeforeReconcile>> {
+    static HOOKS: OnceLock<Mutex<HashMap<String, BeforeReconcile>>> = OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+pub(crate) fn set_before_reconcile_hook(root: &Path, hook: BeforeReconcile) {
+    reconcile_hooks()
+        .lock()
+        .unwrap()
+        .insert(crate::metadata_ownership::root_key(root), hook);
+}
+pub(crate) fn clear_before_reconcile_hook(root: &Path) {
+    reconcile_hooks()
+        .lock()
+        .unwrap()
+        .remove(&crate::metadata_ownership::root_key(root));
+}
+pub(crate) fn before_reconcile(path: &Path) {
+    let key = crate::metadata_ownership::root_key(path);
+    let hooks: Vec<_> = reconcile_hooks()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(root, _)| crate::metadata_ownership::contains(root, &key))
+        .map(|(_, hook)| hook.clone())
+        .collect();
+    for hook in hooks {
+        hook(path);
+    }
+}
+fn change_hooks() -> &'static Mutex<HashMap<String, BeforeReconcile>> {
+    static HOOKS: OnceLock<Mutex<HashMap<String, BeforeReconcile>>> = OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+pub(crate) fn set_before_change_hook(path: &Path, hook: BeforeReconcile) {
+    change_hooks()
+        .lock()
+        .unwrap()
+        .insert(crate::metadata_ownership::root_key(path), hook);
+}
+pub(crate) fn clear_before_change_hook(path: &Path) {
+    change_hooks()
+        .lock()
+        .unwrap()
+        .remove(&crate::metadata_ownership::root_key(path));
+}
+pub(crate) fn before_change(path: &Path) {
+    let hook = change_hooks()
+        .lock()
+        .unwrap()
+        .get(&crate::metadata_ownership::root_key(path))
+        .cloned();
+    if let Some(hook) = hook {
+        hook(path);
+    }
+}

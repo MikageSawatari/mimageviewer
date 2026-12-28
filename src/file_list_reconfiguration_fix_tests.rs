@@ -57,30 +57,14 @@ fn shutdown_before_configuration_reflection(mode: u8) {
     let (release, resumed) = crossbeam_channel::bounded(0);
     let phase_to_block = match mode {
         1 => "applied",
-        2 => "awaiting_reconfigure",
+        2 => "joining",
         _ => "joined",
     };
-    let (release_read, resume_read) = crossbeam_channel::bounded(0);
-    let (in_read, read_entered) = mpsc::channel();
-    if mode == 2 {
-        let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        crate::search_walker::set_read_dir_hook(
-            &outer.path,
-            Arc::new(move |_| {
-                if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    in_read.send(()).unwrap();
-                    resume_read.recv().unwrap();
-                }
-            }),
-        );
-        runtime.shared.state.lock().unwrap().place_router.request(
-            crate::file_list_supervisor::Command::Walk(outer.path.clone()),
-        );
-        read_entered.recv_timeout(Duration::from_secs(60)).unwrap();
-    }
+    let hold_once = Arc::new(std::sync::atomic::AtomicBool::new(true));
     *runtime.shared.gate.lock().unwrap() =
         Some(Arc::new(move |_: &Configuration, phase: &'static str| {
-            if phase == phase_to_block {
+            if phase == phase_to_block && hold_once.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
                 entered.send(()).unwrap();
                 resumed.recv().unwrap();
             }
@@ -113,9 +97,6 @@ fn shutdown_before_configuration_reflection(mode: u8) {
     }
     runtime.signal_shutdown();
     release.send(()).unwrap();
-    if mode == 2 {
-        release_read.send(()).unwrap();
-    }
     runtime.shutdown();
     crate::search_walker::clear_read_dir_hook(&outer.path);
     assert!(list_mark(t.path(), &outer.path).is_none());
@@ -164,7 +145,7 @@ fn shutdown_with_pending_reconfiguration_invalidates_only_taken_over_place() {
 }
 
 #[test]
-fn shutdown_while_waiting_for_reconfiguration_reply_invalidates_taken_over_place() {
+fn shutdown_while_joining_changed_group_invalidates_taken_over_place() {
     shutdown_before_configuration_reflection(2);
 }
 #[test]
@@ -199,7 +180,7 @@ fn changed_watch_root_forces_one_inventory_walk_even_when_startup_scan_is_skippe
 }
 
 #[test]
-fn internal_inner_worker_starts_only_after_outer_reconfiguration_reply() {
+fn internal_inner_worker_starts_only_after_outer_group_has_joined() {
     let t = tempfile::tempdir().unwrap();
     let outer = favorite(401, t.path().join("photos"), true);
     let inner = favorite(402, outer.path.join("._work/inner"), true);
@@ -229,11 +210,12 @@ fn internal_inner_worker_starts_only_after_outer_reconfiguration_reply() {
         Runtime::start(stores.clone(), Configuration::new(&[outer.clone()], vec![])).unwrap();
     reading.recv_timeout(Duration::from_secs(60)).unwrap();
     let (sent, waiting) = mpsc::channel();
-    *runtime.shared.gate.lock().unwrap() = Some(Arc::new(move |_: &Configuration, phase| {
-        if phase == "awaiting_reconfigure" {
-            sent.send(()).unwrap();
-        }
-    }));
+    *runtime.shared.gate.lock().unwrap() =
+        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "joining" {
+                sent.send(()).unwrap();
+            }
+        }));
     runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
     waiting.recv_timeout(Duration::from_secs(60)).unwrap();
     let workers = runtime
@@ -254,14 +236,13 @@ fn internal_inner_worker_starts_only_after_outer_reconfiguration_reply() {
             .count(),
         1
     );
-    // The blocked outer folder finishes before replacement; its valid inventory
-    // needs no second walk when the separately registered internal child is cut out.
+    // The cancelled scan is not transferred; the new worker completes one walk.
     assert_eq!(
         observed
             .iter()
             .filter(|p| **p == root_key(&outer.path))
             .count(),
-        1
+        2
     );
     assert!(reconfiguration_list_has(
         t.path(),
@@ -285,28 +266,16 @@ fn consecutive_inventory_then_watch_disable_remove_rows_and_marks() {
     )
     .unwrap();
     reconfiguration_complete(&runtime, t.path(), &[&inner.path]);
-    let (entered, reading) = mpsc::channel();
     let (release, resumed) = crossbeam_channel::bounded(0);
-    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::search_walker::set_read_dir_hook(
-        &inner.path,
-        Arc::new(move |_| {
-            if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                entered.send(()).unwrap();
+    let (sent, waiting) = mpsc::channel();
+    let hold_once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    *runtime.shared.gate.lock().unwrap() =
+        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "joining" && hold_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                sent.send(()).unwrap();
                 resumed.recv().unwrap();
             }
-        }),
-    );
-    runtime.shared.state.lock().unwrap().place_router.request(
-        crate::file_list_supervisor::Command::Walk(inner.path.clone()),
-    );
-    reading.recv_timeout(Duration::from_secs(60)).unwrap();
-    let (sent, waiting) = mpsc::channel();
-    *runtime.shared.gate.lock().unwrap() = Some(Arc::new(move |_: &Configuration, phase| {
-        if phase == "awaiting_reconfigure" {
-            sent.send(()).unwrap();
-        }
-    }));
+        }));
     inner.auto_index_metadata = false;
     runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
     waiting.recv_timeout(Duration::from_secs(60)).unwrap();

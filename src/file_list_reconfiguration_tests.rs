@@ -103,11 +103,13 @@ fn reconfigure_nested_add_walks_only_added_root_and_remove_reads_nothing() {
     assert!(reconfiguration_list_has(t.path(), &inside));
     let final_workers = router.workers_for_test();
     for path in [&outer.path, &other.path] {
-        assert!(Arc::ptr_eq(
-            &original_workers[&root_key(path)],
-            &final_workers[&root_key(path)]
-        ));
-        assert!(!original_workers[&root_key(path)].load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            Arc::ptr_eq(
+                &original_workers[&root_key(path)],
+                &final_workers[&root_key(path)]
+            ),
+            path == &other.path
+        );
     }
     runtime.shutdown();
 }
@@ -147,7 +149,7 @@ fn reconfigure_same_root_metadata_owner_switch_reuses_inventory_without_walking(
 }
 
 #[test]
-fn reconfigure_explicit_inner_below_internal_name_starts_only_its_new_place() {
+fn reconfigure_explicit_inner_below_internal_name_walks_only_its_new_place() {
     let t = tempfile::tempdir().unwrap();
     let outer = favorite(306, t.path().join("photos"), true);
     let inner = favorite(307, outer.path.join("._work").join("inner"), true);
@@ -166,7 +168,7 @@ fn reconfigure_explicit_inner_below_internal_name_starts_only_its_new_place() {
     reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
     assert_eq!(reads.take(), vec![root_key(&inner.path)]);
     let new_workers = router.workers_for_test();
-    assert!(Arc::ptr_eq(
+    assert!(!Arc::ptr_eq(
         &old_workers[&root_key(&outer.path)],
         &new_workers[&root_key(&outer.path)]
     ));
@@ -233,7 +235,7 @@ fn reconfigure_inner_across_link_boundary_reads_its_place_once_and_reuses_outer_
             root_key(&inner.path)
         ]
     );
-    assert!(Arc::ptr_eq(
+    assert!(!Arc::ptr_eq(
         &original,
         &router.workers_for_test()[&root_key(&outer.path)]
     ));
@@ -347,12 +349,13 @@ fn reconfigure_changes_during_index_gap_survive_in_inventory_and_new_feed() {
     let (release, resumed) = crossbeam_channel::bounded(0);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let hook_armed = armed.clone();
-    let hook = Arc::new(move |_: &Configuration, phase| {
-        if phase == "joined" && hook_armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            entered.send(()).unwrap();
-            resumed.recv().unwrap();
-        }
-    });
+    let hook: Arc<dyn Fn(&Configuration, &'static str) + Send + Sync> =
+        Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "joined" && hook_armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                entered.send(()).unwrap();
+                resumed.recv().unwrap();
+            }
+        });
     let mut runtime = Runtime::start_inner(
         stores.clone(),
         Configuration::new(&[outer.clone()], vec![]),
@@ -366,18 +369,27 @@ fn reconfigure_changes_during_index_gap_survive_in_inventory_and_new_feed() {
     std::fs::remove_file(&deleted).unwrap();
     std::fs::rename(&before, &after).unwrap();
     reconfiguration_png(&added);
-    let router = runtime.shared.state.lock().unwrap().place_router.clone();
-    for path in [&deleted, &before, &after, &added] {
-        router.request(crate::file_list_supervisor::Command::Recheck(path.clone()));
-    }
-    reconfiguration_wait("continuing worker stopped during index gap", || {
+    // The OS watcher continues while there is no place worker. Its queued
+    // notifications belong to the successor; Recheck commands are discarded.
+    release.send(()).unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    reconfiguration_wait("handed-over notifications were not reflected", || {
         !reconfiguration_list_has(t.path(), &deleted)
             && !reconfiguration_list_has(t.path(), &before)
             && reconfiguration_list_has(t.path(), &after)
             && reconfiguration_list_has(t.path(), &added)
     });
-    release.send(()).unwrap();
-    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    reconfiguration_wait(
+        "replacement feed did not consume handed-over changes",
+        || {
+            [&deleted, &before]
+                .iter()
+                .all(|p| stores.meta.get(&root_key(p)).unwrap().is_none())
+                && [&after, &added]
+                    .iter()
+                    .all(|p| stores.meta.get(&root_key(p)).unwrap().is_some())
+        },
+    );
     for path in [&deleted, &before] {
         assert!(stores.meta.get(&root_key(path)).unwrap().is_none());
     }
@@ -424,11 +436,12 @@ fn reconfigure_three_times_mid_scan_finishes_the_final_plan() {
     reached.recv_timeout(Duration::from_secs(60)).unwrap();
     reads.take();
     let (sent, waiting) = mpsc::channel();
-    *runtime.shared.gate.lock().unwrap() = Some(Arc::new(move |_: &Configuration, phase| {
-        if phase == "awaiting_reconfigure" {
-            sent.send(()).unwrap();
-        }
-    }));
+    *runtime.shared.gate.lock().unwrap() =
+        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "joining" {
+                sent.send(()).unwrap();
+            }
+        }));
     for (round, favorites) in [
         vec![outer.clone(), first.clone()],
         vec![outer.clone(), second.clone()],
@@ -438,21 +451,17 @@ fn reconfigure_three_times_mid_scan_finishes_the_final_plan() {
     .enumerate()
     {
         runtime.submit(Configuration::new(&favorites, vec![]));
-        waiting.recv_timeout(Duration::from_secs(60)).unwrap();
-        if round == 2 {
-            blocked.store(false, std::sync::atomic::Ordering::SeqCst);
-        }
-        release.send(()).unwrap();
-        settled(&runtime);
-        if round < 2 {
-            reached.recv_timeout(Duration::from_secs(60)).unwrap();
+        if round == 0 {
+            waiting.recv_timeout(Duration::from_secs(60)).unwrap();
         }
     }
+    blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+    release.send(()).unwrap();
     reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
-    // Earlier plans may read a folder before the following command arrives;
-    // none may keep the final configuration waiting or lose its completion mark.
+    // Settings received while the old folder is blocked are coalesced before
+    // any replacement starts; only the final plan reads this root again.
     let root_reads = reads.take().into_iter().filter(|p| *p == root).count();
-    assert!((1..=3).contains(&root_reads));
+    assert_eq!(root_reads, 1);
     let view = runtime.shared.state.lock().unwrap();
     for favorite in [&outer, &first, &second] {
         let stats = view.controls[&favorite.id].snapshot_stats();

@@ -2017,9 +2017,18 @@ mod tests {
             "add/change/rename/remove should converge through one or more delta batches"
         );
 
-        // A metadata-only setting change retains the shared place and its Similar
-        // registration. The continuing watch has no gap requiring a repair Full.
-        let calls_before = similar.notifier().watch_calls_for_test(favorite.id);
+        // A metadata-only setting change hands the same OS watch and Similar
+        // registration to the replacement worker, without a gap needing a Full.
+        // Active handover repeats Ready, but never replaces a registration.
+        let lifecycle_calls = || {
+            similar
+                .notifier()
+                .watch_calls_for_test(favorite.id)
+                .into_iter()
+                .filter(|call| *call != "ready")
+                .collect::<Vec<_>>()
+        };
+        let calls_before = lifecycle_calls();
         favorite.auto_index_metadata = true;
         manager.sync_with_favorites(std::slice::from_ref(&favorite));
         wait_until(
@@ -2034,10 +2043,7 @@ mod tests {
                     })
             },
         );
-        assert_eq!(
-            similar.notifier().watch_calls_for_test(favorite.id),
-            calls_before
-        );
+        assert_eq!(lifecycle_calls(), calls_before);
 
         let after_setting = root.join("after-metadata-enabled.png");
         image::RgbImage::from_fn(33, 27, |x, y| {
@@ -2058,10 +2064,7 @@ mod tests {
                         .any(|row| row.item.item_key == similar_key && row.item.width == 33)
             },
         );
-        assert_eq!(
-            similar.notifier().watch_calls_for_test(favorite.id),
-            calls_before
-        );
+        assert_eq!(lifecycle_calls(), calls_before);
         assert_eq!(
             similar.reconcile_job_counts_for_test().0,
             1,

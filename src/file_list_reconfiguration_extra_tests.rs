@@ -146,7 +146,7 @@ fn shutdown_before_first_configuration_is_received_preserves_the_startup_baselin
 }
 
 #[test]
-fn shutdown_wakes_reconfigure_wait_while_read_is_blocked_and_submit_stays_nonblocking() {
+fn shutdown_wakes_group_join_while_read_is_blocked_and_submit_stays_nonblocking() {
     struct ReleaseRead(Option<crossbeam_channel::Sender<()>>);
     impl Drop for ReleaseRead {
         fn drop(&mut self) {
@@ -185,10 +185,10 @@ fn shutdown_wakes_reconfigure_wait_while_read_is_blocked_and_submit_stays_nonblo
     let (cancelled, wait_cancelled) = crossbeam_channel::bounded(1);
     *runtime.shared.gate.lock().unwrap() =
         Some(Arc::new(move |_: &Configuration, phase: &'static str| {
-            if phase == "awaiting_reconfigure" {
+            if phase == "joining" {
                 let _ = waiting.send(());
             }
-            if phase == "reconfigure_wait_cancelled" {
+            if phase == "group_join_cancelled" {
                 let _ = cancelled.send(());
             }
         }));
@@ -225,5 +225,4 @@ fn shutdown_wakes_reconfigure_wait_while_read_is_blocked_and_submit_stays_nonblo
         Some(deadline)
     );
     crate::search_walker::clear_read_dir_hook(&outer.path);
-    assert!(list_mark(t.path(), &outer.path).is_none());
 }

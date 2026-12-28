@@ -250,6 +250,8 @@ impl<'a> ScanSession<'a> {
             self.diag.classification_errors += diag.classification_errors;
             self.diag.metadata_errors += diag.metadata_errors;
             self.diag.depth_limit_hits += diag.depth_limit_hits;
+            #[cfg(test)]
+            crate::file_list_test_probe::before_reconcile(&actual);
             if cancel.load(Ordering::Relaxed) {
                 self.fail_unreported_origins();
                 self.failures += 1;

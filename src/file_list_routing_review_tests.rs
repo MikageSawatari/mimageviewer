@@ -27,7 +27,6 @@ fn inner_owner_finishes_once_without_waiting_for_or_inheriting_outer_failure() {
         similar: vec![],
         registrations: vec![],
         notifier: None,
-        added: vec![],
     };
     let inner_range = OwnedRange {
         root: root_key(&inner),
@@ -112,7 +111,6 @@ fn outer_watch_leaves_the_contents_of_an_independent_inner_place_to_that_place()
             similar: vec![],
             registrations: vec![],
             notifier: None,
-            added: vec![],
         };
         sink.event(PlaceEvent::Change {
             path: inner.join("a.jpg"),
