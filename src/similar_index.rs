@@ -10577,6 +10577,49 @@ mod tests {
     }
 
     #[test]
+    fn current_exclusions_reject_clipped_ancestor_changes_and_overflow_scan_roots() {
+        let (_temp, manager, _db, id) = startup_worker_fixture(false, false);
+        let (root, registration) = {
+            let mut state = manager.scheduler.state.lock().unwrap();
+            let config = state.desired_config.as_mut().unwrap();
+            let root = config.roots[0].path.clone();
+            config.excluded_roots = vec![root.clone()];
+            config.excluded_root_keys = vec![crate::search_index_db::normalize_path(&root)];
+            let watch = &state.watch_by_root[&id];
+            (
+                root,
+                SimilarWatchRegistration {
+                    favorite_id: id,
+                    root_key: watch.root_key.clone(),
+                    registration_generation: watch.registration_generation,
+                },
+            )
+        };
+        for kind in [
+            crate::search_watcher::ChangeKind::Upsert,
+            crate::search_watcher::ChangeKind::Remove,
+        ] {
+            manager.scheduler.request_change_observed(
+                &registration,
+                root.clone(),
+                kind,
+                (kind == crate::search_watcher::ChangeKind::Upsert)
+                    .then_some(ChangedPathObservation::Directory),
+            );
+            assert_eq!(manager.scheduler.state.lock().unwrap().dirty.len(), 0);
+        }
+        // Overflow reserves Full, whose current exclusions must discard the
+        // root before read_dir even though the root has disappeared.
+        std::fs::remove_dir(&root).unwrap();
+        manager.notifier().request_overflow(&registration);
+        Arc::clone(&manager.scheduler).worker_loop();
+        match manager.progress() {
+            IndexProgress::Complete(report) => assert_eq!(report.io_failures, 0),
+            other => panic!("excluded overflow failed: {other:?}"),
+        }
+    }
+
+    #[test]
     fn startup_worker_gated_unavailable_and_manual_merge_force_scanned_full() {
         for change in ["unavailable", "user_check", "manual"] {
             let (_temp, manager, db, id) = startup_worker_fixture(true, true);

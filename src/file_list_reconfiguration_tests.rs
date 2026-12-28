@@ -399,14 +399,15 @@ fn reconfigure_three_times_mid_scan_finishes_the_final_plan() {
     let (release, resumed) = crossbeam_channel::bounded(0);
     let paths = Arc::new(Mutex::new(Vec::new()));
     let observed = paths.clone();
-    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let hook_blocked = blocked.clone();
     let root = root_key(&outer.path);
     let root_in_hook = root.clone();
     crate::search_walker::set_read_dir_hook(
         &outer.path,
         Arc::new(move |p| {
             observed.lock().unwrap().push(root_key(p));
-            if root_key(p) == root_in_hook && once.swap(false, std::sync::atomic::Ordering::SeqCst)
+            if root_key(p) == root_in_hook && hook_blocked.load(std::sync::atomic::Ordering::SeqCst)
             {
                 entered.send(()).unwrap();
                 resumed.recv().unwrap();
@@ -422,15 +423,31 @@ fn reconfigure_three_times_mid_scan_finishes_the_final_plan() {
         Runtime::start(stores.clone(), Configuration::new(&[outer.clone()], vec![])).unwrap();
     reached.recv_timeout(Duration::from_secs(60)).unwrap();
     reads.take();
-    for favorites in [
+    let (sent, waiting) = mpsc::channel();
+    *runtime.shared.gate.lock().unwrap() = Some(Arc::new(move |_: &Configuration, phase| {
+        if phase == "awaiting_reconfigure" {
+            sent.send(()).unwrap();
+        }
+    }));
+    for (round, favorites) in [
         vec![outer.clone(), first.clone()],
         vec![outer.clone(), second.clone()],
         vec![outer.clone(), first.clone(), second.clone()],
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         runtime.submit(Configuration::new(&favorites, vec![]));
+        waiting.recv_timeout(Duration::from_secs(60)).unwrap();
+        if round == 2 {
+            blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        release.send(()).unwrap();
         settled(&runtime);
+        if round < 2 {
+            reached.recv_timeout(Duration::from_secs(60)).unwrap();
+        }
     }
-    release.send(()).unwrap();
     reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
     // Earlier plans may read a folder before the following command arrives;
     // none may keep the final configuration waiting or lose its completion mark.
@@ -479,7 +496,8 @@ fn reconfigure_then_shutdown_mid_scan_leaves_no_mark_and_restart_walks() {
     let mut final_config = Configuration::new(&[outer.clone(), inner.clone()], vec![]);
     final_config.skip_offline_change_scan = true;
     runtime.submit(final_config.clone());
-    settled(&runtime);
+    // The owner may be waiting for this blocked folder to finish. Shutdown
+    // must cancel that wait instead of requiring configuration to settle.
     runtime.signal_shutdown();
     release.send(()).unwrap();
     runtime.shutdown();

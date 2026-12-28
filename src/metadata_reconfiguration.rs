@@ -479,6 +479,34 @@ fn dispatch_full_check(
     }
 }
 
+fn place_binding(
+    places: &crate::file_list_places::Places,
+    id: Uuid,
+) -> (Option<String>, Option<String>) {
+    let Some(target) = places
+        .targets
+        .iter()
+        .find(|target| target.favorite_id == id)
+    else {
+        return (None, None);
+    };
+    let key = root_key(&target.path);
+    let binding = |roots: &[crate::file_list_places::Place]| {
+        roots
+            .iter()
+            .filter(|place| {
+                crate::metadata_ownership::contains(&place.root, &key)
+                    && !place
+                        .excluded_roots
+                        .iter()
+                        .any(|excluded| crate::metadata_ownership::contains(excluded, &key))
+            })
+            .max_by_key(|place| place.root.len())
+            .map(|place| place.root.clone())
+    };
+    (binding(&places.watches), binding(&places.list))
+}
+
 fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bool) {
     let mut handles: HashMap<Uuid, SupervisorHandle> = HashMap::new();
     let mut old = Configuration::new(&[], Vec::new());
@@ -509,10 +537,11 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             config
         };
         interrupted = Some(next.clone());
+        let next_places = crate::file_list_runtime::plan(&next);
         let initial_configuration = startup;
         shared.checkpoint(&next, "snapshot");
         let migration_needed = startup
-            && !crate::file_list_runtime::plan(&next).list.is_empty()
+            && !next_places.list.is_empty()
             && crate::file_list_runtime::migration_needed(&stores);
         let migration_source = if migration_needed {
             match stores
@@ -580,6 +609,9 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             .filter(|id| {
                 old.signature(*id, stores.similar.is_some())
                     != next.signature(*id, stores.similar.is_some())
+                    || places.as_ref().is_some_and(|owner| {
+                        place_binding(&owner.places, *id) != place_binding(&next_places, *id)
+                    })
             })
             .collect();
         let group = old.ownership.overlap_group(
@@ -594,7 +626,9 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
         }
         // Retain one new place plan through join, cleanup and receiver adoption.
         // Surviving monitors keep reflecting changes while inboxes are replaced.
-        let next_places = places.as_mut().map(|owner| owner.stop_removed(&next));
+        if let Some(owner) = places.as_mut() {
+            owner.stop_removed(&next_places);
+        }
         for id in &group {
             if let Some(h) = handles.remove(id) {
                 shared.checkpoint(&next, "joining");
@@ -760,10 +794,10 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
         if shared.state.lock().unwrap().shutdown.is_some() {
             break;
         }
-        if let (Some(owner), Some(next_places)) = (places.as_ref(), next_places.as_ref()) {
+        if let Some(owner) = places.as_ref() {
             if let Err(error) = crate::file_list_runtime::cleanup_removed_stopped(
                 &owner.places,
-                next_places,
+                &next_places,
                 &stores,
             ) {
                 crate::logger::log(format!("file list cleanup failed: {error}"));
@@ -776,18 +810,23 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                 .map(|(id, h)| (*id, h.control().feed_sender()))
                 .collect();
             if let Some(owner) = places.as_mut() {
-                owner.reconfigure(
+                shared.checkpoint(&next, "reconfiguring");
+                if !owner.reconfigure(
                     &next,
-                    next_places.expect("retained owner plan"),
+                    next_places,
                     feeds,
                     &stores,
                     &group,
-                );
+                    || shared.state.lock().unwrap().shutdown.is_some(),
+                    || shared.checkpoint(&next, "awaiting_reconfigure"),
+                ) {
+                    break;
+                }
             } else {
                 let mut place_config = next.clone();
                 place_config.skip_offline_change_scan =
                     initial_configuration && startup_skip_offline_change_scan;
-                match crate::file_list_runtime::Owner::prepare_group(
+                match crate::file_list_runtime::Owner::prepare_planned(
                     &place_config,
                     feeds,
                     &stores,
@@ -796,6 +835,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                     None,
                     migration_source.as_ref(),
                     migration_source_failed,
+                    next_places,
                 ) {
                     Ok(mut owner) => {
                         if shared.state.lock().unwrap().shutdown.is_some() {

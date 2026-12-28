@@ -183,6 +183,7 @@ fn unavailable_lists(config: &mut PlaceConfig) -> Vec<OwnedRange> {
         .collect()
 }
 pub(crate) struct Reconfiguration {
+    pub reply: Sender<()>,
     pub config: PlaceConfig,
     pub sink: Box<dyn PlaceSink>,
     pub delete_ranges: Vec<OwnedRange>,
@@ -463,9 +464,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         self.request(&path);
     }
     fn command_with_events(&mut self, command: Command, events: &Receiver<DebouncedChange>) {
-        if (matches!(command, Command::Start(_)) && matches!(self.phase, Phase::Held))
-            || matches!(command, Command::Reconfigure(_))
-        {
+        if matches!(command, Command::Start(_)) && matches!(self.phase, Phase::Held) {
             let count = events.len();
             for _ in 0..count {
                 if self.cancel.load(Ordering::SeqCst) {
@@ -477,35 +476,10 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             }
         }
         if self.cancel.load(Ordering::SeqCst) {
-            if matches!(command, Command::Reconfigure(_)) {
-                self.invalidate_marks_for_unapplied_configuration();
-            }
             self.command(Command::Stop);
             return;
         }
         self.command(command);
-    }
-    fn invalidate_marks_for_unapplied_configuration(&mut self) {
-        self.marks.clear();
-        if let Some(db) = self.db {
-            for plan in &self.config.lists {
-                if let Err(error) = db.clear_walked(&plan.place.path) {
-                    crate::logger::log(format!("file list unapplied configuration mark: {error}"));
-                }
-            }
-        }
-    }
-    /// A queued replacement is unfinished work even when shutdown wins before
-    /// receiving it. Only this worker may invalidate the completion mark.
-    fn stop_with_commands(&mut self, commands: &Receiver<Command>) {
-        let count = commands.len();
-        for _ in 0..count {
-            if let Ok(Command::Reconfigure(_)) = commands.try_recv() {
-                self.invalidate_marks_for_unapplied_configuration();
-                break;
-            }
-        }
-        self.command(Command::Stop);
     }
     fn command(&mut self, command: Command) {
         match command {
@@ -523,6 +497,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 self.marks.clear();
                 self.failed.clear();
                 let Reconfiguration {
+                    reply,
                     config,
                     sink,
                     delete_ranges,
@@ -568,25 +543,17 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                         Err("watch is not ready".into())
                     });
                 self.phase = Phase::Running;
+                self.restart_exhausted_watch();
                 self.decide_initial(&walks, true);
+                let _ = reply.send(());
             }
             Command::Full => {
                 self.full();
-                if matches!(self.watch, WatchState::Offline { next: None, .. }) {
-                    self.watch = WatchState::Offline {
-                        attempt: 0,
-                        next: Some(self.clock.now() + Duration::from_secs(1)),
-                    };
-                }
+                self.restart_exhausted_watch();
             }
             Command::Walk(path) => {
                 self.request(&path);
-                if matches!(self.watch, WatchState::Offline { next: None, .. }) {
-                    self.watch = WatchState::Offline {
-                        attempt: 0,
-                        next: Some(self.clock.now() + Duration::from_secs(1)),
-                    };
-                }
+                self.restart_exhausted_watch();
             }
             Command::Recheck(path) => {
                 self.casing = ExistingPathCasingCache::default();
@@ -599,6 +566,14 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 self.sink.stopped();
             }
             _ => {}
+        }
+    }
+    fn restart_exhausted_watch(&mut self) {
+        if matches!(self.watch, WatchState::Offline { next: None, .. }) {
+            self.watch = WatchState::Offline {
+                attempt: 0,
+                next: Some(self.clock.now() + Duration::from_secs(1)),
+            };
         }
     }
     fn cancel_work(&mut self) {
@@ -689,19 +664,8 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                     // Registered origins are independent ownership boundaries. A skipped
                     // outer origin must not tell an inner owner to skip its pending walk.
                     for root in &plan.roots {
-                        let mut range = root.range.clone();
-                        let key = range.root.clone();
-                        range.exclusions.extend(
-                            plan.roots
-                                .iter()
-                                .filter(|other| {
-                                    other.range.root != key && contains(&key, &other.range.root)
-                                })
-                                .map(|other| other.range.root.clone())
-                                .collect::<Vec<_>>(),
-                        );
                         self.sink.event(PlaceEvent::Initial {
-                            range,
+                            range: root.range.clone(),
                             walk: roots.iter().any(|r| r.range.root == root.range.root),
                             available: true,
                         });
@@ -1108,7 +1072,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
     ) {
         for _ in 0..64 {
             if self.cancel.load(Ordering::SeqCst) {
-                self.stop_with_commands(commands);
+                self.command(Command::Stop);
                 break;
             }
             match commands.try_recv() {
@@ -1346,7 +1310,7 @@ fn spawn_using(
             }
             if matches!(runtime.phase,Phase::Stopped) {break;}
         }
-        runtime.stop_with_commands(&rx);
+        runtime.command(Command::Stop);
         let _=done.send(());
     })?;
     Ok(PlaceControl {

@@ -28,8 +28,15 @@ struct Route {
     registrations: Vec<Registration>,
 }
 #[derive(Clone, Default)]
-pub(crate) struct Router(Arc<Mutex<Vec<Route>>>);
+pub(crate) struct Router(
+    Arc<Mutex<Vec<Route>>>,
+    #[cfg(test)] Arc<Mutex<HashMap<String, usize>>>,
+);
 impl Router {
+    #[cfg(test)]
+    pub(crate) fn reconfigure_count_for_test(&self, root: &str) -> usize {
+        self.1.lock().unwrap().get(root).copied().unwrap_or(0)
+    }
     #[cfg(test)]
     pub(crate) fn workers_for_test(&self) -> HashMap<String, Arc<std::sync::atomic::AtomicBool>> {
         self.0
@@ -88,6 +95,57 @@ struct Entry {
     control: PlaceControl,
     registrations: Vec<Registration>,
     lists: Vec<ListPlan>,
+}
+/// Build the immutable inventory assigned to one monitor without I/O.
+fn watch_plan(
+    places: &Places,
+    watch: &Place,
+    config: &Configuration,
+    extensions: &[String],
+) -> (HashSet<Uuid>, Vec<ListPlan>) {
+    let belongs = |key: &str| {
+        contains(&watch.root, key) && !watch.excluded_roots.iter().any(|e| contains(e, key))
+    };
+    let ids = places
+        .targets
+        .iter()
+        .filter(|t| belongs(&root_key(&t.path)))
+        .map(|t| t.favorite_id)
+        .collect();
+    let lists = places
+        .list
+        .iter()
+        .filter(|p| belongs(&p.root))
+        .map(|p| ListPlan {
+            place: p.clone(),
+            roots: places
+                .walks
+                .iter()
+                .filter(|r| r.place == p.root)
+                .cloned()
+                .collect(),
+            fingerprint: fingerprint(&p.root, config, extensions),
+        })
+        .collect();
+    (ids, lists)
+}
+fn empty_targets(places: &Places) -> HashSet<(Uuid, String)> {
+    places
+        .targets
+        .iter()
+        .filter(|t| {
+            places
+                .common_excluded
+                .iter()
+                .any(|e| contains(e, &root_key(&t.path)))
+        })
+        .map(|t| {
+            (
+                t.favorite_id,
+                crate::search_index_db::normalize_path(&t.path),
+            )
+        })
+        .collect()
 }
 pub(crate) struct Owner {
     pub(crate) places: Places,
@@ -242,6 +300,7 @@ impl Owner {
             config, feeds, stores, force_walk, router, selected, source, false,
         )
     }
+    #[cfg(test)]
     pub(crate) fn prepare_group(
         config: &Configuration,
         feeds: HashMap<Uuid, Sender<Event>>,
@@ -251,6 +310,29 @@ impl Owner {
         selected: Option<&HashSet<Uuid>>,
         source: Option<&rusqlite::Connection>,
         source_failed: bool,
+    ) -> Result<Self, String> {
+        Self::prepare_planned(
+            config,
+            feeds,
+            stores,
+            force_walk,
+            router,
+            selected,
+            source,
+            source_failed,
+            plan(config),
+        )
+    }
+    pub(crate) fn prepare_planned(
+        config: &Configuration,
+        feeds: HashMap<Uuid, Sender<Event>>,
+        stores: &Stores,
+        force_walk: bool,
+        router: Router,
+        selected: Option<&HashSet<Uuid>>,
+        source: Option<&rusqlite::Connection>,
+        source_failed: bool,
+        places: Places,
     ) -> Result<Self, String> {
         Self::prepare_missing(
             config,
@@ -263,7 +345,7 @@ impl Owner {
             source_failed,
             &HashSet::new(),
             &HashSet::new(),
-            plan(config),
+            places,
         )
     }
     fn prepare_missing(
@@ -355,18 +437,7 @@ impl Owner {
             .iter()
             .filter(|w| !existing.contains(&w.root))
         {
-            let ids = places
-                .targets
-                .iter()
-                .filter(|t| {
-                    contains(&watch.root, &root_key(&t.path))
-                        && !watch
-                            .excluded_roots
-                            .iter()
-                            .any(|x| contains(x, &root_key(&t.path)))
-                })
-                .map(|t| t.favorite_id)
-                .collect::<HashSet<_>>();
+            let (ids, lists) = watch_plan(&places, watch, config, &extensions);
             if selected.is_some_and(|g| ids.is_disjoint(g)) {
                 continue;
             }
@@ -381,24 +452,6 @@ impl Owner {
                         .map(|r| (*id, path.clone(), r))
                 })
                 .collect::<Vec<_>>();
-            let lists: Vec<_> = places
-                .list
-                .iter()
-                .filter(|p| {
-                    contains(&watch.root, &p.root)
-                        && !watch.excluded_roots.iter().any(|x| contains(x, &p.root))
-                })
-                .map(|p| ListPlan {
-                    place: p.clone(),
-                    roots: places
-                        .walks
-                        .iter()
-                        .filter(|w| w.place == p.root)
-                        .cloned()
-                        .collect(),
-                    fingerprint: fingerprint(&p.root, config, &extensions),
-                })
-                .collect();
             let unavailable = unavailable_deliveries(config, &feeds, &ids, &lists);
             let lists = if db.is_some() { lists } else { vec![] };
             let sink = RoutingSink {
@@ -599,33 +652,30 @@ impl Owner {
         }
     }
     /// Only disappearing watch roots end their OS watch lifecycle.
-    pub(crate) fn stop_removed(&mut self, next: &Configuration) -> Places {
-        let next_places = plan(next);
-        let mut keep = vec![];
-        for entry in self.entries.drain(..) {
-            if next_places
+    pub(crate) fn stop_removed(&mut self, next_places: &Places) {
+        let (keep, stopped): (Vec<_>, Vec<_>) = self.entries.drain(..).partition(|entry| {
+            next_places
                 .watches
                 .iter()
                 .any(|w| w.root == entry.place.root)
-            {
-                keep.push(entry);
-            } else {
-                entry.control.signal_stop();
-                if let Some(n) = &self.notifier {
-                    for (_, _, r) in &entry.registrations {
-                        n.revoke_watch(r);
-                    }
+        });
+        self.entries = keep;
+        for entry in &stopped {
+            entry.control.signal_stop();
+            if let Some(n) = &self.notifier {
+                for (_, _, r) in &entry.registrations {
+                    n.revoke_watch(r);
                 }
-                self.router
-                    .0
-                    .lock()
-                    .unwrap()
-                    .retain(|r| r.place.root != entry.place.root);
-                entry.control.join();
             }
         }
-        self.entries = keep;
-        next_places
+        for entry in stopped {
+            self.router
+                .0
+                .lock()
+                .unwrap()
+                .retain(|r| r.place.root != entry.place.root);
+            entry.control.join();
+        }
     }
     /// Called after replacement item inboxes exist. Each retained worker swaps
     /// its own plan and is the only writer deleting rows beneath its watch.
@@ -636,7 +686,9 @@ impl Owner {
         feeds: HashMap<Uuid, Sender<Event>>,
         stores: &Stores,
         group: &HashSet<Uuid>,
-    ) {
+        should_stop: impl Fn() -> bool,
+        on_sent: impl FnOnce(),
+    ) -> bool {
         let delta = file_list_places::diff_places(&self.places, &places, false);
         if self.places.list.is_empty() && !places.list.is_empty() && migration_needed(stores) {
             // The first live inventory is built by Full, not a legacy copy.
@@ -662,6 +714,8 @@ impl Owner {
             .filter(|f| f.auto_index_similar)
             .map(|f| (f.id, f.path.clone()))
             .collect();
+        let mut replies = Vec::new();
+        let mut send_failed = false;
         for entry in &mut self.entries {
             let watch = places
                 .watches
@@ -669,36 +723,7 @@ impl Owner {
                 .find(|w| w.root == entry.place.root)
                 .expect("removed watches joined before reconfiguration")
                 .clone();
-            let ids: HashSet<_> = places
-                .targets
-                .iter()
-                .filter(|t| {
-                    contains(&watch.root, &root_key(&t.path))
-                        && !watch
-                            .excluded_roots
-                            .iter()
-                            .any(|e| contains(e, &root_key(&t.path)))
-                })
-                .map(|t| t.favorite_id)
-                .collect();
-            let lists: Vec<_> = places
-                .list
-                .iter()
-                .filter(|p| {
-                    contains(&watch.root, &p.root)
-                        && !watch.excluded_roots.iter().any(|e| contains(e, &p.root))
-                })
-                .map(|p| ListPlan {
-                    place: p.clone(),
-                    roots: places
-                        .walks
-                        .iter()
-                        .filter(|r| r.place == p.root)
-                        .cloned()
-                        .collect(),
-                    fingerprint: fingerprint(&p.root, config, &extensions),
-                })
-                .collect();
+            let (ids, lists) = watch_plan(&places, &watch, config, &extensions);
             let unchanged = entry.place == watch
                 && entry.ids == ids
                 && ids.is_disjoint(group)
@@ -785,20 +810,41 @@ impl Owner {
                 notifier: self.notifier.clone(),
                 added,
             };
-            let _ = entry.control.commands.send(Command::Reconfigure(Box::new(
-                file_list_supervisor::Reconfiguration {
-                    config: PlaceConfig {
-                        watch: watch.clone(),
-                        lists: lists.clone(),
-                        common_excluded: config.excluded.clone(),
-                        startup: Startup::SkipMatching,
+            #[cfg(test)]
+            {
+                *self
+                    .router
+                    .1
+                    .lock()
+                    .unwrap()
+                    .entry(watch.root.clone())
+                    .or_default() += 1;
+            }
+            let (reply, response) = crossbeam_channel::bounded(1);
+            let sent = entry
+                .control
+                .commands
+                .send(Command::Reconfigure(Box::new(
+                    file_list_supervisor::Reconfiguration {
+                        config: PlaceConfig {
+                            watch: watch.clone(),
+                            lists: lists.clone(),
+                            common_excluded: config.excluded.clone(),
+                            startup: Startup::SkipMatching,
+                        },
+                        sink: Box::new(sink),
+                        delete_ranges,
+                        clear_walked,
+                        walks,
+                        reply,
                     },
-                    sink: Box::new(sink),
-                    delete_ranges,
-                    clear_walked,
-                    walks,
-                },
-            )));
+                )))
+                .is_ok();
+            if sent {
+                replies.push(response);
+            } else {
+                send_failed = true;
+            }
             if let Some(route) = self
                 .router
                 .0
@@ -814,6 +860,19 @@ impl Owner {
             entry.ids = ids;
             entry.registrations = registrations;
             entry.lists = lists;
+        }
+        on_sent();
+        let mut reply_failed = send_failed;
+        for reply in replies {
+            if reply.recv().is_err() {
+                reply_failed = true;
+            }
+        }
+        if should_stop() {
+            return false;
+        }
+        if reply_failed {
+            crate::logger::log("file list reconfiguration worker ended without acknowledgement");
         }
         // Excluded registrations have no watch worker, but retain exactly the
         // same lifecycle identity while their key remains configured.
@@ -840,21 +899,11 @@ impl Owner {
             }
         });
         let existing: HashSet<_> = self.entries.iter().map(|e| e.place.root.clone()).collect();
-        let existing_empty: HashSet<_> = self
-            .places
-            .targets
-            .iter()
-            .filter(|t| {
-                self.places
-                    .common_excluded
-                    .iter()
-                    .any(|e| contains(e, &root_key(&t.path)))
-                    && places
-                        .common_excluded
-                        .iter()
-                        .any(|e| contains(e, &root_key(&t.path)))
-            })
-            .map(|t| t.favorite_id)
+        let old_empty = empty_targets(&self.places);
+        let next_empty = empty_targets(&places);
+        let existing_empty: HashSet<_> = old_empty
+            .intersection(&next_empty)
+            .map(|(id, _)| *id)
             .collect();
         // A newly enabled similar registration in an already excluded target
         // has no worker to announce readiness.
@@ -915,6 +964,7 @@ impl Owner {
             }
         }
         self.places = places;
+        true
     }
     pub(crate) fn join_until(mut self, deadline: Instant) -> bool {
         self.signal_stop();
@@ -1202,7 +1252,13 @@ pub(crate) fn clear_unapplied_marks(
     let delta = file_list_places::diff_places(old, &plan(next), false);
     cleanup_delta(
         file_list_places::PlacesDelta {
-            clear_walked: delta.clear_walked,
+            clear_walked: delta
+                .clear_walked
+                .into_iter()
+                .chain(delta.walks.into_iter().map(|w| w.place))
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect(),
             ..Default::default()
         },
         stores,

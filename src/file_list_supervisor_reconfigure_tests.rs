@@ -48,6 +48,7 @@ fn reconfigure_database_open_failure_keeps_watch_delivery_and_later_reopens() {
         }
     }
     runtime.command(Command::Reconfigure(Box::new(Reconfiguration {
+        reply: crossbeam_channel::bounded(1).0,
         config: config(&root, true),
         sink: Box::new(Tee(
             failed.clone(),
@@ -139,6 +140,7 @@ fn reconfigured_sink_suppresses_ready_after_stop_for_events_and_new_registration
     drain(&mut runtime);
     let delivered = Arc::new(Mutex::new(0));
     runtime.command(Command::Reconfigure(Box::new(Reconfiguration {
+        reply: crossbeam_channel::bounded(1).0,
         config: config(&root, true),
         sink: Box::new(ReadySink(delivered.clone())),
         delete_ranges: vec![],
@@ -154,12 +156,114 @@ fn reconfigured_sink_suppresses_ready_after_stop_for_events_and_new_registration
 
 fn replacement(root: &Path, sink: Sink) -> Command {
     Command::Reconfigure(Box::new(Reconfiguration {
+        reply: crossbeam_channel::bounded(1).0,
         config: config(root, true),
         sink: Box::new(sink),
         delete_ranges: vec![],
         clear_walked: vec![],
         walks: vec![],
     }))
+}
+
+#[test]
+fn reconfigure_restarts_exhausted_watch_but_keeps_an_existing_retry_deadline() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut r = review_runtime(&db, &root, Sink::default());
+    r.command(Command::Start(vec![]));
+    drain(&mut r);
+    r.watch = WatchState::Offline {
+        attempt: RETRIES.len(),
+        next: None,
+    };
+    let (reply, received) = crossbeam_channel::bounded(1);
+    r.command(Command::Reconfigure(Box::new(Reconfiguration {
+        reply,
+        config: config(&root, true),
+        sink: Box::new(Sink::default()),
+        delete_ranges: vec![],
+        clear_walked: vec![],
+        walks: vec![],
+    })));
+    received.try_recv().unwrap();
+    assert!(matches!(
+        r.watch,
+        WatchState::Offline {
+            attempt: 0,
+            next: Some(_)
+        }
+    ));
+    r.clock.0.store(1, Ordering::SeqCst);
+    r.health();
+    assert_eq!(r.factory.starts.lock().unwrap().len(), 2);
+    r.watch = WatchState::Offline {
+        attempt: 2,
+        next: Some(Duration::from_secs(11)),
+    };
+    r.command(replacement(&root, Sink::default()));
+    assert!(
+        matches!(r.watch, WatchState::Offline {attempt:2,next:Some(deadline)} if deadline == Duration::from_secs(11))
+    );
+}
+
+#[test]
+fn stopping_the_worker_disconnects_an_unhandled_reconfigure_reply() {
+    struct BlockedFactory {
+        entered: Sender<()>,
+        release: Receiver<()>,
+    }
+    impl WatchFactory for BlockedFactory {
+        fn start(
+            &mut self,
+            _: &Path,
+            _: Sender<DebouncedChange>,
+        ) -> Result<Box<dyn WatchHandle>, String> {
+            self.entered.send(()).unwrap();
+            self.release.recv().unwrap();
+            Ok(Box::new(Handle(Arc::new(AtomicBool::new(false)))))
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let (entered, registered) = crossbeam_channel::bounded(1);
+    let (release, wait) = crossbeam_channel::bounded(1);
+    let control = spawn_using(
+        t.path().join("list.db"),
+        config(&root, false),
+        Sink::default(),
+        Arc::new(GlobalIoSemaphore::new(1)),
+        || true,
+        BlockedFactory {
+            entered,
+            release: wait,
+        },
+        TestClock::default(),
+        FsWalkerIo,
+    )
+    .unwrap();
+    registered.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (reply, received) = crossbeam_channel::bounded(1);
+    control
+        .commands
+        .send(Command::Reconfigure(Box::new(Reconfiguration {
+            reply,
+            config: config(&root, false),
+            sink: Box::new(Sink::default()),
+            delete_ranges: vec![],
+            clear_walked: vec![],
+            walks: vec![],
+        })))
+        .unwrap();
+    control.signal_stop();
+    release.send(()).unwrap();
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(5)),
+        Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+    ));
+    assert!(control.join_until(Instant::now() + Duration::from_secs(5)));
 }
 
 #[test]
@@ -189,7 +293,7 @@ fn reconfigure_matching_mark_keeps_monitor_and_does_not_read_folders() {
 }
 
 #[test]
-fn reconfigure_drains_old_notifications_before_replacing_the_sink() {
+fn reconfigure_leaves_notifications_for_the_new_plan_and_sink() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");
     std::fs::create_dir(&root).unwrap();
@@ -211,13 +315,20 @@ fn reconfigure_drains_old_notifications_before_replacing_the_sink() {
     .unwrap();
     let next = Sink::default();
     r.command_with_events(replacement(&root, next.clone()), &rx);
-    assert!(rx.is_empty());
-    assert!(old.0.lock().unwrap().iter().any(|e| matches!(e,
-        PlaceEvent::Change {path,..} if path == &image)));
-    assert!(!next.0.lock().unwrap().iter().any(|e| matches!(
+    assert_eq!(rx.len(), 1);
+    assert!(!old.0.lock().unwrap().iter().any(|e| matches!(
         e,
         PlaceEvent::Change { .. } | PlaceEvent::FolderChange { .. }
     )));
+    let change = rx.try_recv().unwrap();
+    r.change(change.path, change.kind, change.added_or_renamed, true);
+    assert!(
+        next.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlaceEvent::Change {path,..} if path == &image))
+    );
     assert_eq!(db.directory_images(&root).unwrap().len(), 1);
 }
 
@@ -235,6 +346,7 @@ fn reconfigure_cancels_old_walk_and_three_replacements_finish_with_latest_mark()
         let mut cfg = config(&root, true);
         cfg.lists[0].fingerprint = number.to_string();
         r.command(Command::Reconfigure(Box::new(Reconfiguration {
+            reply: crossbeam_channel::bounded(1).0,
             config: cfg,
             sink: Box::new(Sink::default()),
             delete_ranges: vec![],
@@ -264,6 +376,7 @@ fn reconfigure_then_stop_leaves_no_mark_and_next_start_walks() {
     let mut cfg = config(&root, true);
     cfg.lists[0].fingerprint = "new".into();
     r.command(Command::Reconfigure(Box::new(Reconfiguration {
+        reply: crossbeam_channel::bounded(1).0,
         config: cfg,
         sink: Box::new(Sink::default()),
         delete_ranges: vec![],
@@ -296,9 +409,14 @@ fn reconfigure_matching_place_walks_only_the_added_registered_origin() {
     let mut added = cfg.lists[0].roots[0].clone();
     added.path = inner.clone();
     added.range.root = root_key(&inner);
+    cfg.lists[0].roots[0]
+        .range
+        .exclusions
+        .push(root_key(&inner));
     cfg.lists[0].roots.push(added.clone());
     let sink = Sink::default();
     r.command(Command::Reconfigure(Box::new(Reconfiguration {
+        reply: crossbeam_channel::bounded(1).0,
         config: cfg,
         sink: Box::new(sink.clone()),
         delete_ranges: vec![],
@@ -316,77 +434,6 @@ fn reconfigure_matching_place_walks_only_the_added_registered_origin() {
         matches!(event, PlaceEvent::Initial {range,walk:false,..}
             if range.root == root_key(&root) && !range.contains(&root_key(&inner)))
     }));
-}
-
-#[test]
-fn queued_reconfigure_then_shutdown_invalidates_idle_mark_before_next_start() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("root");
-    std::fs::create_dir(&root).unwrap();
-    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
-    let mut r = review_runtime(&db, &root, Sink::default());
-    r.command(Command::Start(vec![]));
-    drain(&mut r);
-    let inner = root.join("inner");
-    std::fs::create_dir(&inner).unwrap();
-    std::fs::write(inner.join("new.jpg"), b"new").unwrap();
-    let mut cfg = config(&root, true);
-    let mut added = cfg.lists[0].roots[0].clone();
-    added.path = inner;
-    added.range.root = root_key(&added.path);
-    cfg.lists[0].roots.push(added.clone());
-    let (tx, rx) = crossbeam_channel::unbounded();
-    tx.send(Command::Reconfigure(Box::new(Reconfiguration {
-        config: cfg,
-        sink: Box::new(Sink::default()),
-        delete_ranges: vec![],
-        clear_walked: vec![],
-        walks: vec![added],
-    })))
-    .unwrap();
-    r.cancel.store(true, Ordering::SeqCst);
-    r.stop_with_commands(&rx);
-    assert_eq!(db.walked(&root).unwrap(), None);
-    drop(r);
-    let mut next = review_runtime(&db, &root, Sink::default());
-    next.config.startup = Startup::SkipMatching;
-    next.command(Command::Start(vec![]));
-    assert!(!next.work.is_empty());
-    drain(&mut next);
-    assert_eq!(db.directory_images(&root.join("inner")).unwrap().len(), 1);
-}
-
-#[test]
-fn cancellation_during_reconfigure_notification_snapshot_invalidates_idle_mark() {
-    struct CancelOnChange(Arc<AtomicBool>);
-    impl PlaceSink for CancelOnChange {
-        fn event(&mut self, event: PlaceEvent) {
-            if matches!(event, PlaceEvent::Change { .. }) {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        }
-    }
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("root");
-    std::fs::create_dir(&root).unwrap();
-    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
-    let mut r = review_runtime(&db, &root, Sink::default());
-    r.command(Command::Start(vec![]));
-    drain(&mut r);
-    r.sink = Box::new(CancelOnChange(r.cancel.clone()));
-    let image = root.join("new.jpg");
-    std::fs::write(&image, b"new").unwrap();
-    let (tx, rx) = crossbeam_channel::unbounded();
-    tx.send(DebouncedChange {
-        favorite_id: uuid::Uuid::nil(),
-        path: image,
-        kind: ChangeKind::Upsert,
-        added_or_renamed: true,
-    })
-    .unwrap();
-    r.command_with_events(replacement(&root, Sink::default()), &rx);
-    assert!(matches!(r.phase, Phase::Stopped));
-    assert_eq!(db.walked(&root).unwrap(), None);
 }
 
 #[test]
@@ -423,6 +470,7 @@ fn reconfigure_offline_watch_reports_current_unavailability_once_without_restart
     drain(&mut r);
     let statuses = Arc::new(Mutex::new(vec![]));
     r.command(Command::Reconfigure(Box::new(Reconfiguration {
+        reply: crossbeam_channel::bounded(1).0,
         config: config(&root, true),
         sink: Box::new(StatusSink(statuses.clone())),
         delete_ranges: vec![],
@@ -448,6 +496,7 @@ fn reconfigure_changed_extension_fingerprint_rewalks_completed_place_once() {
     let mut cfg = config(&root, true);
     cfg.lists[0].fingerprint = "changed extensions".into();
     r.command(Command::Reconfigure(Box::new(Reconfiguration {
+        reply: crossbeam_channel::bounded(1).0,
         config: cfg,
         sink: Box::new(Sink::default()),
         delete_ranges: vec![],

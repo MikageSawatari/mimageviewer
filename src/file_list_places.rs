@@ -441,12 +441,7 @@ pub(crate) fn route_change(
     let mut deliveries = BTreeMap::new();
     for (id, original) in similar {
         let root = root_key(original);
-        if (contains(&root, &key) || (directory && contains(&key, &root)))
-            && !places
-                .common_excluded
-                .iter()
-                .any(|e| contains(e, &key) || contains(e, &root))
-        {
+        if contains(&root, &key) || (directory && contains(&key, &root)) {
             deliveries.insert(
                 *id,
                 if directory && contains(&key, &root) {
@@ -1093,7 +1088,9 @@ mod tests {
                 directory,
             );
             assert!(private.metadata.is_empty());
-            assert!(private.similar.is_empty());
+            // Similar owns the current exclusion configuration, which may be
+            // newer than this routing snapshot during a settings transition.
+            assert_eq!(private.similar.len(), 1);
             assert!(!private.notify_list);
         }
     }

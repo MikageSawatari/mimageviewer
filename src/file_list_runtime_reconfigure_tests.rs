@@ -22,6 +22,198 @@ fn await_initial(rx: &crossbeam_channel::Receiver<Event>) {
     }
 }
 #[test]
+fn old_routing_snapshot_delivers_changes_after_similar_exclusion_is_removed() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos");
+    let hidden = root.join("hidden");
+    std::fs::create_dir_all(&hidden).unwrap();
+    let a = reconfigure_favorite(41, &root);
+    let old = Configuration::new(&[a.clone()], vec![hidden]);
+    let manager = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
+    let notifier = manager.notifier();
+    notifier.hold_worker_for_test();
+    notifier.configure(
+        &old.favorites,
+        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        None,
+        old.excluded.clone(),
+    );
+    let registration = notifier.begin_watch(a.id, &root).unwrap();
+    notifier.watch_ready(&registration);
+    assert_eq!(notifier.reserve_kind_for_test(), Some("full"));
+    let (feed, _inbox) = crossbeam_channel::unbounded();
+    let mut sink = similar_test_sink(&old, feed, notifier.clone(), registration);
+    notifier.configure(
+        &old.favorites,
+        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        None,
+        vec![],
+    );
+    assert_eq!(notifier.reserve_kind_for_test(), Some("full"));
+    sink.event(PlaceEvent::Change {
+        path: root.join("hidden/new.jpg"),
+        kind: crate::search_watcher::ChangeKind::Upsert,
+        from_watch: true,
+    });
+    assert_eq!(notifier.reserve_kind_for_test(), Some("delta"));
+}
+
+#[test]
+fn all_removed_places_are_signalled_before_the_first_join() {
+    let t = tempfile::tempdir().unwrap();
+    let first = t.path().join("a");
+    let second = t.path().join("b");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let (entered, at_read) = crossbeam_channel::bounded(1);
+    let (release, wait) = crossbeam_channel::bounded(0);
+    crate::search_walker::set_read_dir_hook(
+        &first,
+        Arc::new(move |_| {
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
+        }),
+    );
+    let mut a = reconfigure_favorite(31, &first);
+    a.auto_index_similar = false;
+    let mut b = reconfigure_favorite(32, &second);
+    b.auto_index_similar = false;
+    let config = Configuration::new(&[a, b], vec![]);
+    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+    let router = Router::default();
+    let mut owner = Owner::prepare_group_with_source(
+        &config,
+        HashMap::new(),
+        &stores,
+        false,
+        router.clone(),
+        None,
+        None,
+    )
+    .unwrap();
+    owner.start();
+    at_read
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap();
+    let flags = router.workers_for_test();
+    let stopped = std::thread::spawn(move || {
+        owner.stop_removed(&Places::default());
+        owner
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    while !flags
+        .values()
+        .all(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "every stop must precede the blocked first join"
+        );
+        std::thread::yield_now();
+    }
+    assert!(!stopped.is_finished());
+    release.send(()).unwrap();
+    let owner = stopped.join().unwrap();
+    assert!(owner.entries.is_empty());
+    crate::search_walker::clear_read_dir_hook(&first);
+}
+
+#[test]
+fn excluded_registration_moving_under_retained_watch_begins_once_and_receives_changes() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos");
+    let excluded = t.path().join("excluded");
+    std::fs::create_dir_all(root.join("inner")).unwrap();
+    std::fs::create_dir(&excluded).unwrap();
+    let a = reconfigure_favorite(21, &root);
+    let mut b = reconfigure_favorite(22, &excluded);
+    let mut stores = crate::metadata_reconfiguration::tests::stores(t.path());
+    stores.gate.set_paused(true);
+    let manager = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
+    let notifier = manager.notifier();
+    notifier.hold_worker_for_test();
+    stores.similar = Some(notifier.clone());
+    let old = Configuration::new(&[a.clone(), b.clone()], vec![excluded.clone()]);
+    notifier.configure(
+        &old.favorites,
+        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        Some(stores.gate.clone()),
+        old.excluded.clone(),
+    );
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut owner = Owner::prepare_group_with_source(
+        &old,
+        HashMap::from([(b.id, tx.clone())]),
+        &stores,
+        false,
+        Router::default(),
+        None,
+        None,
+    )
+    .unwrap();
+    owner.start();
+    await_initial(&rx);
+    let before = notifier
+        .watch_calls_for_test(b.id)
+        .iter()
+        .filter(|c| **c == "begin")
+        .count();
+    b.path = root.join("inner");
+    let next = Configuration::new(&[a, b.clone()], vec![excluded]);
+    notifier.configure(
+        &next.favorites,
+        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        Some(stores.gate.clone()),
+        next.excluded.clone(),
+    );
+    let planned = plan(&next);
+    owner.stop_removed(&planned);
+    assert!(owner.reconfigure(
+        &next,
+        planned.clone(),
+        HashMap::from([(b.id, tx)]),
+        &stores,
+        &HashSet::from([b.id]),
+        || false,
+        || {}
+    ));
+    assert_eq!(
+        rx.try_iter()
+            .filter(|e| matches!(e, Event::Initial { .. }))
+            .count(),
+        1
+    );
+    assert!(owner.empty.is_empty());
+    assert_eq!(
+        notifier
+            .watch_calls_for_test(b.id)
+            .iter()
+            .filter(|c| **c == "begin")
+            .count(),
+        before + 1
+    );
+    assert!(notifier.watch_is_ready_for_test(b.id));
+    assert_eq!(notifier.reserve_kind_for_test(), Some("full"));
+    let mut sink = RoutingSink {
+        watch: planned.watches[0].clone(),
+        places: planned,
+        ownership: next.ownership,
+        feeds: HashMap::new(),
+        similar: vec![(b.id, b.path.clone())],
+        registrations: owner.entries[0].registrations.clone(),
+        notifier: Some(notifier.clone()),
+        added: vec![],
+    };
+    sink.event(PlaceEvent::Change {
+        path: b.path.join("new.jpg"),
+        kind: crate::search_watcher::ChangeKind::Upsert,
+        from_watch: true,
+    });
+    assert_eq!(notifier.reserve_kind_for_test(), Some("delta"));
+    owner.signal_stop();
+    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+}
+#[test]
 fn retained_watch_keeps_similar_registration_and_only_added_removed_keys_change() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("photos");
@@ -63,13 +255,16 @@ fn retained_watch_keeps_similar_registration_and_only_added_removed_keys_change(
     assert_eq!(calls, vec!["begin", "ready"]);
     let next = Configuration::new(&[a.clone(), b.clone()], vec![]);
     configure(&next.favorites);
-    let planned = owner.stop_removed(&next);
+    let planned = plan(&next);
+    owner.stop_removed(&planned);
     owner.reconfigure(
         &next,
         planned,
         HashMap::from([(a.id, tx.clone())]),
         &stores,
         &HashSet::from([a.id, b.id]),
+        || false,
+        || {},
     );
     await_initial(&rx);
     assert!(Arc::ptr_eq(
@@ -82,13 +277,16 @@ fn retained_watch_keeps_similar_registration_and_only_added_removed_keys_change(
         vec!["begin", "ready"]
     );
     configure(&config.favorites);
-    let planned = owner.stop_removed(&config);
+    let planned = plan(&config);
+    owner.stop_removed(&planned);
     owner.reconfigure(
         &config,
         planned,
         HashMap::from([(a.id, tx)]),
         &stores,
         &HashSet::from([a.id, b.id]),
+        || false,
+        || {},
     );
     await_initial(&rx);
     assert_eq!(similar.notifier().watch_calls_for_test(a.id), calls);
@@ -133,19 +331,27 @@ fn unchanged_owner_receives_no_plan_command_or_inbox_event() {
     }
     while rx.try_recv().is_ok() {}
     let before = router.workers_for_test();
-    let planned = owner.stop_removed(&config);
+    let command_count = router.reconfigure_count_for_test(&root_key(&root));
+    let planned = plan(&config);
+    owner.stop_removed(&planned);
     owner.reconfigure(
         &config,
         planned,
         HashMap::from([(f.id, tx)]),
         &stores,
         &HashSet::new(),
+        || false,
+        || {},
     );
     assert!(Arc::ptr_eq(
         &before[&root_key(&root)],
         &router.workers_for_test()[&root_key(&root)]
     ));
     assert!(rx.try_recv().is_err());
+    assert_eq!(
+        router.reconfigure_count_for_test(&root_key(&root)),
+        command_count
+    );
     owner.signal_stop();
     assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
 }
@@ -225,7 +431,8 @@ fn watch_only_to_first_inventory_reserves_migration_before_starting_full() {
     let before = router.workers_for_test();
     f.auto_index_metadata = true;
     let next = Configuration::new(&[f.clone()], vec![]);
-    let planned = owner.stop_removed(&next);
+    let planned = plan(&next);
+    owner.stop_removed(&planned);
     let (tx, rx) = crossbeam_channel::unbounded();
     owner.reconfigure(
         &next,
@@ -233,6 +440,8 @@ fn watch_only_to_first_inventory_reserves_migration_before_starting_full() {
         HashMap::from([(f.id, tx)]),
         &stores,
         &HashSet::from([f.id]),
+        || false,
+        || {},
     );
     let db = FileListDb::open_at(&tmp.path().join("file_list.db")).unwrap();
     assert_eq!(
