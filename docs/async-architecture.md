@@ -316,6 +316,7 @@ spawn・in-flight 登録を同じ mutex 区間で所有する。コピーと世�
 worker は全接続を閉じてから in-flight を外す。最初の書込みはコピー完了を待たない。
 import は既存 producer の drain 後に非 blocking で registry を確認し、backup 終了後にだけ
 tag writer の接続解放と5秒の期限を始める。終了時・tag writer 内で join しない。
+`tags.db.bak1` が 24 時間以内なら、claim だけして snapshot も worker も作らない (§1.1374)。
 settings.db / collection.db は同期のまま。詳細は [正本の設計](db-backup-async-design.md)。
 
 ## 白黒漫画モデルの取得画面 (§1.925)
