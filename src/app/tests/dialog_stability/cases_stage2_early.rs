@@ -411,7 +411,9 @@ pub(super) fn cases() -> Vec<Case> {
             "Loaded",
             "fixture",
             board_ready,
-            vec![Anchor::Widget(Role::Button, "閉じる")],
+            vec![Anchor::None(
+                "Close follows each view's own body; list, name and delete are different views",
+            )],
         ),
         phase(
             "Name",
@@ -423,7 +425,9 @@ pub(super) fn cases() -> Vec<Case> {
                     focus: false,
                 }
             },
-            vec![Anchor::Widget(Role::Button, "閉じる")],
+            vec![Anchor::None(
+                "Close follows each view's own body; list, name and delete are different views",
+            )],
         ),
         phase(
             "Delete",
@@ -433,7 +437,9 @@ pub(super) fn cases() -> Vec<Case> {
                     crate::ref_board::model::WorkspaceId(1249),
                 )
             },
-            vec![Anchor::Widget(Role::Button, "閉じる")],
+            vec![Anchor::None(
+                "Close follows each view's own body; list, name and delete are different views",
+            )],
         ),
     ];
     out.push(manager);
@@ -522,7 +528,7 @@ pub(super) fn cases() -> Vec<Case> {
                 .dialog_stability_fail()
         },
         vec![
-            Anchor::Widget(Role::Button, "OK"),
+            Anchor::Widget(Role::Button, "  OK  "),
             Anchor::Widget(Role::Button, "キャンセル"),
         ],
     ));
@@ -1436,7 +1442,9 @@ fn reasonless_cases() -> Vec<Case> {
                 crate::ui_dialogs::trt_install::TrtInstallState::dialog_stability_fixture(true),
             )
         },
-        vec![Anchor::Widget(Role::Button, "キャンセル")],
+        vec![Anchor::None(
+            "Cancel follows the shorter running body; Start is gone",
+        )],
     ));
     // vst3_manager.rs:115: existing disabled bridge displays guidance only; no plugin/process loaded.
     let mut vst = case(

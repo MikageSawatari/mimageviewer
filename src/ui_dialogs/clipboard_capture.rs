@@ -270,14 +270,7 @@ impl App {
         } else {
             2.0
         };
-        let footer_height = 6.0
-            + button_height
-            + 2.0 * style.spacing.item_spacing.y
-            + if can_close {
-                0.0
-            } else {
-                text_height + style.spacing.item_spacing.y
-            };
+        let footer_height = 6.0 + button_height + 2.0 * style.spacing.item_spacing.y;
         let initial_height = (ctx.content_rect().height() - 260.0).clamp(160.0, 460.0)
             + label_rows * (text_height + style.spacing.item_spacing.y)
             + button_height
@@ -417,14 +410,7 @@ fn draw_selection_contents(
         .interact_size
         .y
         .max(text_height + 2.0 * ui.spacing().button_padding.y);
-    let footer_height = 6.0
-        + button_height
-        + 2.0 * ui.spacing().item_spacing.y
-        + if can_close {
-            0.0
-        } else {
-            text_height + ui.spacing().item_spacing.y
-        };
+    let footer_height = 6.0 + button_height + 2.0 * ui.spacing().item_spacing.y;
     let height = (ctx.content_rect().height() - 260.0)
         .clamp(160.0, 460.0)
         .min((ui.available_height() - footer_height).max(1.0));
@@ -454,9 +440,6 @@ fn draw_selection_contents(
             }
         });
     ui.separator();
-    if let SelectionPhase::Saving { completed, total } = phase {
-        ui.label(format!("保存中: {completed} / {total} 枚"));
-    }
     let selected = selected_count(cells, *minimum);
     ui.horizontal(|ui| {
         let label = format!("選んだ {selected} 枚を保存");
@@ -470,6 +453,9 @@ fn draw_selection_contents(
         actions.close |= ui
             .add_enabled(can_close, egui::Button::new("閉じる"))
             .clicked();
+        if let SelectionPhase::Saving { completed, total } = phase {
+            ui.label(format!("保存中: {completed} / {total} 枚"));
+        }
     });
 
     actions
@@ -623,37 +609,179 @@ mod tests {
 
     #[test]
     fn clipboard_saving_keeps_both_action_buttons_in_place() {
+        for expanded in [false, true] {
+            let app = crate::app::setup_app_for_test();
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(900.0, if expanded { 1200.0 } else { 700.0 }))
+                .build_ui_state(
+                    |ui, app: &mut crate::app::AppTestEnvForTest| {
+                        if app.capture_selection.is_none() {
+                            app.dialog_stability_clipboard(ui.ctx(), false);
+                            let selection = app.capture_selection.as_mut().unwrap();
+                            let CaptureCell::Ready { image, texture, .. } = &selection.cells[0]
+                            else {
+                                unreachable!()
+                            };
+                            let (image, texture) = (image.clone(), texture.clone());
+                            selection.cells.extend((1..20).map(|_| CaptureCell::Ready {
+                                image: image.clone(),
+                                texture: texture.clone(),
+                                selected: false,
+                            }));
+                            selection.fetched = selection.cells.len();
+                        }
+                        app.show_capture_selection_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(8);
+            let id = egui::Id::unique("clipboard-capture-selection");
+            let initial_window = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+            if expanded {
+                // Drag the real bottom edge; do not seed remembered Window sizes.
+                let start = initial_window.center_bottom();
+                let end = start + egui::vec2(0.0, 220.0);
+                harness.hover_at(start);
+                harness.run_steps(2);
+                harness.event(egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+                harness.event(egui::Event::PointerMoved(end));
+                harness.run_steps(3);
+                harness.event(egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(8);
+            }
+            let window = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+            let save = harness.get_by_label("選んだ 1 枚を保存").rect();
+            let close = harness.get_by_label("閉じる").rect();
+            let list = harness.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+            if expanded {
+                assert!(window.height() > initial_window.height() + 150.0);
+                assert!((list.height() - 460.0).abs() <= 1.0, "list={list:?}");
+                assert!(
+                    window.bottom() - close.bottom() > 100.0,
+                    "window={window:?}, close={close:?}"
+                );
+            }
+            harness
+                .state_mut()
+                .capture_selection
+                .as_mut()
+                .unwrap()
+                .phase = SelectionPhase::Saving {
+                completed: 0,
+                total: 1,
+            };
+            harness.run_steps(8);
+            assert_eq!(
+                harness.ctx.memory(|memory| memory.area_rect(id)).unwrap(),
+                window
+            );
+            assert_eq!(harness.get_by_label("選んだ 1 枚を保存").rect(), save);
+            assert_eq!(harness.get_by_label("閉じる").rect(), close);
+            assert_eq!(
+                harness.get_by_role(egui::accesskit::Role::ScrollBar).rect(),
+                list
+            );
+            assert!(
+                harness
+                    .get_by_label("選んだ 1 枚を保存")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            assert!(
+                harness
+                    .get_by_label("閉じる")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_saving_thousand_images_progress_fits_450_point_body() {
         let app = crate::app::setup_app_for_test();
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
-            .with_size(egui::vec2(900.0, 700.0))
+            .with_size(egui::vec2(600.0, 700.0))
             .build_ui_state(
-                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                |ui, (app, bounds): &mut (crate::app::AppTestEnvForTest, egui::Rect)| {
+                    let ctx = ui.ctx().clone();
                     if app.capture_selection.is_none() {
-                        app.dialog_stability_clipboard(ui.ctx(), false);
+                        app.dialog_stability_clipboard(&ctx, true);
+                        let selection = app.capture_selection.as_mut().unwrap();
+                        let CaptureCell::Ready { image, texture, .. } = &selection.cells[0] else {
+                            unreachable!()
+                        };
+                        let (mut image, texture) = (image.clone(), texture.clone());
+                        image.thumbnail = egui::ColorImage::new([0, 0], Vec::new());
+                        selection
+                            .cells
+                            .extend((1..1000).map(|_| CaptureCell::Ready {
+                                image: image.clone(),
+                                texture: texture.clone(),
+                                selected: true,
+                            }));
+                        selection.phase = SelectionPhase::Saving {
+                            completed: 1000,
+                            total: 1000,
+                        };
+                        selection.fetched = 1000;
                     }
-                    app.show_capture_selection_dialog(ui.ctx());
+                    let response = egui::Window::new("クリップボードの画像を選んで保存")
+                        .id(egui::Id::unique("clipboard-capture-width-fixture"))
+                        .default_width(450.0)
+                        .min_width(450.0)
+                        .max_width(450.0)
+                        .default_height(650.0)
+                        .collapsible(false)
+                        .show(&ctx, |ui| {
+                            let selection = app.capture_selection.as_mut().unwrap();
+                            let actions = draw_selection_contents(
+                                ui,
+                                &ctx,
+                                "example.invalid",
+                                0,
+                                &mut selection.cells,
+                                &mut selection.minimum,
+                                selection.phase,
+                                selection.fetched,
+                                selection.fetch_complete,
+                            );
+                            assert!(!actions.save && !actions.close);
+                        })
+                        .unwrap();
+                    *bounds = response.response.rect;
                 },
-                app,
+                (app, egui::Rect::NOTHING),
             );
-        harness.run_steps(4);
-        let save = harness.get_by_label("選んだ 1 枚を保存").rect();
+        harness.run_steps(8);
+        let bounds = harness.state().1;
+        assert!(bounds.width() <= 450.5, "window={bounds:?}");
+        let save = harness.get_by_label("選んだ 1000 枚を保存").rect();
         let close = harness.get_by_label("閉じる").rect();
-        harness
-            .state_mut()
-            .capture_selection
-            .as_mut()
-            .unwrap()
-            .phase = SelectionPhase::Saving {
-            completed: 0,
-            total: 1,
-        };
-        harness.run_steps(4);
-        assert_eq!(harness.get_by_label("選んだ 1 枚を保存").rect(), save);
-        assert_eq!(harness.get_by_label("閉じる").rect(), close);
+        let progress = harness.get_by_label("保存中: 1000 / 1000 枚").rect();
+        for rect in [save, close, progress] {
+            assert!(
+                bounds.contains_rect(rect),
+                "bounds={bounds:?}, rect={rect:?}"
+            );
+        }
+        assert!(progress.left() >= close.right());
+        assert!(progress.top() >= save.top() && progress.bottom() <= save.bottom());
         assert!(
             harness
-                .get_by_label("選んだ 1 枚を保存")
+                .get_by_label("選んだ 1000 枚を保存")
                 .accesskit_node()
                 .is_disabled()
         );
