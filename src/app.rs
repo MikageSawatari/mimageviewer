@@ -952,6 +952,8 @@ mod book_shelf_tests;
 mod book_structural_op;
 #[cfg(test)]
 mod book_video_completion_tests;
+#[cfg(test)]
+mod origin1345_journal_tests;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
 pub(crate) mod top_level_grid_view;
@@ -58066,6 +58068,7 @@ impl App {
         {
             if suppress_generic(job) {
                 job.generic_pending = false;
+                job.origin_destination_was_absent = false;
                 changed += 1;
             }
         }
@@ -58245,7 +58248,7 @@ impl App {
             };
             let old_path = old_path.to_path_buf();
             let new_path = new_path.to_path_buf();
-            let job = self
+            let mut job = self
                 .rename_migration_queue
                 .pop_front()
                 .expect("front exists");
@@ -58255,7 +58258,8 @@ impl App {
             let worker_new = new_path;
             let worker_tree = job.mappings[0].tree;
             let worker_rels = job.converted_archive_rels.clone();
-            let worker_origin_destination_was_absent = job.origin_destination_was_absent;
+            let worker_origin_destination_was_absent =
+                std::mem::take(&mut job.origin_destination_was_absent);
             #[cfg(test)]
             let test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
             match std::thread::Builder::new()
@@ -58292,6 +58296,7 @@ impl App {
                 }
                 Err(e) => {
                     crate::logger::log(format!("[RENAME-MIG] spawn failed (requeue): {e}"));
+                    job.origin_destination_was_absent = worker_origin_destination_was_absent;
                     self.rename_migration_queue.push_front(job);
                 }
             }

@@ -106,27 +106,75 @@ fn origin1345_migration_parent_then_child_replaces_late_arriving_stale_rows() {
 }
 
 #[test]
-fn origin1345_migration_existing_destination_and_recovered_jobs_keep_destination() {
-    for recovered in [false, true] {
+fn origin1345_unstarted_recovered_job_keeps_source_priority() {
+    let guard = crate::data_dir::TestDataDirGuard::new();
+    let data = guard.path();
+    let a = data.join("A");
+    let b = data.join("B");
+    record(data, &a.join("0001.jpg"), "stale.jpg");
+    record(data, &b.join("0001.jpg"), "source.jpg");
+    let json = serde_json::to_string(&job(&b, &a, true)).unwrap();
+    assert!(json.contains("origin_destination_was_absent"));
+    let recovered: PathMigrationJob = serde_json::from_str(&json).unwrap();
+    assert!(recovered.origin_destination_was_absent);
+    drain(data, VecDeque::from([recovered]));
+    assert_origin(data, &a.join("0001.jpg"), Some("source.jpg"));
+    assert_origin(data, &b.join("0001.jpg"), None);
+}
+
+#[test]
+fn origin1345_started_recovered_and_existing_destination_jobs_preserve_destination() {
+    for started in [false, true] {
         let guard = crate::data_dir::TestDataDirGuard::new();
         let data = guard.path();
         let a = data.join("A");
         let b = data.join("B");
         record(data, &a.join("0001.jpg"), "destination.jpg");
+        record(data, &a.join("0002.jpg"), "already-moved.jpg");
         record(data, &b.join("0001.jpg"), "source.jpg");
-        record(data, &b.join("0002.jpg"), "source-second.jpg");
-        let mut pending = job(&b, &a, recovered);
-        if recovered {
-            let json = serde_json::to_string(&pending).unwrap();
-            assert!(!json.contains("origin_destination_was_absent"));
-            pending = serde_json::from_str(&json).unwrap();
+        record(data, &b.join("0003.jpg"), "remaining.jpg");
+        let mut pending = job(&b, &a, started);
+        if started {
+            assert!(std::mem::take(&mut pending.origin_destination_was_absent));
         }
-        assert!(!pending.origin_destination_was_absent);
-        drain(data, VecDeque::from([pending]));
+        let json = serde_json::to_string(&pending).unwrap();
+        assert!(!json.contains("origin_destination_was_absent"));
+        let recovered: PathMigrationJob = serde_json::from_str(&json).unwrap();
+        assert!(!recovered.origin_destination_was_absent);
+        drain(data, VecDeque::from([recovered]));
         assert_origin(data, &a.join("0001.jpg"), Some("destination.jpg"));
-        assert_origin(data, &a.join("0002.jpg"), Some("source-second.jpg"));
+        assert_origin(data, &a.join("0002.jpg"), Some("already-moved.jpg"));
+        assert_origin(data, &a.join("0003.jpg"), Some("remaining.jpg"));
         assert_origin(data, &b.join("0001.jpg"), None);
     }
+}
+
+#[test]
+fn origin1345_origin_journal_field_is_backward_compatible() {
+    #[derive(serde::Deserialize)]
+    struct LegacyJob {
+        #[serde(skip)]
+        origin_destination_was_absent: bool,
+        generic_pending: bool,
+        mappings: Vec<PathMigrationMapping>,
+        #[serde(default)]
+        converted_archive_rels: Vec<PathBuf>,
+    }
+    let pending = job(Path::new("B"), Path::new("A"), true);
+    let json = serde_json::to_string(&pending).unwrap();
+    let old: LegacyJob = serde_json::from_str(&json).unwrap();
+    assert!(!old.origin_destination_was_absent);
+    assert!(old.generic_pending);
+    assert_eq!(old.mappings, pending.mappings);
+    assert!(old.converted_archive_rels.is_empty());
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("origin_destination_was_absent");
+    value["unknown_future_field"] = serde_json::json!(true);
+    let legacy: PathMigrationJob = serde_json::from_value(value).unwrap();
+    assert!(!legacy.origin_destination_was_absent);
 }
 
 #[test]
@@ -239,7 +287,7 @@ fn origin1345_live_app_queue_preserves_nested_rename_order_and_origin_policy() {
                 (
                     vec![serde_json::from_str(&serialized).unwrap()],
                     a.join("0001.jpg"),
-                    Some("A-origin.jpg"),
+                    Some("B-origin.jpg"),
                 )
             }
             "case" => (

@@ -105,8 +105,8 @@ pub(crate) struct PathMigrationJob {
     /// Set only by App admission; recovered jobs cannot establish destination provenance.
     #[serde(skip)]
     pub(crate) enqueued_at_ms: Option<i64>,
-    /// Only fresh Shell outcomes can replace stale origin destinations.
-    #[serde(skip)]
+    /// An absent Shell destination whose generic migration has not started yet.
+    #[serde(default, skip_serializing_if = "origin_migration_not_pending")]
     pub(crate) origin_destination_was_absent: bool,
     /// The legacy path-keyed stores have not completed yet. Collection-only book moves start
     /// with this false; normal Shell rename starts true.
@@ -114,6 +114,10 @@ pub(crate) struct PathMigrationJob {
     pub(crate) mappings: Vec<PathMigrationMapping>,
     #[serde(default)]
     pub(crate) converted_archive_rels: Vec<PathBuf>,
+}
+
+fn origin_migration_not_pending(value: &bool) -> bool {
+    !*value
 }
 
 impl PathMigrationJob {

@@ -66533,7 +66533,9 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let active_folder = self.active_book_folder_path();
+        let scope = self.shelf_scope();
+        let book_name = self.active_book_name();
+        let active_folder = crate::books::book_folder(&scope.root, &book_name);
         let source = match self.book_page_source_for_idx(
             ctx,
             fs_idx,
@@ -66546,8 +66548,7 @@ impl App {
                 return;
             }
         };
-        let book_name = self.active_book_name();
-        if self.start_book_append_to_named(ctx, book_name, vec![source], 0) {
+        if self.start_book_append_to_named_with_scope(ctx, scope, book_name, vec![source], 0) {
             self.show_feedback_warning("追加先の本へ追加中".to_string());
         }
     }
@@ -66561,22 +66562,28 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let Some(page) = self.video_frame_book_append_page(fs_idx) else {
+        let scope = self.shelf_scope();
+        let book_name = self.active_book_name();
+        let Some(page) = self.video_frame_book_append_page(&scope.root, fs_idx) else {
             self.show_feedback_warning("動画フレームを追加できません".to_string());
             return;
         };
-        if self.start_book_append(ctx, vec![page]) {
+        if self.start_book_append_to_named_with_scope(ctx, scope, book_name, vec![page], 0) {
             self.show_feedback_warning("動画フレームを追加先の本へ追加中".to_string());
         }
     }
 
-    fn video_frame_book_append_page(&self, fs_idx: usize) -> Option<crate::books::BookAppendPage> {
+    fn video_frame_book_append_page(
+        &self,
+        root: &std::path::Path,
+        fs_idx: usize,
+    ) -> Option<crate::books::BookAppendPage> {
         let (path, target_secs, user_rotation) = self.video_frame_capture_request(fs_idx)?;
         let format = self.settings.capture_format;
         let jpeg_matte =
             crate::capture::JpegMatte::from_fs_transparent_bg_mode(self.fs_transparent_bg_mode);
         let basename = crate::capture::basename_for_path(&path);
-        let origin = self.book_origin_for_file(&path);
+        let origin = Self::book_origin_for_file(root, &path);
         let source = crate::books::BookPageSource::VideoFrame {
             path,
             target_secs,
@@ -66620,11 +66627,7 @@ impl App {
         // 同じ full composite 判定へ通す。
         let origin = if let Some(book_folder) = target_book_folder
             .parent()
-            .and_then(|root| {
-                path.parent()
-                    .filter(|folder| crate::books::is_direct_book_folder(root, folder))
-            })
-            .map(std::path::Path::to_path_buf)
+            .and_then(|root| Self::compiled_book_page_folder(root, path))
         {
             if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                 return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
@@ -66979,11 +66982,7 @@ impl App {
             GridItem::Image(path) | GridItem::Video(path) => {
                 if let Some(book_folder) = target_book_folder
                     .parent()
-                    .and_then(|root| {
-                        path.parent()
-                            .filter(|folder| crate::books::is_direct_book_folder(root, folder))
-                    })
-                    .map(std::path::Path::to_path_buf)
+                    .and_then(|root| Self::compiled_book_page_folder(root, path))
                 {
                     if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                         return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
@@ -67452,10 +67451,10 @@ impl App {
     }
 
     fn book_origin_for_file(
-        &self,
+        root: &std::path::Path,
         path: &std::path::Path,
     ) -> crate::book_page_origin::BookPageOrigin {
-        if self.compiled_book_page_folder(path).is_some() {
+        if Self::compiled_book_page_folder(root, path).is_some() {
             crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path.to_path_buf())
         } else {
             crate::book_page_origin::BookPageOrigin::Recorded(
@@ -67464,10 +67463,12 @@ impl App {
         }
     }
 
-    fn compiled_book_page_folder(&self, path: &std::path::Path) -> Option<std::path::PathBuf> {
-        let root = self.book_root_path();
+    fn compiled_book_page_folder(
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Option<std::path::PathBuf> {
         path.parent()
-            .filter(|parent| crate::books::is_direct_book_folder(&root, parent))
+            .filter(|parent| crate::books::is_direct_book_folder(root, parent))
             .map(std::path::Path::to_path_buf)
     }
 
@@ -98995,6 +98996,65 @@ mod tests {
     }
 
     #[test]
+    fn origin1345_fullscreen_image_resolves_shelf_once_for_origin_and_append() {
+        use crate::app::main_drop::take_books_root_resolutions_for_test;
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("captured-shelf");
+        let source_folder = root.join("source");
+        std::fs::create_dir_all(&source_folder).unwrap();
+        let source = source_folder.join("0001.jpg");
+        std::fs::write(&source, b"raw-copy-fixture").unwrap();
+        app.settings.book_root = Some(root.clone());
+        app.settings.active_book_name = "target".into();
+        app.items = vec![GridItem::Image(source)];
+        take_books_root_resolutions_for_test();
+        app.add_fullscreen_image_to_active_book(&egui::Context::default(), 0);
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        let pending = app.book_op_pending.take().expect("accepted append");
+        let crate::books::BookOpIntent::Append {
+            target_folder,
+            copy_source_books,
+            ..
+        } = &pending.intent
+        else {
+            panic!("expected append");
+        };
+        assert_eq!(target_folder, &root.join("target"));
+        assert_eq!(copy_source_books, &vec![source_folder]);
+        pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn origin1345_video_frame_resolves_shelf_once_for_origin_and_append() {
+        use crate::app::main_drop::take_books_root_resolutions_for_test;
+        let mut app = origin1345_refusing_book_entry();
+        let root = app.settings.book_root.clone().unwrap();
+        let source = root.join("source/0001.mp4");
+        let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(source.clone());
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        assert_eq!(
+            app.video_frame_book_append_page(&root, 0).unwrap().origin,
+            crate::book_page_origin::BookPageOrigin::CopyFromBookPage(source)
+        );
+        take_books_root_resolutions_for_test();
+        app.add_current_video_frame_to_active_book(&egui::Context::default(), 0);
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        assert!(app.book_op_pending.is_none());
+        assert!(app.fs_feedback_toast.is_some());
+    }
+
+    #[test]
     fn origin1345_grid_sources_use_destination_shelf_without_configured_book_root() {
         use crate::book_page_origin::BookPageOrigin;
         let mut app = crate::app::setup_app_for_test();
@@ -99080,7 +99140,7 @@ mod tests {
                     .prepare_destination(&path, BookPageOrigin::Recorded(inherited.clone()))
                     .unwrap();
             }
-            let page = app.video_frame_book_append_page(0).unwrap();
+            let page = app.video_frame_book_append_page(&root, 0).unwrap();
             let expected = if path.starts_with(&root) {
                 BookPageOrigin::CopyFromBookPage(path.clone())
             } else {
