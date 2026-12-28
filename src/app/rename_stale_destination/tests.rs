@@ -2405,6 +2405,19 @@ fn rename1381_book_manager_entry_adopts_cache_and_keeps_root_services() {
     let new_cache = cache(&new);
     let old_key = crate::adjustment_db::zip_entry_key(&old_cache, "p.jpg");
     let new_key = crate::adjustment_db::zip_entry_key(&new_cache, "p.jpg");
+    let marked_relative = Path::new("removed (前の項目 20261228-213045)/book.rar");
+    let marked_source = old.join(marked_relative);
+    let marked_cache = |root: &Path| {
+        crate::archive_cache::cache_zip_path_for_data_dir(&data, &root.join(marked_relative))
+    };
+    let old_marked_key = crate::adjustment_db::zip_entry_key(&marked_cache(&old), "p.jpg");
+    let new_marked_key = crate::adjustment_db::zip_entry_key(&marked_cache(&new), "p.jpg");
+    crate::content_identity::open_ledger_connection_at(&data.join("content_identity.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO edit_origin(file_key,size,head_hash,hashed_mtime,kind,last_edit_at) VALUES (?1,0,'',0,'convertible',0)",
+            [crate::path_key::normalize_keep_drive(&marked_source)],
+        ).unwrap();
     env.adjustment_db
         .as_ref()
         .unwrap()
@@ -2417,6 +2430,28 @@ fn rename1381_book_manager_entry_adopts_cache_and_keeps_root_services() {
         )
         .unwrap();
     env.adjusted_page_keys.insert(old_key.clone());
+    env.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(
+            &old_marked_key,
+            &crate::adjustment::AdjustParams {
+                brightness: 31.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    env.adjusted_page_keys.insert(old_marked_key.clone());
+    env.rating_db.as_ref().unwrap().set(&old_key, 4).unwrap();
+    for key in [&old_key, &old_marked_key] {
+        let angle = crate::rotation_db::Rotation::Cw90;
+        env.rotation_db
+            .as_ref()
+            .unwrap()
+            .set_key(key, angle)
+            .unwrap();
+        env.rotation_page_keys.insert(key.clone(), angle);
+    }
     env.rating_session_writes.insert(
         old_key.clone(),
         crate::app::RatingSessionWrite {
@@ -2426,12 +2461,15 @@ fn rename1381_book_manager_entry_adopts_cache_and_keeps_root_services() {
         },
     );
     env.meta_undo.push(UndoEntry::Tag {
-        changes: vec![TagChange {
-            path: PathBuf::from(&old_key),
-            tag_sidecar: None,
-            before: vec![],
-            after: vec!["#tag".into()],
-        }],
+        changes: [&old_key, &old_marked_key]
+            .into_iter()
+            .map(|key| TagChange {
+                path: PathBuf::from(key),
+                tag_sidecar: None,
+                before: vec![],
+                after: vec!["#tag".into()],
+            })
+            .collect(),
         summary: "tag".into(),
     });
     let (shift, shift_owner) = SpreadShiftService::spawn_at(data.clone(), None).unwrap();
@@ -2530,14 +2568,43 @@ fn rename1381_book_manager_entry_adopts_cache_and_keeps_root_services() {
     );
     assert!(!env.adjusted_page_keys.contains(&old_key));
     assert!(env.adjusted_page_keys.contains(&new_key));
+    assert!(!env.adjusted_page_keys.contains(&old_marked_key));
+    assert!(env.adjusted_page_keys.contains(&new_marked_key));
+    assert!(adjustment.get_page_params(&old_marked_key).is_none());
+    assert_eq!(
+        adjustment
+            .get_page_params(&new_marked_key)
+            .unwrap()
+            .brightness,
+        31.0
+    );
     assert!(!env.rating_session_writes.contains_key(&old_key));
-    assert!(env.rating_session_writes.contains_key(&new_key));
+    assert_eq!(env.rating_session_value_for_key(&new_key), Some(4));
+    assert_eq!(env.rating_db.as_ref().unwrap().get(&new_key), 4);
+    assert_eq!(env.rating_db.as_ref().unwrap().get(&old_key), 0);
+    for (from, to) in [(&old_key, &new_key), (&old_marked_key, &new_marked_key)] {
+        assert!(!env.rotation_page_keys.contains_key(from));
+        assert_eq!(
+            env.rotation_page_keys.get(to),
+            Some(&crate::rotation_db::Rotation::Cw90)
+        );
+        let rotations = env.rotation_db.as_ref().unwrap();
+        assert!(rotations.get_key(from).is_none());
+        assert_eq!(
+            rotations.get_key(to),
+            Some(crate::rotation_db::Rotation::Cw90)
+        );
+    }
     let Some(UndoEntry::Tag { changes, .. }) = env.meta_undo.peek_undo() else {
         panic!("undo")
     };
     assert_eq!(
         crate::adjustment_db::normalize_path(&changes[0].path),
         new_key
+    );
+    assert_eq!(
+        crate::adjustment_db::normalize_path(&changes[1].path),
+        new_marked_key
     );
     // FIFO reads fence both service-owned root updates before inspecting SQLite.
     for (path, domain, page, anchor) in [
@@ -2621,4 +2688,136 @@ fn rename1381_book_manager_entry_adopts_cache_and_keeps_root_services() {
     }
     composition_owner.shutdown_and_join();
     shift_owner.shutdown_and_join();
+}
+
+#[test]
+#[cfg(windows)]
+fn rename1381_book_manager_preserves_parked_cache_reader_edits_and_pending_reconcile() {
+    use crate::app::page_edit_snapshot::{
+        PageEditSnapshot, PageKeyOrder, ReconcilePending, ReconcileStatus,
+    };
+    use crate::rename_key_migration::resume_identity_tests::archive_pages;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let books = data.join("books");
+    let old = books.join("Old");
+    let new = books.join("New");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("book.rar"), b"rar fixture").unwrap();
+    let cache = |root: &Path| {
+        crate::archive_cache::cache_zip_path_for_data_dir(&data, &root.join("book.rar"))
+    };
+    let old_cache = cache(&old);
+    let new_cache = cache(&new);
+    let old_key = crate::adjustment_db::zip_entry_key(&old_cache, "02.jpg");
+    let new_key = crate::adjustment_db::zip_entry_key(&new_cache, "02.jpg");
+    let params = crate::adjustment::AdjustParams {
+        brightness: 29.0,
+        ..Default::default()
+    };
+    env.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(&old_key, &params)
+        .unwrap();
+    let stamp = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
+    let items = archive_pages(&old_cache, &[]);
+    let order = Arc::new(PageKeyOrder::from_items(&items).unwrap());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (_prepare_tx, prepare_rx) = std::sync::mpsc::channel();
+    let ctx = eframe::egui::Context::default();
+    let window = env.push_window_context_for_test(&ctx, 1381001, |owner| {
+        owner.current_folder = Some(old_cache.clone());
+        owner.items = items;
+        owner.thumbnails = (0..owner.items.len())
+            .map(|_| crate::app::ThumbnailState::Pending)
+            .collect();
+        owner.adjustment_page_params.insert(2, params.clone());
+        owner.mask_pages.insert(2);
+        owner.page_edit_snapshot = Some(Box::new(PageEditSnapshot {
+            adjustment: [(old_key.clone(), params.clone())].into_iter().collect(),
+            mask: [old_key.clone()].into_iter().collect(),
+            order: Arc::clone(&order),
+            stamp: Some(stamp),
+            ..Default::default()
+        }));
+        owner.page_edit_reconcile_pending = Some(ReconcileStatus::Running(ReconcilePending {
+            context_id: owner.virtual_list_context_id(),
+            items_generation: owner.items_generation,
+            page_edit_revision: owner.page_edit_revision,
+            order: Some(Arc::clone(&order)),
+            cancel: Arc::clone(&cancel),
+            receiver: prepare_rx,
+            started_stamp: stamp,
+            retry_attempt: 1,
+        }));
+    });
+    let (generation, revision) = env
+        .with_viewer_context_state(window, |owner| {
+            (owner.items_generation, owner.page_edit_revision)
+        })
+        .unwrap();
+    // A later normal remount/frame may reconcile the old path by design (§3.10).
+    assert!(
+        crate::page_edit_write_epoch::PAGE_EDIT_WRITES
+            .repaint_context()
+            .is_none()
+    );
+    let completion = crate::books::rename_book_at(&data, &books, "Old", "New").unwrap();
+    let crate::books::BookOpResult::Renamed { metadata, .. } = &completion else {
+        panic!("rename")
+    };
+    assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+    let tx = env.hold_book_structure_for_test();
+    tx.send(Ok(completion)).unwrap();
+    // Do not run a later reconciliation frame. This tests terminal adoption itself.
+    env.poll_book_structural_op(&ctx);
+    assert!(env.book_structural_op.is_none());
+    assert!(
+        env.adjustment_db
+            .as_ref()
+            .unwrap()
+            .get_page_params(&old_key)
+            .is_none()
+    );
+    assert_eq!(
+        env.adjustment_db
+            .as_ref()
+            .unwrap()
+            .get_page_params(&new_key)
+            .unwrap()
+            .brightness,
+        29.0
+    );
+    env.with_viewer_context_state(window, |owner| {
+        assert_eq!(owner.current_folder.as_ref(), Some(&old_cache));
+        assert_eq!(owner.items_generation, generation);
+        assert_eq!(owner.page_edit_revision, revision);
+        assert_eq!(owner.page_path_key(2).as_deref(), Some(old_key.as_str()));
+        assert_eq!(owner.adjustment_page_params[&2].brightness, 29.0);
+        assert!(owner.mask_pages.contains(&2));
+        let snapshot = owner.page_edit_snapshot.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&snapshot.order, &order));
+        assert_eq!(snapshot.stamp, Some(stamp));
+        assert_eq!(snapshot.adjustment[&old_key].brightness, 29.0);
+        assert!(snapshot.mask.contains(&old_key));
+        let Some(ReconcileStatus::Running(pending)) = owner.page_edit_reconcile_pending.as_ref()
+        else {
+            panic!("reader pending reconcile was replaced")
+        };
+        assert!(Arc::ptr_eq(&pending.cancel, &cancel));
+        assert!(Arc::ptr_eq(pending.order.as_ref().unwrap(), &order));
+        assert_eq!(pending.context_id, window);
+        assert_eq!(pending.items_generation, generation);
+        assert_eq!(pending.page_edit_revision, revision);
+        assert_eq!(pending.started_stamp, stamp);
+        assert_eq!(pending.retry_attempt, 1);
+    })
+    .unwrap();
+    assert!(!cancel.load(Ordering::Relaxed));
 }

@@ -580,6 +580,16 @@ fn rename1381_cache_destination_wins_even_with_no_source_for_another_page() {
             .unwrap();
         assert_eq!(actual, value);
     }
+    assert_eq!(
+        f.adjustment
+            .query_row(
+                "SELECT COUNT(*) FROM page_params WHERE page_path=?1",
+                [crate::adjustment_db::zip_entry_key(&old, "p.jpg")],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap(),
+        0
+    );
     assert_eq!(read_position(&f.data, &key), Some(destination));
     assert!(read_position(&f.data, &BookResumeKey::legacy(&old)).is_none());
 }
@@ -612,7 +622,6 @@ fn rename1381_no_archives_and_case_only_leave_cache_rows_unchanged() {
             panic!("rename")
         };
         assert_metadata(&metadata);
-        assert!(metadata.converted_archive_moves.is_empty());
         assert!(metadata.converted_cache_pairs.is_empty());
         let row: (String, String) = f
             .adjustment

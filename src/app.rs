@@ -63301,18 +63301,11 @@ impl App {
                     self.adopt_stale_destination_parking(&target_folder, *parking);
                 }
                 self.complete_changed_book_video_moves(ctx, &video_moves);
-                let cache_moves = std::mem::take(&mut metadata.converted_archive_moves);
-                let migrated_cache_pairs = std::mem::take(&mut metadata.converted_cache_pairs);
+                let cache_pairs = std::mem::take(&mut metadata.converted_cache_pairs);
                 self.adopt_book_store_summary(metadata);
-                self.rewrite_converted_archive_presence(&cache_moves);
-                if !migrated_cache_pairs.is_empty() {
-                    self.rating_cache.clear();
-                    // Bookmark invalidation advances the edit preparation revision.
+                if !cache_pairs.is_empty() {
                     self.invalidate_book_bookmarks_after_path_migration();
-                    self.apply_converted_archive_rename_completion_with_memory_adoption(
-                        &migrated_cache_pairs,
-                        true,
-                    );
+                    self.adopt_book_converted_archive_rename(&cache_pairs);
                 }
                 // The ordinary book adoption reloads the resume meters after
                 // both its logical scopes and the cache scopes are invalidated.
@@ -63320,7 +63313,7 @@ impl App {
                     &edit_moves,
                     bookmark_migration_journal_id.as_deref(),
                     Some((&source_folder, &target_folder)),
-                    &cache_moves,
+                    &cache_pairs,
                 );
                 if shelf_current {
                     if self.settings.active_book_name == old_name {

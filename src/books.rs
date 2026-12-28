@@ -110,8 +110,7 @@ pub(crate) fn transfer_completion_message(
 pub struct BookStoreSummary {
     pub store_mutations: crate::rename_key_migration::StoreMutationEffects,
     pub errors: Vec<String>,
-    /// Predicted and actually migrated cache scopes for whole-book rename adoption.
-    pub(crate) converted_archive_moves: Vec<(PathBuf, PathBuf)>,
+    /// All predicted cache scopes for whole-book rename adoption, including marked origins.
     pub(crate) converted_cache_pairs: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -1659,7 +1658,6 @@ fn rename_book_at_with_backup(
     // The renamed filesystem is authoritative for existing archives. The
     // marked origins still belong to `from` until the logical migration runs.
     let mut cache_pairs = Vec::new();
-    let mut converted_archive_moves = Vec::new();
     let mut archive_errors = Vec::new();
     if !case_only {
         let enumeration = crate::rename_key_migration::collect_converted_archive_rels(&to);
@@ -1670,7 +1668,6 @@ fn rename_book_at_with_backup(
             true,
             &enumeration.converted_archive_rels,
         );
-        converted_archive_moves = cache_pairs.clone();
         if enumeration.incomplete {
             archive_errors.push("converted archive enumeration incomplete".to_owned());
         }
@@ -1685,7 +1682,7 @@ fn rename_book_at_with_backup(
     }
     let mut metadata = maintain_book_paths_with_cache(data_dir, &edit_moves, &[], &cache_pairs);
     metadata.errors.extend(archive_errors);
-    metadata.converted_archive_moves = converted_archive_moves;
+    metadata.converted_cache_pairs = cache_pairs;
     let cache_paths = video_moves
         .iter()
         .flat_map(|mapping| [mapping.from.clone(), mapping.to.clone()])
@@ -2725,7 +2722,6 @@ fn maintain_book_paths_with_cache(
     BookStoreSummary {
         store_mutations: report.store_mutations,
         errors: report.errors,
-        converted_cache_pairs: report.converted_cache_pairs,
         ..Default::default()
     }
 }
