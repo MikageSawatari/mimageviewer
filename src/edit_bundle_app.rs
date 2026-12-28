@@ -66,6 +66,9 @@ impl App {
     }
 
     pub(crate) fn copy_page_edit_bundle(&mut self, idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if self.edit_bundle_bulk_pending.is_some() {
             self.show_feedback_warning("複数ページの編集内容を処理しています".to_string());
             return;
@@ -130,6 +133,9 @@ impl App {
     }
 
     pub(crate) fn request_paste_page_edit_bundle(&mut self, idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if self.edit_bundle_bulk_pending.is_some() {
             self.show_feedback_warning("複数ページの編集内容を処理しています".to_string());
             return;

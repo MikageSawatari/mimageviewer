@@ -1279,6 +1279,33 @@ struct SeekStripWorkerConfig {
 }
 
 impl SeekStripThumbnailWorker {
+    /// Deterministic axis-only worker: no thread, file, decoder or wall-clock wait.
+    #[cfg(test)]
+    pub(crate) fn with_axis_for_sparse_1291_test(axis: StripAxisResolution) -> Self {
+        let (wake_tx, _wake_rx) = bounded(1);
+        let mut shared = SharedState::new();
+        shared.status = match &axis {
+            StripAxisResolution::Unavailable(reason) => {
+                StripThumbnailWorkerStatus::MaterialUnavailable(*reason)
+            }
+            StripAxisResolution::Failed(error) => {
+                StripThumbnailWorkerStatus::DecoderUnavailable(error.clone())
+            }
+            _ => StripThumbnailWorkerStatus::Running,
+        };
+        shared.axis = axis;
+        Self {
+            requests: Arc::new(Mutex::new(LatestWindowRequest::default())),
+            wake_tx,
+            state: Arc::new(Mutex::new(shared)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            next_request_id: AtomicU64::new(1),
+            #[cfg(feature = "test-script")]
+            test_script_instance_id: allocate_test_script_worker_instance_id(),
+            thread: None,
+        }
+    }
+
     /// ワーカーを起動する。DB と動画は生成したスレッド内でのみ触る。
     pub(crate) fn spawn(
         path: PathBuf,

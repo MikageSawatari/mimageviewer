@@ -1183,6 +1183,34 @@ fn retained_material_entry_view_trim_page_detection_preserves_page_scope() {
 }
 
 #[test]
+fn retained_material_entry_view_trim_detection_ends_when_saved_edits_are_read_again() {
+    use crate::ui_view_trim::OriginalViewTrimAction;
+    use crate::view_trim::{ViewTrimMargins, ViewTrimPageOverride};
+
+    let ctx = egui::Context::default();
+    let mut app = final_only_page(&ctx);
+    app.view_trim_book_preference = crate::view_trim::ViewTrimBookPreference::Manual;
+    let shown = ViewTrimPageOverride::from_margins(ViewTrimMargins {
+        left: 0.02,
+        ..Default::default()
+    });
+    app.view_trim_page_overrides.insert(0, shown);
+    let (sender, _) = pending_original(&mut app);
+    app.request_view_trim_original_action(
+        &ctx,
+        0,
+        SpreadPair::Single,
+        OriginalViewTrimAction::DetectPage,
+    );
+    app.schedule_row_page_edit_prepare(0, None);
+    assert!(app.saved_page_edits_pending());
+    sender.send(original_with_margins(20)).unwrap();
+    app.poll_prefetch(&ctx, crate::app::PollPrefetchOrigin::TopLevel);
+    assert_eq!(app.view_trim_page_overrides.get(&0), Some(&shown));
+    assert!(!app.view_trim_save_pending);
+}
+
+#[test]
 fn retained_material_entry_legacy_crop_is_preserved_by_capture_and_ctrl_e() {
     use crate::export_crop::{CropAspectMode, CropRect, CropSettings};
 

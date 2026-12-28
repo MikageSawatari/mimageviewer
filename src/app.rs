@@ -39355,12 +39355,14 @@ impl App {
         let kind_filter = self.tag_view.kind_filter;
         let settings = self.settings.thumbnail_source_discovery_snapshot();
         let auto_context = self.auto_tag_read_context().map(Arc::new);
+        let page_edit_availability = page_edit_snapshot::PageEditAvailability::for_app(self);
         let submitted = self.tag_view_search_service.submit(
             data_dir,
             query,
             kind_filter,
             settings,
             auto_context,
+            page_edit_availability,
         );
         match submitted {
             Ok(pending) => self.tag_view_pending = Some(pending),
@@ -39532,6 +39534,9 @@ impl App {
             return;
         }
 
+        // Each branch below checks the stamp where it adopts the edits, after leaving the old
+        // list has saved whatever was still open there.
+        let page_edits = result.page_edits;
         let applied_times = result.applied_times;
         let prepared_search::PreparedSearchRows {
             items,
@@ -39596,6 +39601,11 @@ impl App {
             // identity転送で、待っている間に開いた画像・動画・音声も新しい位置へ渡す。
             self.finish_rating_membership_edit_boundary();
             let viewer = self.prepare_rating_membership_items_swap(&items);
+            let overlay = self
+                .page_edit_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.volatile_overlay())
+                .filter(|overlay| !overlay.volatile_keys.is_empty());
             let selected_key = self
                 .selected
                 .and_then(|idx| self.items.get(idx))
@@ -39642,7 +39652,18 @@ impl App {
                     Arc::new(pin_blobs),
                 );
             }
-            self.prepare_page_edits_for_current_virtual_items();
+            self.clear_page_edit_state();
+            if let Some(mut prepared) = page_edits.filter(|prepared| {
+                crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(prepared.stamp)
+            }) {
+                if let Some(overlay) = overlay.as_ref() {
+                    prepared.snapshot.apply_volatile_overlay(overlay);
+                    prepared.projection.local_adjust = prepared.snapshot.project_local_adjust();
+                }
+                self.install_prepared_page_edits(prepared);
+            } else {
+                self.schedule_row_page_edit_prepare(0, overlay);
+            }
             self.finish_rating_membership_viewer_swap(viewer);
         } else {
             self.start_loading_extracted_items(
@@ -39656,6 +39677,7 @@ impl App {
                 video_items,
                 None,
                 Some(page_identity_index),
+                page_edits.map(|prepared| (prepared.snapshot, prepared.projection)),
             );
         }
         self.items_are_tag_view = true;
@@ -40163,6 +40185,7 @@ impl App {
             video_items,
             None,
             Some(page_identity_index),
+            None,
         );
         self.update_favsearch_address();
         self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
@@ -49726,6 +49749,10 @@ impl App {
         video_items: Vec<(usize, PathBuf, u64)>,
         folder_signature: Option<crate::app::folder_scan::FolderScanSignature>,
         prepared_search_index: Option<Arc<file_type_resume::PreparedPageIdentityIndex>>,
+        prepared_page_edits: Option<(
+            page_edit_snapshot::PageEditSnapshot,
+            page_edit_snapshot::PageEditProjection,
+        )>,
     ) {
         self.start_loading_items_inner(
             source_path,
@@ -49735,7 +49762,7 @@ impl App {
             video_items,
             folder_signature,
             None,
-            None,
+            prepared_page_edits,
             None,
             None,
             None,
@@ -51049,11 +51076,36 @@ impl App {
             cancel,
             restore_started_at,
         } = continuation;
+        // Leaving the old list may have saved an edit after these were read. A list that came
+        // with exact edits re-reads them on the worker, also for a real folder's stacks.
+        let had_direct_page_edits = direct_page_edits.is_some();
+        // The trim editor stays open to input during that read and overlays its own changes,
+        // so the values already in hand serve until then instead of a read on this thread.
+        let mut outdated_view_trim = None;
+        let direct_page_edits = direct_page_edits.and_then(|(snapshot, projection)| {
+            if snapshot
+                .stamp
+                .is_some_and(|stamp| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp))
+            {
+                Some((snapshot, projection))
+            } else {
+                outdated_view_trim = Some(projection.view_trim);
+                None
+            }
+        });
         let mut prepared_page_edits = direct_page_edits.or_else(|| {
             prepared_subfolder
                 .as_mut()
                 .and_then(|metadata| metadata.page_edits.take())
         });
+        let prepare_exact_edits = prepared_page_edits.is_none()
+            && prepared_aggregate.is_none()
+            && (had_direct_page_edits || is_synthetic_view_path(&source_path));
+        if prepare_exact_edits {
+            // Carried row values cannot stand in for an accepted saved-edit baseline.
+            self.clear_page_edit_state();
+            self.schedule_row_page_edit_prepare(0, None);
+        }
         if let Some((snapshot, _)) = prepared_page_edits.as_ref() {
             self.adopt_read_page_edit_presence(snapshot);
         }
@@ -51066,7 +51118,7 @@ impl App {
             self.adjustment_page_params = std::mem::take(&mut projection.adjustment);
         } else if let Some(metadata) = prepared_aggregate.as_mut() {
             self.adjustment_page_params = std::mem::take(&mut metadata.adjustment_page_params);
-        } else if let Some(db) = &self.adjustment_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.adjustment_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let page_map = db.load_page_params(&prefix);
             if !page_map.is_empty() {
@@ -51129,7 +51181,7 @@ impl App {
             self.export_crop_page_settings =
                 std::mem::take(&mut metadata.export_crop_page_settings);
             self.export_crop_pages = self.export_crop_page_settings.keys().copied().collect();
-        } else if let Some(db) = &self.export_crop_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.export_crop_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let page_map = db.load_by_prefix(&prefix);
             if !page_map.is_empty() {
@@ -51162,6 +51214,8 @@ impl App {
             self.view_trim_page_overrides = std::mem::take(&mut projection.view_trim);
         } else if let Some(metadata) = prepared_aggregate.as_mut() {
             self.view_trim_page_overrides = std::mem::take(&mut metadata.view_trim_page_overrides);
+        } else if let Some(view_trim) = outdated_view_trim {
+            self.view_trim_page_overrides = view_trim;
         } else {
             self.hydrate_view_trim_page_overrides_for_current_items();
         }
@@ -51188,7 +51242,7 @@ impl App {
             self.mask_pages = std::mem::take(&mut metadata.mask_pages);
             self.conceal_pages = std::mem::take(&mut metadata.conceal_pages);
             self.comic_pages = std::mem::take(&mut metadata.comic_pages);
-        } else if let Some(db) = &self.mask_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.mask_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let mask_keys = db.load_mask_keys(&prefix);
             if !mask_keys.is_empty() {
@@ -51206,6 +51260,7 @@ impl App {
         // 隠蔽加工マスク: バッジ用に「マスクを持つページ」を集合化 (mask_db と同様)
         if prepared_aggregate.is_none()
             && prepared_page_edits.is_none()
+            && !prepare_exact_edits
             && let Some(db) = &self.conceal_db
         {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
@@ -51225,6 +51280,7 @@ impl App {
         // テキスト注釈 (comic): バッジ用に「注釈を持つページ」を集合化 (mask_db と同様)。
         if prepared_aggregate.is_none()
             && prepared_page_edits.is_none()
+            && !prepare_exact_edits
             && let Some(db) = &self.comic_db
         {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
@@ -54342,6 +54398,7 @@ impl App {
         self.comic_pages = projection.comic;
         self.local_adjust_pages = projection.local_adjust;
         self.reproject_page_edit_owners();
+        self.refresh_open_picker_adjustment_values();
     }
 
     /// Reconcile only the mounted bundle. Parked bundles retain their compact order and check
@@ -54371,6 +54428,11 @@ impl App {
                 || self.items_generation != build.items_generation
                 || self.items.len() != build.item_count
             {
+                // Replacing the rows discards this request. One that survived belongs to rows
+                // changed in place, which still have no saved values.
+                if self.page_edit_snapshot.is_none() {
+                    self.schedule_row_page_edit_prepare(0, build.overlay);
+                }
                 return;
             }
             let started = std::time::Instant::now();
@@ -54395,6 +54457,16 @@ impl App {
                 self.page_edit_reconcile_pending =
                     Some(page_edit_snapshot::ReconcileStatus::Building(build));
                 ctx.request_repaint();
+                return;
+            }
+            // A read cannot be accepted while a writer runs. Its guard repaints on completion.
+            if crate::page_edit_write_epoch::PAGE_EDIT_WRITES
+                .sample()
+                .active_writers
+                != 0
+            {
+                self.page_edit_reconcile_pending =
+                    Some(page_edit_snapshot::ReconcileStatus::Building(build));
                 return;
             }
             // Only the row keys are read so far; an edit accepted meanwhile is read below.
@@ -54433,11 +54505,11 @@ impl App {
             }
             let retry_attempt = *retry_attempt;
             self.page_edit_reconcile_pending = None;
-            if !still_current {
-                return;
-            }
             if self.page_edit_snapshot.is_none() {
                 self.schedule_row_page_edit_prepare(retry_attempt, None);
+                return;
+            }
+            if !still_current {
                 return;
             }
             self.spawn_existing_page_edit_reconciliation(ctx, true, retry_attempt);
@@ -54446,12 +54518,9 @@ impl App {
         if let Some(page_edit_snapshot::ReconcileStatus::Running(pending)) =
             self.page_edit_reconcile_pending.as_ref()
         {
-            // An accepted edit makes the first read stale, but the list still has no snapshot
-            // to reconcile, so that read has to run again.
-            let retry_initial = pending.order.is_none()
-                && self.page_edit_snapshot.is_none()
-                && self.virtual_list_context_id() == pending.context_id
-                && self.items_generation == pending.items_generation;
+            // An accepted edit or a row changed in place makes the first read stale, but the
+            // list still has no snapshot to reconcile, so that read has to run again.
+            let retry_initial = pending.order.is_none() && self.page_edit_snapshot.is_none();
             match pending.receiver.try_recv() {
                 Ok(Ok(Some(ready))) => {
                     let current = self.virtual_list_context_id() == pending.context_id
@@ -54517,8 +54586,9 @@ impl App {
                         Ok(Err(error)) => error,
                         _ => "worker disconnected".to_owned(),
                     };
-                    let current = self.virtual_list_context_id() == pending.context_id
-                        && self.items_generation == pending.items_generation
+                    let rows_current = self.virtual_list_context_id() == pending.context_id
+                        && self.items_generation == pending.items_generation;
+                    let current = rows_current
                         && (retry_initial || self.page_edit_revision == pending.page_edit_revision);
                     let started_stamp = pending.started_stamp;
                     let context_id = pending.context_id;
@@ -54526,6 +54596,10 @@ impl App {
                     let page_edit_revision = pending.page_edit_revision;
                     let retry_attempt = pending.retry_attempt.saturating_add(1);
                     self.page_edit_reconcile_pending = None;
+                    if retry_initial && !rows_current {
+                        self.schedule_row_page_edit_prepare(0, None);
+                        return;
+                    }
                     let now = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
                     if current
                         && (now.active_writers != 0
@@ -87774,6 +87848,28 @@ impl App {
         }
     }
 
+    /// The mounted context has no accepted saved-edit baseline yet (including Failed retries).
+    pub(crate) fn saved_page_edits_pending(&self) -> bool {
+        self.page_edit_snapshot.is_none() && self.page_edit_reconcile_pending.is_some()
+    }
+
+    /// Ask at the entry of an edit whose new value is built from the displayed one. Writers
+    /// that already hold a complete value (a finished drag, a standard) do not ask.
+    pub(crate) fn admit_saved_page_edits(&mut self) -> bool {
+        if self.saved_page_edits_pending() {
+            const MESSAGE: &str = "保存した編集を読み込んでいます。終わってから編集してください";
+            if !self
+                .fs_feedback_toast
+                .as_ref()
+                .is_some_and(|(text, _, _)| text == MESSAGE)
+            {
+                self.show_feedback_toast(MESSAGE.to_string());
+            }
+            return false;
+        }
+        true
+    }
+
     /// 正本が受理したときだけ真。偽なら sidecar ミラーを書かずに戻ること。
     pub(crate) fn edit_store_write_succeeded(
         &mut self,
@@ -96924,8 +97020,22 @@ impl App {
         settings: Option<crate::export_crop::CropSettings>,
         image_size: [usize; 2],
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         // A panel/auto-crop/other persisted edit supersedes a canvas gesture.
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::SettingsChanged);
+        self.store_export_crop_for_idx(idx, settings, image_size);
+    }
+
+    /// Stores a complete value. A drag that has already started ends here without asking
+    /// `admit_saved_page_edits` again: its draft was built from loaded values.
+    pub(crate) fn store_export_crop_for_idx(
+        &mut self,
+        idx: usize,
+        settings: Option<crate::export_crop::CropSettings>,
+        image_size: [usize; 2],
+    ) {
         let key = match self.page_path_key(idx) {
             Some(key) => key,
             None => return,
@@ -106036,6 +106146,9 @@ impl App {
         scope: crate::ui_fullscreen::AdjustScope,
         params: crate::adjustment::AdjustParams,
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         use crate::ui_fullscreen::AdjustScope;
         match scope {
             AdjustScope::PageOverride => self.set_page_params(fs_idx, params),
@@ -106165,6 +106278,9 @@ impl App {
     /// グローバルが AI ON の状態で個別に「AI OFF」を設定したいケースを取りこぼしたため、
     /// 標準との等価比較に変更した。お気に入り標準もこれで同じ扱いになる。
     pub(crate) fn set_page_params(&mut self, idx: usize, params: crate::adjustment::AdjustParams) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if let Some(target) = self.page_adjustment_target_for_idx(idx) {
             let result = self.set_page_params_for_target(&target, params);
             let _ = self.edit_store_write_succeeded("補正", result);
@@ -106217,6 +106333,9 @@ impl App {
     /// 失敗マーカ / pending をクリアして次フレームで再実行されるようにする。
     /// 色調 (adjustment) キャッシュは常にクリアする。
     pub(crate) fn clear_page_params(&mut self, idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if let Some(target) = self.page_adjustment_target_for_idx(idx) {
             let result = self.clear_page_params_for_target(&target);
             let _ = self.edit_store_write_succeeded("補正の解除", result);
@@ -106280,6 +106399,10 @@ impl App {
             store_changes: crate::undo_ops::AdjustmentStoreChanges::default(),
             operation,
         };
+        if !self.admit_saved_page_edits() {
+            result.outcome = AlignAllOutcome::Refused;
+            return result;
+        }
         if keys.is_empty() {
             return result;
         }
@@ -107220,6 +107343,9 @@ impl App {
     /// 保存スロット slot_idx のパラメータを `idx` のページに適用する。
     /// 見開き L/R 切替を考慮するため、適用先 idx は呼び出し元が決定する。
     pub(crate) fn apply_slot_to_idx(&mut self, slot_idx: usize, idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let Some(slot) = self.settings.preset_slots.slots[slot_idx].clone() else {
             return;
         };
@@ -107240,6 +107366,9 @@ impl App {
     /// 対象ページがお気に入り配下ならお気に入り標準を、そうでなければアプリ全体標準を置き換え、
     /// いずれの場合もそのページの個別設定は解除する。
     pub(crate) fn apply_slot_to_default_scope(&mut self, slot_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if let Some(idx) = self.current_adjust_target_idx() {
             self.apply_slot_to_default_scope_for(
                 &[shortcut_adjust::ShortcutAdjustPage::single(idx)],
@@ -107273,6 +107402,9 @@ impl App {
     /// 保存スロットをグリッド上の対象に適用する。対象はページ単位のみ
     /// (`ratable_page_targets`; 補正プリセットはコンテナに適用できない)。
     pub(crate) fn apply_slot_to_grid_selection(&mut self, slot_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let targets = self.ratable_page_targets();
         if targets.is_empty() {
             self.show_feedback_warning("[適用対象なし]".to_string());
@@ -107318,6 +107450,9 @@ impl App {
     /// Q / Ctrl+Backspace から呼ばれる。フルスクリーン側の単発版 (`clear_page_params`) と同じく
     /// AI 設定が変わる idx については AI キャッシュ / pending も落とす (clear_page_params 内で処理)。
     pub(crate) fn clear_page_params_for_selection(&mut self) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let targets = self.ratable_page_targets();
         if targets.is_empty() {
             self.show_feedback_warning("[対象なし]".to_string());
@@ -109739,6 +109874,9 @@ impl App {
     /// 見開き表示で `src_idx` の有効な補正値を `dst_idx` にコピーし、Undo に積む。
     /// コピー先がカスケード解決後のデフォルトと一致するなら page_params エントリは作られない。
     pub(crate) fn copy_spread_adjust(&mut self, src_idx: usize, dst_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if src_idx == dst_idx {
             return;
         }

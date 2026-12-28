@@ -26,11 +26,11 @@ pub(crate) fn check_cancel_for_kind(kind: AddonKind, cancel: &AtomicBool) -> Res
     }
 }
 
-pub(crate) fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+pub(crate) fn agent() -> Result<ureq::Agent, String> {
+    Ok(crate::https_client::agent_builder()?
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(60))
-        .build()
+        .build())
 }
 
 enum AttemptError {
@@ -39,6 +39,10 @@ enum AttemptError {
 }
 
 fn http_error(error: ureq::Error) -> AttemptError {
+    let failure = crate::https_client::classify(&error);
+    if matches!(error, ureq::Error::Transport(_)) && !failure.retryable {
+        return AttemptError::Stop(failure.message);
+    }
     match error {
         ureq::Error::Status(code, _) if (500..600).contains(&code) || code == 429 => {
             AttemptError::Retry(format!("HTTP {code}"))
@@ -82,7 +86,7 @@ pub(crate) fn fetch_index_for_kind(
 ) -> Result<Vec<u8>, String> {
     let label = kind.label();
     const LIMIT: u64 = 256 * 1024;
-    let agent = agent();
+    let agent = agent()?;
     retry_for_kind(kind, cancel, &BACKOFFS, || {
         let response = agent.get(url).call().map_err(http_error)?;
         if response.status() != 200 {
@@ -176,7 +180,7 @@ fn download_with_backoffs_for_kind(
         }
         fs::remove_file(partial).map_err(|e| format!("Remove corrupt partial: {e}"))?;
     }
-    let agent = agent();
+    let agent = agent()?;
     retry_for_kind(kind, cancel, backoffs, || {
         super::addon::reject_links_for_kind(kind, root, partial).map_err(AttemptError::Stop)?;
         let start = match fs::metadata(partial) {
@@ -312,6 +316,26 @@ fn download_with_backoffs(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn vlm_certificate_failure_stops_without_retry() {
+        let server = crate::https_client::tests::UntrustedServer::new();
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join("test.partial");
+        let error = super::download_for_kind(
+            crate::addon::AddonKind::Vlm,
+            dir.path(),
+            &server.url,
+            &partial,
+            1,
+            "unused",
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap_err();
+        server.assert_one_attempt(&error);
+        assert!(!partial.exists());
+    }
+
     use super::*;
     use std::net::TcpListener;
     use std::sync::mpsc;

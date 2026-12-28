@@ -463,6 +463,16 @@ impl PageEditSnapshot {
         projection
     }
 
+    pub(crate) fn project_local_adjust(&self) -> HashSet<usize> {
+        (0..self.order.len())
+            .filter(|&index| {
+                self.order
+                    .key_at(index)
+                    .is_some_and(|key| self.local_adjust.contains(key))
+            })
+            .collect()
+    }
+
     pub(crate) fn merge_from(&mut self, other: Self) {
         self.adjustment.extend(other.adjustment);
         self.export_crop.extend(other.export_crop);

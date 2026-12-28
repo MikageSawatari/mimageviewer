@@ -698,6 +698,7 @@ pub use ui_metadata_panel::{
     draw_exif_gps_snapshot_fixture, draw_paused_metadata_panel_snapshot_fixture,
     draw_similar_panel_snapshot_fixture, draw_similar_states_snapshot_fixture,
 };
+mod https_client;
 pub mod music_note_color;
 pub mod ui_music_panels;
 pub mod ui_music_spectrum;

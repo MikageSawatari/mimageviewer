@@ -633,15 +633,15 @@ fn validate_safe_filename(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn http_agent(follow_redirects: bool) -> ureq::Agent {
-    let builder = ureq::AgentBuilder::new()
+fn http_agent(follow_redirects: bool) -> Result<ureq::Agent, String> {
+    let builder = crate::https_client::agent_builder()?
         .timeout_connect(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout_read(std::time::Duration::from_secs(HTTP_READ_TIMEOUT_SECS));
     // Keep ureq's existing redirect policy for GitHub Releases/CDN requests.
     if follow_redirects {
-        builder.build()
+        Ok(builder.build())
     } else {
-        builder.redirects(0).build()
+        Ok(builder.redirects(0).build())
     }
 }
 
@@ -663,11 +663,15 @@ fn fetch_manifest(
 ) -> Result<Manifest, String> {
     check_cancel(cancel)?;
     let url = format!("{base_url}/manifest.json");
-    let agent = http_agent(follow_redirects);
-    let resp = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("fetch manifest: {e}"))?;
+    let agent = http_agent(follow_redirects)?;
+    let resp = agent.get(&url).call().map_err(|e| {
+        let failure = crate::https_client::classify(&e);
+        if matches!(e, ureq::Error::Transport(_)) && !failure.retryable {
+            failure.message
+        } else {
+            format!("fetch manifest: {e}")
+        }
+    })?;
     require_success_status(resp.status()).map_err(|e| format!("fetch manifest: {e}"))?;
     let json = resp
         .into_string()
@@ -726,7 +730,7 @@ fn download_http(
 ) -> Result<(), String> {
     // (3) HTTP DL with optional Range header (一過性エラー時はリトライ)。
     let url = format!("{}/{}", base_url, asset.name);
-    let agent = http_agent(follow_redirects);
+    let agent = http_agent(follow_redirects)?;
 
     // ───── HTTP リトライループ ─────
     // GitHub Releases CDN の 5xx / transport error を自動吸収するため、
@@ -765,6 +769,7 @@ fn download_http(
                 last_err = None;
                 break;
             }
+            Err(DownloadAttemptError::Certificate(msg)) => return Err(msg),
             Err(DownloadAttemptError::Permanent(msg)) => {
                 return Err(format!("HTTP {}: {}", asset.name, msg));
             }
@@ -793,6 +798,7 @@ enum DownloadAttemptError {
     Retryable(String),
     /// 4xx HTTP / disk full / 不正な URL 等。再試行しても同じエラーになるので即終了。
     Permanent(String),
+    Certificate(String),
 }
 
 /// アセット 1 個の HTTP DL を 1 試行行う (retry なし、単発)。
@@ -831,7 +837,11 @@ fn try_download_one(
                 asset.name, code
             )));
         }
-        Err(ureq::Error::Transport(t)) => {
+        Err(ref error @ ureq::Error::Transport(ref t)) => {
+            let failure = crate::https_client::classify(error);
+            if !failure.retryable {
+                return Err(DownloadAttemptError::Certificate(failure.message));
+            }
             // ネットワーク到達不能、DNS 失敗、TLS handshake 失敗等。基本的に再試行可能。
             return Err(DownloadAttemptError::Retryable(format!(
                 "transport error: {t}"
@@ -1160,6 +1170,32 @@ fn is_leap(y: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tensorrt_certificate_failure_stops_without_retry() {
+        for follow_redirects in [false, true] {
+            let server = crate::https_client::tests::UntrustedServer::new();
+            let dir = tempfile::tempdir().unwrap();
+            let partial = dir.path().join("test.partial");
+            let asset = super::AssetEntry {
+                name: "test.zip".into(),
+                sha256: "unused".into(),
+                bytes: 1,
+            };
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let error = super::download_http(
+                &server.url,
+                follow_redirects,
+                &asset,
+                &partial,
+                &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                &tx,
+            )
+            .unwrap_err();
+            server.assert_one_attempt(&error);
+            assert!(!partial.exists());
+        }
+    }
+
     use super::*;
 
     fn fake_engine(id: &str, sm_min: u32) -> EnginePack {

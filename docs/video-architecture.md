@@ -1536,13 +1536,16 @@ pre-roll し、参照 frame を復号してから同じ DTS → packet PTS → b
 通常素材は従来の keyframe-only 高速経路だけを通る。
 
 axis resolver は decode request より先に index 統計を確定する。complete index の最大 raw GOP が
-15.0 秒を越えた場合は `KeyframesTooSparse` の material unavailable とし、thumbnail decoder も
-waveform decoder も開かない。この preflight は waveform session でも同じ thumbnail worker の
-axis-only 前段を使う。結果は `VideoPlayer` が video-local な typed availability として所有し、App の
-session open、全 strip KeyAction、presenter の film button、シーク行の上ドラッグが同じ値を参照する。
-最初に判明した frame で既存の unavailable toast surfaceへ 1 回だけ理由を送り、strip の persisted
-3 値は `none` へ閉じる。presenter への `SetSeekStrip` command は payload と availability を同時に渡し、
-source session reset で `Unknown` へ戻すため、前ファイルの unavailable が次の動画へ漏れない。
+15.0 秒を越えた場合は `KeyframesTooSparse` の material unavailable とし、thumbnail decoder を開かない。
+**止めるのは場面だけで、波形は軸を待たずに wave worker を始め、軸が `Unavailable` / `Failed` でも出し続ける** (§1.1291)。
+waveform session でも同じ thumbnail worker の axis-only 前段を動かし、場面の可否だけを先に調べる。
+結果は `VideoPlayer` が video-local な typed availability として所有し、`allows(mode)` で問い合わせる。
+全 strip KeyAction・メニュー・上ドラッグは `set_video_seek_strip_view` の同じ判定を通り、presenter はメニューの場面の行を
+灰色にするために同じ値を見る (フィルム形ボタンが無効になるのは、長さの分からない動画だけ)。
+場面の表示中に初めて判明した時は、既存の toast surface へ 1 回だけ理由を送って session を閉じる。設定の選択は残す。
+presenter への `SetSeekStrip` command は payload・availability・選んでいる種類 (`SeekStripMaterialState`) を同時に渡し、
+source session reset で初期値へ戻すため、前ファイルの unavailable が次の動画へ漏れない。選んでいる種類は、固定中の
+場所取り (`seek_strip_reserves_space`) を、payload が一瞬外れる間も波形のために保つのに使う。
 
 波形モードの `SeekStripWaveWorker` は既に完成済みの `TimelineAnalysis` が現在ファイルまたは
 音楽解析 LRU にあれば対象時間窓を切り出す。いずれも path と音声 stream index が一致する結果だけを使う。無ければ、動画と `applied` トラックごとに 1 回だけ開く
