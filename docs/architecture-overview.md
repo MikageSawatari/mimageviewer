@@ -88,6 +88,8 @@ EPUB の選択は変換 worker の `cover`、JPEG/PNG の上限付きデコー�
 ## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
 
 コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。
+`media_tag_text` はファイル由来の FFmpeg 辞書を生バイトで読む入口で、UTF-8・CP932・Windows-1252 の判定を共有する。
+wrapper の未検証 UTF-8 変換を避け、呼び出し元のキー優先順・空白規則は保つ。
 全文索引はキー定数だけを共有して文字列の組み立てを維持し、検索の対象は広げない。
 `agent_ipc/media.rs::MediaRequest` が要求開始時の cache dir / admission と単一の `CatalogState` を所有し、
 既存 agent worker 内で最大 1 接続の catalog 照会・保存を行う。行の鍵はドライブを残した絶対パス。

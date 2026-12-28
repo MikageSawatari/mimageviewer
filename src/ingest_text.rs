@@ -330,14 +330,19 @@ fn read_video_metadata_raw(path: &Path) -> Option<String> {
     let input =
         ffmpeg::format::input_with_interrupt(path, move || std::time::Instant::now() >= deadline)
             .ok()?;
+    metadata_text_from_input(&input)
+}
+
+fn metadata_text_from_input(input: &ffmpeg_the_third::format::context::Input) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    push_metadata_value(&mut parts, &input, crate::media_tags::TITLE_KEYS);
-    push_metadata_value(&mut parts, &input, crate::media_tags::ARTIST_KEYS);
-    push_metadata_value(&mut parts, &input, crate::media_tags::SEARCH_URL_KEYS);
-    push_metadata_value(&mut parts, &input, crate::media_tags::DESCRIPTION_KEYS);
+    push_metadata_value(&mut parts, input, crate::media_tags::TITLE_KEYS);
+    push_metadata_value(&mut parts, input, crate::media_tags::ARTIST_KEYS);
+    push_metadata_value(&mut parts, input, crate::media_tags::SEARCH_URL_KEYS);
+    push_metadata_value(&mut parts, input, crate::media_tags::DESCRIPTION_KEYS);
 
     for chapter in input.chapters() {
         let md = chapter.metadata();
+        let md = crate::media_tag_text::TagDict::new(&md);
         if let Some(title) = md
             .get("title")
             .or_else(|| md.get("TITLE"))
@@ -367,6 +372,7 @@ fn push_dictionary_value(
     dict: &ffmpeg_the_third::DictionaryRef<'_>,
     keys: &[&str],
 ) {
+    let dict = crate::media_tag_text::TagDict::new(dict);
     for k in keys {
         if let Some(v) = dict.get(k).filter(|s| !s.trim().is_empty()) {
             out.push(v.to_string());
@@ -605,6 +611,18 @@ fn build_per_source_for_file_legacy(path: &Path) -> PerSourceText {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tag_text_1370_ingest_dictionary_and_chapter() {
+        let (_dir, input) = crate::media_tag_text::tests::raw_metadata_input();
+        let mut out = Vec::new();
+        super::push_dictionary_value(&mut out, &input.metadata(), crate::media_tags::TITLE_KEYS);
+        assert_eq!(out, vec!["夜空のテスト"]);
+        assert_eq!(
+            super::metadata_text_from_input(&input).as_deref(),
+            Some("夜空のテスト\n夜空のテスト")
+        );
+    }
+
     #[test]
     fn shared_metadata_keys_preserve_search_text_and_comment_url_difference() {
         let mut dictionary = ffmpeg_the_third::Dictionary::new();

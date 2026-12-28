@@ -4,7 +4,7 @@
 use ffmpeg_the_third as ffmpeg;
 use serde::{Deserialize, Serialize};
 
-pub const MEDIA_TAGS_EXTRACTOR_VERSION: i64 = 1;
+pub const MEDIA_TAGS_EXTRACTOR_VERSION: i64 = 2;
 pub const TITLE_KEYS: &[&str] = &["title", "TITLE"];
 pub const ALBUM_KEYS: &[&str] = &["album", "ALBUM"];
 pub const ARTIST_KEYS: &[&str] = &["artist", "ARTIST", "author"];
@@ -61,6 +61,7 @@ pub struct MediaGps {
 /// Match playback's historical exact-key priority, including whitespace-only
 /// exact values; only the case-insensitive fallback trims for emptiness.
 fn metadata_value(dict: &ffmpeg::DictionaryRef<'_>, keys: &[&str]) -> Option<String> {
+    let dict = crate::media_tag_text::TagDict::new(dict);
     for key in keys {
         if let Some(value) = dict.get(key).filter(|value| !value.is_empty()) {
             return Some(value.to_owned());
@@ -81,10 +82,10 @@ pub fn read_container_tags(input: &ffmpeg::format::context::Input) -> ContainerT
         .chapters()
         .map(|chapter| {
             let md = chapter.metadata();
+            let md = crate::media_tag_text::TagDict::new(&md);
             md.get("title")
                 .or_else(|| md.get("TITLE"))
                 .filter(|value| !value.is_empty())
-                .map(str::to_owned)
         })
         .collect();
     tags_from_dictionary(&dict, chapters)
@@ -322,6 +323,14 @@ mod tests {
             Some("https://example.com/original")
         );
         assert_eq!(metadata_value(&dictionary, SEARCH_URL_KEYS), None);
+    }
+
+    #[test]
+    fn tag_text_1370_container_and_chapter_raw_dictionary() {
+        let (_dir, input) = crate::media_tag_text::tests::raw_metadata_input();
+        let tags = read_container_tags(&input);
+        assert_eq!(tags.title.as_deref(), Some("夜空のテスト"));
+        assert_eq!(tags.chapters, vec![Some("夜空のテスト".into())]);
     }
 
     #[test]

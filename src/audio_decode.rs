@@ -714,8 +714,8 @@ pub fn probe_audio_file(path: &Path, stream_index: usize) -> Result<AudioProbe, 
         }
         meta.push((key, v.trim().to_string()));
     };
-    for (k, v) in ictx.metadata().iter() {
-        push_meta(k, v);
+    for (k, v) in crate::media_tag_text::TagDict::new(&ictx.metadata()).iter() {
+        push_meta(&k, &v);
     }
 
     // 音声ストリームから codec / sample rate / channels / stream bitrate を取る。
@@ -724,8 +724,8 @@ pub fn probe_audio_file(path: &Path, stream_index: usize) -> Result<AudioProbe, 
             .stream(stream_index)
             .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
             .ok_or_else(|| "音声ストリームが見つかりません".to_string())?;
-        for (k, v) in stream.metadata().iter() {
-            push_meta(k, v);
+        for (k, v) in crate::media_tag_text::TagDict::new(&stream.metadata()).iter() {
+            push_meta(&k, &v);
         }
         let params = stream.parameters();
         let stream_bit_rate = params.bit_rate();
