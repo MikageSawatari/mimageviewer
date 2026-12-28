@@ -1449,7 +1449,7 @@ mod tests {
         RawTextEditExemption {
             path: "src/ui_dialogs/origin_missing.rs",
             line_anchor: "multiline(&mut text)",
-            expected_occurrences: 2,
+            expected_occurrences: 1,
             reason: "元のパスと書庫内の名前は読み取り専用・文字入力なし。選択とコピーだけを行う",
         },
         RawTextEditExemption {

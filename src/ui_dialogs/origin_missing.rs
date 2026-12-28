@@ -36,6 +36,22 @@ pub fn origin_missing_path_text(path: &std::path::Path) -> String {
     text
 }
 
+/// egui paints nothing behind a read-only field, so it would look like plain text.
+fn selectable_text(ui: &mut egui::Ui, mut text: &str) {
+    let visuals = ui.visuals();
+    let frame = egui::Frame::new()
+        .fill(visuals.extreme_bg_color)
+        .stroke(visuals.widgets.noninteractive.bg_stroke)
+        .corner_radius(visuals.widgets.noninteractive.corner_radius)
+        .inner_margin(egui::Margin::symmetric(8, 4));
+    ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .frame(frame)
+            .desired_width(f32::INFINITY)
+            .desired_rows(1),
+    );
+}
+
 pub fn draw_origin_missing_dialog(
     ctx: &egui::Context,
     prompt: &OriginMissingPrompt,
@@ -70,15 +86,12 @@ pub fn draw_origin_missing_dialog(
             let footer = super::startup_dialog_footer_height(ui, &["パスをコピー", "元のフォルダを開く", "閉じる"], 8.0);
             super::startup_dialog_scroll_body(ui, "origin_missing_body", footer, |ui| {
                 ui.label("元のパス");
-                let path = origin_missing_path_text(&prompt.path);
-                let mut text = path.as_str();
-                ui.add(egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).desired_rows(2));
+                selectable_text(ui, &origin_missing_path_text(&prompt.path));
                 if let Some(page) = &prompt.page {
                     match page {
                         OriginMissingPage::ArchiveEntry(entry) => {
                             ui.label("中の名前");
-                            let mut text = entry.as_str();
-                            ui.add(egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).desired_rows(2));
+                            selectable_text(ui, entry);
                         }
                         OriginMissingPage::DocumentPage(page) => { ui.label(format!("ページ: {}", u64::from(*page) + 1)); }
                     }
@@ -177,9 +190,10 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            let _ = ctx.run_pass(input, |ctx| {
+            ctx.run_pass(input, |ctx| {
                 observed = draw_origin_missing_dialog(ctx, &prompt, escape);
-            });
+            })
+            .drop_without_applying_deltas();
             assert_eq!(observed, expected);
         }
     }

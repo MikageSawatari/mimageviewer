@@ -31,6 +31,7 @@ fn origin1345_dialog_copy_keeps_prompt_list_and_history() {
     assert!(output.platform_output.commands.iter().any(
         |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &expected)
     ));
+    output.drop_without_applying_deltas();
     assert_eq!(app.origin_missing_prompt.as_ref().unwrap().path, path);
     assert_eq!(
         (
@@ -121,11 +122,12 @@ fn origin1345_dialog_ime_enter_escape_do_not_close_or_navigate() {
             ],
             ..Default::default()
         };
-        let _ = ctx.run_pass(input, |ctx| {
+        ctx.run_pass(input, |ctx| {
             assert!(crate::ime_focus::ime_input_active(ctx));
             assert!(!app.dialog_escape_pressed(ctx));
             app.show_origin_missing_dialog(ctx);
-        });
+        })
+        .drop_without_applying_deltas();
         assert!(app.origin_missing_prompt.is_some());
         assert!(app.folder_pane_open_pending.is_none());
     }
@@ -134,12 +136,39 @@ fn origin1345_dialog_ime_enter_escape_do_not_close_or_navigate() {
 #[test]
 fn origin1345_dialog_is_common_modal_and_blocks_grid_input() {
     let mut app = phase_c_support::setup_app();
-    assert!(!app.common_modal_dialog_open());
+    app.last_cell_h = 28.0;
+    app.grid_scroll.set_position(56.0);
+    // The keyboard owner is cached per pass, so each state gets its own context.
+    let wheel_and_keys_blocked = |app: &mut App| {
+        let ctx = egui::Context::default();
+        let mut blocked = false;
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        ctx.run_pass(input, |ctx| {
+            blocked = app
+                .keyboard_owner_for_pass(ctx)
+                .blocks_legacy_main_shortcuts();
+            app.process_scroll(ctx);
+        })
+        .drop_without_applying_deltas();
+        blocked
+    };
     app.origin_missing_prompt = Some(prompt(app.tmp.path().join("missing.jpg"), true));
     assert!(app.common_modal_dialog_open());
-    assert!(!app.grid_item_input_allowed());
+    assert!(!app.grid_open_from_click_allowed());
+    assert!(wheel_and_keys_blocked(&mut app));
+    assert_eq!(app.grid_scroll.offset(), 56.0);
     app.apply_origin_missing_action(&egui::Context::default(), OriginMissingAction::Close);
     assert!(!app.common_modal_dialog_open());
+    assert!(app.grid_open_from_click_allowed());
+    assert!(!wheel_and_keys_blocked(&mut app));
+    assert_eq!(app.grid_scroll.offset(), 28.0, "the wheel works again");
 }
 
 #[cfg(windows)]
@@ -157,4 +186,5 @@ fn origin1345_dialog_display_and_clipboard_share_windows_path_text() {
     assert!(output.platform_output.commands.iter().any(
         |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &displayed)
     ));
+    output.drop_without_applying_deltas();
 }

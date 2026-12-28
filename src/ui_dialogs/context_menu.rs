@@ -6257,7 +6257,7 @@ mod delete_confirm_tests {
                 Some(crate::ui_main::AddressBarNav::DriveJump(_))
             ));
             assert!(!app.drive_jump_pending());
-            let _ = ctx.end_pass();
+            ctx.end_pass().drop_without_applying_deltas();
         }
     }
 

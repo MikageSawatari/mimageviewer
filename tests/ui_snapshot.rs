@@ -437,15 +437,22 @@ fn origin1345_missing_dialog_scene(
         page,
         parent_exists,
     };
+    let egui_theme = match theme {
+        mimageviewer::os_theme::ResolvedTheme::Light => egui::Theme::Light,
+        mimageviewer::os_theme::ResolvedTheme::Dark => egui::Theme::Dark,
+    };
     let mut harness = test_ui::builder()
         .with_context_setup(move |ctx| {
             install_app_fonts(ctx);
             mimageviewer::os_theme::apply_resolved(ctx, theme);
         })
+        // The harness sets its own theme after the setup above, so name it here too.
+        .with_theme(egui_theme)
         .with_size(egui::vec2(1093.0 / scale, 614.0 / scale))
         .with_pixels_per_point(scale)
         .build_ui(move |ui| { draw_origin_missing_dialog(ui.ctx(), &prompt, false); });
     harness.run();
+    assert_eq!(harness.ctx.theme(), egui_theme);
     for label in ["パスをコピー", "元のフォルダを開く", "閉じる"] {
         let node = harness.get_by_label(label);
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0 / scale, 614.0 / scale)).contains_rect(node.rect()), "{label} must remain visible");

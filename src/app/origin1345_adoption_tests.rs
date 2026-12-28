@@ -116,7 +116,7 @@ fn origin1345_dialog_parent_adopts_without_selection_adds_one_history_and_back_r
         parent_exists: true,
     }));
     assert!(app.common_modal_dialog_open());
-    assert!(!app.grid_item_input_allowed());
+    assert!(!app.grid_open_from_click_allowed());
     let before = app.folder_nav_history_snapshot().back_stack.len();
     app.apply_origin_missing_action(&egui::Context::default(), OriginMissingAction::OpenParent);
     assert!(app.origin_missing_prompt.is_none());
@@ -185,6 +185,8 @@ fn origin1345_sibling_pdf_success_and_failure_preserve_main_landing() {
                     placeholder_count: 2
                 })
             ));
+            // The page rows are prepared on a worker, which holds back the PDF result.
+            mounted.finish_page_identity_preparation_for_test();
             mounted.selected = Some(1);
             let result = if failure {
                 Err(std::io::Error::new(

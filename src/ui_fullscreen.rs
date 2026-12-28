@@ -99072,8 +99072,20 @@ mod tests {
                         )
                         .unwrap()
                     });
-                    assert_eq!(calls, 1);
-                    assert_eq!(take_books_root_resolutions_for_test(), 0);
+                    let resolutions = take_books_root_resolutions_for_test();
+                    // Baking edits also looks up the source size, which resolves the
+                    // adjustments on its own. Only that lookup may add to the counts.
+                    let (_, size_calls) =
+                        with_effective_params_count_for_test(|| app.source_dims_for_idx(0));
+                    let size_resolutions = take_books_root_resolutions_for_test();
+                    let (size_calls, size_resolutions) = match page.source {
+                        crate::books::BookPageSource::Composited { .. } => {
+                            (size_calls, size_resolutions)
+                        }
+                        _ => (0, 0),
+                    };
+                    assert_eq!(calls, 1 + size_calls);
+                    assert_eq!(resolutions, size_resolutions);
                     match page.source {
                         crate::books::BookPageSource::File { .. } => {
                             assert_eq!(expected, AdjustParams::default())
