@@ -395,3 +395,36 @@ fn book_page_origin_stale_and_missing_archive_cache_mappings_clear_old_origin() 
         assert!(rows(data).is_empty(), "{failure}");
     }
 }
+
+#[test]
+fn origin1345_shared_worker_probe_checks_exact_origin_and_parent_independently() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("exact.jpg");
+    assert_eq!(
+        super::probe_origin(&super::PageOrigin::File(file.clone())),
+        (false, true)
+    );
+    std::fs::write(&file, b"image").unwrap();
+    assert_eq!(
+        super::probe_origin(&super::PageOrigin::File(file.clone())),
+        (true, true)
+    );
+    for origin in [
+        super::PageOrigin::ArchiveEntry {
+            archive: file.clone(),
+            entry: "nested/page.jpg".into(),
+        },
+        super::PageOrigin::DocumentPage {
+            document: file,
+            page: 7,
+        },
+    ] {
+        assert_eq!(super::probe_origin(&origin), (true, true));
+    }
+    assert_eq!(
+        super::probe_origin(&super::PageOrigin::File(
+            temp.path().join("missing-parent/page.jpg")
+        )),
+        (false, false)
+    );
+}

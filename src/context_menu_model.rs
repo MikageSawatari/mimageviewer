@@ -1165,6 +1165,8 @@ impl ContextMenuItemKind {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ContextMenuViewFlags {
+    /// A directly opened compiled book, never an extracted search surface.
+    pub compiled_book: bool,
     pub in_search: bool,
     pub search: bool,
     pub tag: bool,
@@ -1858,20 +1860,28 @@ pub(crate) fn context_folder_jump_commands(
     reading_history: bool,
     is_folder_context: bool,
     collection_root_grid: bool,
+    compiled_book: bool,
 ) -> (bool, bool) {
-    let can_jump_to_folder = (in_search || collection_root_grid)
+    let can_jump_to_folder = (compiled_book
+        && surface == ContextMenuSurface::Grid
         && !is_folder_context
-        && (matches!(
+        && matches!(
             kind,
-            ContextMenuItemKind::Folder
-                | ContextMenuItemKind::Image
-                | ContextMenuItemKind::Video
-                | ContextMenuItemKind::Audio
-                | ContextMenuItemKind::ZipFile
-                | ContextMenuItemKind::PdfFile
-                | ContextMenuItemKind::ConvertibleArchive
-                | ContextMenuItemKind::SearchContainer
-        ) || collection_root_grid && kind == ContextMenuItemKind::CollectionPlaceholder);
+            ContextMenuItemKind::Image | ContextMenuItemKind::Video
+        ))
+        || (in_search || collection_root_grid)
+            && !is_folder_context
+            && (matches!(
+                kind,
+                ContextMenuItemKind::Folder
+                    | ContextMenuItemKind::Image
+                    | ContextMenuItemKind::Video
+                    | ContextMenuItemKind::Audio
+                    | ContextMenuItemKind::ZipFile
+                    | ContextMenuItemKind::PdfFile
+                    | ContextMenuItemKind::ConvertibleArchive
+                    | ContextMenuItemKind::SearchContainer
+            ) || collection_root_grid && kind == ContextMenuItemKind::CollectionPlaceholder);
     let can_jump_to_book = surface == ContextMenuSurface::Grid
         && reading_history
         && !is_folder_context
@@ -2239,10 +2249,11 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         input.view.reading_history,
         input.is_folder_context,
         collection_root_grid,
+        input.view.compiled_book,
     );
     let mut navigation_group = Vec::new();
     if can_jump_to_folder {
-        let label = if collection_root_grid {
+        let label = if collection_root_grid || input.view.compiled_book && !input.view.in_search {
             "元の場所へ移動"
         } else {
             "フォルダに移動"
@@ -5483,6 +5494,48 @@ mod tests {
     }
 
     #[test]
+    fn origin1345_book_menu_is_enabled_only_for_single_grid_image_or_video() {
+        for kind in [ContextMenuItemKind::Image, ContextMenuItemKind::Video] {
+            let mut book = input(kind, ContextMenuSurface::Grid);
+            book.view.compiled_book = true;
+            let nodes = build_context_menu(&book);
+            let (label, enabled, reason) =
+                command_state(&nodes, MenuCommand::JumpToFolder).unwrap();
+            assert_eq!(label, "元の場所へ移動");
+            assert!(enabled && reason.is_none());
+            book.has_checked = true;
+            book.checked_count = 1;
+            assert!(command_state(&build_context_menu(&book), MenuCommand::JumpToFolder).is_none());
+            book.has_checked = false;
+            book.surface = ContextMenuSurface::Fullscreen;
+            assert!(command_state(&build_context_menu(&book), MenuCommand::JumpToFolder).is_none());
+            book.surface = ContextMenuSurface::Grid;
+            book.is_folder_context = true;
+            assert!(command_state(&build_context_menu(&book), MenuCommand::JumpToFolder).is_none());
+        }
+        for kind in [
+            ContextMenuItemKind::Folder,
+            ContextMenuItemKind::Audio,
+            ContextMenuItemKind::ZipImage,
+        ] {
+            let mut book = input(kind, ContextMenuSurface::Grid);
+            book.view.compiled_book = true;
+            assert!(command_state(&build_context_menu(&book), MenuCommand::JumpToFolder).is_none());
+        }
+    }
+
+    #[test]
+    fn origin1345_search_and_ordinary_folder_keep_existing_menu() {
+        let mut ordinary = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
+        assert!(command_state(&build_context_menu(&ordinary), MenuCommand::JumpToFolder).is_none());
+        ordinary.view.in_search = true;
+        let nodes = build_context_menu(&ordinary);
+        let (label, enabled, _) = command_state(&nodes, MenuCommand::JumpToFolder).unwrap();
+        assert_eq!(label, "フォルダに移動");
+        assert!(enabled);
+    }
+
+    #[test]
     fn collection_root_location_jump_is_scoped_and_disabled_when_binding_is_unavailable() {
         let mut collection = input(ContextMenuItemKind::Folder, ContextMenuSurface::Grid);
         collection.collection_reference = CollectionReferenceAvailability::Ready;
@@ -6372,7 +6425,7 @@ mod tests {
                                         );
                                     if context_edit_bundle_available(kind, checked) != edits
                                         || context_folder_jump_commands(
-                                            kind, surface, search, history, false, false,
+                                            kind, surface, search, history, false, false, false,
                                         ) != (jump, book)
                                     {
                                         failures.push(format!(

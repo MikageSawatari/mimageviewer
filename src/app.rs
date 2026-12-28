@@ -970,6 +970,9 @@ mod agent_sound_chain_tests;
 #[cfg(test)]
 mod agent_stack_script_tests;
 mod agent_view_state;
+mod book_origin_jump;
+#[cfg(all(test, windows))]
+mod book_origin_jump_tests;
 mod drive_jump;
 mod list_order_navigation;
 #[cfg(test)]
@@ -19580,6 +19583,10 @@ pub struct App {
     /// Monotonic switch intent identity; even a same-path Current shortcut retires older replay.
     /// Shared main surface-switch epoch; row publication and phase handoff never advance it.
     pub(crate) quick_folder_switch_sequence: u64,
+    /// Shared missing-original prompt; paths are probed by the requesting worker.
+    pub(crate) origin_missing_prompt:
+        Option<Box<crate::ui_dialogs::origin_missing::OriginMissingPrompt>>,
+    pub(super) origin_page_landing: Option<startup_list_restore::OriginPageLanding>,
     /// §1.949: boxed so the rarely-open prompt keeps `App` under its stack footprint bound.
     pub(crate) quick_folder_missing_prompt: Option<Box<QuickFolderMissingPrompt>>,
     /// 検索クローズで検索前フォルダへ復帰する `load_folder` を履歴に積まないための
@@ -23562,6 +23569,8 @@ impl App {
             quick_folder_workspaces,
             active_quick_folder_slot,
             quick_folder_switch_sequence: 0,
+            origin_missing_prompt: None,
+            origin_page_landing: None,
             quick_folder_missing_prompt: None,
             suppress_nav_record_for_search_restore: false,
             folder_history: std::collections::HashMap::new(),
@@ -26624,6 +26633,7 @@ impl App {
             self.network_data_dir_notice_visible() => "network_data_dir_notice",
             self.show_context_shortcuts_help => "context_shortcuts_help",
             self.show_toolbar_reset_confirm => "toolbar_reset_confirm",
+            self.origin_missing_prompt.is_some() => "origin_missing",
             self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
             self.ref_board_manager_visible() => "ref_board_manager",
@@ -41109,6 +41119,9 @@ impl App {
         if !self.main_folder_history_available() {
             return;
         }
+        if explicit_request {
+            self.cancel_origin_page_landing();
+        }
         // Iterate the same inventory as the read-only admission query. Do not skip an
         // inactive entry: native cleanup also retires progress and sibling return owners.
         for kind in MainListRequestKind::ALL {
@@ -45783,31 +45796,37 @@ impl App {
     ) -> PreparedZipGrid {
         let sort = BOOK_READING_PAGE_ORDER;
         existing_keys.extend(pinned_keys);
-        let (nav, refresh_position) = match restore_intent.materialization_intent() {
-            StartupListIntent::RefreshList {
-                target:
-                    crate::settings::StartupListTarget::PhysicalList {
-                        zip_prefix: Some(prefix),
-                        ..
-                    },
-                ..
-            } => crate::zip_tree::ZipNavState::refresh_prefix(tree, prefix),
-            StartupListIntent::RestoreList {
-                target:
-                    crate::settings::StartupListTarget::PhysicalList {
-                        zip_prefix: Some(prefix),
-                        ..
-                    },
-                ..
-            } => (
-                crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), prefix)
-                    .unwrap_or_else(|| crate::zip_tree::ZipNavState::new(tree)),
-                crate::zip_tree::ZipRefreshPosition::Open,
-            ),
-            _ => (
-                crate::zip_tree::ZipNavState::new(tree),
-                crate::zip_tree::ZipRefreshPosition::Open,
-            ),
+        let (nav, refresh_position) = if let Some(nav) =
+            startup_list_restore::origin_page_zip_nav(tree.clone(), &restore_intent)
+        {
+            (nav, crate::zip_tree::ZipRefreshPosition::Open)
+        } else {
+            match restore_intent.materialization_intent() {
+                StartupListIntent::RefreshList {
+                    target:
+                        crate::settings::StartupListTarget::PhysicalList {
+                            zip_prefix: Some(prefix),
+                            ..
+                        },
+                    ..
+                } => crate::zip_tree::ZipNavState::refresh_prefix(tree, prefix),
+                StartupListIntent::RestoreList {
+                    target:
+                        crate::settings::StartupListTarget::PhysicalList {
+                            zip_prefix: Some(prefix),
+                            ..
+                        },
+                    ..
+                } => (
+                    crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), prefix)
+                        .unwrap_or_else(|| crate::zip_tree::ZipNavState::new(tree)),
+                    crate::zip_tree::ZipRefreshPosition::Open,
+                ),
+                _ => (
+                    crate::zip_tree::ZipNavState::new(tree),
+                    crate::zip_tree::ZipRefreshPosition::Open,
+                ),
+            }
         };
         let (items, image_metas) = book_materialization::materialize_archive_level(
             &nav.tree,
@@ -46096,6 +46115,10 @@ impl App {
         has_foreign_archives: bool,
         restore_intent: StartupListIntent,
     ) {
+        if has_foreign_archives && let Some(page) = restore_intent.origin_page() {
+            self.queue_origin_page_landing(page.clone());
+            self.mark_origin_page_unverified();
+        }
         let offer_foreign = has_foreign_archives
             && self
                 .zip_nav
@@ -48515,6 +48538,8 @@ impl App {
         )>,
     ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
+        self.prepare_origin_page_row_replacement();
+        let origin_landing_generation = self.items_generation;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
         let placeholder_count = self.pdf_placeholder_count.take();
         let need_rebuild = !rows_already_installed
@@ -48737,6 +48762,7 @@ impl App {
             let outcome = self.open_deferred_fullscreen_after_enumerate(deferred);
             self.handle_deferred_fs_open_outcome(outcome);
         }
+        self.carry_origin_page_projection(origin_landing_generation);
         self.finish_main_list_open(restore_intent);
         Ok(())
     }
@@ -48784,6 +48810,7 @@ impl App {
         // ここに None で到達するが、将来 pending を cancel 後に再利用する経路が
         // 追加されても古い結果を適用しないための念押し。
         if handle.cancel.load(Ordering::Relaxed) {
+            self.cancel_origin_page_landing();
             let mut pending = self.pdf_enumerate_pending.take().unwrap();
             let restore = pending.4.take();
             let phase = pending.5;
@@ -48825,6 +48852,7 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => {
                 // ワーカーが切断 (通常起きない)
                 let path = pdf_path.clone();
+                self.cancel_origin_page_landing();
                 self.foreground_consumed_external_view_terminal(viewer_adoption);
                 let mut pending = self.pdf_enumerate_pending.take().unwrap();
                 let restore = pending.4.take();
@@ -48944,6 +48972,9 @@ impl App {
                     self.fs_nav_after_pdf_enumerate = None;
                     self.finish_visible_container_fs_nav_failed();
                     return;
+                }
+                if matches!(phase, PdfOpenPhase::CommittedVerification { .. }) {
+                    self.cancel_origin_page_landing();
                 }
                 let route = self.route_pdf_open_failure(
                     owner.as_ref().clone(),
@@ -68295,7 +68326,7 @@ impl App {
     /// Dispatch a winning context-menu jump with its source and success-only exit intent.
     /// The source rows remain owned and visible during classification, scan and conversion;
     /// the common adoption boundary dismisses a temporary view only when usable rows install.
-    fn begin_context_jump_to_folder(
+    pub(crate) fn begin_context_jump_to_folder(
         &mut self,
         request: crate::ui_dialogs::context_menu::JumpToFolderRequest,
     ) -> Option<PathBuf> {
@@ -68304,6 +68335,7 @@ impl App {
             None,
             None,
             MainListRequestStage::Admission,
+            StartupListIntent::ExplicitList,
         )
     }
 
@@ -68315,6 +68347,7 @@ impl App {
         kind: OpenPathKind,
         navigation: MainListNavigation,
         stage: MainListRequestStage,
+        restore_intent: StartupListIntent,
     ) {
         use crate::ui_dialogs::context_menu::{
             JumpToFolderDestination, JumpToFolderRequest, JumpToFolderSelection,
@@ -68335,6 +68368,7 @@ impl App {
             Some(kind),
             Some(navigation),
             stage,
+            restore_intent,
         );
     }
 
@@ -68344,6 +68378,7 @@ impl App {
         classified_kind: Option<OpenPathKind>,
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
+        restore_intent: StartupListIntent,
     ) -> Option<PathBuf> {
         use crate::ui_dialogs::context_menu::JumpToFolderDestination;
 
@@ -68419,7 +68454,7 @@ impl App {
                             Some(navigation),
                             None,
                             classified_kind,
-                            StartupListIntent::ExplicitList,
+                            restore_intent,
                             stage,
                             DirectoryScanRoute::MainWorker,
                         );
@@ -68430,7 +68465,7 @@ impl App {
                             OpenRequestOwner::Navigation,
                             Some(navigation),
                             None,
-                            StartupListIntent::ExplicitList,
+                            restore_intent,
                         );
                     }
                     None
@@ -68988,6 +69023,13 @@ impl App {
             self.folder_order
                 .listing_input_for_stack(self.stack_mode_requested)
         });
+        let collection_source = match purpose {
+            FolderOpenScanPurpose::JumpToPhysicalFolder {
+                selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::ExactPath(source),
+                origin: Some(_),
+            } => Some(source.clone()),
+            _ => None,
+        };
         let (tx, rx) = mpsc::channel();
         let seq = self.input_seq;
         let perf_purpose = purpose.perf_tag();
@@ -69028,7 +69070,28 @@ impl App {
         };
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let (scan, policy_mixed) = policy.scan_checked(&path, Some(&cancel));
+            let missing = collection_source.and_then(|source| {
+                let origin = crate::book_page_origin::PageOrigin::File(source);
+                let (exists, parent_exists) = crate::book_page_origin::probe_origin(&origin);
+                (!exists).then(|| {
+                    book_origin_jump::missing_prompt(
+                        origin,
+                        crate::ui_dialogs::origin_missing::OriginMissingKind::Collection,
+                        parent_exists,
+                    )
+                })
+            });
+            let (scan, policy_mixed) = if let Some(prompt) = missing {
+                (
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        book_origin_jump::OriginMissingScan(prompt),
+                    )),
+                    false,
+                )
+            } else {
+                policy.scan_checked(&path, Some(&cancel))
+            };
             let scan = scan.map(|mut scan| {
                 scan.folder_order_input = folder_order_snapshot.unwrap_or_else(|| {
                     crate::folder_order::FolderOrderListingInput::read_worker(
@@ -69383,6 +69446,9 @@ impl App {
         ctx: &egui::Context,
         mut ready: FolderPaneOpenReady,
     ) -> Option<ResolvedMainFolderOpen> {
+        if self.consume_missing_origin_scan(&ready.path, &ready.purpose, &ready.scan) {
+            return None;
+        }
         let detached_lease = ready.purpose.detached_loading_lease();
         let scan = match ready.scan {
             Ok(scan) => scan,
@@ -114134,6 +114200,7 @@ impl App {
         // of fullscreen_idx or main_viewer_blocked. Fullscreen input saw its modal gate.
         self.discard_stale_quick_folder_missing_prompt();
         self.show_quick_folder_missing_dialog(ctx);
+        self.show_origin_missing_dialog(ctx);
         // Esc/Enter/短い右クリックは root/embedded/fullscreen viewport のどこで処理されても
         // `pending_return_to_parent` を立てる。`handle_keyboard` だけで消化すると、
         // フルスクリーン入力が root 側で処理されたフレームや専用 viewport の repaint だけが

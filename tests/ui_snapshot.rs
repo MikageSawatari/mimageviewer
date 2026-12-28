@@ -410,6 +410,118 @@ fn quick_folder_missing_949_long_path_small_viewport() {
     }
 }
 
+fn origin1345_missing_dialog_snapshot(
+    name: &str,
+    theme: mimageviewer::os_theme::ResolvedTheme,
+    kind_name: &str,
+    parent_exists: bool,
+    scale: f32,
+) {
+    use mimageviewer::ui_dialogs::origin_missing::*;
+    let (kind, page) = match kind_name {
+        "book" => (OriginMissingKind::BookPage, None),
+        "archive" => (OriginMissingKind::ArchivePage, Some(OriginMissingPage::ArchiveEntry("深い階層/さらに深い階層/元の画像.jpg".repeat(8)))),
+        "document" => (OriginMissingKind::ArchivePage, Some(OriginMissingPage::DocumentPage(42))),
+        "collection" => (OriginMissingKind::Collection, None),
+        _ => unreachable!(),
+    };
+    let prompt = OriginMissingPrompt {
+        kind,
+        path: format!("C:/写真/{}元のファイル.zip", "とても長い名前のフォルダ/".repeat(35)).into(),
+        page,
+        parent_exists,
+    };
+    let mut harness = test_ui::builder()
+        .with_context_setup(move |ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, theme);
+        })
+        .with_size(egui::vec2(1093.0 / scale, 614.0 / scale))
+        .with_pixels_per_point(scale)
+        .build_ui(move |ui| { draw_origin_missing_dialog(ui.ctx(), &prompt, false, false); });
+    harness.run();
+    for label in ["パスをコピー", "元のフォルダを開く", "閉じる"] {
+        let node = harness.get_by_label(label);
+        assert!(node.rect().bottom() <= 614.0 / scale, "{label} must remain visible");
+    }
+    harness.snapshot(name);
+}
+
+#[test]
+fn origin1345_missing_dialog_renderer_button_actions() {
+    use mimageviewer::ui_dialogs::origin_missing::*;
+    for (label, parent_exists, expected) in [
+        ("パスをコピー", true, OriginMissingAction::CopyPath),
+        ("元のフォルダを開く", true, OriginMissingAction::OpenParent),
+        ("元のフォルダを開く", false, OriginMissingAction::None),
+        ("閉じる", true, OriginMissingAction::Close),
+        ("Close window", true, OriginMissingAction::Close),
+    ] {
+        let prompt = OriginMissingPrompt {
+            kind: OriginMissingKind::Collection, path: "C:/missing.jpg".into(),
+            page: None, parent_exists,
+        };
+        let mut harness = test_ui::builder()
+            .with_context_setup(install_app_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(move |ui, action: &mut OriginMissingAction| {
+                let result = draw_origin_missing_dialog(ui.ctx(), &prompt, false, false);
+                if result != OriginMissingAction::None { *action = result; }
+            }, OriginMissingAction::None);
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+        assert_eq!(*harness.state(), expected, "{label}, parent={parent_exists}");
+    }
+}
+
+macro_rules! origin1345_missing_snapshot_tests {
+    ($(($name:ident, $theme:ident, $kind:literal, $parent:literal, $scale:literal)),* $(,)?) => {
+        $(#[test]
+        fn $name() {
+            origin1345_missing_dialog_snapshot(
+                stringify!($name), mimageviewer::os_theme::ResolvedTheme::$theme,
+                $kind, $parent, $scale,
+            );
+        })*
+    };
+}
+
+origin1345_missing_snapshot_tests! {
+    (origin1345_missing_light_book_parent_true_scale_1, Light, "book", true, 1.0),
+    (origin1345_missing_light_book_parent_true_scale_2, Light, "book", true, 2.0),
+    (origin1345_missing_light_book_parent_false_scale_1, Light, "book", false, 1.0),
+    (origin1345_missing_light_book_parent_false_scale_2, Light, "book", false, 2.0),
+    (origin1345_missing_light_archive_parent_true_scale_1, Light, "archive", true, 1.0),
+    (origin1345_missing_light_archive_parent_true_scale_2, Light, "archive", true, 2.0),
+    (origin1345_missing_light_archive_parent_false_scale_1, Light, "archive", false, 1.0),
+    (origin1345_missing_light_archive_parent_false_scale_2, Light, "archive", false, 2.0),
+    (origin1345_missing_light_document_parent_true_scale_1, Light, "document", true, 1.0),
+    (origin1345_missing_light_document_parent_true_scale_2, Light, "document", true, 2.0),
+    (origin1345_missing_light_document_parent_false_scale_1, Light, "document", false, 1.0),
+    (origin1345_missing_light_document_parent_false_scale_2, Light, "document", false, 2.0),
+    (origin1345_missing_light_collection_parent_true_scale_1, Light, "collection", true, 1.0),
+    (origin1345_missing_light_collection_parent_true_scale_2, Light, "collection", true, 2.0),
+    (origin1345_missing_light_collection_parent_false_scale_1, Light, "collection", false, 1.0),
+    (origin1345_missing_light_collection_parent_false_scale_2, Light, "collection", false, 2.0),
+    (origin1345_missing_dark_book_parent_true_scale_1, Dark, "book", true, 1.0),
+    (origin1345_missing_dark_book_parent_true_scale_2, Dark, "book", true, 2.0),
+    (origin1345_missing_dark_book_parent_false_scale_1, Dark, "book", false, 1.0),
+    (origin1345_missing_dark_book_parent_false_scale_2, Dark, "book", false, 2.0),
+    (origin1345_missing_dark_archive_parent_true_scale_1, Dark, "archive", true, 1.0),
+    (origin1345_missing_dark_archive_parent_true_scale_2, Dark, "archive", true, 2.0),
+    (origin1345_missing_dark_archive_parent_false_scale_1, Dark, "archive", false, 1.0),
+    (origin1345_missing_dark_archive_parent_false_scale_2, Dark, "archive", false, 2.0),
+    (origin1345_missing_dark_document_parent_true_scale_1, Dark, "document", true, 1.0),
+    (origin1345_missing_dark_document_parent_true_scale_2, Dark, "document", true, 2.0),
+    (origin1345_missing_dark_document_parent_false_scale_1, Dark, "document", false, 1.0),
+    (origin1345_missing_dark_document_parent_false_scale_2, Dark, "document", false, 2.0),
+    (origin1345_missing_dark_collection_parent_true_scale_1, Dark, "collection", true, 1.0),
+    (origin1345_missing_dark_collection_parent_true_scale_2, Dark, "collection", true, 2.0),
+    (origin1345_missing_dark_collection_parent_false_scale_1, Dark, "collection", false, 1.0),
+    (origin1345_missing_dark_collection_parent_false_scale_2, Dark, "collection", false, 2.0),
+}
+
 #[test]
 fn mangajanai_panel_dark() {
     use mimageviewer::ai::upscale_selection::{

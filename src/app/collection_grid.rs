@@ -12263,6 +12263,107 @@ mod tests {
         app.shutdown_collection_runtime_for_exit();
     }
 
+    fn origin1345_finish_missing_collection_scan(app: &mut App) {
+        let pending = app.folder_pane_open_pending.take().unwrap();
+        let result = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        pending.cancel.store(true, Ordering::Relaxed);
+        let ready = super::super::FolderPaneOpenReady {
+            navigation: pending.navigation,
+            epub_restore: pending.epub_restore,
+            path: pending.path,
+            purpose: pending.purpose,
+            scan: result.scan,
+        };
+        #[cfg(windows)]
+        assert!(
+            app.resolve_main_folder_open_ready(&egui::Context::default(), ready)
+                .is_none()
+        );
+        #[cfg(not(windows))]
+        assert!(app.consume_missing_origin_scan(&ready.path, &ready.purpose, &ready.scan));
+    }
+
+    #[test]
+    fn origin1345_collection_stale_missing_request_keeps_root_without_dialog() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.png");
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot =
+            collection_with_sources(&client, &[(missing.clone(), CollectionResolvedKind::Image)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let request = collection_jump_request(&app, &missing);
+        assert!(app.begin_context_jump_to_folder(request).is_none());
+        app.items_generation += 1;
+        let generation = app.items_generation;
+        origin1345_finish_missing_collection_scan(&mut app);
+        assert!(app.origin_missing_prompt.is_none());
+        assert_eq!(app.items_generation, generation);
+        assert!(matches!(
+            app.top_level_grid_view.surface(),
+            TopLevelGridSurface::Collection(_)
+        ));
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .is_some_and(|toast| { toast.0.contains("もう一度選択してください") })
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn origin1345_collection_missing_reply_after_surface_switch_is_silently_discarded() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.png");
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot =
+            collection_with_sources(&client, &[(missing.clone(), CollectionResolvedKind::Image)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let request = collection_jump_request(&app, &missing);
+        assert!(app.begin_context_jump_to_folder(request).is_none());
+        let pending = app.folder_pane_open_pending.take().unwrap();
+        let result = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        pending.cancel.store(true, Ordering::Relaxed);
+        let ready = super::super::FolderPaneOpenReady {
+            navigation: pending.navigation,
+            epub_restore: pending.epub_restore,
+            path: pending.path,
+            purpose: pending.purpose,
+            scan: result.scan,
+        };
+
+        // Preserve the outstanding worker reply while another list takes ownership.
+        // A late reply must neither describe nor replace this new surface.
+        let replacement = temp.path().join("replacement-folder");
+        app.top_level_grid_view
+            .replace_surface(TopLevelGridSurface::Folder);
+        app.current_folder = Some(replacement.clone());
+        app.install_new_items(Vec::new(), Vec::new());
+        app.fs_feedback_toast = None;
+        let generation = app.items_generation;
+        let surface_generation = app.top_level_grid_view.generation();
+        #[cfg(windows)]
+        assert!(
+            app.resolve_main_folder_open_ready(&egui::Context::default(), ready)
+                .is_none()
+        );
+        #[cfg(not(windows))]
+        assert!(app.consume_missing_origin_scan(&ready.path, &ready.purpose, &ready.scan));
+        assert!(app.origin_missing_prompt.is_none());
+        assert!(app.fs_feedback_toast.is_none());
+        assert_eq!(app.items_generation, generation);
+        assert_eq!(app.top_level_grid_view.generation(), surface_generation);
+        assert_eq!(app.current_folder, Some(replacement));
+        assert!(matches!(
+            app.top_level_grid_view.surface(),
+            TopLevelGridSurface::Folder
+        ));
+        app.shutdown_collection_runtime_for_exit();
+    }
+
     #[cfg(windows)]
     #[test]
     fn collection_location_jump_scan_failure_keeps_root_and_missing_leaf_reports_exact_miss() {
@@ -12302,32 +12403,16 @@ mod tests {
 
         let request = collection_jump_request(&app, &source);
         std::fs::remove_file(&source).unwrap();
-        let scan =
-            super::super::folder_scan::scan_directory_with_settings(temp.path(), &app.settings)
-                .unwrap();
-        app.apply_jump_to_physical_folder_ready(
-            temp.path().to_path_buf(),
-            scan,
-            request.selection,
-            request.origin,
-        );
-        poll_until(
-            &mut app,
-            "missing leaf selection hydration did not finish",
-            |_| true,
-        );
+        assert!(app.begin_context_jump_to_folder(request).is_none());
+        origin1345_finish_missing_collection_scan(&mut app);
+        assert_eq!(app.items_generation, generation);
         assert!(matches!(
             app.top_level_grid_view.surface(),
-            TopLevelGridSurface::Folder
+            TopLevelGridSurface::Collection(_)
         ));
-        assert!(app.fs_feedback_toast.as_ref().is_some_and(|toast| {
-            toast.0.contains("移動先の項目が見つかりません")
-        }));
-        assert!(!app.selected.is_some_and(|index| {
-            app.items[index]
-                .drag_source_path()
-                .is_some_and(|path| crate::folder_tree::path_eq(path, &source))
-        }));
+        let prompt = app.origin_missing_prompt.as_ref().unwrap();
+        assert_eq!(prompt.path, source);
+        assert!(prompt.parent_exists);
         app.shutdown_collection_runtime_for_exit();
     }
 
@@ -12353,29 +12438,19 @@ mod tests {
         let request = collection_jump_request(&app, &missing);
         assert!(app.begin_context_jump_to_folder(request.clone()).is_none());
         assert!(app.context_folder_jump_pending());
-        let pending = app.folder_pane_open_pending.take().unwrap();
-        pending.cancel.store(true, Ordering::Relaxed);
-        let scan = super::super::folder_scan::scan_directory_with_settings(&parent, &app.settings)
-            .unwrap();
-        app.apply_jump_to_physical_folder_ready(
-            parent.clone(),
-            scan,
-            request.selection,
-            request.origin,
-        );
-        poll_until(
-            &mut app,
-            "placeholder selection hydration did not finish",
-            |_| true,
-        );
+        origin1345_finish_missing_collection_scan(&mut app);
         assert!(matches!(
             app.top_level_grid_view.surface(),
-            TopLevelGridSurface::Folder
+            TopLevelGridSurface::Collection(_)
         ));
-        assert_eq!(app.current_folder.as_deref(), Some(parent.as_path()));
-        assert!(app.fs_feedback_toast.as_ref().is_some_and(|toast| {
-            toast.0.contains("移動先の項目が見つかりません")
-        }));
+        assert!(app.current_folder.is_none());
+        let prompt = app.origin_missing_prompt.as_ref().unwrap();
+        assert_eq!(prompt.path, missing);
+        assert!(prompt.parent_exists);
+        assert_eq!(
+            prompt.kind,
+            crate::ui_dialogs::origin_missing::OriginMissingKind::Collection
+        );
         app.shutdown_collection_runtime_for_exit();
     }
 

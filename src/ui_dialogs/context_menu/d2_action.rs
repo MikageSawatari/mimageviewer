@@ -211,6 +211,7 @@ impl App {
             self.items_are_reading_history_view,
             background,
             target.collection_root_delete.is_collection_root(),
+            self.context_menu_is_compiled_book(),
         );
         let available = match command {
             MenuCommand::OpenFolderInExplorer => target.explorer_folder.is_some(),
@@ -244,6 +245,7 @@ impl App {
             ContextMenuAction::JumpToFolder(request) => {
                 crate::ui_main::AddressBarNav::ContextJump(Box::new(request))
             }
+            ContextMenuAction::ScriptNavigation(navigation) => navigation,
             _ => unreachable!("D2 command result"),
         }))
     }

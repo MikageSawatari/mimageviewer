@@ -2893,3 +2893,67 @@ fn section1373_composed_local_view_settings_validate_target_and_service_before_a
         }
     }
 }
+
+#[test]
+fn origin1345_real_composition_projection_waits_then_selects_or_reports_hidden_and_respects_cancel()
+{
+    use super::startup_list_restore::{OriginPageLanding, OriginPageTarget};
+    for outcome in 0..3 {
+        let mut env = setup_app();
+        let root = env.tmp.path().join("origin1345-composition.pdf");
+        let scope = install_document(&mut env, &root);
+        let data = env.tmp.path().join("origin1345-composition-data");
+        let (service, owner) = runtime(&mut env, &data);
+        let mut composition = four_page_book(ReadingDirection::Ltr);
+        composition
+            .hidden_pages
+            .push(crate::book_composition::fixtures::document_page(1));
+        service
+            .save(scope.clone(), PageDomain::Document, composition)
+            .recv_timeout(WAIT)
+            .unwrap()
+            .status
+            .unwrap();
+        env.selected = Some(0);
+        let page = if outcome == 1 { 1 } else { 3 };
+        env.queue_origin_page_landing(OriginPageTarget {
+            request_id: 1345,
+            origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                document: root,
+                page,
+            },
+        });
+        admit_projection(&mut env, &service, &scope);
+        env.poll_origin_page_landing();
+        assert!(matches!(
+            env.origin_page_landing,
+            Some(OriginPageLanding::Waiting { .. })
+        ));
+        assert_eq!(env.selected, Some(0));
+        assert!(env.origin_missing_prompt.is_none());
+        if outcome == 2 {
+            env.selected = Some(2);
+            env.poll_origin_page_landing();
+            assert!(env.origin_page_landing.is_none());
+        }
+        settle_projection(&mut env);
+        env.poll_origin_page_landing();
+        assert!(env.origin_missing_prompt.is_none());
+        if outcome == 0 {
+            assert!(matches!(
+                env.selected.and_then(|index| env.items.get(index)),
+                Some(GridItem::PdfPage { page_num: 3, .. })
+            ));
+        } else if outcome == 1 {
+            assert_eq!(
+                env.fs_feedback_toast
+                    .as_ref()
+                    .map(|(message, _, _)| message.as_str()),
+                Some("このページは本の構成で非表示になっています")
+            );
+        } else {
+            assert!(env.origin_page_landing.is_none());
+        }
+        owner.shutdown_and_join();
+    }
+}

@@ -84,10 +84,6 @@ fn read_row(conn: &Connection, key: &str) -> Result<Option<PageOrigin>, String> 
     })
     .transpose()
 }
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Used in stage 2 to read the original location")
-)]
 pub(crate) fn read(data: &Path, page: &Path) -> Result<Option<PageOrigin>, String> {
     let Some(conn) = connect(data, false, false)? else {
         return Ok(None);
@@ -182,3 +178,22 @@ impl OriginWriter {
 #[cfg(test)]
 #[path = "book_page_origin_tests.rs"]
 mod tests;
+
+/// Worker-only existence check shared by book and collection jumps.
+pub(crate) fn probe_origin(origin: &PageOrigin) -> (bool, bool) {
+    let path = origin.container();
+    (
+        std::fs::metadata(path).is_ok(),
+        path.parent()
+            .is_some_and(|parent| std::fs::metadata(parent).is_ok_and(|m| m.is_dir())),
+    )
+}
+impl PageOrigin {
+    pub(crate) fn container(&self) -> &Path {
+        match self {
+            Self::File(path) => path,
+            Self::ArchiveEntry { archive, .. } => archive,
+            Self::DocumentPage { document, .. } => document,
+        }
+    }
+}

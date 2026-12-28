@@ -1829,6 +1829,9 @@ impl App {
                         epub_restore,
                         navigation: ready_navigation,
                     } = ready;
+                    if self.consume_missing_origin_scan(&path, &purpose, &scan) {
+                        return;
+                    }
                     match (purpose, scan) {
                         (FolderOpenScanPurpose::SnapshotEntryOpen(call), Ok(scan)) => {
                             self.resume_snapshot_entry_scan(path, scan, *call, ready_navigation);
@@ -2191,6 +2194,7 @@ impl App {
         // Run at the old post-presentation position, including early-return frames.
         self.poll_composition_editor_operations(ctx);
         self.poll_book_composition_service(ctx);
+        self.poll_origin_page_landing();
     }
 
     pub(crate) fn foreground_archive_convert_dialog(&mut self, ctx: &egui::Context) {

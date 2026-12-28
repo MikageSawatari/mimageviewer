@@ -14,6 +14,10 @@ pub(super) enum DriveJumpRootOrigin {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DriveJumpRequest {
+    BookPageOrigin {
+        data: PathBuf,
+        page: PathBuf,
+    },
     LastLocation {
         drive_key: String,
         remembered: Option<PathBuf>,
@@ -27,6 +31,7 @@ pub(super) enum DriveJumpRequest {
 impl DriveJumpRequest {
     fn kind(&self) -> &'static str {
         match self {
+            Self::BookPageOrigin { .. } => "book_page_origin",
             Self::LastLocation { .. } => "last_location",
             Self::Root {
                 origin: DriveJumpRootOrigin::DriveLetter(_),
@@ -60,6 +65,9 @@ fn resolve_drive_jump_with(
 ) -> DriveJumpResolution {
     let mut warnings = Vec::new();
     let (target, fallback) = match request {
+        DriveJumpRequest::BookPageOrigin { .. } => {
+            unreachable!("origin has its own worker resolution")
+        }
         DriveJumpRequest::LastLocation {
             drive_key,
             remembered,
@@ -118,16 +126,20 @@ fn resolve_drive_jump_with(
     }
 }
 
+enum DriveJumpReply {
+    Drive(DriveJumpResolution),
+    Origin(Result<Option<(crate::book_page_origin::PageOrigin, bool, bool)>, String>),
+}
 enum DriveJumpPhase {
-    Resolving(mpsc::Receiver<DriveJumpResolution>),
-    Ready(DriveJumpResolution),
+    Resolving(mpsc::Receiver<DriveJumpReply>),
+    Ready(DriveJumpReply),
 }
 
 /// Existing viewer-to-root navigation transport, before main admission. No
 /// worker or main-list ticket belongs to the outgoing viewer payload.
 #[derive(Debug)]
 pub(crate) struct DriveJumpInput {
-    request: DriveJumpRequest,
+    pub(super) request: DriveJumpRequest,
     source: &'static str,
     ctx: egui::Context,
 }
@@ -166,6 +178,25 @@ fn trace_resolution(kind: &str, outcome: &str, elapsed: Duration, seq: u64) {
 }
 
 impl App {
+    pub(crate) fn request_book_page_origin_jump(
+        &mut self,
+        ctx: &egui::Context,
+        page: PathBuf,
+    ) -> Option<AddressBarNav> {
+        if self.book_append_rename_reflection_pending(&page) {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return None;
+        }
+        self.start_drive_jump(
+            ctx,
+            DriveJumpRequest::BookPageOrigin {
+                data: crate::data_dir::get(),
+                page,
+            },
+            "book_page_origin",
+        )
+    }
+
     pub(crate) fn apply_switch_drive_letter(
         &mut self,
         ctx: &egui::Context,
@@ -259,6 +290,12 @@ impl App {
         } = input;
         // Recheck the winning input on main: separate-viewer candidates were
         // prepared with the outgoing payload, before returning to this owner.
+        if let DriveJumpRequest::BookPageOrigin { page, .. } = &request
+            && self.book_append_rename_reflection_pending(page)
+        {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return;
+        }
         if self.prepare_drive_jump_input(&ctx) {
             self.admit_drive_jump(&ctx, request, source);
         }
@@ -338,14 +375,31 @@ impl App {
                     trace_resolution(request_w.kind(), "stale", started_at.elapsed(), perf_seq);
                     return;
                 }
-                #[cfg(test)]
-                let resolution = resolver.as_ref().map_or_else(
-                    || resolve_drive_jump(&request_w),
-                    |resolver| resolver(&request_w),
-                );
-                #[cfg(not(test))]
-                let resolution = resolve_drive_jump(&request_w);
-                let resolved_outcome = resolution.outcome;
+                let resolution = if let DriveJumpRequest::BookPageOrigin { data, page } = &request_w
+                {
+                    DriveJumpReply::Origin(crate::book_page_origin::read(data, page).map(
+                        |origin| {
+                            origin.map(|origin| {
+                                let (exists, parent_exists) =
+                                    crate::book_page_origin::probe_origin(&origin);
+                                (origin, exists, parent_exists)
+                            })
+                        },
+                    ))
+                } else {
+                    #[cfg(test)]
+                    let result = resolver.as_ref().map_or_else(
+                        || resolve_drive_jump(&request_w),
+                        |resolver| resolver(&request_w),
+                    );
+                    #[cfg(not(test))]
+                    let result = resolve_drive_jump(&request_w);
+                    DriveJumpReply::Drive(result)
+                };
+                let resolved_outcome = match &resolution {
+                    DriveJumpReply::Drive(r) => r.outcome,
+                    DriveJumpReply::Origin(_) => "origin",
+                };
                 let delivered = !cancel_w.load(Ordering::Relaxed) && tx.send(resolution).is_ok();
                 let outcome = if delivered && !cancel_w.load(Ordering::Relaxed) {
                     resolved_outcome
@@ -467,6 +521,20 @@ impl App {
         let DriveJumpPhase::Ready(resolution) = &pending.phase else {
             unreachable!()
         };
+        let resolution = match resolution {
+            DriveJumpReply::Origin(result) => {
+                if self.location_jump_admission_blocked() {
+                    return;
+                }
+                self.adopt_book_page_origin_reply(
+                    result.clone(),
+                    pending.navigation.clone(),
+                    pending.perf_seq,
+                );
+                return;
+            }
+            DriveJumpReply::Drive(resolution) => resolution,
+        };
         for warning in &resolution.warnings {
             self.show_feedback_warning(warning.clone());
         }
@@ -487,6 +555,7 @@ impl App {
                 kind,
                 navigation,
                 MainListRequestStage::Continuation,
+                StartupListIntent::ExplicitList,
             );
         } else {
             self.open_direct_navigation_target_classified(

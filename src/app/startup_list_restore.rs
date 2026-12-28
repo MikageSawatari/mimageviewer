@@ -31,6 +31,7 @@ pub(crate) enum StartupListIntent {
     RestoreList {
         target: StartupListTarget,
         cursor: Option<ListCursorHint>,
+        origin_page: Option<OriginPageTarget>,
     },
     /// Resume an already explicit live list without adopting a new restore record.
     ResumeList {
@@ -42,7 +43,72 @@ pub(crate) enum StartupListIntent {
     PhysicalOrderRefresh,
 }
 
+/// Ephemeral explicit selection. Never serialized into StartupListRestore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OriginPageTarget {
+    pub(crate) request_id: u64,
+    pub(crate) origin: crate::book_page_origin::PageOrigin,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum OriginPageLanding {
+    Waiting {
+        target: OriginPageTarget,
+        generation: u64,
+        selected: Option<usize>,
+        prefix: Option<Vec<String>>,
+        absence_unverified: bool,
+    },
+    Finished {
+        request_id: u64,
+        generation: u64,
+    },
+}
+
+/// Match against the complete enumeration, with exact spelling taking priority.
+pub(super) fn origin_archive_entry(tree: &crate::zip_tree::ZipTree, name: &str) -> Option<String> {
+    fn visit(node: &crate::zip_tree::ZipTreeNode, names: &mut Vec<String>) {
+        names.extend(node.images.iter().map(|entry| entry.entry_name.clone()));
+        for child in node.dirs.values() {
+            visit(child, names);
+        }
+    }
+    let mut names = Vec::new();
+    visit(&tree.raw_source().root, &mut names);
+    if let Some(exact) = names.iter().find(|candidate| candidate.as_str() == name) {
+        return Some(exact.clone());
+    }
+    let mut matches = names
+        .into_iter()
+        .filter(|candidate| candidate.eq_ignore_ascii_case(name));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+pub(super) fn origin_page_zip_nav(
+    tree: Arc<crate::zip_tree::ZipTree>,
+    intent: &StartupListIntent,
+) -> Option<crate::zip_tree::ZipNavState> {
+    let crate::book_page_origin::PageOrigin::ArchiveEntry { entry, .. } =
+        &intent.origin_page()?.origin
+    else {
+        return None;
+    };
+    let found = origin_archive_entry(&tree, entry)?;
+    let prefix = crate::zip_loader::entry_dir(&found);
+    Some(
+        crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), prefix)
+            .unwrap_or_else(|| crate::zip_tree::ZipNavState::new(tree)),
+    )
+}
+
 impl StartupListIntent {
+    pub(crate) fn origin_page(&self) -> Option<&OriginPageTarget> {
+        match self.materialization_intent() {
+            Self::RestoreList { origin_page, .. } => origin_page.as_ref(),
+            _ => None,
+        }
+    }
     /// Container entry owners already distinguish an explicit open/restore from a refresh.
     /// Preserve that reason across enumeration, instead of inferring it from visible paths.
     pub(crate) fn auto_aspect_reset_cause(&self) -> AutoAspectResetCause {
@@ -172,6 +238,243 @@ enum MainListRestoreEvent {
 }
 
 impl App {
+    pub(super) fn cancel_origin_page_landing(&mut self) {
+        self.origin_page_landing = None;
+    }
+
+    pub(super) fn queue_origin_page_landing(&mut self, target: OriginPageTarget) {
+        let seen = self
+            .origin_page_landing
+            .as_ref()
+            .is_some_and(|landing| match landing {
+                OriginPageLanding::Waiting {
+                    target: old,
+                    generation,
+                    ..
+                } => old.request_id == target.request_id && *generation == self.items_generation,
+                OriginPageLanding::Finished {
+                    request_id,
+                    generation,
+                } => *request_id == target.request_id && *generation == self.items_generation,
+            });
+        if !seen {
+            self.origin_page_landing = Some(OriginPageLanding::Waiting {
+                target,
+                generation: self.items_generation,
+                selected: self.selected,
+                prefix: self.zip_nav.as_ref().map(|nav| nav.current().to_vec()),
+                absence_unverified: false,
+            });
+        }
+    }
+
+    pub(super) fn mark_origin_page_unverified(&mut self) {
+        if let Some(OriginPageLanding::Waiting {
+            absence_unverified, ..
+        }) = &mut self.origin_page_landing
+        {
+            *absence_unverified = true;
+        }
+    }
+
+    /// Check user movement before a continuation replaces indices and selection.
+    pub(super) fn prepare_origin_page_row_replacement(&mut self) {
+        if let Some(OriginPageLanding::Waiting {
+            generation,
+            selected,
+            prefix,
+            ..
+        }) = &self.origin_page_landing
+            && (*generation != self.items_generation
+                || *selected != self.selected
+                || *prefix != self.zip_nav.as_ref().map(|nav| nav.current().to_vec())
+                || self.fullscreen_idx.is_some())
+        {
+            self.cancel_origin_page_landing();
+        }
+    }
+
+    /// Composition and warm PDF verification continue the same installed source.
+    pub(super) fn carry_origin_page_projection(&mut self, previous_generation: u64) {
+        if let Some(OriginPageLanding::Waiting {
+            generation,
+            selected,
+            ..
+        }) = &mut self.origin_page_landing
+            && *generation == previous_generation
+        {
+            *generation = self.items_generation;
+            *selected = self.selected;
+        }
+    }
+
+    fn origin_page_open_in_progress(&self, request_id: u64) -> bool {
+        let matches = |intent: &StartupListIntent| {
+            intent
+                .origin_page()
+                .is_some_and(|page| page.request_id == request_id)
+        };
+        self.archive_convert
+            .as_ref()
+            .is_some_and(|state| matches(&state.restore_intent))
+            || self
+                .epub_convert
+                .as_ref()
+                .is_some_and(|state| match &state.continuation {
+                    crate::ui_dialogs::epub_convert::EpubOpenContinuation::Direct {
+                        restore_intent,
+                        ..
+                    } => matches(restore_intent),
+                    _ => false,
+                })
+            || self
+                .zip_enumerate_pending
+                .as_ref()
+                .is_some_and(|pending| matches(&pending.presentation.restore_intent()))
+    }
+
+    pub(super) fn show_missing_archive_origin(
+        &mut self,
+        origin: crate::book_page_origin::PageOrigin,
+    ) {
+        use crate::book_page_origin::PageOrigin;
+        use crate::ui_dialogs::origin_missing::{
+            OriginMissingKind, OriginMissingPage, OriginMissingPrompt,
+        };
+        let (path, page) = match origin {
+            PageOrigin::ArchiveEntry { archive, entry } => {
+                (archive, OriginMissingPage::ArchiveEntry(entry))
+            }
+            PageOrigin::DocumentPage { document, page } => {
+                (document, OriginMissingPage::DocumentPage(page))
+            }
+            PageOrigin::File(_) => return,
+        };
+        self.origin_missing_prompt = Some(Box::new(OriginMissingPrompt {
+            kind: OriginMissingKind::ArchivePage,
+            path,
+            page: Some(page),
+            parent_exists: true,
+        }));
+    }
+
+    pub(super) fn poll_origin_page_landing(&mut self) {
+        use crate::book_page_origin::PageOrigin;
+        let Some(OriginPageLanding::Waiting {
+            target,
+            generation,
+            selected,
+            prefix,
+            absence_unverified,
+        }) = self.origin_page_landing.clone()
+        else {
+            return;
+        };
+        if generation != self.items_generation
+            || selected != self.selected
+            || prefix != self.zip_nav.as_ref().map(|nav| nav.current().to_vec())
+            || self.fullscreen_idx.is_some()
+        {
+            self.origin_page_landing = None;
+            return;
+        }
+        if self.archive_convert.as_ref().is_some_and(|state| {
+            matches!(
+                state.phase,
+                crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Error { .. }
+            )
+        }) || self.epub_convert.as_ref().is_some_and(|state| {
+            matches!(
+                state.phase,
+                crate::ui_dialogs::epub_convert::EpubConvertPhase::Error(_)
+                    | crate::ui_dialogs::epub_convert::EpubConvertPhase::SaveError(_)
+                    | crate::ui_dialogs::epub_convert::EpubConvertPhase::Stale
+            )
+        }) {
+            self.cancel_origin_page_landing();
+            return;
+        }
+        if self.origin_page_open_in_progress(target.request_id)
+            || self.pdf_enumerate_pending.is_some()
+            || self.book_composition.is_pending()
+            || self.book_composition_permission.pending()
+            || (matches!(
+                self.book_composition,
+                super::book_composition_runtime::ViewerBookComposition::Automatic
+            ) && self.book_composition_service.is_some()
+                && self.composition_scope_domain().is_some())
+        {
+            return;
+        }
+        self.origin_page_landing = Some(OriginPageLanding::Finished {
+            request_id: target.request_id,
+            generation,
+        });
+        // Warm PDF verification can end at a password/error dialog without a final page list.
+        if self.pdf_password_request.is_some() {
+            return;
+        }
+        let canonical = match &target.origin {
+            PageOrigin::ArchiveEntry { entry, .. } => self
+                .zip_nav
+                .as_ref()
+                .and_then(|nav| origin_archive_entry(&nav.tree, entry)),
+            _ => None,
+        };
+        let selected = self
+            .items
+            .iter()
+            .position(|item| match (&target.origin, item) {
+                (PageOrigin::ArchiveEntry { .. }, GridItem::ZipImage { entry_name, .. }) => {
+                    canonical.as_ref() == Some(entry_name)
+                }
+                (PageOrigin::DocumentPage { page, .. }, GridItem::PdfPage { page_num, .. }) => {
+                    page == page_num
+                }
+                _ => false,
+            });
+        if let Some(index) = selected {
+            self.select_item_after_load(index);
+            return;
+        }
+        let (path, identity) = match &target.origin {
+            PageOrigin::ArchiveEntry { archive, entry } => (
+                archive.clone(),
+                crate::book_bookmarks::PageIdentity::ArchiveEntry(
+                    canonical.clone().unwrap_or_else(|| entry.clone()),
+                ),
+            ),
+            PageOrigin::DocumentPage { document, page } => (
+                document.clone(),
+                crate::book_bookmarks::PageIdentity::PdfPage(*page),
+            ),
+            PageOrigin::File(_) => return,
+        };
+        let bookmark = crate::book_bookmarks::BookBookmark {
+            id: 0,
+            container_key: String::new(),
+            container_path: path,
+            container_kind: crate::book_bookmarks::BookContainerKind::Zip,
+            page_identity: identity,
+            page_index_hint: 0,
+            created_at_ms: 0,
+            title: None,
+        };
+        if self.composition_hides_bookmark(&bookmark) {
+            self.show_feedback_warning("このページは本の構成で非表示になっています".into());
+        } else if canonical.is_some()
+            || absence_unverified
+            || matches!(
+                (&target.origin, self.composition_source()),
+                (PageOrigin::DocumentPage { page, .. }, super::book_composition_runtime::BookCompositionSource::Document { count, .. }) if *page < count
+            )
+        {
+            self.show_feedback_warning("移動先の項目が見つかりませんでした".into());
+        } else {
+            self.show_missing_archive_origin(target.origin);
+        }
+    }
+
     /// Replace only the return refresh's cursor; preserve its scope and search state.
     pub(crate) fn captured_book_resume_refresh_intent(
         &self,
@@ -582,6 +885,9 @@ impl App {
         if self.defer_startup_list_adoption(&intent) {
             return;
         }
+        if let Some(page) = intent.origin_page() {
+            self.queue_origin_page_landing(page.clone());
+        }
         let Some(target) = self.restorable_current_main_list() else {
             return;
         };
@@ -613,6 +919,7 @@ impl App {
         if let StartupListIntent::RestoreList {
             target: requested,
             cursor,
+            ..
         } = intent
             && restore_cursor_matches(&requested, &target)
             && self.settings.restore_last_cursor
@@ -665,5 +972,330 @@ fn restore_cursor_matches(requested: &StartupListTarget, actual: &StartupListTar
             },
         ) => crate::folder_tree::path_eq(a, b),
         _ => same_list_target(requested, actual),
+    }
+}
+
+#[cfg(test)]
+mod origin1345_tests {
+    use super::*;
+
+    fn tree(names: &[&str]) -> Arc<crate::zip_tree::ZipTree> {
+        Arc::new(crate::zip_tree::ZipTree::build(
+            "C:/source.zip".into(),
+            names
+                .iter()
+                .map(|name| crate::zip_loader::ZipImageEntry {
+                    entry_name: (*name).into(),
+                    uncompressed_size: 1,
+                    mtime: 0,
+                    container_ancestry: Vec::new(),
+                })
+                .collect(),
+        ))
+    }
+    fn target(id: u64, entry: &str) -> OriginPageTarget {
+        OriginPageTarget {
+            request_id: id,
+            origin: crate::book_page_origin::PageOrigin::ArchiveEntry {
+                archive: "C:/source.zip".into(),
+                entry: entry.into(),
+            },
+        }
+    }
+    fn intent(page: OriginPageTarget) -> StartupListIntent {
+        StartupListIntent::RestoreList {
+            target: StartupListTarget::PhysicalList {
+                logical_path: "C:/source.zip".into(),
+                zip_prefix: None,
+            },
+            cursor: None,
+            origin_page: Some(page),
+        }
+    }
+    #[test]
+    fn origin1345_archive_match_exact_before_unique_case_insensitive() {
+        let tree = tree(&["a/A.jpg", "a/a.jpg", "b/Page.jpg"]);
+        assert_eq!(
+            origin_archive_entry(&tree, "a/A.jpg").as_deref(),
+            Some("a/A.jpg")
+        );
+        assert_eq!(origin_archive_entry(&tree, "A/A.JPG"), None);
+        assert_eq!(
+            origin_archive_entry(&tree, "B/PAGE.JPG").as_deref(),
+            Some("b/Page.jpg")
+        );
+        assert_eq!(origin_archive_entry(&tree, "missing.jpg"), None);
+    }
+    #[test]
+    fn origin1345_archive_nested_prefix_uses_matched_spelling_and_parent_stack() {
+        let tree = tree(&[
+            "cover.jpg",
+            "chapter/index.jpg",
+            "chapter/inner.zip/Page.jpg",
+        ]);
+        let mut nav =
+            origin_page_zip_nav(tree, &intent(target(1, "CHAPTER/INNER.ZIP/PAGE.JPG"))).unwrap();
+        assert_eq!(
+            nav.current(),
+            &["chapter".to_string(), "inner.zip".to_string()]
+        );
+        assert!(nav.back());
+        assert_eq!(nav.current(), &["chapter".to_string()]);
+    }
+    #[test]
+    fn origin1345_page_target_survives_internal_hydration_and_for_book() {
+        let page = target(42, "p.jpg");
+        let restore =
+            StartupListIntent::InternalHydration(Box::new(intent(page.clone()))).for_book();
+        assert_eq!(restore.origin_page(), Some(&page));
+        assert_eq!(StartupListIntent::ExplicitList.origin_page(), None);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_landing_duplicate_finish_cancel_and_projection_generation() {
+        let mut app = setup_app_for_test();
+        let page = target(7, "page.jpg");
+        app.queue_origin_page_landing(page.clone());
+        let old = app.items_generation;
+        app.items_generation += 1;
+        app.carry_origin_page_projection(old);
+        assert!(
+            matches!(app.origin_page_landing, Some(OriginPageLanding::Waiting {generation, ..}) if generation==app.items_generation)
+        );
+        app.origin_page_landing = Some(OriginPageLanding::Finished {
+            request_id: 7,
+            generation: app.items_generation,
+        });
+        app.queue_origin_page_landing(page.clone());
+        assert!(matches!(
+            app.origin_page_landing,
+            Some(OriginPageLanding::Finished { .. })
+        ));
+        app.items_generation += 1;
+        app.queue_origin_page_landing(page);
+        assert!(matches!(
+            app.origin_page_landing,
+            Some(OriginPageLanding::Waiting { .. })
+        ));
+        app.cancel_origin_page_landing();
+        assert!(app.origin_page_landing.is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_landing_user_selection_and_level_change_cancel_without_notice() {
+        for level_change in [false, true] {
+            let mut app = setup_app_for_test();
+            app.queue_origin_page_landing(target(8, "page.jpg"));
+            if level_change {
+                app.zip_nav = Some(crate::zip_tree::ZipNavState::new(tree(&["page.jpg"])));
+            } else {
+                app.selected = Some(123);
+            }
+            app.poll_origin_page_landing();
+            assert!(app.origin_page_landing.is_none());
+            assert!(app.origin_missing_prompt.is_none());
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_zip_landing_selects_once_and_missing_page_shows_shared_dialog() {
+        for missing in [false, true] {
+            let mut app = setup_app_for_test();
+            app.book_composition_service = None;
+            app.zip_nav = Some(crate::zip_tree::ZipNavState::new(tree(&["a.jpg", "b.jpg"])));
+            app.items = ["a.jpg", "b.jpg"]
+                .into_iter()
+                .map(|name| GridItem::ZipImage {
+                    zip_path: "C:/source.zip".into(),
+                    entry_name: name.into(),
+                })
+                .collect();
+            app.visible_indices = vec![0, 1];
+            app.selected = None;
+            app.settings.restore_last_cursor = false;
+            app.queue_origin_page_landing(target(9, if missing { "gone.jpg" } else { "B.JPG" }));
+            app.poll_origin_page_landing();
+            if missing {
+                assert!(matches!(
+                    app.origin_missing_prompt.as_deref(),
+                    Some(crate::ui_dialogs::origin_missing::OriginMissingPrompt {
+                        kind: crate::ui_dialogs::origin_missing::OriginMissingKind::ArchivePage,
+                        ..
+                    })
+                ));
+                app.origin_missing_prompt = None;
+            } else {
+                assert_eq!(app.selected, Some(1));
+                app.selected = Some(0);
+            }
+            app.poll_origin_page_landing();
+            assert!(app.origin_missing_prompt.is_none());
+            if !missing {
+                assert_eq!(app.selected, Some(0));
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_raw_present_but_filtered_and_unconverted_absence_do_not_show_dialog() {
+        for unverified in [false, true] {
+            let mut app = setup_app_for_test();
+            app.book_composition_service = None;
+            app.zip_nav = Some(crate::zip_tree::ZipNavState::new(tree(&["page.jpg"])));
+            app.items.clear();
+            app.selected = None;
+            app.queue_origin_page_landing(target(
+                10,
+                if unverified {
+                    "inner.rar/page.jpg"
+                } else {
+                    "page.jpg"
+                },
+            ));
+            if unverified {
+                app.mark_origin_page_unverified();
+            }
+            app.poll_origin_page_landing();
+            assert!(app.origin_missing_prompt.is_none());
+            assert!(app.fs_feedback_toast.is_some());
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_document_landing_selects_number_or_reports_missing_page() {
+        for page in [1, 5] {
+            let mut app = setup_app_for_test();
+            app.book_composition_service = None;
+            app.items = (0..3)
+                .map(|page_num| GridItem::PdfPage {
+                    pdf_path: "C:/source.pdf".into(),
+                    page_num,
+                    content_type: None,
+                })
+                .collect();
+            app.visible_indices = vec![0, 1, 2];
+            app.selected = None;
+            app.queue_origin_page_landing(OriginPageTarget {
+                request_id: 11,
+                origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                    document: "C:/source.pdf".into(),
+                    page,
+                },
+            });
+            app.poll_origin_page_landing();
+            if page == 1 {
+                assert_eq!(app.selected, Some(1));
+                assert!(app.origin_missing_prompt.is_none());
+            } else {
+                assert!(matches!(
+                    app.origin_missing_prompt
+                        .as_deref()
+                        .and_then(|prompt| prompt.page.as_ref()),
+                    Some(crate::ui_dialogs::origin_missing::OriginMissingPage::DocumentPage(5))
+                ));
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_warm_pdf_waits_for_real_enumeration_and_rebuilt_count_before_selecting_once() {
+        for actual_count in [2, 4] {
+            let mut app = setup_app_for_test();
+            let folder = app.tmp.path().join("origin1345-warm-pdf");
+            std::fs::create_dir(&folder).unwrap();
+            let pdf = folder.join("book.pdf");
+            std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+            let stamp = std::fs::metadata(&pdf).unwrap();
+            app.get_or_open_catalog(&folder)
+                .unwrap()
+                .set_pdf_meta(
+                    "book.pdf",
+                    crate::ui_helpers::mtime_secs(&stamp),
+                    stamp.len() as i64,
+                    2,
+                    false,
+                )
+                .unwrap();
+            let _ = app.load_folder_or_convert_archive_with_auto_fullscreen(pdf.clone(), false);
+            app.finish_page_identity_preparation_for_test();
+            assert!(matches!(
+                app.pdf_enumerate_pending
+                    .as_deref()
+                    .map(|pending| &pending.5),
+                Some(PdfOpenPhase::CommittedVerification {
+                    placeholder_count: 2
+                })
+            ));
+            app.book_composition_service = None;
+            let page = actual_count - 1;
+            app.selected = Some(0);
+            app.queue_origin_page_landing(OriginPageTarget {
+                request_id: 1345,
+                origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                    document: pdf.clone(),
+                    page,
+                },
+            });
+            let initial_generation = app.items_generation;
+            app.poll_origin_page_landing();
+            assert_eq!(app.selected, Some(0));
+            assert!(matches!(
+                app.origin_page_landing,
+                Some(OriginPageLanding::Waiting { .. })
+            ));
+            app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+                crate::pdf_loader::completed_enumerate_result_handle(
+                    &pdf,
+                    Ok(crate::pdf_loader::PdfEnumerateResult {
+                        pages: (0..actual_count)
+                            .map(|page_num| crate::pdf_loader::PdfPageEntry {
+                                page_num,
+                                mtime: crate::ui_helpers::mtime_secs(&stamp),
+                                file_size: stamp.len(),
+                            })
+                            .collect(),
+                        direction: None,
+                        stamp: None,
+                    }),
+                );
+            app.poll_pdf_enumerate();
+            app.finish_page_identity_preparation_for_test();
+            assert!(app.pdf_enumerate_pending.is_none());
+            assert_eq!(app.items.len(), actual_count as usize);
+            assert_eq!(
+                app.items_generation != initial_generation,
+                actual_count != 2
+            );
+            app.poll_origin_page_landing();
+            assert!(
+                matches!(app.selected.and_then(|index|app.items.get(index)),Some(GridItem::PdfPage{page_num,..}) if *page_num==page)
+            );
+            app.selected = Some(0);
+            app.poll_origin_page_landing();
+            assert_eq!(app.selected, Some(0));
+            assert!(app.origin_missing_prompt.is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn origin1345_conversion_owner_waits_and_user_navigation_cancels_landing() {
+        let mut app = setup_app_for_test();
+        app.book_composition_service = None;
+        let page = target(1345, "inner.rar/page.jpg");
+        app.queue_origin_page_landing(page.clone());
+        app.mark_origin_page_unverified();
+        app.origin1345_install_pending_conversion_for_test(intent(page));
+        app.poll_origin_page_landing();
+        assert!(matches!(
+            app.origin_page_landing,
+            Some(OriginPageLanding::Waiting { .. })
+        ));
+        assert!(app.origin_missing_prompt.is_none());
+        assert!(app.cancel_archive_convert_for_navigation("origin1345_test_navigation"));
+        app.retire_replaced_main_list_requests(None);
+        app.poll_origin_page_landing();
+        assert!(app.origin_page_landing.is_none());
+        assert!(app.origin_missing_prompt.is_none());
     }
 }
