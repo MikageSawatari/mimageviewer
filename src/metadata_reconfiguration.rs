@@ -2194,6 +2194,8 @@ pub(crate) mod tests {
         )
         .unwrap();
         settled(&runtime);
+        // The first comparison removes rows that no file backs, so it must be over.
+        initial_done(&runtime);
         let excluded = root.join("private");
         let key = crate::search_index_db::normalize_path(&excluded.join("old.jpg"));
         stores
@@ -2202,6 +2204,7 @@ pub(crate) mod tests {
             .unwrap();
         let sql = rusqlite::Connection::open(tmp.path().join("meta.db")).unwrap();
         sql.execute_batch("CREATE TRIGGER fail_cleanup BEFORE DELETE ON files BEGIN SELECT RAISE(FAIL, 'injected cleanup failure'); END;").unwrap();
+        assert!(stores.meta.get(&key).unwrap().is_some());
         runtime.submit(Configuration::new(&[on.clone()], vec![excluded]));
         settled(&runtime);
         assert!(

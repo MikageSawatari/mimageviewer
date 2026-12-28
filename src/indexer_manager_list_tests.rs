@@ -441,7 +441,20 @@ fn list_manager_replays_changes_collected_while_migration_is_in_progress() {
     )
     .unwrap();
     list_ready(&manager);
+    let current = crate::index_candidate::observe_candidate(
+        &root.join("a.png"),
+        crate::search_index_db::normalize_path(&root.join("a.png")),
+        None,
+        &mut crate::path_key::ExistingPathCasingCache::default(),
+        &crate::search_walker::FsWalkerIo,
+    )
+    .unwrap();
+    let crate::index_candidate::CandidateObservation::Eligible(current) = current else {
+        panic!("image")
+    };
     let deadline = Instant::now() + Duration::from_secs(120);
+    // The notices are handled one by one, so wait for each of them: the removed
+    // sidecar changes the signature of a.png and not the number of documents.
     loop {
         if manager.fts.searcher().num_docs() == 3
             && manager
@@ -465,6 +478,11 @@ fn list_manager_replays_changes_collected_while_migration_is_in_progress() {
                 ))
                 .unwrap()
                 .is_some()
+            && manager
+                .meta_db
+                .get(&current.key)
+                .unwrap()
+                .is_some_and(|row| row.file_size == current.diff_size)
         {
             break;
         }
@@ -486,26 +504,6 @@ fn list_manager_replays_changes_collected_while_migration_is_in_progress() {
     let list = crate::file_list_db::FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
     assert!(list.directory_images(&old).unwrap().is_empty());
     assert_eq!(list.directory_images(&new).unwrap().len(), 1);
-    let current = crate::index_candidate::observe_candidate(
-        &root.join("a.png"),
-        crate::search_index_db::normalize_path(&root.join("a.png")),
-        None,
-        &mut crate::path_key::ExistingPathCasingCache::default(),
-        &crate::search_walker::FsWalkerIo,
-    )
-    .unwrap();
-    let crate::index_candidate::CandidateObservation::Eligible(current) = current else {
-        panic!("image")
-    };
-    assert_eq!(
-        manager
-            .meta_db
-            .get(&current.key)
-            .unwrap()
-            .unwrap()
-            .file_size,
-        current.diff_size
-    );
     manager.runtime.shutdown();
 }
 
