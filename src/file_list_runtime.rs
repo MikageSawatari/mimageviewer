@@ -83,11 +83,7 @@ impl Router {
         }
     }
 }
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ChangeGroup {
-    pub ids: HashSet<Uuid>,
-    pub watches: HashSet<String>,
-}
+pub(crate) type ChangeGroup = HashSet<Uuid>;
 fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, bool)> {
     let f = config.favorites.iter().find(|f| f.id == id)?;
     let metadata = config
@@ -97,8 +93,29 @@ fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, bool)> {
         .is_some_and(|o| o.effective_metadata);
     (metadata || f.auto_index_similar).then(|| (root_key(&f.path), metadata, f.auto_index_similar))
 }
+/// False for names, order and other values that no watch or list depends on.
 pub(crate) fn relevant_changed(old: &Configuration, next: &Configuration) -> bool {
-    old.excluded
+    !change_group(old, next, &ChangeGroup::default()).is_empty()
+}
+/// Transitive nesting across old and new active favorites, independent of plans.
+pub(crate) fn change_group(
+    old: &Configuration,
+    next: &Configuration,
+    seeds: &ChangeGroup,
+) -> ChangeGroup {
+    let paths: Vec<_> = [old, next]
+        .into_iter()
+        .flat_map(|config| {
+            config
+                .favorites
+                .iter()
+                .filter_map(|f| signature(config, f.id).map(|(path, _, _)| (f.id, path)))
+        })
+        .collect();
+    let active: ChangeGroup = paths.iter().map(|(id, _)| *id).collect();
+    let mut group: ChangeGroup = seeds.intersection(&active).copied().collect();
+    let common = old
+        .excluded
         .iter()
         .map(|p| root_key(p))
         .collect::<HashSet<_>>()
@@ -106,113 +123,45 @@ pub(crate) fn relevant_changed(old: &Configuration, next: &Configuration) -> boo
             .excluded
             .iter()
             .map(|p| root_key(p))
-            .collect::<HashSet<_>>()
-        || old
-            .favorites
-            .iter()
-            .chain(&next.favorites)
-            .any(|f| signature(old, f.id) != signature(next, f.id))
-}
-/// The group depends only on immutable settings and plans, never worker state.
-pub(crate) fn change_group(
-    old: &Configuration,
-    next: &Configuration,
-    a: &Places,
-    b: &Places,
-    seeds: &ChangeGroup,
-) -> ChangeGroup {
-    let mut group = seeds.clone();
-    let active: HashSet<_> = old
-        .favorites
-        .iter()
-        .chain(&next.favorites)
-        .filter(|f| signature(old, f.id).is_some() || signature(next, f.id).is_some())
-        .map(|f| f.id)
-        .collect();
-    group.ids.retain(|id| active.contains(id));
-    group.ids.extend(
+            .collect::<HashSet<_>>();
+    group.extend(
         active
-            .iter()
-            .filter(|id| signature(old, **id) != signature(next, **id))
-            .copied(),
+            .into_iter()
+            .filter(|id| common || signature(old, *id) != signature(next, *id)),
     );
-    let common = a.common_excluded != b.common_excluded;
-    let members = |places: &Places, watch: &Place| {
-        places
-            .targets
-            .iter()
-            .filter(|t| {
-                (t.wants_list || t.wants_similar_watch)
-                    && contains(&watch.root, &root_key(&t.path))
-                    && !watch
-                        .excluded_roots
-                        .iter()
-                        .any(|e| contains(e, &root_key(&t.path)))
-            })
-            .map(|t| t.favorite_id)
-            .collect::<HashSet<_>>()
-    };
-    let shape = |places: &Places, w: &Place| {
-        let lists = places
-            .list
-            .iter()
-            .filter(|p| {
-                contains(&w.root, &p.root) && !w.excluded_roots.iter().any(|e| contains(e, &p.root))
-            })
-            .map(|p| (p.root.clone(), p.excluded_roots.clone()))
-            .collect::<Vec<_>>();
-        let roots = places
-            .walks
-            .iter()
-            .filter(|r| {
-                contains(&w.root, &r.place)
-                    && !w.excluded_roots.iter().any(|e| contains(e, &r.place))
-            })
-            .map(|r| (r.place.clone(), r.range.clone()))
-            .collect::<Vec<_>>();
-        (w.excluded_roots.clone(), members(places, w), lists, roots)
-    };
-    for w in a.watches.iter().chain(&b.watches) {
-        let previous = a.watches.iter().find(|p| p.root == w.root);
-        let following = b.watches.iter().find(|p| p.root == w.root);
-        if common
-            || previous
-                .zip(following)
-                .is_none_or(|(x, y)| shape(a, x) != shape(b, y))
-        {
-            group.watches.insert(w.root.clone());
-        }
-    }
     loop {
-        let before = (group.ids.len(), group.watches.len());
-        for (places, cfg) in [(a, old), (b, next)] {
-            for w in &places.watches {
-                let ids = members(places, w);
-                let related = cfg
-                    .favorites
-                    .iter()
-                    .filter(|f| signature(cfg, f.id).is_some() && group.ids.contains(&f.id))
-                    .any(|f| {
-                        contains(&root_key(&f.path), &w.root)
-                            || contains(&w.root, &root_key(&f.path))
-                    });
-                if group
-                    .watches
-                    .iter()
-                    .any(|root| contains(root, &w.root) || contains(&w.root, root))
-                    || related
-                    || !ids.is_disjoint(&group.ids)
-                {
-                    group.watches.insert(w.root.clone());
-                    group.ids.extend(ids);
-                }
+        let before = group.len();
+        let roots: Vec<_> = paths
+            .iter()
+            .filter(|(id, _)| group.contains(id))
+            .map(|(_, path)| path)
+            .collect();
+        for (id, path) in &paths {
+            if roots
+                .iter()
+                .any(|root| contains(root, path) || contains(path, root))
+            {
+                group.insert(*id);
             }
         }
-        if before == (group.ids.len(), group.watches.len()) {
+        if group.len() == before {
             return group;
         }
     }
 }
+/// A watch is selected exactly when one of its active registrations is selected.
+fn watch_in_group(places: &Places, watch: &Place, group: &ChangeGroup) -> bool {
+    places.targets.iter().any(|t| {
+        group.contains(&t.favorite_id)
+            && (t.wants_list || t.wants_similar_watch)
+            && contains(&watch.root, &root_key(&t.path))
+            && !watch
+                .excluded_roots
+                .iter()
+                .any(|e| contains(e, &root_key(&t.path)))
+    })
+}
+
 struct Entry {
     place: Place,
     control: PlaceControl,
@@ -319,33 +268,18 @@ pub(crate) fn plan_change(
     old: &Configuration,
     next: &Configuration,
     previous: &Places,
-    seeds: &ChangeGroup,
+    group: &ChangeGroup,
 ) -> Places {
-    let common = old
-        .excluded
-        .iter()
-        .map(|p| root_key(p))
-        .collect::<HashSet<_>>()
-        != next
-            .excluded
-            .iter()
-            .map(|p| root_key(p))
-            .collect::<HashSet<_>>();
     let affected: HashSet<_> = old
         .favorites
         .iter()
         .chain(&next.favorites)
-        .filter(|f| signature(old, f.id).is_some() || signature(next, f.id).is_some())
-        .filter(|f| common || signature(old, f.id) != signature(next, f.id))
+        .filter(|f| group.contains(&f.id))
         .map(|f| root_key(&f.path))
-        .chain(seeds.watches.iter().cloned())
         .collect();
-    let boundaries: HashSet<_> = previous
-        .watches
-        .iter()
-        .chain(&previous.list)
-        .map(|p| p.root.clone())
-        .collect();
+    // Every listed place is also watched: a link boundary must split the watch.
+    // A list-only root inside a shared watch is not a link boundary.
+    let boundaries: HashSet<_> = previous.watches.iter().map(|p| p.root.clone()).collect();
     plan_using(next, |path| {
         let key = root_key(path);
         if affected
@@ -749,7 +683,7 @@ impl Owner {
         for entry in self
             .entries
             .iter()
-            .filter(|e| group.watches.contains(&e.place.root))
+            .filter(|e| watch_in_group(&self.places, &e.place, group))
         {
             entry.control.signal_stop();
         }
@@ -757,13 +691,9 @@ impl Owner {
             for (_, _, r) in self
                 .entries
                 .iter()
-                .filter(|e| group.watches.contains(&e.place.root))
+                .filter(|e| watch_in_group(&self.places, &e.place, group))
                 .flat_map(|e| &e.registrations)
-                .chain(
-                    self.empty
-                        .iter()
-                        .filter(|(id, _, _)| group.ids.contains(id)),
-                )
+                .chain(self.empty.iter().filter(|(id, _, _)| group.contains(id)))
             {
                 n.revoke_watch(r);
             }
@@ -777,7 +707,7 @@ impl Owner {
         let (stopped, keep): (Vec<_>, Vec<_>) = self
             .entries
             .drain(..)
-            .partition(|e| group.watches.contains(&e.place.root));
+            .partition(|e| watch_in_group(&self.places, &e.place, group));
         self.entries = keep;
         let mut stopped = stopped.into_iter();
         while let Some(entry) = stopped.next() {
@@ -792,26 +722,8 @@ impl Owner {
                 return false;
             }
         }
-        self.empty.retain(|(id, _, _)| !group.ids.contains(id));
+        self.empty.retain(|(id, _, _)| !group.contains(id));
         true
-    }
-    pub(crate) fn rebuild(
-        &mut self,
-        config: &Configuration,
-        feeds: HashMap<Uuid, Sender<Event>>,
-        stores: &Stores,
-        group: &ChangeGroup,
-        places: Places,
-    ) -> Result<Self, String> {
-        Self::prepare_planned(
-            config,
-            feeds,
-            stores,
-            self.router.clone(),
-            Some(&group.ids),
-            None,
-            places,
-        )
     }
     pub(crate) fn join_until(mut self, deadline: Instant) -> bool {
         self.signal_stop();
@@ -1070,7 +982,7 @@ pub(crate) fn clear_group_marks(
                 .iter()
                 .filter(move |p| {
                     places.watches.iter().any(|w| {
-                        group.watches.contains(&w.root)
+                        watch_in_group(places, w, group)
                             && contains(&w.root, &p.root)
                             && !w.excluded_roots.iter().any(|e| contains(e, &p.root))
                     })

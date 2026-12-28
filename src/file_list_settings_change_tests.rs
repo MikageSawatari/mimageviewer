@@ -776,3 +776,47 @@ fn settings_stop_discards_recheck_backlog_before_processing_a_second_one() {
     assert!(reconfiguration_list_has(t.path(), &image));
     settings_closed(data, runtime);
 }
+
+#[test]
+fn unrelated_change_keeps_shared_similar_watch_and_inner_inventory() {
+    let t = tempfile::tempdir().unwrap();
+    let mut outer = favorite(801, t.path().join("outer"), false);
+    outer.auto_index_similar = true;
+    let inner = favorite(802, outer.path.join("inner"), true);
+    let mut other = favorite(803, t.path().join("other"), true);
+    reconfiguration_png(&inner.path.join("image.png"));
+    reconfiguration_png(&other.path.join("image.png"));
+    let data = stores(t.path());
+    let initial = Configuration::new(&[outer.clone(), inner.clone(), other.clone()], vec![]);
+    let runtime = Runtime::start(data.clone(), initial).unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&inner.path, &other.path]);
+    let workers = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    assert_eq!(workers.len(), 2);
+    assert!(!workers.contains_key(&root_key(&inner.path)));
+    let controls = runtime.shared.state.lock().unwrap().controls.clone();
+    let reads = ReconfigurationReads::new(t.path());
+    other.auto_index_similar = true;
+    runtime.submit(Configuration::new(
+        &[outer.clone(), inner.clone(), other.clone()],
+        vec![],
+    ));
+    reconfiguration_complete(&runtime, t.path(), &[&inner.path, &other.path]);
+    assert_eq!(reads.take(), vec![root_key(&other.path)]);
+    let view = runtime.shared.state.lock().unwrap();
+    let after = view.place_router.workers_for_test();
+    assert_eq!(after.len(), 2);
+    assert!(!after.contains_key(&root_key(&inner.path)));
+    assert!(Arc::ptr_eq(
+        &workers[&root_key(&outer.path)],
+        &after[&root_key(&outer.path)]
+    ));
+    assert!(controls[&inner.id].same_instance(&view.controls[&inner.id]));
+    drop(view);
+    settings_closed(data, runtime);
+}

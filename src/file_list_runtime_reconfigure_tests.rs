@@ -6,7 +6,7 @@ fn reconfigure_favorite(id: u128, path: &Path) -> crate::settings::FavoriteEntry
     f
 }
 fn group(old: &Configuration, next: &Configuration) -> ChangeGroup {
-    change_group(old, next, &plan(old), &plan(next), &ChangeGroup::default())
+    change_group(old, next, &ChangeGroup::default())
 }
 #[test]
 fn unchanged_configuration_and_case_only_paths_do_not_form_a_group() {
@@ -17,8 +17,7 @@ fn unchanged_configuration_and_case_only_paths_do_not_form_a_group() {
     let old = Configuration::new(&[a], vec![]);
     let next = Configuration::new(&[b], vec![]);
     assert!(!relevant_changed(&old, &next));
-    assert!(group(&old, &next).ids.is_empty());
-    assert!(group(&old, &next).watches.is_empty());
+    assert!(group(&old, &next).is_empty());
 }
 #[test]
 fn all_disabled_favorites_are_neither_seeds_nor_overlap_bridges() {
@@ -32,9 +31,9 @@ fn all_disabled_favorites_are_neither_seeds_nor_overlap_bridges() {
     assert!(!relevant_changed(&old, &next));
     let next = Configuration::new(&[b.clone(), bridge], vec![]);
     let g = group(&old, &next);
-    assert!(g.ids.contains(&a.id));
-    assert!(!g.ids.contains(&b.id));
-    assert_eq!(g.watches, HashSet::from([root_key(&a.path)]));
+    assert!(g.contains(&a.id));
+    assert!(!g.contains(&b.id));
+    assert_eq!(g, HashSet::from([a.id]));
 }
 #[test]
 fn changed_watch_closes_group_over_every_overlapping_index_and_keeps_neighbor() {
@@ -44,11 +43,10 @@ fn changed_watch_closes_group_over_every_overlapping_index_and_keeps_neighbor() 
     let old = Configuration::new(&[a.clone(), b.clone(), n.clone()], vec![]);
     let next = Configuration::new(&[a.clone(), n.clone()], vec![]);
     let g = group(&old, &next);
-    assert_eq!(g.ids, HashSet::from([a.id, b.id]));
-    assert!(!g.watches.contains(&root_key(&n.path)));
-    let repeated = change_group(&old, &old, &plan(&old), &plan(&old), &g);
-    assert_eq!(repeated.ids, g.ids);
-    assert_eq!(repeated.watches, g.watches);
+    assert_eq!(g, HashSet::from([a.id, b.id]));
+    assert!(!g.contains(&n.id));
+    let repeated = change_group(&old, &old, &g);
+    assert_eq!(repeated, g);
 }
 
 #[test]
@@ -180,7 +178,7 @@ fn unrelated_link_changes_wait_for_the_related_favorite_setting() {
     let mut changed = n.clone();
     changed.auto_index_similar = true;
     let next = Configuration::new(&[a.clone(), b.clone(), changed], vec![]);
-    let planned = plan_change(&old, &next, &merged, &ChangeGroup::default());
+    let planned = plan_change(&old, &next, &merged, &group(&old, &next));
     assert_eq!(planned.list, merged.list);
     let mut inside = b.clone();
     inside.auto_index_similar = true;
@@ -193,14 +191,14 @@ fn unrelated_link_changes_wait_for_the_related_favorite_setting() {
         ],
         vec![],
     );
-    let split = plan_change(&affected, &changed, &merged, &ChangeGroup::default());
+    let split = plan_change(&affected, &changed, &merged, &group(&affected, &changed));
     assert_eq!(split.list.len(), 3);
     assert!(split.list.iter().any(|p| p.root == root_key(&inner)));
     set_link_boundary_for_test(&inner, false);
     let mut last = changed.favorites.clone();
     last[2].auto_index_similar = true;
     let last = Configuration::new(&last, vec![]);
-    let preserved = plan_change(&changed, &last, &split, &ChangeGroup::default());
+    let preserved = plan_change(&changed, &last, &split, &group(&changed, &last));
     assert!(preserved.list.iter().any(|p| p.root == root_key(&inner)));
 }
 
@@ -213,5 +211,21 @@ fn inactive_duplicate_metadata_favorite_is_not_a_group_seed() {
     let next = Configuration::new(&[winner], vec![]);
     assert!(!relevant_changed(&old, &next));
     let selected = group(&old, &next);
-    assert!(selected.ids.is_empty() && selected.watches.is_empty());
+    assert!(selected.is_empty());
+}
+
+#[test]
+fn active_outer_connects_siblings_across_old_and_new_settings() {
+    let left = reconfigure_favorite(1, Path::new("c:/photos/left"));
+    let right = reconfigure_favorite(2, Path::new("c:/photos/right"));
+    let outer = reconfigure_favorite(3, Path::new("c:/photos"));
+    let old = Configuration::new(&[left.clone(), right.clone(), outer.clone()], vec![]);
+    let mut changed = left.clone();
+    changed.auto_index_similar = true;
+    let next = Configuration::new(&[changed, right.clone(), outer.clone()], vec![]);
+    let selected = group(&old, &next);
+    assert_eq!(selected, HashSet::from([left.id, right.id, outer.id]));
+    let final_config = Configuration::new(&[left.clone(), right.clone()], vec![]);
+    let stopped = change_group(&final_config, &final_config, &selected);
+    assert_eq!(stopped, HashSet::from([left.id, right.id]));
 }

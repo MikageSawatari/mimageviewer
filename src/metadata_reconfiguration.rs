@@ -544,7 +544,7 @@ fn cleanup_indexes(
             crate::logger::log(format!("metadata range cleanup failed: {e}"));
         }
     }
-    for id in &group.ids {
+    for id in group {
         let previous = old.ownership.favorites.get(id);
         let current = next.ownership.favorites.get(id);
         let purge = previous.is_some_and(|p| {
@@ -605,7 +605,7 @@ fn start_group(
 ) {
     let router = shared.state.lock().unwrap().place_router.clone();
     for favorite in &next.favorites {
-        if !group.ids.contains(&favorite.id) || handles.contains_key(&favorite.id) {
+        if !group.contains(&favorite.id) || handles.contains_key(&favorite.id) {
             continue;
         }
         let owned = &next.ownership.favorites[&favorite.id];
@@ -652,19 +652,15 @@ fn start_group(
             .iter()
             .map(|(id, h)| (*id, h.control().feed_sender()))
             .collect();
-        let prepared = if let Some(owner) = places.as_mut() {
-            owner.rebuild(next, feeds, stores, group, next_places)
-        } else {
-            crate::file_list_runtime::Owner::prepare_planned(
-                next,
-                feeds,
-                stores,
-                router,
-                None,
-                migration,
-                next_places,
-            )
-        };
+        let prepared = crate::file_list_runtime::Owner::prepare_planned(
+            next,
+            feeds,
+            stores,
+            router,
+            Some(group),
+            migration,
+            next_places,
+        );
         match prepared {
             Ok(mut ready) => {
                 let shutdown = shared.state.lock().unwrap().shutdown;
@@ -682,7 +678,7 @@ fn start_group(
             }
             Err(error) => {
                 crate::logger::log(format!("file list preparation: {error}"));
-                for id in &group.ids {
+                for id in group {
                     if let (Some(h), Some(range)) = (
                         handles.get(id),
                         next.ownership
@@ -760,10 +756,7 @@ fn start_initial(
     shared.state.lock().unwrap().reconciliation_ms = t.elapsed().as_millis() as u64;
     crate::perf::emit_ms("startup", "fts_reconciliation", 0, t);
     configure_similar(stores, initial);
-    let group = crate::file_list_runtime::ChangeGroup {
-        ids: initial.ownership.favorites.keys().copied().collect(),
-        watches: Default::default(),
-    };
+    let group = initial.ownership.favorites.keys().copied().collect();
     start_group(
         stores,
         shared,
@@ -834,11 +827,11 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
             continue;
         }
         let mut group = crate::file_list_runtime::ChangeGroup::default();
-        let mut planned = crate::file_list_runtime::plan_change(&old, &next, &applied, &group);
-        loop {
-            group = crate::file_list_runtime::change_group(&old, &next, &applied, &planned, &group);
+        let planned = loop {
+            group = crate::file_list_runtime::change_group(&old, &next, &group);
+            let planned = crate::file_list_runtime::plan_change(&old, &next, &applied, &group);
             interrupted = Some((next.clone(), group.clone()));
-            for id in &group.ids {
+            for id in &group {
                 if let Some(h) = handles.get(id) {
                     h.signal_stop();
                 }
@@ -853,7 +846,7 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
                     break 'configuration;
                 }
             }
-            for id in &group.ids {
+            for id in &group {
                 if let Some(h) = handles.remove(id) {
                     if let Err(h) = h.join_or_shutdown(&shared.shutdown_rx) {
                         handles.insert(*id, h);
@@ -869,25 +862,11 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
             }
             if let Some(latest) = view.pending.take() {
                 drop(view);
-                group
-                    .watches
-                    .retain(|root| applied.watches.iter().any(|w| &w.root == root));
-                group.ids.retain(|id| {
-                    old.ownership
-                        .favorites
-                        .get(id)
-                        .is_some_and(|o| o.effective_metadata)
-                        || old
-                            .favorites
-                            .iter()
-                            .any(|f| f.id == *id && f.auto_index_similar)
-                });
                 next = latest;
-                planned = crate::file_list_runtime::plan_change(&old, &next, &applied, &group);
                 continue;
             }
-            break;
-        }
+            break planned;
+        };
         if let Err(e) = crate::file_list_runtime::cleanup(&applied, &planned, &group, &stores) {
             crate::logger::log(format!("file list cleanup: {e}"));
         }
@@ -953,14 +932,11 @@ fn finish_runtime(
     if !joined {
         crate::logger::log("file list shutdown timed out; unapplied marks left for next startup");
     } else if let Some(config) = latest {
-        if seeds.ids.is_empty()
-            && seeds.watches.is_empty()
-            && !crate::file_list_runtime::relevant_changed(old, &config)
-        {
+        if seeds.is_empty() && !crate::file_list_runtime::relevant_changed(old, &config) {
             return;
         }
-        let planned = crate::file_list_runtime::plan_change(old, &config, applied, &seeds);
-        let group = crate::file_list_runtime::change_group(old, &config, applied, &planned, &seeds);
+        let group = crate::file_list_runtime::change_group(old, &config, &seeds);
+        let planned = crate::file_list_runtime::plan_change(old, &config, applied, &group);
         if let Err(e) =
             crate::file_list_runtime::clear_group_marks(applied, &planned, &group, stores)
         {
