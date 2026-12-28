@@ -10991,6 +10991,16 @@ impl App {
             },
         );
         if desired_surface != crate::video::seek_strip::SeekStripSurface::Strip {
+            // ここに来る Open は前の動画のもの。残すと「帯は出ていない」という presenter の
+            // 見え方と食い違い、メニューで波形を選んでも古い操作として捨てられる。
+            if matches!(
+                self.video_seek_strip_runtime,
+                VideoSeekStripRuntime::Open(_)
+            ) {
+                self.stop_video_seek_strip_session(
+                    crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
+                );
+            }
             return false;
         }
         let path = player.path().clone();
@@ -12346,14 +12356,13 @@ impl App {
                     .thumbnail_worker
                     .as_ref()
                     .map(|worker| worker.snapshot());
+                // 場面の全体表示は自前の軸を先に Ready にするので、可否は session の軸の状態に
+                // 関係なく worker の結果から取る。
                 if let Some(snapshot) = thumbnail_snapshot.as_ref() {
                     match &snapshot.axis {
                         crate::video::seek_strip_thumbs::StripAxisResolution::Unavailable(
                             reason,
                         ) => axis_unavailable = Some(*reason),
-                        crate::video::seek_strip_thumbs::StripAxisResolution::Failed(error) => {
-                            axis_failure = Some(error.clone())
-                        }
                         crate::video::seek_strip_thumbs::StripAxisResolution::Ready(_) => {
                             axis_became_available = true
                         }
@@ -12365,7 +12374,6 @@ impl App {
                 {
                     match &snapshot.axis {
                         crate::video::seek_strip_thumbs::StripAxisResolution::Ready(axis) => {
-                            axis_became_available = true;
                             if matches!(
                                 session.center,
                                 crate::video::seek_strip::SeekStripCenter::Thumbnails { .. }
@@ -12384,6 +12392,10 @@ impl App {
                                 session,
                                 StripThumbnailRequestTrigger::WindowRecalculated,
                             );
+                        }
+                        // 自前の軸がある全体表示は閉じず、今までどおり帯の中に理由を出す。
+                        crate::video::seek_strip_thumbs::StripAxisResolution::Failed(error) => {
+                            axis_failure = Some(error.clone());
                         }
                         _ => {}
                     }
@@ -23757,7 +23769,7 @@ mod native_video_key_observation_tests {
     }
 
     #[test]
-    fn sparse_1291_failed_thumbnail_axis_closes_without_changing_choice() {
+    fn sparse_1291_failed_thumbnail_axis_keeps_choice_and_whole_view_open() {
         use crate::settings::VideoSeekStripMode::Thumbnails;
         use crate::video::seek_strip_layout::SeekStripSpan;
         for span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
@@ -23768,13 +23780,67 @@ mod native_video_key_observation_tests {
             );
             let original = app.video_seek_strip_view();
             app.sync_native_video_seek_strip(&egui::Context::default(), 0);
-            assert!(matches!(
-                app.video_seek_strip_runtime,
-                VideoSeekStripRuntime::Closed
-            ));
+            // The whole view owns its own axis, so it stays open and shows its notice.
+            assert_eq!(
+                matches!(app.video_seek_strip_runtime, VideoSeekStripRuntime::Open(_)),
+                span == SeekStripSpan::Whole
+            );
             assert_eq!(app.video_seek_strip_view(), original);
             assert!(probe.drain_toasts().is_empty());
         }
+    }
+
+    #[test]
+    fn sparse_1291_known_sparse_video_drops_the_previous_session_so_the_menu_works() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::{SeekStripSpan, SeekStripView};
+        let (mut app, _probe) = sparse_1291_fixture(
+            Thumbnails,
+            SeekStripSpan::Window,
+            crate::video::seek_strip_thumbs::StripAxisResolution::Resolving,
+        );
+        let path = std::path::PathBuf::from("sparse_1291_known_missing.mp4");
+        let mut player = strip_player_with_audio_for_test(path.clone());
+        player.set_duration_for_test(600.0);
+        let _known_probe = player.install_native_ui_probe_for_test();
+        player.set_seek_strip_material_availability(A::Unavailable(R::KeyframesTooSparse));
+        app.items.push(GridItem::Video(path));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.rebuild_visible_indices();
+        app.fs_cache.insert(
+            1,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.fullscreen_idx = Some(1);
+        let ctx = egui::Context::default();
+        app.sync_native_video_seek_strip(&ctx, 1);
+        assert!(matches!(
+            app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Closed
+        ));
+
+        let waveform = SeekStripView::showing(Waveform, SeekStripSpan::Window);
+        app.handle_native_video_output_event(
+            &ctx,
+            1,
+            0,
+            crate::video::NativeVideoOutputEvent::SetSeekStripView {
+                view: waveform,
+                generation: 1,
+                expected: None,
+            },
+        );
+        assert_eq!(app.video_seek_strip_view(), waveform);
+        assert!(matches!(
+            &app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Open(session) if session.owner_fs_idx == 1
+        ));
     }
 
     #[test]

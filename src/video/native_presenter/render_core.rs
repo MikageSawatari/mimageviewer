@@ -36235,7 +36235,8 @@ let ctx = &root_ui.ctx().clone();
                                     &mut open,
                                     &mut menu_rect,
                                     &mut commands,
-                                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,);
+                                    crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
+                                );
                             }
                         },
                     )
