@@ -117,7 +117,9 @@ impl App {
         key.context() != crate::keymap::KeyContext::FsVideo
             || matches!(
                 key,
-                VideoAddToCollectionTarget
+                VideoTimelineRangeNarrower
+                    | VideoTimelineRangeWider
+                    | VideoAddToCollectionTarget
                     | VideoCloseFullscreen
                     | VideoToggleAudioMode
                     | VideoNextAudioTrack

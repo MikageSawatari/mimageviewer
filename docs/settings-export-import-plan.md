@@ -880,3 +880,5 @@ folder構成のadapter/sidecar v2を外し、既存metadata transfer v11とprefe
 `fullscreen_progress_style` (進み具合の表示) は Stage1 の選択設定。
 `Standard` (標準、既定) / `Subtle` (控えめ) を書き出し・取り込み対象とする。
 未知の選択値と欠落値は現在の設定を保つ (控えめの取り込み先も同じ)。新規設定のため移行はない。
+
+§1.1297: `music_timeline_row_secs` は音名配色と同じ環境設定外の表示状態として除外する。全フィールド 579。転送 205・検索アンカー 78・MCP 265 は増やさない。

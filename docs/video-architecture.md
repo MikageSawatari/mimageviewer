@@ -5647,3 +5647,8 @@ vendorの無い作業場所では完了時のroot wakeが描画パスへ届く�
 ## 音響調整の FX (§1.1142)
 
 native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。
+
+
+## シークストリップ・音楽の波形の表示範囲 (§1.1297)
+
+`VideoTimelineRangeNarrower` / `VideoTimelineRangeWider` は native と egui のキー・割り当てから受ける。`apply_video_timeline_range_action` は有効な範囲の端でも受理し、値の変化とは区別する。ホイールと操作は `apply_video_seek_strip_range_steps` で HUD 活動と strip 同期を共有する (K1)。`step_video_seek_strip_ranges` 自体が所有者・周辺表示・設定モード・VST を検査する。描画側の has_range_setting はホイール消費の判断として残す (K2)。保存は既存の編集世代と閉じる時の 1 回のまま。音楽の場合の翻訳・拒否条件は [キー仕様](keymap-spec.md#シークストリップ音楽の波形の表示範囲-11297) を参照。

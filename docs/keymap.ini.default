@@ -770,6 +770,8 @@
 # VideoSeekStripNone = none ; 動画のシークストリップを非表示にする
 # VideoSeekStripThumbnails = none ; 動画のシークストリップをサムネイル表示にする
 # VideoSeekStripWaveform = none ; 動画のシークストリップを音声波形表示にする
+# VideoTimelineRangeNarrower = none ; シークストリップ・音楽の波形の表示範囲を狭くする
+# VideoTimelineRangeWider = none ; シークストリップ・音楽の波形の表示範囲を広くする
 # VideoScaleFilterNext = T ; 動画の拡大方法を順に切り替える
 # VideoAnime4kRemeasure = none ; 動画の Anime4K の性能をもう一度測定する
 # VideoBookmark = B ; 現在の再生位置にブックマークを追加する

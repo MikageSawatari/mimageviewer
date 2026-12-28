@@ -647,7 +647,7 @@ fn accepted_setting_zoom_after_alt_media_navigation_is_consumed_without_reinterp
             },
         );
         seed(&ctx, &mut app);
-        let timeline = app.music_timeline_row_secs;
+        let timeline = app.settings.music_timeline_row_secs();
         frame(
             &ctx,
             vec![
@@ -669,7 +669,7 @@ fn accepted_setting_zoom_after_alt_media_navigation_is_consumed_without_reinterp
                 assert!(result.page_nav.is_none());
                 assert!(!result.close);
                 assert_eq!((app.fs_zoom, app.fs_pan), (1.0, Vec2::ZERO));
-                assert_eq!(app.music_timeline_row_secs, timeline);
+                assert_eq!(app.settings.music_timeline_row_secs(), timeline);
                 let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get(&1) else {
                     panic!("resident media")
                 };

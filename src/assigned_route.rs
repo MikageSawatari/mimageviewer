@@ -840,6 +840,8 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoSeekStripToggle
         | VideoSeekStripNone
         | VideoSeekStripThumbnails
+        | VideoTimelineRangeNarrower
+        | VideoTimelineRangeWider
         | VideoSeekStripWaveform
         | VideoScaleFilterNext
         | VideoAnime4kRemeasure

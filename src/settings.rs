@@ -7529,6 +7529,9 @@ pub struct Settings {
     /// Pitch-class palette selected from the music HUD.
     #[serde(default)]
     pub music_note_color_scheme: crate::music_note_color::MusicNoteColorScheme,
+    /// Music waveform row duration, shared by all viewers.
+    #[serde(default = "default_music_timeline_row_secs")]
+    pub music_timeline_row_secs: u32,
     /// Full-song bass/key analysis policy, captured when the next song opens.
     #[serde(default)]
     pub music_bass_analysis: MusicBassAnalysis,
@@ -9818,6 +9821,7 @@ impl Default for Settings {
             music_open_resume: ResumeMode::FromStart,
             music_nav_resume: ResumeMode::FromStart,
             music_note_color_scheme: Default::default(),
+            music_timeline_row_secs: default_music_timeline_row_secs(),
             music_bass_analysis: MusicBassAnalysis::default(),
             reading_history_enabled: true,
             reading_history_limit: default_reading_history_limit(),
@@ -10477,7 +10481,21 @@ pub(crate) fn legacy_json_family_presence(data_dir: &Path) -> crate::settings_db
 // migration / decision tree は data_dir 引数を唯一の真として `data_dir.join("settings.json")`
 // を使うので、`data_dir::get()` 経由のパス計算は不要になった。
 
+fn default_music_timeline_row_secs() -> u32 {
+    crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT as u32
+}
+
 impl Settings {
+    /// Invalid stored values use the default without modifying the stored value.
+    pub fn music_timeline_row_secs(&self) -> f64 {
+        let value = self.music_timeline_row_secs as f64;
+        if crate::ui_music_timeline::MUSIC_ROW_SECS_CHOICES.contains(&value) {
+            value
+        } else {
+            crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT
+        }
+    }
+
     /// 取り込みでループと本の移動が有効になった場合は、本の移動を優先する。
     pub fn fullscreen_manual_nav_end_action(&self) -> FsManualNavEndAction {
         if self.fullscreen_manual_nav_advance_folder && self.fullscreen_manual_nav_advance_backward
@@ -12704,6 +12722,7 @@ impl Settings {
         self.ui_scale_factor = src.ui_scale_factor;
         // Music HUD edits must survive an older preferences snapshot.
         self.music_note_color_scheme = src.music_note_color_scheme;
+        self.music_timeline_row_secs = src.music_timeline_row_secs;
         // ── ツールバー カスタマイズ (v2.0.0: 環境設定ではなくツールバー右クリックで編集) ──
         // 表示/非表示・並び順・行頭・表示形式・出す項目は、環境設定ダイアログを開いている
         // 間にも右クリックメニューから変更できる。OK 押下時に旧 snapshot で巻き戻らないよう、
@@ -14647,6 +14666,32 @@ mod tests {
             // This preference belongs to the draft, unlike live music HUD choices.
             draft.overwrite_non_preferences_from(&mut live);
             assert_eq!(draft.music_bass_analysis, mode);
+        }
+    }
+
+    #[test]
+    fn timeline_range_1297_defaults_invalid_values_and_preferences_merge() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.music_timeline_row_secs(), 30.0);
+        for stored in [0, 7, 999, 10, 15, 30, 60, 120] {
+            let mut live = Settings {
+                music_timeline_row_secs: stored,
+                ..Settings::default()
+            };
+            let expected = if [0, 7, 999].contains(&stored) {
+                30.0
+            } else {
+                stored as f64
+            };
+            assert_eq!(live.music_timeline_row_secs(), expected);
+            assert_eq!(live.music_timeline_row_secs, stored);
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&live).unwrap()).unwrap();
+            assert_eq!(restored.music_timeline_row_secs, stored);
+            assert_eq!(restored.music_timeline_row_secs(), expected);
+            let mut draft = Settings::default().preferences_snapshot();
+            draft.overwrite_non_preferences_from(&mut live);
+            assert_eq!(draft.music_timeline_row_secs, stored);
         }
     }
 

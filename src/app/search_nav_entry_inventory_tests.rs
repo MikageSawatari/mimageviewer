@@ -646,6 +646,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoSeekStripToggle
         | VideoSeekStripNone
         | VideoSeekStripThumbnails
+        | VideoTimelineRangeNarrower
+        | VideoTimelineRangeWider
         | VideoSeekStripWaveform
         | VideoScaleFilterNext
         | VideoAnime4kRemeasure

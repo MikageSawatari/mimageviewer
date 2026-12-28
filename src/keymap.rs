@@ -2127,6 +2127,8 @@ pub enum KeyAction {
     VideoSeekStripNone,
     VideoSeekStripThumbnails,
     VideoSeekStripWaveform,
+    VideoTimelineRangeNarrower,
+    VideoTimelineRangeWider,
     VideoScaleFilterNext,
     VideoAnime4kRemeasure,
     VideoBookmark,
@@ -2893,6 +2895,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoSeekStripNone,
     KeyAction::VideoSeekStripThumbnails,
     KeyAction::VideoSeekStripWaveform,
+    KeyAction::VideoTimelineRangeNarrower,
+    KeyAction::VideoTimelineRangeWider,
     KeyAction::VideoScaleFilterNext,
     KeyAction::VideoAnime4kRemeasure,
     KeyAction::VideoBookmark,
@@ -4809,6 +4813,8 @@ impl KeyAction {
             | VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform
             | VideoScaleFilterNext
             | VideoAnime4kRemeasure
@@ -5284,6 +5290,9 @@ impl KeyAction {
 
     pub(crate) fn menu_search_alias(self) -> &'static str {
         match self {
+            Self::VideoTimelineRangeNarrower | Self::VideoTimelineRangeWider => {
+                "1 行 行の長さ 波形 タイムライン シークストリップ 範囲 間隔"
+            }
             Self::GridOpenFavoritePicker | Self::FsOpenFavoritePicker => {
                 "お気に入りを選ぶ画面を開く お気に入り巡回"
             }
@@ -6114,6 +6123,8 @@ impl KeyAction {
             VideoSeekStripNone => "VideoSeekStripNone",
             VideoSeekStripThumbnails => "VideoSeekStripThumbnails",
             VideoSeekStripWaveform => "VideoSeekStripWaveform",
+            VideoTimelineRangeNarrower => "VideoTimelineRangeNarrower",
+            VideoTimelineRangeWider => "VideoTimelineRangeWider",
             VideoScaleFilterNext => "VideoScaleFilterNext",
             VideoAnime4kRemeasure => "VideoAnime4kRemeasure",
             VideoBookmark => "VideoBookmark",
@@ -7048,6 +7059,8 @@ impl KeyAction {
             VideoSeekStripNone => "動画のシークストリップを非表示にする",
             VideoSeekStripThumbnails => "動画のシークストリップをサムネイル表示にする",
             VideoSeekStripWaveform => "動画のシークストリップを音声波形表示にする",
+            VideoTimelineRangeNarrower => "シークストリップ・音楽の波形の表示範囲を狭くする",
+            VideoTimelineRangeWider => "シークストリップ・音楽の波形の表示範囲を広くする",
             VideoScaleFilterNext => "動画の拡大方法を順に切り替える",
             VideoAnime4kRemeasure => "動画の Anime4K の性能をもう一度測定する",
             VideoBookmark => "現在の再生位置にブックマークを追加する",
@@ -7760,6 +7773,8 @@ impl KeyAction {
             | VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform
             | VideoScaleFilterNext
             | VideoAnime4kRemeasure
@@ -8473,6 +8488,8 @@ impl KeyAction {
             | VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform
             | VideoScaleFilterNext
             | VideoAnime4kRemeasure
@@ -9200,6 +9217,8 @@ impl KeyAction {
             VideoSeekStripToggle
             | VideoSeekStripNone
             | VideoSeekStripThumbnails
+            | VideoTimelineRangeNarrower
+            | VideoTimelineRangeWider
             | VideoSeekStripWaveform => ChordList::EMPTY,
             VideoScaleFilterNext => ChordList::one(Chord::key(T)),
             VideoAnime4kRemeasure => ChordList::EMPTY,
@@ -14905,6 +14924,18 @@ mod tests {
             KeyAction::VideoSpeedDown,
             KeyAction::VideoSpeedReset,
             KeyAction::VideoSpeedCycle,
+        ]);
+
+        // The music view and the egui video fallback each own one route (§1.1297).
+        let timeline_range_route = "foractionin[KeyAction::VideoTimelineRangeNarrower,KeyAction::VideoTimelineRangeWider,]{ifself.assigned_egui_video_owner_allowed(ctx,fs_idx,action,false)&&self.keymap.consume_action_no_repeat(ctx,action)";
+        assert_eq!(
+            egui_compact.matches(timeline_range_route).count(),
+            2,
+            "egui timeline range routes changed; update this inventory test with them"
+        );
+        egui_actions.extend([
+            KeyAction::VideoTimelineRangeNarrower,
+            KeyAction::VideoTimelineRangeWider,
         ]);
 
         // Intentionally native-only actions belong here only with a reason explaining why the
@@ -23118,5 +23149,27 @@ fn frame_jump_1354_ini_defaults_order_and_contract() {
         assert!(Keymap::default().effective_chords(action).is_empty());
         let map = Keymap::from_ini_str(&format!("[FsVideo]\n{} = F16\n", action.ini_name()));
         assert_eq!(map.effective_chords(action), vec![Chord::key(KeyName::F16)]);
+    }
+}
+
+#[cfg(test)]
+mod timeline_range_1297_tests {
+    use super::*;
+    #[test]
+    fn timeline_range_1297_keymap_contract() {
+        for action in [
+            KeyAction::VideoTimelineRangeNarrower,
+            KeyAction::VideoTimelineRangeWider,
+        ] {
+            assert!(KeyAction::all().contains(&action));
+            assert_eq!(action.context(), KeyContext::FsVideo);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(action.default_chords().iter().next().is_none());
+            assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+            assert_eq!(
+                action.menu_search_alias(),
+                "1 行 行の長さ 波形 タイムライン シークストリップ 範囲 間隔"
+            );
+        }
     }
 }

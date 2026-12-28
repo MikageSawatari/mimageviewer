@@ -863,6 +863,7 @@ preferences_policy! {
         gamepad_enabled => "既存の操作カスタマイズ共有が正本";
         margin_fit_enabled => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         ui_scale_factor => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        music_timeline_row_secs => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         music_note_color_scheme => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         ui_font => "フォント / ツール / LUT / Susie / VST の実ファイル・導入状態・任意 state に依存";
         first_setup_completed => "初回/学習/通知/保存版の内部記録";
@@ -3696,7 +3697,7 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 578); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
+        assert_eq!(entries.len(), 579); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
         assert_eq!(
             entries
                 .iter()
@@ -3709,7 +3710,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            371 // Includes the listing shuffle seed and migration marker (§1.1314).
+            372 // Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -4755,6 +4756,11 @@ mod tests {
                 .get("music_note_color_scheme")
                 .is_none()
         );
+        assert!(
+            exported_document["preferences"]
+                .get("music_timeline_row_secs")
+                .is_none()
+        );
         // The overlay's common projection is transferable. Align it before this
         // generic exclusion check, whose full runtime-owner equality stays strict.
         // The focused specified-scale test covers importing a changed common value.
@@ -4950,6 +4956,7 @@ mod tests {
     fn private_destination() -> Settings {
         let sentinel = r"C:\Users\private-alice\SECRET_PIN_184729";
         let mut settings = Settings::default();
+        settings.music_timeline_row_secs = 120;
         settings.music_note_color_scheme = crate::music_note_color::MusicNoteColorScheme::Chromatic;
         settings.last_folder = Some(sentinel.into());
         settings.startup_list_restore = Some(crate::settings::StartupListRestore::V1 {

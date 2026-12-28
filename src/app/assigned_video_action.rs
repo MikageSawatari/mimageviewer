@@ -527,6 +527,11 @@ impl App {
                 self.sync_native_video_seek_strip(ctx, fs_idx);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripWaveform)
             }
+            KeyAction::VideoTimelineRangeNarrower | KeyAction::VideoTimelineRangeWider => {
+                accepted = self.apply_video_timeline_range_action(ctx, fs_idx, action);
+                *hud_activity = false; // The shared range executor updates activity only on change.
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::VideoBookmark => {
                 self.add_native_video_bookmark(fs_idx, None);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoBookmark)

@@ -95,6 +95,8 @@ impl App {
                 | VideoSpeedDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
+                | VideoTimelineRangeNarrower
+                | VideoTimelineRangeWider
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
     }
     #[cfg(windows)]
@@ -152,6 +154,13 @@ impl App {
     ) -> bool {
         use KeyAction::*;
         let music = self.fs_music_view_active(idx);
+        if music
+            && matches!(key, VideoTimelineRangeNarrower | VideoTimelineRangeWider)
+            && (self.any_modal_dialog_open_for_fullscreen_keys()
+                || fs_still_seek_strip_popup_open(ctx))
+        {
+            return false;
+        }
         if key == UndoLastAction && !music {
             return false;
         }
@@ -346,6 +355,17 @@ impl App {
                 }
                 VideoCompareToggle | VideoCompareCycle | VideoCompareWipe | VideoCompareDiff => {
                     return ImageActionResult::Executed;
+                }
+                VideoTimelineRangeNarrower | VideoTimelineRangeWider => {
+                    if self.fs_music_view_active(idx) {
+                        self.step_music_timeline_row_secs(if key == VideoTimelineRangeNarrower {
+                            -1
+                        } else {
+                            1
+                        });
+                        return ImageActionResult::Executed;
+                    }
+                    return self.apply_video_timeline_range_action(ctx, idx, key).into();
                 }
                 VideoSeekStripCycle
                 | VideoSeekStripNone

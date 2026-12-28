@@ -246,7 +246,22 @@ if mode=="normal" && matches!(action, KeyAction::FsJumpFirst | KeyAction::FsJump
 }
 let rating=app.get_rating(1);state=format!("{:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",app.fullscreen_idx,result.page_nav,result.close,result.close_to_page_list,app.show_context_shortcuts_help,app.settings.always_on_top,rating,app.settings.fullscreen_side_panel_mode,app.fs_feedback_toast.as_ref().map(|t|&t.0),result.jump_to,result.ctrl_nav,result.book_nav,result.mouse_nav,ends_on(&app,&result));
 }).drop_without_applying_deltas();
-                            state
+                            let delta = match action {
+                                KeyAction::VideoTimelineRangeNarrower => Some(-1),
+                                KeyAction::VideoTimelineRangeWider => Some(1),
+                                _ => None,
+                            };
+                            if let Some(delta) = delta {
+                                // Like Ctrl+wheel and the speed keys, an unrelated popup
+                                // does not stop the music view.
+                                let expected = if music && mode == "front-menu" {
+                                    crate::ui_music_timeline::step_row_secs(30.0, delta)
+                                } else {
+                                    30.0
+                                };
+                                assert_eq!(app.settings.music_timeline_row_secs(), expected);
+                            }
+                            format!("{state}|{}", app.settings.music_timeline_row_secs())
                         });
                         crate::key_input::clear_test_frame();
                         (
@@ -1241,7 +1256,7 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         .map(|key| key.ini_name())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 91);
+    assert_eq!(actual.len(), 93);
 }
 
 crate::test_parts::in_parts!(frame_jump_1354_egui_all_inputs_and_music_rejection => frame_jump_egui_part [p0 p1 p2 p3 p4 p5]);
@@ -1353,5 +1368,117 @@ fn frame_jump_1354_egui_single_frame_wins_shared_key_press_and_repeat() {
             public_frame(&mut app, &ctx, vec![key_event(false), key_event(true)]);
         });
         assert_eq!(moves, vec![(direction, 1)]);
+    }
+}
+
+#[test]
+fn timeline_range_1297_music_all_inputs_wheel_parity_endpoints_and_repeat() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for (action, delta) in [
+        (KeyAction::VideoTimelineRangeNarrower, -1),
+        (KeyAction::VideoTimelineRangeWider, 1),
+    ] {
+        for surface in [1, 2] {
+            for route in 0..9 {
+                for initial in [10, 30, 120] {
+                    let ctx = egui::Context::default();
+                    let mut app = public_fixture(&ctx, action, surface);
+                    app.settings.music_timeline_row_secs = initial;
+                    app.music_timeline_reanchor_playhead_once = false;
+                    let expected = crate::ui_music_timeline::step_row_secs(initial as f64, delta);
+                    app.apply_music_timeline_ctrl_wheel_delta(if delta < 0 { 1.0 } else { -1.0 });
+                    let wheel_toast = app.fs_feedback_toast.as_ref().map(|t| t.0.clone());
+                    app.settings.music_timeline_row_secs = initial;
+                    app.fs_feedback_toast = None;
+                    app.music_timeline_reanchor_playhead_once = false;
+                    let generation = crate::settings::save_generation();
+                    public_entry(&mut app, &ctx, route);
+                    assert_eq!(
+                        app.settings.music_timeline_row_secs(),
+                        expected,
+                        "{action:?} surface={surface} route={route}"
+                    );
+                    // At an end the step shows nothing, so a gesture keeps its own label.
+                    let expected_toast = if route == 7 && expected == initial as f64 {
+                        Some(format!("[Gesture: → {}]", action.description()))
+                    } else {
+                        wheel_toast
+                    };
+                    assert_eq!(
+                        app.fs_feedback_toast.as_ref().map(|t| t.0.clone()),
+                        expected_toast
+                    );
+                    assert_eq!(
+                        app.music_timeline_reanchor_playhead_once,
+                        expected != initial as f64
+                    );
+                    if expected == initial as f64 {
+                        assert_eq!(crate::settings::save_generation(), generation);
+                    } else {
+                        assert_eq!(
+                            crate::settings::Settings::load().music_timeline_row_secs(),
+                            expected
+                        );
+                        assert_eq!(crate::settings::save_generation(), generation + 1);
+                    }
+                    if route == 0 {
+                        public_frame(&mut app, &ctx, vec![key_event(true)]);
+                        assert_eq!(app.settings.music_timeline_row_secs(), expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn timeline_range_1297_music_bookmark_and_context_menu_reject() {
+    let _serial = crate::key_input::lock_test_input();
+    for action in [
+        KeyAction::VideoTimelineRangeNarrower,
+        KeyAction::VideoTimelineRangeWider,
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, action, 2);
+        app.fs_context_menu_idx = Some(1);
+        assert!(!app.assigned_egui_video_owner_allowed(&ctx, 1, action, false));
+        assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
+        assert!(app.assigned_egui_video_rejects_repeat(1, action));
+        assert!(!App::egui_video_only_key(action));
+        app.fs_context_menu_idx = None;
+        app.music_bookmark_title_edit =
+            Some(crate::video::native_presenter::NativeBookmarkTitleEdit {
+                id: 1,
+                title: "bookmark".into(),
+                request_focus: false,
+            });
+        assert!(!app.assigned_egui_video_owner_allowed(&ctx, 1, action, false));
+        app.music_bookmark_title_edit = None;
+        app.music_bulk_bookmark_dialog = Some(Default::default());
+        assert!(!app.assigned_egui_video_owner_allowed(&ctx, 1, action, false));
+    }
+}
+
+#[test]
+fn timeline_range_1297_music_arrow_assignment_owns_seek_arrow() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for surface in [1, 2] {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::VideoTimelineRangeNarrower, surface);
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoTimelineRangeNarrower = Left\n");
+        let serial = app.fs_video_player(1).unwrap().current_seek_serial();
+        let mut event = key_event(false);
+        if let egui::Event::Key { key, .. } = &mut event {
+            *key = egui::Key::ArrowLeft;
+        }
+        public_frame(&mut app, &ctx, vec![event]);
+        assert_eq!(app.settings.music_timeline_row_secs(), 15.0);
+        assert_eq!(
+            app.fs_video_player(1).unwrap().current_seek_serial(),
+            serial
+        );
     }
 }

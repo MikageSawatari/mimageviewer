@@ -21076,8 +21076,6 @@ pub struct App {
     pub(crate) music_analysis_pending: Option<MusicAnalysisPending>,
     /// row raster worker + texture cache。開くファイルが変わったら clear。
     pub(crate) music_timeline_cache: crate::ui_music_timeline::TimelineTextureCache,
-    /// タイムライン 1 行あたりの秒数 (Row 切替で巡回)。
-    pub(crate) music_timeline_row_secs: f64,
     /// 再生カーソル行の自動追従を一時停止する期限。▲▼ボタン / ホイール / ドラッグ /
     /// スクロールバー操作で `now + 1s` にセットし、その間は自動スクロールしない (手動閲覧を
     /// 邪魔しない、実機 FB 2026-07-03)。期限経過後、playhead が画面内にあって画面外へ出かけて
@@ -24117,7 +24115,6 @@ impl App {
             music_analysis_error: None,
             music_analysis_pending: None,
             music_timeline_cache: crate::ui_music_timeline::TimelineTextureCache::default(),
-            music_timeline_row_secs: crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT,
             music_timeline_scroll_cooldown_until: None,
             music_timeline_last_scroll_offset: 0.0,
             music_timeline_last_scroll_id: None,
@@ -74735,7 +74732,7 @@ impl App {
                 _ => crate::video::AbRepeatState::Off,
             },
             continuous_mode: self.video_continuous_mode,
-            row_secs: self.music_timeline_row_secs,
+            row_secs: self.settings.music_timeline_row_secs(),
             normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
             bookmark_secs,
             bookmarks_loaded: context.music_bookmarks_loaded(),
