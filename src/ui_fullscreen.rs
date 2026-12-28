@@ -41817,31 +41817,6 @@ impl App {
         } else {
             None
         };
-        #[cfg(windows)]
-        if (is_video_fs || fs_music_view_active) && video_file_nav.is_none() {
-            let surface = if fs_music_view_active {
-                VideoKeyActionSurface::EguiMusic
-            } else {
-                VideoKeyActionSurface::EguiVideo
-            };
-            for range_action in [
-                KeyAction::VideoTimelineRangeNarrower,
-                KeyAction::VideoTimelineRangeWider,
-            ] {
-                if self.assigned_egui_video_owner_allowed(ctx, fs_idx, range_action, false)
-                    && self.keymap.consume_action_no_repeat(ctx, range_action)
-                {
-                    self.apply_assigned_egui_video_action(
-                        ctx,
-                        fs_idx,
-                        range_action,
-                        surface,
-                        &mut action,
-                        false,
-                    );
-                }
-            }
-        }
         // 音声は ←→ を上のシークブロックで消費済み (「映像なし動画」パリティ)。ここでは file-nav へ
         // 流さないよう明示的に除外する (残留 ←→ が前後ファイル移動を誤発火するのを防ぐ)。
         // Preserve the identity selected by the consumer, whose initial press
@@ -43419,6 +43394,31 @@ impl App {
             self.apply_fullscreen_shared_key_action(ctx, fs_idx, key, &mut action);
         }
 
+        #[cfg(windows)]
+        if is_video_fs || fs_music_view_active {
+            let surface = if fs_music_view_active {
+                VideoKeyActionSurface::EguiMusic
+            } else {
+                VideoKeyActionSurface::EguiVideo
+            };
+            for range_action in [
+                KeyAction::VideoTimelineRangeNarrower,
+                KeyAction::VideoTimelineRangeWider,
+            ] {
+                if self.assigned_egui_video_owner_allowed(ctx, fs_idx, range_action, false)
+                    && self.keymap.consume_action_no_repeat(ctx, range_action)
+                {
+                    self.apply_assigned_egui_video_action(
+                        ctx,
+                        fs_idx,
+                        range_action,
+                        surface,
+                        &mut action,
+                        false,
+                    );
+                }
+            }
+        }
         action
     }
 

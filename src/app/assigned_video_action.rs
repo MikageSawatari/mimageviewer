@@ -13,6 +13,13 @@ impl App {
         close_owner: &mut Option<super::super::DetachedCloseOwner>,
         hud_activity: &mut bool,
     ) -> NativeResolvedAction {
+        #[cfg(test)]
+        if crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return NativeResolvedAction {
+                outcome: NativeVideoKeyOutcome::Action(action),
+                accepted: true,
+            };
+        }
         let mut accepted = true;
         let resolved_action = Some(action);
         let outcome = match action {

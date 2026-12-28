@@ -14980,17 +14980,14 @@ mod tests {
             KeyAction::VideoSpeedCycle,
         ]);
 
-        // Music and the egui video fallback share one route after file navigation (§1.1297).
+        // Music and the egui video fallback share one route after all existing key consumers (§1.1297).
         let timeline_range_route = "forrange_actionin[KeyAction::VideoTimelineRangeNarrower,KeyAction::VideoTimelineRangeWider,]{ifself.assigned_egui_video_owner_allowed(ctx,fs_idx,range_action,false)&&self.keymap.consume_action_no_repeat(ctx,range_action)";
         assert_eq!(
             egui_compact.matches(timeline_range_route).count(),
             1,
             "egui timeline range route changed; update this inventory test with it"
         );
-        assert!(
-            egui_compact
-                .contains("if(is_video_fs||fs_music_view_active)&&video_file_nav.is_none(){")
-        );
+        assert!(egui_compact.contains("ifis_video_fs||fs_music_view_active{"));
         egui_actions.extend([
             KeyAction::VideoTimelineRangeNarrower,
             KeyAction::VideoTimelineRangeWider,

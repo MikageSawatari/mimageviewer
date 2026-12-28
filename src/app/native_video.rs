@@ -14158,11 +14158,11 @@ impl App {
                 KeyAction::VideoSeekStripNone,
                 KeyAction::VideoSeekStripThumbnails,
                 KeyAction::VideoSeekStripWaveform,
-                KeyAction::VideoTimelineRangeNarrower,
-                KeyAction::VideoTimelineRangeWider,
                 KeyAction::VideoBookmark,
                 KeyAction::VideoToggleAudioMode,
                 KeyAction::VideoNextAudioTrack,
+                KeyAction::VideoTimelineRangeNarrower,
+                KeyAction::VideoTimelineRangeWider,
             ] {
                 if matches(action) {
                     return Some(action);
@@ -14347,6 +14347,20 @@ impl App {
         }
         let mut hud_activity = true;
         if let Some(rating_key) = rating_key {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::admissions_active() {
+                for action in KeyAction::all()
+                    .iter()
+                    .copied()
+                    .filter(|a| a.context() == crate::keymap::KeyContext::Rating)
+                {
+                    if self.keymap.matches_vk_action(action, &key)
+                        && crate::ui_fullscreen::root_key_effect_probe::admission(action)
+                    {
+                        return NativeVideoKeyOutcome::Action(action);
+                    }
+                }
+            }
             return self.execute_native_video_rating_key(ctx, fs_idx, rating_key);
         }
         if !key.repeat && !self.video_audio_mode_hides_native_presenter_for(fs_idx) {
@@ -14355,6 +14369,12 @@ impl App {
                     .iter()
                     .position(|action| *action == resolved)
             }) {
+                #[cfg(test)]
+                if crate::ui_fullscreen::root_key_effect_probe::admission(
+                    VIDEO_ADJUST_SLOT_ACTIONS[slot_idx],
+                ) {
+                    return NativeVideoKeyOutcome::Action(VIDEO_ADJUST_SLOT_ACTIONS[slot_idx]);
+                }
                 self.dispatch_video_adjust_slot_key(
                     ctx,
                     slot_idx,
@@ -14372,6 +14392,10 @@ impl App {
             && !key.repeat
             && resolved_action == Some(KeyAction::FsToggleMetadata)
         {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::admission(KeyAction::FsToggleMetadata) {
+                return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
+            }
             self.execute_native_video_metadata_key(ctx, fs_idx);
             return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
         }
@@ -15274,34 +15298,6 @@ impl App {
                 )
                 .outcome
             }
-            _ if !key.repeat
-                && self
-                    .keymap
-                    .matches_vk_action(KeyAction::VideoTimelineRangeNarrower, &key) =>
-            {
-                self.execute_native_video_resolved_action(
-                    ctx,
-                    fs_idx,
-                    KeyAction::VideoTimelineRangeNarrower,
-                    close_owner,
-                    &mut hud_activity,
-                )
-                .outcome
-            }
-            _ if !key.repeat
-                && self
-                    .keymap
-                    .matches_vk_action(KeyAction::VideoTimelineRangeWider, &key) =>
-            {
-                self.execute_native_video_resolved_action(
-                    ctx,
-                    fs_idx,
-                    KeyAction::VideoTimelineRangeWider,
-                    close_owner,
-                    &mut hud_activity,
-                )
-                .outcome
-            }
             // B: add video bookmark.
             _ if !key.repeat
                 && self
@@ -15342,6 +15338,34 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoNextAudioTrack,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoTimelineRangeNarrower, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoTimelineRangeNarrower,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoTimelineRangeWider, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoTimelineRangeWider,
                     close_owner,
                     &mut hud_activity,
                 )

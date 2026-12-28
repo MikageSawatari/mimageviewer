@@ -1599,50 +1599,154 @@ fn timeline_range_1297_egui_existing_video_key_has_priority() {
             if surface != 0 && old == KeyAction::VideoSeekStripToggle {
                 continue;
             }
-            for repeat in [false, true] {
-                let ctx = egui::Context::default();
-                let mut app = public_fixture(&ctx, old, surface);
-                seed_range_owner_regression(&mut app);
-                app.fs_video_player(1).unwrap().set_position_for_test(5.0);
-                let playing = app.fs_video_player(1).unwrap().intent_playing();
-                let seek_serial = app.fs_video_player(1).unwrap().current_seek_serial();
-                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
-                    "[FsVideo]\n{} = F16\nVideoTimelineRangeNarrower = F16\n",
-                    old.ini_name()
-                ));
-                let mut events = vec![key_event(false)];
-                if repeat {
-                    events.push(key_event(true));
-                }
-                crate::test_ui::run_1212_pass(&ctx, public_raw(events), |ctx| {
-                    let result = app.handle_fs_key_input(ctx, 1, false);
-                    if old == KeyAction::VideoNextFile {
-                        assert!(
-                            result.navigation_already_accepted() || app.fullscreen_idx != Some(1),
-                            "file navigation lost: surface={surface} repeat={repeat}"
-                        );
-                    }
-                })
-                .drop_without_applying_deltas();
-                assert_eq!(
-                    app.settings.video_seek_strip_waveform_span_secs, 30.0,
-                    "{old:?} surface={surface} repeat={repeat}"
-                );
-                assert_eq!(
-                    app.settings.music_timeline_row_secs(),
-                    30.0,
-                    "{old:?} surface={surface} repeat={repeat}"
-                );
-                if old == KeyAction::VideoPlayPause {
-                    assert_ne!(app.fs_video_player(1).unwrap().intent_playing(), playing);
-                }
-                if old == KeyAction::VideoSeekForwardSmall {
-                    assert_ne!(
-                        app.fs_video_player(1).unwrap().current_seek_serial(),
-                        seek_serial
+            let ctx = egui::Context::default();
+            let mut app = public_fixture(&ctx, old, surface);
+            seed_range_owner_regression(&mut app);
+            app.fs_video_player(1).unwrap().set_position_for_test(5.0);
+            let playing = app.fs_video_player(1).unwrap().intent_playing();
+            let seek_serial = app.fs_video_player(1).unwrap().current_seek_serial();
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\n{} = F16\nVideoTimelineRangeNarrower = F16\n",
+                old.ini_name()
+            ));
+            let events = vec![key_event(false), key_event(true)];
+            crate::test_ui::run_1212_pass(&ctx, public_raw(events), |ctx| {
+                let result = app.handle_fs_key_input(ctx, 1, false);
+                if old == KeyAction::VideoNextFile {
+                    assert!(
+                        result.navigation_already_accepted() || app.fullscreen_idx != Some(1),
+                        "file navigation lost: surface={surface}"
                     );
                 }
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                app.settings.video_seek_strip_waveform_span_secs, 30.0,
+                "{old:?} surface={surface}"
+            );
+            assert_eq!(
+                app.settings.music_timeline_row_secs(),
+                30.0,
+                "{old:?} surface={surface}"
+            );
+            if old == KeyAction::VideoPlayPause {
+                assert_ne!(app.fs_video_player(1).unwrap().intent_playing(), playing);
+            }
+            if old == KeyAction::VideoSeekForwardSmall {
+                assert_ne!(
+                    app.fs_video_player(1).unwrap().current_seek_serial(),
+                    seek_serial
+                );
             }
         }
+    }
+}
+
+crate::test_parts::in_parts!(timeline_range_all_egui_peers => timeline_range_peer_surface [video audio_mode music]);
+fn timeline_range_peer_surface(surface: usize, _: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let ranges = [
+        KeyAction::VideoTimelineRangeNarrower,
+        KeyAction::VideoTimelineRangeWider,
+    ];
+    let peers = root_key_effect_probe::press_peers(FS_VIDEO_ACTIVE_SCOPES, &ranges);
+    let mut accepted = std::collections::BTreeSet::new();
+    for old in peers {
+        let mut baseline = false;
+        for (trial, range) in [None, Some(ranges[0]), Some(ranges[1])]
+            .into_iter()
+            .enumerate()
+        {
+            if trial > 0 && !baseline {
+                break;
+            }
+            let ctx = egui::Context::default();
+            let mut app = public_fixture(&ctx, old, surface);
+            seed_range_owner_regression(&mut app);
+            if let Some(range) = range {
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = F16\n[FsVideo]\n{} = F16\n",
+                    old.context().ini_name(),
+                    old.ini_name(),
+                    range.ini_name()
+                ));
+            }
+            let mut consumed = false;
+            let (_, effects) = root_key_effect_probe::capture_admissions(|| {
+                crate::test_ui::run_1212_pass(&ctx, public_raw(vec![key_event(false)]), |ctx| {
+                    app.handle_fs_key_input(ctx, 1, false);
+                    consumed = !ctx.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: egui::Key::F16,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                })
+                .drop_without_applying_deltas();
+            });
+            if trial == 0 {
+                baseline = consumed;
+                if baseline {
+                    accepted.insert(old.ini_name());
+                }
+            }
+            if baseline {
+                assert!(consumed, "lost peer {old:?} surface={surface}");
+                assert!(
+                    effects.contains(&format!("admit:{old:?}")),
+                    "missing admission trap for {old:?}: {effects:?}"
+                );
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| e.starts_with("admit:VideoTimelineRange")),
+                    "range stole {old:?}: {effects:?}"
+                );
+                assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
+                assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
+            }
+        }
+    }
+    assert!(!accepted.is_empty());
+    for required in [
+        KeyAction::FsJumpFirst,
+        KeyAction::FsJumpLast,
+        KeyAction::VideoNextFile,
+        KeyAction::VideoPlayPause,
+    ] {
+        assert!(
+            accepted.contains(required.ini_name()),
+            "surface={surface}: missing {required:?}"
+        );
+    }
+}
+
+#[test]
+fn timeline_range_home_keeps_real_home_navigation() {
+    let _serial = crate::key_input::lock_test_input();
+    for surface in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::FsJumpFirst, surface);
+        seed_range_owner_regression(&mut app);
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsCommon]\nFsJumpFirst = Home\n[FsVideo]\nVideoTimelineRangeNarrower = Home\n",
+        );
+        let mut event = key_event(false);
+        if let egui::Event::Key { key, .. } = &mut event {
+            *key = egui::Key::Home;
+        }
+        crate::test_ui::run_1212_pass(&ctx, public_raw(vec![event]), |ctx| {
+            let result = app.handle_fs_key_input(ctx, 1, false);
+            assert!(result.jump_to.is_some());
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
+        assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
     }
 }

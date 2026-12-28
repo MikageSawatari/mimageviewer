@@ -2027,3 +2027,77 @@ fn page_jump_1312_arrow_binding_suppresses_fixed_navigation() {
     })
     .drop_without_applying_deltas();
 }
+
+crate::test_parts::in_parts!(page_jump_all_image_peers => page_jump_peer_part [small_back small_forward medium_back medium_forward large_back large_forward]);
+fn page_jump_peer_part(part: usize, _: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let new: Vec<_> = KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|a| a.page_jump().is_some())
+        .collect();
+    assert_eq!(new.len(), 6);
+    let jump = new[part];
+    let mut accepted = std::collections::BTreeSet::new();
+    for old in root_key_effect_probe::press_peers(FS_IMAGE_ACTIVE_SCOPES, &new) {
+        let mut baseline = false;
+        for overlap in [false, true] {
+            if overlap && !baseline {
+                break;
+            }
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, old);
+            if overlap {
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = F16\n[FsImage]\n{} = F16\n",
+                    old.context().ini_name(),
+                    old.ini_name(),
+                    jump.ini_name()
+                ));
+            }
+            let mut consumed = false;
+            let (_, effects) = root_key_effect_probe::capture_admissions(|| {
+                crate::test_ui::run_1212_pass(&ctx, raw(vec![key(false)]), |ctx| {
+                    let action = app.handle_fs_key_input(ctx, 1, false);
+                    if overlap {
+                        assert!(action.jump_to.is_none());
+                    }
+                    consumed = !ctx.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: egui::Key::F16,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                })
+                .drop_without_applying_deltas();
+            });
+            if !overlap {
+                baseline = consumed;
+                if consumed {
+                    accepted.insert(old.ini_name());
+                }
+            }
+            if baseline {
+                assert!(consumed);
+                assert!(
+                    effects.contains(&format!("admit:{old:?}")),
+                    "{old:?}: {effects:?}"
+                );
+                assert!(
+                    !effects.iter().any(|e| e.starts_with("admit:FsPageJump")),
+                    "{jump:?} stole {old:?}: {effects:?}"
+                );
+            }
+        }
+    }
+    assert!(!accepted.is_empty());
+    for required in [KeyAction::FsJumpFirst, KeyAction::FsJumpLast] {
+        assert!(accepted.contains(required.ini_name()));
+    }
+}
