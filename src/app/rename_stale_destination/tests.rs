@@ -2553,8 +2553,15 @@ fn rename1381_book_manager_entry_adopts_cache_and_keeps_root_services() {
     while env.book_structural_op.is_some() || !env.book_bookmark_pending_requests.is_empty() {
         assert!(
             std::time::Instant::now() < deadline,
-            "rename or bookmark adoption stalled"
+            "rename or bookmark adoption stalled: op={} bookmarks={:?} spread_shift={} writers={}",
+            env.book_structural_op.is_some(),
+            env.book_bookmark_pending_requests,
+            shift.is_busy(),
+            env.rename_migration_writers_busy(),
         );
+        // A frame takes the spread-shift save replies before it polls the book
+        // operation; without that the rename waits for its own preparation.
+        env.poll_spread_shift_service();
         env.poll_book_bookmarks();
         env.poll_book_structural_op(&ctx);
         std::thread::sleep(std::time::Duration::from_millis(2));

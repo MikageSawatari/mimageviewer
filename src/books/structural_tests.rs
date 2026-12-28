@@ -1570,17 +1570,47 @@ fn folder1246_book_manager_shared_drive_keeps_existing_replacement_rules_and_par
                 ))
             );
         }
-        let json: String = comps
-            .query_row(
-                "SELECT composition_json FROM book_compositions WHERE book_key=?1",
-                [crate::path_key::normalize_keep_drive(
-                    &f.root.join("target"),
-                )],
-                |r| r.get(0),
+        // The app moves the book's own page order through this service when it adopts
+        // the rename result (`apply_book_page_edit_moves_with_journal_and_cache`).
+        let (service, owner) =
+            crate::book_composition::BookCompositionService::spawn_at(f.data.clone(), None)
+                .unwrap();
+        service
+            .rename_book_root_with_collision(
+                &f.root.join("source"),
+                &f.root.join("target"),
+                crate::rename_key_migration::PathMigrationCollision::SourceWins,
             )
             .unwrap();
+        // The reply of a later read shows that the move has been written.
+        let _ = service
+            .prepare(
+                crate::book_scope::BookScopeKey::folder(&f.root.join("target")).unwrap(),
+                crate::book_composition::PageDomain::ImageFolder,
+            )
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        owner.shutdown_and_join();
+        let composition = |path: &Path| {
+            comps
+                .query_row(
+                    "SELECT composition_json FROM book_compositions WHERE book_key=?1",
+                    [crate::path_key::normalize_keep_drive(path)],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .unwrap()
+        };
+        let json = composition(&f.root.join("target")).unwrap();
         assert!(json.contains("B.jpg"));
         assert!(!json.contains("A.jpg"));
+        assert_eq!(composition(&f.root.join("source")), None);
+        // Only when the old rows are left in place (another drive shares them) does
+        // the renamed book replace the old book's page order, as it did before.
+        assert_eq!(
+            composition(&parking.report.parked_path).map(|json| json.contains("A.jpg")),
+            (!converted).then_some(true)
+        );
         let shared = f
             .trim
             .prepare("SELECT book_key, state_json FROM view_trim_books")
