@@ -11314,6 +11314,10 @@ impl Keymap {
                 "consume_press_count",
             );
         }
+        #[cfg(test)]
+        if count > 0 && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return 0;
+        }
         count
     }
 
@@ -11358,6 +11362,10 @@ impl Keymap {
                         "consume_page_turn",
                     );
                     Self::trace_page_turn_consume(action, result);
+                    #[cfg(test)]
+                    if crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+                        return PageTurnConsumeResult::NoMatch;
+                    }
                     return result;
                 }
                 PageTurnConsumeResult::DroppedReleasedRepeat(_) => {
@@ -11481,6 +11489,10 @@ impl Keymap {
                     chord,
                     "consume_action_press",
                 );
+                #[cfg(test)]
+                if crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+                    return None;
+                }
                 return Some(input);
             }
         }
