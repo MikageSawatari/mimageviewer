@@ -71,12 +71,21 @@ fn perform_check(current_version: &str) -> Result<UpdateInfo, String> {
     let current = semver::Version::parse(current_version)
         .map_err(|e| format!("current version parse: {e}"))?;
     let user_agent = format!("mImageViewer/{current_version}");
-    let resp = ureq::get(RELEASES_LATEST_URL)
+    let resp = crate::https_client::agent_builder()?
+        .build()
+        .get(RELEASES_LATEST_URL)
         .set("User-Agent", &user_agent)
         .set("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(10))
         .call()
-        .map_err(|e| format!("http: {e}"))?;
+        .map_err(|e| {
+            let failure = crate::https_client::classify(&e);
+            if matches!(e, ureq::Error::Transport(_)) && !failure.retryable {
+                failure.message
+            } else {
+                format!("http: {e}")
+            }
+        })?;
     let json: serde_json::Value = resp.into_json().map_err(|e| format!("json: {e}"))?;
     parse_release_json(&current, &json)
 }

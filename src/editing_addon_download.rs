@@ -280,7 +280,7 @@ fn run_install(cancel: Arc<AtomicBool>, tx: &mpsc::Sender<InstallProgress>) -> R
     let partial = downloads.join(format!("{}.partial", entry.zip_name));
 
     // ── (1) zip を DL (resume + retry) ──
-    download_zip(&entry, &partial, &cancel, tx)?;
+    download_zip(&pack_base_url(), &entry, &partial, &cancel, tx)?;
 
     // ── (2) zip 全体の SHA-256 検証 ──
     let _ = tx.send(InstallProgress::VerifyingZip);
@@ -331,26 +331,31 @@ fn run_install(cancel: Arc<AtomicBool>, tx: &mpsc::Sender<InstallProgress>) -> R
 fn fetch_index(cancel: &Arc<AtomicBool>) -> Result<PackIndex, String> {
     check_cancel(cancel)?;
     let url = format!("{}/editing-pack-index.json", pack_base_url());
-    let agent = build_agent();
-    let resp = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("fetch index: {e}"))?;
+    let agent = build_agent()?;
+    let resp = agent.get(&url).call().map_err(|e| {
+        let failure = crate::https_client::classify(&e);
+        if matches!(e, ureq::Error::Transport(_)) && !failure.retryable {
+            failure.message
+        } else {
+            format!("fetch index: {e}")
+        }
+    })?;
     let json = resp
         .into_string()
         .map_err(|e| format!("read index body: {e}"))?;
     serde_json::from_str(&json).map_err(|e| format!("parse index: {e}"))
 }
 
-fn build_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn build_agent() -> Result<ureq::Agent, String> {
+    Ok(crate::https_client::agent_builder()?
         .timeout_connect(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout_read(std::time::Duration::from_secs(HTTP_READ_TIMEOUT_SECS))
-        .build()
+        .build())
 }
 
 /// zip を DL する。`.partial` から Range resume、一過性エラーは backoff リトライ。
 fn download_zip(
+    base_url: &str,
     entry: &IndexEntry,
     partial: &Path,
     cancel: &Arc<AtomicBool>,
@@ -371,8 +376,8 @@ fn download_zip(
         }
     }
 
-    let url = format!("{}/{}", pack_base_url(), entry.zip_name);
-    let agent = build_agent();
+    let url = format!("{}/{}", base_url, entry.zip_name);
+    let agent = build_agent()?;
 
     let mut last_err: Option<String> = None;
     for (attempt, &backoff_ms) in std::iter::once(&0u64)
@@ -402,6 +407,7 @@ fn download_zip(
                 last_err = None;
                 break;
             }
+            Err(DownloadAttemptError::Certificate(msg)) => return Err(msg),
             Err(DownloadAttemptError::Permanent(msg)) => {
                 return Err(format!("HTTP {}: {}", entry.zip_name, msg));
             }
@@ -424,6 +430,7 @@ fn download_zip(
 enum DownloadAttemptError {
     Retryable(String),
     Permanent(String),
+    Certificate(String),
 }
 
 /// zip の HTTP DL を 1 試行 (retry なし)。`resume_from` から Range で append。
@@ -448,7 +455,11 @@ fn try_download_one(
             }
             return Err(DownloadAttemptError::Permanent(format!("status {code}")));
         }
-        Err(ureq::Error::Transport(t)) => {
+        Err(ref error @ ureq::Error::Transport(ref t)) => {
+            let failure = crate::https_client::classify(error);
+            if !failure.retryable {
+                return Err(DownloadAttemptError::Certificate(failure.message));
+            }
             return Err(DownloadAttemptError::Retryable(format!(
                 "transport error: {t}"
             )));
@@ -900,6 +911,33 @@ fn is_leap(y: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editing_certificate_failure_stops_without_retry() {
+        let server = crate::https_client::tests::UntrustedServer::new();
+        let dir = tempfile::tempdir().unwrap();
+        let entry = super::IndexEntry {
+            version: "test".into(),
+            app_min_version: "0.0.0".into(),
+            zip_name: "test.zip".into(),
+            zip_sha256: "unused".into(),
+            zip_bytes: 1,
+            uncompressed_bytes: 1,
+            font_count: 0,
+            subject_model: String::new(),
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let error = super::download_zip(
+            &server.url,
+            &entry,
+            &dir.path().join("test.partial"),
+            &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &tx,
+        )
+        .unwrap_err();
+        server.assert_one_attempt(&error);
+        assert!(!dir.path().join("test.partial").exists());
+    }
+
     use super::*;
     use crate::editing_addon::{FileKind, PackFile};
 
