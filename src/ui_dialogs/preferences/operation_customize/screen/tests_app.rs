@@ -740,6 +740,10 @@ fn operation_screen_app_cover_blocks_real_grid_pointer_wheel_and_navigation() {
     let app = &mut h.state_mut().app;
     // Startup would replace the listing below with the drive list.
     app.initialized = true;
+    // Until the startup index worker reports back, every key and pointer event is
+    // discarded on purpose. Without this the arrow key below raced that worker,
+    // and the covered half could pass only because the input never arrived.
+    app.indexer_init = crate::app::IndexerInit::Unavailable;
     app.settings.first_setup_completed = true;
     app.items = (0..60)
         .map(|i| {
@@ -752,6 +756,9 @@ fn operation_screen_app_cover_blocks_real_grid_pointer_wheel_and_navigation() {
         .map(|_| crate::grid_item::ThumbnailState::Pending)
         .collect();
     app.selected = Some(2);
+    // Items were assigned directly, so build the display order the grid keys walk.
+    app.rebuild_visible_indices();
+    assert_eq!(app.selected, Some(2));
     let ctx = egui::Context::default();
     crate::ui_fonts::configure_fonts(&ctx);
     crate::ime_focus::install_ime_input_policy(&ctx);
@@ -783,6 +790,8 @@ fn operation_screen_app_cover_blocks_real_grid_pointer_wheel_and_navigation() {
     }
     let before = (app.selected, app.items.clone(), app.grid_scroll.offset());
     assert_eq!(before.1.len(), 60);
+    assert_eq!(app.current_grid_order().len(), 60);
+    assert!(!app.indexer_init.overlay_active());
     let pos = egui::pos2(440.0, 400.0);
     frame(
         &mut backend,
@@ -842,6 +851,7 @@ fn operation_screen_app_cover_blocks_real_grid_pointer_wheel_and_navigation() {
     assert_eq!(app.selected, before.0);
     assert_eq!(app.items, before.1);
     assert_eq!(app.grid_scroll.offset(), before.2);
+    assert_eq!(app.current_grid_order().len(), 60);
     assert!(app.show_operation_customize);
     // A positive control proves these keys can move this same grid once uncovered.
     app.show_operation_customize = false;
