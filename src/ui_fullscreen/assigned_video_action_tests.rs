@@ -803,7 +803,7 @@ fn assigned_video_audio_mode_exit_reports_rebase() {
     .drop_without_applying_deltas();
     assert_eq!(app.video_audio_mode, None);
 }
-crate::test_parts::in_parts!(assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects => video_public_entries [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10]);
+crate::test_parts::in_parts!(assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects => video_public_entries [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21]);
 fn video_public_entries(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(1, 1, true);
@@ -1542,7 +1542,7 @@ fn timeline_range_1297_open_strip_text_normalize_and_music_vst_owner() {
                 }
                 crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
                     if block == "text" {
-                        ctx.memory_mut(|m| m.request_focus(egui::Id::new("range-owner-text")));
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("range-owner-text")));
                         assert!(ctx.egui_wants_keyboard_input());
                     }
                     let allowed = app.assigned_egui_video_owner_allowed(ctx, 1, action, false);
@@ -1649,71 +1649,20 @@ fn timeline_range_peer_surface(surface: usize, _: usize) {
         KeyAction::VideoTimelineRangeNarrower,
         KeyAction::VideoTimelineRangeWider,
     ];
-    let peers = root_key_effect_probe::press_peers(FS_VIDEO_ACTIVE_SCOPES, &ranges);
-    let mut accepted = std::collections::BTreeSet::new();
-    for old in peers {
-        let mut baseline = false;
-        for (trial, range) in [None, Some(ranges[0]), Some(ranges[1])]
-            .into_iter()
-            .enumerate()
-        {
-            if trial > 0 && !baseline {
-                break;
-            }
-            let ctx = egui::Context::default();
-            let mut app = public_fixture(&ctx, old, surface);
+    let accepted = assigned_image_action_tests::assert_peers_keep_shared_press(
+        FS_VIDEO_ACTIVE_SCOPES,
+        &ranges,
+        &ranges,
+        |ctx, old| {
+            let mut app = public_fixture(ctx, old, surface);
             seed_range_owner_regression(&mut app);
-            if let Some(range) = range {
-                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
-                    "[{}]\n{} = F16\n[FsVideo]\n{} = F16\n",
-                    old.context().ini_name(),
-                    old.ini_name(),
-                    range.ini_name()
-                ));
-            }
-            let mut consumed = false;
-            let (_, effects) = root_key_effect_probe::capture_admissions(|| {
-                crate::test_ui::run_1212_pass(&ctx, public_raw(vec![key_event(false)]), |ctx| {
-                    app.handle_fs_key_input(ctx, 1, false);
-                    consumed = !ctx.input(|i| {
-                        i.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::Key {
-                                    key: egui::Key::F16,
-                                    pressed: true,
-                                    ..
-                                }
-                            )
-                        })
-                    });
-                })
-                .drop_without_applying_deltas();
-            });
-            if trial == 0 {
-                baseline = consumed;
-                if baseline {
-                    accepted.insert(old.ini_name());
-                }
-            }
-            if baseline {
-                assert!(consumed, "lost peer {old:?} surface={surface}");
-                assert!(
-                    effects.contains(&format!("admit:{old:?}")),
-                    "missing admission trap for {old:?}: {effects:?}"
-                );
-                assert!(
-                    !effects
-                        .iter()
-                        .any(|e| e.starts_with("admit:VideoTimelineRange")),
-                    "range stole {old:?}: {effects:?}"
-                );
-                assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
-                assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
-            }
-        }
-    }
-    assert!(!accepted.is_empty());
+            app
+        },
+        |app| {
+            assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
+            assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
+        },
+    );
     for required in [
         KeyAction::FsJumpFirst,
         KeyAction::FsJumpLast,
