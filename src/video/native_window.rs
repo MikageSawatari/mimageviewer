@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_MENU, VK_PROCESSKEY, VK_SHIFT,
+    VK_CONTROL, VK_F10, VK_LMENU, VK_MENU, VK_PROCESSKEY, VK_RMENU, VK_SHIFT,
 };
 use windows::Win32::UI::Input::Pointer::{
     GetPointerInfo, GetPointerType, POINTER_FLAG_CANCELED, POINTER_INFO,
@@ -2651,6 +2651,9 @@ unsafe extern "system" fn wnd_proc(
                 crate::key_debug::record_native_video_key(key, false);
                 sink.send(NativeVideoWindowEvent::KeyUp(key));
             }
+            if native_menu_keyup_message_handled(wparam.0 as u32) {
+                return LRESULT(0);
+            }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_APPCOMMAND => {
@@ -3311,6 +3314,14 @@ const fn native_browser_keydown_message_handled(msg: u32, virtual_key: u32) -> b
     matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && matches!(virtual_key, 0xA6 | 0xA7)
 }
 
+/// Prevent default Alt/F10 release handling from starting the root's menu loop.
+const fn native_menu_keyup_message_handled(virtual_key: u32) -> bool {
+    virtual_key == VK_MENU.0 as u32
+        || virtual_key == VK_LMENU.0 as u32
+        || virtual_key == VK_RMENU.0 as u32
+        || virtual_key == VK_F10.0 as u32
+}
+
 fn mouse_shift(wparam: WPARAM) -> bool {
     (wparam.0 & 0x0004) != 0
 }
@@ -3349,6 +3360,10 @@ fn signed_high_word(value: isize) -> i32 {
 #[cfg(test)]
 #[path = "native_browser_key_echo_tests.rs"]
 pub(crate) mod browser_key_echo_tests;
+
+#[cfg(test)]
+#[path = "native_menu_key_tests.rs"]
+mod menu_key_tests;
 
 #[cfg(test)]
 mod tests {
