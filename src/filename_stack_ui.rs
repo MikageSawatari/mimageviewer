@@ -3297,8 +3297,19 @@ mod tests {
         }
         app.settings.stack_separator = '_';
         app.settings.stack_script_enabled = false;
-        let (ready, deliver) = hold_stack_grouping_completion(&mut app, &ctx, folder.clone());
         let key = crate::adjustment_db::normalize_path(&folder.join("solo.png"));
+        let trim = crate::view_trim::ViewTrimPageOverride::from_margins(
+            crate::view_trim::ViewTrimMargins {
+                left: 0.125,
+                ..Default::default()
+            },
+        );
+        app.view_trim_db
+            .as_ref()
+            .unwrap()
+            .set_page_override(&key, trim)
+            .unwrap();
+        let (ready, deliver) = hold_stack_grouping_completion(&mut app, &ctx, folder.clone());
         let index_of = |app: &crate::app::App| {
             (0..app.items.len())
                 .find(|&idx| app.page_path_key(idx).as_deref() == Some(key.as_str()))
@@ -3333,6 +3344,8 @@ mod tests {
                 .stamps_current(),
             "the unfinished drag has not been saved yet"
         );
+        // Any trim read on the UI thread would now come back empty.
+        app.view_trim_db = None;
 
         assert!(deliver.send(Ok(Some(ready))).is_ok());
         app.poll_stack_script(&ctx);
@@ -3348,6 +3361,11 @@ mod tests {
         assert!(
             app.adjustment_page_params.is_empty(),
             "no saved edit is read on the UI thread"
+        );
+        assert_eq!(
+            app.view_trim_page_overrides.get(&index_of(&app)),
+            Some(&trim),
+            "the prepared trim serves until the worker read lands"
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.page_edit_reconcile_pending.is_some() {

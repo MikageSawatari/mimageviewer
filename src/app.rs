@@ -51082,10 +51082,19 @@ impl App {
         // Leaving the old list may have saved an edit after these were read. A list that came
         // with exact edits re-reads them on the worker, also for a real folder's stacks.
         let had_direct_page_edits = direct_page_edits.is_some();
-        let direct_page_edits = direct_page_edits.filter(|(snapshot, _)| {
-            snapshot
+        // The trim editor stays open to input during that read and overlays its own changes,
+        // so the values already in hand serve until then instead of a read on this thread.
+        let mut outdated_view_trim = None;
+        let direct_page_edits = direct_page_edits.and_then(|(snapshot, projection)| {
+            if snapshot
                 .stamp
                 .is_some_and(|stamp| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp))
+            {
+                Some((snapshot, projection))
+            } else {
+                outdated_view_trim = Some(projection.view_trim);
+                None
+            }
         });
         let mut prepared_page_edits = direct_page_edits.or_else(|| {
             prepared_subfolder
@@ -51208,6 +51217,8 @@ impl App {
             self.view_trim_page_overrides = std::mem::take(&mut projection.view_trim);
         } else if let Some(metadata) = prepared_aggregate.as_mut() {
             self.view_trim_page_overrides = std::mem::take(&mut metadata.view_trim_page_overrides);
+        } else if let Some(view_trim) = outdated_view_trim {
+            self.view_trim_page_overrides = view_trim;
         } else {
             self.hydrate_view_trim_page_overrides_for_current_items();
         }
