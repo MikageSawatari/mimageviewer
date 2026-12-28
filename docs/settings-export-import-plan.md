@@ -882,3 +882,8 @@ folder構成のadapter/sidecar v2を外し、既存metadata transfer v11とprefe
 未知の選択値と欠落値は現在の設定を保つ (控えめの取り込み先も同じ)。新規設定のため移行はない。
 
 §1.1297: `music_timeline_row_secs` は音名配色と同じ環境設定外の表示状態として除外する。全フィールド 579。転送 205・検索アンカー 78・MCP 265 は増やさない。
+
+## 画像の複数ページ移動 (§1.1312)
+
+`fullscreen_page_jump_{small,medium,large}_pages` を書き出し・読み込み・MCP に足した。1〜9999 の外は断る。3 項目のアンカーは `spread/page-jump-steps`。
+動きの正本は [キー仕様](keymap-spec.md#画像の複数ページ移動-11312)。

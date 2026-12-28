@@ -6827,6 +6827,12 @@ pub struct Settings {
     /// `fullscreen_jump_mode == FixedPages` のときだけ使う。旧設定互換のため名前は維持する。
     #[serde(default = "default_fullscreen_fixed_jump_count")]
     pub fullscreen_fixed_jump_count: usize,
+    #[serde(default = "default_fullscreen_page_jump_small_pages")]
+    pub fullscreen_page_jump_small_pages: u32,
+    #[serde(default = "default_fullscreen_page_jump_medium_pages")]
+    pub fullscreen_page_jump_medium_pages: u32,
+    #[serde(default = "default_fullscreen_page_jump_large_pages")]
+    pub fullscreen_page_jump_large_pages: u32,
     /// 連結読みのホイール 1 ノッチあたりスクロール量 (画面サイズ比 %)。
     #[serde(default = "default_continuous_reading_wheel_scroll_percent")]
     pub continuous_reading_wheel_scroll_percent: u32,
@@ -8820,6 +8826,8 @@ pub const FULLSCREEN_SPECIFIED_SCALE_MAX_MAX_TENTHS: u32 = 200;
 pub const FULLSCREEN_FIXED_JUMP_MIN: usize = 1;
 pub const FULLSCREEN_FIXED_JUMP_MAX: usize = 100;
 pub const FULLSCREEN_FIXED_JUMP_DEFAULT: usize = 10;
+pub const FULLSCREEN_PAGE_JUMP_MIN: u32 = 1;
+pub const FULLSCREEN_PAGE_JUMP_MAX: u32 = 9999;
 pub const FULLSCREEN_CURSOR_HIDE_DELAY_MIN_SECS: f32 = 0.1;
 pub const FULLSCREEN_CURSOR_HIDE_DELAY_MAX_SECS: f32 = 5.0;
 pub const FULLSCREEN_CURSOR_HIDE_DELAY_DEFAULT_SECS: f32 = 1.0;
@@ -9146,6 +9154,15 @@ fn default_fullscreen_jump_percent() -> u32 {
 }
 fn default_fullscreen_fixed_jump_count() -> usize {
     FULLSCREEN_FIXED_JUMP_DEFAULT
+}
+fn default_fullscreen_page_jump_small_pages() -> u32 {
+    10
+}
+fn default_fullscreen_page_jump_medium_pages() -> u32 {
+    100
+}
+fn default_fullscreen_page_jump_large_pages() -> u32 {
+    500
 }
 pub(crate) fn default_toolbar_cols_items() -> Vec<usize> {
     (MIN_GRID_COLS..=MAX_GRID_COLS).collect()
@@ -9589,6 +9606,9 @@ impl Default for Settings {
             fullscreen_jump_mode: FullscreenJumpMode::Percent,
             fullscreen_jump_percent: FULLSCREEN_JUMP_PERCENT_DEFAULT,
             fullscreen_fixed_jump_count: FULLSCREEN_FIXED_JUMP_DEFAULT,
+            fullscreen_page_jump_small_pages: default_fullscreen_page_jump_small_pages(),
+            fullscreen_page_jump_medium_pages: default_fullscreen_page_jump_medium_pages(),
+            fullscreen_page_jump_large_pages: default_fullscreen_page_jump_large_pages(),
             continuous_reading_wheel_scroll_percent:
                 default_continuous_reading_wheel_scroll_percent(),
             continuous_reading_key_scroll_percent: default_continuous_reading_key_scroll_percent(),
@@ -10897,6 +10917,16 @@ impl Settings {
             || favorite_states
                 .into_iter()
                 .any(|state| is_page_count(state.sort_order))
+    }
+
+    /// Resolve a page-jump count without rewriting the stored value.
+    pub fn fullscreen_page_jump_count(&self, step: VideoSeekStep) -> usize {
+        let count = match step {
+            VideoSeekStep::Small => self.fullscreen_page_jump_small_pages,
+            VideoSeekStep::Medium => self.fullscreen_page_jump_medium_pages,
+            VideoSeekStep::Large => self.fullscreen_page_jump_large_pages,
+        };
+        count.clamp(FULLSCREEN_PAGE_JUMP_MIN, FULLSCREEN_PAGE_JUMP_MAX) as usize
     }
 
     /// Resolve a frame-jump count without rewriting the stored value.
@@ -24530,6 +24560,65 @@ mod tests {
             drop(conn);
             reset_backup_state_for_test();
             assert_eq!(Settings::load().slideshow_order, SlideshowOrder::List);
+        }
+
+        #[test]
+        fn page_jump_1312_settings_defaults_clamp_and_kv_roundtrip() {
+            for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+                assert_eq!(
+                    (
+                        settings.fullscreen_page_jump_count(VideoSeekStep::Small),
+                        settings.fullscreen_page_jump_count(VideoSeekStep::Medium),
+                        settings.fullscreen_page_jump_count(VideoSeekStep::Large)
+                    ),
+                    (10, 100, 500)
+                );
+            }
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let settings = Settings {
+                fullscreen_page_jump_small_pages: 0,
+                fullscreen_page_jump_medium_pages: 19,
+                fullscreen_page_jump_large_pages: 10000,
+                ..Settings::default()
+            };
+            assert_eq!(settings.fullscreen_page_jump_count(VideoSeekStep::Small), 1);
+            assert_eq!(
+                settings.fullscreen_page_jump_count(VideoSeekStep::Medium),
+                19
+            );
+            assert_eq!(
+                settings.fullscreen_page_jump_count(VideoSeekStep::Large),
+                9999
+            );
+            settings.save();
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.fullscreen_page_jump_small_pages,
+                    loaded.fullscreen_page_jump_medium_pages,
+                    loaded.fullscreen_page_jump_large_pages
+                ),
+                (0, 19, 10000)
+            );
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key LIKE 'fullscreen_page_jump_%'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.fullscreen_page_jump_small_pages,
+                    loaded.fullscreen_page_jump_medium_pages,
+                    loaded.fullscreen_page_jump_large_pages
+                ),
+                (10, 100, 500)
+            );
         }
 
         #[test]

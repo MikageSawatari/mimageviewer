@@ -513,7 +513,7 @@ impl VideoSeekStripSession {
 
 #[cfg(all(test, windows))]
 impl App {
-    pub(in crate::app) fn seed_video_seek_strip_context_for_test(
+    pub(crate) fn seed_video_seek_strip_context_for_test(
         &mut self,
         video_path: std::path::PathBuf,
         worker: crate::video::seek_strip_wave::SeekStripWaveWorker,

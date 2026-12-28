@@ -936,7 +936,7 @@ Rust 側の表に「操作・種別・イベント可か・実行関数」を持
 | A | 画像の全画面 | 見開きの形 `FsSpreadSingle` `FsViewSpread` `FsSpreadLtr` `FsSpreadLtrCover` `FsSpreadRtl` `FsSpreadRtlCover`、読む向き `FsReadingDirectionToggle`、背景 `FsBgCycle`、合わせ方 `FsFitModeCycle`、`FsZoomIn` `FsZoomOut`、`FsToggleMetadata`、`FsNavigatorToggle`、`FsPixelGrid`、`FsPageTurnAnimationToggle` |
 | A | 動画・音声の全画面 | `VideoPlayPause` `VideoAudioEffectsToggle` `VideoMute` `VideoVolumeUp` `VideoVolumeDown` `VideoLoop`、シーク `VideoSeekStart` `VideoSeek{Back,Forward}{Small,Medium,Large}`、`VideoSeekStripToggle` |
 | A | 一覧 | `GridColumnCount1..20`、`GridToggleDetailsView` |
-| B | 画像の全画面 | `FsPagePrev` `FsPageNext` `FsJumpFirst` `FsJumpLast` `FsFixedJumpPrev` `FsFixedJumpNext` |
+| B | 画像の全画面 | `FsPagePrev` `FsPageNext` `FsJumpFirst` `FsJumpLast` `FsFixedJumpPrev` `FsFixedJumpNext` `FsPageJumpBackSmall` `FsPageJumpForwardSmall` `FsPageJumpBackMedium` `FsPageJumpForwardMedium` `FsPageJumpBackLarge` `FsPageJumpForwardLarge` |
 | B | 一覧 | `GridMoveFirst` `GridMoveLast` |
 | C | 画像の全画面 | `FsSiblingPrev` `FsSiblingNext` `FsCtrlNavPrev` `FsCtrlNavNext` `FsListOrderPrev` `FsListOrderNext` `FsSiblingPrevLast` `FsListOrderPrevLast` `FsClose` `FsBackToList` |
 | C | 動画・音声の全画面 | `VideoPrevFile` `VideoNextFile` `VideoCloseFullscreen` |
@@ -4420,3 +4420,8 @@ ui_fullscreen::book_navigation_1040_tests::book_1040_last_matches_existing_end_w
 本担当はcargoを実行せず、コンパイル/テスト/実機と設計担当が依頼する再レビューは未確認として引き継ぐ。
 
 差戻し2 (設計担当伝達: d4c2e42e0で240件中238成功・2失敗、独立レビュー2回目はread-only ACCEPT): 原因は製品側で、Lastが単位内の末尾へanchorを変えた後の共通open再資格化が、実行中のFullscreenOpenでなく保持したintent.route=DeferredBookで次状態を決め、open後もResumingを残していた。新しい許可証明による受付でも実行中のrouteに従って消費するよう既存の証明再利用分岐と揃えた (`src/app/book_composition_permission.rs:2174`; Resumingを維持するpollは`:2219`、待機判定は`:513`)。元の待機終了assertは維持し、Idleも検査。全可読の同じ単位でanchorだけを変えて実open・即時消費・追加pollで再open無しを検査するbook_1040_last_common_open_requalification_consumes_deferred_requestを追加 (`src/app/book_composition_permission_tests.rs:2639`, `:2664`)。既存filterのbook_1040_で選択され、今回もcargo/commit/テストは未実行。
+
+## 画像の複数ページ移動 (§1.1312)
+
+6 操作を B / IMAGE に足した。移動なので並びの最後に 1 回だけ置け、イベントからは使えない。前面メニュー中は断る。
+動きの正本は [キー仕様](keymap-spec.md#画像の複数ページ移動-11312)。

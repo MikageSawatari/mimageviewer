@@ -1317,6 +1317,12 @@ fn preferences_spread_mode_case() -> Case {
         preferences_spread_mode,
     );
     case.choices = navigation();
+    // §1.1312: page jump counts on the SpreadMode page, distinct from Video groups.
+    for label in ["小", "中", "大"] {
+        let mut choice = Choice::click(Role::SpinButton, label);
+        choice.occurrence = 0;
+        case.choices.push(choice);
+    }
     // preferences/pages.rs:12487: uncommitted draft only.
     {
         let mut choice = Choice::click(Role::CheckBox, "先頭 / 末尾の案内を表示");

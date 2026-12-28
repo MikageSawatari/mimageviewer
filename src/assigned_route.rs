@@ -614,6 +614,12 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsFixedJumpNext
         | FsFixedJumpPrevNoRtl
         | FsFixedJumpNextNoRtl
+        | FsPageJumpBackSmall
+        | FsPageJumpForwardSmall
+        | FsPageJumpBackMedium
+        | FsPageJumpForwardMedium
+        | FsPageJumpBackLarge
+        | FsPageJumpForwardLarge
         | FsStackJumpPrev
         | FsStackJumpNext
         | FsContinuousScrollForward

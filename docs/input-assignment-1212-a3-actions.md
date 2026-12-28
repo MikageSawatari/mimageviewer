@@ -4,7 +4,7 @@
 actual Image `canonical` result. Existing aliases are excluded only when that
 alias executes on Image; the presence of a canonical match arm is insufficient.
 `assigned_image_inventory_uses_actual_screen_canonical_results` checks this document.
-The source-derived inventory contains 187 operations: 149 use existing bodies;
+The source-derived inventory contains 193 operations: 155 use existing bodies;
 38 use extracted bodies (21 extracted families, with shared geometry/admission helpers).
 The authoritative Rust enumeration and tests have been written, not executed.
 
@@ -70,6 +70,12 @@ rejected for stills. Video is connected by A4; overview and inherited edit Key i
 | `FsFixedJumpNext` | `apply_image_fixed_jump_no_rtl_key` | extracted |
 | `FsFixedJumpPrevNoRtl` | `apply_image_fixed_jump_no_rtl_key` | extracted |
 | `FsFixedJumpNextNoRtl` | `apply_image_fixed_jump_no_rtl_key` | extracted |
+| `FsPageJumpBackSmall` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpForwardSmall` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpBackMedium` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpForwardMedium` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpBackLarge` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpForwardLarge` | `apply_fullscreen_shared_key_action` | shared page jump |
 | `FsStackJumpPrev` | `apply_image_stack_jump_with` | extracted |
 | `FsStackJumpNext` | `apply_image_stack_jump_with` | extracted |
 | `FsContinuousScrollForward` | `scroll_vertical_reading_by / image_continuous_page_step` | existing |

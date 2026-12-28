@@ -225,6 +225,8 @@ impl App {
                 | VideoSpeedDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
+                | VideoTimelineRangeNarrower
+                | VideoTimelineRangeWider
                 | FsPanorama
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
@@ -237,7 +239,12 @@ impl App {
                 && (self.music_vst_shell.is_some() || self.video_audio_vst_active_for(idx))
                 && matches!(
                     key,
-                    VideoSpeedUp | VideoSpeedDown | VideoSpeedReset | VideoSpeedCycle
+                    VideoSpeedUp
+                        | VideoSpeedDown
+                        | VideoSpeedReset
+                        | VideoSpeedCycle
+                        | VideoTimelineRangeNarrower
+                        | VideoTimelineRangeWider
                 )
             {
                 return false;
@@ -252,6 +259,8 @@ impl App {
                         | VideoSpeedDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
+                        | VideoTimelineRangeNarrower
+                        | VideoTimelineRangeWider
                 ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key))
             {
                 return false;

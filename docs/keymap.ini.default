@@ -503,6 +503,12 @@
 # FsFixedJumpNext = Shift+Right ; 設定した量だけ先へジャンプする (右→左読みで反転)
 # FsFixedJumpPrevNoRtl = PageUp ; 設定した量だけ前へジャンプする (右→左読みで反転しない)
 # FsFixedJumpNextNoRtl = PageDown ; 設定した量だけ先へジャンプする (右→左読みで反転しない)
+# FsPageJumpBackSmall = none ; 画像を複数ページ戻す (小、右→左読みで反転しない)
+# FsPageJumpForwardSmall = none ; 画像を複数ページ進める (小、右→左読みで反転しない)
+# FsPageJumpBackMedium = none ; 画像を複数ページ戻す (中、右→左読みで反転しない)
+# FsPageJumpForwardMedium = none ; 画像を複数ページ進める (中、右→左読みで反転しない)
+# FsPageJumpBackLarge = none ; 画像を複数ページ戻す (大、右→左読みで反転しない)
+# FsPageJumpForwardLarge = none ; 画像を複数ページ進める (大、右→左読みで反転しない)
 # FsStackJumpPrev = Shift+Up ; 前のスタックの先頭画像へジャンプする
 # FsStackJumpNext = Shift+Down ; 次のスタックの先頭画像へジャンプする
 # FsContinuousScrollForward = PageDown ; 連結表示中に次の画面分へスクロールする

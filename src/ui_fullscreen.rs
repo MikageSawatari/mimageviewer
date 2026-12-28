@@ -37062,6 +37062,23 @@ impl App {
         fs_idx: usize,
         forward: bool,
     ) -> Option<usize> {
+        self.fullscreen_jump_target_with_amount(
+            fs_idx,
+            forward,
+            self.settings.fullscreen_jump_mode,
+            self.settings.fullscreen_jump_percent,
+            self.settings.fullscreen_fixed_jump_count,
+        )
+    }
+
+    fn fullscreen_jump_target_with_amount(
+        &mut self,
+        fs_idx: usize,
+        forward: bool,
+        mode: crate::settings::FullscreenJumpMode,
+        percent: u32,
+        fixed_count: usize,
+    ) -> Option<usize> {
         let nav = if std::ptr::eq(
             self.viewer_navigation_order(fs_idx),
             self.viewer_sequence_order(),
@@ -37076,9 +37093,9 @@ impl App {
         crate::ui_helpers::large_jump_page_idx_from_nav_indices(
             &nav,
             fs_idx,
-            self.settings.fullscreen_jump_mode,
-            self.settings.fullscreen_jump_percent,
-            self.settings.fullscreen_fixed_jump_count,
+            mode,
+            percent,
+            fixed_count,
             if self.viewer_unit_mode().is_spread() {
                 2
             } else {
@@ -39960,6 +39977,31 @@ impl App {
                 action.jump_to =
                     self.fullscreen_boundary_jump_target(fs_idx, key_action == FsJumpLast);
             }
+            FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge => {
+                if self.fs_music_view_active(fs_idx)
+                    || matches!(
+                        self.items.get(fs_idx),
+                        Some(GridItem::Video(_) | GridItem::Audio(_))
+                    )
+                {
+                    return assigned_image_action::ImageActionResult::Rejected;
+                }
+                let (forward, step) = key_action.page_jump().expect("page jump");
+                let count = self.settings.fullscreen_page_jump_count(step);
+                let target = self.fullscreen_jump_target_with_amount(
+                    fs_idx,
+                    forward,
+                    crate::settings::FullscreenJumpMode::FixedPages,
+                    0,
+                    count,
+                );
+                self.apply_image_jump_target(target, forward, action);
+            }
             FsFixedJumpPrev | FsFixedJumpNext => {
                 let rtl = self.input_advances_right_to_left();
                 let forward = if key_action == FsFixedJumpNext {
@@ -40031,6 +40073,12 @@ impl App {
                 | KeyAction::FsJumpLast
                 | KeyAction::FsFixedJumpPrev
                 | KeyAction::FsFixedJumpNext
+                | KeyAction::FsPageJumpBackSmall
+                | KeyAction::FsPageJumpForwardSmall
+                | KeyAction::FsPageJumpBackMedium
+                | KeyAction::FsPageJumpForwardMedium
+                | KeyAction::FsPageJumpBackLarge
+                | KeyAction::FsPageJumpForwardLarge
                 | KeyAction::FsCtrlNavPrev
                 | KeyAction::FsCtrlNavNext
                 | KeyAction::FsSiblingPrev
@@ -41312,27 +41360,6 @@ impl App {
             }
         }
 
-        #[cfg(windows)]
-        if fs_music_view_active {
-            for action in [
-                KeyAction::VideoTimelineRangeNarrower,
-                KeyAction::VideoTimelineRangeWider,
-            ] {
-                if self.assigned_egui_video_owner_allowed(ctx, fs_idx, action, false)
-                    && self.keymap.consume_action_no_repeat(ctx, action)
-                {
-                    self.apply_assigned_egui_video_action(
-                        ctx,
-                        fs_idx,
-                        action,
-                        VideoKeyActionSurface::EguiMusic,
-                        &mut FsKeyAction::default(),
-                        false,
-                    );
-                }
-            }
-        }
-
         // 音楽ビュー: W キーで頭出し (先頭へ seek + 即再生、動画の VideoSeekStart を共有)。
         // 下 HUD の 頭出しボタンと実体 (`music_seek_start`) を共有。モーダル / IME / TextEdit
         // フォーカス中は消費しない。
@@ -41790,6 +41817,31 @@ impl App {
         } else {
             None
         };
+        #[cfg(windows)]
+        if (is_video_fs || fs_music_view_active) && video_file_nav.is_none() {
+            let surface = if fs_music_view_active {
+                VideoKeyActionSurface::EguiMusic
+            } else {
+                VideoKeyActionSurface::EguiVideo
+            };
+            for range_action in [
+                KeyAction::VideoTimelineRangeNarrower,
+                KeyAction::VideoTimelineRangeWider,
+            ] {
+                if self.assigned_egui_video_owner_allowed(ctx, fs_idx, range_action, false)
+                    && self.keymap.consume_action_no_repeat(ctx, range_action)
+                {
+                    self.apply_assigned_egui_video_action(
+                        ctx,
+                        fs_idx,
+                        range_action,
+                        surface,
+                        &mut action,
+                        false,
+                    );
+                }
+            }
+        }
         // 音声は ←→ を上のシークブロックで消費済み (「映像なし動画」パリティ)。ここでは file-nav へ
         // 流さないよう明示的に除外する (残留 ←→ が前後ファイル移動を誤発火するのを防ぐ)。
         // Preserve the identity selected by the consumer, whose initial press
@@ -42959,6 +43011,7 @@ impl App {
         }
         // Geometry-changing key handlers above have finished. These local input
         // results expire in this pass, before wheel/click planning starts.
+        let mut legacy_page_scroll_received = scroll_down || scroll_up;
         if self.fs_context_menu_idx.is_none() && self.fs_in_page_scroll_surface() {
             if scroll_down {
                 self.apply_fs_page_scroll_key(ctx, KeyAction::FsPageScrollDown);
@@ -42979,6 +43032,7 @@ impl App {
                     KeyAction::FsPageNScrollPrev,
                 ] {
                     if self.keymap.consume_action(ctx, key_action) {
+                        legacy_page_scroll_received = true;
                         self.apply_fs_page_scroll_key(ctx, key_action);
                     }
                 }
@@ -42987,6 +43041,7 @@ impl App {
                     (KeyAction::FsPageScrollOrTurnPrev, false),
                 ] {
                     if let Some(input) = self.keymap.consume_action_press(ctx, key_action) {
+                        legacy_page_scroll_received = true;
                         let request = self.fs_page_scroll_or_turn_key(ctx, next, input.kind);
                         if !request.is_none() {
                             action.page_nav = request;
@@ -43307,6 +43362,61 @@ impl App {
             let operation = self.page_turn_consumed_key_operation(input);
             self.queue_spread_step_action_for_frame(ctx, fs_idx, dir, &mut action, operation);
             *navigation_operation = operation;
+        }
+
+        let mut page_jump_step_action = None;
+        if navigation_allowed && !is_video_fs && !fs_music_view_active {
+            for key in [
+                KeyAction::FsPageJumpBackSmall,
+                KeyAction::FsPageJumpForwardSmall,
+                KeyAction::FsPageJumpBackMedium,
+                KeyAction::FsPageJumpForwardMedium,
+                KeyAction::FsPageJumpBackLarge,
+                KeyAction::FsPageJumpForwardLarge,
+            ] {
+                if self.keymap.consume_action(ctx, key) && page_jump_step_action.is_none() {
+                    page_jump_step_action = Some(key);
+                }
+            }
+        }
+        if !action.close
+            && !action.close_to_page_list
+            && action.ctrl_nav.is_none()
+            && action.book_nav.is_none()
+            && action.mouse_nav.is_none()
+            && action.jump_to.is_none()
+            && action.page_nav.is_none()
+            && !page_down
+            && !page_up
+            && !legacy_page_scroll_received
+            && matches!(
+                page_next_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && matches!(
+                page_prev_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && !fixed_jump_next
+            && !fixed_jump_prev
+            && !fixed_jump_next_no_rtl
+            && !fixed_jump_prev_no_rtl
+            && !stack_jump_next
+            && !stack_jump_prev
+            && !key_home
+            && !key_end
+            && matches!(
+                spread_step_next_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && matches!(
+                spread_step_prev_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && let Some(key) = page_jump_step_action
+        {
+            *navigation_operation = self.page_turn_navigation_key_operation(ctx, key);
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, key, &mut action);
         }
 
         action
@@ -68683,27 +68793,6 @@ impl App {
                     crate::app::VideoAdjustSlotInputSource::EguiKey,
                 );
                 return key_action;
-            }
-        }
-
-        #[cfg(windows)]
-        for action in [
-            KeyAction::VideoTimelineRangeNarrower,
-            KeyAction::VideoTimelineRangeWider,
-        ] {
-            if self.assigned_egui_video_owner_allowed(ctx, fs_idx, action, false)
-                && self.keymap.consume_action_no_repeat(ctx, action)
-            {
-                let mut result = FsKeyAction::default();
-                self.apply_assigned_egui_video_action(
-                    ctx,
-                    fs_idx,
-                    action,
-                    VideoKeyActionSurface::EguiVideo,
-                    &mut result,
-                    false,
-                );
-                return result;
             }
         }
 

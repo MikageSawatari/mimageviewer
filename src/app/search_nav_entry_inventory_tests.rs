@@ -420,6 +420,12 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsFixedJumpNext
         | FsFixedJumpPrevNoRtl
         | FsFixedJumpNextNoRtl
+        | FsPageJumpBackSmall
+        | FsPageJumpForwardSmall
+        | FsPageJumpBackMedium
+        | FsPageJumpForwardMedium
+        | FsPageJumpBackLarge
+        | FsPageJumpForwardLarge
         | FsStackJumpPrev
         | FsStackJumpNext
         | RatingItem1

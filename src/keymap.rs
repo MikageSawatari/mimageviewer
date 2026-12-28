@@ -1892,6 +1892,12 @@ pub enum KeyAction {
     FsFixedJumpNext,
     FsFixedJumpPrevNoRtl,
     FsFixedJumpNextNoRtl,
+    FsPageJumpBackSmall,
+    FsPageJumpForwardSmall,
+    FsPageJumpBackMedium,
+    FsPageJumpForwardMedium,
+    FsPageJumpBackLarge,
+    FsPageJumpForwardLarge,
     FsStackJumpPrev,
     FsStackJumpNext,
     RatingItem1,
@@ -2661,6 +2667,12 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsFixedJumpNext,
     KeyAction::FsFixedJumpPrevNoRtl,
     KeyAction::FsFixedJumpNextNoRtl,
+    KeyAction::FsPageJumpBackSmall,
+    KeyAction::FsPageJumpForwardSmall,
+    KeyAction::FsPageJumpBackMedium,
+    KeyAction::FsPageJumpForwardMedium,
+    KeyAction::FsPageJumpBackLarge,
+    KeyAction::FsPageJumpForwardLarge,
     KeyAction::FsStackJumpPrev,
     KeyAction::FsStackJumpNext,
     KeyAction::RatingItem1,
@@ -5086,6 +5098,12 @@ impl KeyAction {
             | FsFixedJumpNext
             | FsFixedJumpPrevNoRtl
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsStackJumpPrev
             | FsStackJumpNext
             | FsContinuousScrollForward
@@ -5290,6 +5308,12 @@ impl KeyAction {
 
     pub(crate) fn menu_search_alias(self) -> &'static str {
         match self {
+            Self::FsPageJumpBackSmall
+            | Self::FsPageJumpForwardSmall
+            | Self::FsPageJumpBackMedium
+            | Self::FsPageJumpForwardMedium
+            | Self::FsPageJumpBackLarge
+            | Self::FsPageJumpForwardLarge => "複数ページ ページ移動 ページジャンプ 枚数",
             Self::VideoTimelineRangeNarrower | Self::VideoTimelineRangeWider => {
                 "1 行 行の長さ 波形 タイムライン シークストリップ 範囲 間隔"
             }
@@ -5886,6 +5910,12 @@ impl KeyAction {
             FsFixedJumpNext => "FsFixedJumpNext",
             FsFixedJumpPrevNoRtl => "FsFixedJumpPrevNoRtl",
             FsFixedJumpNextNoRtl => "FsFixedJumpNextNoRtl",
+            FsPageJumpBackSmall => "FsPageJumpBackSmall",
+            FsPageJumpForwardSmall => "FsPageJumpForwardSmall",
+            FsPageJumpBackMedium => "FsPageJumpBackMedium",
+            FsPageJumpForwardMedium => "FsPageJumpForwardMedium",
+            FsPageJumpBackLarge => "FsPageJumpBackLarge",
+            FsPageJumpForwardLarge => "FsPageJumpForwardLarge",
             FsStackJumpPrev => "FsStackJumpPrev",
             FsStackJumpNext => "FsStackJumpNext",
             RatingItem1 => "RatingItem1",
@@ -6820,6 +6850,12 @@ impl KeyAction {
             FsFixedJumpNext => "設定した量だけ先へジャンプする (右→左読みで反転)",
             FsFixedJumpPrevNoRtl => "設定した量だけ前へジャンプする (右→左読みで反転しない)",
             FsFixedJumpNextNoRtl => "設定した量だけ先へジャンプする (右→左読みで反転しない)",
+            FsPageJumpBackSmall => "画像を複数ページ戻す (小、右→左読みで反転しない)",
+            FsPageJumpForwardSmall => "画像を複数ページ進める (小、右→左読みで反転しない)",
+            FsPageJumpBackMedium => "画像を複数ページ戻す (中、右→左読みで反転しない)",
+            FsPageJumpForwardMedium => "画像を複数ページ進める (中、右→左読みで反転しない)",
+            FsPageJumpBackLarge => "画像を複数ページ戻す (大、右→左読みで反転しない)",
+            FsPageJumpForwardLarge => "画像を複数ページ進める (大、右→左読みで反転しない)",
             FsStackJumpPrev => "前のスタックの先頭画像へジャンプする",
             FsStackJumpNext => "次のスタックの先頭画像へジャンプする",
             RatingItem1 => "星1を付ける（アイテム）",
@@ -7576,6 +7612,12 @@ impl KeyAction {
             | FsFixedJumpNext
             | FsFixedJumpPrevNoRtl
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsStackJumpPrev
             | FsStackJumpNext
             | FsSlideshow
@@ -8260,6 +8302,12 @@ impl KeyAction {
             | FsFixedJumpNext
             | FsFixedJumpPrevNoRtl
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsStackJumpPrev
             | FsStackJumpNext
             | RatingItem1
@@ -8990,6 +9038,12 @@ impl KeyAction {
             FsFixedJumpNext => ChordList::one(Chord::shift(Right)),
             FsFixedJumpPrevNoRtl => ChordList::one(Chord::key(PageUp)),
             FsFixedJumpNextNoRtl => ChordList::one(Chord::key(PageDown)),
+            FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge => ChordList::EMPTY,
             FsStackJumpPrev => ChordList::one(Chord::shift(Up)),
             FsStackJumpNext => ChordList::one(Chord::shift(Down)),
             RatingItem1 => ChordList::one(Chord::key(F1)),
@@ -14926,12 +14980,16 @@ mod tests {
             KeyAction::VideoSpeedCycle,
         ]);
 
-        // The music view and the egui video fallback each own one route (§1.1297).
-        let timeline_range_route = "foractionin[KeyAction::VideoTimelineRangeNarrower,KeyAction::VideoTimelineRangeWider,]{ifself.assigned_egui_video_owner_allowed(ctx,fs_idx,action,false)&&self.keymap.consume_action_no_repeat(ctx,action)";
+        // Music and the egui video fallback share one route after file navigation (§1.1297).
+        let timeline_range_route = "forrange_actionin[KeyAction::VideoTimelineRangeNarrower,KeyAction::VideoTimelineRangeWider,]{ifself.assigned_egui_video_owner_allowed(ctx,fs_idx,range_action,false)&&self.keymap.consume_action_no_repeat(ctx,range_action)";
         assert_eq!(
             egui_compact.matches(timeline_range_route).count(),
-            2,
-            "egui timeline range routes changed; update this inventory test with them"
+            1,
+            "egui timeline range route changed; update this inventory test with it"
+        );
+        assert!(
+            egui_compact
+                .contains("if(is_video_fs||fs_music_view_active)&&video_file_nav.is_none(){")
         );
         egui_actions.extend([
             KeyAction::VideoTimelineRangeNarrower,
@@ -18022,6 +18080,12 @@ mod tests {
             KeyAction::FsFixedJumpNext,
             KeyAction::FsFixedJumpPrevNoRtl,
             KeyAction::FsFixedJumpNextNoRtl,
+            KeyAction::FsPageJumpBackSmall,
+            KeyAction::FsPageJumpForwardSmall,
+            KeyAction::FsPageJumpBackMedium,
+            KeyAction::FsPageJumpForwardMedium,
+            KeyAction::FsPageJumpBackLarge,
+            KeyAction::FsPageJumpForwardLarge,
         ] {
             assert_eq!(action.context(), KeyContext::FsImage);
             assert_eq!(action.trigger(), KeyTrigger::Press);
@@ -23171,5 +23235,66 @@ mod timeline_range_1297_tests {
                 "1 行 行の長さ 波形 タイムライン シークストリップ 範囲 間隔"
             );
         }
+    }
+}
+
+impl KeyAction {
+    pub(crate) fn page_jump(self) -> Option<(bool, crate::settings::VideoSeekStep)> {
+        use crate::settings::VideoSeekStep;
+        match self {
+            Self::FsPageJumpBackSmall => Some((false, VideoSeekStep::Small)),
+            Self::FsPageJumpForwardSmall => Some((true, VideoSeekStep::Small)),
+            Self::FsPageJumpBackMedium => Some((false, VideoSeekStep::Medium)),
+            Self::FsPageJumpForwardMedium => Some((true, VideoSeekStep::Medium)),
+            Self::FsPageJumpBackLarge => Some((false, VideoSeekStep::Large)),
+            Self::FsPageJumpForwardLarge => Some((true, VideoSeekStep::Large)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn page_jump_1312_contract_and_image_consume_route() {
+    let source: String = include_str!("ui_fullscreen.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let actions = [
+        KeyAction::FsPageJumpBackSmall,
+        KeyAction::FsPageJumpForwardSmall,
+        KeyAction::FsPageJumpBackMedium,
+        KeyAction::FsPageJumpForwardMedium,
+        KeyAction::FsPageJumpBackLarge,
+        KeyAction::FsPageJumpForwardLarge,
+    ];
+    assert!(
+        source.contains(&format!(
+            "forkeyin[{}]",
+            actions
+                .iter()
+                .map(|k| format!("KeyAction::{},", k.ini_name()))
+                .collect::<String>()
+        )) || source.contains(&format!(
+            "forkeyin[{}]",
+            actions
+                .iter()
+                .map(|k| format!("KeyAction::{}", k.ini_name()))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+    );
+    assert!(source.contains("self.keymap.consume_action(ctx,key)"));
+    for action in actions {
+        assert_eq!(action.context(), KeyContext::FsImage);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert!(action.default_chords().iter().next().is_none());
+        assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+        assert!(action.page_jump().is_some());
+        assert!(Keymap::default_reference_ini().contains(&format!(
+            "# {} = none ; {}\n",
+            action.ini_name(),
+            action.description()
+        )));
     }
 }

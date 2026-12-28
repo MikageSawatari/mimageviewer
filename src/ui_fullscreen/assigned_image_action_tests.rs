@@ -252,7 +252,7 @@ fn assigned_image_inventory_uses_actual_screen_canonical_results() {
         })
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 187);
+    assert_eq!(actual.len(), 193);
     for input in AssignmentInput::all() {
         let per_input = KeyAction::all()
             .iter()
@@ -1749,4 +1749,281 @@ fn assigned_viewer_surface_is_fixed_and_queued_surface_changes_are_discarded() {
         .drop_without_applying_deltas();
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn page_jump_1312_key_assignments_script_rtl_amount_and_edges() {
+    let _serial = crate::key_input::lock_test_input();
+    for (key, forward, count) in [
+        (KeyAction::FsPageJumpBackSmall, false, 7),
+        (KeyAction::FsPageJumpForwardSmall, true, 7),
+        (KeyAction::FsPageJumpBackMedium, false, 11),
+        (KeyAction::FsPageJumpForwardMedium, true, 11),
+        (KeyAction::FsPageJumpBackLarge, false, 19),
+        (KeyAction::FsPageJumpForwardLarge, true, 19),
+    ] {
+        for rtl in [false, true] {
+            for route in 0..7 {
+                let ctx = egui::Context::default();
+                let mut app = ready(&ctx, key);
+                app.reading_direction = if rtl {
+                    ReadingDirection::Rtl
+                } else {
+                    ReadingDirection::Ltr
+                };
+                app.settings.fullscreen_jump_mode = crate::settings::FullscreenJumpMode::Percent;
+                app.settings.fullscreen_jump_percent = 100;
+                app.items = (0..201)
+                    .map(|i| GridItem::Image(app.tmp.path().join(format!("page-{i}.png"))))
+                    .collect();
+                app.visible_indices = (0..201).collect();
+                app.details_order = (0..201).collect();
+                app.rebuild_page_identities_for_test();
+                app.fullscreen_idx = Some(100);
+                app.settings.fullscreen_page_jump_small_pages = 7;
+                app.settings.fullscreen_page_jump_medium_pages = 11;
+                app.settings.fullscreen_page_jump_large_pages = 19;
+                let expected = Some(if forward { 100 + count } else { 100 - count });
+                crate::test_ui::run_1212_pass(
+                    &ctx,
+                    raw(if route == 0 {
+                        vec![self::key(false)]
+                    } else {
+                        vec![]
+                    }),
+                    |ctx| {
+                        let action = if route == 0 {
+                            app.handle_fs_key_input(ctx, 100, false)
+                        } else if route == 6 {
+                            app.execute_fullscreen_script_action(ctx, key).0
+                        } else {
+                            delivered(&mut app, ctx, key, route - 1, false)
+                        };
+                        assert_eq!(action.jump_to, expected, "{key:?} rtl={rtl} route={route}");
+                    },
+                )
+                .drop_without_applying_deltas();
+                let edge = if forward { app.items.len() - 1 } else { 0 };
+                app.fullscreen_idx = Some(edge);
+                let mut action = FsKeyAction::default();
+                app.apply_fullscreen_shared_key_action(&ctx, edge, key, &mut action);
+                assert!(action.jump_to.is_none());
+                assert!(
+                    matches!(app.fs_boundary_hint,Some(FsBoundaryHint::Edge{at_end,..}) if at_end==forward)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn page_jump_1312_legacy_shared_key_wins_press_and_repeat() {
+    let _serial = crate::key_input::lock_test_input();
+    for old in [
+        KeyAction::FsPageNext,
+        KeyAction::FsFixedJumpNext,
+        KeyAction::FsFixedJumpNextNoRtl,
+        KeyAction::FsContinuousScrollForward,
+        KeyAction::FsJumpFirst,
+        KeyAction::FsStackJumpNext,
+        KeyAction::FsSlideshow,
+        KeyAction::FsPageScrollOrTurnNext,
+    ] {
+        for repeat in [false, true] {
+            if old == KeyAction::FsSlideshow && repeat {
+                continue;
+            }
+            let mut expected = None;
+            for overlap in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = ready(&ctx, old);
+                app.settings.fullscreen_jump_mode = crate::settings::FullscreenJumpMode::FixedPages;
+                app.settings.fullscreen_fixed_jump_count = 1;
+                if old == KeyAction::FsContinuousScrollForward {
+                    app.reading_flow = ReadingFlow::Vertical;
+                }
+                if old == KeyAction::FsStackJumpNext {
+                    app.stack_showing_flat = true;
+                }
+                if old == KeyAction::FsPageScrollOrTurnNext {
+                    app.settings.fullscreen_fit_mode = FullscreenFitMode::Width;
+                    app.settings.margin_fit_enabled = false;
+                    app.settings.fullscreen_up_down_key_action =
+                        crate::settings::FullscreenUpDownKeyAction::InPageScroll;
+                    in_page_scroll::handler_tests::seed(&ctx, &mut app);
+                }
+                app.settings.page_turn_animation_enabled = matches!(
+                    old,
+                    KeyAction::FsContinuousScrollForward
+                        | KeyAction::FsStackJumpNext
+                        | KeyAction::FsSlideshow
+                        | KeyAction::FsPageScrollOrTurnNext
+                );
+                if overlap {
+                    app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                        "[FsImage]\n{} = F16\nFsPageJumpForwardLarge = F16\n",
+                        old.ini_name()
+                    ));
+                }
+                let mut events = vec![key(false)];
+                if repeat {
+                    events.push(key(true));
+                }
+                let mut state = None;
+                crate::test_ui::run_1212_pass(&ctx, raw(events), |ctx| {
+                    let mut operation = None;
+                    let action =
+                        app.handle_fs_key_input_with_operation(ctx, 1, false, &mut operation);
+                    // No new jump or operation may appear alongside the legacy effect.
+                    if !matches!(
+                        old,
+                        KeyAction::FsFixedJumpNext
+                            | KeyAction::FsFixedJumpNextNoRtl
+                            | KeyAction::FsJumpFirst
+                    ) {
+                        assert!(
+                            action.jump_to.is_none(),
+                            "{old:?} repeat={repeat} overlap={overlap}"
+                        );
+                        if action.page_nav.is_none() {
+                            assert!(operation.is_none(), "unexpected jump operation: {old:?}");
+                        }
+                    }
+                    state = Some((
+                        snapshot(&mut app, &action),
+                        app.slideshow_playing,
+                        app.fullscreen_idx,
+                        operation.is_some(),
+                    ));
+                })
+                .drop_without_applying_deltas();
+                if let Some(expected) = &expected {
+                    assert_eq!(&state, expected, "{old:?} repeat={repeat}");
+                } else {
+                    expected = Some(state);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn page_jump_1312_mixed_images_spread_continuous_media_and_menu() {
+    let _serial = crate::key_input::lock_test_input();
+    for mode in [
+        SpreadMode::Single,
+        SpreadMode::Ltr,
+        SpreadMode::Rtl,
+        SpreadMode::Vertical,
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::FsPageJumpForwardSmall);
+        app.items = (0..8)
+            .map(|i| GridItem::Image(app.tmp.path().join(format!("mixed-{i}.png"))))
+            .collect();
+        app.visible_indices = (0..8).collect();
+        app.details_order = (0..8).collect();
+        app.spread_mode = mode;
+        app.reading_flow = if mode == SpreadMode::Vertical {
+            ReadingFlow::Vertical
+        } else {
+            ReadingFlow::Paged
+        };
+        app.settings.fullscreen_page_jump_small_pages = 1;
+        app.items[2] = GridItem::Video(app.tmp.path().join("skip.mp4"));
+        app.rebuild_page_identities_for_test();
+        let mut action = FsKeyAction::default();
+        app.apply_fullscreen_shared_key_action(
+            &ctx,
+            1,
+            KeyAction::FsPageJumpForwardSmall,
+            &mut action,
+        );
+        assert_eq!(action.jump_to, Some(if mode.is_spread() { 4 } else { 3 }));
+        for media in [
+            GridItem::Video(app.tmp.path().join("video.mp4")),
+            GridItem::Audio(app.tmp.path().join("audio.flac")),
+        ] {
+            app.items[1] = media;
+            app.rebuild_page_identities_for_test();
+            let mut out = FsKeyAction::default();
+            assert_eq!(
+                app.apply_fullscreen_shared_key_action(
+                    &ctx,
+                    1,
+                    KeyAction::FsPageJumpForwardSmall,
+                    &mut out
+                ),
+                super::assigned_image_action::ImageActionResult::Rejected
+            );
+            assert!(out.jump_to.is_none());
+        }
+    }
+    // The same menu ownership as the legacy fixed jump, not a new blanket popup rule.
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsPageJumpForwardSmall);
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
+        app.fs_context_menu_idx = Some(1);
+        let old = app.execute_fullscreen_script_action(ctx, KeyAction::FsFixedJumpNext);
+        let new = app.execute_fullscreen_script_action(ctx, KeyAction::FsPageJumpForwardSmall);
+        assert_eq!(new.1, old.1);
+        assert_eq!(new.0.jump_to, old.0.jump_to);
+    })
+    .drop_without_applying_deltas();
+}
+
+#[cfg(windows)]
+#[test]
+fn page_jump_1312_gamepad_assignment_moves_the_image() {
+    use crate::gamepad::{PadButton, PadEvent};
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsPageJumpForwardSmall);
+    app.settings.fullscreen_page_jump_small_pages = 1;
+    app.settings.gamepad_enabled = true;
+    app.settings.ring_shortcuts.image.slots[RingDirection::Up.slot_index()] =
+        RingActionId::Key(KeyAction::FsPageJumpForwardSmall);
+    app.note_viewer_input_surface_for_test();
+    for events in [
+        vec![
+            PadEvent::ButtonPressed(PadButton::West),
+            PadEvent::ButtonPressed(PadButton::DPadUp),
+        ],
+        vec![PadEvent::ButtonReleased(PadButton::West)],
+    ] {
+        for event in events {
+            app.gamepad.push_for_test(event);
+        }
+        crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
+            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+            app.dispatch_gamepad_batch(ctx, batch);
+        })
+        .drop_without_applying_deltas();
+    }
+    assert_eq!(app.fullscreen_idx, Some(2));
+}
+
+#[test]
+fn page_jump_1312_arrow_binding_suppresses_fixed_navigation() {
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsPageJumpForwardSmall);
+    app.settings.fullscreen_page_jump_small_pages = 2;
+    app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsPageJumpForwardSmall = Right\n");
+    assert!(app.arrow_action_state_allowed(
+        1,
+        arrow_owner::ArrowRoute::Image,
+        KeyAction::FsPageJumpForwardSmall
+    ));
+    let mut event = key(false);
+    if let egui::Event::Key { key, .. } = &mut event {
+        *key = egui::Key::ArrowRight;
+    }
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![event]), |ctx| {
+        let action = app.handle_fs_key_input(ctx, 1, false);
+        assert_eq!(action.jump_to, Some(3));
+        assert!(action.page_nav.is_none());
+    })
+    .drop_without_applying_deltas();
 }
