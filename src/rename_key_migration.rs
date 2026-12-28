@@ -2198,30 +2198,6 @@ pub(crate) fn stale_destination_original_path(path: &Path) -> Option<PathBuf> {
     changed.then(|| PathBuf::from(components))
 }
 
-pub(crate) fn park_stale_destination_at(
-    data_dir: &Path,
-    old_path: &Path,
-    destination: &Path,
-    timestamp: &str,
-    pending_source: bool,
-    source_sidecar_has_rows: bool,
-    cache_sidecar_has_rows: bool,
-    media_has_rows: bool,
-) -> StaleDestinationReport {
-    park_stale_destination_in_range_at(
-        data_dir,
-        old_path,
-        destination,
-        timestamp,
-        StaleDestinationRange::File,
-        None,
-        pending_source,
-        source_sidecar_has_rows,
-        cache_sidecar_has_rows,
-        media_has_rows,
-    )
-}
-
 pub(crate) fn park_stale_destination_in_range_at(
     data_dir: &Path,
     old_path: &Path,
@@ -2262,6 +2238,7 @@ pub(crate) fn park_stale_destination_in_range_at(
 }
 
 /// All filesystem safety probes are injectable; no store is opened for writing on a no-op.
+#[cfg(test)]
 pub(crate) fn park_stale_destination_with_probes_at(
     data_dir: &Path,
     old_path: &Path,
@@ -3106,6 +3083,7 @@ pub(crate) fn run_at_with_origin_destination(
     origin_destination_was_absent: bool,
 ) -> RenameMigrationReport {
     let mut cache_pairs = converted_archive_cache_pairs(data_dir, old_path, new_path, tree, rels);
+    let mut ledger_error = None;
     if tree {
         match converted_archives::stale_folder_cache_pairs(data_dir, old_path, new_path, true) {
             Ok(pairs) => {
@@ -3113,9 +3091,8 @@ pub(crate) fn run_at_with_origin_destination(
                 cache_pairs.sort();
                 cache_pairs.dedup();
             }
-            Err(error) => {
-                crate::logger::log(format!("[RENAME-MIG] parked archive ledger: {error}"))
-            }
+            // Reported with the other errors, so the reader sees the usual notice.
+            Err(error) => ledger_error = Some(format!("parked archive ledger: {error}")),
         }
     }
     let coverage = std::iter::once((old_path.to_path_buf(), new_path.to_path_buf()))
@@ -3123,14 +3100,16 @@ pub(crate) fn run_at_with_origin_destination(
         .flat_map(|(old, new)| [old, new])
         .map(crate::pdf_loader::EpubPinCoverage::PathAndDescendants)
         .collect::<Vec<_>>();
-    run_at_with_cache_pairs_and_epub_acquisition(
+    let mut report = run_at_with_cache_pairs_and_epub_acquisition(
         data_dir,
         old_path,
         new_path,
         &cache_pairs,
         origin_destination_was_absent,
         || crate::pdf_loader::acquire_epub_pin_ranges(&coverage),
-    )
+    );
+    report.errors.extend(ledger_error);
+    report
 }
 
 #[cfg(test)]

@@ -134,7 +134,8 @@ impl App {
             .flat_map(|(old, new)| [old, new])
             .map(|path| crate::path_key::normalize(path))
             .collect();
-        self.book_resume_meters.remove_converted_roots(meter_roots);
+        self.book_resume_meters
+            .remove_converted_roots(meter_roots, false);
         self.refresh_converted_archive_context(&keys);
         #[cfg(test)]
         LAST_BATCH_VISITS.with(|stats| {

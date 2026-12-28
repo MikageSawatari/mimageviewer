@@ -1479,6 +1479,7 @@ fn create_book_unordered_at(
     Ok(BookOpResult::Created { name, path })
 }
 
+#[cfg(test)]
 pub(crate) fn rename_book(
     root: &Path,
     old_name: &str,
@@ -1519,6 +1520,7 @@ pub(crate) fn rename_book_with_backup(
 
 #[cfg(test)]
 thread_local! { static RENAME1246_BEFORE_FS: std::cell::RefCell<Option<Box<dyn Fn(&Path)>>> = const { std::cell::RefCell::new(None) }; }
+#[cfg(test)]
 pub(crate) fn rename_book_at(
     data_dir: &Path,
     root: &Path,

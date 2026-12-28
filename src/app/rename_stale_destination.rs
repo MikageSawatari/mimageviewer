@@ -33,11 +33,19 @@ impl std::fmt::Debug for ParkingResult {
             .finish_non_exhaustive()
     }
 }
-pub(crate) fn cache_root_contains(roots: &std::collections::HashSet<String>, key: &str) -> bool {
+pub(crate) fn cache_root_contains(
+    roots: &std::collections::HashSet<String>,
+    key: &str,
+    file_only: bool,
+) -> bool {
     let mut path = key.split("::").next().unwrap_or(key);
     loop {
         if roots.contains(path) {
             return true;
+        }
+        // The database keeps "/" rows for a single file, so memory keeps them too.
+        if file_only {
+            return false;
         }
         let Some((parent, _)) = path.rsplit_once('/') else {
             return false;
@@ -48,9 +56,12 @@ pub(crate) fn cache_root_contains(roots: &std::collections::HashSet<String>, key
 pub(crate) fn resume_cache_root_contains(
     roots: &std::collections::HashSet<String>,
     key: &crate::book_resume_key::BookResumeKey,
+    file_only: bool,
 ) -> bool {
     match key {
-        crate::book_resume_key::BookResumeKey::LegacyPath(key) => cache_root_contains(roots, key),
+        crate::book_resume_key::BookResumeKey::LegacyPath(key) => {
+            cache_root_contains(roots, key, file_only)
+        }
         crate::book_resume_key::BookResumeKey::ArchiveLevel { logical_source, .. } => {
             roots.contains(&crate::path_key::normalize_keep_drive(logical_source))
         }
@@ -68,7 +79,7 @@ pub(crate) fn destination_matcher<'a>(
                 || key.strip_prefix(root).is_some_and(|tail| {
                     tail.starts_with("::") || (!file_only && tail.starts_with('/'))
                 })
-        }) || cache_roots.is_some_and(|roots| cache_root_contains(roots, key))
+        }) || cache_roots.is_some_and(|roots| cache_root_contains(roots, key, file_only))
     }
 }
 fn source_covers_destination(source: &Path, destination: &Path) -> bool {
@@ -294,7 +305,7 @@ impl App {
                 Some(&cache_roots),
             );
             self.book_resume_meters
-                .remove_converted_roots(cache_roots.clone());
+                .remove_converted_roots(cache_roots.clone(), file_only);
             self.invalidate_xmp_rating_reads(destination_matcher(
                 Some(destination),
                 Some(&cache_roots),

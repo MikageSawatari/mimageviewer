@@ -56156,7 +56156,7 @@ impl App {
                             key.matches_source_family(path, true)
                         }
                     }) || cache_roots.is_some_and(|roots| {
-                        rename_stale_destination::resume_cache_root_contains(roots, key)
+                        rename_stale_destination::resume_cache_root_contains(roots, key, file_only)
                     }))
             })
         {

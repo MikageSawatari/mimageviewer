@@ -3,6 +3,7 @@ use crate::sidecar::{SidecarFile, SidecarImportLoad};
 use eframe::egui;
 
 impl App {
+    #[cfg(test)]
     pub(crate) fn start_stale_destination_parking(
         &self,
         ctx: &egui::Context,
@@ -180,6 +181,7 @@ impl App {
     }
 }
 
+#[cfg(test)]
 fn run_parking(
     data_dir: &Path,
     target: &Path,

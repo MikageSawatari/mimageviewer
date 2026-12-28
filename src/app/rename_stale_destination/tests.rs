@@ -2300,3 +2300,83 @@ fn folder1246_delayed_first_migration_finishes_before_shell_and_later_rar_edit_w
         11.0
     );
 }
+
+/// The book manager entry itself must park the old book: calling the store function
+/// directly would still pass if the entry stopped parking.
+#[test]
+fn folder1246_book_manager_entry_parks_the_old_book_before_renaming() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let books = data.join("books");
+    let a = books.join("A");
+    let b = books.join("B");
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("p.jpg"), b"B").unwrap();
+    env.settings.book_root = Some(books.clone());
+    folder1246_record_page(&mut env, &data, &a.join("p.jpg"), 11.0, "A-origin");
+    folder1246_record_page(&mut env, &data, &b.join("p.jpg"), 22.0, "B-origin");
+    let ctx = eframe::egui::Context::default();
+    env.start_book_rename(&ctx, "B".into(), "A".into());
+    assert!(
+        env.book_structural_op.is_some(),
+        "book rename was not admitted"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while env.book_structural_op.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "book rename did not finish"
+        );
+        env.poll_book_bookmarks();
+        env.poll_book_structural_op(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(a.join("p.jpg").exists());
+    assert!(!b.exists());
+    let rows = |file: &str, sql: &str| {
+        let db = rusqlite::Connection::open(data.join(file)).unwrap();
+        let mut statement = db.prepare(sql).unwrap();
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    let is_parked = |key: &str| key.contains("/a (前の項目 ") && key.ends_with("/p.jpg");
+    let params = rows(
+        "adjustment.db",
+        "SELECT page_path, params_json FROM page_params",
+    );
+    assert_eq!(params.len(), 2, "{params:?}");
+    for (key, _) in &params {
+        let value = env
+            .adjustment_db
+            .as_ref()
+            .unwrap()
+            .get_page_params(key)
+            .unwrap()
+            .brightness;
+        let new_page = key == &crate::adjustment_db::normalize_path(&a.join("p.jpg"));
+        assert!(new_page || is_parked(key), "{key}");
+        assert_eq!(value, if new_page { 22.0 } else { 11.0 }, "{key}");
+    }
+    let origins = rows(
+        "book_page_origin.db",
+        "SELECT page_key, container FROM book_page_origins",
+    );
+    assert_eq!(origins.len(), 2, "{origins:?}");
+    for (key, _) in &origins {
+        let new_page = key == &crate::path_key::normalize_keep_drive(&a.join("p.jpg"));
+        assert!(new_page || is_parked(key), "{key}");
+        assert_eq!(
+            crate::book_page_origin::read(&data, Path::new(key)).unwrap(),
+            Some(crate::book_page_origin::PageOrigin::File(
+                data.join(if new_page { "B-origin" } else { "A-origin" })
+            )),
+            "{key}"
+        );
+    }
+}

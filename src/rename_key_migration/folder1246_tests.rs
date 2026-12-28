@@ -824,3 +824,19 @@ fn folder1246_post_shell_rar_page_edit_wins_even_when_migration_is_loaded_from_j
         );
     }
 }
+
+#[test]
+fn folder1246_unreadable_archive_ledger_is_reported_by_the_parent_rename() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("content_identity.db"), b"not a database").unwrap();
+    let report = run_at_with_shape(dir.path(), &dir.path().join("P"), &dir.path().join("Q"), true);
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.starts_with("parked archive ledger: ")),
+        "{:?}",
+        report.errors
+    );
+}

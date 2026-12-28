@@ -12,7 +12,7 @@ use crate::keymap::KeyAction;
 enum Delta {
     Record(String, Option<ReadingMeterValue>),
     RemoveScopes(Vec<PathBuf>, bool, bool),
-    RemoveConvertedRoots(HashSet<String>),
+    RemoveConvertedRoots(HashSet<String>, bool),
     Clear,
 }
 
@@ -34,10 +34,12 @@ impl Delta {
                         })
                 })
             }),
-            Self::RemoveConvertedRoots(roots) => {
+            Self::RemoveConvertedRoots(roots, file_only) => {
                 rows.retain(|key, _| {
                     !BookResumeKey::from_storage_key(key).is_ok_and(|key| {
-                        super::rename_stale_destination::resume_cache_root_contains(roots, &key)
+                        super::rename_stale_destination::resume_cache_root_contains(
+                            roots, &key, *file_only,
+                        )
                     })
                 });
             }
@@ -139,11 +141,11 @@ impl BookResumeMeters {
 
     /// Cache roots are exact container keys; one hash lookup per stored row,
     /// including deltas replayed over an already running read_all snapshot.
-    pub(crate) fn remove_converted_roots(&mut self, roots: HashSet<String>) {
+    pub(crate) fn remove_converted_roots(&mut self, roots: HashSet<String>, file_only: bool) {
         if roots.is_empty() {
             return;
         }
-        self.update(Delta::RemoveConvertedRoots(roots));
+        self.update(Delta::RemoveConvertedRoots(roots, file_only));
         self.keys.clear();
     }
 
@@ -655,10 +657,21 @@ mod rename_tests {
             }),
             ..Default::default()
         };
-        meters.remove_converted_roots(HashSet::from([
+        let roots = HashSet::from([
             crate::path_key::normalize(&root),
             crate::path_key::normalize_keep_drive(&root),
-        ]));
+        ]);
+        // A single file keeps the "/" row, which its database parking leaves in place.
+        let mut file_meters = BookResumeMeters {
+            rows: Some(values.clone()),
+            ..Default::default()
+        };
+        file_meters.remove_converted_roots(roots.clone(), true);
+        let file_rows = file_meters.rows.as_ref().unwrap();
+        assert!(file_rows.contains_key(&chapter));
+        assert!(!file_rows.contains_key(&legacy));
+        assert!(!file_rows.contains_key(&archive));
+        meters.remove_converted_roots(roots, false);
         for key in [&legacy, &chapter, &archive] {
             assert!(!meters.rows.as_ref().unwrap().contains_key(key));
         }
