@@ -1939,6 +1939,13 @@ fn sync_grid_pinch_session(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct GridNativeScrollCover {
+    covered: bool,
+    epoch: u64,
+    last_motion_was_touch: bool,
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GridScrollRenderWitness {
@@ -23057,6 +23064,61 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
     const DETAILS_HEADER_H: f32 = 26.0;
     const DETAILS_ROW_H: f32 = 28.0;
 
+    /// A cover ends only touch-owned native motion, including release velocity and bar capture.
+    /// Retain its last owner through coast and unrelated clicks; mouse coast stays unchanged.
+    /// Menu-closing mouse presses and same-cover discard passes reuse the epoch.
+    fn grid_native_scroll_input(
+        &self,
+        ctx: &egui::Context,
+        mut resolved: crate::app::ResolvedGridScroll,
+    ) -> egui::scroll_area::ExternalVerticalScroll {
+        let covered = self.grid_scroll_covered(ctx);
+        let touch_present = ctx.input(|input| {
+            input.any_touches()
+                || input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Touch { .. }))
+        });
+        let transport = Self::grid_scroll_transport_id(ctx);
+        let dragging_grid = matches!(ctx.dragged_id(), Some(id)
+            if id == transport.with("area") || id == transport.with(1_usize));
+        let key = egui::Id::unique((
+            "grid_native_scroll_cover_1380",
+            ctx.viewport_id(),
+            self.grid_scroll_context_id(),
+        ));
+        let epoch = ctx.data_mut(|data| {
+            let mut state = data
+                .get_temp::<GridNativeScrollCover>(key)
+                .unwrap_or_default();
+            if touch_present {
+                state.last_motion_was_touch = true;
+            } else if dragging_grid {
+                state.last_motion_was_touch = false;
+            }
+            if (!state.covered && covered && state.last_motion_was_touch)
+                || (state.covered && !covered && touch_present)
+            {
+                state.epoch = state.epoch.wrapping_add(1);
+            }
+            state.covered = covered;
+            data.insert_temp(key, state);
+            state.epoch
+        });
+        if covered && touch_present {
+            resolved.position =
+                egui::scroll_area::ExternalScrollPosition::AppGesture(self.grid_scroll.offset());
+        }
+        let scope = self.grid_scroll_scope();
+        let session = if epoch == 0 {
+            scope
+        } else {
+            scope.with(("grid_scroll_cover_1380", epoch))
+        };
+        resolved.external(session, transport)
+    }
+
     fn render_details_list(
         &mut self,
         ui: &mut egui::Ui,
@@ -23066,7 +23128,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         suppress_primary_pointer: bool,
         previous_grid_click_pairing: GridClickPairingState,
         touch_frame: &crate::touch_correlation::TouchFrame,
-        stop_native_scroll_inertia: bool,
     ) -> Option<AddressBarNav> {
         let horizontal_source_rect = ui.available_rect_before_wrap();
         let avail_w = horizontal_source_rect.width().max(1.0);
@@ -23163,13 +23224,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         })
                     })
                     .flatten();
-                let mut resolved =
+                let resolved =
                     self.grid_scroll
                         .resolve_layout(geometry, scroll_to, selected_position, false);
-                if stop_native_scroll_inertia {
-                    resolved.position =
-                        egui::scroll_area::ExternalScrollPosition::Set(self.grid_scroll.offset());
-                }
                 let total_h = resolved.geometry.content_h;
 
                 let old_scroll_style = ui.spacing().scroll;
@@ -23183,10 +23240,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .auto_shrink([false, false])
                     .min_scrolled_height(crate::app::GRID_SCROLL_MIN_VIEWPORT_H)
                     .content_margin(egui::Margin::ZERO)
-                    .external_vertical_scroll(resolved.external(
-                        self.grid_scroll_scope(),
-                        Self::grid_scroll_transport_id(ctx),
-                    ))
+                    .external_vertical_scroll(self.grid_native_scroll_input(ctx, resolved))
                     .show_viewport(ui, |ui, viewport| {
                         debug_assert!((viewport.height() - geometry.viewport_h).abs() < 0.1);
                         self.last_viewport_h = viewport.height();
@@ -25167,19 +25221,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.settings.grid_view_mode != GridViewMode::Details
                     && !self.items.is_empty()
                     && self.grid_scroll_input_allowed(ctx);
-                if grid_scroll_covered && ctx.input(|input| input.any_touches()) {
-                    // 認識器だけを止めても native の捕捉は残り、覆いを閉じると復活する。
-                    // この一覧が持つ指の捕捉だけを終え、他の widget やマウスは触らない。
-                    let transport = Self::grid_scroll_transport_id(ctx);
-                    let owns = |id| id == Some(transport.with("area")) || id == Some(transport.with(1_usize));
-                    if ctx.memory(|memory| owns(memory.interaction().potential_drag_id)) || owns(ctx.dragged_id()) {
-                        ctx.stop_dragging();
-                    }
-                }
-                // 指やボタンが離れた後も native の速度は残るため、位置の再設定で終える。
-                // 押している間は再設定せず、マウスによるドラッグの扱いを保つ。
-                let stop_native_scroll_inertia = grid_scroll_covered
-                    && ctx.input(|input| !input.any_touches() && !input.pointer.any_down());
                 let grid_scope = self.grid_scroll_scope();
                 let grid_context = self.grid_scroll_context_id();
                 #[cfg(test)]
@@ -25362,7 +25403,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         suppress_primary_pointer,
                         previous_grid_click_pairing,
                         &touch_frame,
-                        stop_native_scroll_inertia,
                     );
                     self.finish_grid_pointer_trace(ctx);
                     return nav;
@@ -25692,9 +25732,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     );
                 }
 
-                if stop_native_scroll_inertia {
-                    resolved.position = egui::scroll_area::ExternalScrollPosition::Set(self.grid_scroll.offset());
-                }
                 if grid_touch_scroll_diagnostic_changed(
                     before_touch, self.grid_scroll.offset(), scroll_state.phase, touch_scroll_phase,
                 ) {
@@ -25733,7 +25770,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .auto_shrink([false, false])
                     .min_scrolled_height(crate::app::GRID_SCROLL_MIN_VIEWPORT_H)
                     .content_margin(egui::Margin::ZERO)
-                    .external_vertical_scroll(resolved.external(self.grid_scroll_scope(), Self::grid_scroll_transport_id(ctx)))
+                    .external_vertical_scroll(self.grid_native_scroll_input(ctx, resolved))
                     .show_viewport(ui, |ui, viewport| {
                         drop_clip = ui.clip_rect();
                         // 実際のビューポート高さも記録する。リサイズ中の scroll extent
@@ -40949,7 +40986,6 @@ mod details_header_right_click_tests {
                             false,
                             GridClickPairingState::default(),
                             &crate::touch_correlation::TouchFrame::default(),
-                            false,
                         );
                         state.header_rect = ctx.graphics(|graphics| {
                             graphics.get(ui.layer_id()).and_then(|paint| {

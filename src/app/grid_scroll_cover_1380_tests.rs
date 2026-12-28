@@ -18,6 +18,8 @@ struct Fixture {
     ctx: egui::Context,
     time: f64,
     cover: Cover,
+    draw_origin_modal: bool,
+    discard_once: bool,
 }
 impl Fixture {
     fn new(details: bool) -> Self {
@@ -45,6 +47,8 @@ impl Fixture {
             ctx,
             time: 0.0,
             cover: Cover::None,
+            draw_origin_modal: false,
+            discard_once: false,
         };
         fixture.draw(vec![]);
         fixture.draw(vec![]);
@@ -70,6 +74,8 @@ impl Fixture {
         };
         self.app.show_vst3_manager = matches!(self.cover, Cover::Vst);
         let cover = self.cover;
+        let draw_origin_modal = self.draw_origin_modal;
+        let discard_once = self.discard_once;
         let app = &mut self.app;
         self.ctx
             .run_pass(
@@ -88,10 +94,16 @@ impl Fixture {
                     } else {
                         egui::Popup::close_id(ctx, egui::Id::unique("scroll_cover_1380_popup"));
                     }
+                    if draw_origin_modal {
+                        app.show_origin_missing_dialog(ctx);
+                    }
                     app.process_scroll(ctx);
                     ctx.root_ui(|ui| {
                         app.render_grid(ui);
                     });
+                    if discard_once && ctx.current_pass_index() == 0 {
+                        ctx.request_discard("scroll_cover_1380 replay test");
+                    }
                 },
             )
             .drop_without_applying_deltas();
@@ -125,6 +137,23 @@ impl Fixture {
             "fixture must expose real background: {geometry:?}"
         );
         egui::pos2(area.center().x, area.bottom() - blank * 0.5)
+    }
+    fn bar_track(&self) -> egui::Pos2 {
+        let response = self
+            .ctx
+            .read_response(App::grid_scroll_transport_id(&self.ctx).with(1_usize))
+            .expect("real native vertical bar");
+        let witness =
+            grid_scroll_render_witness(&self.ctx, self.app.grid_scroll_context_id()).unwrap();
+        let rect = response.interact_rect.intersect(witness.surface_rect);
+        assert!(rect.is_positive());
+        egui::pos2(rect.center().x, rect.top() + rect.height() * 0.2)
+    }
+    fn mouse_coast(&mut self) -> GridScrollRenderWitness {
+        let p = self.point();
+        self.draw(vec![egui::Event::PointerMoved(p), button(p, true)]);
+        self.draw(vec![egui::Event::PointerMoved(p + egui::vec2(0.0, 65.0))]);
+        self.draw(vec![button(p + egui::vec2(0.0, 65.0), false)])
     }
     fn cell_point(&mut self) -> (usize, egui::Pos2) {
         let index = self.app.items.len() - 1;
@@ -266,7 +295,7 @@ fn scroll_cover_1380_swipe_interrupt_retires_same_finger_until_new_contact() {
             let settled = f.move_to(p + egui::vec2(0.0, 83.0));
             if interrupted {
                 assert_eq!(f.fraction(), 0.0);
-                assert_eq!(f.ctx.dragged_id(), None);
+                close(settled.state.velocity().y, 0.0);
             }
             f.cover = Cover::None;
             let after = f.move_to(p + egui::vec2(0.0, 123.0));
@@ -566,6 +595,279 @@ fn scroll_cover_1380_contact_started_covered_cannot_acquire_pinch_after_close() 
                     "uncovered contact must become pinch"
                 );
                 assert!(moved.pinch_owns_scroll);
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_release_and_cover_same_frame_clear_native_velocity_in_both_views() {
+    for details in [false, true] {
+        for second_contact in [false, true] {
+            for covered in [false, true] {
+                let mut f = Fixture::new(details);
+                let p = f.point();
+                let initial = f.app.grid_scroll.offset();
+                f.start(p);
+                let moved = f.move_to(p + egui::vec2(0.0, 65.0));
+                assert!(
+                    (moved.viewport_y - initial).abs() > 1.0,
+                    "same initial swipe must move"
+                );
+                if second_contact {
+                    f.draw(vec![touch(
+                        2,
+                        egui::TouchPhase::Start,
+                        p - egui::vec2(50.0, 0.0),
+                    )]);
+                }
+                if covered {
+                    f.cover = Cover::Origin;
+                }
+                let released = f.end(p + egui::vec2(0.0, 65.0));
+                if covered {
+                    close(released.state.velocity().y, 0.0);
+                }
+                let mut last = released;
+                for _ in 0..4 {
+                    let idle = f.draw(vec![]);
+                    if covered {
+                        close(idle.viewport_y, released.viewport_y);
+                        close(idle.state.velocity().y, 0.0);
+                    }
+                    last = idle;
+                }
+                if !covered && !second_contact {
+                    assert!(
+                        (last.viewport_y - released.viewport_y).abs() > 0.6
+                            || released.state.velocity().y.abs() > 1.0,
+                        "uncovered release must coast or glide details={details}"
+                    );
+                }
+                f.cover = Cover::None;
+                let closed = f.draw(vec![]);
+                if covered {
+                    close(closed.viewport_y, released.viewport_y);
+                    close(closed.state.velocity().y, 0.0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_bar_track_touch_stays_frozen_across_uncover_but_mouse_still_drags() {
+    for details in [false, true] {
+        for is_touch in [false, true] {
+            let mut f = Fixture::new(details);
+            let p = f.bar_track();
+            let initial = f.draw(vec![]).viewport_y;
+            f.cover = Cover::Origin;
+            let down = if is_touch {
+                f.start(p);
+                f.draw(vec![])
+            } else {
+                f.draw(vec![egui::Event::PointerMoved(p), button(p, true)])
+            };
+            if is_touch {
+                close(down.viewport_y, initial);
+                close(down.state.velocity().y, 0.0);
+            }
+            f.cover = Cover::None;
+            let moved = if is_touch {
+                f.move_to(p + egui::vec2(0.0, 80.0))
+            } else {
+                f.draw(vec![egui::Event::PointerMoved(p + egui::vec2(0.0, 80.0))])
+            };
+            let end = if is_touch {
+                f.end(p + egui::vec2(0.0, 80.0))
+            } else {
+                f.draw(vec![button(p + egui::vec2(0.0, 80.0), false)])
+            };
+            if is_touch {
+                close(moved.viewport_y, initial);
+                close(end.viewport_y, initial);
+                close(end.state.velocity().y, 0.0);
+                for _ in 0..3 {
+                    close(f.draw(vec![]).viewport_y, initial);
+                }
+            } else {
+                assert!(
+                    (end.viewport_y - initial).abs() > 1.0,
+                    "mouse track/drag must keep working details={details}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_mouse_release_coast_matches_with_and_without_cover() {
+    for details in [false, true] {
+        let mut traces = Vec::new();
+        for covered in [false, true] {
+            let mut f = Fixture::new(details);
+            if covered {
+                f.cover = Cover::Origin;
+            }
+            let ended = f.mouse_coast();
+            let mut trace = vec![(ended.viewport_y, ended.state.velocity().y)];
+            for _ in 0..4 {
+                let idle = f.draw(vec![]);
+                trace.push((idle.viewport_y, idle.state.velocity().y));
+            }
+            assert!(
+                trace.iter().any(|(_, velocity)| velocity.abs() > 1.0),
+                "real mouse release inertia required details={details}"
+            );
+            traces.push(trace);
+        }
+        for (a, b) in traces[0].iter().zip(&traces[1]) {
+            close(a.0, b.0);
+            close(a.1, b.1);
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_menu_closing_mouse_press_can_capture_bar_in_same_frame() {
+    for details in [false, true] {
+        for had_menu in [false, true] {
+            let mut f = Fixture::new(details);
+            if had_menu {
+                f.cover = Cover::Popup;
+                f.draw(vec![]);
+            }
+            let p = f.bar_track();
+            let initial = f.app.grid_scroll.offset();
+            f.cover = Cover::None;
+            f.draw(vec![egui::Event::PointerMoved(p), button(p, true)]);
+            let moved = f.draw(vec![egui::Event::PointerMoved(p + egui::vec2(0.0, 60.0))]);
+            assert!(
+                (moved.viewport_y - initial).abs() > 1.0,
+                "closing menu mouse press retains capture details={details} menu={had_menu}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_details_header_right_click_stops_coast_before_body_in_same_frame() {
+    for open_header in [false, true] {
+        let mut f = Fixture::new(true);
+        // Native details inertia must originate from touch, not mouse.
+        let p = f.point();
+        f.start(p);
+        f.move_to(p + egui::vec2(0.0, 65.0));
+        let released = f.end(p + egui::vec2(0.0, 65.0));
+        assert!(released.state.velocity().y.abs() > 1.0);
+        let y = f.app.grid_scroll.offset();
+        let header = egui::pos2(
+            released.inner_rect.left() + 100.0,
+            released.inner_rect.top() - 10.0,
+        );
+        let mut events = vec![egui::Event::PointerMoved(header)];
+        if open_header {
+            for pressed in [true, false] {
+                events.push(egui::Event::PointerButton {
+                    pos: header,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        let frame = f.draw(events);
+        if open_header {
+            assert!(
+                App::details_column_context_menu_is_open(&f.ctx),
+                "actual header context menu must open"
+            );
+            close(frame.viewport_y, y);
+            close(frame.state.velocity().y, 0.0);
+            close(f.draw(vec![]).viewport_y, frame.viewport_y);
+        } else {
+            assert!(
+                frame.state.velocity().y.abs() > 1.0,
+                "uncovered coast control"
+            );
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_real_origin_modal_stops_outside_swipe_and_replays_consistently() {
+    for details in [false, true] {
+        for covered in [false, true] {
+            let mut f = Fixture::new(details);
+            if covered {
+                f.cover = Cover::Origin;
+                f.draw_origin_modal = true;
+            }
+            f.draw(vec![]);
+            f.draw(vec![]);
+            let mut p = f.point();
+            p.x = 5.0;
+            if covered {
+                let modal = f
+                    .ctx
+                    .memory(|memory| memory.area_rect(egui::Id::unique("origin_missing")))
+                    .expect("real origin modal rendered");
+                assert!(
+                    !modal.contains(p),
+                    "swipe point must be outside dialog: {p:?} vs {modal:?}"
+                );
+            }
+            let initial = f.app.grid_scroll.offset();
+            f.discard_once = true;
+            f.start(p);
+            let moved = f.move_to(p + egui::vec2(0.0, 60.0));
+            if covered {
+                close(moved.viewport_y, initial);
+                close(moved.state.velocity().y, 0.0);
+            } else {
+                assert!(
+                    (moved.viewport_y - initial).abs() > 1.0,
+                    "uncovered same swipe moves"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_mouse_coast_survives_cover_appearing_after_release() {
+    for details in [false, true] {
+        for cover in [Cover::Origin, Cover::Menu] {
+            let mut traces = Vec::new();
+            for appear in [false, true] {
+                let mut f = Fixture::new(details);
+                let released = f.mouse_coast();
+                assert!(
+                    released.state.velocity().y.abs() > 1.0,
+                    "real native mouse inertia required"
+                );
+                let before_cover = f.draw(vec![]);
+                assert!(
+                    before_cover.state.velocity().y.abs() > 1.0,
+                    "cover must appear during coast"
+                );
+                let mut trace = vec![
+                    (released.viewport_y, released.state.velocity().y),
+                    (before_cover.viewport_y, before_cover.state.velocity().y),
+                ];
+                if appear {
+                    f.cover = cover;
+                }
+                for _ in 0..6 {
+                    let frame = f.draw(vec![]);
+                    trace.push((frame.viewport_y, frame.state.velocity().y));
+                }
+                traces.push(trace);
+            }
+            for (plain, covered) in traces[0].iter().zip(&traces[1]) {
+                close(plain.0, covered.0);
+                close(plain.1, covered.1);
             }
         }
     }
