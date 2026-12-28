@@ -30782,26 +30782,35 @@ mod tests {
         }
     }
 
+    /// `Available` is the control: the same click must open the menu there too, and the disabled
+    /// button must still see the pointer, so a click that missed cannot pass as "stays closed".
     #[test]
     fn sparse_1291_film_button_opens_menu_unless_duration_is_unknown() {
         use crate::video::seek_strip::{
             SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
         };
-        for duration in [0.0, 600.0] {
-            let mut overlay = toast_1039_cpu_overlay(1.0);
-            overlay.bottom_lock = BottomBarLock::BarOnly;
-            overlay.video_duration_secs = duration;
-            overlay.seek_strip_material_availability.availability =
-                A::Unavailable(R::KeyframesTooSparse);
-            for _ in 0..2 {
-                toast_1039_cpu_draw(&mut overlay);
-            }
-            let button = overlay
+        let film_button = |overlay: &NativeEguiOverlayState| {
+            overlay
                 .egui_ctx
                 .read_response(egui::Id::unique("native_video_seek_strip_selector"))
                 .expect("film button")
-                .rect
-                .center();
+        };
+        for (duration, availability) in [
+            (0.0, A::Unavailable(R::KeyframesTooSparse)),
+            (600.0, A::Available),
+            (600.0, A::Unavailable(R::KeyframesTooSparse)),
+        ] {
+            let mut overlay = toast_1039_cpu_overlay(1.0);
+            overlay.bottom_lock = BottomBarLock::BarOnly;
+            overlay.video_duration_secs = duration;
+            overlay.seek_strip_material_availability.availability = availability;
+            // The HUD area is laid out with a guessed height the first time it is shown, so the
+            // button only reaches its real place on a later draw.
+            for _ in 0..4 {
+                toast_1039_cpu_draw(&mut overlay);
+            }
+            let rect = film_button(&overlay).rect;
+            let button = rect.center();
             overlay.pointer_pos = Some(button);
             for pressed in [true, false] {
                 overlay
@@ -30814,8 +30823,20 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 });
                 toast_1039_cpu_draw(&mut overlay);
+                let response = film_button(&overlay);
+                assert_eq!(response.rect, rect, "the button moved under the pointer");
+                if pressed {
+                    assert!(
+                        response.contains_pointer(),
+                        "the press missed the button: {duration} {availability:?}"
+                    );
+                }
             }
-            assert_eq!(overlay.seek_strip_menu_open, duration > 0.0);
+            assert_eq!(
+                overlay.seek_strip_menu_open,
+                duration > 0.0,
+                "{duration} {availability:?}"
+            );
             assert_eq!(
                 overlay.last_drawn_seek_strip_menu_rect.is_some(),
                 duration > 0.0

@@ -23624,6 +23624,32 @@ mod native_video_key_observation_tests {
         }
     }
 
+    /// The whole view makes its own axis Ready before the worker answers, so a verdict taken only
+    /// while the session is Resolving is never seen and the cells keep loading forever.
+    #[test]
+    fn sparse_1291_whole_scene_view_closes_with_one_notice() {
+        use crate::settings::VideoSeekStripMode::Thumbnails;
+        use crate::video::seek_strip::StripAxisUnavailableReason as R;
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        let (mut app, probe) = sparse_1291_fixture(
+            Thumbnails,
+            SeekStripSpan::Whole,
+            Axis::Unavailable(R::KeyframesTooSparse),
+        );
+        let original = app.video_seek_strip_view();
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            app.sync_native_video_seek_strip(&ctx, 0);
+        }
+        assert!(matches!(
+            app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Closed
+        ));
+        assert_eq!(app.video_seek_strip_view(), original);
+        assert_eq!(probe.drain_toasts().len(), 1);
+    }
+
     #[test]
     fn sparse_1291_thumbnail_closes_once_then_waveform_opens_and_rejects_thumbnail_inputs() {
         use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
@@ -23652,6 +23678,16 @@ mod native_video_key_observation_tests {
             app.sync_native_video_seek_strip(&ctx, 0);
             assert!(probe.drain_toasts().is_empty());
             assert!(app.apply_video_seek_strip_action(0, KeyAction::VideoSeekStripWaveform));
+            // The path does not exist, so a real worker falls back to a time grid and would
+            // report the scenes as available. A sparse file always resolves to Unavailable.
+            let VideoSeekStripRuntime::Open(session) = &mut app.video_seek_strip_runtime else {
+                panic!("not open");
+            };
+            session.thumbnail_worker = Some(
+                crate::video::seek_strip_thumbs::SeekStripThumbnailWorker::with_axis_for_sparse_1291_test(
+                    Axis::Unavailable(R::KeyframesTooSparse),
+                ),
+            );
             let waveform = app.video_seek_strip_view();
             let id = match &app.video_seek_strip_runtime {
                 VideoSeekStripRuntime::Open(session) => session.session_id,
