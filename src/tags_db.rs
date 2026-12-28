@@ -22,6 +22,8 @@ use std::sync::{Mutex, OnceLock};
 use rusqlite::{Connection, OptionalExtension, params, types::Value};
 use unicode_normalization::UnicodeNormalization;
 
+const TAGS_DB_BACKUP_GENERATIONS: usize = 2;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ItemTag {
     pub tag: String,
@@ -406,6 +408,7 @@ impl TagsDb {
         crate::db_backup::rotate_generation_backups(
             data_dir,
             "tags.db",
+            TAGS_DB_BACKUP_GENERATIONS,
             &|msg| crate::logger::log(format!("tags_db: {msg}")),
             &|tmp| self.backup_to(tmp).map_err(|e| e.to_string()),
         )
@@ -1330,6 +1333,11 @@ fn pin_backup_snapshot(path: &Path) -> Result<Connection, rusqlite::Error> {
     Ok(conn)
 }
 
+fn backup_is_recent(modified: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(modified)
+        .is_ok_and(|age| age <= std::time::Duration::from_secs(24 * 60 * 60))
+}
+
 fn start_backup_once_for_path(path: &Path) {
     if path.as_os_str().is_empty() || path.parent().is_none() {
         return;
@@ -1357,6 +1365,16 @@ fn start_backup_once_for_path(path: &Path) {
         if let Some(after_claim) = hooks.after_claim {
             after_claim();
         }
+        if std::fs::metadata(path.with_file_name("tags.db.bak1"))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|modified| backup_is_recent(modified, std::time::SystemTime::now()))
+        {
+            crate::logger::log(format!(
+                "tags_db: recent backup; skipping backup rotation path={}",
+                path.display()
+            ));
+            return "recent";
+        }
         #[cfg(test)]
         let pinned = if hooks.fail_pin {
             Err(rusqlite::Error::InvalidQuery)
@@ -1371,6 +1389,7 @@ fn start_backup_once_for_path(path: &Path) {
                 source,
                 path.to_path_buf(),
                 "tags.db",
+                TAGS_DB_BACKUP_GENERATIONS,
                 move || {
                     if let Ok(mut paths) = backup_registry().paths.lock() {
                         paths.insert(finished_path, BackupState::Done);
