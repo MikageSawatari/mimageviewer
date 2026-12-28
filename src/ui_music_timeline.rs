@@ -60,10 +60,10 @@ const TRANSIENT_ACCENT_MIN: f32 = 0.42;
 
 // Overlay appearance only: never part of the raster or its cache key.
 const MARKER_STYLE: TimelineMarkerStyle = TimelineMarkerStyle {
-    width: 8.0,
-    height: 6.0,
+    width: 11.0,
+    height: 8.0,
     line_width: 1.0,
-    line_alpha: 90,
+    line_alpha: 160,
     outline: egui::Color32::from_rgb(25, 28, 32),
     outline_width: 1.0,
     merge_distance: 1.5,
