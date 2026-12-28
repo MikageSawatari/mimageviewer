@@ -164,7 +164,7 @@ pub(crate) fn change_group(
 fn watch_in_group(places: &Places, watch: &Place, group: &ChangeGroup) -> bool {
     places.targets.iter().any(|t| {
         group.contains(&t.favorite_id)
-            && (t.wants_list || t.wants_similar_watch)
+            && t.is_active()
             && contains(&watch.root, &root_key(&t.path))
             && !watch
                 .excluded_roots
@@ -191,7 +191,7 @@ fn watch_plan(
     let ids = places
         .targets
         .iter()
-        .filter(|t| (t.wants_list || t.wants_similar_watch) && belongs(&root_key(&t.path)))
+        .filter(|t| t.is_active() && belongs(&root_key(&t.path)))
         .map(|t| t.favorite_id)
         .collect();
     let lists = places
@@ -986,7 +986,7 @@ pub(crate) fn clear_group_marks(
     let indexed_roots: HashSet<_> = [old, next]
         .into_iter()
         .flat_map(|places| places.targets.iter())
-        .filter(|target| group.contains(&target.favorite_id))
+        .filter(|target| target.is_active() && group.contains(&target.favorite_id))
         .map(|target| root_key(&target.path))
         .collect();
     for root in indexed_roots {

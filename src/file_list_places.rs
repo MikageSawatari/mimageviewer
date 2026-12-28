@@ -12,6 +12,12 @@ pub(crate) struct ListTarget {
     pub wants_similar_watch: bool,
 }
 
+impl ListTarget {
+    pub(crate) fn is_active(&self) -> bool {
+        self.wants_list || self.wants_similar_watch
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
     pub path: PathBuf,
@@ -115,14 +121,11 @@ pub(crate) fn plan_places(
     let watch_roots = targets
         .iter()
         .filter(active)
-        .filter(|t| t.wants_list || t.wants_similar_watch)
+        .filter(|t| t.is_active())
         .map(|t| root_key(&t.path))
         .collect();
     let mut originals = BTreeMap::new();
-    let mut ordered = targets
-        .iter()
-        .filter(|t| t.wants_list || t.wants_similar_watch)
-        .collect::<Vec<_>>();
+    let mut ordered = targets.iter().filter(|t| t.is_active()).collect::<Vec<_>>();
     ordered.sort_by_key(|t| t.favorite_id);
     for target in ordered {
         originals

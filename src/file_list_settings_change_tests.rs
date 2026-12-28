@@ -1024,3 +1024,84 @@ fn settings_interrupted_startup_migration_invalidates_only_changed_legacy_scan_m
         settings_closed(next_data, restarted);
     }
 }
+
+#[test]
+fn settings_disabled_alias_before_migration_preserves_unchanged_place_marker() {
+    let t = tempfile::tempdir().unwrap();
+    let mut a = favorite(841, t.path().join("a"), true);
+    let b = favorite(842, t.path().join("b"), true);
+    let retired = a.path.clone();
+    let a_image = retired.join("a.png");
+    let b_image = b.path.join("b.png");
+    for image in [&a_image, &b_image] {
+        reconfiguration_png(image);
+    }
+    let data = stores(t.path());
+    let extensions = indexer_supervisor::fts_scan_extensions();
+    for (favorite, image) in [(&a, &a_image), (&b, &b_image)] {
+        let key = root_key(image);
+        data.meta
+            .upsert_meta_ok(
+                &key,
+                favorite.id,
+                &favorite.path,
+                crate::fts_index::IndexKind::Image,
+                1,
+                1,
+            )
+            .unwrap();
+        seed_documents(&data, [(key, favorite.id)]);
+        let fingerprint =
+            indexer_supervisor::fts_scan_fingerprint(&favorite.path, favorite.id, &[], &extensions);
+        data.meta
+            .mark_scanned_once(&root_key(&favorite.path), &fingerprint)
+            .unwrap();
+    }
+    let (entered, at_snapshot) = crossbeam_channel::bounded(1);
+    let (release, resume) = crossbeam_channel::bounded(0);
+    let hook = Arc::new(move |_: &Configuration, phase: &'static str| {
+        if phase == "snapshot" {
+            entered.send(()).unwrap();
+            resume.recv().unwrap();
+        }
+    });
+    let mut original = Configuration::new(&[a.clone(), b.clone()], vec![]);
+    original.skip_offline_change_scan = true;
+    let runtime = Runtime::start_inner(data.clone(), original, Some(hook)).unwrap();
+    at_snapshot.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(!t.path().join("file_list.db").exists());
+    a.path = b.path.clone();
+    a.auto_index_metadata = false;
+    let mut saved = Configuration::new(&[a, b.clone()], vec![]);
+    saved.skip_offline_change_scan = true;
+    runtime.submit(saved.clone());
+    runtime.signal_shutdown();
+    release.send(()).unwrap();
+    settings_closed(data, runtime);
+
+    let reads = ReconfigurationReads::new(t.path());
+    let next_data = stores(t.path());
+    assert!(
+        next_data
+            .meta
+            .scanned_once(&root_key(&retired))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        next_data
+            .meta
+            .scanned_once(&root_key(&b.path))
+            .unwrap()
+            .is_some()
+    );
+    let restarted = Runtime::start(next_data.clone(), saved).unwrap();
+    reconfiguration_complete(&restarted, t.path(), &[&b.path]);
+    assert!(reads.take().is_empty());
+    assert!(list_mark(t.path(), &b.path).is_some());
+    assert!(list_mark(t.path(), &retired).is_none());
+    assert!(reconfiguration_list_has(t.path(), &b_image));
+    assert!(!reconfiguration_list_has(t.path(), &a_image));
+    assert!(has_doc(&next_data, &root_key(&b_image)));
+    settings_closed(next_data, restarted);
+}
