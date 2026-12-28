@@ -1189,7 +1189,7 @@ fn folder1246_book_manager_shared_drive_keeps_existing_replacement_rules_and_par
             crate::book_composition::store::replace_row_in(
                 &comps,
                 "book_compositions",
-                &crate::path_key::normalize(&f.root.join(name)),
+                &crate::path_key::normalize_keep_drive(&f.root.join(name)),
                 &crate::book_composition::PageDomain::ImageFolder,
                 &value,
             )
@@ -1254,7 +1254,9 @@ fn folder1246_book_manager_shared_drive_keeps_existing_replacement_rules_and_par
         let json: String = comps
             .query_row(
                 "SELECT composition_json FROM book_compositions WHERE book_key=?1",
-                [crate::path_key::normalize(&f.root.join("target"))],
+                [crate::path_key::normalize_keep_drive(
+                    &f.root.join("target"),
+                )],
                 |r| r.get(0),
             )
             .unwrap();

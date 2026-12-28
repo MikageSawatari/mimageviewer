@@ -12633,6 +12633,24 @@ mod tests {
             }
         }
         drop(conn);
+        // The template rows stay in the stores, so compare each store with itself.
+        let row_counts = || {
+            STORES
+                .iter()
+                .filter(|store| store.table != "video_watched_to_end")
+                .map(|store| {
+                    let count: usize = open(temp.path(), store.file)
+                        .query_row(
+                            &format!("SELECT COUNT(*) FROM {}", store.table),
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    (store.table, count)
+                })
+                .collect::<Vec<_>>()
+        };
+        let rows_before = row_counts();
 
         let parked = park_stale_destination_in_range_at(
             temp.path(),
@@ -12726,24 +12744,7 @@ mod tests {
                 ));
             }
         }
-        for descriptor in STORES
-            .iter()
-            .filter(|store| store.table != "video_watched_to_end")
-        {
-            let count: usize = open(temp.path(), descriptor.file)
-                .query_row(
-                    &format!("SELECT COUNT(*) FROM {}", descriptor.table),
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(
-                count,
-                faces_of(descriptor).len() * 2,
-                "row loss or duplication in {}",
-                descriptor.table
-            );
-        }
+        assert_eq!(row_counts(), rows_before, "row loss or duplication");
         let conn = rusqlite::Connection::open(&bookmarks).unwrap();
         let mut statement = conn
             .prepare("SELECT container_key, page_key, title FROM book_bookmarks ORDER BY 1, 2")

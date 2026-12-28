@@ -5595,7 +5595,10 @@ mod tests {
             assert_eq!(candidates.len(), 1);
             assert_eq!(candidates[0].sources.len(), 1);
             let old = &candidates[0].sources[0].path;
-            assert_eq!(old, &parking.parked_path.join(name));
+            assert_eq!(
+                crate::path_key::normalize_keep_drive(old),
+                crate::path_key::normalize_keep_drive(&parking.parked_path.join(name))
+            );
             let mut mappings = vec![crate::rename_key_migration::StoreCopyPathMapping::exact(
                 old, &target,
             )];

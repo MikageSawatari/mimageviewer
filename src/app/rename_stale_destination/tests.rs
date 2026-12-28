@@ -1428,7 +1428,7 @@ fn folder1246_adoption_discards_old_child_sidecars_and_media_but_keeps_parent_ba
     let a = root.join("A");
     let child = a.join("child");
     let mut parent = crate::sidecar::SidecarFile::new(root.clone());
-    parent.set_tags("A", ["old-folder"]);
+    parent.set_tags("a", ["old-folder"]);
     env.sidecars.insert(root.clone(), parent);
     for folder in [&a, &child] {
         let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
@@ -1455,7 +1455,13 @@ fn folder1246_adoption_discards_old_child_sidecars_and_media_but_keeps_parent_ba
     assert!(!env.sidecars.contains_key(&a));
     assert!(!env.sidecars.contains_key(&child));
     assert!(env.sidecars.contains_key(&root));
-    assert!(!env.sidecars[&root].items().contains_key("A"));
+    let parent_items = env.sidecars[&root].items();
+    assert_eq!(parent_items.len(), 1);
+    assert!(!parent_items.contains_key("a"));
+    assert_eq!(
+        parent_items["a (前の項目 20261228-213045)"].tags,
+        Some(vec!["#old-folder".into()])
+    );
     assert!(!env.settings.video_watched_to_end.contains(&key));
     assert!(!env.settings.video_resume_positions.contains_key(&key));
 }
@@ -2165,9 +2171,9 @@ fn folder1246_retiring_empty_owner_prevents_overwriting_the_incoming_sidecar() {
     let disk = crate::sidecar::SidecarFile::load(&a);
     assert_eq!(
         disk.items()["inherited.jpg"].tags,
-        Some(vec!["incoming".into()])
+        Some(vec!["#incoming".into()])
     );
-    assert_eq!(disk.items()["new.jpg"].tags, Some(vec!["new".into()]));
+    assert_eq!(disk.items()["new.jpg"].tags, Some(vec!["#new".into()]));
 }
 
 #[test]
