@@ -127,15 +127,33 @@ fn firm(lead: u8) -> bool {
     )
 }
 
+/// Two western characters can form one UTF-8 character by chance: `É®` is U+026E and
+/// `Â’` is U+0092. The results are C1 controls or sit in U+0180..U+036F, so a character
+/// there is never evidence of UTF-8.
+fn chance_utf8(c: char) -> bool {
+    matches!(c, '\u{80}'..='\u{9f}' | '\u{180}'..='\u{36f}')
+}
+
+/// Bytes that were UTF-8 before a tool marked them Latin-1.
 fn restored_utf8(bytes: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let mut count = 0;
-    let mut accepted = false;
+    let (mut count, mut latin, mut wide, mut chance) = (0, false, false, false);
     for c in text.chars().filter(|&c| c >= '\u{80}') {
         count += 1;
-        accepted |= c >= '\u{800}' || c <= '\u{17f}';
+        latin |= c <= '\u{17f}';
+        wide |= c >= '\u{800}';
+        chance |= chance_utf8(c);
     }
-    (count > 0 && (accepted || count >= 2)).then_some(text)
+    (wide || (!chance && (latin || count >= 2))).then_some(text)
+}
+
+/// `“l’é`: an opening quote, one letter, an apostrophe and an accented letter are two
+/// valid CP932 characters (`徒逓`), but western titles use them. Never evidence.
+fn quoted_elision(run: &[(u8, u8)]) -> bool {
+    matches!(
+        run,
+        [(0x84 | 0x91 | 0x93, letter), (0x92, 0x9c | 0xc0..=0xff)] if letter.is_ascii_alphabetic()
+    )
 }
 
 /// Only mistagged values can supply evidence or receive sibling repair.
@@ -155,35 +173,45 @@ fn mismatch_bytes(bytes: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
     }
 }
 
+/// Weaker reading for a value whose file is already known to hold CP932 tags. A
+/// correct western value can sit in the same file, so runs that look western reject it.
 fn cp932_sibling_reading(bytes: &[u8]) -> Option<String> {
-    let (mut count, mut c1, mut solid) = (0, 0, false);
-    let (mut left_letter, mut previous_letter, mut half, mut rejected) =
-        (false, false, false, false);
-    let reject = |count, c1, solid: bool, left, right, half| {
-        count > 0 && ((!solid && c1 < 2 && (left || right)) || (count == 1 && half))
-    };
-    let text = scan_cp932(bytes, |lead, _, size, _| {
+    // Runs of non-ASCII characters as (lead, trail); a half-width kana has trail 0.
+    let (mut run, mut any, mut rejected) = (Vec::new(), false, false);
+    let (mut left_letter, mut previous_letter) = (false, false);
+    let text = scan_cp932(bytes, |lead, trail, _, _| {
         if lead < 0x80 {
             let letter = lead.is_ascii_alphabetic();
-            rejected |= reject(count, c1, solid, left_letter, letter, half);
-            count = 0;
-            c1 = 0;
-            solid = false;
+            rejected |= western_run(&run, left_letter, letter);
+            run.clear();
             previous_letter = letter;
         } else {
-            if count == 0 {
+            if run.is_empty() {
                 left_letter = previous_letter;
             }
-            count += 1;
-            half = size == 1;
-            if size == 2 && (0x81..=0x9f).contains(&lead) {
-                c1 += 1;
-                solid |= lead == 0x81 || firm(lead);
-            }
+            any = true;
+            run.push((lead, trail));
         }
     })?;
-    rejected |= reject(count, c1, solid, left_letter, false, half);
-    (!rejected).then_some(text)
+    rejected |= western_run(&run, left_letter, false);
+    // An ASCII value with only a cut lead at the end is a western title ending in `é`.
+    (any && !rejected).then_some(text)
+}
+
+fn western_run(run: &[(u8, u8)], left_letter: bool, right_letter: bool) -> bool {
+    if run.is_empty() {
+        return false;
+    }
+    let c1 = |lead: u8| (0x81..=0x9f).contains(&lead);
+    let c1_count = run.iter().filter(|&&(lead, _)| c1(lead)).count();
+    let solid = run.iter().any(|&(lead, _)| lead == 0x81 || firm(lead));
+    // `Bénabar`, `Don’t`
+    (!solid && c1_count < 2 && (left_letter || right_letter))
+        // `À la`, `©®`. Three or more (`ÀÉÈ`) still read as half-width kana such as `ｻｸﾗ`
+        || (run.len() < 3 && run.iter().all(|&(_, trail)| trail == 0))
+        // `ça va`, `är`: the letter after the accent was read as a trail byte
+        || (c1_count == 0 && run.iter().any(|&(_, trail)| trail.is_ascii_alphabetic()))
+        || quoted_elision(run)
 }
 
 fn scan_cp932(bytes: &[u8], mut visit: impl FnMut(u8, u8, usize, &str)) -> Option<String> {
@@ -237,48 +265,42 @@ fn cp932_reading(bytes: &[u8]) -> Option<String> {
             | (Some(0x82), Some(0x91))
             | (Some(0x8b), Some(0x9b))
     );
-    let mut run = 0;
-    let (mut run_firm, mut run_high, mut single_allowed) = (false, false, false);
+    let mut run = Vec::new();
+    let mut single_allowed = false;
     let (mut evidence, mut single_evidence, mut letters) = (false, false, false);
     // Flush each C1 run once. Singleton evidence is applied after the entire text
     // has been scanned, because a later ASCII letter disqualifies it.
     let flush =
-        |run, run_firm, run_high, single_allowed, evidence: &mut bool, single: &mut bool| {
-            if run >= 2 && (run_firm || (run_high && !wrapped)) {
+        |run: &mut Vec<(u8, u8)>, single_allowed, evidence: &mut bool, single: &mut bool| {
+            let run_firm = run.iter().any(|&(lead, _)| firm(lead));
+            let run_high = run.iter().any(|&(_, trail)| trail >= 0x80);
+            if run.len() >= 2 && (run_firm || (run_high && !wrapped)) && !quoted_elision(run) {
                 *evidence = true;
             }
-            if run == 1 && (run_firm || run_high) && single_allowed && !wrapped {
+            if run.len() == 1 && (run_firm || run_high) && single_allowed && !wrapped {
                 *single = true;
             }
+            run.clear();
         };
     let text = scan_cp932(bytes, |lead, trail, size, decoded| {
         letters |= decoded.chars().any(|c| c.is_ascii_alphabetic());
         if size == 2 && (0x81..=0x9f).contains(&lead) {
-            run += 1;
-            run_firm |= firm(lead);
-            run_high |= trail >= 0x80;
+            run.push((lead, trail));
             single_allowed =
                 lead != 0x92 && trail != 0x85 && !((0x91..=0x94).contains(&lead) && trail <= 0x9f);
             evidence |=
                 lead == 0x81 || (matches!(lead, 0x8d | 0x8f | 0x90 | 0x9d) && trail >= 0x80);
         } else {
             flush(
-                run,
-                run_firm,
-                run_high,
+                &mut run,
                 single_allowed,
                 &mut evidence,
                 &mut single_evidence,
             );
-            run = 0;
-            run_firm = false;
-            run_high = false;
         }
     })?;
     flush(
-        run,
-        run_firm,
-        run_high,
+        &mut run,
         single_allowed,
         &mut evidence,
         &mut single_evidence,
@@ -304,7 +326,7 @@ fn decode_with_file(bytes: &[u8], cp932: bool) -> String {
             .or_else(|| cp932.then(|| cp932_sibling_reading(&original)).flatten())
             .unwrap_or_else(|| text.to_owned());
     }
-    let (mostly, any_multibyte, end) = utf8_stats(bytes);
+    let (mostly, probably, end) = utf8_stats(bytes);
     if mostly {
         return String::from_utf8_lossy(&bytes[..end]).into_owned();
     }
@@ -316,7 +338,7 @@ fn decode_with_file(bytes: &[u8], cp932: bool) -> String {
             return text;
         }
     }
-    if any_multibyte {
+    if probably {
         return String::from_utf8_lossy(&bytes[..end]).into_owned();
     }
     WINDOWS_1252
@@ -329,10 +351,12 @@ fn decode_with_file(bytes: &[u8], cp932: bool) -> String {
 #[path = "media_tag_text_tests.rs"]
 pub(crate) mod tests;
 
+/// How far an invalid value is still UTF-8: clearly (checked before CP932), probably
+/// (checked after it), and the end without a cut last character.
 fn utf8_stats(bytes: &[u8]) -> (bool, bool, usize) {
     // Walk disjoint valid UTF-8 prefixes and invalid spans, never rescanning the
     // remaining suffix byte by byte. This is linear even for long descriptions.
-    let (mut offset, mut long_bytes, mut any_multibyte, mut end) = (0, 0, false, bytes.len());
+    let (mut offset, mut long_bytes, mut valid_bytes, mut end) = (0, 0, 0, bytes.len());
     let high_bytes = bytes.iter().filter(|&&b| b >= 0x80).count();
     while offset < bytes.len() {
         let (valid_len, error) = match std::str::from_utf8(&bytes[offset..]) {
@@ -344,7 +368,9 @@ fn utf8_stats(bytes: &[u8]) -> (bool, bool, usize) {
             .unwrap()
             .chars()
         {
-            any_multibyte |= c.len_utf8() >= 2;
+            if c.len_utf8() >= 2 && !chance_utf8(c) {
+                valid_bytes += c.len_utf8();
+            }
             if c.len_utf8() >= 3 {
                 long_bytes += c.len_utf8();
             }
@@ -361,5 +387,10 @@ fn utf8_stats(bytes: &[u8]) -> (bool, bool, usize) {
             None => break,
         }
     }
-    (long_bytes > high_bytes / 2, any_multibyte, end)
+    // One character can be chance (`上下` in CP932 holds one), so clearly needs two.
+    (
+        long_bytes >= 6 && long_bytes > high_bytes / 2,
+        valid_bytes > high_bytes / 2,
+        end,
+    )
 }

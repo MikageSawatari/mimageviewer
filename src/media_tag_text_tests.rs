@@ -368,11 +368,27 @@ fn tag_text_1370_restore_utf8_latin1() {
     for text in ["夜空のテスト", "Beyoncé", "Leoš", "Dvořák"] {
         assert_eq!(decode_tag_text(latin1(text.as_bytes()).as_bytes()), text);
     }
-    for text in ["BEYONCÉ’S", "CAFÉ®", "CAFÉ…", "OLÉ™"] {
+    for text in ["Привет", "Σπίτι", "à la carte"] {
+        assert_eq!(decode_tag_text(latin1(text.as_bytes()).as_bytes()), text);
+    }
+    for text in [
+        "BEYONCÉ’S",
+        "CAFÉ®",
+        "CAFÉ…",
+        "OLÉ™",
+        "CAFÉ® & OLÉ®",
+        "BEYONCÉ’S & OLÉ’S",
+        "LIBERTÉ\u{a0}! FIERTÉ\u{a0}!",
+        "SÂ’S",
+    ] {
         let bytes = WINDOWS_1252.encode(text).0.into_owned();
         let mapped = latin1(&bytes);
         assert_eq!(decode_tag_text(mapped.as_bytes()), mapped);
-        assert_eq!(decode_tag_text(&bytes), text);
+        // Without a Latin-1 marker these bytes are valid UTF-8 and stay as they were.
+        assert_eq!(
+            decode_tag_text(&bytes),
+            std::str::from_utf8(&bytes).unwrap()
+        );
     }
 }
 
@@ -414,6 +430,15 @@ fn tag_text_1370_sibling_japanese_and_western() {
             "Café Don’t",
             "À la claire fontaine",
             "© 1999",
+            "©® 1999",
+            "ça va",
+            "Comme ça",
+            "Det är bra",
+            "às 10h",
+            "“l’été” (Live)",
+            // 28 and 30 characters: the last one must not be taken for a cut CP932 lead.
+            "A twenty-eight letter   Café",
+            "One hundred and one title Café",
         ] {
             let bytes = WINDOWS_1252.encode(text).0.into_owned();
             let value = encode(bytes);
@@ -451,11 +476,12 @@ fn tag_text_1370_evidence_requires_mistagged_japanese() {
             latin1("夜空のテスト".as_bytes()).into_bytes(),
         ] {
             let title = encode("猫");
-            let expected = decode_tag_text(&title);
+            // 猫 is 94 4C: kept as Latin-1 characters, or read as windows-1252.
+            let expected = if mapped { "\u{94}L" } else { "”L" };
             let dict = dictionary(&[("title", title), ("artist", artist)]);
             let file = FileTagText::from_dictionary(&dict);
             assert!(!file.cp932);
-            assert_eq!(file.dict(&dict).get("title"), Some(expected));
+            assert_eq!(file.dict(&dict).get("title").as_deref(), Some(expected));
         }
     }
     let dict = dictionary(&[
@@ -520,6 +546,7 @@ fn tag_text_1370_chapter_or_stream_evidence_reaches_container() {
 #[test]
 fn tag_text_1370_japanese_raw_and_latin1() {
     for text in [
+        "上下",
         "夜空のテスト",
         "歌手名",
         "アルバム①",
@@ -554,6 +581,14 @@ fn tag_text_1370_japanese_raw_and_latin1() {
 #[test]
 fn tag_text_1370_western_raw_and_latin1() {
     for text in [
+        "“l’été” (Live)",
+        "1. “l’été”",
+        " “l’été” ",
+        "‘l’été’ (Live)",
+        "“l’œuvre d’été” (Live)",
+        "“BÉLÚ”",
+        "ça va",
+        "Det är bra",
         "Bénabar",
         "Don’t",
         "Mötley Crüe",
@@ -786,7 +821,9 @@ fn tag_text_1370_synthetic_mp3_readers_agree() {
         let title = if matches!(case, 4 | 5) {
             "猫".to_owned()
         } else if western {
-            "Café Don’t".to_owned()
+            // FFmpeg maps each byte marked Latin-1 to the same code point, so the
+            // windows-1252 apostrophe stays U+0092, as before this change.
+            "Café Don\u{92}t".to_owned()
         } else if case == 1 {
             format!("A{}", "夜".repeat(14))
         } else {
@@ -806,7 +843,9 @@ fn tag_text_1370_synthetic_mp3_readers_agree() {
             if case == 6 {
                 text.as_bytes().to_vec()
             } else if western {
-                WINDOWS_1252.encode(text).0.into_owned()
+                text.chars()
+                    .map(|c| u8::try_from(u32::from(c)).unwrap())
+                    .collect()
             } else {
                 sjis(text)
             }
