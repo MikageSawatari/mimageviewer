@@ -12,13 +12,10 @@ fn key(path: &Path) -> String {
 fn rename_result(app: &mut App, from: &Path, to: &Path) {
     let (tx, rx) = mpsc::channel();
     app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-        source_path: from.to_path_buf(),
-        destination_path: to.to_path_buf(),
         rx: rx.into(),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
     });
     tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
-        origin_destination_was_absent: false,
         target: from.into(),
         new_path: to.into(),
         operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
@@ -268,6 +265,76 @@ fn undo_path_moves_1353_deleted_then_reused_name_does_not_restore_stale_tag() {
     );
 }
 
+fn assert_edit_read_notice(app: &App) {
+    assert_eq!(
+        app.fs_feedback_toast
+            .as_ref()
+            .map(|(text, _, _)| text.as_str()),
+        Some("保存した編集を読み込んでいます。終わってから編集してください")
+    );
+}
+
+fn finish_saved_edit_read(app: &mut App, ctx: &egui::Context) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.saved_page_edits_pending() {
+        assert!(Instant::now() < deadline, "saved edits were not read");
+        app.service_update_registered_writers(ctx);
+        std::thread::yield_now();
+    }
+}
+
+/// Ratings and tags do not depend on the edits being read, so their Undo and Redo pass.
+#[test]
+fn undo_path_moves_1353_rating_and_tag_history_pass_while_saved_edits_are_read() {
+    let mut env = setup_app();
+    let a = env.tmp.path().join("A.jpg");
+    std::fs::write(&a, b"A").unwrap();
+    let app = &mut env.app;
+    install(app, std::slice::from_ref(&a));
+    seed_tags(app, &a, &["#after"]);
+    app.meta_undo.push(UndoEntry::Tag {
+        changes: vec![tag_change(&a)],
+        summary: "tag".into(),
+    });
+    app.meta_undo.push(UndoEntry::Rating {
+        changes: vec![crate::undo_stack::RatingChange {
+            path_key: key(&a),
+            source_path: a.clone(),
+            meta: None,
+            xmp_target: None,
+            before: 2,
+            after: 4,
+        }],
+        origin: None,
+        summary: "rating".into(),
+    });
+    app.prepare_page_edits_for_current_virtual_items();
+    let ctx = egui::Context::default();
+    let rating = |app: &App| app.rating_db.as_ref().unwrap().get(&key(&a));
+    let tags = |app: &App| {
+        app.tags_db
+            .as_ref()
+            .unwrap()
+            .display_tags_for_item(&key(&a))
+    };
+
+    assert!(app.saved_page_edits_pending());
+    app.execute_meta_history_action(&ctx, true, false);
+    assert_eq!(rating(app), 2);
+    app.execute_meta_history_action(&ctx, true, false);
+    finish_tags(app);
+    assert_eq!(tags(app), ["#before"]);
+    assert!(!app.meta_undo.can_undo());
+
+    app.execute_meta_history_action(&ctx, false, true);
+    finish_tags(app);
+    assert_eq!(tags(app), ["#after"]);
+    app.execute_meta_history_action(&ctx, false, true);
+    assert_eq!(rating(app), 4);
+    assert!(!app.meta_undo.can_redo());
+    assert!(app.saved_page_edits_pending());
+}
+
 #[test]
 fn undo_path_moves_1353_book_swap_undo_before_reload_targets_moved_page() {
     let mut env = setup_app();
@@ -319,23 +386,45 @@ fn undo_path_moves_1353_book_swap_undo_before_reload_targets_moved_page() {
     app.poll_book_structural_op(&egui::Context::default());
     assert!(app.book_structural_op.is_none());
     assert!(app.pending_reload);
-    // The moved rows' saved edits are read again first; Undo waits for that read (1.1367).
     let ctx = egui::Context::default();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while app.saved_page_edits_pending() {
-        assert!(Instant::now() < deadline, "saved edits were not read");
-        app.service_update_registered_writers(&ctx);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(app.pending_reload);
-    app.execute_meta_history_action(&ctx, true, false);
-    assert_eq!(
+    let page = |app: &App, path: &Path| {
         app.adjustment_db
             .as_ref()
             .unwrap()
-            .get_page_params(&key(&b)),
-        Some(before)
-    );
+            .get_page_params(&key(path))
+    };
+    // The moved rows' saved edits are being read again, so the page Undo is refused
+    // with a notice and keeps its entry (1.1367).
+    assert!(app.saved_page_edits_pending());
+    app.fs_feedback_toast = None;
+    app.execute_meta_history_action(&ctx, true, false);
+    assert!(app.meta_undo.can_undo());
+    assert!(!app.meta_undo.can_redo());
+    assert_eq!(page(app, &b), Some(after.clone()));
+    assert_edit_read_notice(app);
+
+    finish_saved_edit_read(app, &ctx);
+    assert!(app.pending_reload);
+    app.execute_meta_history_action(&ctx, true, false);
+    assert!(!app.meta_undo.can_undo());
+    assert!(app.meta_undo.can_redo());
+    assert_eq!(page(app, &b), Some(before.clone()));
+    assert_eq!(page(app, &a), Some(other.clone()));
+
+    // Redo follows the same rule.
+    app.prepare_page_edits_for_current_virtual_items();
+    assert!(app.saved_page_edits_pending());
+    app.fs_feedback_toast = None;
+    app.execute_meta_history_action(&ctx, false, true);
+    assert!(app.meta_undo.can_redo());
+    assert!(!app.meta_undo.can_undo());
+    assert_eq!(page(app, &b), Some(before));
+    assert_edit_read_notice(app);
+    finish_saved_edit_read(app, &ctx);
+    app.execute_meta_history_action(&ctx, false, true);
+    assert!(app.meta_undo.can_undo());
+    assert!(!app.meta_undo.can_redo());
+    assert_eq!(page(app, &b), Some(after));
     assert_eq!(
         app.adjustment_db
             .as_ref()
@@ -450,7 +539,6 @@ fn undo_path_moves_1353_book_rename_result_combines_root_and_page_moves_once() {
     });
     let tx = app.hold_book_structure_for_test();
     tx.send(Ok(crate::books::BookOpResult::Renamed {
-        parking: None,
         old_name: "Source".into(),
         new_name: "Target".into(),
         source_folder: source,
@@ -625,8 +713,6 @@ fn undo_path_moves_1353_shell_and_migration_gate_preserve_requested_history() {
                 rename_result(app, &a, &c);
             } else {
                 app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-                    source_path: a.clone(),
-                    destination_path: c.clone(),
                     rx: rx.into(),
                     collection_scope:
                         crate::collection_store::CollectionSourceMigrationScope::Exact,
@@ -673,8 +759,6 @@ fn undo_path_moves_1353_empty_requested_history_does_not_warn() {
                 rename_result(app, &a, &c);
             } else {
                 app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-                    source_path: a.clone(),
-                    destination_path: c.clone(),
                     rx: rx.into(),
                     collection_scope:
                         crate::collection_store::CollectionSourceMigrationScope::Exact,
@@ -785,140 +869,4 @@ fn undo_path_moves_1353_converted_archive_cache_pairs_retarget_history() {
     assert_eq!(target.location_path, expected.location_path);
     assert_eq!(target.sidecar_coords, expected.sidecar_coords);
     finish_migrations(app);
-}
-
-#[test]
-fn folder1246_parking_does_not_retarget_undo_and_rename_drops_old_destination_history() {
-    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
-    let mut env = setup_app();
-    let data = env.tmp.path().to_path_buf();
-    let a = data.join("A");
-    let b = data.join("B");
-    let ap = a.join("page.jpg");
-    let bp = b.join("page.jpg");
-    let other = data.join("other.jpg");
-    std::fs::create_dir(&b).unwrap();
-    let front = env.foreground_viewer_context_id().unwrap();
-    env.with_owner_viewer_context(front, |app| {
-        app.current_folder = Some(data.join("unrelated-list"));
-        install(app, &[ap.clone(), bp.clone(), other.clone()]);
-        seed_tags(app, &ap, &["#after"]);
-        seed_tags(app, &bp, &["#B"]);
-        seed_tags(app, &other, &["#after"]);
-        app.meta_undo.push(UndoEntry::Tag {
-            changes: vec![tag_change(&other)],
-            summary: "other".into(),
-        });
-        app.meta_undo.push(UndoEntry::Tag {
-            changes: vec![tag_change(&ap)],
-            summary: "old A".into(),
-        });
-        let ctx = egui::Context::default();
-        let pending = app
-            .start_stale_destination_parking_in_range(
-                &ctx,
-                None,
-                b.clone(),
-                "A".into(),
-                crate::rename_key_migration::StaleDestinationRange::Folder,
-            )
-            .unwrap();
-        let result = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap();
-        assert!(
-            result.report.migration.errors.is_empty(),
-            "{:?}",
-            result.report.migration.errors
-        );
-        let parked = result.report.parked_path.join("page.jpg");
-        app.adopt_stale_destination_parking(&a, result);
-        let Some(UndoEntry::Tag { changes, .. }) = app.meta_undo.peek_undo() else {
-            panic!("old history remains until Shell success")
-        };
-        assert_eq!(changes[0].path, ap);
-        rename_result(app, &b, &a);
-        finish_migrations(app);
-        let Some(UndoEntry::Tag { changes, .. }) = app.meta_undo.peek_undo() else {
-            panic!("unrelated history survives")
-        };
-        assert_eq!(changes[0].path, other);
-        for undo in [true, false] {
-            app.execute_meta_history_action(&ctx, undo, !undo);
-            finish_tags(app);
-            let db = app.tags_db.as_ref().unwrap();
-            assert_eq!(db.display_tags_for_item(&key(&ap)), ["#B"]);
-            assert_eq!(db.display_tags_for_item(&key(&parked)), ["#after"]);
-            assert_eq!(
-                db.display_tags_for_item(&key(&other)),
-                if undo {
-                    vec!["#before"]
-                } else {
-                    vec!["#after"]
-                }
-            );
-        }
-    })
-    .unwrap();
-}
-
-#[test]
-fn folder1246_rating_undo_redo_cannot_change_new_owner_or_parked_rating() {
-    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
-    let mut env = setup_app();
-    let data = env.tmp.path().to_path_buf();
-    let a = data.join("A");
-    let b = data.join("B");
-    let ap = a.join("p.jpg");
-    let bp = b.join("p.jpg");
-    let other = data.join("other.jpg");
-    std::fs::create_dir(&b).unwrap();
-    let front = env.foreground_viewer_context_id().unwrap();
-    env.with_owner_viewer_context(front, |app| {
-        app.settings.write_rating_to_xmp = false;
-        app.current_folder = Some(data.join("unrelated-list"));
-        install(app, &[ap.clone(), bp.clone(), other.clone()]);
-        for (path, value) in [(&ap, 2), (&bp, 3), (&other, 1)] {
-            app.rating_db
-                .as_ref()
-                .unwrap()
-                .set_user_rating(&key(path), value, None)
-                .unwrap();
-        }
-        app.selected = Some(2);
-        app.rating_cache.insert(2, 1);
-        app.apply_rating_to_selection(4);
-        app.selected = Some(0);
-        app.rating_cache.insert(0, 2);
-        app.apply_rating_to_selection(5);
-        assert_eq!(app.meta_undo.undo_len(), 2);
-        let ctx = egui::Context::default();
-        let pending = app
-            .start_stale_destination_parking_in_range(
-                &ctx,
-                None,
-                b.clone(),
-                "A".into(),
-                crate::rename_key_migration::StaleDestinationRange::Folder,
-            )
-            .unwrap();
-        let result = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap();
-        assert!(
-            result.report.migration.errors.is_empty(),
-            "{:?}",
-            result.report.migration.errors
-        );
-        let parked = result.report.parked_path.join("p.jpg");
-        app.adopt_stale_destination_parking(&a, result);
-        assert_eq!(app.meta_undo.undo_len(), 2);
-        rename_result(app, &b, &a);
-        finish_migrations(app);
-        assert_eq!(app.meta_undo.undo_len(), 1);
-        for undo in [true, false] {
-            app.execute_meta_history_action(&ctx, undo, !undo);
-            let db = app.rating_db.as_ref().unwrap();
-            assert_eq!(db.get(&key(&ap)), 3);
-            assert_eq!(db.get(&key(&parked)), 5);
-            assert_eq!(db.get(&key(&other)), if undo { 1 } else { 4 });
-        }
-    })
-    .unwrap();
 }
