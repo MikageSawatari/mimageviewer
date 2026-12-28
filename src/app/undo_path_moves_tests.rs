@@ -12,10 +12,13 @@ fn key(path: &Path) -> String {
 fn rename_result(app: &mut App, from: &Path, to: &Path) {
     let (tx, rx) = mpsc::channel();
     app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+        source_path: from.to_path_buf(),
+        destination_path: to.to_path_buf(),
         rx: rx.into(),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
     });
     tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+        origin_destination_was_absent: false,
         target: from.into(),
         new_path: to.into(),
         operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
@@ -539,6 +542,7 @@ fn undo_path_moves_1353_book_rename_result_combines_root_and_page_moves_once() {
     });
     let tx = app.hold_book_structure_for_test();
     tx.send(Ok(crate::books::BookOpResult::Renamed {
+        parking: None,
         old_name: "Source".into(),
         new_name: "Target".into(),
         source_folder: source,
@@ -713,6 +717,8 @@ fn undo_path_moves_1353_shell_and_migration_gate_preserve_requested_history() {
                 rename_result(app, &a, &c);
             } else {
                 app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                    source_path: a.clone(),
+                    destination_path: c.clone(),
                     rx: rx.into(),
                     collection_scope:
                         crate::collection_store::CollectionSourceMigrationScope::Exact,
@@ -759,6 +765,8 @@ fn undo_path_moves_1353_empty_requested_history_does_not_warn() {
                 rename_result(app, &a, &c);
             } else {
                 app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                    source_path: a.clone(),
+                    destination_path: c.clone(),
                     rx: rx.into(),
                     collection_scope:
                         crate::collection_store::CollectionSourceMigrationScope::Exact,
@@ -869,4 +877,140 @@ fn undo_path_moves_1353_converted_archive_cache_pairs_retarget_history() {
     assert_eq!(target.location_path, expected.location_path);
     assert_eq!(target.sidecar_coords, expected.sidecar_coords);
     finish_migrations(app);
+}
+
+#[test]
+fn folder1246_parking_does_not_retarget_undo_and_rename_drops_old_destination_history() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let a = data.join("A");
+    let b = data.join("B");
+    let ap = a.join("page.jpg");
+    let bp = b.join("page.jpg");
+    let other = data.join("other.jpg");
+    std::fs::create_dir(&b).unwrap();
+    let front = env.foreground_viewer_context_id().unwrap();
+    env.with_owner_viewer_context(front, |app| {
+        app.current_folder = Some(data.join("unrelated-list"));
+        install(app, &[ap.clone(), bp.clone(), other.clone()]);
+        seed_tags(app, &ap, &["#after"]);
+        seed_tags(app, &bp, &["#B"]);
+        seed_tags(app, &other, &["#after"]);
+        app.meta_undo.push(UndoEntry::Tag {
+            changes: vec![tag_change(&other)],
+            summary: "other".into(),
+        });
+        app.meta_undo.push(UndoEntry::Tag {
+            changes: vec![tag_change(&ap)],
+            summary: "old A".into(),
+        });
+        let ctx = egui::Context::default();
+        let pending = app
+            .start_stale_destination_parking_in_range(
+                &ctx,
+                None,
+                b.clone(),
+                "A".into(),
+                crate::rename_key_migration::StaleDestinationRange::Folder,
+            )
+            .unwrap();
+        let result = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(
+            result.report.migration.errors.is_empty(),
+            "{:?}",
+            result.report.migration.errors
+        );
+        let parked = result.report.parked_path.join("page.jpg");
+        app.adopt_stale_destination_parking(&a, result);
+        let Some(UndoEntry::Tag { changes, .. }) = app.meta_undo.peek_undo() else {
+            panic!("old history remains until Shell success")
+        };
+        assert_eq!(changes[0].path, ap);
+        rename_result(app, &b, &a);
+        finish_migrations(app);
+        let Some(UndoEntry::Tag { changes, .. }) = app.meta_undo.peek_undo() else {
+            panic!("unrelated history survives")
+        };
+        assert_eq!(changes[0].path, other);
+        for undo in [true, false] {
+            app.execute_meta_history_action(&ctx, undo, !undo);
+            finish_tags(app);
+            let db = app.tags_db.as_ref().unwrap();
+            assert_eq!(db.display_tags_for_item(&key(&ap)), ["#B"]);
+            assert_eq!(db.display_tags_for_item(&key(&parked)), ["#after"]);
+            assert_eq!(
+                db.display_tags_for_item(&key(&other)),
+                if undo {
+                    vec!["#before"]
+                } else {
+                    vec!["#after"]
+                }
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn folder1246_rating_undo_redo_cannot_change_new_owner_or_parked_rating() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let a = data.join("A");
+    let b = data.join("B");
+    let ap = a.join("p.jpg");
+    let bp = b.join("p.jpg");
+    let other = data.join("other.jpg");
+    std::fs::create_dir(&b).unwrap();
+    let front = env.foreground_viewer_context_id().unwrap();
+    env.with_owner_viewer_context(front, |app| {
+        app.settings.write_rating_to_xmp = false;
+        app.current_folder = Some(data.join("unrelated-list"));
+        install(app, &[ap.clone(), bp.clone(), other.clone()]);
+        for (path, value) in [(&ap, 2), (&bp, 3), (&other, 1)] {
+            app.rating_db
+                .as_ref()
+                .unwrap()
+                .set_user_rating(&key(path), value, None)
+                .unwrap();
+        }
+        app.selected = Some(2);
+        app.rating_cache.insert(2, 1);
+        app.apply_rating_to_selection(4);
+        app.selected = Some(0);
+        app.rating_cache.insert(0, 2);
+        app.apply_rating_to_selection(5);
+        assert_eq!(app.meta_undo.undo_len(), 2);
+        let ctx = egui::Context::default();
+        let pending = app
+            .start_stale_destination_parking_in_range(
+                &ctx,
+                None,
+                b.clone(),
+                "A".into(),
+                crate::rename_key_migration::StaleDestinationRange::Folder,
+            )
+            .unwrap();
+        let result = pending.rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(
+            result.report.migration.errors.is_empty(),
+            "{:?}",
+            result.report.migration.errors
+        );
+        let parked = result.report.parked_path.join("p.jpg");
+        app.adopt_stale_destination_parking(&a, result);
+        assert_eq!(app.meta_undo.undo_len(), 2);
+        rename_result(app, &b, &a);
+        finish_migrations(app);
+        assert_eq!(app.meta_undo.undo_len(), 1);
+        for undo in [true, false] {
+            app.execute_meta_history_action(&ctx, undo, !undo);
+            let db = app.rating_db.as_ref().unwrap();
+            assert_eq!(db.get(&key(&ap)), 3);
+            assert_eq!(db.get(&key(&parked)), 5);
+            assert_eq!(db.get(&key(&other)), if undo { 1 } else { 4 });
+        }
+    })
+    .unwrap();
 }
