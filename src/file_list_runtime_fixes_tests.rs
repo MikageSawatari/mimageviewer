@@ -241,6 +241,7 @@ fn mixed_excluded_and_normal_registrations_receive_one_initial_and_can_start_sim
         similar: vec![(a.id, a.path.clone()), (b.id, b.path.clone())],
         registrations: owner.entries[0].registrations.clone(),
         notifier: Some(notifier.clone()),
+        added: vec![],
     };
     sink.event(PlaceEvent::Change {
         path: a.path.join("new.jpg"),

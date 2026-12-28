@@ -1,12 +1,4 @@
 //! Pure place planning. Filesystem link classification is supplied by the caller.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "plan diff and selective watch reuse are connected in T3-a"
-    )
-)]
-
 use crate::metadata_ownership::{MetadataOwnership, OwnedRange, contains, overlaps, root_key};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -241,6 +233,9 @@ pub(crate) fn plan_places(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PlacesDelta {
     pub stop_watches: Vec<String>,
+    // Runtime starts missing controls from `Places.watches`; the pure planning
+    // table also checks the exact set of newly introduced roots.
+    #[cfg(test)]
     pub start_watches: Vec<String>,
     pub reuse_watches: Vec<String>,
     /// Logical ranges to walk once. Expand using the new per-target walk roots.
@@ -263,6 +258,7 @@ pub(crate) fn diff_places(old: &Places, new: &Places, extensions_changed: bool) 
     let new_w: BTreeSet<_> = new.watches.iter().map(|p| p.root.clone()).collect();
     let mut delta = PlacesDelta {
         stop_watches: old_w.difference(&new_w).cloned().collect(),
+        #[cfg(test)]
         start_watches: new_w.difference(&old_w).cloned().collect(),
         reuse_watches: old_w.intersection(&new_w).cloned().collect(),
         ..Default::default()
@@ -273,8 +269,7 @@ pub(crate) fn diff_places(old: &Places, new: &Places, extensions_changed: bool) 
         if !new.common_excluded.iter().any(|e| contains(e, &root))
             && new.list.iter().any(|p| contains(&p.root, &root))
             && !old.targets.iter().any(|o| {
-                o.favorite_id == t.favorite_id
-                    && o.wants_list
+                o.wants_list
                     && root_key(&o.path) == root
                     && !old.common_excluded.iter().any(|e| contains(e, &root))
                     && old.list.iter().any(|p| contains(&p.root, &root))
@@ -482,6 +477,23 @@ mod tests {
     use super::*;
     use crate::metadata_ownership::metadata_ownership;
     use crate::settings::FavoriteEntry;
+    #[test]
+    fn same_registered_root_keeps_inventory_when_its_metadata_owner_changes() {
+        let before = plan(&[
+            target(1, "c:/photos", true, false),
+            target(2, "c:/photos", false, false),
+        ]);
+        let after = plan(&[
+            target(1, "c:/photos", false, false),
+            target(2, "c:/photos", true, false),
+        ]);
+        let delta = diff_places(&before, &after, false);
+        assert!(delta.walks.is_empty());
+        assert!(delta.clear_walked.is_empty());
+        assert!(delta.delete_ranges.is_empty());
+        assert_eq!(delta.reuse_watches, vec!["c:/photos"]);
+    }
+
     #[test]
     fn delivery_preserves_event_and_registered_drive_root_spelling() {
         let targets = [

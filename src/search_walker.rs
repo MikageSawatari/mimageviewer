@@ -283,10 +283,48 @@ mod ownership_diff_tests {
     }
 }
 
+#[cfg(test)]
+type ReadDirHook = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+#[cfg(test)]
+fn read_dir_hooks() -> &'static std::sync::Mutex<std::collections::HashMap<String, ReadDirHook>> {
+    static HOOKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, ReadDirHook>>,
+    > = std::sync::OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn set_read_dir_hook(root: &Path, hook: ReadDirHook) {
+    read_dir_hooks()
+        .lock()
+        .unwrap()
+        .insert(crate::metadata_ownership::root_key(root), hook);
+}
+#[cfg(test)]
+pub(crate) fn clear_read_dir_hook(root: &Path) {
+    read_dir_hooks()
+        .lock()
+        .unwrap()
+        .remove(&crate::metadata_ownership::root_key(root));
+}
+
 impl WalkerIo for FsWalkerIo {
     type Entries = std::fs::ReadDir;
 
     fn read_dir(&self, path: &Path) -> std::io::Result<Self::Entries> {
+        #[cfg(test)]
+        {
+            let key = crate::metadata_ownership::root_key(path);
+            let hooks: Vec<_> = read_dir_hooks()
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(root, _)| crate::metadata_ownership::contains(root, &key))
+                .map(|(_, hook)| hook.clone())
+                .collect();
+            for hook in hooks {
+                hook(path);
+            }
+        }
         std::fs::read_dir(path)
     }
 

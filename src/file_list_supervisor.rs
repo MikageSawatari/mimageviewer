@@ -66,6 +66,20 @@ pub(crate) enum PlaceEvent {
 }
 pub(crate) trait PlaceSink: Send {
     fn event(&mut self, event: PlaceEvent);
+    /// Publish current health only to registrations added by a new routing snapshot.
+    fn watch_status(&mut self, _available: Result<(), String>) {}
+    fn stopped(&mut self) {}
+}
+impl<T: PlaceSink + ?Sized> PlaceSink for Box<T> {
+    fn event(&mut self, event: PlaceEvent) {
+        (**self).event(event);
+    }
+    fn watch_status(&mut self, available: Result<(), String>) {
+        (**self).watch_status(available);
+    }
+    fn stopped(&mut self) {
+        (**self).stopped();
+    }
 }
 pub(crate) trait WatchHandle: Send {
     fn stopped(&self) -> bool;
@@ -159,7 +173,15 @@ pub(crate) struct PlaceConfig {
     pub common_excluded: Vec<PathBuf>,
     pub startup: Startup,
 }
+pub(crate) struct Reconfiguration {
+    pub config: PlaceConfig,
+    pub sink: Box<dyn PlaceSink>,
+    pub delete_ranges: Vec<OwnedRange>,
+    pub clear_walked: Vec<String>,
+    pub walks: Vec<WalkRoot>,
+}
 pub(crate) enum Command {
+    Reconfigure(Box<Reconfiguration>),
     Start(Vec<(String, String)>),
     Full,
     Walk(PathBuf),
@@ -224,11 +246,12 @@ fn covers_all(outer: &[OwnedRange], inner: &[OwnedRange]) -> bool {
         .all(|r| outer.iter().any(|o| o.contains(&r.root)))
 }
 /// The worker owns immutable work ordering and each place's completion candidate.
-struct Runtime<'a, S, F, C, I> {
+struct Runtime<'a, F, C, I> {
     db: Option<&'a FileListDb>,
+    open_db: Option<Box<dyn Fn() -> Result<&'a FileListDb, String> + 'a>>,
     config: PlaceConfig,
     unavailable: Vec<OwnedRange>,
-    sink: S,
+    sink: Box<dyn PlaceSink + 'a>,
     factory: F,
     clock: C,
     io: I,
@@ -246,11 +269,11 @@ struct Runtime<'a, S, F, C, I> {
     sem: Arc<GlobalIoSemaphore>,
     cancel: Arc<AtomicBool>,
 }
-impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F, C, I> {
+impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
     fn new(
         db: impl Into<Option<&'a FileListDb>>,
         config: PlaceConfig,
-        mut sink: S,
+        mut sink: impl PlaceSink + 'a,
         mut factory: F,
         clock: C,
         io: I,
@@ -284,9 +307,10 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         };
         Self {
             db,
+            open_db: None,
             config,
             unavailable: vec![],
-            sink,
+            sink: Box::new(sink),
             factory,
             clock,
             io,
@@ -429,7 +453,9 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         self.request(&path);
     }
     fn command_with_events(&mut self, command: Command, events: &Receiver<DebouncedChange>) {
-        if matches!(command, Command::Start(_)) && matches!(self.phase, Phase::Held) {
+        if (matches!(command, Command::Start(_)) && matches!(self.phase, Phase::Held))
+            || matches!(command, Command::Reconfigure(_))
+        {
             let count = events.len();
             for _ in 0..count {
                 if self.cancel.load(Ordering::SeqCst) {
@@ -441,10 +467,35 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
             }
         }
         if self.cancel.load(Ordering::SeqCst) {
+            if matches!(command, Command::Reconfigure(_)) {
+                self.invalidate_marks_for_unapplied_configuration();
+            }
             self.command(Command::Stop);
             return;
         }
         self.command(command);
+    }
+    fn invalidate_marks_for_unapplied_configuration(&mut self) {
+        self.marks.clear();
+        if let Some(db) = self.db {
+            for plan in &self.config.lists {
+                if let Err(error) = db.clear_walked(&plan.place.path) {
+                    crate::logger::log(format!("file list unapplied configuration mark: {error}"));
+                }
+            }
+        }
+    }
+    /// A queued replacement is unfinished work even when shutdown wins before
+    /// receiving it. Only this worker may invalidate the completion mark.
+    fn stop_with_commands(&mut self, commands: &Receiver<Command>) {
+        let count = commands.len();
+        for _ in 0..count {
+            if let Ok(Command::Reconfigure(_)) = commands.try_recv() {
+                self.invalidate_marks_for_unapplied_configuration();
+                break;
+            }
+        }
+        self.command(Command::Stop);
     }
     fn command(&mut self, command: Command) {
         match command {
@@ -462,42 +513,56 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                         self.marks.insert(place, mark);
                     }
                 }
-                for plan in self.config.lists.clone() {
-                    let range = OwnedRange {
-                        root: plan.place.root.clone(),
-                        exclusions: plan.place.excluded_roots.clone(),
-                    };
-                    match self.db.expect("list database").walked(&plan.place.path) {
-                        Ok(mark) => {
-                            let mark = self.marks.get(&plan.place.root).cloned().or(mark);
-                            let walk = self.work.iter().any(|w| {
-                                w.place == plan.place.root
-                                    && matches!(w.kind, WorkKind::Full { all: true })
-                            }) || !matches!(self.watch, WatchState::Active(_))
-                                || !matches!(self.config.startup, Startup::SkipMatching)
-                                || mark.as_deref() != Some(plan.fingerprint.as_str());
-                            self.sink.event(PlaceEvent::Initial {
-                                range,
-                                walk,
-                                available: true,
-                            });
-                            if walk {
-                                self.request(&plan.place.path);
-                            }
+                self.decide_initial(&[], false);
+            }
+            Command::Reconfigure(next) => {
+                self.cancel_work();
+                self.marks.clear();
+                self.failed.clear();
+                let Reconfiguration {
+                    config,
+                    sink,
+                    delete_ranges,
+                    clear_walked,
+                    walks,
+                } = *next;
+                if let Some(db) = self.db {
+                    for key in clear_walked {
+                        if let Err(e) = db.clear_walked(Path::new(&key)) {
+                            crate::logger::log(format!("file list reconfigure clear mark: {e}"));
                         }
-                        Err(e) => {
-                            self.sink.event(PlaceEvent::Initial {
-                                range,
-                                walk: false,
-                                available: false,
-                            });
-                            self.failure(&plan.place, e);
+                    }
+                    for range in delete_ranges {
+                        if let Err(e) = db.delete_range(&range) {
+                            crate::logger::log(format!("file list reconfigure delete: {e}"));
                         }
                     }
                 }
-                for plan in self.config.lists.clone() {
-                    self.publish_mark(&plan);
+                self.config = config;
+                self.sink = sink;
+                if self.db.is_none() && !self.config.lists.is_empty() {
+                    if let Some(open) = &self.open_db {
+                        match open() {
+                            Ok(db) => self.db = Some(db),
+                            Err(e) => {
+                                crate::logger::log(format!("file list reconfigure open: {e}"));
+                                self.sink.event(PlaceEvent::WriteFailed {
+                                    place: self.config.watch.path.clone(),
+                                    error: e,
+                                });
+                            }
+                        }
+                    }
                 }
+                self.casing = ExistingPathCasingCache::default();
+                self.sink
+                    .watch_status(if matches!(self.watch, WatchState::Active(_)) {
+                        Ok(())
+                    } else {
+                        Err("watch is not ready".into())
+                    });
+                self.phase = Phase::Running;
+                self.decide_initial(&walks, true);
             }
             Command::Full => {
                 self.full();
@@ -522,62 +587,139 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 self.change(path, ChangeKind::Upsert, false, false);
                 self.casing = ExistingPathCasingCache::default();
             }
-            Command::Stop => {
+            Command::Stop if !matches!(self.phase, Phase::Stopped) => {
                 self.phase = Phase::Stopped;
-                while let Some(mut work) = self.work.pop_front() {
-                    if !matches!(work.kind, WorkKind::Full { .. }) {
-                        continue;
-                    }
-                    let (ranges, mut origins) = match &mut work.state {
-                        WorkState::Queued(roots) => {
-                            let origins = roots
-                                .iter()
-                                .map(|r| crate::file_list_scan::OriginSnapshot {
-                                    range: r.range.clone(),
-                                    outcome: Some(WalkOutcome::Cancelled),
-                                    total_scanned: 0,
-                                    diag: Default::default(),
-                                })
-                                .collect();
-                            (
-                                roots.iter().map(|r| r.range.clone()).collect::<Vec<_>>(),
-                                origins,
-                            )
-                        }
-                        WorkState::Walking(session) => {
-                            session.cancel_pending();
-                            (
-                                session
-                                    .take_finished_roots()
-                                    .into_iter()
-                                    .map(|(r, _)| r)
-                                    .collect(),
-                                session.origin_snapshots(),
-                            )
-                        }
-                    };
-                    for o in &mut origins {
-                        if o.outcome != Some(WalkOutcome::Complete) {
-                            o.outcome = Some(WalkOutcome::Cancelled);
-                        }
-                    }
-                    for (index, range) in ranges.iter().enumerate() {
-                        let mut current = origins.clone();
-                        for later in &ranges[index + 1..] {
-                            for o in &mut current {
-                                if &o.range == later {
-                                    o.outcome = None;
-                                }
-                            }
-                        }
-                        self.sink.event(PlaceEvent::RangeFinished {
-                            range: range.clone(),
-                            origins: current,
-                        });
-                    }
-                }
+                self.cancel_work();
+                self.sink.stopped();
             }
             _ => {}
+        }
+    }
+    fn cancel_work(&mut self) {
+        while let Some(mut work) = self.work.pop_front() {
+            if !matches!(work.kind, WorkKind::Full { .. }) {
+                continue;
+            }
+            let (ranges, mut origins) = match &mut work.state {
+                WorkState::Queued(roots) => {
+                    let origins = roots
+                        .iter()
+                        .map(|r| crate::file_list_scan::OriginSnapshot {
+                            range: r.range.clone(),
+                            outcome: Some(WalkOutcome::Cancelled),
+                            total_scanned: 0,
+                            diag: Default::default(),
+                        })
+                        .collect();
+                    (
+                        roots.iter().map(|r| r.range.clone()).collect::<Vec<_>>(),
+                        origins,
+                    )
+                }
+                WorkState::Walking(session) => {
+                    session.cancel_pending();
+                    (
+                        session
+                            .take_finished_roots()
+                            .into_iter()
+                            .map(|(r, _)| r)
+                            .collect(),
+                        session.origin_snapshots(),
+                    )
+                }
+            };
+            for o in &mut origins {
+                if o.outcome != Some(WalkOutcome::Complete) {
+                    o.outcome = Some(WalkOutcome::Cancelled);
+                }
+            }
+            for (index, range) in ranges.iter().enumerate() {
+                let mut current = origins.clone();
+                for later in &ranges[index + 1..] {
+                    for o in &mut current {
+                        if &o.range == later {
+                            o.outcome = None;
+                        }
+                    }
+                }
+                self.sink.event(PlaceEvent::RangeFinished {
+                    range: range.clone(),
+                    origins: current,
+                });
+            }
+        }
+        self.marks.clear();
+        self.partial_turn = false;
+    }
+    /// Start and settings replacement use the same fingerprint and origin decision.
+    fn decide_initial(&mut self, requested: &[WalkRoot], reconfigure: bool) {
+        for plan in self.config.lists.clone() {
+            let Some(db) = self.db else {
+                self.sink.event(PlaceEvent::Initial {
+                    range: OwnedRange {
+                        root: plan.place.root.clone(),
+                        exclusions: plan.place.excluded_roots.clone(),
+                    },
+                    walk: false,
+                    available: false,
+                });
+                continue;
+            };
+            match db.walked(&plan.place.path) {
+                Ok(mark) => {
+                    let mark = self.marks.get(&plan.place.root).cloned().or(mark);
+                    let all = self.work.iter().any(|w| {
+                        w.place == plan.place.root && matches!(w.kind, WorkKind::Full { all: true })
+                    }) || !matches!(self.watch, WatchState::Active(_))
+                        || (!reconfigure && !matches!(self.config.startup, Startup::SkipMatching))
+                        || mark.as_deref() != Some(plan.fingerprint.as_str());
+                    let roots: Vec<_> = plan
+                        .roots
+                        .iter()
+                        .filter(|root| {
+                            all || requested.iter().any(|r| {
+                                r.place == plan.place.root && r.range.root == root.range.root
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    // Registered origins are independent ownership boundaries. A skipped
+                    // outer origin must not tell an inner owner to skip its pending walk.
+                    for root in &plan.roots {
+                        let mut range = root.range.clone();
+                        let key = range.root.clone();
+                        range.exclusions.extend(
+                            plan.roots
+                                .iter()
+                                .filter(|other| {
+                                    other.range.root != key && contains(&key, &other.range.root)
+                                })
+                                .map(|other| other.range.root.clone())
+                                .collect::<Vec<_>>(),
+                        );
+                        self.sink.event(PlaceEvent::Initial {
+                            range,
+                            walk: roots.iter().any(|r| r.range.root == root.range.root),
+                            available: true,
+                        });
+                    }
+                    self.enqueue(&plan, roots, WorkKind::Full { all });
+                }
+                Err(e) => {
+                    self.sink.event(PlaceEvent::Initial {
+                        range: OwnedRange {
+                            root: plan.place.root.clone(),
+                            exclusions: plan.place.excluded_roots.clone(),
+                        },
+                        walk: false,
+                        available: false,
+                    });
+                    self.failure(&plan.place, e);
+                }
+            }
+        }
+        for plan in self.config.lists.clone() {
+            self.publish_mark(&plan);
         }
     }
     /// A watched change that no list place can judge.
@@ -963,11 +1105,11 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
     ) {
         for _ in 0..64 {
             if self.cancel.load(Ordering::SeqCst) {
-                self.command(Command::Stop);
+                self.stop_with_commands(commands);
                 break;
             }
             match commands.try_recv() {
-                Ok(c) => self.command(c),
+                Ok(c) => self.command_with_events(c, events),
                 Err(crossbeam_channel::TryRecvError::Disconnected) => self.command(Command::Stop),
                 Err(crossbeam_channel::TryRecvError::Empty) => {}
             }
@@ -1023,6 +1165,12 @@ impl<S: PlaceSink> PlaceSink for CancelSink<S> {
             return;
         }
         self.sink.event(event);
+    }
+    fn watch_status(&mut self, available: Result<(), String>) {
+        self.sink.watch_status(available);
+    }
+    fn stopped(&mut self) {
+        self.sink.stopped();
     }
 }
 pub(crate) struct PlaceControl {
@@ -1148,6 +1296,7 @@ fn spawn_using(
         let mut sink=sink;
         let mut config=config;
         let mut unavailable=vec![];
+        let connection=std::cell::OnceCell::new();
         let db=if config.lists.is_empty() {None} else {
             match FileListDb::open_at(&db_path) {
                 Ok(db)=>Some(db),
@@ -1160,7 +1309,15 @@ fn spawn_using(
                 }
             }
         };
-        let mut runtime=Runtime::new(db.as_ref(),config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
+        if let Some(db) = db { let _ = connection.set(db); }
+        let mut runtime=Runtime::new(connection.get(),config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
+        runtime.open_db=Some(Box::new(|| {
+            if connection.get().is_none() {
+                let db=FileListDb::open_at(&db_path).map_err(|e|e.to_string())?;
+                let _=connection.set(db);
+            }
+            Ok(connection.get().expect("opened list database"))
+        }));
         runtime.unavailable=unavailable;
         let never=crossbeam_channel::never();
         loop {
@@ -1181,6 +1338,7 @@ fn spawn_using(
             }
             if matches!(runtime.phase,Phase::Stopped) {break;}
         }
+        runtime.stop_with_commands(&rx);
         let _=done.send(());
     })?;
     Ok(PlaceControl {
@@ -1283,9 +1441,7 @@ pub(crate) mod tests {
             startup: Startup::Check,
         }
     }
-    fn drain<S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo>(
-        r: &mut Runtime<'_, S, F, C, I>,
-    ) {
+    fn drain<F: WatchFactory, C: Clock, I: WalkerIo>(r: &mut Runtime<'_, F, C, I>) {
         let sem = GlobalIoSemaphore::new(1);
         let stop = AtomicBool::new(false);
         for _ in 0..100 {
@@ -1946,4 +2102,5 @@ pub(crate) mod tests {
         runtime.command(Command::Stop);
     }
     include!("file_list_supervisor_review_tests.rs");
+    include!("file_list_supervisor_reconfigure_tests.rs");
 }

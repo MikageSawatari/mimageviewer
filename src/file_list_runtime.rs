@@ -30,6 +30,15 @@ struct Route {
 #[derive(Clone, Default)]
 pub(crate) struct Router(Arc<Mutex<Vec<Route>>>);
 impl Router {
+    #[cfg(test)]
+    pub(crate) fn workers_for_test(&self) -> HashMap<String, Arc<std::sync::atomic::AtomicBool>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| (r.place.root.clone(), r.cancel.clone()))
+            .collect()
+    }
     pub(crate) fn callback(&self) -> Arc<dyn Fn(Command) + Send + Sync> {
         let this = self.clone();
         Arc::new(move |c| this.request(c))
@@ -57,7 +66,7 @@ impl Router {
                 Command::Full => Command::Full,
                 Command::Stop => Command::Stop,
                 Command::Start(hints) => Command::Start(hints.clone()),
-                Command::Pulse => continue,
+                Command::Pulse | Command::Reconfigure(_) => continue,
             };
             if matches!(&command, Command::Stop) {
                 route
@@ -78,6 +87,7 @@ struct Entry {
     ids: HashSet<Uuid>,
     control: PlaceControl,
     registrations: Vec<Registration>,
+    lists: Vec<ListPlan>,
 }
 pub(crate) struct Owner {
     pub(crate) places: Places,
@@ -89,7 +99,25 @@ pub(crate) struct Owner {
     empty_initial: Vec<(Sender<Event>, crate::metadata_ownership::OwnedRange)>,
     handoffs: Vec<(String, String)>,
 }
+#[cfg(test)]
+fn link_boundaries() -> &'static Mutex<HashSet<String>> {
+    static PATHS: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    PATHS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn set_link_boundary_for_test(path: &Path, linked: bool) {
+    let mut paths = link_boundaries().lock().unwrap();
+    if linked {
+        paths.insert(root_key(path));
+    } else {
+        paths.remove(&root_key(path));
+    }
+}
 fn is_link(path: &Path) -> bool {
+    #[cfg(test)]
+    if link_boundaries().lock().unwrap().contains(&root_key(path)) {
+        return true;
+    }
     std::fs::symlink_metadata(path).map_or(true, |m| {
         #[cfg(windows)]
         {
@@ -178,7 +206,7 @@ fn unavailable_deliveries(
                 .favorites
                 .get(id)
                 .and_then(|o| o.owned_range.as_ref())
-                .is_some_and(|own| own.contains(&range.root) || range.contains(&own.root))
+                .is_some_and(|own| crate::index_list_compare::intersection(own, &range).is_some())
             {
                 if let Some(feed) = feeds.get(id) {
                     out.push((feed.clone(), range.clone()));
@@ -224,9 +252,44 @@ impl Owner {
         source: Option<&rusqlite::Connection>,
         source_failed: bool,
     ) -> Result<Self, String> {
-        let places = plan(config);
+        Self::prepare_missing(
+            config,
+            feeds,
+            stores,
+            force_walk,
+            router,
+            selected,
+            source,
+            source_failed,
+            &HashSet::new(),
+            &HashSet::new(),
+            plan(config),
+        )
+    }
+    fn prepare_missing(
+        config: &Configuration,
+        feeds: HashMap<Uuid, Sender<Event>>,
+        stores: &Stores,
+        force_walk: bool,
+        router: Router,
+        selected: Option<&HashSet<Uuid>>,
+        source: Option<&rusqlite::Connection>,
+        source_failed: bool,
+        existing: &HashSet<String>,
+        existing_empty: &HashSet<Uuid>,
+        places: Places,
+    ) -> Result<Self, String> {
         for (id, feed) in &feeds {
-            if selected.is_some_and(|ids| !ids.contains(id)) {
+            if selected.is_some_and(|ids| !ids.contains(id))
+                || places.watches.iter().any(|w| {
+                    existing.contains(&w.root)
+                        && contains(&w.root, &config.ownership.favorites[id].root)
+                        && !w
+                            .excluded_roots
+                            .iter()
+                            .any(|e| contains(e, &config.ownership.favorites[id].root))
+                })
+            {
                 continue;
             }
             if let Some(owner) = config.ownership.favorites.get(id) {
@@ -243,7 +306,14 @@ impl Owner {
             .parent()
             .ok_or("missing data directory")?;
         let db_path = data.join("file_list.db");
-        let db = if places.list.is_empty() {
+        let needs_inventory = places.list.iter().any(|p| {
+            places.watches.iter().any(|w| {
+                !existing.contains(&w.root)
+                    && contains(&w.root, &p.root)
+                    && !w.excluded_roots.iter().any(|e| contains(e, &p.root))
+            })
+        });
+        let db = if !needs_inventory {
             None
         } else {
             let result = FileListDb::open_at(&db_path).map_err(|e| e.to_string());
@@ -255,8 +325,11 @@ impl Owner {
                 }
             }
         };
-        let extensions =
-            extensions_for_places(&places, crate::indexer_supervisor::fts_scan_extensions);
+        let extensions = if needs_inventory {
+            extensions_for_places(&places, crate::indexer_supervisor::fts_scan_extensions)
+        } else {
+            vec![]
+        };
         let mut owner = Self {
             places: places.clone(),
             entries: vec![],
@@ -277,7 +350,11 @@ impl Owner {
         } else {
             vec![]
         };
-        for watch in &places.watches {
+        for watch in places
+            .watches
+            .iter()
+            .filter(|w| !existing.contains(&w.root))
+        {
             let ids = places
                 .targets
                 .iter()
@@ -332,13 +409,14 @@ impl Owner {
                 similar: similar.clone(),
                 registrations: registrations.clone(),
                 notifier: stores.similar.clone(),
+                added: vec![],
             };
             let gate = stores.gate.clone();
             match file_list_supervisor::spawn(
                 db_path.clone(),
                 PlaceConfig {
                     watch: watch.clone(),
-                    lists,
+                    lists: lists.clone(),
                     common_excluded: config.excluded.clone(),
                     startup: if config.skip_offline_change_scan && !force_walk {
                         Startup::SkipMatching
@@ -366,6 +444,7 @@ impl Owner {
                         ids,
                         control,
                         registrations,
+                        lists,
                     });
                 }
                 Err(e) => {
@@ -379,7 +458,11 @@ impl Owner {
                 }
             }
         }
-        for target in &places.targets {
+        for target in places
+            .targets
+            .iter()
+            .filter(|t| !existing_empty.contains(&t.favorite_id))
+        {
             if selected.is_some_and(|ids| !ids.contains(&target.favorite_id)) {
                 continue;
             }
@@ -515,39 +598,323 @@ impl Owner {
             }
         }
     }
-    pub(crate) fn signal_group(&self, group: &HashSet<Uuid>) {
-        if let Some(n) = &self.notifier {
-            for (id, _, r) in &self.empty {
-                if group.contains(id) {
-                    n.revoke_watch(r);
-                }
-            }
-        }
-        for e in self.entries.iter().filter(|e| !e.ids.is_disjoint(group)) {
-            e.control.signal_stop();
-            if let Some(n) = &self.notifier {
-                for (_, _, r) in &e.registrations {
-                    n.revoke_watch(r);
-                }
-            }
-        }
-    }
-    pub(crate) fn join_group(&mut self, group: &HashSet<Uuid>) {
-        self.empty.retain(|(id, _, _)| !group.contains(id));
+    /// Only disappearing watch roots end their OS watch lifecycle.
+    pub(crate) fn stop_removed(&mut self, next: &Configuration) -> Places {
+        let next_places = plan(next);
         let mut keep = vec![];
-        for e in self.entries.drain(..) {
-            if !e.ids.is_disjoint(group) {
+        for entry in self.entries.drain(..) {
+            if next_places
+                .watches
+                .iter()
+                .any(|w| w.root == entry.place.root)
+            {
+                keep.push(entry);
+            } else {
+                entry.control.signal_stop();
+                if let Some(n) = &self.notifier {
+                    for (_, _, r) in &entry.registrations {
+                        n.revoke_watch(r);
+                    }
+                }
                 self.router
                     .0
                     .lock()
                     .unwrap()
-                    .retain(|r| r.place.root != e.place.root);
-                e.control.join();
-            } else {
-                keep.push(e);
+                    .retain(|r| r.place.root != entry.place.root);
+                entry.control.join();
             }
         }
         self.entries = keep;
+        next_places
+    }
+    /// Called after replacement item inboxes exist. Each retained worker swaps
+    /// its own plan and is the only writer deleting rows beneath its watch.
+    pub(crate) fn reconfigure(
+        &mut self,
+        config: &Configuration,
+        places: Places,
+        feeds: HashMap<Uuid, Sender<Event>>,
+        stores: &Stores,
+        group: &HashSet<Uuid>,
+    ) {
+        let delta = file_list_places::diff_places(&self.places, &places, false);
+        if self.places.list.is_empty() && !places.list.is_empty() && migration_needed(stores) {
+            // The first live inventory is built by Full, not a legacy copy.
+            // Reserve the one-time migration attempt before workers can finish
+            // that inventory, so a later startup cannot overwrite it with old rows.
+            let path = stores
+                .derived_text_paths
+                .path(crate::derived_text::DerivedTextKind::Caption)
+                .parent()
+                .expect("data directory")
+                .join("file_list.db");
+            if let Err(error) = FileListDb::open_at(&path)
+                .and_then(|db| db.set_state(crate::file_list_migration::MIGRATED, "1"))
+            {
+                crate::logger::log(format!("file list live initialization marker: {error}"));
+            }
+        }
+        let extensions =
+            extensions_for_places(&places, crate::indexer_supervisor::fts_scan_extensions);
+        let similar: Vec<_> = config
+            .favorites
+            .iter()
+            .filter(|f| f.auto_index_similar)
+            .map(|f| (f.id, f.path.clone()))
+            .collect();
+        for entry in &mut self.entries {
+            let watch = places
+                .watches
+                .iter()
+                .find(|w| w.root == entry.place.root)
+                .expect("removed watches joined before reconfiguration")
+                .clone();
+            let ids: HashSet<_> = places
+                .targets
+                .iter()
+                .filter(|t| {
+                    contains(&watch.root, &root_key(&t.path))
+                        && !watch
+                            .excluded_roots
+                            .iter()
+                            .any(|e| contains(e, &root_key(&t.path)))
+                })
+                .map(|t| t.favorite_id)
+                .collect();
+            let lists: Vec<_> = places
+                .list
+                .iter()
+                .filter(|p| {
+                    contains(&watch.root, &p.root)
+                        && !watch.excluded_roots.iter().any(|e| contains(e, &p.root))
+                })
+                .map(|p| ListPlan {
+                    place: p.clone(),
+                    roots: places
+                        .walks
+                        .iter()
+                        .filter(|r| r.place == p.root)
+                        .cloned()
+                        .collect(),
+                    fingerprint: fingerprint(&p.root, config, &extensions),
+                })
+                .collect();
+            let unchanged = entry.place == watch
+                && entry.ids == ids
+                && ids.is_disjoint(group)
+                && entry.lists.len() == lists.len()
+                && entry.lists.iter().zip(&lists).all(|(a, b)| {
+                    a.place == b.place && a.roots == b.roots && a.fingerprint == b.fingerprint
+                })
+                && self.places.common_excluded == places.common_excluded;
+            if unchanged {
+                continue;
+            }
+            let mut added = vec![];
+            let mut registrations = vec![];
+            for (id, path) in similar.iter().filter(|(id, _)| ids.contains(id)) {
+                if let Some(r) = entry.registrations.iter().find(|(old, p, _)| {
+                    old == id
+                        && crate::search_index_db::normalize_path(p)
+                            == crate::search_index_db::normalize_path(path)
+                }) {
+                    registrations.push(r.clone());
+                } else if let Some(r) = self
+                    .notifier
+                    .as_ref()
+                    .and_then(|n| n.begin_watch(*id, path))
+                {
+                    let r = (*id, path.clone(), r);
+                    added.push(r.clone());
+                    registrations.push(r);
+                }
+            }
+            if let Some(n) = &self.notifier {
+                for (id, path, r) in &entry.registrations {
+                    if !registrations.iter().any(|(i, p, _)| {
+                        i == id
+                            && crate::search_index_db::normalize_path(p)
+                                == crate::search_index_db::normalize_path(path)
+                    }) {
+                        n.revoke_watch(r);
+                    }
+                }
+            }
+            for id in &ids {
+                if let (Some(feed), Some(own)) = (feeds.get(id), config.ownership.favorites.get(id))
+                {
+                    if let Some(p) = bound_list_place(&places, &own.root) {
+                        let _ = feed.send(Event::Attached {
+                            place: p.path.clone(),
+                        });
+                    }
+                }
+            }
+            let owned = |key: &str| {
+                contains(&entry.place.root, key)
+                    && !entry.place.excluded_roots.iter().any(|e| contains(e, key))
+            };
+            let delete_ranges = delta
+                .delete_ranges
+                .iter()
+                .filter(|r| owned(&r.root))
+                .cloned()
+                .collect();
+            let clear_walked = delta
+                .clear_walked
+                .iter()
+                .filter(|r| owned(r))
+                .cloned()
+                .collect();
+            let walks = delta
+                .walks
+                .iter()
+                .filter(|r| {
+                    contains(&watch.root, &r.place)
+                        && !watch.excluded_roots.iter().any(|e| contains(e, &r.place))
+                })
+                .cloned()
+                .collect();
+            let sink = RoutingSink {
+                watch: watch.clone(),
+                places: places.clone(),
+                ownership: config.ownership.clone(),
+                feeds: feeds.clone(),
+                similar: similar.clone(),
+                registrations: registrations.clone(),
+                notifier: self.notifier.clone(),
+                added,
+            };
+            let _ = entry.control.commands.send(Command::Reconfigure(Box::new(
+                file_list_supervisor::Reconfiguration {
+                    config: PlaceConfig {
+                        watch: watch.clone(),
+                        lists: lists.clone(),
+                        common_excluded: config.excluded.clone(),
+                        startup: Startup::SkipMatching,
+                    },
+                    sink: Box::new(sink),
+                    delete_ranges,
+                    clear_walked,
+                    walks,
+                },
+            )));
+            if let Some(route) = self
+                .router
+                .0
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .find(|r| r.place.root == watch.root)
+            {
+                route.place = watch.clone();
+                route.registrations = registrations.clone();
+            }
+            entry.place = watch;
+            entry.ids = ids;
+            entry.registrations = registrations;
+            entry.lists = lists;
+        }
+        // Excluded registrations have no watch worker, but retain exactly the
+        // same lifecycle identity while their key remains configured.
+        let empty_target = |id: &Uuid, path: &Path| {
+            places.targets.iter().any(|t| {
+                t.favorite_id == *id
+                    && crate::search_index_db::normalize_path(&t.path)
+                        == crate::search_index_db::normalize_path(path)
+                    && t.wants_similar_watch
+                    && places
+                        .common_excluded
+                        .iter()
+                        .any(|e| contains(e, &root_key(path)))
+            })
+        };
+        self.empty.retain(|(id, path, r)| {
+            if empty_target(id, path) {
+                true
+            } else {
+                if let Some(n) = &self.notifier {
+                    n.revoke_watch(r);
+                }
+                false
+            }
+        });
+        let existing: HashSet<_> = self.entries.iter().map(|e| e.place.root.clone()).collect();
+        let existing_empty: HashSet<_> = self
+            .places
+            .targets
+            .iter()
+            .filter(|t| {
+                self.places
+                    .common_excluded
+                    .iter()
+                    .any(|e| contains(e, &root_key(&t.path)))
+                    && places
+                        .common_excluded
+                        .iter()
+                        .any(|e| contains(e, &root_key(&t.path)))
+            })
+            .map(|t| t.favorite_id)
+            .collect();
+        // A newly enabled similar registration in an already excluded target
+        // has no worker to announce readiness.
+        if let Some(n) = &self.notifier {
+            for target in places
+                .targets
+                .iter()
+                .filter(|t| t.wants_similar_watch && existing_empty.contains(&t.favorite_id))
+            {
+                if !self
+                    .empty
+                    .iter()
+                    .any(|(id, _, _)| *id == target.favorite_id)
+                {
+                    if let Some(r) = n.begin_watch(target.favorite_id, &target.path) {
+                        n.watch_ready(&r);
+                        self.empty
+                            .push((target.favorite_id, target.path.clone(), r));
+                    }
+                }
+            }
+        }
+        match Self::prepare_missing(
+            config,
+            feeds.clone(),
+            stores,
+            false,
+            self.router.clone(),
+            None,
+            None,
+            false,
+            &existing,
+            &existing_empty,
+            places.clone(),
+        ) {
+            Ok(mut new) => {
+                new.start();
+                self.absorb(new);
+            }
+            Err(error) => crate::logger::log(format!("file list reconfiguration failed: {error}")),
+        }
+        for target in &places.targets {
+            if group.contains(&target.favorite_id) && existing_empty.contains(&target.favorite_id) {
+                if let (Some(feed), Some(range)) = (
+                    feeds.get(&target.favorite_id),
+                    config
+                        .ownership
+                        .favorites
+                        .get(&target.favorite_id)
+                        .and_then(|o| o.owned_range.clone()),
+                ) {
+                    let _ = feed.send(Event::Initial {
+                        range,
+                        walk: false,
+                        available: true,
+                    });
+                }
+            }
+        }
+        self.places = places;
     }
     pub(crate) fn join_until(mut self, deadline: Instant) -> bool {
         self.signal_stop();
@@ -578,14 +945,15 @@ struct RoutingSink {
     similar: Vec<(Uuid, PathBuf)>,
     registrations: Vec<Registration>,
     notifier: Option<SimilarIndexNotifier>,
+    added: Vec<Registration>,
 }
 impl RoutingSink {
     fn broadcast(&self, range: &crate::metadata_ownership::OwnedRange, event: impl Fn() -> Event) {
         for o in self.ownership.favorites.values().filter(|o| {
             o.effective_metadata
-                && o.owned_range
-                    .as_ref()
-                    .is_some_and(|own| own.contains(&range.root) || range.contains(&own.root))
+                && o.owned_range.as_ref().is_some_and(|own| {
+                    crate::index_list_compare::intersection(own, range).is_some()
+                })
         }) {
             if let Some(f) = self.feeds.get(&o.id) {
                 let _ = f.send(event());
@@ -593,17 +961,24 @@ impl RoutingSink {
         }
     }
 }
-impl Drop for RoutingSink {
-    fn drop(&mut self) {
-        // The inbox must close even if the place exits before Start or without a walk.
+impl PlaceSink for RoutingSink {
+    fn stopped(&mut self) {
         let range = crate::metadata_ownership::OwnedRange {
             root: self.watch.root.clone(),
             exclusions: self.watch.excluded_roots.clone(),
         };
         self.broadcast(&range, || Event::Stop);
     }
-}
-impl PlaceSink for RoutingSink {
+    fn watch_status(&mut self, status: Result<(), String>) {
+        if let Some(n) = &self.notifier {
+            for (_, _, r) in self.added.drain(..) {
+                match &status {
+                    Ok(()) => n.watch_ready(&r),
+                    Err(reason) => n.watch_unavailable(&r, reason.clone()),
+                }
+            }
+        }
+    }
     fn event(&mut self, event: PlaceEvent) {
         let directory = matches!(&event, PlaceEvent::FolderChange { .. });
         match event {
@@ -795,14 +1170,29 @@ impl PlaceSink for RoutingSink {
     }
 }
 
-pub(crate) fn cleanup_removed(
-    old: &Configuration,
-    next: &Configuration,
+fn in_reused_watch(places: &Places, reused: &[String], key: &str) -> bool {
+    places.watches.iter().any(|w| {
+        reused.contains(&w.root)
+            && contains(&w.root, key)
+            && !w.excluded_roots.iter().any(|e| contains(e, key))
+    })
+}
+
+pub(crate) fn cleanup_removed_stopped(
+    a: &Places,
+    b: &Places,
     stores: &Stores,
 ) -> Result<(), String> {
-    let a = plan(old);
-    let b = plan(next);
-    let delta = file_list_places::diff_places(&a, &b, false);
+    let mut delta = file_list_places::diff_places(a, b, false);
+    delta
+        .clear_walked
+        .retain(|root| !in_reused_watch(a, &delta.reuse_watches, root));
+    delta
+        .delete_ranges
+        .retain(|range| !in_reused_watch(a, &delta.reuse_watches, &range.root));
+    cleanup_delta(delta, stores)
+}
+fn cleanup_delta(delta: file_list_places::PlacesDelta, stores: &Stores) -> Result<(), String> {
     if delta.delete_ranges.is_empty() && delta.clear_walked.is_empty() {
         return Ok(());
     }
@@ -845,6 +1235,7 @@ pub(crate) fn single_test_sink(
         similar: vec![],
         registrations: vec![],
         notifier: None,
+        added: vec![],
     }
 }
 
@@ -970,6 +1361,7 @@ mod tests {
             similar: vec![],
             registrations: vec![],
             notifier: None,
+            added: vec![],
         };
         let range = crate::metadata_ownership::OwnedRange {
             root: outer.root,
@@ -1075,6 +1467,7 @@ mod tests {
             similar: vec![],
             registrations: vec![],
             notifier: None,
+            added: vec![],
         };
         crate::file_list_supervisor::tests::stop_held_sink_for_test(sink);
         assert!(matches!(rx.try_recv(), Ok(Event::Stop)));
@@ -1110,6 +1503,7 @@ mod tests {
         );
         assert_eq!(calls.get(), 1);
     }
+    include!("file_list_runtime_reconfigure_tests.rs");
     include!("file_list_runtime_fixes_tests.rs");
     include!("file_list_routing_review_tests.rs");
 }

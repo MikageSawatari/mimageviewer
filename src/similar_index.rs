@@ -1762,6 +1762,8 @@ struct SchedulerState {
     pending_purge_roots: BTreeSet<PathBuf>,
     phase: SchedulerPhase,
     shutdown: bool,
+    #[cfg(test)]
+    watch_calls: Vec<(Uuid, &'static str)>,
 }
 
 impl Default for SchedulerState {
@@ -1778,6 +1780,8 @@ impl Default for SchedulerState {
             pending_purge_roots: BTreeSet::new(),
             phase: SchedulerPhase::Idle,
             shutdown: false,
+            #[cfg(test)]
+            watch_calls: Vec::new(),
         }
     }
 }
@@ -2485,10 +2489,14 @@ impl SimilarIndexNotifier {
     /// Reserve one watcher generation before its thread starts.  Every terminal and event call
     /// must carry the returned token; a late supervisor can then never mutate a reconfigured root.
     pub fn begin_watch(&self, favorite_id: Uuid, root: &Path) -> Option<SimilarWatchRegistration> {
+        #[cfg(test)]
+        self.record_watch_call(favorite_id, "begin");
         self.scheduler.upgrade()?.begin_watch(favorite_id, root)
     }
 
     pub fn watch_ready(&self, registration: &SimilarWatchRegistration) {
+        #[cfg(test)]
+        self.record_watch_call(registration.favorite_id, "ready");
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.set_watch_health(registration, WatchHealth::Ready, None);
         }
@@ -2499,6 +2507,8 @@ impl SimilarIndexNotifier {
         registration: &SimilarWatchRegistration,
         reason: impl Into<String>,
     ) {
+        #[cfg(test)]
+        self.record_watch_call(registration.favorite_id, "unavailable");
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.set_watch_health(registration, WatchHealth::Unavailable, Some(reason.into()));
         }
@@ -2507,9 +2517,32 @@ impl SimilarIndexNotifier {
     /// Stop lifecycle only: revoke this generation, rejecting every late Ready and event.
     /// Temporary watcher failures keep using watch_unavailable so retry can reuse its token.
     pub fn revoke_watch(&self, registration: &SimilarWatchRegistration) {
+        #[cfg(test)]
+        self.record_watch_call(registration.favorite_id, "revoke");
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.revoke_watch(registration);
         }
+    }
+
+    #[cfg(test)]
+    fn record_watch_call(&self, id: Uuid, call: &'static str) {
+        if let Some(scheduler) = self.scheduler.upgrade() {
+            scheduler.state.lock().unwrap().watch_calls.push((id, call));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_calls_for_test(&self, id: Uuid) -> Vec<&'static str> {
+        self.scheduler.upgrade().map_or_else(Vec::new, |scheduler| {
+            scheduler
+                .state
+                .lock()
+                .unwrap()
+                .watch_calls
+                .iter()
+                .filter_map(|(favorite, call)| (*favorite == id).then_some(*call))
+                .collect()
+        })
     }
 
     pub fn request_change(

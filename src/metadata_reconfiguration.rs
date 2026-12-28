@@ -585,17 +585,14 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             &changed,
             old.exclusions() != next.exclusions(),
         );
-        if let Some(owner) = &places {
-            owner.signal_group(&group);
-        }
         for id in &group {
             if let Some(h) = handles.get(id) {
                 h.signal_stop();
             }
         }
-        if let Some(owner) = places.as_mut() {
-            owner.join_group(&group);
-        }
+        // Retain one new place plan through join, cleanup and receiver adoption.
+        // Surviving monitors keep reflecting changes while inboxes are replaced.
+        let next_places = places.as_mut().map(|owner| owner.stop_removed(&next));
         for id in &group {
             if let Some(h) = handles.remove(id) {
                 shared.checkpoint(&next, "joining");
@@ -758,60 +755,69 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             view.controls.insert(favorite.id, h.control());
             handles.insert(favorite.id, h);
         }
-        if !initial_configuration {
-            if let Err(error) = crate::file_list_runtime::cleanup_removed(&old, &next, &stores) {
+        if shared.state.lock().unwrap().shutdown.is_some() {
+            break;
+        }
+        if let (Some(owner), Some(next_places)) = (places.as_ref(), next_places.as_ref()) {
+            if let Err(error) = crate::file_list_runtime::cleanup_removed_stopped(
+                &owner.places,
+                next_places,
+                &stores,
+            ) {
                 crate::logger::log(format!("file list cleanup failed: {error}"));
             }
         }
-        if initial_configuration || !group.is_empty() {
+        {
             // Receivers exist before the monitor can publish its initial decision.
             let feeds = handles
                 .iter()
                 .map(|(id, h)| (*id, h.control().feed_sender()))
                 .collect();
-            let mut place_config = next.clone();
-            place_config.skip_offline_change_scan =
-                initial_configuration && startup_skip_offline_change_scan;
-            match crate::file_list_runtime::Owner::prepare_group(
-                &place_config,
-                feeds,
-                &stores,
-                !initial_configuration,
-                router.clone(),
-                if initial_configuration {
-                    None
-                } else {
-                    Some(&group)
-                },
-                migration_source.as_ref(),
-                migration_source_failed,
-            ) {
-                Ok(mut owner) => {
-                    if shared.state.lock().unwrap().shutdown.is_some() {
-                        owner.signal_stop();
-                        owner.join_until(shared.state.lock().unwrap().shutdown.unwrap());
-                        break;
-                    }
-                    owner.start();
-                    if let Some(current) = places.as_mut() {
-                        current.absorb(owner);
-                    } else {
+            if let Some(owner) = places.as_mut() {
+                owner.reconfigure(
+                    &next,
+                    next_places.expect("retained owner plan"),
+                    feeds,
+                    &stores,
+                    &group,
+                );
+            } else {
+                let mut place_config = next.clone();
+                place_config.skip_offline_change_scan =
+                    initial_configuration && startup_skip_offline_change_scan;
+                match crate::file_list_runtime::Owner::prepare_group(
+                    &place_config,
+                    feeds,
+                    &stores,
+                    !initial_configuration,
+                    router.clone(),
+                    None,
+                    migration_source.as_ref(),
+                    migration_source_failed,
+                ) {
+                    Ok(mut owner) => {
+                        if shared.state.lock().unwrap().shutdown.is_some() {
+                            owner.signal_stop();
+                            owner.join_until(shared.state.lock().unwrap().shutdown.unwrap());
+                            break;
+                        }
+                        owner.start();
                         places = Some(owner);
                     }
-                }
-                Err(error) => {
-                    crate::logger::log(format!("file list preparation failed: {error}"));
-                    for (id, h) in &handles {
-                        if group.contains(id) {
-                            let range = next.ownership.favorites[id]
-                                .owned_range
-                                .clone()
-                                .expect("metadata owner");
-                            h.control().feed(crate::index_list_feed::Event::Initial {
-                                range,
-                                walk: false,
-                                available: false,
-                            });
+                    Err(error) => {
+                        crate::logger::log(format!("file list preparation failed: {error}"));
+                        for (id, h) in &handles {
+                            if group.contains(id) {
+                                let range = next.ownership.favorites[id]
+                                    .owned_range
+                                    .clone()
+                                    .expect("metadata owner");
+                                h.control().feed(crate::index_list_feed::Event::Initial {
+                                    range,
+                                    walk: false,
+                                    available: false,
+                                });
+                            }
                         }
                     }
                 }
@@ -2323,6 +2329,7 @@ pub(crate) mod tests {
         runtime.shutdown();
     }
     include!("metadata_reconfiguration_list_tests.rs");
+    include!("file_list_reconfiguration_tests.rs");
 }
 impl Drop for Runtime {
     fn drop(&mut self) {

@@ -249,7 +249,7 @@ fn review_runtime<'a>(
     db: &'a FileListDb,
     root: &Path,
     sink: Sink,
-) -> Runtime<'a, Sink, Factory, TestClock, CountingIo> {
+) -> Runtime<'a, Factory, TestClock, CountingIo> {
     let (tx, _) = crossbeam_channel::unbounded();
     Runtime::new(
         db,
@@ -673,7 +673,7 @@ fn whole_place_walk_sets_missing_mark_and_watch_only_directory_notice_is_scoped(
     assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
     r.config.lists.clear();
     let sink = Sink::default();
-    r.sink = sink.clone();
+    r.sink = Box::new(sink.clone());
     for path in [root.clone(), root.join("missing")] {
         r.change(path.clone(), ChangeKind::Upsert, true, true);
         assert!(
