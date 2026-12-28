@@ -111,9 +111,10 @@ fn viewer_drop_1294_invalid_probe_keeps_existing_navigation_and_reader() {
         if !missing {
             std::fs::write(&path, b"unsupported").unwrap();
         }
-        let refusal = resolve_viewer_drop_path(&path).unwrap_err();
+        // Feed the real resolver's answer, so a wrongly accepted path reaches the checks below.
+        let result = resolve_viewer_drop_path(&path).map(|_| ());
         let tx = install(&mut app, path);
-        tx.send(Err(refusal)).unwrap();
+        tx.send(result).unwrap();
         app.fs_feedback_toast_surface = Some(ActionSurface::Viewer);
         app.poll_viewer_drop_probe_with(&ctx, |_, _| panic!("must not activate"));
         assert!(!cancel.load(Ordering::Relaxed));
