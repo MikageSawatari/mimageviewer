@@ -5,9 +5,10 @@
 //!
 //! 1. まず snapshot を temp 名 (`<db>.bak.tmp-snapshot`) に書き出す。
 //!    失敗してもまだ既存世代は元の状態で保たれる。
-//! 2. temp snapshot が手に入ってから最古を削除し、残りを 1 世代ずつ rotate。
+//! 2. temp snapshot が手に入ってから bak10 削除 + bak1..bak9 → bak2..bak10 rotate。
 //! 3. temp snapshot を bak1 に rename (失敗時は temp が残るので手動復旧可能)。
-//! 4. 成功後だけ、指定世代数を超える bak を MAX_GENERATIONS まで削除する。
+//! 4. 成功後、bak1..bak{generations} がすべてそろっている時だけ、余りを MAX_GENERATIONS まで削除する。
+//!    先に減らすと、置けなかった時に控えを失うので、手順 4 まで減らさない。
 //!
 //! これで「rotate 完了 + snapshot 失敗」でチェーンに穴が空く事故を構造的に防ぐ。
 //! **このフローを変更するときは各 DB に同時に効くことを意識すること** (旧実装は
@@ -53,9 +54,9 @@ fn rotate_generation_backups_with_snapshot(
     // 1. temp_snapshot。ここで失敗したらまだ既存世代は無事。
     snapshot_to(&snapshot_tmp)?;
 
-    // 2. 最古を削除 → 残りを 1 世代ずつ古い側へ rename。
-    let _ = std::fs::remove_file(bak(generations));
-    for n in (1..generations).rev() {
+    // 2. 保持数によらず bak10 を削除 → bak9 → bak10, ..., bak1 → bak2。
+    let _ = std::fs::remove_file(bak(MAX_GENERATIONS));
+    for n in (1..MAX_GENERATIONS).rev() {
         let src = bak(n);
         let dst = bak(n + 1);
         if src.exists()
@@ -87,16 +88,19 @@ fn rotate_generation_backups_with_snapshot(
         return Err(format!("snapshot tmp rename to bak1 failed: {e}"));
     }
     log(&format!("rotate_backups: snapshot -> {}", bak1.display()));
-    // 4. 新しい bak1 ができてから、以前の保持数の余りだけを削除する。
-    for n in (generations + 1)..=MAX_GENERATIONS {
-        let path = bak(n);
-        if let Err(error) = std::fs::remove_file(&path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            log(&format!(
-                "rotate_backups: remove {} failed: {error}",
-                path.display()
-            ));
+    // 4. 新しい bak1 ができて、保持する世代がそろってから余りを削除する。
+    // 途中の失敗で穴が空いている時は、余りが唯一の古い控えなので残す。
+    if (1..=generations).all(|n| bak(n).exists()) {
+        for n in (generations + 1)..=MAX_GENERATIONS {
+            let path = bak(n);
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log(&format!(
+                    "rotate_backups: remove {} failed: {error}",
+                    path.display()
+                ));
+            }
         }
     }
     Ok(())
@@ -280,7 +284,7 @@ mod snapshot_tests;
 
 /// 版が変わるたび / 隔離が起きるたびに増えるバックアップの保持世代数。
 ///
-/// `bak1..bak{generations}` はローテーションで最古が 1 個消えるが、`preupgrade-v*` と隔離した
+/// 世代 bak はローテーションと成功後の整理で保持数を制限するが、`preupgrade-v*` と隔離した
 /// `.corrupted-*` には **消す仕組みが無かった**。実機で `settings.db*` が 124 ファイル
 /// 2,980 MB になっているのを観測した (2026-08-29、backlog §1.0c)。内訳は
 /// `preupgrade-v*` 36 個 (1,053 MB) と隔離 22 個 (775 MB)。mIV は現在 46 版あるので、

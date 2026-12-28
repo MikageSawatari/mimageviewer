@@ -2448,8 +2448,17 @@ mod tests {
         assert!(dir.path().join("tags.db.bak1").exists());
         assert!(!dir.path().join("tags.db.bak2").exists());
 
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("tags.db.bak1"))
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60),
+            )
+            .unwrap();
         db.set_item_tags("c:/b.jpg", ["beta"], source::EDIT)
             .unwrap();
+        backup_test_support::wait(&path);
         assert!(!dir.path().join("tags.db.bak2").exists());
 
         let bak = TagsDb::open_at(&dir.path().join("tags.db.bak1")).unwrap();
