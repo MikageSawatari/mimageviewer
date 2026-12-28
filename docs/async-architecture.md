@@ -1670,11 +1670,12 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 
 | EPUB のページ数メタ保存 | `epub-pdf-meta` | 列挙完了ごとに短命 1 本 | 非同期列挙が返した世代 stamp とページ数を親 catalog へ保存する。既存の warm catalog があれば共有し、cold open は worker が行う。旧世代の遅れた書込も stamp 不一致で再利用されない。通常 PDF の保存経路は従来どおり |
 | Ctrl+F メタデータフィルター | `std::thread` (`metadata-search`) + request 専用 `rayon::ThreadPool` | 外側 1 本 + Pass 2 最大 8 本 | Pass 1 の構造項目は逐次、画像 / 動画の on-demand メタ読みだけ 8 並列。前面検索なので `ActivityGate` は使わない。cancel 後は未開始 item を止め、開始済み item の結果までを部分結果として返す。XMP cache miss は正規化 path ごとの `OnceLock` で重複排除 |
-| メタ索引 supervisor (Ctrl+G 用) | `std::thread` (常駐) | 実効 ownership のお気に入りごとに 1 本 | 初期スキャン + notify-rs 監視 + supervisor 内の逐次 ingest/apply を統括。Tantivy writer は単一 `FtsWriterDispatcher` が所有し、commit/reload reply 成功後に SQLite を apply する。caller が reply を放棄しても永続化失敗は共有 reporter へ届く |
+| ファイル一覧の場所 worker (§1.1268) | `std::thread` (常駐) | 入れ子を除いた一番外側の場所ごとに 1 本 | notify-rs の監視・変更の反映・フォルダを歩く処理・`file_list.db` への書き込み・完走印を所有する。1 フォルダ読むごとに停止と一時停止を見る。結果を索引の supervisor と別バージョン索引の登録へ配る。所有者は metadata 構成 worker だけ |
+| メタ索引 supervisor (Ctrl+G 用) | `std::thread` (常駐) | 実効 ownership のお気に入りごとに 1 本 | 場所 worker からの知らせの受信 + 一覧との比較 + supervisor 内の逐次 ingest/apply を統括。監視とフォルダの走査は持たない。Tantivy writer は単一 `FtsWriterDispatcher` が所有し、commit/reload reply 成功後に SQLite を apply する。caller が reply を放棄しても永続化失敗は共有 reporter へ届く |
 | メタ ingest/apply | supervisor スレッド内の逐次処理 | 各 supervisor に 1。速度プロファイルは共有 I/O permit を調整 | メタ抽出 + dispatcher への batch (100 件 or 5 秒) + commit/reload 成功後に fts_meta upsert_meta_ok / delete_paths (Tantivy First)。独立した 1/2/4 ingest worker は作らない |
-| メタ構成/startup cleanup | `metadata_reconfiguration::Runtime` worker | manager に 1 | 固定構成の ownership cleanup/Failed reconciliation→supervisor spawn、構成変更の cancel/join/cleanup/spawn を所有。constructor/result送信/overlay解除は完了を待たない。起動 count 点検は常時実行し、cleanup 前の snapshot を使い、欠落疑いは log/通知/pending。UI は共有 maintenance view だけを読む |
-| メタ walker | supervisor スレッド内の逐次処理 | 各 Full ごとに 1 | FS ↔ fts_meta.db を追加・変更・削除へ分類。Tantivy の path 全集合は照合しない |
-| メタ FsWatcher | `std::thread` (notify-rs 内部) | お気に入りごとに 1 本 | `ReadDirectoryChangesW` + 500ms debounce → `DebouncedChange` 送信 |
+| メタ構成/startup cleanup | `metadata_reconfiguration::Runtime` worker | manager に 1 | 固定構成の ownership cleanup/Failed reconciliation→場所 worker・supervisor spawn、索引から一覧への移行、構成変更の cancel/join/cleanup/spawn を所有。構成変更は、変えた所と重なる組だけを全部止めてから 1 回で作り直す。constructor/result送信/overlay解除は完了を待たない。起動 count 点検は常時実行し、cleanup 前の snapshot を使い、欠落疑いは log/通知/pending。UI は共有 maintenance view だけを読む |
+| 一覧と索引の比較 | メタ索引 supervisor スレッド内の逐次処理 | 起動・歩き終えた範囲・変わったフォルダごとに 1 | `file_list.db` ↔ `fts_meta.db` を範囲で比べ、追加・変更・削除へ分ける。フォルダは読まず、消す直前にだけ実際のファイルを確かめる。Tantivy の path 全集合は照合しない |
+| 場所の FsWatcher | `std::thread` (notify-rs 内部) | 場所 worker ごとに 1 本 | `ReadDirectoryChangesW` + 500ms debounce → `DebouncedChange` 送信 |
 | 名前索引 supervisor (Ctrl+S 用) | `std::thread` (常駐) | 有効な正規化 root ごとに 1 本 (`auto_index_structure=true`) | manager が stop/join/clear/start を直列化し、完走印も同じ root の所有。印一致の起動は watcher 開始後の初回 Full だけ省く。手動 Full は owner mailbox で構成採用後・pause 再開後に実行 |
 | Ctrl+G クエリワーカー | `std::thread` (使い捨て) | 1 入力ごとに spawn | Tantivy ページング (Searcher snapshot 固定) + token matching (post-filter で Tantivy STORED 原文を引く) + streaming 送信 |
 | タグ書き込みワーカー | `std::thread` (常駐) | 1 | UI の Toggle / Add / Remove / Clear / SetTags を serial に処理し、**`tags.db` だけ**を更新する。メディア本体 / XMP / Tantivy には書かない (`docs/tag-catalog-redesign-plan.md` D13)。サイドカー `mimageviewer.dat` へのミラーは結果を受けた UI スレッド側が行う |
@@ -1902,9 +1903,11 @@ UI thread の待機は追加しない。編集の commit 後、プレビュー�
 | `pdf_enumerate_pending` | PDF 列挙スレッド → UI | waiter ごとの `PdfEnumerateHandle` receiver。同じ `(path, password)` の実行中 request は結果を全 waiter へ fan-out し、cancel 済み request には合流せず新規 request として開始する |
 | PDF ワーカー stdin/stdout | UI プロセス ↔ PDF ワーカープロセス | 長さプレフィクス付きバイナリプロトコル (Enumerate / Render / Shutdown) |
 | Ctrl+G `SearchStreamEvent` | Ctrl+G ワーカー → UI | `Batch { hits, scanned_candidates, valid_hits }` / `Done { truncated, reason }` / `Error`。毎フレーム `try_recv` を MAX_EVENTS_PER_FRAME=8 までループ消費 |
-| `DebouncedChange` (notify-rs) | FsWatcher → supervisor | 500ms ウィンドウで集約した変更イベント (`favorite_id`, `path`, `ChangeKind`) |
+| `DebouncedChange` (notify-rs) | FsWatcher → 場所 worker | 500ms ウィンドウで集約した変更イベント (`path`, `ChangeKind`) |
+| `file_list_supervisor::Command` | 構成 worker・索引 supervisor → 場所 worker | 開始・全部の確認・1 か所の見直し。停止中も受け付け、歩く仕事は再開まで待たせる |
+| `index_list_feed::Event` | 場所 worker → メタ索引 supervisor | 開始の判断・起点の読取結果・変更・部分の結果。索引の一時停止中は受信口で待つ |
 | `SupervisorCommand` | UI (`IndexerManager`) → supervisor | 一時停止 / 再開 / フル再スキャン要求 |
-| `SimilarIndexNotifier` | 既存 favorite supervisor → 別バージョン索引 scheduler | 同じ `FsWatcher` の通知を event sequence 付き dirty scope / Full へ合流する。scan / prefill commit 後の配列更新は同じ store の `SimilarArrayHandle` へ要求し、scheduler は公開済み store/seq の ack と job-current 確認後に Full 完了印を書く。構成変更は query scope を失効するが、store の初期ロードを再起動しない。更新中も公開済み snapshot で検索できる |
+| `SimilarIndexNotifier` | 場所 worker → 別バージョン索引 scheduler | 場所の `FsWatcher` の通知を、それを含む登録ごとに event sequence 付き dirty scope / Full へ合流する。scan / prefill commit 後の配列更新は同じ store の `SimilarArrayHandle` へ要求し、scheduler は公開済み store/seq の ack と job-current 確認後に Full 完了印を書く。構成変更は query scope を失効するが、store の初期ロードを再起動しない。更新中も公開済み snapshot で検索できる |
 | `similar_index` bounded work queue | 別バージョン索引 coordinator → 16 scan worker | ルーズ画像 1 枚または本 1 冊を単位に、全体 16・ドライブ文字または UNC server/share ごと 8 まで実行する。操作中は既存 `ActivityGate` で 1 / 1 へ縮退し、cancel 時は未開始を捨てても in-flight 全件の終了を待ってから Cancelled を返す。本のページ処理と generation publish は 1 worker 内に閉じる |
 | `local_adjust_write_handle` の job / result | UI ↔ 補正レイヤー書き込みワーカー | job = `LocalAdjustWriteJob { key, generation, layers }` (`layers` は `Arc` 共有なので積んでも複製しない)。result = `LocalAdjustWriteCompletion`: `Settled { key, generation, layers, outcome }` / `Superseded { key, generation }`。**`layers` を結果にも載せる**のは、UI がミラーする文書を「worker が実際に書いたもの」に固定するため (メモリから取り直すと、積んでから完了までの間に入った編集を写す)。`Superseded` は成功でも失敗でもないので、ミラーもトーストも出さない |
 | `IndexerManager.writer` | 全 FTS 書き込み経路で共有 | `Arc<FtsWriterDispatcher>` — Tantivy は Index あたり writer 1 本制約。専用ディスパッチャースレッドが優先度キュー (Interactive > Background) でジョブを直列処理する。ingest と purge/cleanup は dispatcher に job を `submit` し、writer に直接触らない (§5.5)。通常の tag_write_worker は tags.db のみを更新し、この writer を使わない。 |
@@ -2754,7 +2757,7 @@ upload待ち画像があるEvicted / Loaded-upgradeを再投入する。両終�
 | ワーカー | 発火元 | シグナル |
 | --- | --- | --- |
 | Ctrl+G クエリワーカー (`global_search::run`) | クエリ変更 / フィルタ変更 / バー閉じ / folder 遷移 / `GlobalSearchHandle` drop | `Arc<AtomicBool>` を Tantivy ページングループ頭と post-filter ループ頭で check。pending/debounce 中は App が `ActivityGate::bump()` を継続し、背景インデクサの walker/ingest を次 checkpoint で待たせる |
-| IndexerSupervisor (メタ / 別バージョン共有 watcher) | `IndexerManager::sync_with_favorites` で両方 OFF 化、App drop | 全停止対象へ先に cancel を通知し、join は専用 thread へ移す。FsWatcher はお気に入りごとに 1 本だけ持つ |
+| 場所 worker / IndexerSupervisor | 構成の変更で重なる組に入ったとき、App drop | 全停止対象へ先に cancel を通知し、join は構成 worker で行う。歩いている worker は、読んでいる 1 フォルダを終えた所で止まる。FsWatcher は場所ごとに 1 本だけ持つ |
 | 別バージョン索引 scheduler | 対象 favorite/password の変更、watch gap、App drop | 通常 watcher 通知は event sequence 付き directory scope へまとめ、Full 開始後の変更を後続 Delta で照合する。設定変更・監視欠落の repair Full と purge は epoch/最終 keep-root 集合で所有し、未実行の削除義務を引き継ぐ。取消後も必要な pending job を選び直し、DB change sequence まで検索 snapshot が公開されてから完了とする。App drop は cancel を立て、UI thread で join しない。独立ブランチの検証状況は [増分照合計画](similar-index-incremental-reconcile-plan.md) |
 | walker / ingest (supervisor 内部) | supervisor cancel | 各ループ checkpoint で `Ordering::Relaxed` read。大ファイル走査中も数百 ms 以内に抜ける |
 | tag_write_worker | App drop | `None` 送信 + cancel フラグ。commit 後のループ先頭で check |
@@ -2766,13 +2769,12 @@ dispatcher を使う。通常の tag_write_worker は tags.db のみを更新し
 
 #### Indexer shutdown の有界化 (v2.3.0 第12弾)
 
-walker の Full 観測は `ObservationCompleteness` で Complete / Incomplete を返す。
-列挙・属性取得の失敗や深さ制限を `ScanDiag` から集約し、Incomplete では削除候補を
-生成せず、観測できた新規・変更候補だけを既存 ingest 経路へ渡す。通常の取消は
-`ScanError::Cancelled` の終端であり、Complete や再構築予約として扱わない。
-inventory の SQL 読取失敗は `ScanError::Metadata` のまま共通 reporter へ進め、後着の
-cancel フラグやエラー文字列で通常取消へ変換しない。この型は FS 観測だけの結果で、Full 全体の typed な
-完了結果とは分離する。S2 の停止は既存 cancel のまま。metadata manager worker が
+場所 worker の観測は、フォルダごと・起点ごとに完全かどうかを返す。
+列挙・属性取得の失敗や深さ制限があったフォルダでは一覧の行を消さず、観測できた新規・変更だけを
+反映する。通常の取消は、完走や再構築予約として扱わない。
+索引側の SQL 読取失敗は共通 reporter へ進め、後着の cancel フラグやエラー文字列で通常取消へ
+変換しない。一覧の DB の失敗は索引の再構築を予約せず、起動ごとに 1 回だけ別の通知を出す。
+FS 観測だけの結果と、索引の Full 全体の typed な完了結果は分離する。S2 の停止は既存 cancel のまま。metadata manager worker が
 重複グループの cancel・join・cleanup・spawn を固定 snapshot で直列化し、後続要求は
 最新の1つに集約する。UI は軽量 control/view のみを持ち、再構成 worker が join handle
 を唯一所有する。Shutdown は停止中の control にも到達し、spawn 採用と同じ短時間 lock
@@ -2786,7 +2788,7 @@ transaction で消す。起動設定は最初の構成でだけ採用し、実�
 - App drop は全 supervisor に cancel を先行送信し、全 supervisor 合計 4 秒の
   manager-wide deadline までだけ join する。期限を超えた JoinHandle は detach し、
   プロセス終了を将来追加される長時間処理でも塞がない。
-- walker は entry / FS ↔ SQLite 差分の各ループ、ingest は delete / ingest の各ループで cancel を見る。
+- 場所 worker は 1 フォルダごと、索引の比較と ingest は各まとまりのループで cancel を見る。
   GlobalIoSemaphore の permit 待ちと FtsWriterDispatcher の reply 待ちは50ms timeoutで再確認する。
   cancel 後の未flush batchはsubmitせず、受信済みを含む watcher queue も処理しない。
 - final commit と dispatcher の最終所有は indexer-writer-finalizer へ移し、main thread は
