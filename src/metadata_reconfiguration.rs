@@ -485,6 +485,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
     let mut startup = true;
     let router = shared.state.lock().unwrap().place_router.clone();
     let mut places: Option<crate::file_list_runtime::Owner> = None;
+    let mut interrupted = None;
     loop {
         let next = {
             let mut view = shared.state.lock().unwrap();
@@ -507,6 +508,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             view.favorites = config.favorites.clone();
             config
         };
+        interrupted = Some(next.clone());
         let initial_configuration = startup;
         shared.checkpoint(&next, "snapshot");
         let migration_needed = startup
@@ -829,6 +831,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             cleanup_derived_text_removed(&stores.derived_text_paths, &next);
         }
         old = next;
+        interrupted = None;
         let mut view = shared.state.lock().unwrap();
         if !matches!(view.checks, PendingChecks::Idle) && view.pending.is_none() {
             dispatch_full_check(&stores, &mut view, places.as_ref());
@@ -852,6 +855,8 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             let idle = span(Lane::Metadata, Stage::MetadataOrchestrationIdle);
             idle.finish(Outcome::Ok);
         }
+        drop(view);
+        shared.checkpoint(&old, "applied");
     }
     let deadline = shared
         .state
@@ -868,8 +873,20 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
     for (_, h) in handles {
         h.join_until(deadline);
     }
-    if let Some(owner) = places {
-        owner.join_until(deadline);
+    let last_places = places
+        .as_ref()
+        .map(|owner| owner.places.clone())
+        .unwrap_or_default();
+    let joined = places.is_none_or(|owner| owner.join_until(deadline));
+    let unapplied = shared.state.lock().unwrap().pending.take().or(interrupted);
+    if !joined {
+        crate::logger::log("file list shutdown timed out; unapplied marks left for next startup");
+    } else if let Some(config) = unapplied {
+        if let Err(error) =
+            crate::file_list_runtime::clear_unapplied_marks(&last_places, &config, &stores)
+        {
+            crate::logger::log(format!("file list unapplied configuration: {error}"));
+        }
     }
 }
 
@@ -2330,6 +2347,7 @@ pub(crate) mod tests {
     }
     include!("metadata_reconfiguration_list_tests.rs");
     include!("file_list_reconfiguration_tests.rs");
+    include!("file_list_reconfiguration_fix_tests.rs");
 }
 impl Drop for Runtime {
     fn drop(&mut self) {

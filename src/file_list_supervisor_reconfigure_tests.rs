@@ -1,3 +1,157 @@
+#[test]
+fn reconfigure_database_open_failure_keeps_watch_delivery_and_later_reopens() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let image = root.join("image.jpg");
+    std::fs::write(&image, b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let (tx, _) = crossbeam_channel::unbounded();
+    let mut runtime = Runtime::new(
+        None::<&FileListDb>,
+        config(&root, false),
+        Sink::default(),
+        Factory::default(),
+        TestClock::default(),
+        CountingIo::default(),
+        tx,
+        (
+            Arc::new(GlobalIoSemaphore::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        ),
+    );
+    runtime.command(Command::Start(vec![]));
+    runtime.open_db = Some(Box::new(|| Err("test open failure".to_owned())));
+    let failed = Sink::default();
+    let manager = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
+    let notifier = manager.notifier();
+    notifier.hold_worker_for_test();
+    let mut favorite = crate::settings::FavoriteEntry::new("root".into(), root.clone());
+    favorite.auto_index_metadata = true;
+    favorite.auto_index_similar = true;
+    notifier.configure(
+        &[favorite.clone()],
+        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        None,
+        vec![],
+    );
+    let registration = notifier.begin_watch(favorite.id, &root).unwrap();
+    notifier.watch_ready(&registration);
+    assert_eq!(notifier.reserve_kind_for_test(), Some("full"));
+    let routing = crate::metadata_reconfiguration::Configuration::new(&[favorite], vec![]);
+    let (feed, _inbox) = crossbeam_channel::unbounded();
+    struct Tee(Sink, Box<dyn PlaceSink>);
+    impl PlaceSink for Tee {
+        fn event(&mut self, event: PlaceEvent) {
+            self.0.event(event.clone());
+            self.1.event(event);
+        }
+    }
+    runtime.command(Command::Reconfigure(Box::new(Reconfiguration {
+        config: config(&root, true),
+        sink: Box::new(Tee(
+            failed.clone(),
+            Box::new(crate::file_list_runtime::similar_test_sink(
+                &routing,
+                feed,
+                notifier.clone(),
+                registration,
+            )),
+        )),
+        delete_ranges: vec![],
+        clear_walked: vec![],
+        walks: vec![],
+    })));
+    assert!(runtime.config.lists.is_empty());
+    assert!(runtime.db.is_none());
+    runtime.change(image.clone(), ChangeKind::Upsert, false, true);
+    runtime.command(Command::Walk(root.clone()));
+    runtime.command(Command::Full);
+    assert!(runtime.work.is_empty());
+    assert_eq!(notifier.reserve_kind_for_test(), Some("delta"));
+    let events = failed.0.lock().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                e,
+                PlaceEvent::Initial {
+                    available: false,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, PlaceEvent::Change {path,from_watch:true,..} if path == &image))
+    );
+    drop(events);
+    runtime.open_db = Some(Box::new(|| Ok(&db)));
+    let ready = Sink::default();
+    runtime.command(replacement(&root, ready.clone()));
+    assert_eq!(runtime.config.lists.len(), 1);
+    assert!(!runtime.work.is_empty());
+    drain(&mut runtime);
+    assert_eq!(db.directory_images(&root).unwrap().len(), 1);
+    assert_eq!(
+        ready
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(
+                e,
+                PlaceEvent::Initial {
+                    walk: true,
+                    available: true,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reconfigured_sink_suppresses_ready_after_stop_for_events_and_new_registrations() {
+    struct ReadySink(Arc<Mutex<usize>>);
+    impl PlaceSink for ReadySink {
+        fn event(&mut self, event: PlaceEvent) {
+            if matches!(event, PlaceEvent::WatchReady) {
+                *self.0.lock().unwrap() += 1;
+            }
+        }
+        fn watch_status(&mut self, status: Result<(), String>) {
+            if status.is_ok() {
+                *self.0.lock().unwrap() += 1;
+            }
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut runtime = review_runtime(&db, &root, Sink::default());
+    runtime.command(Command::Start(vec![]));
+    drain(&mut runtime);
+    let delivered = Arc::new(Mutex::new(0));
+    runtime.command(Command::Reconfigure(Box::new(Reconfiguration {
+        config: config(&root, true),
+        sink: Box::new(ReadySink(delivered.clone())),
+        delete_ranges: vec![],
+        clear_walked: vec![],
+        walks: vec![],
+    })));
+    assert_eq!(*delivered.lock().unwrap(), 1);
+    runtime.cancel.store(true, Ordering::SeqCst);
+    runtime.sink.event(PlaceEvent::WatchReady);
+    runtime.sink.watch_status(Ok(()));
+    assert_eq!(*delivered.lock().unwrap(), 1);
+}
+
 fn replacement(root: &Path, sink: Sink) -> Command {
     Command::Reconfigure(Box::new(Reconfiguration {
         config: config(root, true),

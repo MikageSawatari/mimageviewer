@@ -881,7 +881,7 @@ impl Owner {
             config,
             feeds.clone(),
             stores,
-            false,
+            true,
             self.router.clone(),
             None,
             None,
@@ -1192,6 +1192,22 @@ pub(crate) fn cleanup_removed_stopped(
         .retain(|range| !in_reused_watch(a, &delta.reuse_watches, &range.root));
     cleanup_delta(delta, stores)
 }
+/// All place writers have joined. Saved settings may have outlived their
+/// application; invalidate only their marks, without changing inventory rows.
+pub(crate) fn clear_unapplied_marks(
+    old: &Places,
+    next: &Configuration,
+    stores: &Stores,
+) -> Result<(), String> {
+    let delta = file_list_places::diff_places(old, &plan(next), false);
+    cleanup_delta(
+        file_list_places::PlacesDelta {
+            clear_walked: delta.clear_walked,
+            ..Default::default()
+        },
+        stores,
+    )
+}
 fn cleanup_delta(delta: file_list_places::PlacesDelta, stores: &Stores) -> Result<(), String> {
     if delta.delete_ranges.is_empty() && delta.clear_walked.is_empty() {
         return Ok(());
@@ -1217,6 +1233,26 @@ fn cleanup_delta(delta: file_list_places::PlacesDelta, stores: &Stores) -> Resul
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn similar_test_sink(
+    config: &Configuration,
+    feed: Sender<Event>,
+    notifier: SimilarIndexNotifier,
+    registration: SimilarWatchRegistration,
+) -> impl PlaceSink + 'static + use<> {
+    let places = plan(config);
+    let favorite = &config.favorites[0];
+    RoutingSink {
+        watch: places.watches[0].clone(),
+        places,
+        ownership: config.ownership.clone(),
+        feeds: HashMap::from([(favorite.id, feed)]),
+        similar: vec![(favorite.id, favorite.path.clone())],
+        registrations: vec![(favorite.id, favorite.path.clone(), registration)],
+        notifier: Some(notifier),
+        added: vec![],
+    }
+}
 #[cfg(test)]
 pub(crate) fn single_test_sink(
     config: &Configuration,

@@ -173,6 +173,15 @@ pub(crate) struct PlaceConfig {
     pub common_excluded: Vec<PathBuf>,
     pub startup: Startup,
 }
+fn unavailable_lists(config: &mut PlaceConfig) -> Vec<OwnedRange> {
+    std::mem::take(&mut config.lists)
+        .into_iter()
+        .map(|p| OwnedRange {
+            root: p.place.root,
+            exclusions: p.place.excluded_roots,
+        })
+        .collect()
+}
 pub(crate) struct Reconfiguration {
     pub config: PlaceConfig,
     pub sink: Box<dyn PlaceSink>,
@@ -273,7 +282,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
     fn new(
         db: impl Into<Option<&'a FileListDb>>,
         config: PlaceConfig,
-        mut sink: impl PlaceSink + 'a,
+        sink: impl PlaceSink + 'a,
         mut factory: F,
         clock: C,
         io: I,
@@ -281,6 +290,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         control: (Arc<GlobalIoSemaphore>, Arc<AtomicBool>),
     ) -> Self {
         let db = db.into();
+        let mut sink = guarded_sink(sink, control.1.clone());
         let watch = match factory.start(&config.watch.path, events_tx.clone()) {
             Ok(handle) => {
                 sink.event(PlaceEvent::WatchReady);
@@ -310,7 +320,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             open_db: None,
             config,
             unavailable: vec![],
-            sink: Box::new(sink),
+            sink,
             factory,
             clock,
             io,
@@ -501,13 +511,6 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         match command {
             Command::Start(handoffs) if matches!(self.phase, Phase::Held) => {
                 self.phase = Phase::Running;
-                for range in std::mem::take(&mut self.unavailable) {
-                    self.sink.event(PlaceEvent::Initial {
-                        range,
-                        walk: false,
-                        available: false,
-                    });
-                }
                 for (place, mark) in handoffs {
                     if !self.failed.contains(&place) {
                         self.marks.insert(place, mark);
@@ -539,7 +542,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                     }
                 }
                 self.config = config;
-                self.sink = sink;
+                self.sink = guarded_sink(sink, self.cancel.clone());
                 if self.db.is_none() && !self.config.lists.is_empty() {
                     if let Some(open) = &self.open_db {
                         match open() {
@@ -553,6 +556,9 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                             }
                         }
                     }
+                }
+                if self.db.is_none() {
+                    self.unavailable.extend(unavailable_lists(&mut self.config));
                 }
                 self.casing = ExistingPathCasingCache::default();
                 self.sink
@@ -653,18 +659,15 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
     }
     /// Start and settings replacement use the same fingerprint and origin decision.
     fn decide_initial(&mut self, requested: &[WalkRoot], reconfigure: bool) {
+        for range in std::mem::take(&mut self.unavailable) {
+            self.sink.event(PlaceEvent::Initial {
+                range,
+                walk: false,
+                available: false,
+            });
+        }
         for plan in self.config.lists.clone() {
-            let Some(db) = self.db else {
-                self.sink.event(PlaceEvent::Initial {
-                    range: OwnedRange {
-                        root: plan.place.root.clone(),
-                        exclusions: plan.place.excluded_roots.clone(),
-                    },
-                    walk: false,
-                    available: false,
-                });
-                continue;
-            };
+            let db = self.db.expect("list database");
             match db.walked(&plan.place.path) {
                 Ok(mark) => {
                     let mark = self.marks.get(&plan.place.root).cloned().or(mark);
@@ -1159,6 +1162,9 @@ struct CancelSink<S> {
     sink: S,
     stop: Arc<AtomicBool>,
 }
+fn guarded_sink<'a>(sink: impl PlaceSink + 'a, stop: Arc<AtomicBool>) -> Box<dyn PlaceSink + 'a> {
+    Box::new(CancelSink { sink, stop })
+}
 impl<S: PlaceSink> PlaceSink for CancelSink<S> {
     fn event(&mut self, event: PlaceEvent) {
         if matches!(event, PlaceEvent::WatchReady) && self.stop.load(Ordering::SeqCst) {
@@ -1167,6 +1173,9 @@ impl<S: PlaceSink> PlaceSink for CancelSink<S> {
         self.sink.event(event);
     }
     fn watch_status(&mut self, available: Result<(), String>) {
+        if available.is_ok() && self.stop.load(Ordering::SeqCst) {
+            return;
+        }
         self.sink.watch_status(available);
     }
     fn stopped(&mut self) {
@@ -1303,14 +1312,13 @@ fn spawn_using(
                 Err(e)=>{
                     crate::logger::log(format!("file_list open: {e}"));
                     sink.event(PlaceEvent::WriteFailed {place:config.watch.path.clone(),error:e.to_string()});
-                    unavailable=config.lists.iter().map(|p|OwnedRange {root:p.place.root.clone(),exclusions:p.place.excluded_roots.clone()}).collect();
-                    config.lists.clear();
+                    unavailable=unavailable_lists(&mut config);
                     None
                 }
             }
         };
         if let Some(db) = db { let _ = connection.set(db); }
-        let mut runtime=Runtime::new(connection.get(),config,CancelSink {sink,stop:stop.clone()},factory,clock,io,tx,(sem.clone(),stop.clone()));
+        let mut runtime=Runtime::new(connection.get(),config,sink,factory,clock,io,tx,(sem.clone(),stop.clone()));
         runtime.open_db=Some(Box::new(|| {
             if connection.get().is_none() {
                 let db=FileListDb::open_at(&db_path).map_err(|e|e.to_string())?;
