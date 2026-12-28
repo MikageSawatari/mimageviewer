@@ -417,6 +417,69 @@ fn batch(name: &'static str, timestamps: bool, watermark: u8) -> Case {
     c
 }
 
+fn batch_destination_case() -> Case {
+    let mut c = batch("export_batch_destination", false, 0);
+    c.open = |app, _| {
+        batch_open(app, 0);
+        app.export_batch_dialog
+            .as_mut()
+            .unwrap()
+            .options
+            .destination = crate::export_batch::BatchDestination::Folder {
+            path: crate::data_dir::get(),
+            keep_structure: false,
+        };
+    };
+    for choice in &mut c.choices {
+        choice.action = ChoiceAction::Skip(
+            "Destination-only phase audit; selections are exercised by export_batch",
+        );
+    }
+    c.phases = vec![
+        super::cases_stage2_late::phase(
+            "same source folder",
+            "サブフォルダ (空なら元のフォルダの直下)",
+            |app, _| {
+                app.export_batch_dialog
+                    .as_mut()
+                    .unwrap()
+                    .options
+                    .destination = crate::export_batch::BatchDestination::SameAsSource {
+                    subfolder: String::new(),
+                }
+            },
+            vec![
+                Anchor::Widget(Role::Label, "ファイル名"),
+                Anchor::Widget(Role::Button, "書き出す"),
+                Anchor::Widget(Role::Button, "キャンセル"),
+            ],
+        ),
+        super::cases_stage2_late::phase(
+            "specified folder",
+            "保存先",
+            |app, _| {
+                app.export_batch_dialog
+                    .as_mut()
+                    .unwrap()
+                    .options
+                    .destination = crate::export_batch::BatchDestination::Folder {
+                    path: crate::data_dir::get(),
+                    keep_structure: false,
+                }
+            },
+            vec![
+                Anchor::Widget(Role::Label, "ファイル名"),
+                Anchor::Widget(Role::Button, "書き出す"),
+                Anchor::Widget(Role::Button, "キャンセル"),
+            ],
+        ),
+    ];
+    for phase in &mut c.phases {
+        phase.scroll_before = Some((Role::RadioButton, "フォルダ"));
+    }
+    c
+}
+
 pub(super) fn cases() -> Vec<Case> {
     let mut out = vec![
         batch("export_batch", false, 0),
@@ -424,6 +487,7 @@ pub(super) fn cases() -> Vec<Case> {
         batch("export_batch_watermark_modes", false, 1),
         batch("export_batch_watermark_text", false, 2),
         batch("export_batch_watermark_image", false, 3),
+        batch_destination_case(),
     ];
     for &(layout_name, labels_name, kind, band) in COMBINE_PARTITIONS {
         let open: fn(&mut App, &egui::Context) = match (kind, band) {
@@ -501,6 +565,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "export_batch_watermark_modes",
             "export_batch_watermark_text",
             "export_batch_watermark_image",
+            "export_batch_destination",
         ],
     ),
     (
@@ -522,6 +587,11 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     ),
 ];
 pub(super) const UNAVAILABLE: &[(&str, &str)] = &[];
+#[test]
+fn dialog_stability_export_batch_destination() {
+    super::run("export_batch_destination");
+}
+
 #[test]
 fn dialog_stability_export_batch() {
     super::run("export_batch");

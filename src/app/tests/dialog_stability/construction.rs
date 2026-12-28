@@ -205,6 +205,13 @@ fn assert_raw_modals_are_exempt(file: &str, source: &str) {
             || (file == "src/ui_depth_export.rs" && statement.contains("depth_export_barrier"))
             || (file == "src/ui_image_folder_zip.rs"
                 && statement.contains("image_folder_zip_input_barrier"))
+            // Each kind of small window has one size, set before it draws, so it cannot
+            // move while open. Closing the screen replaces the open kind with the discard
+            // question under the same id; a kept top-left would put that off centre.
+            // The operation_screen_* cases compare the whole rect, size included.
+            || (file == "src/ui_dialogs/preferences/operation_customize/screen/windows.rs"
+                && owner == "show"
+                && statement.contains("operation_screen_small"))
             || statement.trim_end().ends_with(".backdrop_color");
         assert!(
             exempt,

@@ -206,7 +206,10 @@ pub(super) fn cases() -> Vec<Case> {
             "Deleting",
             "文字起こしを削除しています…",
             transcript_deleting,
-            vec![Anchor::None("Deleting removes action row")],
+            vec![
+                Anchor::Widget(Role::Button, "削除"),
+                Anchor::Widget(Role::Button, "キャンセル"),
+            ],
         ),
     ];
     out.push(transcript);
@@ -229,7 +232,10 @@ pub(super) fn cases() -> Vec<Case> {
             "Deleting",
             "AI のタグを消しています…",
             auto_tag_deleting,
-            vec![Anchor::None("Deleting removes action row")],
+            vec![
+                Anchor::Widget(Role::Button, "消す"),
+                Anchor::Widget(Role::Button, "キャンセル"),
+            ],
         ),
     ];
     out.push(auto);
@@ -405,7 +411,9 @@ pub(super) fn cases() -> Vec<Case> {
             "Loaded",
             "fixture",
             board_ready,
-            vec![Anchor::None("Loaded list replaces waiting-only content")],
+            vec![Anchor::None(
+                "Close follows each view's own body; list, name and delete are different views",
+            )],
         ),
         phase(
             "Name",
@@ -418,7 +426,7 @@ pub(super) fn cases() -> Vec<Case> {
                 }
             },
             vec![Anchor::None(
-                "Name editor replaces the list and its actions",
+                "Close follows each view's own body; list, name and delete are different views",
             )],
         ),
         phase(
@@ -429,7 +437,9 @@ pub(super) fn cases() -> Vec<Case> {
                     crate::ref_board::model::WorkspaceId(1249),
                 )
             },
-            vec![Anchor::None("Delete confirmation replaces the name editor")],
+            vec![Anchor::None(
+                "Close follows each view's own body; list, name and delete are different views",
+            )],
         ),
     ];
     out.push(manager);
@@ -517,7 +527,10 @@ pub(super) fn cases() -> Vec<Case> {
                 .unwrap()
                 .dialog_stability_fail()
         },
-        vec![Anchor::None("Error replaces loading body")],
+        vec![
+            Anchor::Widget(Role::Button, "  OK  "),
+            Anchor::Widget(Role::Button, "キャンセル"),
+        ],
     ));
     out.push(crop);
     // collections.rs:3870: inert state; no manager actions clicked.
@@ -722,12 +735,33 @@ pub(super) fn cases() -> Vec<Case> {
     clipboard
         .choices
         .push(Choice::click(Role::CheckBox, "1200 × 900"));
+    // The choice above deselects the sole image. Restore the explicit one-image
+    // premise before comparing the identical save label across Saving.
     clipboard.phases.push(phase(
-        "Saving",
-        "保存中: 1 / 2 枚",
-        |app, ctx| app.dialog_stability_clipboard(ctx, true),
-        vec![Anchor::None("Saving replaces selected-count action row")],
+        "one image selected",
+        "選んだ 1 枚を保存",
+        |app, ctx| app.dialog_stability_clipboard(ctx, false),
+        vec![Anchor::Widget(Role::Button, "閉じる")],
     ));
+    clipboard.phases.last_mut().unwrap().exercise_choices = false;
+    let mut clipboard_saving = phase(
+        "Saving",
+        "保存中: 0 / 1 枚",
+        |app, ctx| app.dialog_stability_clipboard(ctx, true),
+        vec![
+            Anchor::Widget(Role::Button, "選んだ 1 枚を保存"),
+            Anchor::Widget(Role::Button, "閉じる"),
+        ],
+    );
+    clipboard_saving.expect_disabled = Some("選んだ 1 枚を保存");
+    clipboard_saving.condition = Some(|_, snapshot| {
+        ["選んだ 1 枚を保存", "閉じる"].iter().all(|label| {
+            snapshot.widgets.iter().any(|widget| {
+                widget.role == Role::Button && widget.text == *label && !widget.enabled
+            })
+        })
+    });
+    clipboard.phases.push(clipboard_saving);
     out.push(clipboard);
     out.extend(extra_cases());
     out.extend(reasonless_cases());
@@ -1409,7 +1443,7 @@ fn reasonless_cases() -> Vec<Case> {
             )
         },
         vec![Anchor::None(
-            "Running replaces the confirmation body/buttons",
+            "Cancel follows the shorter running body; Start is gone",
         )],
     ));
     // vst3_manager.rs:115: existing disabled bridge displays guidance only; no plugin/process loaded.
