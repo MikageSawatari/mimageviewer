@@ -4,7 +4,7 @@
 use ffmpeg_the_third as ffmpeg;
 use serde::{Deserialize, Serialize};
 
-pub const MEDIA_TAGS_EXTRACTOR_VERSION: i64 = 1;
+pub const MEDIA_TAGS_EXTRACTOR_VERSION: i64 = 2;
 pub const TITLE_KEYS: &[&str] = &["title", "TITLE"];
 pub const ALBUM_KEYS: &[&str] = &["album", "ALBUM"];
 pub const ARTIST_KEYS: &[&str] = &["artist", "ARTIST", "author"];
@@ -60,7 +60,16 @@ pub struct MediaGps {
 
 /// Match playback's historical exact-key priority, including whitespace-only
 /// exact values; only the case-insensitive fallback trims for emptiness.
+#[cfg(test)]
 fn metadata_value(dict: &ffmpeg::DictionaryRef<'_>, keys: &[&str]) -> Option<String> {
+    let file = crate::media_tag_text::FileTagText::from_dictionary(dict);
+    decoded_metadata_value(&file.dict(dict), keys)
+}
+
+fn decoded_metadata_value(
+    dict: &crate::media_tag_text::TagDict<'_>,
+    keys: &[&str],
+) -> Option<String> {
     for key in keys {
         if let Some(value) = dict.get(key).filter(|value| !value.is_empty()) {
             return Some(value.to_owned());
@@ -76,37 +85,52 @@ fn metadata_value(dict: &ffmpeg::DictionaryRef<'_>, keys: &[&str]) -> Option<Str
 }
 
 pub fn read_container_tags(input: &ffmpeg::format::context::Input) -> ContainerTags {
+    let file = crate::media_tag_text::FileTagText::from_input(input);
     let dict = input.metadata();
     let chapters: Vec<_> = input
         .chapters()
         .map(|chapter| {
             let md = chapter.metadata();
+            let md = file.dict(&md);
             md.get("title")
                 .or_else(|| md.get("TITLE"))
                 .filter(|value| !value.is_empty())
-                .map(str::to_owned)
         })
         .collect();
-    tags_from_dictionary(&dict, chapters)
+    tags_with_text(&dict, chapters, file)
 }
 
+#[cfg(test)]
 fn tags_from_dictionary(
     dict: &ffmpeg::DictionaryRef<'_>,
     chapters: Vec<Option<String>>,
 ) -> ContainerTags {
+    tags_with_text(
+        dict,
+        chapters,
+        crate::media_tag_text::FileTagText::from_dictionary(dict),
+    )
+}
+
+fn tags_with_text(
+    dict: &ffmpeg::DictionaryRef<'_>,
+    chapters: Vec<Option<String>>,
+    file: crate::media_tag_text::FileTagText,
+) -> ContainerTags {
+    let dict = file.dict(dict);
     ContainerTags {
-        title: metadata_value(dict, TITLE_KEYS),
-        artist: metadata_value(dict, ARTIST_KEYS),
-        album: metadata_value(dict, ALBUM_KEYS),
-        genre: metadata_value(dict, &["genre", "GENRE"]),
-        date: metadata_value(dict, &["date", "DATE"]),
-        creation_time: metadata_value(dict, &["creation_time"]),
-        original_url: metadata_value(dict, ORIGINAL_URL_KEYS)
+        title: decoded_metadata_value(&dict, TITLE_KEYS),
+        artist: decoded_metadata_value(&dict, ARTIST_KEYS),
+        album: decoded_metadata_value(&dict, ALBUM_KEYS),
+        genre: decoded_metadata_value(&dict, &["genre", "GENRE"]),
+        date: decoded_metadata_value(&dict, &["date", "DATE"]),
+        creation_time: decoded_metadata_value(&dict, &["creation_time"]),
+        original_url: decoded_metadata_value(&dict, ORIGINAL_URL_KEYS)
             .and_then(|value| crate::external_links::normalize_http_url(&value)),
-        description: metadata_value(dict, DESCRIPTION_KEYS),
+        description: decoded_metadata_value(&dict, DESCRIPTION_KEYS),
         chapter_count: chapters.len(),
         chapters,
-        gps: metadata_value(dict, &["location", "com.apple.quicktime.location.ISO6709"])
+        gps: decoded_metadata_value(&dict, &["location", "com.apple.quicktime.location.ISO6709"])
             .and_then(|value| parse_iso6709(&value)),
     }
 }
@@ -322,6 +346,14 @@ mod tests {
             Some("https://example.com/original")
         );
         assert_eq!(metadata_value(&dictionary, SEARCH_URL_KEYS), None);
+    }
+
+    #[test]
+    fn tag_text_1370_container_and_chapter_raw_dictionary() {
+        let (_dir, input) = crate::media_tag_text::tests::raw_metadata_input();
+        let tags = read_container_tags(&input);
+        assert_eq!(tags.title.as_deref(), Some("夜空のテスト"));
+        assert_eq!(tags.chapters, vec![Some("夜空のテスト".into())]);
     }
 
     #[test]

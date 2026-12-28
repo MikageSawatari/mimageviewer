@@ -330,14 +330,20 @@ fn read_video_metadata_raw(path: &Path) -> Option<String> {
     let input =
         ffmpeg::format::input_with_interrupt(path, move || std::time::Instant::now() >= deadline)
             .ok()?;
+    metadata_text_from_input(&input)
+}
+
+fn metadata_text_from_input(input: &ffmpeg_the_third::format::context::Input) -> Option<String> {
+    let file = crate::media_tag_text::FileTagText::from_input(input);
     let mut parts: Vec<String> = Vec::new();
-    push_metadata_value(&mut parts, &input, crate::media_tags::TITLE_KEYS);
-    push_metadata_value(&mut parts, &input, crate::media_tags::ARTIST_KEYS);
-    push_metadata_value(&mut parts, &input, crate::media_tags::SEARCH_URL_KEYS);
-    push_metadata_value(&mut parts, &input, crate::media_tags::DESCRIPTION_KEYS);
+    push_metadata_value(&mut parts, input, file, crate::media_tags::TITLE_KEYS);
+    push_metadata_value(&mut parts, input, file, crate::media_tags::ARTIST_KEYS);
+    push_metadata_value(&mut parts, input, file, crate::media_tags::SEARCH_URL_KEYS);
+    push_metadata_value(&mut parts, input, file, crate::media_tags::DESCRIPTION_KEYS);
 
     for chapter in input.chapters() {
         let md = chapter.metadata();
+        let md = file.dict(&md);
         if let Some(title) = md
             .get("title")
             .or_else(|| md.get("TITLE"))
@@ -354,17 +360,35 @@ fn read_video_metadata_raw(path: &Path) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn tag_text_1370_ingest_for_test(
+    input: &ffmpeg_the_third::format::context::Input,
+) -> Option<String> {
+    metadata_text_from_input(input)
+}
+
 fn push_metadata_value(
     out: &mut Vec<String>,
     input: &ffmpeg_the_third::format::context::Input,
+    file: crate::media_tag_text::FileTagText,
     keys: &[&str],
 ) {
-    push_dictionary_value(out, &input.metadata(), keys);
+    push_decoded_dictionary_value(out, &file.dict(&input.metadata()), keys);
 }
 
+#[cfg(test)]
 fn push_dictionary_value(
     out: &mut Vec<String>,
     dict: &ffmpeg_the_third::DictionaryRef<'_>,
+    keys: &[&str],
+) {
+    let file = crate::media_tag_text::FileTagText::from_dictionary(dict);
+    push_decoded_dictionary_value(out, &file.dict(dict), keys);
+}
+
+fn push_decoded_dictionary_value(
+    out: &mut Vec<String>,
+    dict: &crate::media_tag_text::TagDict<'_>,
     keys: &[&str],
 ) {
     for k in keys {
@@ -605,6 +629,29 @@ fn build_per_source_for_file_legacy(path: &Path) -> PerSourceText {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tag_text_1370_sibling_ingest_uses_all_dictionaries() {
+        for chapter in [false, true] {
+            let (_dir, input) = crate::media_tag_text::tests::sibling_input(chapter);
+            assert_eq!(
+                super::metadata_text_from_input(&input).as_deref(),
+                Some("猫\n猫")
+            );
+        }
+    }
+
+    #[test]
+    fn tag_text_1370_ingest_dictionary_and_chapter() {
+        let (_dir, input) = crate::media_tag_text::tests::raw_metadata_input();
+        let mut out = Vec::new();
+        super::push_dictionary_value(&mut out, &input.metadata(), crate::media_tags::TITLE_KEYS);
+        assert_eq!(out, vec!["夜空のテスト"]);
+        assert_eq!(
+            super::metadata_text_from_input(&input).as_deref(),
+            Some("夜空のテスト\n夜空のテスト")
+        );
+    }
+
     #[test]
     fn shared_metadata_keys_preserve_search_text_and_comment_url_difference() {
         let mut dictionary = ffmpeg_the_third::Dictionary::new();
