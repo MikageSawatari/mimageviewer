@@ -6800,10 +6800,14 @@ AI へは http / https なら渡す。§1.957 の決まり)。ID の数字 (`twe
 
 ### 44.7 読み取りの実装の形
 
-- §1.1370: ファイル由来の辞書は `media_tag_text::TagDict` から生バイトで読み、共通の文字判定を通す
+- §1.1370: ファイル由来の辞書は `media_tag_text::FileTagText::from_input` で format・全 stream・全 chapter から
+  CP932 の根拠を調べ、`file_text.dict` から生バイトで読んで共通の文字判定を通す
   (再生・音声 probe・検索・章・音声トラック・埋め込み歌詞)。キーの優先順と空白の扱いは各経路のまま。
   `MEDIA_TAGS_EXTRACTOR_VERSION` は 2。旧版の保存行は使わず、読み直した値で上書きする。
   音楽タグを含まない検索索引の `INDEX_VERSION` は変えない。
+  UTF-8 の Latin-1 誤指定は復元条件を満たす場合に戻し、CP932 の根拠は誤指定の値だけから採る。
+  根拠のあるファイルは sibling 判定で弱い項目も戻すが、正しい Unicode の値は変えない。判定は保持・キャッシュしない。
+  古い動画の検索の行は、ファイルが変わるまで元の字のまま残る。
 
 - **キーの一覧と読み方を 1 か所に置く** (同じ意味を 2 か所に書かない): 新しいモジュール (例 `src/media_tags.rs`) に
   コンテナ辞書からの読み取り (`title` / `album` / `artist` / `original_url` / `description` / `date` / `genre` / `creation_time` /

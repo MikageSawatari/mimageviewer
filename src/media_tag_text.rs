@@ -5,15 +5,53 @@ use encoding_rs::{SHIFT_JIS, WINDOWS_1252};
 use ffmpeg_the_third::{DictionaryRef, ffi};
 use std::ffi::{CStr, CString};
 
+/// Ephemeral decision over all dictionaries of one open file, never cached.
+#[derive(Clone, Copy)]
+pub(crate) struct FileTagText {
+    cp932: bool,
+}
+
+impl FileTagText {
+    pub(crate) fn from_input(input: &ffmpeg_the_third::format::context::Input) -> Self {
+        let cp932 = Self::dictionary_evidence(&input.metadata())
+            || input
+                .streams()
+                .any(|s| Self::dictionary_evidence(&s.metadata()))
+            || input
+                .chapters()
+                .any(|c| Self::dictionary_evidence(&c.metadata()));
+        Self { cp932 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_dictionary(dict: &DictionaryRef<'_>) -> Self {
+        Self {
+            cp932: Self::dictionary_evidence(dict),
+        }
+    }
+
+    fn dictionary_evidence(dict: &DictionaryRef<'_>) -> bool {
+        Self { cp932: false }
+            .dict(dict)
+            .raw_iter()
+            .any(|(_, bytes)| mismatch_bytes(bytes).is_some_and(|b| cp932_reading(&b).is_some()))
+    }
+
+    pub(crate) fn dict<'a>(&self, dict: &'a DictionaryRef<'a>) -> TagDict<'a> {
+        TagDict { dict, file: *self }
+    }
+
+    fn decode(&self, bytes: &[u8]) -> String {
+        decode_with_file(bytes, self.cp932)
+    }
+}
+
 pub(crate) struct TagDict<'a> {
     dict: &'a DictionaryRef<'a>,
+    file: FileTagText,
 }
 
 impl<'a> TagDict<'a> {
-    pub(crate) fn new(dict: &'a DictionaryRef<'a>) -> Self {
-        Self { dict }
-    }
-
     pub(crate) fn get(&self, key: &str) -> Option<String> {
         let key = CString::new(key).unwrap();
         // SAFETY: the borrowed dictionary stays alive and immutable throughout this
@@ -23,7 +61,7 @@ impl<'a> TagDict<'a> {
             if entry.is_null() {
                 return None;
             }
-            Some(decode_tag_text(if (*entry).value.is_null() {
+            Some(self.file.decode(if (*entry).value.is_null() {
                 &[]
             } else {
                 CStr::from_ptr((*entry).value).to_bytes()
@@ -32,6 +70,15 @@ impl<'a> TagDict<'a> {
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.raw_iter().map(|(key, value)| {
+            (
+                String::from_utf8_lossy(key).into_owned(),
+                self.file.decode(value),
+            )
+        })
+    }
+
+    fn raw_iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> + '_ {
         let mut previous = std::ptr::null_mut();
         let mut done = false;
         std::iter::from_fn(move || {
@@ -40,7 +87,8 @@ impl<'a> TagDict<'a> {
             }
             // SAFETY: self holds an immutable borrow for the iterator's lifetime.
             // previous is either null or an entry from this same dictionary. Each
-            // nonnull key/value is NUL-terminated and is copied before returning.
+            // nonnull key/value is NUL-terminated and remains valid throughout
+            // the immutable borrow. Callers never assume its bytes are UTF-8.
             unsafe {
                 let entry = ffi::av_dict_get(
                     self.dict.as_ptr(),
@@ -63,10 +111,7 @@ impl<'a> TagDict<'a> {
                 } else {
                     CStr::from_ptr((*entry).value).to_bytes()
                 };
-                Some((
-                    String::from_utf8_lossy(key).into_owned(),
-                    decode_tag_text(value),
-                ))
+                Some((key, value))
             }
         })
     }
@@ -79,30 +124,68 @@ fn firm(lead: u8) -> bool {
     )
 }
 
-fn cp932_reading(bytes: &[u8]) -> Option<String> {
-    let wrapped = matches!(
-        (bytes.first(), bytes.last()),
-        (Some(0x91), Some(0x92))
-            | (Some(0x93), Some(0x94))
-            | (Some(0x84), Some(0x93))
-            | (Some(0x82), Some(0x91))
-            | (Some(0x8b), Some(0x9b))
-    );
+fn restored_utf8(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut count = 0;
+    let mut accepted = false;
+    for c in text.chars().filter(|&c| c >= '\u{80}') {
+        count += 1;
+        accepted |= c >= '\u{800}' || c <= '\u{17f}';
+    }
+    (count > 0 && (accepted || count >= 2)).then_some(text)
+}
+
+/// Only mistagged values can supply evidence or receive sibling repair.
+fn mismatch_bytes(bytes: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => {
+            if text.is_ascii() || text.chars().any(|c| c > '\u{ff}') {
+                return None;
+            }
+            let original: Vec<u8> = text.chars().map(|c| c as u8).collect();
+            if restored_utf8(&original).is_some() {
+                return None;
+            }
+            Some(std::borrow::Cow::Owned(original))
+        }
+        Err(_) => (!utf8_stats(bytes).0).then_some(std::borrow::Cow::Borrowed(bytes)),
+    }
+}
+
+fn cp932_sibling_reading(bytes: &[u8]) -> Option<String> {
+    let (mut count, mut c1, mut solid) = (0, 0, false);
+    let (mut left_letter, mut previous_letter, mut half, mut rejected) =
+        (false, false, false, false);
+    let reject = |count, c1, solid: bool, left, right, half| {
+        count > 0 && ((!solid && c1 < 2 && (left || right)) || (count == 1 && half))
+    };
+    let text = scan_cp932(bytes, |lead, _, size, _| {
+        if lead < 0x80 {
+            let letter = lead.is_ascii_alphabetic();
+            rejected |= reject(count, c1, solid, left_letter, letter, half);
+            count = 0;
+            c1 = 0;
+            solid = false;
+            previous_letter = letter;
+        } else {
+            if count == 0 {
+                left_letter = previous_letter;
+            }
+            count += 1;
+            half = size == 1;
+            if size == 2 && (0x81..=0x9f).contains(&lead) {
+                c1 += 1;
+                solid |= lead == 0x81 || firm(lead);
+            }
+        }
+    })?;
+    rejected |= reject(count, c1, solid, left_letter, false, half);
+    (!rejected).then_some(text)
+}
+
+fn scan_cp932(bytes: &[u8], mut visit: impl FnMut(u8, u8, usize, &str)) -> Option<String> {
     let mut text = String::with_capacity(bytes.len());
-    let (mut i, mut run) = (0, 0);
-    let (mut run_firm, mut run_high, mut single_allowed) = (false, false, false);
-    let (mut evidence, mut single_evidence, mut letters) = (false, false, false);
-    // Flush each C1 run once. Singleton evidence is applied after the entire text
-    // has been scanned, because a later ASCII letter disqualifies it.
-    let flush =
-        |run, run_firm, run_high, single_allowed, evidence: &mut bool, single: &mut bool| {
-            if run >= 2 && (run_firm || (run_high && !wrapped)) {
-                *evidence = true;
-            }
-            if run == 1 && (run_firm || run_high) && single_allowed && !wrapped {
-                *single = true;
-            }
-        };
+    let mut i = 0;
     while i < bytes.len() {
         let lead = bytes[i];
         let size = if lead < 0x80 || (0xa1..=0xdf).contains(&lead) {
@@ -130,10 +213,44 @@ fn cp932_reading(bytes: &[u8]) -> Option<String> {
         {
             return None;
         }
-        letters |= decoded.chars().any(|c| c.is_ascii_alphabetic());
+        visit(
+            lead,
+            if size == 2 { bytes[i + 1] } else { 0 },
+            size,
+            &decoded,
+        );
         text.push_str(&decoded);
+        i += size;
+    }
+    Some(text)
+}
+
+fn cp932_reading(bytes: &[u8]) -> Option<String> {
+    let wrapped = matches!(
+        (bytes.first(), bytes.last()),
+        (Some(0x91), Some(0x92))
+            | (Some(0x93), Some(0x94))
+            | (Some(0x84), Some(0x93))
+            | (Some(0x82), Some(0x91))
+            | (Some(0x8b), Some(0x9b))
+    );
+    let mut run = 0;
+    let (mut run_firm, mut run_high, mut single_allowed) = (false, false, false);
+    let (mut evidence, mut single_evidence, mut letters) = (false, false, false);
+    // Flush each C1 run once. Singleton evidence is applied after the entire text
+    // has been scanned, because a later ASCII letter disqualifies it.
+    let flush =
+        |run, run_firm, run_high, single_allowed, evidence: &mut bool, single: &mut bool| {
+            if run >= 2 && (run_firm || (run_high && !wrapped)) {
+                *evidence = true;
+            }
+            if run == 1 && (run_firm || run_high) && single_allowed && !wrapped {
+                *single = true;
+            }
+        };
+    let text = scan_cp932(bytes, |lead, trail, size, decoded| {
+        letters |= decoded.chars().any(|c| c.is_ascii_alphabetic());
         if size == 2 && (0x81..=0x9f).contains(&lead) {
-            let trail = bytes[i + 1];
             run += 1;
             run_firm |= firm(lead);
             run_high |= trail >= 0x80;
@@ -154,8 +271,7 @@ fn cp932_reading(bytes: &[u8]) -> Option<String> {
             run_firm = false;
             run_high = false;
         }
-        i += size;
-    }
+    })?;
     flush(
         run,
         run_firm,
@@ -167,17 +283,50 @@ fn cp932_reading(bytes: &[u8]) -> Option<String> {
     (evidence || (single_evidence && !letters)).then_some(text)
 }
 
-pub(crate) fn decode_tag_text(bytes: &[u8]) -> String {
+#[cfg(test)]
+fn decode_tag_text(bytes: &[u8]) -> String {
+    decode_with_file(bytes, false)
+}
+
+fn decode_with_file(bytes: &[u8], cp932: bool) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         if text.is_ascii() || text.chars().any(|c| c > '\u{ff}') {
             return text.to_owned();
         }
         let original: Vec<u8> = text.chars().map(|c| c as u8).collect();
-        if !original.is_ascii() && std::str::from_utf8(&original).is_ok() {
-            return text.to_owned();
+        if let Some(restored) = restored_utf8(&original) {
+            return restored.to_owned();
         }
-        return cp932_reading(&original).unwrap_or_else(|| text.to_owned());
+        return cp932_reading(&original)
+            .or_else(|| cp932.then(|| cp932_sibling_reading(&original)).flatten())
+            .unwrap_or_else(|| text.to_owned());
     }
+    let (mostly, any_multibyte, end) = utf8_stats(bytes);
+    if mostly {
+        return String::from_utf8_lossy(&bytes[..end]).into_owned();
+    }
+    if let Some(text) = cp932_reading(bytes) {
+        return text;
+    }
+    if cp932 {
+        if let Some(text) = cp932_sibling_reading(bytes) {
+            return text;
+        }
+    }
+    if any_multibyte {
+        return String::from_utf8_lossy(&bytes[..end]).into_owned();
+    }
+    WINDOWS_1252
+        .decode_without_bom_handling(bytes)
+        .0
+        .into_owned()
+}
+
+#[cfg(test)]
+#[path = "media_tag_text_tests.rs"]
+pub(crate) mod tests;
+
+fn utf8_stats(bytes: &[u8]) -> (bool, bool, usize) {
     // Walk disjoint valid UTF-8 prefixes and invalid spans, never rescanning the
     // remaining suffix byte by byte. This is linear even for long descriptions.
     let (mut offset, mut long_bytes, mut any_multibyte, mut end) = (0, 0, false, bytes.len());
@@ -209,21 +358,5 @@ pub(crate) fn decode_tag_text(bytes: &[u8]) -> String {
             None => break,
         }
     }
-    if long_bytes > high_bytes / 2 {
-        return String::from_utf8_lossy(&bytes[..end]).into_owned();
-    }
-    if let Some(text) = cp932_reading(bytes) {
-        return text;
-    }
-    if any_multibyte {
-        return String::from_utf8_lossy(&bytes[..end]).into_owned();
-    }
-    WINDOWS_1252
-        .decode_without_bom_handling(bytes)
-        .0
-        .into_owned()
+    (long_bytes > high_bytes / 2, any_multibyte, end)
 }
-
-#[cfg(test)]
-#[path = "media_tag_text_tests.rs"]
-pub(crate) mod tests;

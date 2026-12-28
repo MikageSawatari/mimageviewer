@@ -2653,6 +2653,7 @@ fn enumerate_audio_tracks_with_decoder_and_timeline(
     use ffmpeg_the_third::format::stream::Disposition;
     use ffmpeg_the_third::media::Type as MediaType;
 
+    let file_text = crate::media_tag_text::FileTagText::from_input(input);
     let mut audio_ordinal = 0;
     input
         .streams()
@@ -2667,7 +2668,7 @@ fn enumerate_audio_tracks_with_decoder_and_timeline(
                 return None;
             }
             let metadata = stream.metadata();
-            let metadata = crate::media_tag_text::TagDict::new(&metadata);
+            let metadata = file_text.dict(&metadata);
             let language = metadata
                 .get("language")
                 .as_deref()
@@ -2739,6 +2740,16 @@ fn tag_text_1370_stream_title_and_embedded_text() {
         read_embedded_lyrics(&input).as_deref(),
         Some("夜空のテスト")
     );
+}
+
+#[test]
+fn tag_text_1370_sibling_stream_title_and_lyrics() {
+    for chapter in [false, true] {
+        let (_dir, input) = crate::media_tag_text::tests::sibling_input(chapter);
+        let tracks = enumerate_audio_tracks_with_decoder(&input, |_| true);
+        assert_eq!(tracks[0].title.as_deref(), Some("猫"));
+        assert_eq!(read_embedded_lyrics(&input).as_deref(), Some("猫"));
+    }
 }
 
 fn valid_stream_secs(value: f64) -> Option<f64> {
@@ -9740,7 +9751,9 @@ fn duration_to_secs(dur: i64) -> f64 {
 /// 最初に値が取れたもの (空文字でない) を返す。Phase 5.4 の埋め込みメタ抽出用。
 fn read_embedded_lyrics(input: &ffmpeg_the_third::format::context::Input) -> Option<String> {
     let started = std::time::Instant::now();
-    let result = crate::media_tag_text::TagDict::new(&input.metadata())
+    let file_text = crate::media_tag_text::FileTagText::from_input(input);
+    let result = file_text
+        .dict(&input.metadata())
         .iter()
         .find_map(|(key, value)| {
             ((key.to_ascii_lowercase().starts_with("lyrics")
@@ -11516,7 +11529,8 @@ pub(in crate::video) mod audio_track_fixture_tests {
                     "missing native lyrics tag: {extension}"
                 );
                 let input = ffmpeg_the_third::format::input(&path).unwrap();
-                let keys: Vec<_> = crate::media_tag_text::TagDict::new(&input.metadata())
+                let keys: Vec<_> = crate::media_tag_text::FileTagText::from_input(&input)
+                    .dict(&input.metadata())
                     .iter()
                     .map(|(key, _)| key.to_owned())
                     .collect();

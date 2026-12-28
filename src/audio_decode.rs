@@ -703,6 +703,7 @@ pub fn probe_audio_file(path: &Path, stream_index: usize) -> Result<AudioProbe, 
     // メタデータ (キー小文字, 値) を format-level + audio stream-level から集める。
     // FLAC / OGG などはタグをストリーム側に持つので両方拾う。format が優先されるよう
     // format-level を先に入れ、重複キーは最初の値を採用する。
+    let file_text = crate::media_tag_text::FileTagText::from_input(&ictx);
     let mut meta: Vec<(String, String)> = Vec::new();
     let mut push_meta = |k: &str, v: &str| {
         let key = k.trim().to_lowercase();
@@ -714,7 +715,7 @@ pub fn probe_audio_file(path: &Path, stream_index: usize) -> Result<AudioProbe, 
         }
         meta.push((key, v.trim().to_string()));
     };
-    for (k, v) in crate::media_tag_text::TagDict::new(&ictx.metadata()).iter() {
+    for (k, v) in file_text.dict(&ictx.metadata()).iter() {
         push_meta(&k, &v);
     }
 
@@ -724,7 +725,7 @@ pub fn probe_audio_file(path: &Path, stream_index: usize) -> Result<AudioProbe, 
             .stream(stream_index)
             .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
             .ok_or_else(|| "音声ストリームが見つかりません".to_string())?;
-        for (k, v) in crate::media_tag_text::TagDict::new(&stream.metadata()).iter() {
+        for (k, v) in file_text.dict(&stream.metadata()).iter() {
             push_meta(&k, &v);
         }
         let params = stream.parameters();
