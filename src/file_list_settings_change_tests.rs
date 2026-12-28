@@ -9,6 +9,29 @@ fn settings_closed(stores: Stores, mut runtime: Runtime) {
     extra_wait_for_store_release(writer, fts);
 }
 
+/// Signals once the settings worker waits for a place that is still writing.
+fn settings_changed_while_writing(
+    runtime: &Runtime,
+    place: &std::path::Path,
+) -> crossbeam_channel::Receiver<()> {
+    let stop = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test()[&root_key(place)]
+        .clone();
+    let (entered, waiting) = crossbeam_channel::bounded(1);
+    *runtime.shared.gate.lock().unwrap() =
+        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "joining" && stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = entered.try_send(());
+            }
+        }));
+    waiting
+}
+
 #[test]
 fn settings_internal_watch_only_place_waits_for_outer_write_before_becoming_listed() {
     let t = tempfile::tempdir().unwrap();
@@ -39,17 +62,14 @@ fn settings_internal_watch_only_place_waits_for_outer_write_before_becoming_list
     )
     .unwrap();
     at_write.recv_timeout(Duration::from_secs(60)).unwrap();
-    let (joining, at_join) = crossbeam_channel::bounded(1);
-    *runtime.shared.gate.lock().unwrap() =
-        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
-            if phase == "joining" {
-                let _ = joining.try_send(());
-            }
-        }));
+    let at_join = settings_changed_while_writing(&runtime, &outer.path);
     inner.auto_index_metadata = true;
     runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
     at_join.recv_timeout(Duration::from_secs(60)).unwrap();
+    // The outer write that is still held does not know the inner place and
+    // removes everything below it, so the inner place must not exist yet.
     assert!(!reconfiguration_list_has(t.path(), &image));
+    assert!(list_mark(t.path(), &inner.path).is_none());
     release.send(()).unwrap();
     reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
     assert!(reconfiguration_list_has(t.path(), &image));
@@ -98,27 +118,7 @@ fn settings_two_places_rollback_while_stopping_rebuilds_missing_ranges_after_res
     reconfiguration_wait("first original place did not complete", || {
         list_mark(t.path(), &inside_first.path).is_some()
     });
-    let old_second = runtime
-        .shared
-        .state
-        .lock()
-        .unwrap()
-        .place_router
-        .workers_for_test()[&root_key(&second.path)]
-        .clone();
-    let (entered, at_join) = crossbeam_channel::bounded(1);
-    // Both barriers identify the same transition in the implementation being
-    // tested. The historical swap could publish the first intermediate place
-    // while the second still ran; stop-all must not start either replacement.
-    *runtime.shared.gate.lock().unwrap() =
-        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
-            if phase == "joining" && old_second.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = entered.try_send(false);
-            }
-            if phase == "awaiting_reconfigure" {
-                let _ = entered.try_send(true);
-            }
-        }));
+    let at_join = settings_changed_while_writing(&runtime, &second.path);
     first.auto_index_metadata = true;
     second.auto_index_metadata = true;
     runtime.submit(Configuration::new(
@@ -130,13 +130,8 @@ fn settings_two_places_rollback_while_stopping_rebuilds_missing_ranges_after_res
         ],
         vec![],
     ));
-    let legacy_partial = at_join.recv_timeout(Duration::from_secs(60)).unwrap();
-    if legacy_partial {
-        reconfiguration_wait(
-            "legacy first place never installed its intermediate mark",
-            || list_mark(t.path(), &first.path).is_some(),
-        );
-    }
+    at_join.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(list_mark(t.path(), &first.path).is_none());
     runtime.submit(original.clone());
     runtime.signal_shutdown();
     release_read.send(()).unwrap();
@@ -233,52 +228,75 @@ fn settings_overwrites_initial_then_exits_and_restart_walks_new_scope() {
     settings_overwritten_initial_walks_taken_over_scope(true);
 }
 
+/// The watch reports ready only after the walk that repairs it. Waiting for that
+/// covers a second walk by a delayed restart without depending on time.
 #[cfg(windows)]
-#[test]
-fn settings_and_explicit_check_of_lost_root_each_walk_once() {
+fn settings_lost_root_is_walked_once(change_settings: bool) {
     let t = tempfile::tempdir().unwrap();
     let mut favorite = favorite(631, t.path().join("photos"), true);
-    reconfiguration_png(&favorite.path.join("image.png"));
-    let data = stores(t.path());
-    let runtime = Runtime::start(
-        data.clone(),
-        Configuration::new(&[favorite.clone()], vec![]),
-    )
-    .unwrap();
+    favorite.auto_index_similar = true;
+    // The same folder registered again changes who uses the place, not its list.
+    let mut twin = favorite.clone();
+    twin.id = Uuid::from_u128(632);
+    twin.auto_index_metadata = false;
+    let image = favorite.path.join("image.png");
+    reconfiguration_png(&image);
+    let similar = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
+    let notifier = similar.notifier();
+    notifier.hold_worker_for_test();
+    let mut data = stores(t.path());
+    data.similar = Some(notifier.clone());
+    let config = |favorites: &[FavoriteEntry]| {
+        let mut config = Configuration::new(favorites, vec![]);
+        config.similar_passwords = Some(crate::pdf_passwords::PdfPasswordStore::empty_for_test());
+        config
+    };
+    let runtime = Runtime::start(data.clone(), config(&[favorite.clone()])).unwrap();
     reconfiguration_complete(&runtime, t.path(), &[&favorite.path]);
-    for configure in [true, false] {
-        std::fs::remove_dir_all(&favorite.path).unwrap();
-        reconfiguration_wait("notify did not complete the old root", || {
-            crate::search_watcher::watch_lost_for_test(&favorite.path)
-        });
-        reconfiguration_png(&favorite.path.join("image.png"));
-        let paths = Arc::new(Mutex::new(Vec::new()));
-        let observed = paths.clone();
-        let (read, started_reading) = crossbeam_channel::bounded(1);
-        crate::search_walker::set_read_dir_hook(
-            &favorite.path,
-            Arc::new(move |path: &std::path::Path| {
-                observed.lock().unwrap().push(root_key(path));
-                let _ = read.try_send(());
-            }),
-        );
-        let reads = ReconfigurationReads {
-            root: favorite.path.clone(),
-            paths,
-        };
-        if configure {
-            favorite.auto_index_similar = true;
-            runtime.submit(Configuration::new(&[favorite.clone()], vec![]));
-        } else {
-            runtime.request_favorite_check(favorite.id);
-        }
-        started_reading
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap();
-        reconfiguration_complete(&runtime, t.path(), &[&favorite.path]);
-        assert_eq!(reads.take(), vec![root_key(&favorite.path)]);
+    assert!(notifier.watch_is_ready_for_test(favorite.id));
+    std::fs::remove_dir_all(&favorite.path).unwrap();
+    reconfiguration_wait("notify did not complete the old root", || {
+        crate::search_watcher::watch_lost_for_test(&favorite.path)
+    });
+    reconfiguration_png(&image);
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let observed = paths.clone();
+    let (read, started_reading) = crossbeam_channel::bounded(1);
+    crate::search_walker::set_read_dir_hook(
+        &favorite.path,
+        Arc::new(move |path: &std::path::Path| {
+            observed.lock().unwrap().push(root_key(path));
+            let _ = read.try_send(());
+        }),
+    );
+    let reads = ReconfigurationReads {
+        root: favorite.path.clone(),
+        paths,
+    };
+    if change_settings {
+        runtime.submit(config(&[favorite.clone(), twin]));
+    } else {
+        runtime.request_favorite_check(favorite.id);
     }
+    started_reading
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&favorite.path]);
+    reconfiguration_wait("the new watch did not become ready", || {
+        notifier.watch_is_ready_for_test(favorite.id)
+    });
+    assert_eq!(reads.take(), vec![root_key(&favorite.path)]);
     settings_closed(data, runtime);
+}
+#[cfg(windows)]
+#[test]
+fn settings_change_after_lost_root_walks_once() {
+    settings_lost_root_is_walked_once(true);
+}
+#[cfg(windows)]
+#[test]
+fn settings_explicit_check_after_lost_root_walks_once() {
+    settings_lost_root_is_walked_once(false);
 }
 
 #[test]
