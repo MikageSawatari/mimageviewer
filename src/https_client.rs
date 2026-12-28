@@ -27,7 +27,7 @@ pub(crate) struct Failure {
 }
 
 /// Inspect typed causes, including the TLS error wrapped inside an io::Error.
-fn certificate_error(error: &(dyn Error + 'static)) -> Option<&rustls::CertificateError> {
+fn certificate_error<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a rustls::CertificateError> {
     if let Some(rustls::Error::InvalidCertificate(reason)) = error.downcast_ref::<rustls::Error>() {
         return Some(reason);
     }
