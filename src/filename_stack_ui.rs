@@ -3283,6 +3283,82 @@ mod tests {
         assert!(!app.conceal_mode);
     }
 
+    /// The panel drag of a detached viewer is saved by the park, after the stamp check.
+    #[cfg(windows)]
+    #[test]
+    fn stack_grouping_1367_drag_saved_by_detached_park_rereads_edits_on_worker() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = app.tmp.path().join("page-edit-stack-drag");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["111_p0.png", "111_p1.png", "solo.png"] {
+            image::RgbImage::new(2, 2).save(folder.join(name)).unwrap();
+        }
+        app.settings.stack_separator = '_';
+        app.settings.stack_script_enabled = false;
+        let (ready, deliver) = hold_stack_grouping_completion(&mut app, &ctx, folder.clone());
+        let key = crate::adjustment_db::normalize_path(&folder.join("solo.png"));
+        let index_of = |app: &crate::app::App| {
+            (0..app.items.len())
+                .find(|&idx| app.page_path_key(idx).as_deref() == Some(key.as_str()))
+                .expect("the unstacked image stays in the list")
+        };
+        let idx = index_of(&app);
+        app.fullscreen_idx = Some(idx);
+        app.selected = Some(idx);
+        app.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = false;
+        let original = app.effective_params(idx).clone();
+        let mut dragged = original.clone();
+        dragged.brightness = 48.0;
+        app.apply_adjustment_panel_edit_frame(
+            idx,
+            crate::app::AdjustScopeSelection::Page,
+            original,
+            dragged.clone(),
+            true,
+            true,
+            false,
+        );
+        assert!(app.adjustment_dragging);
+        assert!(
+            ready
+                .read
+                .result
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .stamps_current(),
+            "the unfinished drag has not been saved yet"
+        );
+
+        assert!(deliver.send(Ok(Some(ready))).is_ok());
+        app.poll_stack_script(&ctx);
+        finish_list_hydration_for_test(&mut app, &ctx);
+
+        assert!(app.stack_view.is_some());
+        assert!(!app.adjustment_dragging);
+        assert!(app.page_edit_snapshot.is_none());
+        assert!(
+            app.page_edit_reconcile_pending.is_some(),
+            "the outdated edits are read again on the worker"
+        );
+        assert!(
+            app.adjustment_page_params.is_empty(),
+            "no saved edit is read on the UI thread"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.page_edit_reconcile_pending.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            app.poll_page_edit_reconciliation(&ctx);
+            std::thread::yield_now();
+        }
+        let idx = index_of(&app);
+        assert_eq!(app.adjustment_page_params.get(&idx), Some(&dragged));
+    }
+
     #[test]
     fn stack_grouping_completion_preserves_cold_list_pdf_password_request_and_input() {
         let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();

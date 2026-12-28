@@ -191,7 +191,9 @@ UI は Some かつ `PAGE_EDIT_WRITES.accepts(stamp)` の結果だけを一覧と
 (ほかの項目は worker の投影をそのまま使い、UI スレッドで全件を作り直さない)。
 None または古い stamp は既存 `schedule_row_page_edit_prepare` へ渡し、古い編集を表示しない。
 通常 loader の仮の場所でも、prepared edits と aggregate の両方が無ければ prefix 読みをせず
-同じ予約へ進む。実フォルダ・ZIP・PDF・本の既存経路は維持する。
+同じ予約へ進む。編集を最初から渡さない実フォルダ・ZIP・PDF・本の既存経路は維持する。
+実フォルダのファイル名スタックのように、準備済みの編集を渡したのに採用の時点で古くなっていた一覧も、同じ予約へ進む
+(prefix 読みへ落とすと、UI スレッドで DB を読む)。テストは `filename_stack_ui` の `stack_grouping_1367`。
 後から届いた値による全画面の失効は既存 `poll_page_edit_reconciliation` が所有し、専用の再描画経路は設けない。
 最初の読み取りを待つ間に行がその場で動いて `items_generation` が進んだとき (行の入れ替えではないので予約は残る) は、
 古い予約を捨てるだけにせず、今の行で予約し直す。捨てると、保存済みの値を持たない一覧で編集を受け付けてしまう。

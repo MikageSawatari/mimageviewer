@@ -51079,7 +51079,9 @@ impl App {
             cancel,
             restore_started_at,
         } = continuation;
-        // Leaving the old list may have saved an edit after these were read.
+        // Leaving the old list may have saved an edit after these were read. A list that came
+        // with exact edits re-reads them on the worker, also for a real folder's stacks.
+        let had_direct_page_edits = direct_page_edits.is_some();
         let direct_page_edits = direct_page_edits.filter(|(snapshot, _)| {
             snapshot
                 .stamp
@@ -51090,10 +51092,10 @@ impl App {
                 .as_mut()
                 .and_then(|metadata| metadata.page_edits.take())
         });
-        let prepare_synthetic_edits = prepared_page_edits.is_none()
+        let prepare_exact_edits = prepared_page_edits.is_none()
             && prepared_aggregate.is_none()
-            && is_synthetic_view_path(&source_path);
-        if prepare_synthetic_edits {
+            && (had_direct_page_edits || is_synthetic_view_path(&source_path));
+        if prepare_exact_edits {
             // Carried row values cannot stand in for an accepted saved-edit baseline.
             self.clear_page_edit_state();
             self.schedule_row_page_edit_prepare(0, None);
@@ -51110,7 +51112,7 @@ impl App {
             self.adjustment_page_params = std::mem::take(&mut projection.adjustment);
         } else if let Some(metadata) = prepared_aggregate.as_mut() {
             self.adjustment_page_params = std::mem::take(&mut metadata.adjustment_page_params);
-        } else if !prepare_synthetic_edits && let Some(db) = &self.adjustment_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.adjustment_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let page_map = db.load_page_params(&prefix);
             if !page_map.is_empty() {
@@ -51173,7 +51175,7 @@ impl App {
             self.export_crop_page_settings =
                 std::mem::take(&mut metadata.export_crop_page_settings);
             self.export_crop_pages = self.export_crop_page_settings.keys().copied().collect();
-        } else if !prepare_synthetic_edits && let Some(db) = &self.export_crop_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.export_crop_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let page_map = db.load_by_prefix(&prefix);
             if !page_map.is_empty() {
@@ -51232,7 +51234,7 @@ impl App {
             self.mask_pages = std::mem::take(&mut metadata.mask_pages);
             self.conceal_pages = std::mem::take(&mut metadata.conceal_pages);
             self.comic_pages = std::mem::take(&mut metadata.comic_pages);
-        } else if !prepare_synthetic_edits && let Some(db) = &self.mask_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.mask_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let mask_keys = db.load_mask_keys(&prefix);
             if !mask_keys.is_empty() {
@@ -51250,7 +51252,7 @@ impl App {
         // 隠蔽加工マスク: バッジ用に「マスクを持つページ」を集合化 (mask_db と同様)
         if prepared_aggregate.is_none()
             && prepared_page_edits.is_none()
-            && !prepare_synthetic_edits
+            && !prepare_exact_edits
             && let Some(db) = &self.conceal_db
         {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
@@ -51270,7 +51272,7 @@ impl App {
         // テキスト注釈 (comic): バッジ用に「注釈を持つページ」を集合化 (mask_db と同様)。
         if prepared_aggregate.is_none()
             && prepared_page_edits.is_none()
-            && !prepare_synthetic_edits
+            && !prepare_exact_edits
             && let Some(db) = &self.comic_db
         {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
