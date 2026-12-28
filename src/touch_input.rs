@@ -297,22 +297,6 @@ impl TouchRecognizer {
         self.suppress_primary
     }
 
-    /// Keep tap evidence while preventing these contacts from acquiring scroll or pinch.
-    pub(crate) fn keep_contacts_for_widget_taps(&mut self) {
-        if self.is_active()
-            && matches!(
-                self.owner,
-                TouchOwner::Undecided
-                    | TouchOwner::WidgetPassthrough
-                    | TouchOwner::ViewerPointerPassthrough
-            )
-        {
-            self.owner = TouchOwner::WidgetPassthrough;
-            self.pinch_frame = None;
-            self.grid_scroll_contact_id = None;
-        }
-    }
-
     pub(crate) fn handle_sample(
         &mut self,
         geom: &TapZoneGeometry,
@@ -704,46 +688,6 @@ mod tests {
             pos: pos2(x, y),
             phase,
             now_ms,
-        }
-    }
-
-    #[test]
-    fn scroll_cover_1380_widget_handoff_preserves_tap_evidence_without_gesture_restart() {
-        let mut geometry = geom();
-        geometry.behavior = TouchSurfaceBehavior::Grid;
-        for owner in [
-            TouchOwner::Undecided,
-            TouchOwner::WidgetPassthrough,
-            TouchOwner::ViewerPointerPassthrough,
-        ] {
-            let mut recognizer = TouchRecognizer::new();
-            recognizer.handle_sample(&geometry, sample(1, 200.0, 200.0, TouchPhase::Start, 0));
-            recognizer.owner = owner;
-            let suppress = recognizer.suppress_primary;
-            recognizer.keep_contacts_for_widget_taps();
-            assert_eq!(recognizer.owner(), TouchOwner::WidgetPassthrough);
-            assert_eq!(recognizer.contact_count(), 1);
-            assert_eq!(recognizer.suppress_primary, suppress);
-            assert!(recognizer.pinch_frame.is_none());
-            assert!(recognizer.grid_scroll_contact_id.is_none());
-            assert!(recognizer.accepts_grid_tap_end(sample(1, 200.0, 200.0, TouchPhase::End, 50)));
-            assert!(
-                recognizer
-                    .handle_sample(&geometry, sample(1, 200.0, 260.0, TouchPhase::Move, 60))
-                    .is_empty()
-            );
-            assert!(!recognizer.accepts_grid_tap_end(sample(1, 200.0, 260.0, TouchPhase::End, 70)));
-            assert!(
-                recognizer
-                    .handle_sample(&geometry, sample(2, 250.0, 260.0, TouchPhase::Start, 80))
-                    .is_empty()
-            );
-            assert!(
-                recognizer
-                    .handle_sample(&geometry, sample(2, 350.0, 260.0, TouchPhase::Move, 90))
-                    .is_empty()
-            );
-            assert_eq!(recognizer.owner(), TouchOwner::WidgetPassthrough);
         }
     }
 

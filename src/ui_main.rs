@@ -23066,7 +23066,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         suppress_primary_pointer: bool,
         previous_grid_click_pairing: GridClickPairingState,
         touch_frame: &crate::touch_correlation::TouchFrame,
-        stop_native_scroll_inertia: bool,
     ) -> Option<AddressBarNav> {
         let horizontal_source_rect = ui.available_rect_before_wrap();
         let avail_w = horizontal_source_rect.width().max(1.0);
@@ -23163,13 +23162,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         })
                     })
                     .flatten();
-                let mut resolved =
+                let resolved =
                     self.grid_scroll
                         .resolve_layout(geometry, scroll_to, selected_position, false);
-                if stop_native_scroll_inertia {
-                    resolved.position =
-                        egui::scroll_area::ExternalScrollPosition::Set(self.grid_scroll.offset());
-                }
                 let total_h = resolved.geometry.content_h;
 
                 let old_scroll_style = ui.spacing().scroll;
@@ -23196,16 +23191,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             egui::Sense::hover(),
                         );
 
-                        #[cfg(test)]
-                        ctx.data_mut(|data| {
-                            data.insert_temp(
-                                egui::Id::unique((
-                                    "grid_scroll_render_origin",
-                                    self.grid_scroll_context_id(),
-                                )),
-                                (viewport.min.y, content_rect.top()),
-                            )
-                        });
                         let first_row = (viewport.min.y / Self::DETAILS_ROW_H) as usize;
                         let last_row =
                             ((viewport.max.y / Self::DETAILS_ROW_H) as usize + 2).min(row_count);
@@ -23297,31 +23282,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             }
                         }
                     });
-                #[cfg(test)]
-                if let Some((viewport_y, content_top)) = ctx.data(|data| {
-                    data.get_temp::<(f32, f32)>(egui::Id::unique((
-                        "grid_scroll_render_origin",
-                        self.grid_scroll_context_id(),
-                    )))
-                }) {
-                    ctx.data_mut(|data| {
-                        data.insert_temp(
-                            egui::Id::unique((
-                                "grid_scroll_render_witness",
-                                self.grid_scroll_context_id(),
-                            )),
-                            GridScrollRenderWitness {
-                                viewport_y,
-                                content_top,
-                                inner_rect: scroll_output.inner_rect,
-                                state: scroll_output.state,
-                                pinch_owns_scroll: false,
-                                touch_owns_native_y: false,
-                                surface_rect: horizontal_source_rect,
-                            },
-                        )
-                    });
-                }
                 ui.spacing_mut().scroll = old_scroll_style;
                 body_inner_rect = scroll_output.inner_rect;
                 egui_offset_y = scroll_output.state.clamped_offset().y;
@@ -25162,42 +25122,25 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
                 // Sole MainGrid driver. Embedded still fullscreen returns
                 // before render_grid, preventing a double feed on main ctx.
-                let grid_scroll_covered = self.grid_scroll_covered(ctx);
                 let touch_scroll_enabled =
                     self.settings.grid_view_mode != GridViewMode::Details
                     && !self.items.is_empty()
-                    && self.grid_scroll_input_allowed(ctx);
-                if grid_scroll_covered && ctx.input(|input| input.any_touches()) {
-                    // 認識器だけを止めても native の捕捉は残り、覆いを閉じると復活する。
-                    // この一覧が持つ指の捕捉だけを終え、他の widget やマウスは触らない。
-                    let transport = Self::grid_scroll_transport_id(ctx);
-                    let owns = |id| id == Some(transport.with("area")) || id == Some(transport.with(1_usize));
-                    if ctx.memory(|memory| owns(memory.interaction().potential_drag_id)) || owns(ctx.dragged_id()) {
-                        ctx.stop_dragging();
-                    }
-                }
-                // 指やボタンが離れた後も native の速度は残るため、位置の再設定で終える。
-                // 押している間は再設定せず、マウスによるドラッグの扱いを保つ。
-                let stop_native_scroll_inertia = grid_scroll_covered
-                    && ctx.input(|input| !input.any_touches() && !input.pointer.any_down());
+                    && self.grid_item_input_allowed();
                 let grid_scope = self.grid_scroll_scope();
                 let grid_context = self.grid_scroll_context_id();
                 #[cfg(test)]
                 let grid_surface_rect = ui.max_rect();
                 sync_grid_pinch_session(self, ctx, grid_context, grid_scope);
-                let grid_touch_geometry = crate::touch_input::TapZoneGeometry {
-                    surface: ui.max_rect(), excluded: Vec::new(),
-                    behavior: crate::touch_input::TouchSurfaceBehavior::Grid,
-                };
-                let mut touch_frame = crate::touch_correlation::drive_egui_grid_touch_input(
+                let touch_frame = crate::touch_correlation::drive_egui_grid_touch_input(
                     ctx,
-                    grid_touch_geometry.clone(),
+                    crate::touch_input::TapZoneGeometry {
+                        surface: ui.max_rect(),
+                        excluded: Vec::new(),
+                        behavior: crate::touch_input::TouchSurfaceBehavior::Grid,
+                    },
                     grid_scope,
                     touch_scroll_enabled,
                 );
-                if grid_scroll_covered {
-                    crate::touch_correlation::block_egui_grid_scroll_and_pinch(ctx, &grid_touch_geometry, grid_scope, &mut touch_frame);
-                }
                 if !touch_scroll_enabled {
                     clear_grid_touch_scroll_remainder(ctx, grid_context);
                     // The recognizer keeps observing contacts while command
@@ -25362,7 +25305,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         suppress_primary_pointer,
                         previous_grid_click_pairing,
                         &touch_frame,
-                        stop_native_scroll_inertia,
                     );
                     self.finish_grid_pointer_trace(ctx);
                     return nav;
@@ -25445,7 +25387,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .grid_commands(self.grid_scroll_scope())
                     .iter()
                     .copied()
-                    .take(if touch_scroll_enabled {
+                    .take(if self.grid_item_input_allowed() {
                         usize::MAX
                     } else {
                         0
@@ -25692,9 +25634,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     );
                 }
 
-                if stop_native_scroll_inertia {
-                    resolved.position = egui::scroll_area::ExternalScrollPosition::Set(self.grid_scroll.offset());
-                }
                 if grid_touch_scroll_diagnostic_changed(
                     before_touch, self.grid_scroll.offset(), scroll_state.phase, touch_scroll_phase,
                 ) {
@@ -40949,7 +40888,6 @@ mod details_header_right_click_tests {
                             false,
                             GridClickPairingState::default(),
                             &crate::touch_correlation::TouchFrame::default(),
-                            false,
                         );
                         state.header_rect = ctx.graphics(|graphics| {
                             graphics.get(ui.layer_id()).and_then(|paint| {
