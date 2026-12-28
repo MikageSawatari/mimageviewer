@@ -639,3 +639,193 @@ fn reconfigure_changed_extension_fingerprint_rewalks_completed_place_once() {
         Some("changed extensions")
     );
 }
+#[derive(Default)]
+struct LostWatchFactory {
+    lost: Arc<AtomicBool>,
+    checks: Arc<std::sync::atomic::AtomicUsize>,
+    starts: usize,
+}
+struct LostWatchHandle {
+    lost: Arc<AtomicBool>,
+    checks: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl WatchHandle for LostWatchHandle {
+    fn stopped(&self) -> bool {
+        false
+    }
+    fn watch_lost(&self) -> bool {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        self.lost.load(Ordering::SeqCst)
+    }
+}
+impl WatchFactory for LostWatchFactory {
+    fn start(
+        &mut self,
+        _: &Path,
+        _: Sender<DebouncedChange>,
+    ) -> Result<Box<dyn WatchHandle>, String> {
+        self.starts += 1;
+        self.lost.store(false, Ordering::SeqCst);
+        Ok(Box::new(LostWatchHandle {
+            lost: self.lost.clone(),
+            checks: self.checks.clone(),
+        }))
+    }
+}
+fn lost_watch_runtime<'a>(
+    db: &'a FileListDb,
+    root: &Path,
+    sink: Sink,
+) -> Runtime<'a, LostWatchFactory, TestClock, CountingIo> {
+    let (events, _) = crossbeam_channel::unbounded();
+    let mut runtime = Runtime::new(
+        db,
+        config(root, true),
+        sink,
+        LostWatchFactory::default(),
+        TestClock::default(),
+        CountingIo::default(),
+        events,
+        (
+            Arc::new(GlobalIoSemaphore::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        ),
+    );
+    runtime.command(Command::Start(vec![]));
+    drain(&mut runtime);
+    runtime.io.reads.borrow_mut().clear();
+    runtime
+}
+
+#[test]
+fn reconfigure_observes_lost_os_watch_then_repairs_once_before_ready() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut runtime = lost_watch_runtime(&db, &root, Sink::default());
+    runtime.factory.lost.store(true, Ordering::SeqCst);
+    let sink = Sink::default();
+    runtime.command(replacement(&root, sink.clone()));
+    assert!(matches!(
+        sink.0.lock().unwrap().first(),
+        Some(PlaceEvent::WatchUnavailable(_))
+    ));
+    assert!(matches!(
+        runtime.watch,
+        WatchState::Offline {
+            attempt: 0,
+            next: Some(_)
+        }
+    ));
+    assert_eq!(runtime.work.len(), 1);
+    runtime.clock.0.store(1, Ordering::SeqCst);
+    runtime.health();
+    assert!(matches!(runtime.watch, WatchState::Repairing(_)));
+    assert_eq!(runtime.factory.starts, 2);
+    assert_eq!(runtime.work.len(), 1);
+    drain(&mut runtime);
+    assert_eq!(*runtime.io.reads.borrow(), vec![root]);
+    let events = sink.0.lock().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, PlaceEvent::RangeFinished { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, PlaceEvent::WatchUnavailable(_)))
+            .count(),
+        1
+    );
+    assert!(matches!(events.last(), Some(PlaceEvent::WatchReady)));
+}
+
+#[test]
+fn full_and_walk_observe_lost_watch_before_enqueuing_work() {
+    for full in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        let sink = Sink::default();
+        let mut runtime = lost_watch_runtime(&db, &root, sink.clone());
+        sink.0.lock().unwrap().clear();
+        runtime.factory.lost.store(true, Ordering::SeqCst);
+        runtime.command(if full {
+            Command::Full
+        } else {
+            Command::Walk(root.clone())
+        });
+        assert!(matches!(
+            sink.0.lock().unwrap().first(),
+            Some(PlaceEvent::WatchUnavailable(_))
+        ));
+        assert_eq!(runtime.work.len(), 1);
+        runtime.clock.0.store(1, Ordering::SeqCst);
+        runtime.health();
+        drain(&mut runtime);
+        assert_eq!(runtime.factory.starts, 2);
+        assert_eq!(*runtime.io.reads.borrow(), vec![root]);
+        assert!(matches!(
+            sink.0.lock().unwrap().last(),
+            Some(PlaceEvent::WatchReady)
+        ));
+    }
+}
+
+#[test]
+fn periodic_health_does_not_inspect_or_repair_os_watch_loss() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let sink = Sink::default();
+    let mut runtime = lost_watch_runtime(&db, &root, sink.clone());
+    sink.0.lock().unwrap().clear();
+    runtime.factory.lost.store(true, Ordering::SeqCst);
+    for seconds in [1, 16, 1000] {
+        runtime.clock.0.store(seconds, Ordering::SeqCst);
+        runtime.health();
+    }
+    assert_eq!(runtime.factory.checks.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.factory.starts, 1);
+    assert!(runtime.io.reads.borrow().is_empty());
+    assert!(runtime.work.is_empty());
+    assert!(sink.0.lock().unwrap().is_empty());
+    assert!(matches!(runtime.watch, WatchState::Active(_)));
+}
+
+#[test]
+fn healthy_watch_is_retained_for_reconfigure_full_and_walk() {
+    for request in 0..3 {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        let sink = Sink::default();
+        let mut runtime = lost_watch_runtime(&db, &root, sink.clone());
+        sink.0.lock().unwrap().clear();
+        runtime.command(match request {
+            0 => replacement(&root, sink.clone()),
+            1 => Command::Full,
+            _ => Command::Walk(root),
+        });
+        runtime.clock.0.store(1000, Ordering::SeqCst);
+        runtime.health();
+        drain(&mut runtime);
+        assert_eq!(runtime.factory.starts, 1);
+        assert!(
+            !sink
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, PlaceEvent::WatchUnavailable(_)))
+        );
+        assert!(matches!(runtime.watch, WatchState::Active(_)));
+    }
+}

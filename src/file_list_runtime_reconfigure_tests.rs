@@ -382,6 +382,8 @@ fn excluded_registration_moving_under_retained_watch_begins_once_and_receives_ch
         before + 1
     );
     assert!(notifier.watch_is_ready_for_test(b.id));
+    // A root move queues cleanup of the old root before the pending Full.
+    assert_eq!(notifier.reserve_kind_for_test(), Some("purge"));
     assert_eq!(notifier.reserve_kind_for_test(), Some("full"));
     let mut sink = RoutingSink {
         watch: planned.watches[0].clone(),

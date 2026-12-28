@@ -6,8 +6,8 @@
 //! ## プラットフォーム
 //!
 //! Windows: `ReadDirectoryChangesW` (notify-rs が内部で使用)。
-//! ネットワーク共有 (SMB, NAS) では発火しないケースがあるため、上位レイヤーで
-//! 定期ポーリング走査 (§7.2) を併走させる想定。
+//! ネットワーク共有 (SMB, NAS) では通知が届かないこともある。場所の worker は
+//! OS 監視の終了を明示の確認・設定変更時だけ見直し、定期走査は追加しない。
 //!
 //! ## デザイン
 //!
@@ -20,6 +20,7 @@
 //!
 //! `FsWatcher` を drop すると notify::Watcher も drop され、内部スレッドも終了する
 //! (`notify_stop: AtomicBool` で明示停止)。
+//! Windows の OS 監視終了は watch_lost で別に問い合わせ、debounce の終了とは区別する。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,41 @@ const DEBOUNCE_MS: u64 = 500;
 /// バッファオーバーフロー時のフル再スキャン通知用。典型は notify-rs が `Any` kind で来る。
 pub const OVERFLOW_MARKER_PATH: &str = "<overflow>";
 
+#[cfg(windows)]
+struct WatchCompletion {
+    events: Mutex<std::sync::mpsc::Receiver<notify::windows::MetaEvent>>,
+    completed: AtomicBool,
+}
+#[cfg(windows)]
+impl WatchCompletion {
+    fn lost(&self) -> bool {
+        for event in self.events.lock().unwrap().try_iter() {
+            if event == notify::windows::MetaEvent::SingleWatchComplete {
+                self.completed.store(true, Ordering::SeqCst);
+            }
+        }
+        self.completed.load(Ordering::SeqCst)
+    }
+}
+#[cfg(all(test, windows))]
+fn watch_completions() -> &'static Mutex<HashMap<String, std::sync::Weak<WatchCompletion>>> {
+    static COMPLETIONS: std::sync::OnceLock<
+        Mutex<HashMap<String, std::sync::Weak<WatchCompletion>>>,
+    > = std::sync::OnceLock::new();
+    COMPLETIONS.get_or_init(Default::default)
+}
+/// Observe completion from the actual watch without extending its lifetime or
+/// consuming the notification away from the place worker.
+#[cfg(all(test, windows))]
+pub(crate) fn watch_lost_for_test(root: &Path) -> bool {
+    let completion = watch_completions()
+        .lock()
+        .unwrap()
+        .get(&crate::path_key::normalize_keep_drive(root))
+        .and_then(std::sync::Weak::upgrade);
+    completion.is_some_and(|completion| completion.lost())
+}
+
 /// 1 お気に入り分の watcher。複数お気に入りを同時 watch するなら複数 `FsWatcher` を持つ。
 /// `RecursiveMode::Recursive` なのでサブディレクトリも自動的に監視対象に入る。
 pub struct FsWatcher {
@@ -60,6 +96,8 @@ pub struct FsWatcher {
     _watcher: RecommendedWatcher, // drop で監視停止
     stop_flag: Arc<AtomicBool>,
     thread_handle: Option<std::thread::JoinHandle<()>>,
+    #[cfg(windows)]
+    completion: Arc<WatchCompletion>,
 }
 
 impl FsWatcher {
@@ -75,9 +113,18 @@ impl FsWatcher {
         let (raw_tx, raw_rx) = crossbeam_channel::unbounded::<notify::Result<Event>>();
 
         // notify-rs イベントハンドラ: crossbeam-channel に転送するだけ
-        let mut watcher = notify::recommended_watcher(move |res| {
+        let event_handler = move |res: notify::Result<Event>| {
             let _ = raw_tx.send(res);
-        })?;
+        };
+        #[cfg(windows)]
+        let (meta_tx, meta_rx) = std::sync::mpsc::channel();
+        #[cfg(windows)]
+        let mut watcher = notify::windows::ReadDirectoryChangesWatcher::create(
+            Arc::new(Mutex::new(event_handler)),
+            meta_tx,
+        )?;
+        #[cfg(not(windows))]
+        let mut watcher = notify::recommended_watcher(event_handler)?;
         watcher.watch(root, RecursiveMode::Recursive)?;
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -88,11 +135,23 @@ impl FsWatcher {
             .spawn(move || debounce_loop(favorite_id, raw_rx, out_tx, stop_flag_cl))
             .map_err(|e| notify::Error::generic(&format!("spawn debounce thread: {e}")))?;
 
+        #[cfg(windows)]
+        let completion = Arc::new(WatchCompletion {
+            events: Mutex::new(meta_rx),
+            completed: AtomicBool::new(false),
+        });
+        #[cfg(all(test, windows))]
+        watch_completions().lock().unwrap().insert(
+            crate::path_key::normalize_keep_drive(root),
+            Arc::downgrade(&completion),
+        );
         Ok(Self {
             favorite_id,
             _watcher: watcher,
             stop_flag,
             thread_handle: Some(handle),
+            #[cfg(windows)]
+            completion,
         })
     }
 
@@ -106,6 +165,19 @@ impl FsWatcher {
         self.thread_handle
             .as_ref()
             .is_some_and(std::thread::JoinHandle::is_finished)
+    }
+
+    /// Whether notify reported that this single OS watch has ended. This does
+    /// not change the debounce worker's lifetime or start any recovery.
+    pub fn watch_lost(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.completion.lost()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 }
 
@@ -440,5 +512,65 @@ mod tests {
         absorb_event(&event, &mut pending);
         assert_eq!(pending.len(), 1);
         assert!(pending.contains_key(&PathBuf::from(OVERFLOW_MARKER_PATH)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_root_removal_reports_watch_lost_without_stopping_debounce() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("watched");
+        std::fs::create_dir(&root).unwrap();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let watcher = FsWatcher::start(Uuid::new_v4(), &root, tx).unwrap();
+        assert!(!watcher.watch_lost());
+        assert!(!watcher.is_stopped());
+        std::fs::remove_dir(&root).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !watch_lost_for_test(&root) {
+            assert!(
+                Instant::now() < deadline,
+                "notify did not complete the removed watch"
+            );
+            std::thread::yield_now();
+        }
+        assert!(watcher.watch_lost(), "completion must remain observable");
+        assert!(
+            !watcher.is_stopped(),
+            "OS completion does not stop debounce"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_file_add_rename_and_remove_do_not_report_watch_lost() {
+        fn wait_change(rx: &Receiver<DebouncedChange>, name: &str, kind: ChangeKind) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let event = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("ordinary filesystem change was not delivered");
+                if event.path.file_name() == Some(std::ffi::OsStr::new(name)) && event.kind == kind
+                {
+                    return;
+                }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("watched");
+        std::fs::create_dir(&root).unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let watcher = FsWatcher::start(Uuid::new_v4(), &root, tx).unwrap();
+        let created = root.join("created.jpg");
+        let renamed = root.join("renamed.jpg");
+        std::fs::write(&created, b"image").unwrap();
+        wait_change(&rx, "created.jpg", ChangeKind::Upsert);
+        assert!(!watcher.watch_lost());
+        std::fs::rename(&created, &renamed).unwrap();
+        wait_change(&rx, "renamed.jpg", ChangeKind::Upsert);
+        assert!(!watcher.watch_lost());
+        std::fs::remove_file(&renamed).unwrap();
+        wait_change(&rx, "renamed.jpg", ChangeKind::Remove);
+        assert!(!watcher.watch_lost());
+        assert!(!watcher.is_stopped());
     }
 }

@@ -1905,7 +1905,7 @@ mod tests {
         let similar = crate::similar_index::SimilarIndexManager::new(similar_data.clone());
         let activity_gate = Arc::new(ActivityGate::new(0));
         let mut manager = test_manager(
-            meta,
+            Arc::clone(&meta),
             fts,
             writer,
             Arc::new(GlobalIoSemaphore::new(1)),
@@ -1954,7 +1954,7 @@ mod tests {
             similar.full_job_history_for_test()
         );
 
-        // 同じ supervisor の watcher が追加と変更を類似索引へ渡すことを確認する。
+        // 同じ場所の watcher が追加と変更を類似索引へ渡すことを確認する。
         // 類似索引用の watcher を別に作る実装では、この結合テストを満たせない。
         let image_path = root.join("watched.png");
         image::RgbImage::from_fn(24, 24, |x, y| {
@@ -2017,31 +2017,55 @@ mod tests {
             "add/change/rename/remove should converge through one or more delta batches"
         );
 
-        // A metadata-only setting change replaces the shared place while the Similar
-        // configuration remains identical. The registration handoff owns one repair gap rather
-        // than silently accepting the new watcher as an uninterrupted lifecycle.
+        // A metadata-only setting change retains the shared place and its Similar
+        // registration. The continuing watch has no gap requiring a repair Full.
+        let calls_before = similar.notifier().watch_calls_for_test(favorite.id);
         favorite.auto_index_metadata = true;
-        manager.sync_with_favorites(&[favorite]);
-        wait_until_with(
+        manager.sync_with_favorites(std::slice::from_ref(&favorite));
+        wait_until(
+            "metadata setting adopted without replacing the shared watcher",
             || {
-                format!(
-                    "replacement watcher repair stalled: {:?}",
-                    similar.progress()
-                )
-            },
-            || {
-                let (full_jobs, _) = similar.reconcile_job_counts_for_test();
-                full_jobs >= 2
-                    && matches!(
-                        similar.progress(),
-                        crate::similar_index::IndexProgress::Complete(_)
-                    )
+                !manager.is_reconciling()
+                    && manager.supervisor_count() == 1
+                    && manager.all_stats().iter().any(|entry| {
+                        entry.favorite_id == favorite.id
+                            && entry.stats.initial_scan_done
+                            && !entry.stats.in_full_scan
+                    })
             },
         );
         assert_eq!(
+            similar.notifier().watch_calls_for_test(favorite.id),
+            calls_before
+        );
+
+        let after_setting = root.join("after-metadata-enabled.png");
+        image::RgbImage::from_fn(33, 27, |x, y| {
+            image::Rgb([(x * 5) as u8, (y * 7) as u8, ((x + y) * 3) as u8])
+        })
+        .save(&after_setting)
+        .unwrap();
+        let meta_key = crate::search_index_db::normalize_path(&after_setting);
+        let similar_key = crate::similar_index::item_key_for_file(&after_setting);
+        wait_until(
+            "continued shared watcher did not update metadata and similar",
+            || {
+                meta.get(&meta_key).unwrap().is_some()
+                    && db
+                        .load_search_rows(crate::similar_db::current_hash_version())
+                        .unwrap()
+                        .iter()
+                        .any(|row| row.item.item_key == similar_key && row.item.width == 33)
+            },
+        );
+        assert_eq!(
+            similar.notifier().watch_calls_for_test(favorite.id),
+            calls_before
+        );
+        assert_eq!(
             similar.reconcile_job_counts_for_test().0,
-            2,
-            "one shared-watcher replacement owns exactly one repair Full; Full starts: {:?}",
+            1,
+            "a retained shared watch needs no repair Full; Full starts: {:?}",
             similar.full_job_history_for_test()
         );
     }
@@ -2085,6 +2109,12 @@ mod tests {
         });
 
         std::fs::remove_dir_all(&root).unwrap();
+        // The OS completion is asynchronous. Configure only after the real
+        // notify completion has arrived; periodic health deliberately ignores it.
+        #[cfg(windows)]
+        wait_until("notify reported the removed root watch complete", || {
+            crate::search_watcher::watch_lost_for_test(&root)
+        });
         favorite.auto_index_metadata = true;
         manager.sync_with_favorites(&[favorite]);
         wait_until_with(

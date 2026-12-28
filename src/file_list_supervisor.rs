@@ -83,10 +83,16 @@ impl<T: PlaceSink + ?Sized> PlaceSink for Box<T> {
 }
 pub(crate) trait WatchHandle: Send {
     fn stopped(&self) -> bool;
+    fn watch_lost(&self) -> bool {
+        false
+    }
 }
 impl WatchHandle for FsWatcher {
     fn stopped(&self) -> bool {
         self.is_stopped()
+    }
+    fn watch_lost(&self) -> bool {
+        FsWatcher::watch_lost(self)
     }
 }
 pub(crate) trait WatchFactory {
@@ -562,6 +568,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                     self.unavailable.extend(unavailable_lists(&mut self.config));
                 }
                 self.casing = ExistingPathCasingCache::default();
+                self.reconsider_watch();
                 self.sink
                     .watch_status(if matches!(self.watch, WatchState::Active(_)) {
                         Ok(())
@@ -569,17 +576,16 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                         Err("watch is not ready".into())
                     });
                 self.phase = Phase::Running;
-                self.restart_exhausted_watch();
                 self.decide_initial(&walks, true);
                 let _ = reply.send(());
             }
             Command::Full => {
+                self.reconsider_watch();
                 self.full();
-                self.restart_exhausted_watch();
             }
             Command::Walk(path) => {
+                self.reconsider_watch();
                 self.request(&path);
-                self.restart_exhausted_watch();
             }
             Command::Recheck(path) => {
                 self.casing = ExistingPathCasingCache::default();
@@ -594,7 +600,19 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             _ => {}
         }
     }
-    fn restart_exhausted_watch(&mut self) {
+    /// Inspect OS watch loss only for explicit work/settings requests. Periodic
+    /// health checks intentionally retain the released reconnect policy.
+    fn reconsider_watch(&mut self) {
+        if matches!(&self.watch, WatchState::Active(handle) | WatchState::Repairing(handle) if handle.watch_lost())
+        {
+            self.sink.event(PlaceEvent::WatchUnavailable(
+                "OS directory watch ended".into(),
+            ));
+            self.watch = WatchState::Offline {
+                attempt: 0,
+                next: None,
+            };
+        }
         if matches!(self.watch, WatchState::Offline { next: None, .. }) {
             self.watch = WatchState::Offline {
                 attempt: 0,
