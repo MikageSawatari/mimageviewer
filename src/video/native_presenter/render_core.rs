@@ -1856,6 +1856,7 @@ fn draw_native_seek_strip_menu(
     menu_open: &mut bool,
     menu_rect_out: &mut Option<egui::Rect>,
     commands: &mut Vec<NativeOverlayCommand>,
+    availability: crate::video::seek_strip::SeekStripMaterialAvailability,
 ) {
     use crate::video::seek_strip_layout::{
         SEEK_STRIP_SHOWING_ORDER, SeekStripHeight, SeekStripView,
@@ -2039,13 +2040,25 @@ fn draw_native_seek_strip_menu(
                     if !visible_rect.is_positive() {
                         return;
                     }
-                    let item_resp = ui.interact(visible_rect, id, egui::Sense::click());
-                    if item_resp.hovered() {
+                    let unavailable = match command {
+                        NativeOverlayCommand::SetSeekStripView { view, .. }
+                            if view.mode().is_some_and(|mode| !availability.allows(mode)) => {
+                                match availability {
+                                    crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(reason) => Some(reason.tooltip()),
+                                    _ => None,
+                                }
+                            }
+                        _ => None,
+                    };
+                    let enabled = unavailable.is_none();
+                    let item_resp = ui.interact(visible_rect, id, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+                    let item_resp = if let Some(reason) = unavailable { item_resp.hover_tip_dark(reason) } else { item_resp };
+                    if enabled && item_resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     let background = if is_current {
                         egui::Color32::from_rgba_unmultiplied(80, 140, 220, 200)
-                    } else if item_resp.hovered() {
+                    } else if enabled && item_resp.hovered() {
                         egui::Color32::from_rgba_unmultiplied(80, 80, 80, 200)
                     } else {
                         egui::Color32::TRANSPARENT
@@ -2058,9 +2071,9 @@ fn draw_native_seek_strip_menu(
                             egui::Align2::LEFT_CENTER,
                             label,
                             label_font.clone(),
-                            egui::Color32::from_gray(226),
+                            egui::Color32::from_gray(if enabled { 226 } else { 105 }),
                         );
-                    if item_resp.clicked() {
+                    if enabled && item_resp.clicked() {
                         selected = Some(command.clone());
                     }
                 };
@@ -3432,7 +3445,7 @@ struct NativeEguiOverlayState {
     navigation_preview_texture: Option<(u64, egui::TextureHandle)>,
     tile_overlay: Option<NativeOverlayTileOverlay>,
     seek_strip: Option<NativeOverlaySeekStrip>,
-    seek_strip_material_availability: crate::video::seek_strip::SeekStripMaterialAvailability,
+    seek_strip_material_availability: crate::video::seek_strip::SeekStripMaterialState,
     ring_picker_overlay: Option<NativeOverlayRingPicker>,
     ring_guide_overlay: Option<NativeOverlayRingGuide>,
     tile_textures: HashMap<usize, (u64, egui::TextureHandle)>,
@@ -11130,7 +11143,7 @@ impl NativeRenderCore {
     pub(crate) fn set_overlay_seek_strip(
         &mut self,
         seek_strip: Option<NativeOverlaySeekStrip>,
-        material_availability: crate::video::seek_strip::SeekStripMaterialAvailability,
+        material_availability: impl Into<crate::video::seek_strip::SeekStripMaterialState>,
     ) -> Result<bool, String> {
         let was_reserved = self
             .egui_overlay
@@ -13163,7 +13176,7 @@ impl NativeEguiOverlayState {
             tile_overlay: None,
             seek_strip: None,
             seek_strip_material_availability:
-                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
+                crate::video::seek_strip::SeekStripMaterialState::default(),
             ring_picker_overlay: None,
             ring_guide_overlay: None,
             tile_textures: HashMap::new(),
@@ -15441,10 +15454,11 @@ impl NativeEguiOverlayState {
     fn set_seek_strip(
         &mut self,
         seek_strip: Option<NativeOverlaySeekStrip>,
-        material_availability: crate::video::seek_strip::SeekStripMaterialAvailability,
+        material_availability: impl Into<crate::video::seek_strip::SeekStripMaterialState>,
     ) {
         let mode_changed = self.seek_strip.as_ref().map(|strip| strip.center.mode())
             != seek_strip.as_ref().map(|strip| strip.center.mode());
+        let material_availability = material_availability.into();
         if seek_strip.is_none() || (self.seek_strip.is_some() && mode_changed) {
             self.clear_seek_preview();
         }
@@ -15473,7 +15487,7 @@ impl NativeEguiOverlayState {
     /// 固定表示 (ピン) を選んでいる間は、素材がまだ用意できていない段階でも場所を
     /// 確保する。ここを「いまスナップショットがあるか」だけで決めると、動画を
     /// 切り替えるたびに確保が外れて映像が 104pt 分広がり、素材が届いた瞬間に縮む
-    /// (backlog §1.162)。素材が無いと判明した (`Unavailable`) 時点で確保をやめる。
+    /// (backlog §1.162)。場面の選択中に素材が無いと判明した (`Unavailable`) 時点で確保をやめる。
     fn seek_strip_reserves_space(&self) -> bool {
         seek_strip_reserves_space(
             self.seek_strip.is_some(),
@@ -17019,14 +17033,9 @@ impl NativeEguiOverlayState {
         let seek_strip_unavailable_tooltip = if !position_controls_available {
             Some("長さの情報がない動画では使えません")
         } else {
-            match self.seek_strip_material_availability {
-                crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(reason) => {
-                    Some(reason.tooltip())
-                }
-                _ => None,
-            }
+            None
         };
-        let seek_strip_material_available = seek_strip_unavailable_tooltip.is_none();
+        let seek_strip_material_availability = self.seek_strip_material_availability.availability;
         // P10-2: now-playing バナー (現在再生中のチャプター/ブックマーク) は左パネル
         // 表示中だけ出す。`jump_panel_visible()` は pointer hover で決まるため、
         // closure 内で再計算するのではなく、ここで bool として取って move する。
@@ -18207,7 +18216,7 @@ impl NativeEguiOverlayState {
                                         termination,
                                         target_at,
                                         last_seek_target_secs,
-                                        seek_strip_material_available && !seek_strip_visible,
+                                        position_controls_available && !seek_strip_visible,
                                     ));
                                     last_seek_target_secs = None;
                                 } else if seek_resp.clicked()
@@ -18231,7 +18240,7 @@ impl NativeEguiOverlayState {
                                     );
                                     match gesture.update(pos) {
                                         crate::video::seek_strip::SeekRowDecision::OpenStrip => {
-                                            if seek_strip_material_available
+                                            if position_controls_available
                                                 && !seek_strip_visible
                                                 && !was_open
                                             {
@@ -18549,6 +18558,7 @@ impl NativeEguiOverlayState {
                             &mut seek_strip_menu_open,
                             &mut seek_strip_menu_rect,
                             &mut commands,
+                            seek_strip_material_availability,
                         );
                     } else {
                         seek_strip_menu_open = false;
@@ -23429,7 +23439,7 @@ mod chrome_suppression_interaction_tests {
                 for available in [false, true] {
                     for upward in [false, true] {
                         let mut target = target(strip_visible);
-                        target.state.seek_strip_material_availability = if available {
+                        target.state.seek_strip_material_availability.availability = if available {
                             SeekStripMaterialAvailability::Unknown
                         } else {
                             SeekStripMaterialAvailability::Unavailable(
@@ -23449,7 +23459,7 @@ mod chrome_suppression_interaction_tests {
                         if upward {
                             assert_eq!(
                                 terminal_commands(&run.commands).len(),
-                                usize::from(available && !strip_visible),
+                                usize::from(!strip_visible),
                                 "{:#?}",
                                 run.commands
                             );
@@ -28257,11 +28267,13 @@ impl From<bool> for VideoVisualLayout {
 /// ピンそのものを外す操作は `close_video_seek_strip` が固定も外すので、ここには来ない。
 pub(super) fn seek_strip_reserves_space(
     has_strip: bool,
-    availability: crate::video::seek_strip::SeekStripMaterialAvailability,
+    availability: impl Into<crate::video::seek_strip::SeekStripMaterialState>,
 ) -> bool {
+    let state = availability.into();
     has_strip
+        || state.selected_mode == Some(crate::settings::VideoSeekStripMode::Waveform)
         || !matches!(
-            availability,
+            state.availability,
             crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(_)
         )
 }
@@ -30739,6 +30751,185 @@ mod tests {
 
     /// メニューはボタンの上へ出て、画面の中に収まる。下 HUD の中で下へ開くと画面外に出る。
     #[test]
+    fn sparse_1291_reservation_table() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, SeekStripMaterialState,
+            StripAxisUnavailableReason as R,
+        };
+        for availability in [
+            A::Unknown,
+            A::Available,
+            A::Unavailable(R::KeyframesTooSparse),
+        ] {
+            for selected_mode in [None, Some(Thumbnails), Some(Waveform)] {
+                for has_strip in [false, true] {
+                    assert_eq!(
+                        seek_strip_reserves_space(
+                            has_strip,
+                            SeekStripMaterialState {
+                                availability,
+                                selected_mode
+                            }
+                        ),
+                        has_strip
+                            || selected_mode == Some(Waveform)
+                            || availability != A::Unavailable(R::KeyframesTooSparse),
+                        "{availability:?} {selected_mode:?} {has_strip}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `Available` is the control: the same click must open the menu there too, and the disabled
+    /// button must still see the pointer, so a click that missed cannot pass as "stays closed".
+    #[test]
+    fn sparse_1291_film_button_opens_menu_unless_duration_is_unknown() {
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        let film_button = |overlay: &NativeEguiOverlayState| {
+            overlay
+                .egui_ctx
+                .read_response(egui::Id::unique("native_video_seek_strip_selector"))
+                .expect("film button")
+        };
+        for (duration, availability) in [
+            (0.0, A::Unavailable(R::KeyframesTooSparse)),
+            (600.0, A::Available),
+            (600.0, A::Unavailable(R::KeyframesTooSparse)),
+        ] {
+            let mut overlay = toast_1039_cpu_overlay(1.0);
+            overlay.bottom_lock = BottomBarLock::BarOnly;
+            overlay.video_duration_secs = duration;
+            overlay.seek_strip_material_availability.availability = availability;
+            // The HUD area is laid out with a guessed height the first time it is shown, so the
+            // button only reaches its real place on a later draw.
+            for _ in 0..4 {
+                toast_1039_cpu_draw(&mut overlay);
+            }
+            let rect = film_button(&overlay).rect;
+            let button = rect.center();
+            overlay.pointer_pos = Some(button);
+            for pressed in [true, false] {
+                overlay
+                    .pending_events
+                    .push(egui::Event::PointerMoved(button));
+                overlay.pending_events.push(egui::Event::PointerButton {
+                    pos: button,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                toast_1039_cpu_draw(&mut overlay);
+                let response = film_button(&overlay);
+                assert_eq!(response.rect, rect, "the button moved under the pointer");
+                if pressed {
+                    assert!(
+                        response.contains_pointer(),
+                        "the press missed the button: {duration} {availability:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                overlay.seek_strip_menu_open,
+                duration > 0.0,
+                "{duration} {availability:?}"
+            );
+            assert_eq!(
+                overlay.last_drawn_seek_strip_menu_rect.is_some(),
+                duration > 0.0
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_1291_menu_thumbnail_rows_are_disabled_but_waveform_rows_emit_commands() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::{
+            SEEK_STRIP_SHOWING_ORDER, SeekStripHeight, SeekStripView,
+        };
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let button = egui::Rect::from_min_size(egui::pos2(1200.0, 676.0), egui::vec2(28.0, 28.0));
+        for (index, showing) in SEEK_STRIP_SHOWING_ORDER.into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut open = true;
+            let mut rect = None;
+            let mut commands = Vec::new();
+            let mut pointer = egui::Pos2::ZERO;
+            for pass in 0..5 {
+                let events = match pass {
+                    2 => vec![egui::Event::PointerMoved(pointer)],
+                    3 | 4 => vec![egui::Event::PointerButton {
+                        pos: pointer,
+                        button: egui::PointerButton::Primary,
+                        pressed: pass == 3,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    _ => Vec::new(),
+                };
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(full),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        super::draw_native_seek_strip_menu(
+                            ui.ctx(),
+                            full,
+                            button,
+                            SeekStripView::showing(
+                                Waveform,
+                                crate::video::seek_strip_layout::SeekStripSpan::Window,
+                            ),
+                            SeekStripHeight::Large,
+                            Default::default(),
+                            crate::settings::VideoSeekPreviewSize::Large,
+                            Default::default(),
+                            None,
+                            &mut open,
+                            &mut rect,
+                            &mut commands,
+                            A::Unavailable(R::KeyframesTooSparse),
+                        );
+                    },
+                );
+                if pass == 2 && showing.mode == Thumbnails {
+                    assert_ne!(
+                        output.platform_output.cursor_icon,
+                        egui::CursorIcon::PointingHand
+                    );
+                }
+                crate::egui_output::discard_headless_output(output);
+                if pass <= 1 {
+                    let rect = rect.expect("open menu");
+                    let row_height = ((rect.height()
+                        - super::SEEK_STRIP_MENU_VERTICAL_PADDING * 2.0
+                        - super::SEEK_STRIP_MENU_SEPARATOR_HEIGHT)
+                        / (6 + SeekStripHeight::ALL.len()) as f32)
+                        .max(18.0);
+                    pointer =
+                        super::native_seek_strip_menu_row_rect(rect, index + 1, 5, row_height)
+                            .center();
+                }
+            }
+            if showing.mode == Thumbnails {
+                assert!(commands.is_empty());
+                assert!(open);
+            } else {
+                assert!(commands.iter().any(|command| matches!(command, super::NativeOverlayCommand::SetSeekStripView { view, .. } if *view == SeekStripView::Showing(showing))));
+                assert!(!open);
+            }
+        }
+    }
+
+    #[test]
     fn the_strip_menu_hangs_above_its_button_and_stays_on_screen() {
         let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
         let size = egui::vec2(180.0, 260.0);
@@ -30894,6 +31085,7 @@ mod tests {
                                 &mut menu_open,
                                 &mut menu_rect,
                                 &mut commands,
+                                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
                             );
                         },
                     );
@@ -31011,6 +31203,7 @@ mod tests {
                         &mut open,
                         &mut menu_rect,
                         &mut commands,
+                        crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
                     );
                 },
             );
@@ -32087,6 +32280,7 @@ let ctx = &root_ui.ctx().clone();
                         &mut open,
                         &mut menu_rect,
                         &mut commands,
+                        crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
                     ),
                 }
                 assert!(open);
@@ -36062,6 +36256,7 @@ let ctx = &root_ui.ctx().clone();
                                     &mut open,
                                     &mut menu_rect,
                                     &mut commands,
+                                    crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
                                 );
                             }
                         },

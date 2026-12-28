@@ -816,35 +816,58 @@ fn requested_video_seek_strip_view(
     last_choice: crate::settings::VideoSeekStripMode,
     last_span: crate::video::seek_strip_layout::SeekStripSpan,
     cycle_set: crate::video::seek_strip_layout::SeekStripCycleSet,
-    strip_available: bool,
+    has_duration: bool,
+    availability: crate::video::seek_strip::SeekStripMaterialAvailability,
 ) -> Option<crate::video::seek_strip_layout::SeekStripView> {
     use crate::video::seek_strip_layout::SeekStripView;
-    if !strip_available {
+    if !has_duration {
         return None;
     }
-    let span = if current.is_visible() {
-        current.span()
+    let effective = if current
+        .mode()
+        .is_some_and(|mode| !availability.allows(mode))
+    {
+        SeekStripView::Hidden
+    } else {
+        current
+    };
+    let span = if effective.is_visible() {
+        effective.span()
     } else {
         last_span
     };
-    match action {
-        KeyAction::VideoSeekStripCycle => Some(cycle_set.next(current)),
-        KeyAction::VideoSeekStripToggle => Some(if current.is_visible() {
-            SeekStripView::Hidden
-        } else {
-            SeekStripView::showing(last_choice, span)
-        }),
-        KeyAction::VideoSeekStripNone => Some(SeekStripView::Hidden),
-        KeyAction::VideoSeekStripThumbnails => Some(SeekStripView::showing(
-            crate::settings::VideoSeekStripMode::Thumbnails,
-            span,
-        )),
-        KeyAction::VideoSeekStripWaveform => Some(SeekStripView::showing(
-            crate::settings::VideoSeekStripMode::Waveform,
-            span,
-        )),
-        _ => None,
+    let next = match action {
+        KeyAction::VideoSeekStripCycle => {
+            let mut next = cycle_set.next(effective);
+            while next.mode().is_some_and(|mode| !availability.allows(mode)) {
+                next = cycle_set.next(next);
+            }
+            if !effective.is_visible() && !next.is_visible() {
+                return None;
+            }
+            next
+        }
+        KeyAction::VideoSeekStripToggle => {
+            if effective.is_visible() {
+                SeekStripView::Hidden
+            } else {
+                SeekStripView::showing(last_choice, span)
+            }
+        }
+        // メニューの「非表示」と同じく、見えていない場面の選択も外す。
+        KeyAction::VideoSeekStripNone => SeekStripView::Hidden,
+        KeyAction::VideoSeekStripThumbnails => {
+            SeekStripView::showing(crate::settings::VideoSeekStripMode::Thumbnails, span)
+        }
+        KeyAction::VideoSeekStripWaveform => {
+            SeekStripView::showing(crate::settings::VideoSeekStripMode::Waveform, span)
+        }
+        _ => return None,
+    };
+    if next.mode().is_some_and(|mode| !availability.allows(mode)) {
+        return None;
     }
+    Some(next)
 }
 
 #[cfg(windows)]
@@ -10964,10 +10987,20 @@ impl App {
             current_surface,
             crate::video::seek_strip::SeekStripSurfaceIntent::OpenStrip {
                 may_open: crate::video::seek_strip::seek_strip_may_open(context)
-                    && player.seek_strip_material_availability().allows_open(),
+                    && player.seek_strip_material_availability().allows(mode),
             },
         );
         if desired_surface != crate::video::seek_strip::SeekStripSurface::Strip {
+            // ここに来る Open は前の動画のもの。残すと「帯は出ていない」という presenter の
+            // 見え方と食い違い、メニューで波形を選んでも古い操作として捨てられる。
+            if matches!(
+                self.video_seek_strip_runtime,
+                VideoSeekStripRuntime::Open(_)
+            ) {
+                self.stop_video_seek_strip_session(
+                    crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
+                );
+            }
             return false;
         }
         let path = player.path().clone();
@@ -11161,7 +11194,7 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&session.owner_fs_idx) {
             // fast source-swap 後は path が新動画へ変わっていても、同じ output owner から
             // 旧 payload を外す必要がある。別 fs context の同一 path には触れない。
-            player.set_native_seek_strip(None);
+            player.set_native_seek_strip(None, self.video_seek_strip_view().mode());
         }
         // 閉じるのは「埋まらないと諦めた」瞬間なので、ここが一番確実な採取点になる。
         // 待ち時間の閾値に届かないまま閉じられても、未着セルの有無だけは残す。
@@ -11184,30 +11217,35 @@ impl App {
         action: KeyAction,
     ) -> bool {
         debug_assert!(VIDEO_SEEK_STRIP_ACTIONS.contains(&action));
-        let strip_available = self
+        let (has_duration, availability) = self
             .fs_cache
             .get(&fs_idx)
             .and_then(|entry| match entry {
-                FsCacheEntry::Video { player, .. } => player
-                    .info()
-                    .map(|info| (info, player.seek_strip_material_availability())),
+                FsCacheEntry::Video { player, .. } => player.info().map(|info| {
+                    (
+                        crate::video::seek_strip::video_position_controls_available(
+                            info.duration_secs,
+                        ),
+                        player.seek_strip_material_availability(),
+                    )
+                }),
                 _ => None,
             })
-            .is_some_and(|(info, availability)| {
-                crate::video::seek_strip::video_position_controls_available(info.duration_secs)
-                    && availability.allows_open()
-            });
+            .unwrap_or((
+                false,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
+            ));
         let current = self.video_seek_strip_view();
-        // Cycle/toggle/direct-state shortcuts must be the same no-op as the disabled film button
-        // and unavailable upward drag. In particular, do not rewrite the remembered state merely
-        // because the current video has no usable duration.
+        // All input routes share the duration and mode policy. An unavailable thumbnail
+        // choice remains remembered while it is treated as hidden for cycling.
         let Some(next) = requested_video_seek_strip_view(
             action,
             current,
             self.settings.video_seek_strip_last_choice,
             self.settings.video_seek_strip_span,
             self.settings.video_seek_strip_cycle,
-            strip_available,
+            has_duration,
+            availability,
         ) else {
             return false;
         };
@@ -11221,6 +11259,21 @@ impl App {
         view: crate::video::seek_strip_layout::SeekStripView,
     ) -> bool {
         use crate::video::seek_strip_layout::SeekStripView;
+
+        if let SeekStripView::Showing(showing) = view {
+            let allowed = self.fs_cache.get(&fs_idx).is_some_and(|entry| match entry {
+                FsCacheEntry::Video { player, .. } => player.info().is_some_and(|info| {
+                    crate::video::seek_strip::video_position_controls_available(info.duration_secs)
+                        && player
+                            .seek_strip_material_availability()
+                            .allows(showing.mode)
+                }),
+                _ => false,
+            });
+            if !allowed {
+                return false;
+            }
+        }
 
         let previous_state = self.settings.video_seek_strip_state;
         let previous_span = self.settings.video_seek_strip_span;
@@ -11380,7 +11433,6 @@ impl App {
             && session.presentation != VideoSeekStripPresentationState::Suspended;
         let need_wave_worker = mode == crate::settings::VideoSeekStripMode::Waveform
             && session.wave_worker.is_none()
-            && matches!(session.axis, VideoSeekStripAxisState::Ready(_))
             && session.presentation != VideoSeekStripPresentationState::Suspended;
 
         let new_thumbnail_worker = need_thumbnail_worker.then(|| {
@@ -12123,7 +12175,6 @@ impl App {
                     session.min_interval_secs,
                     session.thumbnail_worker.is_none(),
                     session.wave_worker.is_none()
-                        && matches!(session.axis, VideoSeekStripAxisState::Ready(_))
                         && session.center.mode() == crate::settings::VideoSeekStripMode::Waveform,
                 ))
             }
@@ -12194,7 +12245,6 @@ impl App {
 
     #[cfg(windows)]
     pub(crate) fn sync_native_video_seek_strip(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        let wave_cache = self.video_tile_cache.clone();
         let current_path = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
             FsCacheEntry::Video { player, .. } if player.error().is_none() => {
                 Some(player.path().clone())
@@ -12306,12 +12356,24 @@ impl App {
                     .thumbnail_worker
                     .as_ref()
                     .map(|worker| worker.snapshot());
+                // 場面の全体表示は自前の軸を先に Ready にするので、可否は session の軸の状態に
+                // 関係なく worker の結果から取る。
+                if let Some(snapshot) = thumbnail_snapshot.as_ref() {
+                    match &snapshot.axis {
+                        crate::video::seek_strip_thumbs::StripAxisResolution::Unavailable(
+                            reason,
+                        ) => axis_unavailable = Some(*reason),
+                        crate::video::seek_strip_thumbs::StripAxisResolution::Ready(_) => {
+                            axis_became_available = true
+                        }
+                        _ => {}
+                    }
+                }
                 if let VideoSeekStripAxisState::Resolving { initial_time_secs } = &session.axis
                     && let Some(snapshot) = thumbnail_snapshot.as_ref()
                 {
                     match &snapshot.axis {
                         crate::video::seek_strip_thumbs::StripAxisResolution::Ready(axis) => {
-                            axis_became_available = true;
                             if matches!(
                                 session.center,
                                 crate::video::seek_strip::SeekStripCenter::Thumbnails { .. }
@@ -12326,36 +12388,16 @@ impl App {
                             }
                             session.axis =
                                 VideoSeekStripAxisState::Ready(std::sync::Arc::clone(axis));
-                            if matches!(
-                                session.center,
-                                crate::video::seek_strip::SeekStripCenter::Waveform { .. }
-                            ) && session.wave_worker.is_none()
-                            {
-                                session.wave_worker = Some(take_or_spawn_seek_strip_wave_worker(
-                                    &mut self.video_seek_strip_wave_holdover,
-                                    session.owner_fs_idx,
-                                    &session.video_path,
-                                    session.audio_stream_index,
-                                    session.default_audio_stream_index,
-                                    session.source_epoch,
-                                    session.items_generation,
-                                    wave_cache.clone(),
-                                ));
-                            }
                             Self::request_video_seek_strip_window(
                                 session,
                                 StripThumbnailRequestTrigger::WindowRecalculated,
                             );
                         }
-                        crate::video::seek_strip_thumbs::StripAxisResolution::Unavailable(
-                            reason,
-                        ) => {
-                            axis_unavailable = Some(*reason);
-                        }
+                        // 自前の軸がある全体表示は閉じず、今までどおり帯の中に理由を出す。
                         crate::video::seek_strip_thumbs::StripAxisResolution::Failed(error) => {
                             axis_failure = Some(error.clone());
                         }
-                        crate::video::seek_strip_thumbs::StripAxisResolution::Resolving => {}
+                        _ => {}
                     }
                 }
                 let mut visible_cells_pending = false;
@@ -12556,28 +12598,36 @@ impl App {
                     crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(reason);
                 if player.seek_strip_material_availability() != unavailable {
                     player.set_seek_strip_material_availability(unavailable);
-                    let text = reason.user_notice().to_string();
-                    let resolved = crate::feedback::resolve_timing(
-                        self.settings.notification_duration,
-                        crate::feedback::FeedbackKind::Warning,
-                        &text,
-                        crate::feedback::FeedbackTiming::Seconds(2.5),
-                    );
-                    player.show_native_overlay_toast(
-                        text,
-                        true,
-                        crate::feedback::FeedbackKind::Warning,
-                        Some(resolved),
-                    );
+                    crate::logger::log(format!(
+                        "[video-seek-strip] material unavailable: {reason:?}"
+                    ));
+                    if showing.mode == crate::settings::VideoSeekStripMode::Thumbnails {
+                        let text = reason.user_notice().to_string();
+                        let resolved = crate::feedback::resolve_timing(
+                            self.settings.notification_duration,
+                            crate::feedback::FeedbackKind::Warning,
+                            &text,
+                            crate::feedback::FeedbackTiming::Seconds(2.5),
+                        );
+                        player.show_native_overlay_toast(
+                            text,
+                            true,
+                            crate::feedback::FeedbackKind::Warning,
+                            Some(resolved),
+                        );
+                    }
                 }
             }
-            crate::logger::log(format!(
-                "[video-seek-strip] material unavailable: {reason:?}"
-            ));
-            self.close_video_seek_strip(crate::video::seek_strip::SeekStripCloseCause::Unavailable);
-            return;
+            if showing.mode == crate::settings::VideoSeekStripMode::Thumbnails {
+                self.close_video_seek_strip(
+                    crate::video::seek_strip::SeekStripCloseCause::Unavailable,
+                );
+                return;
+            }
         }
-        if let Some(error) = axis_failure {
+        if let Some(error) =
+            axis_failure.filter(|_| showing.mode == crate::settings::VideoSeekStripMode::Thumbnails)
+        {
             crate::logger::log(format!(
                 "[video-seek-strip] axis resolution failed: {error}"
             ));
@@ -12590,7 +12640,7 @@ impl App {
                     crate::video::seek_strip::SeekStripMaterialAvailability::Available,
                 );
             }
-            player.set_native_seek_strip(overlay);
+            player.set_native_seek_strip(overlay, Some(showing.mode));
         }
         let follow_tick_needed = matches!(
             &self.video_seek_strip_runtime,
@@ -19577,6 +19627,10 @@ mod configurable_video_seek_dispatch_tests {
                         rx: std::sync::mpsc::channel().1,
                     });
                 } else if action == KeyAction::VideoSeekStripToggle {
+                    app.settings.video_seek_strip_state =
+                        crate::settings::VideoSeekStripState::None;
+                    app.settings.video_seek_strip_last_choice =
+                        crate::settings::VideoSeekStripMode::Thumbnails;
                     app.fs_video_player(idx).unwrap().set_seek_strip_material_availability(
                         crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(
                             crate::video::seek_strip::StripAxisUnavailableReason::KeyframesTooSparse));
@@ -23476,6 +23530,478 @@ mod native_video_key_observation_tests {
         player
     }
 
+    fn sparse_1291_fixture(
+        mode: crate::settings::VideoSeekStripMode,
+        span: crate::video::seek_strip_layout::SeekStripSpan,
+        axis: crate::video::seek_strip_thumbs::StripAxisResolution,
+    ) -> (
+        crate::app::AppTestEnvForTest,
+        crate::video::NativeUiProbeForTest,
+    ) {
+        let mut app = crate::app::setup_app_for_test();
+        let path = std::path::PathBuf::from("sparse_1291_missing.mp4");
+        app.items.push(GridItem::Video(path.clone()));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.rebuild_visible_indices();
+        app.fullscreen_idx = Some(0);
+        let mut player = strip_player_with_audio_for_test(path.clone());
+        player.set_duration_for_test(600.0);
+        let probe = player.install_native_ui_probe_for_test();
+        let epoch = player.native_source_epoch().unwrap();
+        let worker = crate::video::seek_strip_wave::SeekStripWaveWorker::spawn(
+            path.clone(),
+            Some(0),
+            Some(0),
+            None,
+        );
+        let mut session = VideoSeekStripSession::for_wave_holdover_test(path, worker);
+        session.wave_worker = None;
+        session.items_generation = app.items_generation;
+        session.source_epoch = epoch;
+        session.span = span;
+        session.center = match mode {
+            crate::settings::VideoSeekStripMode::Waveform => {
+                crate::video::seek_strip::SeekStripCenter::Waveform {
+                    center_time_secs: 0.0,
+                }
+            }
+            crate::settings::VideoSeekStripMode::Thumbnails => {
+                crate::video::seek_strip::SeekStripCenter::Thumbnails { center_index: 0.0 }
+            }
+        };
+        session.thumbnail_worker = Some(crate::video::seek_strip_thumbs::SeekStripThumbnailWorker::with_axis_for_sparse_1291_test(axis));
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.settings.video_seek_strip_state = crate::settings::VideoSeekStripState::from_mode(mode);
+        app.settings.video_seek_strip_last_choice = mode;
+        app.settings.video_seek_strip_span = span;
+        app.video_seek_strip_runtime = VideoSeekStripRuntime::Open(Box::new(session));
+        (app, probe)
+    }
+
+    #[test]
+    fn sparse_1291_waveform_survives_unavailable_resolving_and_failed_axis() {
+        use crate::settings::VideoSeekStripMode::Waveform;
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        for span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+            for axis in [
+                Axis::Unavailable(R::KeyframesTooSparse),
+                Axis::Resolving,
+                Axis::Failed("synthetic".into()),
+            ] {
+                let unavailable = matches!(axis, Axis::Unavailable(_));
+                let (mut app, probe) = sparse_1291_fixture(Waveform, span, axis);
+                let original = app.video_seek_strip_view();
+                let ctx = egui::Context::default();
+                for _ in 0..2 {
+                    app.sync_native_video_seek_strip(&ctx, 0);
+                    let VideoSeekStripRuntime::Open(session) = &app.video_seek_strip_runtime else {
+                        panic!("waveform closed");
+                    };
+                    assert!(session.wave_worker.is_some());
+                    assert_eq!(app.video_seek_strip_view(), original);
+                    assert_eq!(app.settings.video_seek_strip_last_choice, Waveform);
+                    assert!(probe.drain_toasts().is_empty());
+                }
+                if unavailable {
+                    assert_eq!(
+                        app.fs_video_player(0)
+                            .unwrap()
+                            .seek_strip_material_availability(),
+                        A::Unavailable(R::KeyframesTooSparse)
+                    );
+                }
+            }
+        }
+    }
+
+    /// The whole view makes its own axis Ready before the worker answers, so a verdict taken only
+    /// while the session is Resolving is never seen and the cells keep loading forever.
+    #[test]
+    fn sparse_1291_whole_scene_view_closes_with_one_notice() {
+        use crate::settings::VideoSeekStripMode::Thumbnails;
+        use crate::video::seek_strip::StripAxisUnavailableReason as R;
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        let (mut app, probe) = sparse_1291_fixture(
+            Thumbnails,
+            SeekStripSpan::Whole,
+            Axis::Unavailable(R::KeyframesTooSparse),
+        );
+        let original = app.video_seek_strip_view();
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            app.sync_native_video_seek_strip(&ctx, 0);
+        }
+        assert!(matches!(
+            app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Closed
+        ));
+        assert_eq!(app.video_seek_strip_view(), original);
+        assert_eq!(probe.drain_toasts().len(), 1);
+    }
+
+    #[test]
+    fn sparse_1291_thumbnail_closes_once_then_waveform_opens_and_rejects_thumbnail_inputs() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::StripAxisUnavailableReason as R;
+        use crate::video::seek_strip_layout::{SeekStripSpan, SeekStripView};
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        for span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+            let (mut app, probe) =
+                sparse_1291_fixture(Thumbnails, span, Axis::Unavailable(R::KeyframesTooSparse));
+            let original = app.video_seek_strip_view();
+            let ctx = egui::Context::default();
+            app.sync_native_video_seek_strip(&ctx, 0);
+            assert!(matches!(
+                app.video_seek_strip_runtime,
+                VideoSeekStripRuntime::Closed
+            ));
+            assert_eq!(app.video_seek_strip_view(), original);
+            assert_eq!(
+                probe
+                    .drain_toasts()
+                    .iter()
+                    .map(|t| t.0.as_str())
+                    .collect::<Vec<_>>(),
+                vec![R::KeyframesTooSparse.user_notice()]
+            );
+            app.sync_native_video_seek_strip(&ctx, 0);
+            assert!(probe.drain_toasts().is_empty());
+            assert!(app.apply_video_seek_strip_action(0, KeyAction::VideoSeekStripWaveform));
+            // The path does not exist, so a real worker falls back to a time grid and would
+            // report the scenes as available. A sparse file always resolves to Unavailable.
+            let VideoSeekStripRuntime::Open(session) = &mut app.video_seek_strip_runtime else {
+                panic!("not open");
+            };
+            session.thumbnail_worker = Some(
+                crate::video::seek_strip_thumbs::SeekStripThumbnailWorker::with_axis_for_sparse_1291_test(
+                    Axis::Unavailable(R::KeyframesTooSparse),
+                ),
+            );
+            let waveform = app.video_seek_strip_view();
+            let id = match &app.video_seek_strip_runtime {
+                VideoSeekStripRuntime::Open(session) => session.session_id,
+                _ => panic!("not open"),
+            };
+            for rejected_span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+                let stamp = match &app.video_seek_strip_runtime {
+                    VideoSeekStripRuntime::Open(session) => session.render_stamp().at_generation(1),
+                    _ => unreachable!(),
+                };
+                assert!(app.seek_strip_expected_session_is_current(0, 1, Some(stamp)));
+                app.handle_native_video_output_event(
+                    &ctx,
+                    0,
+                    0,
+                    crate::video::NativeVideoOutputEvent::SetSeekStripView {
+                        view: SeekStripView::showing(Thumbnails, rejected_span),
+                        generation: 1,
+                        expected: Some(stamp),
+                    },
+                );
+                assert_eq!(app.video_seek_strip_view(), waveform);
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[FsVideo]\n{} = F16\n",
+                    KeyAction::VideoSeekStripThumbnails.ini_name()
+                ));
+                let key = crate::video::native_window::NativeVideoKeyEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(1291),
+                    virtual_key: 0x7f,
+                    scan_code: 0,
+                    extended: false,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    repeat: false,
+                };
+                assert_eq!(
+                    app.dispatch_native_video_key_event(&ctx, 0, key),
+                    NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripThumbnails)
+                );
+                assert!(!app.apply_video_seek_strip_action(0, KeyAction::VideoSeekStripThumbnails));
+                assert_eq!(app.video_seek_strip_view(), waveform);
+                assert_eq!(app.settings.video_seek_strip_last_choice, Waveform);
+                let VideoSeekStripRuntime::Open(session) = &app.video_seek_strip_runtime else {
+                    panic!("closed");
+                };
+                assert_eq!(session.session_id, id);
+                assert_eq!(session.center.mode(), Waveform);
+            }
+            // A new player's availability starts Unknown; the previous file must not gate it.
+            let path = std::path::PathBuf::from("sparse_1291_next_missing.mp4");
+            let mut player = strip_player_with_audio_for_test(path.clone());
+            player.set_duration_for_test(600.0);
+            app.items[0] = GridItem::Video(path);
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            app.stop_video_seek_strip_session(
+                crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
+            );
+            assert!(app.set_video_seek_strip_view(0, SeekStripView::showing(Thumbnails, span)));
+        }
+    }
+
+    #[test]
+    fn sparse_1291_waveform_policy_is_sent_with_payload_and_during_rebuild() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        let (mut app, probe) = sparse_1291_fixture(
+            Waveform,
+            SeekStripSpan::Window,
+            Axis::Unavailable(R::KeyframesTooSparse),
+        );
+        app.sync_native_video_seek_strip(&egui::Context::default(), 0);
+        let policies = probe.drain_sparse_1291_strip_policies();
+        assert_eq!(policies.len(), 1);
+        assert!(policies[0].0);
+        assert_eq!(
+            policies[0].1.availability,
+            A::Unavailable(R::KeyframesTooSparse)
+        );
+        assert_eq!(policies[0].1.selected_mode, Some(Waveform));
+        app.stop_video_seek_strip_session(
+            crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
+        );
+        let policies = probe.drain_sparse_1291_strip_policies();
+        assert_eq!(policies.len(), 1);
+        assert!(!policies[0].0);
+        assert_eq!(policies[0].1.selected_mode, Some(Waveform));
+        assert_eq!(
+            policies[0].1.availability,
+            A::Unavailable(R::KeyframesTooSparse)
+        );
+
+        // The fixture owns the shared data-dir lock, so release the first one before the next.
+        drop(app);
+        let (mut app, _) = sparse_1291_fixture(Thumbnails, SeekStripSpan::Window, Axis::Resolving);
+        assert!(app.set_video_seek_strip_runtime_mode(0, Waveform));
+        let VideoSeekStripRuntime::Open(session) = &app.video_seek_strip_runtime else {
+            panic!("closed");
+        };
+        assert!(matches!(
+            session.axis,
+            VideoSeekStripAxisState::Resolving { .. }
+        ));
+        assert!(session.wave_worker.is_some());
+    }
+
+    #[test]
+    fn sparse_1291_failed_thumbnail_axis_keeps_choice_and_whole_view_open() {
+        use crate::settings::VideoSeekStripMode::Thumbnails;
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        for span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+            let (mut app, probe) = sparse_1291_fixture(
+                Thumbnails,
+                span,
+                crate::video::seek_strip_thumbs::StripAxisResolution::Failed("synthetic".into()),
+            );
+            let original = app.video_seek_strip_view();
+            app.sync_native_video_seek_strip(&egui::Context::default(), 0);
+            // The whole view owns its own axis, so it stays open and shows its notice.
+            assert_eq!(
+                matches!(app.video_seek_strip_runtime, VideoSeekStripRuntime::Open(_)),
+                span == SeekStripSpan::Whole
+            );
+            assert_eq!(app.video_seek_strip_view(), original);
+            assert!(probe.drain_toasts().is_empty());
+        }
+    }
+
+    #[test]
+    fn sparse_1291_known_sparse_video_drops_the_previous_session_so_the_menu_works() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::{SeekStripSpan, SeekStripView};
+        let (mut app, _probe) = sparse_1291_fixture(
+            Thumbnails,
+            SeekStripSpan::Window,
+            crate::video::seek_strip_thumbs::StripAxisResolution::Resolving,
+        );
+        let path = std::path::PathBuf::from("sparse_1291_known_missing.mp4");
+        let mut player = strip_player_with_audio_for_test(path.clone());
+        player.set_duration_for_test(600.0);
+        let _known_probe = player.install_native_ui_probe_for_test();
+        player.set_seek_strip_material_availability(A::Unavailable(R::KeyframesTooSparse));
+        app.items.push(GridItem::Video(path));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.rebuild_visible_indices();
+        app.fs_cache.insert(
+            1,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.fullscreen_idx = Some(1);
+        let ctx = egui::Context::default();
+        app.sync_native_video_seek_strip(&ctx, 1);
+        assert!(matches!(
+            app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Closed
+        ));
+
+        let waveform = SeekStripView::showing(Waveform, SeekStripSpan::Window);
+        app.handle_native_video_output_event(
+            &ctx,
+            1,
+            0,
+            crate::video::NativeVideoOutputEvent::SetSeekStripView {
+                view: waveform,
+                generation: 1,
+                expected: None,
+            },
+        );
+        assert_eq!(app.video_seek_strip_view(), waveform);
+        assert!(matches!(
+            &app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Open(session) if session.owner_fs_idx == 1
+        ));
+    }
+
+    #[test]
+    fn sparse_1291_requested_action_table() {
+        sparse_1291_requested_action_cases(&[
+            crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(
+                crate::video::seek_strip::StripAxisUnavailableReason::KeyframesTooSparse,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn sparse_1291_requested_known_material_and_unknown_duration_table() {
+        sparse_1291_requested_action_cases(&[
+            crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
+            crate::video::seek_strip::SeekStripMaterialAvailability::Available,
+        ]);
+    }
+
+    fn sparse_1291_requested_action_cases(
+        availabilities: &[crate::video::seek_strip::SeekStripMaterialAvailability],
+    ) {
+        use crate::settings::VideoSeekStripMode::{Thumbnails as T, Waveform as W};
+        use crate::video::seek_strip::SeekStripMaterialAvailability as A;
+        use crate::video::seek_strip_layout::{
+            SeekStripCycleSet,
+            SeekStripSpan::{Whole, Window},
+            SeekStripView as V,
+        };
+        let tw = V::showing(T, Window);
+        let ta = V::showing(T, Whole);
+        let ww = V::showing(W, Window);
+        let wa = V::showing(W, Whole);
+        let cycles = [
+            SeekStripCycleSet::default(),
+            SeekStripCycleSet {
+                thumbnails_window: true,
+                thumbnails_whole: true,
+                waveform_window: false,
+                waveform_whole: false,
+            },
+            SeekStripCycleSet {
+                thumbnails_window: false,
+                thumbnails_whole: false,
+                waveform_window: true,
+                waveform_whole: true,
+            },
+        ];
+        for current in [V::Hidden, tw, ta, ww, wa] {
+            for last in [T, W] {
+                for last_span in [Window, Whole] {
+                    for (ci, cycle) in cycles.into_iter().enumerate() {
+                        for availability in availabilities.iter().copied() {
+                            let sparse = matches!(availability, A::Unavailable(_));
+                            let visible =
+                                current.is_visible() && !(sparse && current.mode() == Some(T));
+                            let span = if visible { current.span() } else { last_span };
+                            let cycle_next = if sparse {
+                                if current == wa || (current == ww && ci == 1) {
+                                    Some(V::Hidden)
+                                } else if current == ww {
+                                    Some(wa)
+                                } else if ci == 1 {
+                                    None
+                                } else {
+                                    Some(ww)
+                                }
+                            } else {
+                                Some(cycle.next(current))
+                            };
+                            let toggle = if visible {
+                                Some(V::Hidden)
+                            } else if sparse && last == T {
+                                None
+                            } else {
+                                Some(V::showing(last, span))
+                            };
+                            let table = [
+                                (KeyAction::VideoSeekStripCycle, cycle_next),
+                                (KeyAction::VideoSeekStripToggle, toggle),
+                                (KeyAction::VideoSeekStripNone, Some(V::Hidden)),
+                                (
+                                    KeyAction::VideoSeekStripThumbnails,
+                                    if sparse {
+                                        None
+                                    } else {
+                                        Some(V::showing(T, span))
+                                    },
+                                ),
+                                (KeyAction::VideoSeekStripWaveform, Some(V::showing(W, span))),
+                            ];
+                            for (action, expected) in table {
+                                assert_eq!(
+                                    requested_video_seek_strip_view(
+                                        action,
+                                        current,
+                                        last,
+                                        last_span,
+                                        cycle,
+                                        true,
+                                        availability
+                                    ),
+                                    expected,
+                                    "{action:?} {current:?} {last:?} {last_span:?} {ci} {availability:?}"
+                                );
+                                assert_eq!(
+                                    requested_video_seek_strip_view(
+                                        action,
+                                        current,
+                                        last,
+                                        last_span,
+                                        cycle,
+                                        false,
+                                        availability
+                                    ),
+                                    None
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn diagnostic_record(
         seq: u64,
         repeat: bool,
@@ -24835,7 +25361,8 @@ mod native_video_key_observation_tests {
                     last_choice,
                     last_span,
                     cycle_set,
-                    false
+                    false,
+                    crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
                 ),
                 None,
                 "{action:?} must not change the remembered strip state"
@@ -24852,6 +25379,7 @@ mod native_video_key_observation_tests {
                 last_span,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             ),
             Some(SeekStripView::showing(
                 crate::settings::VideoSeekStripMode::Thumbnails,
@@ -24880,6 +25408,7 @@ mod native_video_key_observation_tests {
                 last_span,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             )
             .expect("表示できる動画では巡回する");
             assert_eq!(view, SeekStripView::Showing(expected));
@@ -24892,6 +25421,7 @@ mod native_video_key_observation_tests {
                 last_span,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             ),
             Some(SeekStripView::Hidden)
         );
@@ -24922,6 +25452,7 @@ mod native_video_key_observation_tests {
                 SeekStripSpan::Whole,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             )
             .expect("表示できる動画では戻せる");
             assert_eq!(
@@ -24940,6 +25471,7 @@ mod native_video_key_observation_tests {
                 SeekStripSpan::Window,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             )
             .map(SeekStripView::span),
             Some(SeekStripSpan::Window)

@@ -1874,7 +1874,7 @@ enum NativeVideoOutputCommand {
     },
     SetSeekStrip {
         seek_strip: Option<native_presenter::NativeOverlaySeekStrip>,
-        material_availability: seek_strip::SeekStripMaterialAvailability,
+        material_availability: seek_strip::SeekStripMaterialState,
     },
     SetRingPickerOverlay {
         overlay: Option<native_presenter::NativeOverlayRingPicker>,
@@ -2832,6 +2832,22 @@ pub(crate) enum NativeRingOverlayCommandForTest {
 
 #[cfg(all(windows, test))]
 impl NativeUiProbeForTest {
+    pub(crate) fn drain_sparse_1291_strip_policies(
+        &self,
+    ) -> Vec<(bool, seek_strip::SeekStripMaterialState)> {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .filter_map(|command| match command {
+                NativeVideoOutputCommand::SetSeekStrip {
+                    seek_strip,
+                    material_availability,
+                } => Some((seek_strip.is_some(), material_availability)),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn drain_chrome_snapshots(&self) -> Vec<NativeChromeSnapshot> {
         self.command_rx
             .drain()
@@ -4326,7 +4342,7 @@ impl NativeVideoOutput {
     fn set_seek_strip(
         &self,
         seek_strip: Option<native_presenter::NativeOverlaySeekStrip>,
-        material_availability: seek_strip::SeekStripMaterialAvailability,
+        material_availability: seek_strip::SeekStripMaterialState,
     ) {
         let _ = self
             .command_tx
@@ -7579,7 +7595,7 @@ trait NativeFrameVisualCommandPresenter:
     fn set_overlay_seek_strip(
         &mut self,
         strip: Option<native_presenter::NativeOverlaySeekStrip>,
-        availability: seek_strip::SeekStripMaterialAvailability,
+        availability: seek_strip::SeekStripMaterialState,
     ) -> Result<bool, String>;
     fn set_overlay_video_anime4k_state(
         &mut self,
@@ -7625,7 +7641,7 @@ impl NativeFrameVisualCommandPresenter for native_presenter::NativeRenderCore {
     fn set_overlay_seek_strip(
         &mut self,
         strip: Option<native_presenter::NativeOverlaySeekStrip>,
-        availability: seek_strip::SeekStripMaterialAvailability,
+        availability: seek_strip::SeekStripMaterialState,
     ) -> Result<bool, String> {
         native_presenter::NativeRenderCore::set_overlay_seek_strip(self, strip, availability)
     }
@@ -7652,7 +7668,7 @@ struct NativeFrameVisualCommandState<'a> {
     compact: &'a mut Option<bool>,
     anime4k_status: &'a mut native_presenter::NativeVideoAnime4kStatus,
     strip: &'a mut Option<native_presenter::NativeOverlaySeekStrip>,
-    strip_availability: &'a mut seek_strip::SeekStripMaterialAvailability,
+    strip_availability: &'a mut seek_strip::SeekStripMaterialState,
     scale_due: &'a mut bool,
 }
 
@@ -8771,8 +8787,7 @@ fn run_native_video_output(
     let mut cur_anime4k_variant = config.anime4k_variant;
     let mut cur_anime4k_status = crate::video::native_presenter::NativeVideoAnime4kStatus::Waiting;
     let mut cur_seek_strip: Option<native_presenter::NativeOverlaySeekStrip> = None;
-    let mut cur_seek_strip_material_availability =
-        seek_strip::SeekStripMaterialAvailability::Unknown;
+    let mut cur_seek_strip_material_availability = seek_strip::SeekStripMaterialState::default();
     fn sync_hud_regions(
         window_pump: &native_window_pump::NativeWindowPumpRenderClient,
         epoch: u64,
@@ -9681,7 +9696,7 @@ fn run_native_video_output(
                         }
                         cur_seek_strip = None;
                         cur_seek_strip_material_availability =
-                            seek_strip::SeekStripMaterialAvailability::Unknown;
+                            seek_strip::SeekStripMaterialState::default();
                         // 前ソースの perf 履歴 (interval_ms / source_delta_ms / av_offset_ms)
                         // が残ったまま新ソースの最初のサンプルが入ると、median ベースの Y 軸が
                         // 古い fps を引きずって新サンプル蓄積後にガクッと切り替わる。新動画は
@@ -16245,9 +16260,16 @@ impl VideoPlayer {
     pub fn set_native_seek_strip(
         &self,
         seek_strip: Option<native_presenter::NativeOverlaySeekStrip>,
+        selected_mode: Option<crate::settings::VideoSeekStripMode>,
     ) {
         if let Some(output) = self.native_output.as_ref() {
-            output.set_seek_strip(seek_strip, self.seek_strip_material_availability());
+            output.set_seek_strip(
+                seek_strip,
+                seek_strip::SeekStripMaterialState {
+                    availability: self.seek_strip_material_availability(),
+                    selected_mode,
+                },
+            );
         }
     }
 
