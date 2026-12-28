@@ -679,3 +679,104 @@ fn capture_release_1164_presenter_tracking_failure_reports_edge() {
         .collect();
     assert_eq!(edges, vec![NativeCursorOwnershipEdge::TrackingFailed]);
 }
+
+/// Sends mouse messages through the hidden production presenter HWND and returns every button
+/// event it published. The real SetCapture / ReleaseCapture run on this thread only.
+pub(crate) fn presenter_button_events_for_test(
+    messages: &[(u32, usize)],
+) -> Vec<NativeVideoMouseButtonEvent> {
+    let fixture = Fixture::new(false);
+    for &(message, wparam) in messages {
+        unsafe {
+            SendMessageW(
+                fixture.hwnd(),
+                message,
+                Some(WPARAM(wparam)),
+                Some(LPARAM(0)),
+            );
+        }
+    }
+    fixture
+        .drain()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            NativeVideoWindowEvent::MouseButton(button) => Some(button),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn capture_retake_1361_presenter_keeps_held_buttons_until_their_own_release() {
+    use NativeVideoMouseButton::{Extra1, Left, Right};
+    let x1 = 1 << 16;
+    for (messages, expected) in [
+        (
+            [
+                (WM_RBUTTONDOWN, 0),
+                (WM_LBUTTONDOWN, 0),
+                (WM_LBUTTONUP, 0),
+                (WM_RBUTTONUP, 0),
+            ],
+            [(Right, true), (Left, true), (Left, false), (Right, false)],
+        ),
+        (
+            [
+                (WM_LBUTTONDOWN, 0),
+                (WM_RBUTTONDOWN, 0),
+                (WM_LBUTTONUP, 0),
+                (WM_RBUTTONUP, 0),
+            ],
+            [(Left, true), (Right, true), (Left, false), (Right, false)],
+        ),
+        (
+            [
+                (WM_XBUTTONDOWN, x1),
+                (WM_LBUTTONDOWN, 0),
+                (WM_LBUTTONUP, 0),
+                (WM_XBUTTONUP, x1),
+            ],
+            [(Extra1, true), (Left, true), (Left, false), (Extra1, false)],
+        ),
+    ] {
+        let buttons: Vec<_> = presenter_button_events_for_test(&messages)
+            .iter()
+            .map(|event| (event.button, event.down))
+            .collect();
+        assert_eq!(buttons, expected);
+    }
+}
+
+#[test]
+fn capture_retake_1361_real_loss_still_releases_every_held_button() {
+    use NativeVideoMouseButton::{Left, Right};
+    for (message, target) in [
+        (WM_CAPTURECHANGED, 0),
+        (WM_CAPTURECHANGED, 1),
+        (WM_CANCELMODE, 0),
+    ] {
+        let fixture = Fixture::new(false);
+        for (message, target) in [(WM_RBUTTONDOWN, 0), (WM_LBUTTONDOWN, 0), (message, target)] {
+            unsafe {
+                SendMessageW(
+                    fixture.hwnd(),
+                    message,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(target)),
+                );
+            }
+        }
+        let buttons: Vec<_> = fixture
+            .drain()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                NativeVideoWindowEvent::MouseButton(event) => Some((event.button, event.down)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            buttons,
+            vec![(Right, true), (Left, true), (Left, false), (Right, false)]
+        );
+    }
+}

@@ -88,9 +88,10 @@ use crate::video::native_window::{
     NativeCursorOwnershipEdge, NativeHeldMouseButtons, NativeVideoKeyEvent, NativeVideoMouseButton,
     NativeVideoMouseButtonEvent, NativeVideoMouseEvent, NativeVideoMouseWheelEvent,
     NativeVideoWindowEvent, NativeVideoWindowEventSink, NativeVideoWindowSource,
-    cancel_hud_touch_streams, emit_synthetic_extra_button_release_if_held,
-    emit_synthetic_mouse_button_cleanup, handle_hud_pointer_message,
-    native_xbutton_message_handled, should_discard_promoted_touch_mouse,
+    cancel_hud_touch_streams, capture_retaken_by_same_window,
+    emit_synthetic_extra_button_release_if_held, emit_synthetic_mouse_button_cleanup,
+    handle_hud_pointer_message, native_xbutton_message_handled,
+    should_discard_promoted_touch_mouse,
 };
 
 /// HUD overlay HWND の生成設定。
@@ -1134,6 +1135,10 @@ unsafe extern "system" fn hud_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
 
+        WM_CAPTURECHANGED if capture_retaken_by_same_window(hwnd, lparam) => unsafe {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
+
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             if super::hud_debug_enabled() {
                 let held = window_state(hwnd)
@@ -1332,6 +1337,60 @@ mod tests {
                 })
                 .collect();
             assert_eq!(edges, vec![expected]);
+        }
+    }
+
+    // §1.1361: the real wndproc calls the real SetCapture again for the second button.
+    #[test]
+    fn capture_retake_1361_hud_keeps_held_buttons_until_their_own_release() {
+        for (first, second) in [
+            (
+                (WM_RBUTTONDOWN, WM_RBUTTONUP, 0),
+                (WM_LBUTTONDOWN, WM_LBUTTONUP, 0),
+            ),
+            (
+                (WM_LBUTTONDOWN, WM_LBUTTONUP, 0),
+                (WM_RBUTTONDOWN, WM_RBUTTONUP, 0),
+            ),
+            (
+                (WM_XBUTTONDOWN, WM_XBUTTONUP, 1 << 16),
+                (WM_LBUTTONDOWN, WM_LBUTTONUP, 0),
+            ),
+        ] {
+            let (hud, events) = hidden_hud();
+            for (message, wparam) in [
+                (first.0, first.2),
+                (second.0, second.2),
+                (second.1, second.2),
+            ] {
+                unsafe { hud_wnd_proc(hud.hwnd, message, WPARAM(wparam), LPARAM(0)) };
+            }
+            assert_eq!(unsafe { GetCapture() }, hud.hwnd);
+            unsafe { hud_wnd_proc(hud.hwnd, first.1, WPARAM(first.2), LPARAM(0)) };
+            assert_ne!(unsafe { GetCapture() }, hud.hwnd);
+
+            let button = |message, wparam| button_for_msg(message, WPARAM(wparam));
+            let (mut buttons, mut edges) = (Vec::new(), Vec::new());
+            for envelope in events.drain() {
+                match envelope.event {
+                    NativeVideoWindowEvent::MouseButton(event) => {
+                        buttons.push((event.button, event.down));
+                    }
+                    NativeVideoWindowEvent::CursorOwnership(edge) => edges.push(edge),
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                buttons,
+                vec![
+                    (button(first.0, first.2), true),
+                    (button(second.0, second.2), true),
+                    (button(second.0, second.2), false),
+                    (button(first.0, first.2), false),
+                ]
+            );
+            // Only the final ReleaseCapture gives the capture up.
+            assert_eq!(edges, vec![NativeCursorOwnershipEdge::CaptureLost]);
         }
     }
 
