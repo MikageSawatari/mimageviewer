@@ -1,7 +1,10 @@
 // Included in metadata_reconfiguration::tests. Fixtures remain frozen at v6.6.
 use crate::indexer_manager::IndexerManager as CoverageManager;
 pub(crate) fn coverage_search(manager: &CoverageManager, ids: &[Uuid]) -> Vec<String> {
-    let search = manager.spawn_search("released".into(), ids.to_vec(), Default::default(), None);
+    coverage_search_word(manager, ids, "released")
+}
+fn coverage_search_word(manager: &CoverageManager, ids: &[Uuid], word: &str) -> Vec<String> {
+    let search = manager.spawn_search(word.into(), ids.to_vec(), Default::default(), None);
     let mut paths = Vec::new();
     loop {
         match search.rx.recv_timeout(Duration::from_secs(120)).unwrap() {
@@ -21,6 +24,70 @@ pub(crate) fn display_path(path: &std::path::Path) -> String {
 }
 fn coverage_fixture(data: &std::path::Path, fs: &[FavoriteEntry]) {
     crate::indexer_manager::tests::released_list_fixture(data, fs, None, false);
+}
+
+#[cfg(windows)]
+#[test]
+fn released_index_reread_keeps_one_document_and_original_display_path() {
+    released_index_reread(false);
+}
+/// The device namespace is readable, but its spelling cannot be restored.
+#[cfg(windows)]
+#[test]
+fn released_index_reread_keeps_one_document_when_spelling_cannot_be_restored() {
+    released_index_reread(true);
+}
+#[cfg(windows)]
+fn released_index_reread(device: bool) {
+    let t = tempfile::tempdir().unwrap();
+    let native = t.path().join("photos");
+    assert!(
+        matches!(native.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    );
+    let root = if device {
+        PathBuf::from(format!(r"\\.\{}", native.display()))
+    } else {
+        native
+    };
+    let f = favorite(921, root.clone(), true);
+    coverage_fixture(t.path(), &[f.clone()]);
+    let image = root.join("a.png");
+    let original = display_path(&image);
+    let old_size = std::fs::metadata(&image).unwrap().len();
+    image::RgbImage::from_fn(31, 29, |x, y| image::Rgb([x as u8, y as u8, (x * y) as u8]))
+        .save(&image)
+        .unwrap();
+    assert_ne!(std::fs::metadata(&image).unwrap().len(), old_size);
+    let manager = CoverageManager::new_at_with_options(
+        t.path(),
+        &[f.clone()],
+        Default::default(),
+        Arc::new(crate::activity_gate::ActivityGate::new(0)),
+        vec![],
+        false,
+    )
+    .unwrap();
+    reconfiguration_wait("released reread", || {
+        !manager.is_reconciling()
+            && manager
+                .all_stats()
+                .iter()
+                .all(|s| s.stats.initial_scan_done)
+    });
+    assert_eq!(manager.all_stats()[0].stats.ingested_ok, 1);
+    assert_eq!(manager.clone_fts_index().searcher().num_docs(), 1);
+    let conn = rusqlite::Connection::open(t.path().join("fts_meta.db")).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(
+        coverage_search_word(&manager, &[f.id], "png"),
+        vec![original]
+    );
+    assert!(coverage_search(&manager, &[f.id]).is_empty());
+    drop(conn);
+    coverage_closed(manager);
 }
 fn coverage_manager(
     data: &std::path::Path,

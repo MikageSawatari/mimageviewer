@@ -476,6 +476,46 @@ mod tests {
             ..Default::default()
         })
     }
+    #[cfg(windows)]
+    #[test]
+    fn inventory_reread_preserves_device_prefix_and_native_display_separators() {
+        let (_t, root, list, meta) = fixture();
+        assert!(
+            matches!(root.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        );
+        let root = PathBuf::from(format!(r"\\.\{}", root.display()));
+        let image = root.join("A.JPG");
+        let c = listed(&list, &image);
+        let spelling = list.observation_hint(&c.key).unwrap().0.unwrap();
+        assert!(spelling.starts_with("//./"));
+        assert!(!spelling.contains('\\'));
+        assert!(
+            ExistingPathCasingCache::default()
+                .restore(Path::new(&spelling))
+                .is_none()
+        );
+        let own = range(&root);
+        let cancel = AtomicBool::new(false);
+        let mut paths = Vec::new();
+        let result = compare(
+            &list,
+            &meta,
+            context(&own, &own, &root, &cancel),
+            &FsWalkerIo,
+            |c, d| {
+                paths.extend(c.iter().map(|c| c.abs_path.to_string_lossy().into_owned()));
+                stats(c, d)
+            },
+        )
+        .unwrap();
+        assert_eq!(result.reread, 1);
+        assert_eq!(paths, vec![image.to_string_lossy().into_owned()]);
+        assert!(
+            paths
+                .iter()
+                .all(|p| p.starts_with(r"\\.\") && !p.contains('/'))
+        );
+    }
     fn context<'a>(
         own: &'a OwnedRange,
         changed: &'a OwnedRange,

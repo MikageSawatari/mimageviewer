@@ -12,6 +12,10 @@ pub(crate) enum CandidateObservation {
     Excluded,
     Uncertain,
 }
+/// Keep restored spelling; otherwise standardize separators without filesystem I/O.
+fn candidate_path(path: &Path, restored: Option<PathBuf>) -> PathBuf {
+    restored.unwrap_or_else(|| crate::path_key::normalize_input_path(path))
+}
 pub(crate) fn book_kind(path: &Path, metadata: &std::fs::Metadata) -> Option<BookIndexKind> {
     if metadata.is_dir() {
         Some(BookIndexKind::Folder)
@@ -71,8 +75,8 @@ pub(crate) fn observe_candidate_with_sidecar_hint(
     if crate::file_list_eligibility::is_excluded(place, path, excluded) {
         return Ok(CandidateObservation::Excluded);
     }
-    let restored = cache.restore(path);
-    let path = restored.as_deref().unwrap_or(path);
+    let actual = candidate_path(path, cache.restore(path));
+    let path = actual.as_path();
     let metadata = match io.path_metadata(path) {
         Ok(m) => m,
         Err(_) => return Ok(CandidateObservation::Uncertain),
@@ -264,6 +268,30 @@ pub(crate) mod tests {
             "INSERT INTO captions (item_key,mtime_ms,size,model_id,prompt_version,lang,caption,visible_text,keywords,cover_ref,status,created_at)
              VALUES (?1,0,0,'test',1,'ja','caption','','[]','','ok',0)", [key]
         ).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn candidate_fallback_preserves_namespace_prefixes_and_uses_windows_separators() {
+        for (input, expected) in [
+            ("C:/Photos/A.JPG", r"C:\Photos\A.JPG"),
+            (
+                "//server/share/Photos/A.JPG",
+                r"\\server\share\Photos\A.JPG",
+            ),
+            ("//?/C:/Photos/A.JPG", r"\\?\C:\Photos\A.JPG"),
+            ("//?/UNC/server/share/A.JPG", r"\\?\UNC\server\share\A.JPG"),
+        ] {
+            assert_eq!(
+                candidate_path(Path::new(input), None).to_string_lossy(),
+                expected
+            );
+            let restored = PathBuf::from("D:/Restored/A.JPG");
+            assert_eq!(
+                candidate_path(Path::new(input), Some(restored.clone())).to_string_lossy(),
+                restored.to_string_lossy()
+            );
+        }
     }
 
     fn decide(root: &Path, path: &Path, io: &impl WalkerIo) -> DeleteDecision {
