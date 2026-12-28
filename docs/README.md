@@ -207,7 +207,7 @@
 | [fullscreen-locked-chrome-suppression-plan.md](fullscreen-locked-chrome-suppression-plan.md) | §1.344 の決定仕様と実装記録。F11 の正確な表示先から導く実効ロック、native 動画・F12・描画/予約/hit の共通契約。2026-10-08に利用者判断・構造合意済み |
 | [fullscreen-specified-scale-plan.md](fullscreen-specified-scale-plan.md) | §1.342 の決定仕様と実装記録（2026-10-10の利用者改訂まで反映）。初期幅・高さ80％、表示領域％ / logical point相当のpx、AI前原寸の共通最大倍率（既定5倍）・OFF値保持・PDF需要の収束、連結の中央pair基準、favorite保存 / 共通値転送 |
 | [rename-stale-destination-plan.md](rename-stale-destination-plan.md) | **実装済み (v6.6.0)**。§1.1227 名前の変更で、変更先に残っていた別のファイルの★・タグ・編集と入れ替わる件。残った行を別の名前へよけてから移し、`mimageviewer.dat` の行も付け替える |
-| [rename-stale-folder-plan.md](rename-stale-folder-plan.md) | **設計済み・未実装 (v6.9)**。§1.1246 (1) フォルダと本の名前の変更で、行き先の名前に残っていた前の記録と入れ替わる件。§1.1227 の「よけてから移す」をフォルダへ広げる |
+| [rename-stale-folder-plan.md](rename-stale-folder-plan.md) | **実装済み・検証待ち (v6.9)**。§1.1246 (1) フォルダと本の名前の変更で、行き先の名前に残っていた前の記録と入れ替わる件。§1.1227 の「よけてから移す」をフォルダへ広げる |
 | [collection-rename-merge-plan.md](collection-rename-merge-plan.md) | **§1.1228、実装済み (実機では未確認)**。名前の変更で、付け替え先と同じ参照がコレクションに残っているとき、1 つにまとめる。重なりで全体を断らず、起動のたびに失敗を繰り返さない |
 | [converted-archive-rename-keys-plan.md](converted-archive-rename-keys-plan.md) | §1.886 RAR・7z など変換して開く書庫を mIV の中で改名・移動したとき、変換キャッシュ ZIP のパスをキーにした行 (読書位置・ページの編集など) も同じ transaction で移す。改名の worker が配下を FS から列挙して journal に記録、移行 job がストアごとに `cache(old)` → `cache(new)` を移す |
 | [edit-content-identity-plan.md](edit-content-identity-plan.md) | **Phase 1 実装済み・実機確認済み (A1〜A6)**。OS 側でファイルを移動・コピーしたときに、内容ハッシュで編集内容 (補正 / 消しゴム / モザイク / 注釈 / トリミング / ★ / タグ) を再結合して復元する機能。size → 先頭 64KB → 全体の 3 段照合、`rename_key_migration::STORES` 駆動の batch copy、変換アーカイブの 4 面キー、モーダル確認ウィンドウ |

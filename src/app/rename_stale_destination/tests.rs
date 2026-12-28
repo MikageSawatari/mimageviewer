@@ -409,6 +409,7 @@ fn parking_pending(
 fn result(destination: &Path, scope: StaleDestinationScope) -> ParkingResult {
     ParkingResult {
         report: StaleDestinationReport {
+            range: StaleDestinationRange::File,
             migration: rename_key_migration::RenameMigrationReport {
                 rows: 0,
                 errors: Vec::new(),
@@ -882,4 +883,1414 @@ fn rename1227_pending_db_sources_in_queue_flight_and_boot_skip_parking() {
             },
         );
     }
+}
+
+// ---- 1.1369: stale rows of a moved item meet the next item renamed to its name ----
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moved1369 {
+    /// A book folder on the shelf, moved out of the shelf.
+    ShelfBook,
+    /// An ordinary folder outside the shelf.
+    PlainFolder,
+    /// One image file (already covered by the parking stage of 1.1227).
+    ImageFile,
+}
+
+/// A folder open owns the list until its edit records are read; organize and F2 refuse until then.
+fn settle_folder_open_1369(app: &mut App, ctx: &eframe::egui::Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.sidecar_restore_active() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the folder open did not finish"
+        );
+        app.poll_sidecar_restore(ctx);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// The product route: organize (move) -> its completion -> F2 -> Shell success -> migration.
+/// Only the two Shell calls are replaced, by `std::fs::rename` inside the temporary folder.
+fn rename_after_organize_keeps_the_renamed_items_records(case: Moved1369) {
+    use crate::settings::VideoResumePosition::Media;
+    use crate::ui_dialogs::rename_item::RENAME_SHELL_STARTER;
+
+    struct ResetShell;
+    impl Drop for ResetShell {
+        fn drop(&mut self) {
+            RENAME_SHELL_STARTER.with(|hook| *hook.borrow_mut() = None);
+        }
+    }
+    let _reset = ResetShell;
+
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    env.indexer_init.mark_unavailable_if_not_ready();
+    env.main_hwnd = Some(1);
+    let data = env.tmp.path().to_path_buf();
+    let shelf = data.join("shelf1369");
+    let plain = data.join("plain1369");
+    let outside = data.join("outside1369");
+    for folder in [&shelf, &plain, &outside] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    env.settings.book_root = Some(shelf.clone());
+    env.settings.file_organize_destinations = vec![crate::settings::FileOrganizeDestination {
+        name: "outside".into(),
+        path: outside.clone(),
+    }];
+    let parent = if case == Moved1369::ShelfBook {
+        shelf.clone()
+    } else {
+        plain.clone()
+    };
+    let is_file = case == Moved1369::ImageFile;
+    let (name_a, name_b) = if is_file {
+        ("a.png", "b.png")
+    } else {
+        ("Book A", "Book B")
+    };
+    let (path_a, path_b) = (parent.join(name_a), parent.join(name_b));
+    // (relative page, what A has, what B has)
+    let pages: &[(&str, bool, bool)] = if is_file {
+        &[("", true, true)]
+    } else {
+        &[
+            ("001.png", true, true),
+            ("002.png", true, false),
+            ("003.png", false, true),
+        ]
+    };
+    let page_path = |item: &Path, page: &str| {
+        if page.is_empty() {
+            item.to_path_buf()
+        } else {
+            item.join(page)
+        }
+    };
+    let image = |shade: u8| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 8, image::Luma([shade])))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    for (item, shade) in [(&path_a, 40u8), (&path_b, 200u8)] {
+        if !is_file {
+            std::fs::create_dir(item).unwrap();
+        }
+        for (page, _, _) in pages {
+            std::fs::write(page_path(item, page), image(shade)).unwrap();
+        }
+    }
+
+    const A_STARS: u8 = 1;
+    const B_STARS: u8 = 5;
+    let brightness = |value: f32| crate::adjustment::AdjustParams {
+        brightness: value,
+        ..Default::default()
+    };
+    for (page, a_has, b_has) in pages {
+        for (item, has, stars, light, tag, seconds) in [
+            (&path_a, *a_has, A_STARS, 11.0, "tag-a", 11.0),
+            (&path_b, *b_has, B_STARS, 22.0, "tag-b", 22.0),
+        ] {
+            if !has {
+                continue;
+            }
+            let key = crate::adjustment_db::normalize_path(&page_path(item, page));
+            env.rating_db.as_ref().unwrap().set(&key, stars).unwrap();
+            env.adjustment_db
+                .as_ref()
+                .unwrap()
+                .set_page_params(&key, &brightness(light))
+                .unwrap();
+            env.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(&key, [tag], "user")
+                .unwrap();
+            env.settings
+                .video_resume_positions
+                .insert(key, Media(seconds));
+        }
+    }
+    env.rename_migration_data_dir_override = Some(data.clone());
+    env.rename_migration_journal_admission = super::super::RenameMigrationJournalAdmission::Durable;
+
+    let ctx = eframe::egui::Context::default();
+    let index_of = |env: &App, path: &Path| {
+        env.items
+            .iter()
+            .position(|item| item.drag_source_path().is_some_and(|found| found == path))
+            .unwrap_or_else(|| panic!("{} is not listed", path.display()))
+    };
+
+    // 1. Organize: move A out.
+    env.load_folder(parent.clone());
+    settle_folder_open_1369(&mut env, &ctx);
+    let row_a = index_of(&env, &path_a);
+    env.request_file_organize_dialog(Some(row_a));
+    let moved_a = outside.join(name_a);
+    env.submit_file_organize_with(
+        &ctx,
+        0,
+        crate::shell_file_ops::ShellTransferOperation::Move,
+        App::book_root_path,
+        |_, request, _| {
+            assert_eq!(request.sources, vec![path_a.clone()]);
+            assert_eq!(request.destination, outside);
+            std::fs::rename(&path_a, &moved_a).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(
+                crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
+            ))
+            .unwrap();
+            rx
+        },
+    );
+    env.poll_file_organize(&ctx);
+    assert!(
+        moved_a.exists() && !path_a.exists(),
+        "A must have moved: {:?} {:?} {:?}",
+        env.modal_dialog_block_reason(),
+        env.feedback_toasts_for_test,
+        env.fs_feedback_toast.as_ref().map(|toast| &toast.0)
+    );
+    assert!(
+        matches!(
+            env.file_organize_request,
+            crate::ui_dialogs::file_organize::FileOrganizeRequest::Hidden
+        ),
+        "the move must have been adopted"
+    );
+
+    // 2. F2: B takes the name A.
+    settle_folder_open_1369(&mut env, &ctx);
+    env.load_folder(parent.clone());
+    settle_folder_open_1369(&mut env, &ctx);
+    let row_b = index_of(&env, &path_b);
+    env.selected = Some(row_b);
+    env.request_grid_rename_dialog();
+    assert_eq!(env.rename_target.as_deref(), Some(path_b.as_path()));
+    assert_eq!(env.rename_target_is_file, is_file);
+    RENAME_SHELL_STARTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_, target, name| {
+            let new_path = target.with_file_name(name);
+            std::fs::rename(&target, &new_path).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                target,
+                new_path,
+                operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(
+                    0,
+                    Ok(false),
+                    0,
+                ),
+                origin_destination_was_absent: true,
+                converted_archive_rels: Vec::new(),
+                converted_archive_enumeration_incomplete: false,
+            }))
+            .unwrap();
+            rx
+        }));
+    });
+    env.start_rename_item_after_confirmation(
+        &ctx,
+        None,
+        path_b.clone(),
+        name_a.to_owned(),
+        is_file,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while env.rename_pending.is_some()
+        || env.rename_migration_in_flight.is_some()
+        || !env.rename_migration_queue.is_empty()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the rename and its migration did not finish"
+        );
+        env.poll_sidecar_restore(&ctx);
+        env.poll_rename_pending(&ctx);
+        env.poll_rename_migration_pending(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(env.rename_migration_boot_retry.is_empty());
+    assert!(path_a.exists() && !path_b.exists(), "B must be named A now");
+
+    // 3. The item now named A is the old B: only B's records may be on it.
+    env.load_folder(if is_file {
+        parent.clone()
+    } else {
+        path_a.clone()
+    });
+    settle_folder_open_1369(&mut env, &ctx);
+    let mut wrong = Vec::new();
+    for (page, a_has, b_has) in pages {
+        let path = page_path(&path_a, page);
+        let key = crate::adjustment_db::normalize_path(&path);
+        let row = index_of(&env, &path);
+        let got = (
+            env.get_rating(row),
+            env.adjustment_db
+                .as_ref()
+                .unwrap()
+                .get_page_params(&key)
+                .map(|params| params.brightness),
+            env.tags_db
+                .as_ref()
+                .unwrap()
+                .get_item_tags(&key)
+                .into_iter()
+                .map(|tag| tag.tag)
+                .collect::<Vec<_>>(),
+            env.settings.video_resume_positions.get(&key).cloned(),
+        );
+        let expected = if *b_has {
+            (
+                B_STARS,
+                Some(22.0),
+                vec!["tag-b".to_owned()],
+                Some(Media(22.0)),
+            )
+        } else {
+            (0, None, Vec::new(), None)
+        };
+        if got != expected {
+            wrong.push(format!(
+                "page {page:?} (A had records: {a_has}, B had records: {b_has}): got {got:?}, expected {expected:?}"
+            ));
+        }
+        // B's own value must not be gone from every place either.
+        let old_key = crate::adjustment_db::normalize_path(&page_path(&path_b, page));
+        assert_eq!(
+            env.rating_db.as_ref().unwrap().get(&old_key),
+            0,
+            "the source key is always emptied"
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn rename_1369_shelf_book_after_the_old_book_was_organized_away() {
+    rename_after_organize_keeps_the_renamed_items_records(Moved1369::ShelfBook);
+}
+
+#[test]
+fn rename_1369_plain_folder_after_the_old_folder_was_organized_away() {
+    rename_after_organize_keeps_the_renamed_items_records(Moved1369::PlainFolder);
+}
+
+/// Control: 1.1227 already parks the stale rows for one file.
+#[test]
+fn rename_1369_control_single_image_is_already_protected() {
+    rename_after_organize_keeps_the_renamed_items_records(Moved1369::ImageFile);
+}
+
+struct Folder1246ShellReset;
+impl Drop for Folder1246ShellReset {
+    fn drop(&mut self) {
+        crate::ui_dialogs::rename_item::RENAME_SHELL_STARTER.with(|hook| *hook.borrow_mut() = None);
+    }
+}
+fn folder1246_fake_shell(
+    calls: std::rc::Rc<std::cell::Cell<usize>>,
+    success: bool,
+) -> Folder1246ShellReset {
+    crate::ui_dialogs::rename_item::RENAME_SHELL_STARTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_, target, name| {
+            calls.set(calls.get() + 1);
+            let (tx, rx) = mpsc::channel();
+            if success {
+                let new_path = target.with_file_name(name);
+                assert!(
+                    target.starts_with(std::env::temp_dir())
+                        || target.to_string_lossy().contains(".tmp")
+                );
+                std::fs::rename(&target, &new_path).unwrap();
+                tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                    target,
+                    new_path,
+                    operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(
+                        0,
+                        Ok(false),
+                        0,
+                    ),
+                    converted_archive_rels: Vec::new(),
+                    converted_archive_enumeration_incomplete: false,
+                    origin_destination_was_absent: true,
+                }))
+                .unwrap();
+            } else {
+                tx.send(Err("injected Shell failure".into())).unwrap();
+            }
+            rx
+        }))
+    });
+    Folder1246ShellReset
+}
+fn folder1246_finish(app: &mut App, ctx: &eframe::egui::Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.rename_pending.is_some()
+        || app.rename_migration_in_flight.is_some()
+        || !app.rename_migration_queue.is_empty()
+    {
+        assert!(std::time::Instant::now() < deadline);
+        let front = app.foreground_viewer_context_id().unwrap();
+        app.with_owner_viewer_context(front, |app| {
+            app.poll_rename_pending(ctx);
+            app.poll_rename_migration_pending(ctx);
+        })
+        .unwrap();
+        std::thread::yield_now();
+    }
+}
+#[test]
+fn folder1246_waits_for_overlapping_generic_jobs_but_not_boot_retry_or_collections() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for state in 0..5 {
+        for mapping in 0..6 {
+            let mut env = setup_app();
+            let root = env.tmp.path().to_path_buf();
+            env.rename_migration_journal_admission =
+                crate::app::RenameMigrationJournalAdmission::Durable;
+            let a = root.join("A");
+            let b = root.join("B");
+            let c = root.join("C");
+            std::fs::create_dir(&b).unwrap();
+            let (old, new) = match mapping {
+                0 => (a.clone(), c.clone()),
+                1 => (c.clone(), a.clone()),
+                2 => (a.join("x"), a.join("y")),
+                3 => {
+                    let mut drive = crate::path_key::normalize_keep_drive(&a);
+                    if drive.as_bytes().get(1) == Some(&b':') {
+                        let letter = if drive.starts_with('c') { "d" } else { "c" };
+                        drive.replace_range(..1, letter);
+                    }
+                    (PathBuf::from(drive), c.clone())
+                }
+                4 => (root.clone(), root.with_file_name("OTHERCASE")),
+                _ => (root.join("A2"), c.clone()),
+            };
+            let mut job = rename_key_migration::PathMigrationJob::shell_rename(old, new, true);
+            let (_sender, rx) = mpsc::channel();
+            match state {
+                0 => env.rename_migration_queue.push_back(job),
+                1 => {
+                    env.rename_migration_in_flight =
+                        Some(RenameMigrationInFlight::Generic { job, rx })
+                }
+                2 => env.rename_migration_boot_retry.push(job),
+                3 => {
+                    job.generic_pending = false;
+                    env.rename_migration_queue.push_back(job);
+                }
+                _ => {
+                    job.generic_pending = false;
+                    let (_tx, rx) = crossbeam_channel::unbounded();
+                    env.rename_migration_in_flight =
+                        Some(RenameMigrationInFlight::Collection { job, rx });
+                }
+            }
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let _hook = folder1246_fake_shell(calls.clone(), false);
+            let ctx = eframe::egui::Context::default();
+            let front = env.foreground_viewer_context_id().unwrap();
+            env.with_owner_viewer_context(front, |app| {
+                app.start_rename_item_after_confirmation(&ctx, None, b.clone(), "A".into(), false)
+            })
+            .unwrap();
+            let waiting = state <= 1 && mapping < 5;
+            assert_eq!(
+                matches!(
+                    env.rename_pending.as_ref().unwrap().rx,
+                    RenamePhase::WaitingForMigration { .. }
+                ),
+                waiting,
+                "{state}/{mapping}"
+            );
+            if waiting {
+                for _ in 0..3 {
+                    env.poll_rename_pending(&ctx);
+                    assert_eq!(calls.get(), 0);
+                }
+                // Deliberately keep the existing migration uncompleted; shutting down must drop the request.
+                env.rename_pending = None;
+                assert!(b.exists());
+                assert!(!a.exists());
+            } else {
+                env.rename_migration_queue.clear();
+                env.rename_migration_in_flight = None;
+                folder1246_finish(&mut env, &ctx);
+                assert_eq!(calls.get(), 1);
+            }
+        }
+    }
+}
+#[test]
+fn folder1246_waiting_exit_preserves_rows_and_reloaded_journal_can_finish_then_rename() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    env.rename_migration_journal_admission = crate::app::RenameMigrationJournalAdmission::Durable;
+    let a = data.join("A");
+    let b = data.join("B");
+    let c = data.join("C");
+    std::fs::create_dir(&b).unwrap();
+    for (root, value) in [(&a, "A"), (&b, "B")] {
+        env.tags_db
+            .as_mut()
+            .unwrap()
+            .set_item_tags(
+                &crate::tags_db::item_key_for_path(&root.join("page.jpg")),
+                [value],
+                crate::tags_db::source::EDIT,
+            )
+            .unwrap();
+        crate::book_page_origin::OriginWriter::new(&data)
+            .prepare_destination(
+                &root.join("page.jpg"),
+                crate::book_page_origin::BookPageOrigin::Recorded(
+                    crate::book_page_origin::PageOrigin::File(data.join(value)),
+                ),
+            )
+            .unwrap();
+    }
+    let job = rename_key_migration::PathMigrationJob::shell_rename(a.clone(), c.clone(), true);
+    rename_key_migration::journal_save(&data, std::slice::from_ref(&job)).unwrap();
+    env.rename_migration_queue.push_back(job);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _hook = folder1246_fake_shell(calls.clone(), true);
+    let ctx = eframe::egui::Context::default();
+    let front = env.foreground_viewer_context_id().unwrap();
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, b.clone(), "A".into(), false)
+    })
+    .unwrap();
+    assert!(matches!(
+        env.rename_pending.as_ref().unwrap().rx,
+        RenamePhase::WaitingForMigration { .. }
+    ));
+    env.poll_rename_pending(&ctx);
+    env.rename_pending = None;
+    assert_eq!(calls.get(), 0);
+    assert!(b.exists());
+    for (root, value) in [(&a, "A"), (&b, "B")] {
+        assert_eq!(
+            env.tags_db
+                .as_ref()
+                .unwrap()
+                .get_item_tags(&crate::tags_db::item_key_for_path(&root.join("page.jpg")))[0]
+                .tag,
+            value
+        );
+        assert_eq!(
+            crate::book_page_origin::read(&data, &root.join("page.jpg")).unwrap(),
+            Some(crate::book_page_origin::PageOrigin::File(data.join(value)))
+        );
+    }
+    let jobs = rename_key_migration::journal_load(&data).unwrap();
+    assert_eq!(jobs.len(), 1);
+    let report = rename_key_migration::run_at_with_shape(&data, &a, &c, true);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    env.rename_migration_queue.clear();
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, b.clone(), "A".into(), false)
+    })
+    .unwrap();
+    folder1246_finish(&mut env, &ctx);
+    assert_eq!(calls.get(), 1);
+    assert!(a.exists());
+    assert!(!b.exists());
+    for (root, value) in [(&c, "A"), (&a, "B")] {
+        assert_eq!(
+            env.tags_db
+                .as_ref()
+                .unwrap()
+                .get_item_tags(&crate::tags_db::item_key_for_path(&root.join("page.jpg")))[0]
+                .tag,
+            value
+        );
+        assert_eq!(
+            crate::book_page_origin::read(&data, &root.join("page.jpg")).unwrap(),
+            Some(crate::book_page_origin::PageOrigin::File(data.join(value)))
+        );
+    }
+}
+#[test]
+fn folder1246_adoption_discards_old_child_sidecars_and_media_but_keeps_parent_backup() {
+    let mut env = setup_app();
+    let root = env.tmp.path().to_path_buf();
+    let a = root.join("A");
+    let child = a.join("child");
+    let mut parent = crate::sidecar::SidecarFile::new(root.clone());
+    parent.set_tags("A", ["old-folder"]);
+    env.sidecars.insert(root.clone(), parent);
+    for folder in [&a, &child] {
+        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+        sidecar.set_tags("page.jpg", ["must-not-write-new-owner"]);
+        env.sidecars.insert(folder.clone(), sidecar);
+    }
+    let key = crate::path_key::normalize_keep_drive(&child.join("video.mp4"));
+    env.settings.video_watched_to_end.insert(key.clone());
+    env.settings.video_resume_positions.insert(
+        key.clone(),
+        crate::settings::VideoResumePosition::Media(12.0),
+    );
+    let mut parked = result(&a, StaleDestinationScope::All);
+    parked.report.range = StaleDestinationRange::Folder;
+    parked.report.parked_path = rename_key_migration::stale_destination_parked_path_in_range(
+        &a,
+        "20261228-213045",
+        StaleDestinationRange::Folder,
+    );
+    parked
+        .sidecar_pairs
+        .push((a.clone(), parked.report.parked_path.clone()));
+    env.adopt_stale_destination_parking(&a, parked);
+    assert!(!env.sidecars.contains_key(&a));
+    assert!(!env.sidecars.contains_key(&child));
+    assert!(env.sidecars.contains_key(&root));
+    assert!(!env.sidecars[&root].items().contains_key("A"));
+    assert!(!env.settings.video_watched_to_end.contains(&key));
+    assert!(!env.settings.video_resume_positions.contains_key(&key));
+}
+
+fn folder1246_record_page(app: &mut App, data: &Path, page: &Path, value: f32, label: &str) {
+    app.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(
+            &crate::adjustment_db::normalize_path(page),
+            &crate::adjustment::AdjustParams {
+                brightness: value,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    crate::book_page_origin::OriginWriter::new(data)
+        .prepare_destination(
+            page,
+            crate::book_page_origin::BookPageOrigin::Recorded(
+                crate::book_page_origin::PageOrigin::File(data.join(label)),
+            ),
+        )
+        .unwrap();
+}
+#[test]
+fn folder1246_overlapping_sequences_wait_then_preserve_adjustments_and_origins() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for case in 0..6 {
+        if case == 3 && !cfg!(windows) {
+            continue;
+        }
+        let mut env = setup_app();
+        let data = env.tmp.path().to_path_buf();
+        env.rename_migration_journal_admission =
+            crate::app::RenameMigrationJournalAdmission::Durable;
+        let base = if case == 5 {
+            data.join("Q")
+        } else if case == 4 {
+            data.join("parent")
+        } else {
+            data.clone()
+        };
+        let a = base.join("A");
+        let b = base.join("B");
+        let c = base.join("C");
+        std::fs::create_dir_all(&b).unwrap();
+        let (old, new, prior, source_b, parked_expected) = match case {
+            0 => (
+                a.clone(),
+                c.clone(),
+                a.join("p.jpg"),
+                b.join("p.jpg"),
+                false,
+            ),
+            1 => (c.clone(), a.clone(), c.join("p.jpg"), b.join("p.jpg"), true),
+            2 => (
+                a.join("x"),
+                a.join("y"),
+                a.join("x/p.jpg"),
+                b.join("p.jpg"),
+                true,
+            ),
+            3 => {
+                let mut foreign = crate::path_key::normalize_keep_drive(&a);
+                if foreign.as_bytes().get(1) == Some(&b':') {
+                    let letter = if foreign.starts_with('c') { "d" } else { "c" };
+                    foreign.replace_range(..1, letter);
+                }
+                let old = PathBuf::from(foreign);
+                let new = old.with_file_name("C");
+                (old.clone(), new, old.join("p.jpg"), b.join("p.jpg"), true)
+            }
+            4 => (
+                data.join("Parent"),
+                base.clone(),
+                data.join("Parent/A/p.jpg"),
+                data.join("Parent/B/p.jpg"),
+                true,
+            ),
+            _ => (
+                data.join("P"),
+                base.clone(),
+                data.join("P/A/p.jpg"),
+                data.join("P/B/p.jpg"),
+                true,
+            ),
+        };
+        folder1246_record_page(&mut env, &data, &prior, 11.0, "prior");
+        folder1246_record_page(&mut env, &data, &source_b, 22.0, "B-origin");
+        if case == 3 {
+            folder1246_record_page(&mut env, &data, &a.join("p.jpg"), 33.0, "local-prior");
+        }
+        let job =
+            rename_key_migration::PathMigrationJob::shell_rename(old.clone(), new.clone(), true);
+        env.rename_migration_queue.push_back(job);
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _hook = folder1246_fake_shell(calls.clone(), true);
+        let ctx = eframe::egui::Context::default();
+        let front = env.foreground_viewer_context_id().unwrap();
+        env.with_owner_viewer_context(front, |app| {
+            app.start_rename_item_after_confirmation(&ctx, None, b.clone(), "A".into(), false)
+        })
+        .unwrap();
+        assert!(
+            matches!(
+                env.rename_pending.as_ref().unwrap().rx,
+                RenamePhase::WaitingForMigration { .. }
+            ),
+            "{case}"
+        );
+        env.poll_rename_pending(&ctx);
+        assert_eq!(calls.get(), 0);
+        let first = rename_key_migration::run_at_with_shape(&data, &old, &new, true);
+        assert!(first.errors.is_empty(), "{case}: {:?}", first.errors);
+        env.rename_migration_queue.clear();
+        folder1246_finish(&mut env, &ctx);
+        assert_eq!(calls.get(), 1);
+        let current = a.join("p.jpg");
+        assert_eq!(
+            env.adjustment_db
+                .as_ref()
+                .unwrap()
+                .get_page_params(&crate::adjustment_db::normalize_path(&current))
+                .unwrap()
+                .brightness,
+            22.0
+        );
+        assert_eq!(
+            crate::book_page_origin::read(&data, &current).unwrap(),
+            Some(crate::book_page_origin::PageOrigin::File(
+                data.join("B-origin")
+            ))
+        );
+        let db = rusqlite::Connection::open(data.join("adjustment.db")).unwrap();
+        let keys = db
+            .prepare("SELECT page_path FROM page_params")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let marked = keys
+            .iter()
+            .filter(|key| key.contains(" (前の項目 "))
+            .collect::<Vec<_>>();
+        assert_eq!(!marked.is_empty(), parked_expected, "{case}");
+        for key in &marked {
+            let value = env
+                .adjustment_db
+                .as_ref()
+                .unwrap()
+                .get_page_params(key)
+                .unwrap()
+                .brightness;
+            assert_eq!(value, if case == 3 { 33.0 } else { 11.0 });
+            assert!(
+                crate::book_page_origin::read(&data, Path::new(key))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let rows: usize = rusqlite::Connection::open(data.join("book_page_origin.db"))
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM book_page_origins", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            rows,
+            if case == 3 { 3 } else { 2 },
+            "origins cannot disappear, case {case}"
+        );
+    }
+}
+#[test]
+fn folder1246_waiting_does_not_stop_fifo_migration_after_book_writer_finishes() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let a = data.join("A");
+    let b = data.join("B");
+    let c = data.join("C");
+    std::fs::create_dir(&b).unwrap();
+    env.rename_migration_journal_admission = crate::app::RenameMigrationJournalAdmission::Durable;
+    folder1246_record_page(&mut env, &data, &a.join("p.jpg"), 11.0, "A-origin");
+    folder1246_record_page(&mut env, &data, &b.join("p.jpg"), 22.0, "B-origin");
+    env.rename_migration_queue
+        .push_back(rename_key_migration::PathMigrationJob::shell_rename(
+            a.clone(),
+            c.clone(),
+            true,
+        ));
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _hook = folder1246_fake_shell(calls.clone(), true);
+    let ctx = eframe::egui::Context::default();
+    let front = env.foreground_viewer_context_id().unwrap();
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, b, "A".into(), false)
+    })
+    .unwrap();
+
+    env.settings.book_root = Some(data.clone());
+    let scope = env.shelf_scope();
+    let page = crate::books::BookAppendPage {
+        source: crate::books::BookPageSource::File {
+            src: data.join("not-read.jpg"),
+            original_name: "not-read.jpg".into(),
+        },
+        origin: crate::book_page_origin::BookPageOrigin::None,
+    };
+    env.with_owner_viewer_context(front, |app| {
+        assert!(!app.start_book_append_to_named_with_scope(&ctx, scope, "A".into(), vec![page], 0))
+    })
+    .unwrap();
+    assert!(env.book_op_pending.is_none());
+    let (_tx, rx) = mpsc::channel();
+    env.book_op_pending = Some(crate::books::BookOpPending {
+        rx,
+        intent: crate::books::BookOpIntent::SourceMutation,
+        shelf_scope: None,
+    });
+    env.try_start_next_rename_migration();
+    assert!(env.rename_migration_in_flight.is_none());
+    assert_eq!(calls.get(), 0);
+    env.book_op_pending = None;
+    env.try_start_next_rename_migration();
+    assert!(matches!(
+        env.rename_migration_in_flight,
+        Some(RenameMigrationInFlight::Generic { .. })
+    ));
+    folder1246_finish(&mut env, &ctx);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        crate::book_page_origin::read(&data, &c.join("p.jpg")).unwrap(),
+        Some(crate::book_page_origin::PageOrigin::File(
+            data.join("A-origin")
+        ))
+    );
+    assert_eq!(
+        crate::book_page_origin::read(&data, &a.join("p.jpg")).unwrap(),
+        Some(crate::book_page_origin::PageOrigin::File(
+            data.join("B-origin")
+        ))
+    );
+}
+
+#[test]
+fn folder1246_book_result_adopts_preparation_before_video_moves_even_after_fs_failure() {
+    for success in [false, true] {
+        let mut env = setup_app();
+        let root = env.tmp.path().to_path_buf();
+        let a = root.join("A");
+        let b = root.join("B");
+        let ap = a.join("v.mp4");
+        let bp = b.join("v.mp4");
+        let ak = crate::path_key::normalize_keep_drive(&ap);
+        let bk = crate::path_key::normalize_keep_drive(&bp);
+        env.settings.video_resume_positions.insert(
+            ak.clone(),
+            crate::settings::VideoResumePosition::Media(11.0),
+        );
+        env.settings.video_resume_positions.insert(
+            bk.clone(),
+            crate::settings::VideoResumePosition::Media(22.0),
+        );
+        let memory = env.stale_destination_memory_has_rows(&a, StaleDestinationRange::Folder);
+        let parking = park_book_destination_at(&root, &b, &a, false, Default::default(), memory);
+        assert_eq!(parking.report.scope, StaleDestinationScope::All);
+        let output = if success {
+            crate::books::BookOpResult::Renamed {
+                old_name: "B".into(),
+                new_name: "A".into(),
+                source_folder: b.clone(),
+                target_folder: a.clone(),
+                edit_moves: Vec::new(),
+                video_moves: vec![crate::books::BookPathMapping { from: bp, to: ap }],
+                bookmark_migration_journal_id: None,
+                metadata: Default::default(),
+                parking: Some(Box::new(parking)),
+            }
+        } else {
+            crate::books::BookOpResult::RenamePreparationFailed {
+                destination: a,
+                parking: Box::new(parking),
+                error: "injected FS failure".into(),
+            }
+        };
+        let tx = env.hold_book_structure_for_test();
+        tx.send(Ok(output)).unwrap();
+        env.poll_book_structural_op(&eframe::egui::Context::default());
+        assert_eq!(
+            env.settings.video_resume_positions.get(&ak),
+            if success {
+                Some(&crate::settings::VideoResumePosition::Media(22.0))
+            } else {
+                None
+            }
+        );
+        assert_eq!(
+            env.settings.video_resume_positions.get(&bk),
+            if success {
+                None
+            } else {
+                Some(&crate::settings::VideoResumePosition::Media(22.0))
+            }
+        );
+    }
+}
+
+#[test]
+fn folder1246_swap_names_waits_for_prior_metadata_and_keeps_both_owners() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let x = data.join("X");
+    let y = data.join("Y");
+    let t = data.join("T");
+    std::fs::create_dir(&x).unwrap();
+    std::fs::create_dir(&y).unwrap();
+    env.rename_migration_journal_admission = crate::app::RenameMigrationJournalAdmission::Durable;
+    folder1246_record_page(&mut env, &data, &x.join("p.jpg"), 11.0, "X-origin");
+    folder1246_record_page(&mut env, &data, &y.join("p.jpg"), 22.0, "Y-origin");
+    let mut blocker = rename_key_migration::PathMigrationJob::shell_rename(
+        data.join("unrelated"),
+        data.join("unrelated2"),
+        false,
+    );
+    blocker.generic_pending = false;
+    let (_hold, rx) = crossbeam_channel::unbounded();
+    env.rename_migration_in_flight = Some(RenameMigrationInFlight::Collection { job: blocker, rx });
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _hook = folder1246_fake_shell(calls.clone(), true);
+    let ctx = eframe::egui::Context::default();
+    let front = env.foreground_viewer_context_id().unwrap();
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, x.clone(), "T".into(), false)
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while env.rename_pending.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        env.poll_rename_pending(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(calls.get(), 1);
+    assert!(!env.rename_migration_queue.is_empty());
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, y.clone(), "X".into(), false)
+    })
+    .unwrap();
+    assert!(matches!(
+        env.rename_pending.as_ref().unwrap().rx,
+        RenamePhase::WaitingForMigration { .. }
+    ));
+    assert_eq!(calls.get(), 1);
+    env.rename_migration_in_flight = None;
+    while env.rename_pending.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        env.poll_rename_pending(&ctx);
+        env.poll_rename_migration_pending(&ctx);
+        std::thread::yield_now();
+    }
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, t, "Y".into(), false)
+    })
+    .unwrap();
+    folder1246_finish(&mut env, &ctx);
+    assert_eq!(calls.get(), 3);
+    for (root, value, label) in [(&x, 22.0, "Y-origin"), (&y, 11.0, "X-origin")] {
+        assert_eq!(
+            env.adjustment_db
+                .as_ref()
+                .unwrap()
+                .get_page_params(&crate::adjustment_db::normalize_path(&root.join("p.jpg")))
+                .unwrap()
+                .brightness,
+            value
+        );
+        assert_eq!(
+            crate::book_page_origin::read(&data, &root.join("p.jpg")).unwrap(),
+            Some(crate::book_page_origin::PageOrigin::File(data.join(label)))
+        );
+    }
+    let rows: usize = rusqlite::Connection::open(data.join("book_page_origin.db"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM book_page_origins", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 2);
+}
+#[test]
+fn folder1246_shell_waits_for_parking_and_enumerates_new_archives_once_after_fs_rename() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let a = data.join("A");
+    let b = data.join("B");
+    std::fs::create_dir(&b).unwrap();
+    env.rename_migration_journal_admission = crate::app::RenameMigrationJournalAdmission::Durable;
+    folder1246_record_page(&mut env, &data, &a.join("old.jpg"), 11.0, "old-origin");
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let enum_calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = calls.clone();
+    let observed_enum = enum_calls.clone();
+    let db_path = data.join("adjustment.db");
+    let expected_key = crate::adjustment_db::normalize_path(&a.join("old.jpg"));
+    let _reset = Folder1246ShellReset;
+    crate::ui_dialogs::rename_item::RENAME_SHELL_STARTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_, target, name| {
+            observed.set(observed.get() + 1);
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let old: usize = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM page_params WHERE page_path=?1",
+                    [&expected_key],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(old, 0, "parking commits before Shell");
+            let new_path = target.with_file_name(name);
+            std::fs::rename(&target, &new_path).unwrap();
+            assert!(new_path.join("late.rar").exists());
+            observed_enum.set(observed_enum.get() + 1);
+            let enumeration = rename_key_migration::collect_converted_archive_rels(&new_path);
+            assert_eq!(
+                enumeration.converted_archive_rels,
+                vec![PathBuf::from("late.rar")]
+            );
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                target,
+                new_path,
+                operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(
+                    0,
+                    Ok(false),
+                    0,
+                ),
+                converted_archive_rels: enumeration.converted_archive_rels,
+                converted_archive_enumeration_incomplete: enumeration.incomplete,
+                origin_destination_was_absent: true,
+            }))
+            .unwrap();
+            rx
+        }))
+    });
+    let ctx = eframe::egui::Context::default();
+    let front = env.foreground_viewer_context_id().unwrap();
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, b.clone(), "A".into(), false)
+    })
+    .unwrap();
+    assert!(matches!(
+        env.rename_pending.as_ref().unwrap().rx,
+        RenamePhase::Parking(_)
+    ));
+    assert_eq!(calls.get(), 0);
+    assert_eq!(enum_calls.get(), 0);
+    std::fs::write(b.join("late.rar"), b"late archive").unwrap();
+    folder1246_finish(&mut env, &ctx);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(enum_calls.get(), 1);
+}
+
+#[test]
+fn folder1246_waiting_save_and_cleanup_barriers_release_without_a_rename_deadlock() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for cleanup in [false, true] {
+        let mut env = setup_app();
+        let data = env.tmp.path().to_path_buf();
+        let a = data.join("A");
+        let b = data.join("B");
+        let c = data.join("C");
+        std::fs::create_dir(&b).unwrap();
+        env.rename_migration_journal_admission =
+            crate::app::RenameMigrationJournalAdmission::Durable;
+        folder1246_record_page(&mut env, &data, &a.join("p.jpg"), 11.0, "A-origin");
+        folder1246_record_page(&mut env, &data, &b.join("p.jpg"), 22.0, "B-origin");
+        env.rename_migration_queue
+            .push_back(rename_key_migration::PathMigrationJob::shell_rename(
+                a.clone(),
+                c.clone(),
+                true,
+            ));
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _hook = folder1246_fake_shell(calls.clone(), true);
+        let ctx = eframe::egui::Context::default();
+        let front = env.foreground_viewer_context_id().unwrap();
+        env.with_owner_viewer_context(front, |app| {
+            app.start_rename_item_after_confirmation(&ctx, None, b, "A".into(), false)
+        })
+        .unwrap();
+        let driver = if cleanup {
+            env.metadata_cleanup_pending = Some(crate::metadata_cleanup::spawn_scan(
+                data.clone(),
+                data.join("books"),
+            ));
+            None
+        } else {
+            let (handle, driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+            handle.submit(crate::tag_write_worker::TagWriteJob {
+                path: data.join("unrelated.jpg"),
+                kind: crate::tag_write_worker::TagJobKind::Add("pending".into()),
+                tag_sidecar: None,
+                tx_id: 0,
+            });
+            env.tag_write_handle = Some(handle);
+            Some(driver)
+        };
+        env.try_start_next_rename_migration();
+        assert!(env.rename_migration_in_flight.is_none());
+        env.poll_rename_pending(&ctx);
+        assert_eq!(calls.get(), 0);
+        if cleanup {
+            env.metadata_cleanup_pending
+                .as_ref()
+                .unwrap()
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            env.metadata_cleanup_pending = None;
+        } else {
+            let driver = driver.unwrap();
+            driver.recv_job();
+            driver.finish_job();
+            env.tag_write_handle
+                .as_ref()
+                .unwrap()
+                .reset_counters_if_idle();
+        }
+        env.try_start_next_rename_migration();
+        assert!(matches!(
+            env.rename_migration_in_flight,
+            Some(RenameMigrationInFlight::Generic { .. })
+        ));
+        folder1246_finish(&mut env, &ctx);
+        assert_eq!(calls.get(), 1);
+        assert!(
+            crate::book_page_origin::read(&data, &a.join("p.jpg"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            crate::book_page_origin::read(&data, &c.join("p.jpg"))
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn folder1246_loaded_old_child_sidecar_is_retired_even_with_backup_off_and_no_database_rows() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let root = env.tmp.path().to_path_buf();
+    let a = root.join("A");
+    let b = root.join("B");
+    env.settings.sidecar_backup_enabled = false;
+    env.settings.tag_sidecar_backup_enabled = false;
+    let mut sidecar = crate::sidecar::SidecarFile::new(a.clone());
+    sidecar.set_tags("p.jpg", ["old-owner"]);
+    env.sidecars.insert(a.clone(), sidecar);
+    let pending = env
+        .start_stale_destination_parking_in_range(
+            &eframe::egui::Context::default(),
+            None,
+            b,
+            "A".into(),
+            StaleDestinationRange::Folder,
+        )
+        .unwrap();
+    let parking = pending
+        .rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(parking.report.scope, StaleDestinationScope::All);
+    assert_eq!(parking.report.migration.rows, 0);
+    assert!(parking.sidecar_pairs.is_empty());
+    env.adopt_stale_destination_parking(&a, parking);
+    assert!(!env.sidecars.contains_key(&a));
+    assert!(
+        !a.exists(),
+        "the old owner must not flush into the replacement folder"
+    );
+}
+
+#[test]
+fn folder1246_clean_and_dirty_sidecar_owners_obey_scope_without_extra_parent_probes() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for state in 0..3 {
+        for exists in [false, true] {
+            for range in [StaleDestinationRange::Folder, StaleDestinationRange::File] {
+                let mut env = setup_app();
+                let root = env.tmp.path().to_path_buf();
+                let a = root.join("A");
+                let b = root.join("B");
+                std::fs::create_dir(&a).unwrap();
+                env.settings.sidecar_backup_enabled = false;
+                env.settings.tag_sidecar_backup_enabled = false;
+                let mut owner = crate::sidecar::SidecarFile::new(a.clone());
+                if state > 0 {
+                    owner.set_tags("p.jpg", ["old"]);
+                }
+                if state == 1 {
+                    assert!(owner.flush_blocking());
+                }
+                env.sidecars.insert(a.clone(), owner);
+                if !exists {
+                    std::fs::rename(&a, root.join("outside")).unwrap();
+                }
+                let memory = env.stale_destination_memory_has_rows(&a, range);
+                assert_eq!(memory, state == 2 && range == StaleDestinationRange::Folder);
+                let probes = std::cell::Cell::new(0);
+                let report = rename_key_migration::park_stale_destination_in_range_with_probes_at(
+                    &root,
+                    &b,
+                    &a,
+                    "20261228-213045",
+                    range,
+                    None,
+                    false,
+                    false,
+                    false,
+                    memory,
+                    |_| Ok(exists),
+                    |_| {
+                        probes.set(probes.get() + 1);
+                        Ok(false)
+                    },
+                    |_| panic!("no shared rows"),
+                );
+                let parked = state == 2 && !exists && range == StaleDestinationRange::Folder;
+                assert_eq!(
+                    report.scope,
+                    if parked {
+                        StaleDestinationScope::All
+                    } else {
+                        StaleDestinationScope::None
+                    }
+                );
+                assert_eq!(report.migration.rows, 0);
+                assert_eq!(probes.get(), usize::from(parked));
+                env.adopt_stale_destination_parking(
+                    &a,
+                    ParkingResult {
+                        report,
+                        sidecars: Vec::new(),
+                        sidecar_pairs: Vec::new(),
+                    },
+                );
+                assert_eq!(
+                    env.sidecars.contains_key(&a),
+                    range == StaleDestinationRange::File || (state == 2 && exists)
+                );
+            }
+        }
+    }
+}
+#[test]
+fn folder1246_same_key_does_not_retire_clean_or_dirty_owners() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for dirty in [false, true] {
+        let mut env = setup_app();
+        let root = env.tmp.path().to_path_buf();
+        let a = root.join("A");
+        let mut owner = crate::sidecar::SidecarFile::new(a.clone());
+        if dirty {
+            owner.set_tags("p.jpg", ["old"]);
+        }
+        env.sidecars.insert(a.clone(), owner);
+        env.rename_migration_journal_admission =
+            crate::app::RenameMigrationJournalAdmission::Durable;
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _hook = folder1246_fake_shell(calls, false);
+        let ctx = eframe::egui::Context::default();
+        let front = env.foreground_viewer_context_id().unwrap();
+        env.with_owner_viewer_context(front, |app| {
+            app.start_rename_item_after_confirmation(&ctx, None, a, "a".into(), false)
+        })
+        .unwrap();
+        folder1246_finish(&mut env, &ctx);
+        assert_eq!(env.sidecars.len(), 1);
+        assert_eq!(env.sidecars.values().next().unwrap().is_dirty(), dirty);
+    }
+}
+#[test]
+fn folder1246_retiring_empty_owner_prevents_overwriting_the_incoming_sidecar() {
+    let mut env = setup_app();
+    let root = env.tmp.path().to_path_buf();
+    let a = root.join("A");
+    let b = root.join("B");
+    std::fs::create_dir(&b).unwrap();
+    let mut incoming = crate::sidecar::SidecarFile::new(b.clone());
+    incoming.set_tags("inherited.jpg", ["incoming"]);
+    assert!(incoming.flush_blocking());
+    env.sidecars
+        .insert(a.clone(), crate::sidecar::SidecarFile::new(a.clone()));
+    let mut parking = result(&a, StaleDestinationScope::None);
+    parking.report.range = StaleDestinationRange::Folder;
+    env.adopt_stale_destination_parking(&a, parking);
+    std::fs::rename(&b, &a).unwrap();
+    let owner = env
+        .sidecars
+        .entry(a.clone())
+        .or_insert_with(|| crate::sidecar::SidecarFile::load(&a));
+    owner.set_tags("new.jpg", ["new"]);
+    assert!(owner.flush_blocking());
+    let disk = crate::sidecar::SidecarFile::load(&a);
+    assert_eq!(
+        disk.items()["inherited.jpg"].tags,
+        Some(vec!["incoming".into()])
+    );
+    assert_eq!(disk.items()["new.jpg"].tags, Some(vec!["new".into()]));
+}
+
+#[test]
+fn folder1246_delayed_first_migration_finishes_before_shell_and_later_rar_edit_wins() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let a = data.join("A");
+    let b = data.join("B");
+    let c = data.join("C");
+    std::fs::create_dir(&b).unwrap();
+    env.rename_migration_journal_admission = crate::app::RenameMigrationJournalAdmission::Durable;
+    let page = |root: &Path| {
+        PathBuf::from(format!(
+            "{}::p.jpg",
+            crate::archive_cache::cache_zip_path_for_data_dir(&data, &root.join("x.rar")).display()
+        ))
+    };
+    for (root, value) in [(&a, 11.0), (&b, 22.0)] {
+        env.adjustment_db
+            .as_ref()
+            .unwrap()
+            .set_page_params(
+                &crate::adjustment_db::normalize_path(&page(root)),
+                &crate::adjustment::AdjustParams {
+                    brightness: value,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let mut first =
+        rename_key_migration::PathMigrationJob::shell_rename(a.clone(), c.clone(), true);
+    first.converted_archive_rels = vec![PathBuf::from("x.rar")];
+    env.rename_migration_queue.push_back(first);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = calls.clone();
+    let _reset = Folder1246ShellReset;
+    crate::ui_dialogs::rename_item::RENAME_SHELL_STARTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_, target, name| {
+            observed.set(observed.get() + 1);
+            let new_path = target.with_file_name(name);
+            std::fs::rename(&target, &new_path).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                target,
+                new_path,
+                operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(
+                    0,
+                    Ok(false),
+                    0,
+                ),
+                converted_archive_rels: vec![PathBuf::from("x.rar")],
+                converted_archive_enumeration_incomplete: false,
+                origin_destination_was_absent: true,
+            }))
+            .unwrap();
+            rx
+        }))
+    });
+    let ctx = eframe::egui::Context::default();
+    let front = env.foreground_viewer_context_id().unwrap();
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, b.clone(), "A".into(), false)
+    })
+    .unwrap();
+    for _ in 0..3 {
+        env.poll_rename_pending(&ctx);
+        assert_eq!(calls.get(), 0);
+    }
+    let first = rename_key_migration::run_at_with_converted_archives(
+        &data,
+        &a,
+        &c,
+        true,
+        &[PathBuf::from("x.rar")],
+    );
+    assert!(first.errors.is_empty());
+    env.rename_migration_queue.clear();
+    let mut block = rename_key_migration::PathMigrationJob::shell_rename(
+        data.join("unused"),
+        data.join("unused2"),
+        false,
+    );
+    block.generic_pending = false;
+    let (_hold, rx) = crossbeam_channel::unbounded();
+    env.rename_migration_in_flight = Some(RenameMigrationInFlight::Collection { job: block, rx });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while env.rename_pending.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        env.poll_rename_pending(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(calls.get(), 1);
+    env.adjustment_db
+        .as_ref()
+        .unwrap()
+        .set_page_params(
+            &crate::adjustment_db::normalize_path(&page(&a)),
+            &crate::adjustment::AdjustParams {
+                brightness: 33.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    env.rename_migration_in_flight = None;
+    folder1246_finish(&mut env, &ctx);
+    assert_eq!(
+        env.adjustment_db
+            .as_ref()
+            .unwrap()
+            .get_page_params(&crate::adjustment_db::normalize_path(&page(&a)))
+            .unwrap()
+            .brightness,
+        33.0
+    );
+    assert_eq!(
+        env.adjustment_db
+            .as_ref()
+            .unwrap()
+            .get_page_params(&crate::adjustment_db::normalize_path(&page(&c)))
+            .unwrap()
+            .brightness,
+        11.0
+    );
 }

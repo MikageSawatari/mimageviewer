@@ -28,6 +28,11 @@ fn start_shell_rename(owner: Option<isize>, target: PathBuf, name: String) -> Re
     crate::shell_file_ops::rename_item_async(owner, target, name)
 }
 pub(crate) enum RenamePhase {
+    WaitingForMigration {
+        owner: Option<isize>,
+        target: PathBuf,
+        name: String,
+    },
     Parking(crate::app::rename_stale_destination::ParkingPending),
     Shell {
         rx: RenameReceiver,
@@ -205,16 +210,33 @@ impl App {
         self.rename_pending = Some(RenamePending {
             source_path: target.clone(),
             destination_path: target.with_file_name(&name),
-            rx: if target_is_file {
-                match self.start_stale_destination_parking(ctx, owner, target, name) {
+            rx: if !target_is_file
+                && self.folder_rename_migration_overlaps(&target.with_file_name(&name))
+            {
+                self.show_feedback_toast("前の名前変更の反映を待っています".into());
+                RenamePhase::WaitingForMigration {
+                    owner,
+                    target,
+                    name,
+                }
+            } else {
+                match self.start_stale_destination_parking_in_range(
+                    ctx,
+                    owner,
+                    target,
+                    name,
+                    if target_is_file {
+                        crate::rename_key_migration::StaleDestinationRange::File
+                    } else {
+                        crate::rename_key_migration::StaleDestinationRange::Folder
+                    },
+                ) {
                     Ok(pending) => RenamePhase::Parking(pending),
                     Err(message) => {
                         self.report_rename_worker_warning(&message);
                         return;
                     }
                 }
-            } else {
-                start_shell_rename(owner, target, name).into()
             },
             collection_scope,
         });
@@ -226,6 +248,39 @@ impl App {
             return;
         };
         let (rx, parents) = match pending.rx {
+            RenamePhase::WaitingForMigration {
+                owner,
+                target,
+                name,
+            } => {
+                let phase = if self.folder_rename_migration_overlaps(&pending.destination_path) {
+                    RenamePhase::WaitingForMigration {
+                        owner,
+                        target,
+                        name,
+                    }
+                } else {
+                    match self.start_stale_destination_parking_in_range(
+                        ctx,
+                        owner,
+                        target,
+                        name,
+                        crate::rename_key_migration::StaleDestinationRange::Folder,
+                    ) {
+                        Ok(parking) => RenamePhase::Parking(parking),
+                        Err(message) => {
+                            self.report_rename_worker_warning(&message);
+                            return;
+                        }
+                    }
+                };
+                self.rename_pending = Some(RenamePending {
+                    rx: phase,
+                    ..pending
+                });
+                ctx.request_repaint();
+                return;
+            }
             RenamePhase::Parking(parking) => {
                 match parking.rx.try_recv() {
                     Ok(result) => {
@@ -235,7 +290,12 @@ impl App {
                             );
                             return;
                         }
-                        self.adopt_stale_destination_parking(&parking.destination, result);
+                        if !crate::rename_key_migration::same_metadata_key(
+                            &parking.target,
+                            &parking.destination,
+                        ) {
+                            self.adopt_stale_destination_parking(&parking.destination, result);
+                        }
                         self.rename_pending = Some(RenamePending {
                             source_path: pending.source_path,
                             destination_path: pending.destination_path,

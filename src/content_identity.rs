@@ -5492,4 +5492,142 @@ mod tests {
         assert!(detected.is_none());
         assert!(db.ledger_entry(&target.file_key).unwrap().is_none());
     }
+    #[test]
+    fn folder1246_content_match_restores_parked_image_zip_pdf_and_converted_pages() {
+        let _serial = lock_record_sequence();
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for (name, kind) in [
+            ("page.jpg", ContentKind::Image),
+            ("book.zip", ContentKind::Zip),
+            ("book.pdf", ContentKind::Pdf),
+            ("book.rar", ContentKind::Convertible),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let a = temp.path().join("A");
+            let b = temp.path().join("B");
+            let outside = temp.path().join("outside");
+            std::fs::create_dir(&a).unwrap();
+            std::fs::create_dir(&b).unwrap();
+            let source = a.join(name);
+            let bytes = b"stable original content for folder parking";
+            std::fs::write(&source, bytes).unwrap();
+            std::fs::write(b.join(name), b"replacement B").unwrap();
+            let db = ContentIdentityDb::open_at(&temp.path().join("content_identity.db")).unwrap();
+            let key = crate::path_key::normalize_keep_drive(&source);
+            db.upsert(
+                &ContentIdentitySource::new(&source, kind),
+                &RecordedFileState {
+                    file_key: key,
+                    size: bytes.len() as u64,
+                    hashed_mtime: 1,
+                },
+                &stage1_head_hash(&mut Cursor::new(bytes), bytes.len() as u64).unwrap(),
+                &stage2_full_hash(&mut Cursor::new(bytes)).unwrap(),
+                100,
+                ObservationRole::RestorableContent,
+            )
+            .unwrap();
+            let page_key = |path: &Path| {
+                let physical = if kind == ContentKind::Convertible {
+                    crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), path)
+                } else {
+                    path.to_path_buf()
+                };
+                if kind == ContentKind::Image {
+                    physical
+                } else {
+                    PathBuf::from(format!("{}::page.jpg", physical.display()))
+                }
+            };
+            let edits =
+                crate::adjustment_db::AdjustmentDb::open_at(&temp.path().join("adjustment.db"))
+                    .unwrap();
+            for (path, value) in [(&source, 17.0), (&b.join(name), 23.0)] {
+                edits
+                    .set_page_params(
+                        &crate::adjustment_db::normalize_path(&page_key(path)),
+                        &crate::adjustment::AdjustParams {
+                            brightness: value,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            std::fs::rename(&a, &outside).unwrap();
+            let parking = crate::rename_key_migration::park_stale_destination_in_range_at(
+                temp.path(),
+                &b,
+                &a,
+                "20261228-213045",
+                crate::rename_key_migration::StaleDestinationRange::Folder,
+                None,
+                false,
+                false,
+                false,
+                false,
+            );
+            assert!(
+                parking.migration.errors.is_empty(),
+                "{:?}",
+                parking.migration.errors
+            );
+            std::fs::rename(&b, &a).unwrap();
+            let report = crate::rename_key_migration::run_at_with_converted_archives(
+                temp.path(),
+                &b,
+                &a,
+                true,
+                &[PathBuf::from(name)],
+            );
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            let target = outside.join(name);
+            let cancel = AtomicBool::new(false);
+            let index = db.load_index(&cancel).unwrap().unwrap();
+            let target_state = stage0_target(
+                &index,
+                ContentIdentitySource::new(&target, kind),
+                bytes.len() as u64,
+            )
+            .unwrap();
+            let (candidate, _) = detect_target(&db, target_state, &cancel).unwrap().unwrap();
+            let mut candidates = vec![candidate.unwrap()];
+            drop_sources_with_nothing_to_restore(&db, temp.path(), &mut candidates);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].sources.len(), 1);
+            let old = &candidates[0].sources[0].path;
+            assert_eq!(old, &parking.parked_path.join(name));
+            let mut mappings = vec![crate::rename_key_migration::StoreCopyPathMapping::exact(
+                old, &target,
+            )];
+            if kind == ContentKind::Convertible {
+                let from = crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), old);
+                let to = crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), &target);
+                mappings.push(
+                    crate::rename_key_migration::StoreCopyPathMapping::virtual_prefix(&from, &to),
+                );
+            } else if kind != ContentKind::Image {
+                mappings.push(
+                    crate::rename_key_migration::StoreCopyPathMapping::virtual_prefix(old, &target),
+                );
+            }
+            let restored = crate::rename_key_migration::copy_stores_at(temp.path(), &mappings);
+            assert!(restored.errors.is_empty(), "{:?}", restored.errors);
+            assert_eq!(
+                edits
+                    .get_page_params(&crate::adjustment_db::normalize_path(&page_key(&target)))
+                    .unwrap()
+                    .brightness,
+                17.0
+            );
+            assert_eq!(
+                edits
+                    .get_page_params(&crate::adjustment_db::normalize_path(&page_key(
+                        &a.join(name)
+                    )))
+                    .unwrap()
+                    .brightness,
+                23.0
+            );
+        }
+    }
 }

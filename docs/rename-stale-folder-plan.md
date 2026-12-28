@@ -1,6 +1,6 @@
 # §1.1246 (1) フォルダの名前の変更で、行き先の名前に残っていた記録と入れ替わる件の設計
 
-- 状態: **設計案 v4 (2026-12-28)。Astra の設計レビュー 3 回を受けて直した。3 回目で残った 2 件は、示された直し方のとおりに反映した (その後の確認は受けていない)。未実装。** 指摘への対応は §12〜§14。
+- 状態: **設計案 v4 (2026-12-28)。Astra の設計レビュー 3 回を受けて直した。3 回目で残った 2 件は、示された直し方のとおりに反映した (その後の確認は受けていない)。実装済み。別PCでのコンパイル・テスト・計測・独立レビュー・検収待ち。** 指摘への対応は §12〜§14。
 - 根拠はすべてコードの読み (`bc58a4093`) と、サブ PC の自動テスト (`claude/v69-edit-1369-red` `524ef3381`、4 件中 3 件が入れ替わりで失敗)。
   **実機では誰も見ていない。利用者の報告も無い。**
 - 統括の判断 (2026-12-28): 重なる改名は断らずに待つ。§3.4 の例外は、今より悪くならない範囲なのでこのまま進める。土台は §1.1345 の `8e0de9932`。
@@ -111,6 +111,11 @@
   → **その控えの中だけで**、`本.zip` を `本 (前の項目 日時).zip` に付け替える。控えの付け替え先は、DB の行の移り先と同じである必要は無い。
   読む・見つけるのは worker (組はここで決まる)、メモリの控えの書き換えと保存は UI。前の書庫はもう無く、途中で新しく読み込まれることは無いので、先に読み込みを止める印は要らない。
 - メモリに `A` やその下のフォルダの `mimageviewer.dat` が読み込まれたまま残っていれば外す (普段の削除と同じ。前の持ち主の控えを新しい `A` へ書かせない)。
+  - **未変更の控えは、中身の有無によらず、段 1 の結果 (`scope`) に関係なく外す。** 「残った記録」には数えない。
+    未変更の控えはディスク (または書き出し待ち) の写しなので、外しても次に使う時に読み直されるだけで、何も失われない。`A` がまだある・有無が分からない時に外しても同じ。
+    空の控えも外す。残すと、新しい `A` を編集した時に、一緒に来た `mimageviewer.dat` を読まずに上書きする。
+  - **変更済みの控えだけを「残った記録」に数える。** まだ書かれていない内容なので、`A` が無いと確かめられた時 (`scope` が `None` 以外) だけ外す。
+  - 変更の前と後のキーが同じ時 (大文字と小文字だけ) は、どちらも触らない。
 
 ### 3.6 メモリの古い値と「元に戻す」
 
@@ -299,3 +304,30 @@
 | P1-1 まるごとよけない時に、前の本の `book_page_origins` が消える | 事実 | §3.4・§9。この表だけはよける |
 | P2-1 前の `A` が書庫自身だった時、後の親の改名で復元の元が離れる | 事実 | §3.3。印は最後の名前でも見て、書庫かは台帳の種類で決める |
 | 待ちの実装の注意 3 点 | 採用 | §4.1 |
+
+## 15. 実装と検証の引き継ぎ (2026-12-28)
+
+§3.5の利用者決定を反映。Fileの動作は維持し、同一metadataキーでは呼出元の既存source情報から採用を通さない。本管理はcase_only時にParkingを生成しない。新しい安全性結果型や存在判定は追加していない。テストは作成済み・未コンパイル・未実行。計測と実機確認、独立レビュー・検収も未実施。
+
+| §10 | ケースと確認内容 | テスト名 |
+| --- | --- | --- |
+| 1 | 元の入口3件を維持。直接移行だけParking→移行へ変更。旧新bookmarkの件数・ページ・題名、ストア行数。 | `rename_1369_shelf_book_after_the_old_book_was_organized_away`<br>`rename_1369_plain_folder_after_the_old_folder_was_organized_away`<br>`rename_1369_control_single_image_is_already_protected`<br>`rename_1369_folder_rename_onto_stale_rows_by_store` |
+| 2 | 旧新の有無4組、★/タグ/補正/切り取り/previewの保持とcopy。画像/ZIP/PDF/RARはhash検出から候補選別、復元copyまで。 | `folder1246_descendants_preview_restore_and_post_rename_writes_survive`<br>`folder1246_content_match_restores_parked_image_zip_pdf_and_converted_pages` |
+| 3 | Aだけ/Bだけは2の組合せ。空DBはbyte不変、無DBはファイル作成ゼロ。親/drive probe禁止。章読みかけだけ。 | `folder1246_empty_and_unsafe_destinations_do_not_write_or_probe`<br>`folder1246_existing_empty_databases_remain_byte_identical`<br>`folder1246_chapter_resume_only_and_existing_case_alias_do_not_lose_rows` |
+| 4 | 旧A.rar自身と下位RARは親改名前後に復元copy。同名RAR/旧Aのみ/下位/変換台帳のみ。cacheの同名控えはloaded/unloaded双方で実importし新書庫の補正が空。 | `folder1246_marked_archives_follow_parent_and_restore_page_copy`<br>`folder1246_conversion_ledger_only_nested_archives_and_foreign_drive_are_distinguished`<br>`folder1246_converted_sidecar_same_basename_is_parked_and_reimport_never_edits_new_archive` |
+| 5 | KeepDriveOnly/OriginsOnly、旧新originの保持を通常移行前後とjournal読直しで確認。本管理は専用移行後のDB・構成・bookmark。章meterとpending read、cache namespace/legacy章。 | `folder1246_shared_drive_always_parks_origins_without_losing_old_rows`<br>`folder1246_origin_protection_survives_journal_reload_before_migration`<br>`folder1246_book_manager_shared_drive_keeps_existing_replacement_rules_and_parks_origins`<br>`folder1246_keep_drive_meter_purge_replays_descendant_archive_scopes_only`<br>`folder1246_converted_meter_purge_includes_cached_namespace_and_legacy_chapters` |
+| 6 | 同一キー、既存、不明、大小文字別名で行内容・行数不変。新§3.5はclean空/clean非空/dirty×存在/不在×File/Folderとparent probe件数、同一キーの入口も検査。 | `folder1246_rows_are_unchanged_for_case_only_existing_unknown_and_case_sensitive_alias`<br>`folder1246_clean_and_dirty_sidecar_owners_obey_scope_without_extra_parent_probes`<br>`folder1246_same_key_does_not_retire_clean_or_dirty_owners`<br>`folder1246_retiring_empty_owner_prevents_overwriting_the_incoming_sidecar` |
+| 7 | A→C/C→A/子/別drive/親case/P→Q後の子、queue/flightとboot/Collection/非重複、待機中終了→journal→再改名、名前交換、保存/本処理/整理後進行。遅延した先行移行と新RARへの後付け編集を統合。 | `folder1246_overlapping_sequences_wait_then_preserve_adjustments_and_origins`<br>`folder1246_waits_for_overlapping_generic_jobs_but_not_boot_retry_or_collections`<br>`folder1246_waiting_exit_preserves_rows_and_reloaded_journal_can_finish_then_rename`<br>`folder1246_swap_names_waits_for_prior_metadata_and_keeps_both_owners`<br>`folder1246_waiting_does_not_stop_fifo_migration_after_book_writer_finishes`<br>`folder1246_waiting_save_and_cleanup_barriers_release_without_a_rename_deadlock`<br>`folder1246_delayed_first_migration_finishes_before_shell_and_later_rar_edit_wins` |
+| 8 | A2/A (2)/A.zipの隣接保護は2。Vol.1と途中markerの表示。 | `folder1246_dotted_names_and_intermediate_markers_are_display_only_decoded` |
+| 9 | 下位RARを退避後、親改名、復元copy。別driveのmarked origin/補正を保持し、印のない新規書庫を除外。 | `folder1246_marked_archives_follow_parent_and_restore_page_copy` |
+| 10 | Tagと★で旧履歴を退避名へ移さない。前面contextでundo/redoし、新A/退避値は不変、無関係な履歴は実際に変化。 | `folder1246_parking_does_not_retarget_undo_and_rename_drops_old_destination_history`<br>`folder1246_rating_undo_redo_cannot_change_new_owner_or_parked_rating` |
+| 11 | 本管理の成功/実FS失敗/loaded-only親控え/case-only。実Parking結果を動画の引き継ぎより先に採用。backup OFFのdirty旧ownerのみも検査。 | `folder1246_book_manager_parks_old_rows_before_source_wins_and_returns_preparation_on_fs_failure`<br>`folder1246_book_manager_loaded_only_parent_backup_is_preparation_material`<br>`folder1246_book_manager_case_only_rename_never_parks_its_own_rows_or_backup`<br>`folder1246_book_result_adopts_preparation_before_video_moves_even_after_fs_failure`<br>`folder1246_loaded_old_child_sidecar_is_retired_even_with_backup_off_and_no_database_rows` |
+| 12 | 注入backendでParking commit前にShellが始まらず、Parking開始後に追加したRARをFS改名後に1回列挙。実backendはshell_file_ops::run_rename_itemのShell実行後に既存collect呼出し1か所であることを静的確認。実Shellはテストで呼ばない。 | `folder1246_shell_waits_for_parking_and_enumerates_new_archives_once_after_fs_rename` |
+| 13 | 通常ページとRAR cacheページで、通常移行/journal再実行の双方が後付け値を残す。 | `folder1246_post_shell_edit_wins_in_normal_and_journal_replay`<br>`folder1246_post_shell_rar_page_edit_wins_even_when_migration_is_loaded_from_journal` |
+| 14 | §1.1345の既存期待は変更なし。構造体リテラルの新field追従のみ。既存のShell assertは直前にpollループがありParkingを待てる。 |  |
+
+既存期待の変更: 524ef3381の直接移行テストはParkingを先に実行し、退避側の所有者と行数を確認する形へ変更。video_watched_to_endは設定メモリが正本なのでDB退避/旧新DB行数の一律assertから除外し、設定メモリ側と既存動画テストで扱う。bookmarkは文字列表示だけでなく件数・ページ・題名をassert。その他の既存期待は変更せず、新fieldのリテラル追従のみ。
+
+追加の採用境界テスト (§10-3・11):
+
+- `folder1246_adoption_discards_old_child_sidecars_and_media_but_keeps_parent_backup` (`src/app/rename_stale_destination/tests.rs`): 旧配下owner、メモリの媒体値、親の控えの採用境界。

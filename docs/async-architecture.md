@@ -3753,3 +3753,9 @@ listener は受信時点で Remote 所有と受信順を `ActivationOpenPath::re
 成功応答の範囲は受け渡しまでで、App の採用完了を待つ channel は作らない。
 ブラウザ拡張側の取得・中断状態は拡張の責務であり、本節の worker で代行しない。
 拡張は別ブランチで実装済み・このブランチには未統合で、ストアは未公開。
+
+## フォルダ改名の古い行の退避 (§1.1246、検証待ち)
+
+[設計](rename-stale-folder-plan.md) の段1・2をファイルと共有する。Folderの確認後、変更先と重なるgeneric_pendingの実行中/待ちjobがあればRenamePhase::WaitingForMigrationで毎フレーム見直す。比較はドライブ・大小文字を省き、元と先の双方の上下を対象にする。Collectionだけの段とboot retryは待たない。RenamePendingは待つ間も元先のパスを保持し、追加の受け付け規則を変えない。既存FIFOの開始条件にrename_pendingを足さないため、待ち合いは作らない。
+
+待ち終わってからメモリと控えの材料を取得する。DB・台帳・控えの読み込みは既存parking worker、本管理では既存の構造操作workerに置く。workerが返した控えはUIだけが改名/保存し、Folderの古い配下の読み込み済み控えは保存前に外す。本管理は実FS失敗でもparking結果を運び、動画等の引き継ぎより先に採用する。journal、再試行、追加の待機threadは増やさない。

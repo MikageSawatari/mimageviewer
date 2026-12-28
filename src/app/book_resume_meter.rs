@@ -35,7 +35,11 @@ impl Delta {
                 })
             }),
             Self::RemoveConvertedRoots(roots) => {
-                rows.retain(|key, _| !roots.contains(key.split("::").next().unwrap_or(key)));
+                rows.retain(|key, _| {
+                    !BookResumeKey::from_storage_key(key).is_ok_and(|key| {
+                        super::rename_stale_destination::resume_cache_root_contains(roots, &key)
+                    })
+                });
             }
             Self::Clear => rows.clear(),
         }
@@ -115,6 +119,11 @@ impl BookResumeMeters {
 
     pub(crate) fn remove_scopes(&mut self, paths: &[PathBuf]) {
         self.update(Delta::RemoveScopes(paths.to_vec(), true, true));
+        self.keys.clear();
+    }
+
+    pub(crate) fn remove_archive_scopes(&mut self, paths: &[PathBuf]) {
+        self.update(Delta::RemoveScopes(paths.to_vec(), true, false));
         self.keys.clear();
     }
 
@@ -561,5 +570,103 @@ mod rename_tests {
         assert_eq!(rows[&legacy], saved);
         assert!(!rows.contains_key(&archive));
         assert_eq!(rows[&sibling], saved);
+    }
+    #[test]
+    fn folder1246_keep_drive_meter_purge_replays_descendant_archive_scopes_only() {
+        let root = Path::new("C:/books/A");
+        let legacy = BookResumeKey::legacy(root).storage_key();
+        let archive = BookResumeKey::archive(&root.join("child/x.zip"), &["Chapter".to_owned()])
+            .unwrap()
+            .storage_key();
+        let sibling =
+            BookResumeKey::archive(Path::new("D:/books/A/child/x.zip"), &["Chapter".to_owned()])
+                .unwrap()
+                .storage_key();
+        let saved = Some(ReadingMeterValue {
+            ordinal: 3,
+            total: 9,
+        });
+        let values = HashMap::from([
+            (legacy.clone(), saved),
+            (
+                archive.clone(),
+                Some(ReadingMeterValue {
+                    ordinal: 5,
+                    total: 9,
+                }),
+            ),
+            (sibling.clone(), saved),
+        ]);
+        let (tx, rx) = mpsc::channel();
+        let mut meters = BookResumeMeters {
+            rows: Some(values.clone()),
+            pending: Some(PendingRead {
+                rx,
+                deltas: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        meters.remove_archive_scopes(&[root.to_path_buf()]);
+        let rows = meters.rows.as_ref().unwrap();
+        assert_eq!(rows[&legacy], saved);
+        assert!(!rows.contains_key(&archive));
+        assert_eq!(rows[&sibling], saved);
+        assert!(
+            tx.send(Ok(crate::book_resume_db::MeterSnapshot { values }))
+                .is_ok()
+        );
+        assert!(meters.poll().unwrap().is_ok());
+        let rows = meters.rows.as_ref().unwrap();
+        assert_eq!(rows[&legacy], saved);
+        assert!(!rows.contains_key(&archive));
+        assert_eq!(rows[&sibling], saved);
+    }
+    #[test]
+    fn folder1246_converted_meter_purge_includes_cached_namespace_and_legacy_chapters() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("archive_cache/aa/hash/book.zip");
+        let legacy = BookResumeKey::legacy(&root).storage_key();
+        let chapter = BookResumeKey::legacy(&root.join("chapter")).storage_key();
+        let archive = BookResumeKey::archive(&root, &["chapter".into()])
+            .unwrap()
+            .storage_key();
+        let mut other = crate::path_key::normalize_keep_drive(&root);
+        if other.as_bytes().get(1) == Some(&b':') {
+            let letter = if other.starts_with('c') { "d" } else { "c" };
+            other.replace_range(..1, letter);
+        } else {
+            other = format!("other-drive/{other}");
+        }
+        let sibling = BookResumeKey::archive(Path::new(&other), &["chapter".into()])
+            .unwrap()
+            .storage_key();
+        let values = HashMap::from([
+            (legacy.clone(), None),
+            (chapter.clone(), None),
+            (archive.clone(), None),
+            (sibling.clone(), None),
+        ]);
+        let (tx, rx) = mpsc::channel();
+        let mut meters = BookResumeMeters {
+            rows: Some(values.clone()),
+            pending: Some(PendingRead {
+                rx,
+                deltas: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        meters.remove_converted_roots(HashSet::from([
+            crate::path_key::normalize(&root),
+            crate::path_key::normalize_keep_drive(&root),
+        ]));
+        for key in [&legacy, &chapter, &archive] {
+            assert!(!meters.rows.as_ref().unwrap().contains_key(key));
+        }
+        assert!(meters.rows.as_ref().unwrap().contains_key(&sibling));
+        tx.send(Ok(crate::book_resume_db::MeterSnapshot { values }))
+            .unwrap();
+        assert!(meters.poll().unwrap().is_ok());
+        assert_eq!(meters.rows.as_ref().unwrap().len(), 1);
+        assert!(meters.rows.as_ref().unwrap().contains_key(&sibling));
     }
 }
