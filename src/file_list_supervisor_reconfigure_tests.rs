@@ -1,4 +1,133 @@
 #[test]
+fn reconfigure_acknowledges_after_current_folder_without_reading_old_pending_children() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    for child in ["one/deep", "two/deep", "three/deep"] {
+        std::fs::create_dir_all(root.join(child)).unwrap();
+    }
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let observed = reads.clone();
+    let (entered, reading) = crossbeam_channel::bounded(1);
+    let (release, resume) = crossbeam_channel::bounded(0);
+    crate::search_walker::set_read_dir_hook(
+        &root,
+        Arc::new(move |path| {
+            observed.lock().unwrap().push(path.to_owned());
+            entered.send(()).unwrap();
+            resume.recv().unwrap();
+        }),
+    );
+    let control = spawn_using(
+        t.path().join("list.db"),
+        config(&root, true),
+        Sink::default(),
+        Arc::new(GlobalIoSemaphore::new(1)),
+        || false,
+        Factory::default(),
+        TestClock::default(),
+        FsWalkerIo,
+    )
+    .unwrap();
+    control.commands.send(Command::Start(vec![])).unwrap();
+    reading.recv_timeout(Duration::from_secs(60)).unwrap();
+    let (reply, applied) = crossbeam_channel::bounded(1);
+    control
+        .commands
+        .send(Command::Reconfigure(Box::new(Reconfiguration {
+            reply,
+            config: config(&root, false),
+            sink: Box::new(Sink::default()),
+            delete_ranges: vec![],
+            clear_walked: vec![],
+            walks: vec![],
+        })))
+        .unwrap();
+    assert!(matches!(
+        applied.try_recv(),
+        Err(crossbeam_channel::TryRecvError::Empty)
+    ));
+    release.send(()).unwrap();
+    applied.recv_timeout(Duration::from_secs(60)).unwrap();
+    control.signal_stop();
+    assert!(control.join_until(Instant::now() + Duration::from_secs(60)));
+    crate::search_walker::clear_read_dir_hook(&root);
+    assert_eq!(
+        reads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| root_key(p))
+            .collect::<Vec<_>>(),
+        vec![root_key(&root)]
+    );
+}
+
+#[test]
+fn reconfigure_precedes_a_large_notification_backlog() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("image.jpg");
+    std::fs::write(&path, b"image").unwrap();
+    let (events_tx, events) = crossbeam_channel::unbounded();
+    let old = Sink::default();
+    let mut runtime = Runtime::new(
+        None::<&FileListDb>,
+        config(&root, false),
+        old.clone(),
+        Factory::default(),
+        TestClock::default(),
+        CountingIo::default(),
+        events_tx.clone(),
+        (
+            Arc::new(GlobalIoSemaphore::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        ),
+    );
+    runtime.command(Command::Start(vec![]));
+    for _ in 0..256 {
+        events_tx
+            .send(DebouncedChange {
+                favorite_id: uuid::Uuid::nil(),
+                path: path.clone(),
+                kind: ChangeKind::Upsert,
+                added_or_renamed: false,
+            })
+            .unwrap();
+    }
+    let (commands, received) = crossbeam_channel::unbounded();
+    let next = Sink::default();
+    let (reply, applied) = crossbeam_channel::bounded(1);
+    commands
+        .send(Command::Reconfigure(Box::new(Reconfiguration {
+            reply,
+            config: config(&root, false),
+            sink: Box::new(next.clone()),
+            delete_ranges: vec![],
+            clear_walked: vec![],
+            walks: vec![],
+        })))
+        .unwrap();
+    runtime.drain_notifications(&received, &events);
+    applied.try_recv().unwrap();
+    assert!(!old.0.lock().unwrap().iter().any(|e| matches!(
+        e,
+        PlaceEvent::Change { .. } | PlaceEvent::FolderChange { .. }
+    )));
+    assert_eq!(
+        next.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlaceEvent::Change { .. }))
+            .count(),
+        64
+    );
+    assert_eq!(events.len(), 192);
+    assert!(runtime.io.reads.borrow().is_empty());
+}
+
+#[test]
 fn reconfigure_database_open_failure_keeps_watch_delivery_and_later_reopens() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");

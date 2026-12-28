@@ -156,6 +156,8 @@ pub(crate) struct Owner {
     empty: Vec<Registration>,
     empty_initial: Vec<(Sender<Event>, crate::metadata_ownership::OwnedRange)>,
     handoffs: Vec<(String, String)>,
+    #[cfg(test)]
+    extension_override: Option<Vec<String>>,
 }
 #[cfg(test)]
 fn link_boundaries() -> &'static Mutex<HashSet<String>> {
@@ -421,6 +423,8 @@ impl Owner {
             empty: vec![],
             empty_initial: vec![],
             handoffs: vec![],
+            #[cfg(test)]
+            extension_override: None,
         };
         let similar = if stores.similar.is_some() {
             config
@@ -687,6 +691,7 @@ impl Owner {
         stores: &Stores,
         group: &HashSet<Uuid>,
         should_stop: impl Fn() -> bool,
+        shutdown: &crossbeam_channel::Receiver<()>,
         on_sent: impl FnOnce(),
     ) -> bool {
         let delta = file_list_places::diff_places(&self.places, &places, false);
@@ -708,6 +713,8 @@ impl Owner {
         }
         let extensions =
             extensions_for_places(&places, crate::indexer_supervisor::fts_scan_extensions);
+        #[cfg(test)]
+        let extensions = self.extension_override.clone().unwrap_or(extensions);
         let similar: Vec<_> = config
             .favorites
             .iter()
@@ -775,10 +782,8 @@ impl Owner {
                     }
                 }
             }
-            let owned = |key: &str| {
-                contains(&entry.place.root, key)
-                    && !entry.place.excluded_roots.iter().any(|e| contains(e, key))
-            };
+            let owned =
+                |key: &str| cleanup_watch(&self.places, key) == Some(entry.place.root.as_str());
             let delete_ranges = delta
                 .delete_ranges
                 .iter()
@@ -864,8 +869,9 @@ impl Owner {
         on_sent();
         let mut reply_failed = send_failed;
         for reply in replies {
-            if reply.recv().is_err() {
-                reply_failed = true;
+            crossbeam_channel::select_biased! {
+                recv(shutdown) -> _ => return false,
+                recv(reply) -> result => { if result.is_err() { reply_failed = true; } }
             }
         }
         if should_stop() {
@@ -1220,12 +1226,21 @@ impl PlaceSink for RoutingSink {
     }
 }
 
-fn in_reused_watch(places: &Places, reused: &[String], key: &str) -> bool {
-    places.watches.iter().any(|w| {
-        reused.contains(&w.root)
-            && contains(&w.root, key)
-            && !w.excluded_roots.iter().any(|e| contains(e, key))
-    })
+fn cleanup_watch<'a>(places: &'a Places, key: &str) -> Option<&'a str> {
+    let place = places
+        .list
+        .iter()
+        .filter(|p| contains(&p.root, key))
+        .max_by_key(|p| p.root.len())?;
+    places
+        .watches
+        .iter()
+        .filter(|w| {
+            contains(&w.root, &place.root)
+                && !w.excluded_roots.iter().any(|e| contains(e, &place.root))
+        })
+        .max_by_key(|w| w.root.len())
+        .map(|w| w.root.as_str())
 }
 
 pub(crate) fn cleanup_removed_stopped(
@@ -1234,12 +1249,13 @@ pub(crate) fn cleanup_removed_stopped(
     stores: &Stores,
 ) -> Result<(), String> {
     let mut delta = file_list_places::diff_places(a, b, false);
-    delta
-        .clear_walked
-        .retain(|root| !in_reused_watch(a, &delta.reuse_watches, root));
-    delta
-        .delete_ranges
-        .retain(|range| !in_reused_watch(a, &delta.reuse_watches, &range.root));
+    delta.clear_walked.retain(|root| {
+        !cleanup_watch(a, root).is_some_and(|watch| delta.reuse_watches.iter().any(|r| r == watch))
+    });
+    delta.delete_ranges.retain(|range| {
+        !cleanup_watch(a, &range.root)
+            .is_some_and(|watch| delta.reuse_watches.iter().any(|r| r == watch))
+    });
     cleanup_delta(delta, stores)
 }
 /// All place writers have joined. Saved settings may have outlived their

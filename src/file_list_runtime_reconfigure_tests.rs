@@ -1,4 +1,192 @@
 // Included inside file_list_runtime::tests.
+fn await_place_mark(db: &FileListDb, root: &Path) -> String {
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(mark) = db.walked(root).unwrap() {
+            return mark;
+        }
+        assert!(Instant::now() < deadline, "place did not finish");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn adding_similar_registration_to_unavailable_retained_watch_reports_unavailability() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos");
+    let inner = root.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    file_list_supervisor::set_watch_failure_for_test(&root, "test unavailable");
+    let mut a = reconfigure_favorite(71, &root);
+    a.auto_index_similar = false;
+    let mut b = reconfigure_favorite(72, &inner);
+    b.auto_index_metadata = false;
+    b.auto_index_similar = false;
+    let mut stores = crate::metadata_reconfiguration::tests::stores(t.path());
+    stores.gate.set_paused(true);
+    let manager = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
+    let notifier = manager.notifier();
+    notifier.hold_worker_for_test();
+    stores.similar = Some(notifier.clone());
+    let old = Configuration::new(&[a.clone(), b.clone()], vec![]);
+    notifier.configure(
+        &old.favorites,
+        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        Some(stores.gate.clone()),
+        vec![],
+    );
+    let (feed, inbox) = crossbeam_channel::unbounded();
+    let router = Router::default();
+    let mut owner = Owner::prepare_group_with_source(
+        &old,
+        HashMap::from([(a.id, feed.clone())]),
+        &stores,
+        false,
+        router.clone(),
+        None,
+        None,
+    )
+    .unwrap();
+    owner.start();
+    await_initial(&inbox);
+    let original = router.workers_for_test()[&root_key(&root)].clone();
+    b.auto_index_similar = true;
+    let next = Configuration::new(&[a.clone(), b.clone()], vec![]);
+    notifier.configure(
+        &next.favorites,
+        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        Some(stores.gate.clone()),
+        vec![],
+    );
+    assert!(owner.reconfigure(
+        &next,
+        plan(&next),
+        HashMap::from([(a.id, feed)]),
+        &stores,
+        &HashSet::from([b.id]),
+        || false,
+        &crossbeam_channel::never(),
+        || {}
+    ));
+    assert!(Arc::ptr_eq(
+        &original,
+        &router.workers_for_test()[&root_key(&root)]
+    ));
+    assert!(!notifier.watch_is_ready_for_test(b.id));
+    let calls = notifier.watch_calls_for_test(b.id);
+    // Native retries may report unavailability again. The added registration
+    // is reserved once and receives unavailable through the real owner path;
+    // the sink-only test separately verifies its one-shot status delivery.
+    assert_eq!(calls.iter().filter(|call| **call == "begin").count(), 1);
+    assert!(calls.iter().any(|call| *call == "unavailable"));
+    assert!(!calls.contains(&"ready"));
+    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+    file_list_supervisor::clear_watch_failure_for_test(&root);
+}
+
+#[test]
+fn owner_extension_change_rebuilds_the_fingerprint_and_walks_once() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos");
+    std::fs::create_dir(&root).unwrap();
+    let mut f = reconfigure_favorite(51, &root);
+    f.auto_index_similar = false;
+    let config = Configuration::new(&[f.clone()], vec![]);
+    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+    let (feed, inbox) = crossbeam_channel::unbounded();
+    let mut owner = Owner::prepare_group_with_source(
+        &config,
+        HashMap::from([(f.id, feed.clone())]),
+        &stores,
+        false,
+        Router::default(),
+        None,
+        None,
+    )
+    .unwrap();
+    owner.start();
+    await_initial(&inbox);
+    let db = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
+    let old_mark = await_place_mark(&db, &root);
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let counted = reads.clone();
+    crate::search_walker::set_read_dir_hook(
+        &root,
+        Arc::new(move |path| counted.lock().unwrap().push(path.to_owned())),
+    );
+    owner.extension_override = Some(vec!["jpg".into(), "added-test-format".into()]);
+    assert!(owner.reconfigure(
+        &config,
+        plan(&config),
+        HashMap::from([(f.id, feed)]),
+        &stores,
+        &HashSet::new(),
+        || false,
+        &crossbeam_channel::never(),
+        || {}
+    ));
+    let new_mark = await_place_mark(&db, &root);
+    assert_ne!(old_mark, new_mark);
+    assert_eq!(*reads.lock().unwrap(), vec![root.clone()]);
+    crate::search_walker::clear_read_dir_hook(&root);
+    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+}
+
+#[test]
+fn cleanup_stays_with_the_old_list_owner_instead_of_an_inner_watch_only_place() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("photos");
+    let inner = root.join("link");
+    let hidden = inner.join("hidden");
+    std::fs::create_dir_all(&hidden).unwrap();
+    let image = hidden.join("image.jpg");
+    std::fs::write(&image, b"image").unwrap();
+    set_link_boundary_for_test(&inner, true);
+    let mut a = reconfigure_favorite(61, &root);
+    a.auto_index_similar = false;
+    let mut b = reconfigure_favorite(62, &inner);
+    b.auto_index_metadata = false;
+    let old = Configuration::new(&[a.clone(), b.clone()], vec![]);
+    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+    let mut owner = Owner::prepare_group_with_source(
+        &old,
+        HashMap::new(),
+        &stores,
+        false,
+        Router::default(),
+        None,
+        None,
+    )
+    .unwrap();
+    owner.start();
+    let db = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
+    await_place_mark(&db, &root);
+    assert!(db.contains_file(&root_key(&image)).unwrap());
+    assert_eq!(
+        cleanup_watch(&owner.places, &root_key(&hidden)),
+        Some(root_key(&root).as_str())
+    );
+    stores.gate.set_paused(true);
+    let next = Configuration::new(&[a, b], vec![hidden]);
+    let planned = plan(&next);
+    cleanup_removed_stopped(&owner.places, &planned, &stores).unwrap();
+    assert!(db.contains_file(&root_key(&image)).unwrap());
+    assert!(owner.reconfigure(
+        &next,
+        planned,
+        HashMap::new(),
+        &stores,
+        &HashSet::new(),
+        || false,
+        &crossbeam_channel::never(),
+        || {}
+    ));
+    assert!(!db.contains_file(&root_key(&image)).unwrap());
+    assert!(db.walked(&root).unwrap().is_none());
+    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+    set_link_boundary_for_test(&inner, false);
+}
+
 fn reconfigure_favorite(id: u128, path: &Path) -> crate::settings::FavoriteEntry {
     crate::settings::FavoriteEntry {
         id: Uuid::from_u128(id),
@@ -175,6 +363,7 @@ fn excluded_registration_moving_under_retained_watch_begins_once_and_receives_ch
         &stores,
         &HashSet::from([b.id]),
         || false,
+        &crossbeam_channel::never(),
         || {}
     ));
     assert_eq!(
@@ -264,6 +453,7 @@ fn retained_watch_keeps_similar_registration_and_only_added_removed_keys_change(
         &stores,
         &HashSet::from([a.id, b.id]),
         || false,
+        &crossbeam_channel::never(),
         || {},
     );
     await_initial(&rx);
@@ -286,6 +476,7 @@ fn retained_watch_keeps_similar_registration_and_only_added_removed_keys_change(
         &stores,
         &HashSet::from([a.id, b.id]),
         || false,
+        &crossbeam_channel::never(),
         || {},
     );
     await_initial(&rx);
@@ -341,6 +532,7 @@ fn unchanged_owner_receives_no_plan_command_or_inbox_event() {
         &stores,
         &HashSet::new(),
         || false,
+        &crossbeam_channel::never(),
         || {},
     );
     assert!(Arc::ptr_eq(
@@ -441,6 +633,7 @@ fn watch_only_to_first_inventory_reserves_migration_before_starting_full() {
         &stores,
         &HashSet::from([f.id]),
         || false,
+        &crossbeam_channel::never(),
         || {},
     );
     let db = FileListDb::open_at(&tmp.path().join("file_list.db")).unwrap();

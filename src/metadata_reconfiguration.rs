@@ -68,6 +68,8 @@ pub(crate) struct View {
 pub(crate) struct Shared {
     pub state: Mutex<View>,
     pub changed: Condvar,
+    shutdown_tx: crossbeam_channel::Sender<()>,
+    shutdown_rx: crossbeam_channel::Receiver<()>,
     #[cfg(test)]
     gate: Mutex<Option<Arc<dyn Fn(&Configuration, &'static str) + Send + Sync>>>,
 }
@@ -115,8 +117,8 @@ impl Runtime {
         #[cfg(test)] gate: Option<Arc<dyn Fn(&Configuration, &'static str) + Send + Sync>>,
     ) -> std::io::Result<Self> {
         let startup_skip_offline_change_scan = initial.skip_offline_change_scan;
-        #[cfg(test)]
         let first_config = initial.clone();
+        let (shutdown_tx, shutdown_rx) = crossbeam_channel::bounded(1);
         let shared = Arc::new(Shared {
             state: Mutex::new(View {
                 controls: HashMap::new(),
@@ -132,6 +134,8 @@ impl Runtime {
                 full_check_dispatched: 0,
             }),
             changed: Condvar::new(),
+            shutdown_tx,
+            shutdown_rx,
             #[cfg(test)]
             gate: Mutex::new(gate),
         });
@@ -141,7 +145,12 @@ impl Runtime {
             .spawn(move || {
                 #[cfg(test)]
                 shared_worker.checkpoint(&first_config, "before_snapshot");
-                run(stores, shared_worker, startup_skip_offline_change_scan)
+                run(
+                    stores,
+                    shared_worker,
+                    startup_skip_offline_change_scan,
+                    first_config,
+                )
             })?;
         Ok(Self {
             shared,
@@ -196,6 +205,7 @@ impl Runtime {
         let deadline = *view
             .shutdown
             .get_or_insert_with(|| Instant::now() + Duration::from_secs(4));
+        let _ = self.shared.shutdown_tx.try_send(());
         for control in view.controls.values() {
             control.signal_stop();
         }
@@ -507,7 +517,12 @@ fn place_binding(
     (binding(&places.watches), binding(&places.list))
 }
 
-fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bool) {
+fn run(
+    stores: Stores,
+    shared: Arc<Shared>,
+    startup_skip_offline_change_scan: bool,
+    initial: Configuration,
+) {
     let mut handles: HashMap<Uuid, SupervisorHandle> = HashMap::new();
     let mut old = Configuration::new(&[], Vec::new());
     let mut startup = true;
@@ -536,8 +551,8 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
             view.favorites = config.favorites.clone();
             config
         };
-        interrupted = Some(next.clone());
         let next_places = crate::file_list_runtime::plan(&next);
+        interrupted = Some((next.clone(), next_places.clone()));
         let initial_configuration = startup;
         shared.checkpoint(&next, "snapshot");
         let migration_needed = startup
@@ -818,8 +833,10 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                     &stores,
                     &group,
                     || shared.state.lock().unwrap().shutdown.is_some(),
+                    &shared.shutdown_rx,
                     || shared.checkpoint(&next, "awaiting_reconfigure"),
                 ) {
+                    shared.checkpoint(&next, "reconfigure_wait_cancelled");
                     break;
                 }
             } else {
@@ -916,9 +933,16 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
     let last_places = places
         .as_ref()
         .map(|owner| owner.places.clone())
-        .unwrap_or_default();
+        .or_else(|| interrupted.as_ref().map(|(_, places)| places.clone()))
+        .unwrap_or_else(|| crate::file_list_runtime::plan(&initial));
     let joined = places.is_none_or(|owner| owner.join_until(deadline));
-    let unapplied = shared.state.lock().unwrap().pending.take().or(interrupted);
+    let unapplied = shared
+        .state
+        .lock()
+        .unwrap()
+        .pending
+        .take()
+        .or_else(|| interrupted.map(|(config, _)| config));
     if !joined {
         crate::logger::log("file list shutdown timed out; unapplied marks left for next startup");
     } else if let Some(config) = unapplied {
@@ -2388,6 +2412,7 @@ pub(crate) mod tests {
     include!("metadata_reconfiguration_list_tests.rs");
     include!("file_list_reconfiguration_tests.rs");
     include!("file_list_reconfiguration_fix_tests.rs");
+    include!("file_list_reconfiguration_extra_tests.rs");
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
