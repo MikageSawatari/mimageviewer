@@ -3577,6 +3577,7 @@ impl App {
             Some(super::OpenPathKind::File),
         ) {
             Ok(child) => {
+                transition.restore_intent.clear_origin_page();
                 if let SmartFolderTransitionTarget::Child { source, .. } = &mut transition.target {
                     *source = load_source;
                 }
@@ -12444,6 +12445,44 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn origin1345_smart_saved_pdf_removes_only_original_page_selection() {
+        for recorded in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (epub, owner) = stage_smart_epub_conversion(&mut app);
+            let pdf = epub.with_extension("pdf");
+            let cursor = crate::settings::ListCursorHint {
+                name: "previous.jpg".into(),
+                rows_above: Some(2),
+            };
+            let target = crate::settings::StartupListTarget::PhysicalList {
+                logical_path: epub.clone(),
+                zip_prefix: None,
+            };
+            app.smart_folder_transition.as_mut().unwrap().restore_intent =
+                super::StartupListIntent::RestoreList {
+                    target: target.clone(),
+                    cursor: Some(cursor.clone()),
+                    origin_page: recorded.then(|| super::startup_list_restore::OriginPageTarget {
+                        request_id: 1345,
+                        origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                            document: epub.clone(),
+                            page: 8,
+                        },
+                    }),
+                };
+            assert!(app.supply_smart_saved_epub_pdf(&epub, &pdf, &owner));
+            assert_eq!(
+                app.smart_folder_transition.as_ref().unwrap().restore_intent,
+                super::StartupListIntent::RestoreList {
+                    target,
+                    cursor: Some(cursor),
+                    origin_page: None
+                }
+            );
+        }
     }
 
     #[test]

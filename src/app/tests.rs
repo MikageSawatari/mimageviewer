@@ -1,3 +1,4 @@
+mod origin1345_dialog;
 mod pdf_password_1230_tests;
 mod pdf_password_1244_open_tests;
 mod pdf_password_1244_tests;

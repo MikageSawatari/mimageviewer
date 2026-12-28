@@ -370,6 +370,21 @@ pub(super) fn cases() -> Vec<Case> {
         "カスタマイズした内容は失われます。",
         |app, _| app.show_toolbar_reset_confirm = true,
     ));
+    out.push(case(
+        "origin1345_missing",
+        "origin_missing",
+        || egui::Id::unique("origin_missing"),
+        "登録した元の項目が見つかりませんでした。名前の変更・移動・削除をした可能性があります。",
+        |app, _| {
+            use crate::ui_dialogs::origin_missing::*;
+            app.origin_missing_prompt = Some(Box::new(OriginMissingPrompt {
+                kind: OriginMissingKind::Collection,
+                path: "C:/missing/original.jpg".into(),
+                page: None,
+                parent_exists: false,
+            }));
+        },
+    ));
     // quick_folder_missing.rs:32: captures owner only; no folder switch dispatched.
     out.push(case(
         "quick_folder_missing",
@@ -997,6 +1012,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     ("context_shortcuts_help", &["context_shortcuts_help"]),
     ("toolbar_reset_confirm", &["toolbar_reset_confirm"]),
     ("quick_folder_missing", &["quick_folder_missing"]),
+    ("origin_missing", &["origin1345_missing"]),
     (
         "cache_manager",
         &["cache_manager", "cache_manager_delete_confirm"],
@@ -1510,4 +1526,9 @@ fn previous_run_case() -> Case {
 #[test]
 fn dialog_stability_previous_run_notice() {
     super::run("previous_run_notice");
+}
+
+#[test]
+fn dialog_stability_origin1345_missing() {
+    super::run("origin1345_missing");
 }

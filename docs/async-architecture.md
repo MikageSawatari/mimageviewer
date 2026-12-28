@@ -3784,3 +3784,14 @@ listener は受信時点で Remote 所有と受信順を `ActivationOpenPath::re
 [設計](rename-stale-folder-plan.md) の段1・2をファイルと共有する。Folderの確認後、変更先と重なるgeneric_pendingの実行中/待ちjobがあればRenamePhase::WaitingForMigrationで毎フレーム見直す。比較はドライブ・大小文字を省き、元と先の双方の上下を対象にする。Collectionだけの段とboot retryは待たない。RenamePendingは待つ間も元先のパスを保持し、追加の受け付け規則を変えない。既存FIFOの開始条件にrename_pendingを足さないため、待ち合いは作らない。
 
 待ち終わってからメモリと控えの材料を取得する。DB・台帳・控えの読み込みは既存parking worker、本管理では既存の構造操作workerに置く。workerが返した控えはUIだけが改名/保存し、Folderの古い配下の読み込み済み控えは保存前に外す。本管理は実FS失敗でもparking結果を運び、動画等の引き継ぎより先に採用する。journal、再試行、追加の待機threadは増やさない。
+
+## 本のページの元の場所への移動 (§1.1345)
+
+既存 `DriveJumpPending` に本のページからの要求を載せる。受付時に履歴の出発点を捕捉し、worker が
+`book_page_origin.db` の1行と元のファイル・書庫・親フォルダの有無を読む。UI はファイル・DB を読まず、
+既存の一覧操作・本の構造操作の停止と置換・取消の境界を共用する。
+コレクションでは既存 `JumpToPhysicalFolder` の worker が走査前に元の有無を調べる。
+不在の採用にも既存の origin の現行性を確認し、共通のダイアログへパスだけを渡す。
+まれな失敗はログと案内のみ。再試行や回復の仕組みは追加しない。
+書庫・文書の選択は `RestoreList` の一時的な要求に含め、本の構成・PDF の確定を待って一度だけ終える。
+詳細と未実施の検証は [設計書 §11](book-page-origin-plan.md#11-段階-23-の実装の記録)。

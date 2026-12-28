@@ -1726,6 +1726,7 @@ impl crate::app::App {
             .collect();
         let associated_apps = self.context_menu_associated_apps(&target.item);
         let view = ContextMenuViewFlags {
+            compiled_book: self.context_menu_is_compiled_book(),
             in_search,
             search: self.items_are_global_search_view
                 || self.global_search.drill.is_some()
@@ -2526,7 +2527,16 @@ impl crate::app::App {
                 }
                 None
             }
-            MenuCommand::JumpToFolder => self.dispatch_context_jump_request(target, false),
+            MenuCommand::JumpToFolder => {
+                if self.book_origin_jump_target(target) {
+                    let page = target.item.drag_source_path()?.to_path_buf();
+                    self.context_menu_idx = None;
+                    self.request_book_page_origin_jump(ctx, page)
+                        .map(ContextMenuAction::ScriptNavigation)
+                } else {
+                    self.dispatch_context_jump_request(target, false)
+                }
+            }
             MenuCommand::JumpToBookFolder => self.dispatch_context_jump_request(target, true),
             MenuCommand::OpenContainerAsPage => {
                 target
@@ -2716,6 +2726,24 @@ impl crate::app::App {
                 None
             }
         }
+    }
+
+    pub(super) fn context_menu_is_compiled_book(&self) -> bool {
+        !self.context_menu_is_search_context()
+            && matches!(
+                &self.projection_recipe,
+                crate::app::book_materialization::ProjectionRecipe::Book(
+                    crate::app::book_materialization::BookScope::CompiledFolder(_)
+                )
+            )
+    }
+
+    fn book_origin_jump_target(&self, target: &NativeGridContextMenuTarget) -> bool {
+        target.surface == ContextMenuSurface::Grid
+            && !target.has_checked
+            && !target.is_folder_context
+            && self.context_menu_is_compiled_book()
+            && matches!(target.item, GridItem::Image(_) | GridItem::Video(_))
     }
 
     fn dispatch_context_jump_request(
@@ -6195,6 +6223,42 @@ mod delete_confirm_tests {
         let mut labels = Vec::new();
         visit(nodes, &mut labels);
         labels
+    }
+
+    #[test]
+    fn origin1345_book_origin_menu_and_assigned_action_share_deferred_admission() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        for assigned in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let folder = app.tmp.path().join("compiled-book");
+            let page = folder.join("00001.png");
+            app.current_folder = Some(folder.clone());
+            app.items = vec![GridItem::Image(page.clone())];
+            app.selected = Some(0);
+            app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(folder));
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            let navigation = if assigned {
+                app.run_d2_grid_key_action(&ctx, crate::keymap::KeyAction::GridJumpToFolder)
+                    .unwrap()
+            } else {
+                let target = target(&app, GridItem::Image(page), ContextMenuSurface::Grid);
+                match app.dispatch_native_grid_context_command(
+                    &ctx,
+                    MenuCommand::JumpToFolder,
+                    &target,
+                ) {
+                    Some(ContextMenuAction::ScriptNavigation(navigation)) => Some(navigation),
+                    other => panic!("unexpected book origin action: {other:?}"),
+                }
+            };
+            assert!(matches!(
+                navigation,
+                Some(crate::ui_main::AddressBarNav::DriveJump(_))
+            ));
+            assert!(!app.drive_jump_pending());
+            ctx.end_pass().drop_without_applying_deltas();
+        }
     }
 
     #[test]

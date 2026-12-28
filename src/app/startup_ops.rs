@@ -3462,7 +3462,11 @@ fn resolve_default_startup_target(
                             )
                         };
                     DefaultStartupTarget::Folder {
-                        intent: StartupListIntent::RestoreList { target, cursor },
+                        intent: StartupListIntent::RestoreList {
+                            origin_page: None,
+                            target,
+                            cursor,
+                        },
                         cursor: None,
                     }
                 } else {

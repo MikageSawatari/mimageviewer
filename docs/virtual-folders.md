@@ -1783,3 +1783,13 @@ materialization経路を使い、ZIP/PDF本体の親を「先頭の画像のフ�
 [設計](rename-stale-folder-plan.md) のとおり、前のフォルダのZIP/PDFページと通常の子項目をShell前に同じ範囲で退避する。RAR等のページは別のcache rootなので、edit_originのdrive付きfile_keyとconverted_archivesのsrc_path_keyから組を作り、後者はsrc_pathのdriveも確認する。フォルダ自身が以前書庫だった時の1組も含める。cache側の控えでbasenameが変わらない場合は、控えの中だけでbasenameへ退避印を付ける。
 
 後で親を改名する際は、ディスクに無い退避済み書庫だけをkind=convertibleと途中/末尾の退避印で選び、予測cache rootの組を補う。別driveの台帳と新たに開かれた印のない書庫は補わない。復元の候補/コピー元は退避キーのまま、確認画面だけ途中のフォルダ名の印も読み替える。
+
+### 本のページから元の書庫・文書へ移動 (§1.1345)
+
+記録は変換キャッシュでなく元の書庫のパスと内部名、文書のパスとページ番号を持つ。
+移動は既存の変換確認・パスワード入力に従う。選ぶページは `StartupListIntent::RestoreList` の
+一時的な値で運び、`StartupListRestore` の保存形式は変えない。
+ZIP 系は絞り込み前の木で完全一致を優先し、無ければ大文字小文字を無視した一意の一致だけを使う。
+見つけた階層を `restore_prefix` で開く。書庫自体が無ければ移動せず、開いたがページが無い場合は
+書庫の一覧を残して共通ダイアログでパスと内部名を見せる。
+詳細は [元の場所の設計 §4](book-page-origin-plan.md#4-移動の操作)。検証状況は同 §11。
