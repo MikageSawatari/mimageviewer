@@ -15,6 +15,10 @@ pub(crate) fn coverage_search(manager: &CoverageManager, ids: &[Uuid]) -> Vec<St
     paths.sort();
     paths
 }
+/// Search returns the stored display spelling, not the normalized key.
+pub(crate) fn display_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
 fn coverage_fixture(data: &std::path::Path, fs: &[FavoriteEntry]) {
     crate::indexer_manager::tests::released_list_fixture(data, fs, None, false);
 }
@@ -76,7 +80,7 @@ fn coverage_nested_complete_markers_skip_every_folder_and_preserve_search_paths(
     assert!(reads.take().is_empty());
     let mut expected = fs
         .iter()
-        .map(|f| root_key(&f.path.join("a.png")))
+        .map(|f| display_path(&f.path.join("a.png")))
         .collect::<Vec<_>>();
     expected.sort();
     assert_eq!(
@@ -163,7 +167,7 @@ fn coverage_unchanged_sidecar_skips_ingest_and_remains_legacy_sql_readable() {
     assert_eq!(manager.all_stats()[0].stats.ingested_ok, 0);
     assert_eq!(
         coverage_search(&manager, &[f.id]),
-        vec![root_key(&root.join("a.png"))]
+        vec![display_path(&root.join("a.png"))]
     );
     let conn = rusqlite::Connection::open_with_flags(
         t.path().join("fts_meta.db"),
@@ -235,7 +239,7 @@ fn coverage_corrupt_inventory_recovers_without_rebuilding_released_search() {
     assert_eq!(manager.all_stats()[0].stats.ingested_ok, 0);
     assert_eq!(
         coverage_search(&manager, &[f.id]),
-        vec![root_key(&root.join("a.png"))]
+        vec![display_path(&root.join("a.png"))]
     );
     assert!(!manager.clone_fts_meta().tantivy_rebuild_pending().unwrap());
     assert!(

@@ -204,7 +204,9 @@ fn list_manager_released_startup_skip_and_default_preserve_docs_without_reingest
         );
         assert_eq!(
             coverage_search_released(&manager),
-            vec![crate::search_index_db::normalize_path(&root.join("a.png"))]
+            vec![crate::metadata_reconfiguration::tests::display_path(
+                &root.join("a.png")
+            )]
         );
         let list =
             crate::file_list_db::FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
