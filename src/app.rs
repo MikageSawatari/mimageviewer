@@ -713,9 +713,7 @@ pub(crate) use gamepad_input::{
 };
 #[cfg(test)]
 use grid_scroll::GridAspectLayout;
-pub(crate) use grid_scroll::{
-    GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState, ResolvedGridScroll,
-};
+pub(crate) use grid_scroll::{GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState};
 pub(crate) use quick_folder_missing::QuickFolderMissingPrompt;
 mod container_type_icon_fixture;
 mod folder_background_fixture;
