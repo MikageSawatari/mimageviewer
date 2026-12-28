@@ -23742,6 +23742,8 @@ mod native_video_key_observation_tests {
             A::Unavailable(R::KeyframesTooSparse)
         );
 
+        // The fixture owns the shared data-dir lock, so release the first one before the next.
+        drop(app);
         let (mut app, _) = sparse_1291_fixture(Thumbnails, SeekStripSpan::Window, Axis::Resolving);
         assert!(app.set_video_seek_strip_runtime_mode(0, Waveform));
         let VideoSeekStripRuntime::Open(session) = &app.video_seek_strip_runtime else {
