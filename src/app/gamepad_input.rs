@@ -6398,15 +6398,7 @@ impl App {
             .as_ref()
             .map(|p| p.colorize.clone())
             .unwrap_or_default();
-        let post_filter = if actual_post_filter == PostFilter::None && colorize.is_enabled() {
-            match colorize.palette {
-                crate::colorize::ColorizePalette::Legacy4Color => PostFilter::PseudoColor4,
-                crate::colorize::ColorizePalette::LegacySkin => PostFilter::PseudoColorSkin,
-                crate::colorize::ColorizePalette::Custom => actual_post_filter,
-            }
-        } else {
-            actual_post_filter
-        };
+        let post_filter = Self::picker_shown_post_filter(actual_post_filter, &colorize);
         let upscale_model_key = params.and_then(|p| p.upscale_model);
         let video_volume = self.settings.video_volume;
         let video_playback_speed = self.video_playback_speed;
@@ -6477,6 +6469,63 @@ impl App {
             video_volume,
             video_playback_speed,
             video_continuous_mode,
+        }
+    }
+
+    fn picker_shown_post_filter(
+        actual: PostFilter,
+        colorize: &crate::colorize::ColorizeParams,
+    ) -> PostFilter {
+        if actual != PostFilter::None || !colorize.is_enabled() {
+            return actual;
+        }
+        match colorize.palette {
+            crate::colorize::ColorizePalette::Legacy4Color => PostFilter::PseudoColor4,
+            crate::colorize::ColorizePalette::LegacySkin => PostFilter::PseudoColorSkin,
+            crate::colorize::ColorizePalette::Custom => actual,
+        }
+    }
+
+    /// The rows whose starting value comes from the page's saved edits (§1.1367).
+    fn admit_picker_adjustment_row(&mut self, row: RingPickerRowId) -> bool {
+        if !matches!(
+            row,
+            RingPickerRowId::PostFilter | RingPickerRowId::UpscaleModel
+        ) {
+            return true;
+        }
+        let Some(owner) = self.ring_picker.as_ref().map(|picker| picker.owner) else {
+            return true;
+        };
+        // A closed owner is handled by the existing preview and commit checks.
+        self.with_owner_viewer_context(owner, |app| app.admit_saved_page_edits())
+            .unwrap_or(true)
+    }
+
+    /// The picker can open before the page's saved edits arrive. Rows the user has not
+    /// changed take the values that were just accepted.
+    pub(crate) fn refresh_open_picker_adjustment_values(&mut self) {
+        let Some(fs_idx) = self.ring_picker.as_ref().and_then(|picker| {
+            (picker.context == RingShortcutContext::ImageFullscreen
+                && picker.owner == self.projected_viewer_context_id())
+            .then(|| self.picker_owner_fullscreen_idx(picker))
+            .flatten()
+        }) else {
+            return;
+        };
+        let params = self.effective_params(fs_idx).clone();
+        let Some(picker) = self.ring_picker.as_mut() else {
+            return;
+        };
+        if !picker.dirty_rows.contains(&RingPickerRowId::PostFilter) {
+            picker.post_filter =
+                Self::picker_shown_post_filter(params.post_filter, &params.colorize);
+            picker.original.post_filter = params.post_filter;
+            picker.original.colorize = params.colorize;
+        }
+        if !picker.dirty_rows.contains(&RingPickerRowId::UpscaleModel) {
+            picker.upscale_model_key = params.upscale_model.clone();
+            picker.original.upscale_model_key = params.upscale_model;
         }
     }
 
@@ -7322,6 +7371,9 @@ impl App {
         {
             return;
         }
+        if !self.admit_picker_adjustment_row(row) {
+            return;
+        }
         let ai_mode = self.settings.ai_feature_mode;
         let sort_capabilities = self.listing_sort_capabilities();
         let Some(picker) = self.ring_picker.as_mut() else {
@@ -7849,6 +7901,9 @@ impl App {
     }
 
     fn set_ring_picker_post_filter_selection(&mut self, ctx: &egui::Context, filter: PostFilter) {
+        if !self.admit_picker_adjustment_row(RingPickerRowId::PostFilter) {
+            return;
+        }
         let mut changed = false;
         if let Some(picker) = self.ring_picker.as_mut() {
             if picker.post_filter != filter {
@@ -7889,6 +7944,9 @@ impl App {
                 .as_ref()
                 .is_some_and(|picker| !self.picker_item_rating_input_allowed(picker.context))
         {
+            return;
+        }
+        if !self.admit_picker_adjustment_row(row) {
             return;
         }
         let ai_mode = self.settings.ai_feature_mode;
@@ -9155,6 +9213,9 @@ impl App {
     }
 
     fn preview_picker_post_filter(&mut self, fs_idx: usize, picker: &mut RingPickerState) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         use crate::ring_shortcut::{
             RingPickerPostFilterLayer as Layer, RingPickerPostFilterPreviewBase,
         };
@@ -9268,6 +9329,9 @@ impl App {
         next: PostFilter,
         original_colorize: &crate::colorize::ColorizeParams,
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let scope = self.resolve_adjust_scope(fs_idx);
         let old_params = self.effective_params(fs_idx).clone();
         let params = Self::picker_post_filter_params(old_params.clone(), next, original_colorize);
@@ -9287,6 +9351,9 @@ impl App {
     }
 
     fn apply_picker_upscale_model(&mut self, fs_idx: usize, next: Option<String>) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let guidance = self.upscale_model_selection_guidance(
             crate::ai::upscale_selection::UpscaleRequest::from_saved(next.as_deref()),
         );

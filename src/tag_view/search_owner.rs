@@ -34,6 +34,7 @@ impl TagViewSearchOwner {
         kind_filter: TagViewKindFilter,
         settings: crate::settings::Settings,
         context: Option<Arc<crate::auto_tags::AutoTagReadContext>>,
+        page_edit_availability: crate::app::page_edit_snapshot::PageEditAvailability,
     ) -> Result<TagViewPending, String> {
         self.observe_crash();
         if matches!(self.current, Current::None) {
@@ -43,9 +44,14 @@ impl TagViewSearchOwner {
             };
         }
         let submitted = match &self.current {
-            Current::Running { service } => {
-                service.submit(data_dir, query, kind_filter, settings, context)
-            }
+            Current::Running { service } => service.submit(
+                data_dir,
+                query,
+                kind_filter,
+                settings,
+                context,
+                page_edit_availability,
+            ),
             Current::Failed(error) => Err(error.clone()),
             Current::None => unreachable!("search service was initialized"),
         };
@@ -196,6 +202,7 @@ mod tests {
                 TagViewKindFilter::All,
                 Default::default(),
                 None,
+                Default::default(),
             )
             .unwrap();
         assert!(matches!(

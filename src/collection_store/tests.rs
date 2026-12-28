@@ -611,6 +611,35 @@ fn v1_migration_preserves_every_collection_entry_and_revision_and_backs_up_origi
 }
 
 #[test]
+fn first_mutation_keeps_ten_collection_backup_generations() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("collection.db");
+    let created = {
+        let mut db = CollectionStoreDb::open_at(&path).unwrap();
+        db.create_collection("Original").unwrap()
+    };
+    for n in 1..=10 {
+        std::fs::write(
+            temp.path().join(format!("collection.db.bak{n}")),
+            format!("generation {n}"),
+        )
+        .unwrap();
+    }
+    let mut db = CollectionStoreDb::open_at(&path).unwrap();
+    db.rename_collection(created.collection_id(), created.revision(), "Renamed")
+        .unwrap();
+    let backup = CollectionStoreDb::open_at(&temp.path().join("collection.db.bak1")).unwrap();
+    assert_eq!(backup.catalog().unwrap().definitions[0].name, "Original");
+    for n in 2..=10 {
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join(format!("collection.db.bak{n}"))).unwrap(),
+            format!("generation {}", n - 1)
+        );
+    }
+    assert!(!temp.path().join("collection.db.bak11").exists());
+}
+
+#[test]
 fn new_database_and_read_only_reopen_do_not_rotate_but_first_v2_mutation_includes_committed_wal() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("collection.db");

@@ -892,7 +892,7 @@ fn section1032_tag_edit_retires_queued_result_and_preserves_displayed_count() {
         app.tag_view.result_count, count,
         "sending retains the displayed count"
     );
-    tx.send(Ok(empty_tag_quiet_result(&app))).unwrap();
+    assert!(tx.send(Ok(empty_tag_quiet_result(&app))).is_ok());
     tag_bar_frame(&mut app, &ctx, vec![egui::Event::Text("c".into())]);
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert!(app.tag_view_pending.is_none());

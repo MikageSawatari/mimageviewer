@@ -33,6 +33,13 @@ pub(crate) struct AdjustmentStoreChanges {
     pub(crate) changes: Vec<AdjustmentChange>,
 }
 
+/// Page values the user cannot see yet are not reverted. Standards are always loaded.
+fn entry_changes_page_params(entry: Option<&UndoEntry>) -> bool {
+    matches!(entry, Some(UndoEntry::Adjustment { changes, .. }) if changes.iter().any(|change| {
+        matches!(change.scope, AdjustUndoScope::PageKey(_) | AdjustUndoScope::Page(_))
+    }))
+}
+
 pub(crate) trait AdjustCaptureResult {
     fn take_store_changes(&mut self) -> AdjustmentStoreChanges;
     fn record_capture_perf(&self, _started: std::time::Instant) {}
@@ -232,6 +239,9 @@ impl App {
     /// Ctrl+Z ハンドラ。スタック先頭を取り出し、`before` 状態を再適用してから
     /// Redo スタックへ移す。スタックが空なら no-op。
     pub(crate) fn apply_meta_undo(&mut self) {
+        if entry_changes_page_params(self.meta_undo.peek_undo()) && !self.admit_saved_page_edits() {
+            return;
+        }
         if self.meta_history_path_migration_busy(true, false) {
             return;
         }
@@ -317,6 +327,9 @@ impl App {
     /// Ctrl+Y / Ctrl+Shift+Z ハンドラ。Redo スタック先頭を取り出し、`after` 状態を
     /// 再適用してから Undo スタックへ戻す。
     pub(crate) fn apply_meta_redo(&mut self) {
+        if entry_changes_page_params(self.meta_undo.peek_redo()) && !self.admit_saved_page_edits() {
+            return;
+        }
         if self.meta_history_path_migration_busy(false, true) {
             return;
         }

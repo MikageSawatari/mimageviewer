@@ -10760,3 +10760,10 @@ keydown (Alt+F4)・`WM_SYSCHAR` (Alt+Space)・IME・他の key-up・HUD は今�
 実機確認は未実施 (サブ PC2 で、本体の中 Alt 3 回・F10 3 回が 0/3 になることで推定を確かめる)。
 自動試験 (サブ PC、2026-12-28): 直した版 (`6de3558dc`) は関連 99 件すべて成功。直しを外した版は、離した時の 2 件が `SC_KEYMENU` の送信で失敗し、Alt+F4・ほかの Alt の組の 2 件は成功した。
 確かめ残し: 外した版の 2 件は最初の `VK_MENU` で止まる。F10 と左右の Alt が、直しを外すと失敗することは試験では確かめていない。F10 の直す前の証拠は、上の v6.7.0 の実機の 3/3。
+
+### 2026-12-29: §1.1321 の編集の配布と行の入れ替えを viewer_context_audit に登録
+
+統合の枝 (`c01fa79e7`) で `viewer_context_audit` が 4 件の違反を出した。どれも §1.1321 (`a740a91e9`・`9e9f7153b`) で入ったもので、この監査を同枝の検証に入れていなかった。
+A2b の `take_unchanged_row_page_edits` は、唯一の呼び出し元 `replace_item_rows` が、同じ context の行ごとの編集を取り出し、行を入れ替え、同じ context へ戻す。1 回の同期呼び出しの中で終わり、別の context・窓・worker は持たない。
+A4 の `publish_accepted_local_page_edits` は crate 直下の `edit_bundle_app` が呼ぶため `pub(crate)` が要り、狭められない。`publish_accepted_crop_page_edits` も同じ。どちらも registry の中で、受け付けた 1 つの値を各 context 自身の行へ `page_key` で反映するだけで、所有は移らない。
+製品のコードは変えず、許可の一覧と理由だけを更新した。設計担当 ClaudeCode の判断で、独立レビューは受けていない。
