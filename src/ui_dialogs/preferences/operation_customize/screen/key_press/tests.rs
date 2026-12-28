@@ -127,9 +127,19 @@ fn egui_mods(m: [bool; 3]) -> egui::Modifiers {
 fn events(presses: &[Press]) -> Vec<egui::Event> {
     presses
         .iter()
-        .map(|p| match &p.kind {
-            Kind::Modifier(_) => egui::Event::ModifiersChanged(egui_mods(p.modifiers)),
-            Kind::Key(key) => egui::Event::Key {
+        .flat_map(|p| match &p.kind {
+            Kind::Modifier(kind) => {
+                let key = match kind {
+                    ModKind::Ctrl | ModKind::RightCtrl => egui::Key::ControlLeft,
+                    ModKind::Shift | ModKind::RightShift => egui::Key::ShiftLeft,
+                    ModKind::Alt | ModKind::RightAlt => egui::Key::AltLeft,
+                };
+                vec![
+                    sided_key_event(key, p.modifiers, true, false),
+                    egui::Event::ModifiersChanged(egui_mods(p.modifiers)),
+                ]
+            }
+            Kind::Key(key) => vec![egui::Event::Key {
                 key: key
                     .as_ref()
                     .ok()
@@ -139,7 +149,7 @@ fn events(presses: &[Press]) -> Vec<egui::Event> {
                 pressed: true,
                 repeat: false,
                 modifiers: egui_mods(p.modifiers),
-            },
+            }],
         })
         .collect()
 }
@@ -365,4 +375,284 @@ fn operation_screen_recheck_native_modifier_sides_follow_message_fields_and_altg
         decide(&presses, false, true, KeyAction::GridMinimizeWindow),
         Decision::Select("Ctrl+Alt".into(), [true, false, true])
     );
+}
+
+fn sided_key_event(
+    key: egui::Key,
+    modifiers: [bool; 3],
+    pressed: bool,
+    repeat: bool,
+) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat,
+        modifiers: egui_mods(modifiers),
+    }
+}
+
+fn native_edge(
+    virtual_key: u32,
+    scan_code: u16,
+    extended: bool,
+    modifiers: [bool; 3],
+    pressed: bool,
+    repeat: bool,
+) -> crate::key_input::KeyEdge {
+    crate::key_input::KeyEdge {
+        operation_id: crate::key_input::KeyOperationId::unassigned(),
+        source_hwnd: 1,
+        source_viewport: egui::ViewportId::ROOT,
+        virtual_key,
+        scan_code,
+        extended,
+        pressed,
+        repeat,
+        ctrl: modifiers[0],
+        shift: modifiers[1],
+        alt: modifiers[2],
+    }
+}
+
+fn capture_frame(
+    ctx: &egui::Context,
+    k: &mut KeyPick,
+    events: Vec<egui::Event>,
+    native: Option<Vec<crate::key_input::KeyEdge>>,
+) -> windows::Command {
+    if let Some(edges) = native {
+        crate::key_input::set_test_frame_for_viewport(ctx.viewport_id(), edges);
+    } else {
+        crate::key_input::clear_test_frame();
+    }
+    let mut command = windows::Command::None;
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+        |ui| command = capture(ui.ctx(), k),
+    );
+    output.textures_delta.clear();
+    crate::key_input::clear_test_frame();
+    command
+}
+
+fn check_sided_modifier_capture(native: bool) {
+    let _guard = crate::key_input::lock_test_input();
+    // Common VKs plus scan/extended bits match actual Windows deliveries.
+    for (key, kind, vk, scan, extended, mods, generic) in [
+        (
+            egui::Key::ControlLeft,
+            ModKind::Ctrl,
+            0x11,
+            0x1D,
+            false,
+            [true, false, false],
+            "Ctrl",
+        ),
+        (
+            egui::Key::ControlRight,
+            ModKind::RightCtrl,
+            0x11,
+            0x1D,
+            true,
+            [true, false, false],
+            "Ctrl",
+        ),
+        (
+            egui::Key::ShiftLeft,
+            ModKind::Shift,
+            0x10,
+            0x2A,
+            false,
+            [false, true, false],
+            "Shift",
+        ),
+        (
+            egui::Key::ShiftRight,
+            ModKind::RightShift,
+            0x10,
+            0x36,
+            false,
+            [false, true, false],
+            "Shift",
+        ),
+        (
+            egui::Key::AltLeft,
+            ModKind::Alt,
+            0x12,
+            0x38,
+            false,
+            [false, false, true],
+            "Alt",
+        ),
+        (
+            egui::Key::AltRight,
+            ModKind::RightAlt,
+            0x12,
+            0x38,
+            true,
+            [false, false, true],
+            "Alt",
+        ),
+    ] {
+        for (purpose, action, accepts_modifier) in [
+            (KeyPurpose::Inspect, KeyAction::GridMinimizeWindow, true),
+            (KeyPurpose::Assign, KeyAction::FsNavigatorHold, true),
+            (KeyPurpose::Assign, KeyAction::GridMinimizeWindow, false),
+        ] {
+            for initial in ["", "F13"] {
+                let ctx = egui::Context::default();
+                let mut k = KeyPick::new(action);
+                k.purpose = purpose;
+                k.select(initial.into());
+                let edge = native_edge(vk, scan, extended, mods, true, false);
+                let command = capture_frame(
+                    &ctx,
+                    &mut k,
+                    vec![
+                        sided_key_event(key, mods, true, false),
+                        egui::Event::ModifiersChanged(egui_mods(mods)),
+                    ],
+                    native.then(|| vec![edge]),
+                );
+                let expected = if accepts_modifier {
+                    if native {
+                        kind.settings_name()
+                    } else {
+                        generic
+                    }
+                } else {
+                    initial
+                };
+                assert!(matches!(command, windows::Command::None));
+                assert!(
+                    matches!(k.value, KeyValue::Chosen(_)),
+                    "{key:?} {action:?}: {}",
+                    k.display()
+                );
+                assert_eq!(
+                    k.key_text(),
+                    expected,
+                    "{key:?} {action:?}, native={native}"
+                );
+
+                // The real Context marks this second down as repeat, just as egui-winit does.
+                for released in [false, true] {
+                    let current_mods = if released { [false; 3] } else { mods };
+                    let command = capture_frame(
+                        &ctx,
+                        &mut k,
+                        vec![
+                            sided_key_event(key, current_mods, !released, !released),
+                            egui::Event::ModifiersChanged(egui_mods(current_mods)),
+                        ],
+                        native.then(|| {
+                            vec![native_edge(
+                                vk,
+                                scan,
+                                extended,
+                                current_mods,
+                                !released,
+                                !released,
+                            )]
+                        }),
+                    );
+                    assert!(matches!(command, windows::Command::None));
+                    assert!(matches!(k.value, KeyValue::Chosen(_)));
+                    assert_eq!(
+                        k.key_text(),
+                        expected,
+                        "release={released}, {key:?} {action:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn operation_screen_modifier_key_events_capture_egui_only_without_rejection() {
+    check_sided_modifier_capture(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn operation_screen_modifier_key_events_capture_native_sides_without_rejection() {
+    check_sided_modifier_capture(true);
+}
+
+const INPUT_ROUTES: &[bool] = if cfg!(windows) {
+    &[false, true]
+} else {
+    &[false]
+};
+
+#[test]
+fn operation_screen_modifier_key_events_allow_ctrl_f5_in_one_or_two_frames() {
+    let _guard = crate::key_input::lock_test_input();
+    for &native in INPUT_ROUTES {
+        for together in [false, true] {
+            let ctx = egui::Context::default();
+            let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);
+            let mods = [true, false, false];
+            let mut events = vec![
+                sided_key_event(egui::Key::ControlLeft, mods, true, false),
+                egui::Event::ModifiersChanged(egui_mods(mods)),
+            ];
+            let mut edges = vec![native_edge(0x11, 0x1D, false, mods, true, false)];
+            let f5 = sided_key_event(egui::Key::F5, mods, true, false);
+            let f5_edge = native_edge(0x74, 0x3F, false, mods, true, false);
+            if together {
+                events.push(f5.clone());
+                edges.push(f5_edge);
+            }
+            let command = capture_frame(&ctx, &mut k, events, native.then_some(edges));
+            assert!(matches!(command, windows::Command::None));
+            assert!(matches!(k.value, KeyValue::Chosen(_)), "{}", k.display());
+            if !together {
+                assert_eq!(k.key_text(), "");
+                let command = capture_frame(&ctx, &mut k, vec![f5], native.then(|| vec![f5_edge]));
+                assert!(matches!(command, windows::Command::None));
+            }
+            assert_eq!(k.key_text(), "Ctrl+F5");
+            assert_eq!(k.modifiers, mods);
+        }
+    }
+}
+
+#[test]
+fn operation_screen_modifier_key_exclusion_keeps_unknown_and_super_keys_rejected() {
+    let _guard = crate::key_input::lock_test_input();
+    for &native in INPUT_ROUTES {
+        for (key, vk, scan, extended) in [
+            (egui::Key::F35, 0xFF, 0, false),
+            (egui::Key::SuperLeft, 0x5B, 0x5B, true),
+            (egui::Key::SuperRight, 0x5C, 0x5C, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut k = KeyPick::new(KeyAction::GridMinimizeWindow);
+            k.purpose = KeyPurpose::Inspect;
+            let command = capture_frame(
+                &ctx,
+                &mut k,
+                vec![sided_key_event(key, [false; 3], true, false)],
+                native.then(|| vec![native_edge(vk, scan, extended, [false; 3], true, false)]),
+            );
+            assert!(matches!(command, windows::Command::None));
+            assert!(matches!(k.value, KeyValue::Rejected(_)));
+            assert!(
+                k.display().contains("このキーは割り当て対象外です:"),
+                "{}",
+                k.display()
+            );
+            if native {
+                assert!(k.display().contains(&format!("VK=0x{vk:02X}")));
+            } else {
+                assert!(k.display().contains(&format!("{key:?}")));
+            }
+        }
+    }
 }
