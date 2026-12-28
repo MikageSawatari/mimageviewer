@@ -32414,10 +32414,14 @@ impl App {
                     if app.view_trim_dirty_page_overrides.contains(&idx) {
                         continue;
                     }
-                    let Some(key) = app.page_path_key(idx) else {
-                        continue;
+                    let value = if let Some(snapshot) = &app.page_edit_snapshot {
+                        snapshot.order.key_at(idx).and_then(|key| pages.get(key))
+                    } else {
+                        app.page_path_key(idx)
+                            .as_deref()
+                            .and_then(|key| pages.get(key))
                     };
-                    let Some(&value) = pages.get(key.as_str()) else {
+                    let Some(&value) = value else {
                         continue;
                     };
                     if app.view_trim_page_overrides.get(&idx).copied() == value {

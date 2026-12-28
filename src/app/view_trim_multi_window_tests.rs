@@ -348,64 +348,127 @@ fn trim1375_06_exact_books_and_shared_page_keys_are_independent() {
 
 #[test]
 fn trim1375_06_nested_archive_siblings_do_not_share_fallback_book() {
+    use crate::view_trim_db::ViewTrimBookLoad;
+    use std::io::{Cursor, Write};
+
     let mut f = TrimFixture::new(true);
     let root = f.app.tmp.path().join("trim1375.zip");
-    let tree = Arc::new(crate::zip_tree::ZipTree::build(
-        root.clone(),
-        ["a/0.jpg", "b/0.jpg"]
-            .into_iter()
-            .map(|name| crate::zip_loader::ZipImageEntry {
-                entry_name: name.into(),
-                uncompressed_size: 0,
-                mtime: 0,
-                container_ancestry: vec![],
-            })
-            .collect(),
-    ));
+    let options = zip::write::SimpleFileOptions::default();
+    let mut outer = zip::ZipWriter::new(std::fs::File::create(&root).unwrap());
+    outer.start_file("cover.jpg", options).unwrap();
+    outer.write_all(b"parent page").unwrap();
+    for name in ["a.zip", "b.zip"] {
+        let mut inner = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        inner.start_file("0.jpg", options).unwrap();
+        inner.write_all(name.as_bytes()).unwrap();
+        let bytes = inner.finish().unwrap().into_inner();
+        outer.start_file(name, options).unwrap();
+        outer.write_all(&bytes).unwrap();
+    }
+    outer.finish().unwrap();
+    let entries =
+        crate::zip_loader::enumerate_image_entries_detailed_readonly_with_cancel(&root, None)
+            .unwrap()
+            .entries;
+    for prefix in ["a.zip/", "b.zip/"] {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.entry_name == format!("{prefix}0.jpg"))
+            .unwrap();
+        assert_eq!(entry.container_ancestry.len(), 1);
+        assert_eq!(entry.container_ancestry[0].navigation_prefix, prefix);
+    }
+    let tree = Arc::new(crate::zip_tree::ZipTree::build(root.clone(), entries));
     let install = |app: &mut App, prefix: &str| {
         let mut nav = crate::zip_tree::ZipNavState::new(tree.clone());
-        nav.enter(prefix);
+        if !prefix.is_empty() {
+            nav.enter(prefix);
+        }
         let (items, _) = nav.materialize_current(crate::settings::SortOrder::FileName);
         app.current_folder = Some(root.clone());
         app.zip_nav = Some(nav);
         app.items = items;
         install_rows(app);
     };
-    install(&mut f.app, "a/");
+    install(&mut f.app, "");
+    let parent_key = f.app.spread_container_key_with_fallback().unwrap();
+    assert_eq!(parent_key.exact, root);
+    assert!(parent_key.fallback.is_none());
+    f.app.view_trim_book_preference = ViewTrimBookPreference::Manual;
+    f.app.view_trim_book_settings.enabled = true;
+    edit_book(&mut f.app, |m| m.left = 0.20);
+    let inherited = book_state(&f.app);
+    f.flush();
+    let parent = f
+        .app
+        .build_window_context_for_test(137518, |app| install(app, ""));
+
+    install(&mut f.app, "a.zip/");
     let a_key = f.app.spread_container_key_with_fallback().unwrap();
     let a_page = f.app.page_path_key(0).unwrap();
+    assert_eq!(a_key.exact, root.join("a.zip"));
+    assert_eq!(a_key.fallback.as_ref(), Some(&parent_key.exact));
+    assert_eq!(book_state(&f.app), inherited);
+    assert!(matches!(
+        f.reopened_db()
+            .load_book_preference_with_fallback(&a_key.exact, None),
+        ViewTrimBookLoad::Missing
+    ));
+
+    // Make the parent's value different after A inherited it, so publishing
+    // A's page-save book row to the parent or sibling is observable.
+    let parent_state = f
+        .app
+        .with_viewer_context_state(parent, |app| {
+            edit_book(app, |m| m.left = 0.30);
+            book_state(app)
+        })
+        .unwrap();
+    assert_eq!(book_state(&f.app), inherited);
+    f.flush();
     let b = f
         .app
-        .build_window_context_for_test(137508, |app| install(app, "b/"));
+        .build_window_context_for_test(137508, |app| install(app, "b.zip/"));
     let (b_key, b_page) = f
         .app
         .with_viewer_context_state(b, |app| {
+            assert_eq!(book_state(app), parent_state);
             (
                 app.spread_container_key_with_fallback().unwrap(),
                 app.page_path_key(0).unwrap(),
             )
         })
         .unwrap();
-    assert_ne!(a_key.exact, b_key.exact);
-    assert!(a_key.fallback.is_some());
+    assert_eq!(b_key.exact, root.join("b.zip"));
     assert_eq!(a_key.fallback, b_key.fallback);
-    f.app.view_trim_book_preference = ViewTrimBookPreference::Manual;
-    edit_book(&mut f.app, |m| m.left = 0.20);
     edit_page(&mut f.app, 0, |m| m.top = 0.10);
-    f.app
-        .with_viewer_context_state(b, |app| {
-            assert_eq!(book_state(app), ViewTrimBookState::default());
-            assert!(app.view_trim_page_overrides.is_empty());
-        })
-        .unwrap();
+    assert_eq!(book_state(&f.app), inherited);
+    for id in [parent, b] {
+        f.app
+            .with_viewer_context_state(id, |app| {
+                assert_eq!(book_state(app), parent_state);
+                assert!(app.view_trim_page_overrides.is_empty());
+            })
+            .unwrap();
+    }
     let db = f.reopened_db();
+    assert!(matches!(
+        db.load_book_preference_with_fallback(&a_key.exact, None),
+        ViewTrimBookLoad::Stored(state, _) if state == inherited
+    ));
     assert_eq!(
-        db.load_book_preference_with_fallback(&a_key.exact, None)
-            .state_or_default()
-            .book_settings
-            .single
-            .left,
-        0.20
+        db.load_book_preference_with_fallback(&parent_key.exact, None)
+            .state_or_default(),
+        parent_state
+    );
+    assert!(matches!(
+        db.load_book_preference_with_fallback(&b_key.exact, None),
+        ViewTrimBookLoad::Missing
+    ));
+    assert_eq!(
+        db.load_book_preference_with_fallback(&b_key.exact, b_key.fallback.as_deref())
+            .state_or_default(),
+        parent_state
     );
     assert_eq!(page_margins(&db, &a_page).top, 0.10);
     assert!(db.get_page_override(&b_page).is_none());
@@ -557,6 +620,88 @@ fn trim1375_08_receiver_pending_page_and_book_win_when_saved() {
         db.get_page_override(&f.app.page_path_key(0).unwrap()),
         Some(expected_page)
     );
+    f.finish();
+}
+
+#[test]
+fn trim1375_transfer_peek_is_read_only_and_take_publishes() {
+    let mut f = TrimFixture::new(true);
+    let b = f.sibling();
+    let before = book_state(&f.app);
+    let a_page = f.app.page_path_key(0).unwrap();
+    let b_page = f.app.page_path_key(1).unwrap();
+    f.app.view_trim_book_settings.single.left = 0.20;
+    draft_page(&mut f.app, 0, |m| m.top = 0.10);
+    let expected_book = book_state(&f.app);
+    let expected_page = f.app.view_trim_page_overrides[&0];
+
+    let inspected = f.app.pending_view_trim_transfer(true).unwrap();
+    assert_eq!(
+        inspected.batch.book,
+        Some((f.book.clone(), None, expected_book))
+    );
+    assert_eq!(inspected.batch.pages, vec![(a_page.clone(), expected_page)]);
+    assert_eq!(inspected.dirty_page_indices, vec![0]);
+    assert!(f.app.view_trim_save_pending);
+    assert_eq!(
+        f.app.view_trim_dirty_page_overrides,
+        std::collections::HashSet::from([0])
+    );
+    assert_eq!(book_state(&f.app), expected_book);
+    assert_eq!(f.app.view_trim_page_overrides[&0], expected_page);
+    f.app
+        .with_viewer_context_state(b, |app| {
+            assert_eq!(book_state(app), before);
+            assert!(app.view_trim_page_overrides.is_empty());
+            assert!(!app.view_trim_save_pending);
+            assert!(app.view_trim_dirty_page_overrides.is_empty());
+        })
+        .unwrap();
+
+    let taken = f.app.take_pending_view_trim_transfer().unwrap();
+    assert_eq!(taken.batch, inspected.batch);
+    assert_eq!(taken.dirty_page_indices, inspected.dirty_page_indices);
+    assert!(!f.app.view_trim_save_pending);
+    assert!(f.app.view_trim_dirty_page_overrides.is_empty());
+    f.app
+        .with_viewer_context_state(b, |app| {
+            assert_eq!(book_state(app), expected_book);
+            assert_eq!(app.view_trim_page_overrides.get(&0), Some(&expected_page));
+            assert_eq!(
+                app.page_edit_snapshot
+                    .as_ref()
+                    .unwrap()
+                    .view_trim
+                    .get(&a_page),
+                Some(&expected_page)
+            );
+            assert!(!app.view_trim_save_pending);
+            assert!(app.view_trim_dirty_page_overrides.is_empty());
+        })
+        .unwrap();
+
+    f.service
+        .save_view_trim(taken.batch)
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|error| {
+            panic!(
+                "trim1375 transfer save did not complete: {error}; pending={}, dirty={:?}",
+                f.app.view_trim_save_pending, f.app.view_trim_dirty_page_overrides
+            )
+        })
+        .unwrap();
+    f.flush();
+    f.app
+        .with_viewer_context_state(b, |app| edit_page(app, 1, |m| m.bottom = 0.12))
+        .unwrap();
+    let db = f.reopened_db();
+    assert_eq!(
+        db.load_book_preference_with_fallback(&f.book, None)
+            .state_or_default(),
+        expected_book
+    );
+    assert_eq!(db.get_page_override(&a_page), Some(expected_page));
+    assert_eq!(page_margins(&db, &b_page).bottom, 0.12);
     f.finish();
 }
 
