@@ -202,6 +202,19 @@ impl App {
             Arc::make_mut(&mut snapshot.order).append_item_row(&item);
         }
         self.items.push(item);
+        self.restart_first_page_edit_read();
+    }
+
+    /// Rows changed in place are not the ones the unfinished first read was reserved for.
+    fn restart_first_page_edit_read(&mut self) {
+        if !self.saved_page_edits_pending() {
+            return;
+        }
+        let overlay = match self.page_edit_reconcile_pending.take() {
+            Some(page_edit_snapshot::ReconcileStatus::Building(build)) => build.overlay,
+            _ => None,
+        };
+        self.schedule_row_page_edit_prepare(0, overlay);
     }
 
     pub(super) fn truncate_item_rows(&mut self, len: usize) {
@@ -227,6 +240,7 @@ impl App {
             Arc::make_mut(&mut snapshot.order).truncate_item_rows(len);
         }
         self.items.truncate(len);
+        self.restart_first_page_edit_read();
     }
 }
 

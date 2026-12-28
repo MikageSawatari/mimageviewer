@@ -1511,6 +1511,7 @@ impl SettingsDb {
         crate::db_backup::rotate_generation_backups(
             data_dir,
             "settings.db",
+            crate::db_backup::MAX_GENERATIONS,
             &|msg| log_diag(&format!("settings_db: {msg}")),
             &|tmp| self.backup_to(tmp).map_err(|e| e.to_string()),
         )

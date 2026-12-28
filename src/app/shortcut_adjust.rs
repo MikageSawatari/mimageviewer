@@ -52,6 +52,9 @@ impl ShortcutAdjustOutcome {
         kind: ShortcutAdjustToast,
         body: impl FnOnce(&str) -> String,
     ) -> String {
+        if self.pages.is_empty() {
+            return "保存した編集を読み込んでいます。終わってから編集してください".into();
+        }
         let mut text = self.toast_for_pages(kind, body);
         if matches!(
             kind,
@@ -192,6 +195,9 @@ impl App {
         undo_summary: String,
         edit: impl Fn(&mut AdjustParams),
     ) -> ShortcutAdjustOutcome {
+        if !self.admit_saved_page_edits() {
+            return ShortcutAdjustOutcome { pages: Vec::new() };
+        }
         let pages = self.shortcut_adjust_pages(fs_idx);
         let mut outcome = self.shortcut_adjust_outcome(&pages);
         if pages.iter().all(|page| {
@@ -243,6 +249,9 @@ impl App {
     }
 
     pub(crate) fn apply_slot_to_shortcut_pages(&mut self, fs_idx: usize, slot_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let Some(slot) = self.settings.preset_slots.slots[slot_idx].clone() else {
             return;
         };
@@ -277,6 +286,9 @@ impl App {
         pages: &[ShortcutAdjustPage],
         slot_idx: usize,
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let Some(anchor) = pages.first() else {
             return;
         };
@@ -369,6 +381,9 @@ impl App {
     }
 
     pub(crate) fn clear_shortcut_page_params(&mut self, fs_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let pages = self.shortcut_adjust_pages(fs_idx);
         let mut outcome = self.shortcut_adjust_outcome(&pages);
         for result in &mut outcome.pages {
