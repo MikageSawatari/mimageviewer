@@ -1,4 +1,3 @@
-// Stopped-group contracts replace live-reconfiguration implementation tests.
 fn reconfigure_favorite(id: u128, path: &Path) -> crate::settings::FavoriteEntry {
     let mut f = crate::settings::FavoriteEntry::new(id.to_string(), path.to_owned());
     f.id = Uuid::from_u128(id);
@@ -6,231 +5,50 @@ fn reconfigure_favorite(id: u128, path: &Path) -> crate::settings::FavoriteEntry
     f.auto_index_similar = false;
     f
 }
-#[test]
-fn unchanged_watch_and_index_assignments_produce_empty_group() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    std::fs::create_dir(&root).unwrap();
-    let config = Configuration::new(&[reconfigure_favorite(1, &root)], vec![]);
-    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    let owner = Owner::prepare_group_with_source(
-        &config,
-        HashMap::new(),
-        &stores,
-        false,
-        Router::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    let group = owner.change_group(&config, &config, &plan(&config), &ChangeGroup::default());
-    assert!(group.ids.is_empty());
-    assert!(group.watches.is_empty());
-    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+fn group(old: &Configuration, next: &Configuration) -> ChangeGroup {
+    change_group(old, next, &plan(old), &plan(next), &ChangeGroup::default())
 }
 #[test]
-fn changed_watch_closes_group_over_every_index_it_owns() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    let inner = root.join("inner");
-    let neighbor = t.path().join("other");
-    std::fs::create_dir_all(&inner).unwrap();
-    std::fs::create_dir(&neighbor).unwrap();
-    let mut outer = reconfigure_favorite(1, &root);
-    outer.auto_index_metadata = false;
-    outer.auto_index_similar = true;
-    let mut inside = reconfigure_favorite(2, &inner);
-    let other = reconfigure_favorite(3, &neighbor);
-    let old = Configuration::new(&[outer.clone(), inside.clone(), other.clone()], vec![]);
-    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    let owner = Owner::prepare_group_with_source(
-        &old,
-        HashMap::new(),
-        &stores,
-        false,
-        Router::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    inside.auto_index_metadata = false;
-    let next = Configuration::new(&[outer.clone(), inside.clone(), other.clone()], vec![]);
-    let group = owner.change_group(&old, &next, &plan(&next), &ChangeGroup::default());
-    assert!(group.ids.contains(&outer.id));
-    assert!(group.ids.contains(&inside.id));
-    assert!(!group.ids.contains(&other.id));
-    assert_eq!(group.watches, HashSet::from([root_key(&root)]));
-    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+fn unchanged_configuration_and_case_only_paths_do_not_form_a_group() {
+    let a = reconfigure_favorite(1, Path::new("C:/Photos"));
+    let mut b = a.clone();
+    b.path = "c:/PHOTOS".into();
+    b.name = "renamed".into();
+    let old = Configuration::new(&[a], vec![]);
+    let next = Configuration::new(&[b], vec![]);
+    assert!(!relevant_changed(&old, &next));
+    assert!(group(&old, &next).ids.is_empty());
+    assert!(group(&old, &next).watches.is_empty());
 }
 #[test]
-fn stopped_group_preserves_the_native_watch_registration_without_a_gap() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    let inner = root.join("inner");
-    std::fs::create_dir_all(&inner).unwrap();
-    let mut outer = reconfigure_favorite(1, &root);
-    outer.auto_index_similar = true;
-    let inside = reconfigure_favorite(2, &inner);
-    let old = Configuration::new(&[outer.clone()], vec![]);
-    let next = Configuration::new(&[outer.clone(), inside.clone()], vec![]);
-    let manager = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
-    let notifier = manager.notifier();
-    notifier.hold_worker_for_test();
-    let mut stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    stores.similar = Some(notifier.clone());
-    stores.gate.set_paused(true);
-    notifier.configure(
-        &old.favorites,
-        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
-        Some(stores.gate.clone()),
-        vec![],
-    );
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let router = Router::default();
-    let mut owner = Owner::prepare_group_with_source(
-        &old,
-        HashMap::from([(outer.id, tx.clone())]),
-        &stores,
-        false,
-        router.clone(),
-        None,
-        None,
-    )
-    .unwrap();
-    owner.start();
-    while !matches!(
-        rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap(),
-        Event::Initial { .. }
-    ) {}
-    let calls = notifier.watch_calls_for_test(outer.id);
-    let group = owner.change_group(&old, &next, &plan(&next), &ChangeGroup::default());
-    owner.signal_group(&group, &plan(&next));
-    assert!(owner.join_group(&group, &crossbeam_channel::never()));
-    assert_eq!(owner.held.len(), 1);
-    notifier.configure(
-        &next.favorites,
-        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
-        Some(stores.gate.clone()),
-        vec![],
-    );
-    let planned = plan(&next);
-    let hints = owner
-        .cleanup_after_stop(&owner.places, &planned, &next, &stores)
-        .unwrap();
-    let mut prepared = owner
-        .rebuild(
-            &next,
-            HashMap::from([(outer.id, tx)]),
-            &stores,
-            &group,
-            planned,
-            hints,
-        )
-        .unwrap();
-    prepared.start();
-    owner.absorb(prepared);
-    while !matches!(
-        rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap(),
-        Event::Initial { .. }
-    ) {}
-    let stable = |values: Vec<&'static str>| {
-        values
-            .into_iter()
-            .filter(|call| *call != "ready")
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        stable(notifier.watch_calls_for_test(outer.id)),
-        stable(calls)
-    );
-    assert!(notifier.watch_is_ready_for_test(outer.id));
-    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
-}
-
-fn await_initial(rx: &crossbeam_channel::Receiver<Event>) {
-    while !matches!(
-        rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap(),
-        Event::Initial { .. }
-    ) {}
-}
-fn restart_group(
-    owner: &mut Owner,
-    old: &Configuration,
-    next: &Configuration,
-    feeds: HashMap<Uuid, Sender<Event>>,
-    stores: &Stores,
-) {
-    let planned = plan(next);
-    let group = owner.change_group(old, next, &planned, &ChangeGroup::default());
-    owner.signal_group(&group, &planned);
-    assert!(owner.join_group(&group, &crossbeam_channel::never()));
-    let hints = owner
-        .cleanup_after_stop(&owner.places, &planned, next, stores)
-        .unwrap();
-    let mut prepared = owner
-        .rebuild(next, feeds, stores, &group, planned, hints)
-        .unwrap();
-    prepared.start();
-    owner.absorb(prepared);
+fn all_disabled_favorites_are_neither_seeds_nor_overlap_bridges() {
+    let a = reconfigure_favorite(1, Path::new("c:/photos/a"));
+    let b = reconfigure_favorite(2, Path::new("c:/photos/b"));
+    let mut bridge = reconfigure_favorite(3, Path::new("c:/photos"));
+    bridge.auto_index_metadata = false;
+    let old = Configuration::new(&[a.clone(), b.clone(), bridge.clone()], vec![]);
+    bridge.name = "new name".into();
+    let next = Configuration::new(&[a.clone(), b.clone(), bridge.clone()], vec![]);
+    assert!(!relevant_changed(&old, &next));
+    let next = Configuration::new(&[b.clone(), bridge], vec![]);
+    let g = group(&old, &next);
+    assert!(g.ids.contains(&a.id));
+    assert!(!g.ids.contains(&b.id));
+    assert_eq!(g.watches, HashSet::from([root_key(&a.path)]));
 }
 #[test]
-fn adding_similar_registration_to_unavailable_rebuilt_watch_reports_unavailability() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    let inner = root.join("inner");
-    std::fs::create_dir_all(&inner).unwrap();
-    file_list_supervisor::set_watch_failure_for_test(&root, "test unavailable");
-    let a = reconfigure_favorite(71, &root);
-    let mut b = reconfigure_favorite(72, &inner);
-    b.auto_index_metadata = false;
-    let mut stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    stores.gate.set_paused(true);
-    let manager = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
-    let notifier = manager.notifier();
-    notifier.hold_worker_for_test();
-    stores.similar = Some(notifier.clone());
-    let old = Configuration::new(&[a.clone(), b.clone()], vec![]);
-    notifier.configure(
-        &old.favorites,
-        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
-        Some(stores.gate.clone()),
-        vec![],
-    );
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let mut owner = Owner::prepare_group_with_source(
-        &old,
-        HashMap::from([(a.id, tx.clone())]),
-        &stores,
-        false,
-        Router::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    owner.start();
-    await_initial(&rx);
-    b.auto_index_similar = true;
-    let next = Configuration::new(&[a.clone(), b.clone()], vec![]);
-    notifier.configure(
-        &next.favorites,
-        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
-        Some(stores.gate.clone()),
-        vec![],
-    );
-    restart_group(
-        &mut owner,
-        &old,
-        &next,
-        HashMap::from([(a.id, tx)]),
-        &stores,
-    );
-    await_initial(&rx);
-    let calls = notifier.watch_calls_for_test(b.id);
-    assert_eq!(calls.iter().filter(|c| **c == "begin").count(), 1);
-    assert!(calls.contains(&"unavailable"));
-    assert!(!calls.contains(&"ready"));
-    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
-    file_list_supervisor::clear_watch_failure_for_test(&root);
+fn changed_watch_closes_group_over_every_overlapping_index_and_keeps_neighbor() {
+    let a = reconfigure_favorite(1, Path::new("c:/photos"));
+    let b = reconfigure_favorite(2, Path::new("c:/photos/inner"));
+    let n = reconfigure_favorite(3, Path::new("d:/other"));
+    let old = Configuration::new(&[a.clone(), b.clone(), n.clone()], vec![]);
+    let next = Configuration::new(&[a.clone(), n.clone()], vec![]);
+    let g = group(&old, &next);
+    assert_eq!(g.ids, HashSet::from([a.id, b.id]));
+    assert!(!g.watches.contains(&root_key(&n.path)));
+    let repeated = change_group(&old, &old, &plan(&old), &plan(&old), &g);
+    assert_eq!(repeated.ids, g.ids);
+    assert_eq!(repeated.watches, g.watches);
 }
 
 #[test]
@@ -272,163 +90,6 @@ fn old_routing_snapshot_delivers_changes_after_similar_exclusion_is_removed() {
 }
 
 #[test]
-fn excluded_registration_moving_under_rebuilt_watch_begins_once_and_receives_changes() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    let excluded = t.path().join("excluded");
-    std::fs::create_dir_all(root.join("inner")).unwrap();
-    std::fs::create_dir(&excluded).unwrap();
-    let mut a = reconfigure_favorite(21, &root);
-    a.auto_index_similar = true;
-    let mut b = reconfigure_favorite(22, &excluded);
-    b.auto_index_similar = true;
-    let mut stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    stores.gate.set_paused(true);
-    let manager = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
-    let notifier = manager.notifier();
-    notifier.hold_worker_for_test();
-    stores.similar = Some(notifier.clone());
-    let old = Configuration::new(&[a.clone(), b.clone()], vec![excluded.clone()]);
-    notifier.configure(
-        &old.favorites,
-        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
-        Some(stores.gate.clone()),
-        old.excluded.clone(),
-    );
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let mut owner = Owner::prepare_group_with_source(
-        &old,
-        HashMap::from([(b.id, tx.clone())]),
-        &stores,
-        false,
-        Router::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    owner.start();
-    await_initial(&rx);
-    let before = notifier
-        .watch_calls_for_test(b.id)
-        .iter()
-        .filter(|c| **c == "begin")
-        .count();
-    b.path = root.join("inner");
-    let next = Configuration::new(&[a, b.clone()], vec![excluded]);
-    notifier.configure(
-        &next.favorites,
-        crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
-        Some(stores.gate.clone()),
-        next.excluded.clone(),
-    );
-    restart_group(
-        &mut owner,
-        &old,
-        &next,
-        HashMap::from([(b.id, tx)]),
-        &stores,
-    );
-    await_initial(&rx);
-    assert!(rx.try_iter().all(|e| !matches!(e, Event::Initial { .. })));
-    assert!(owner.empty.is_empty());
-    assert_eq!(
-        notifier
-            .watch_calls_for_test(b.id)
-            .iter()
-            .filter(|c| **c == "begin")
-            .count(),
-        before + 1
-    );
-    assert!(notifier.watch_is_ready_for_test(b.id));
-    assert_eq!(notifier.reserve_kind_for_test(), Some("purge"));
-    assert_eq!(notifier.reserve_kind_for_test(), Some("full"));
-    let mut sink = RoutingSink {
-        watch: owner.places.watches[0].clone(),
-        places: owner.places.clone(),
-        ownership: next.ownership,
-        feeds: HashMap::new(),
-        similar: vec![(b.id, b.path.clone())],
-        registrations: owner.entries[0].registrations.clone(),
-        notifier: Some(notifier.clone()),
-    };
-    sink.event(PlaceEvent::Change {
-        path: b.path.join("new.jpg"),
-        kind: crate::search_watcher::ChangeKind::Upsert,
-        from_watch: true,
-    });
-    assert_eq!(notifier.reserve_kind_for_test(), Some("delta"));
-    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
-}
-
-#[test]
-fn changed_extensions_rebuild_through_owner_and_walk_once() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    std::fs::create_dir(&root).unwrap();
-    let key = root_key(&root);
-    struct Extensions(String);
-    impl Drop for Extensions {
-        fn drop(&mut self) {
-            test_extensions().lock().unwrap().remove(&self.0);
-        }
-    }
-    test_extensions()
-        .lock()
-        .unwrap()
-        .insert(key.clone(), vec!["jpg".into()]);
-    let _reset = Extensions(key.clone());
-    let cfg = Configuration::new(&[reconfigure_favorite(51, &root)], vec![]);
-    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let mut owner = Owner::prepare_group_with_source(
-        &cfg,
-        HashMap::from([(cfg.favorites[0].id, tx.clone())]),
-        &stores,
-        false,
-        Router::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    owner.start();
-    await_initial(&rx);
-    let db = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
-    let mark = |db: &FileListDb| {
-        let deadline = Instant::now() + std::time::Duration::from_secs(60);
-        loop {
-            if let Some(mark) = db.walked(&root).unwrap() {
-                break mark;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-    };
-    let before = mark(&db);
-    let reads = Arc::new(Mutex::new(vec![]));
-    let counted = reads.clone();
-    crate::search_walker::set_read_dir_hook(
-        &root,
-        Arc::new(move |path: &Path| counted.lock().unwrap().push(root_key(path))),
-    );
-    test_extensions()
-        .lock()
-        .unwrap()
-        .insert(key.clone(), vec!["jpg".into(), "new-format".into()]);
-    restart_group(
-        &mut owner,
-        &cfg,
-        &cfg,
-        HashMap::from([(cfg.favorites[0].id, tx)]),
-        &stores,
-    );
-    await_initial(&rx);
-    assert_ne!(mark(&db), before);
-    assert_eq!(*reads.lock().unwrap(), vec![key]);
-    assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
-    crate::search_walker::clear_read_dir_hook(&root);
-}
-
-#[test]
 fn stopped_group_signals_every_place_before_the_first_join() {
     let t = tempfile::tempdir().unwrap();
     let first = t.path().join("a");
@@ -447,63 +108,67 @@ fn stopped_group_signals_every_place_before_the_first_join() {
         &cfg,
         HashMap::new(),
         &stores,
-        false,
         Router::default(),
         None,
         None,
     )
     .unwrap();
-    let next = Places::default();
-    let group = ChangeGroup::all(&cfg, &Configuration::new(&[], vec![]), &owner.places, &next);
-    owner.signal_group(&group, &next);
+    let empty = Configuration::new(&[], vec![]);
+    let g = group(&cfg, &empty);
+    owner.signal_group(&g);
     assert_eq!(owner.entries.len(), 2);
-    assert!(
-        owner.entries.iter().all(|entry| entry
+    assert!(owner.entries.iter().all(|entry| {
+        entry
             .control
             .cancellation()
-            .load(std::sync::atomic::Ordering::SeqCst)),
-        "every place must receive cancellation before the first join"
-    );
-    assert!(owner.join_group(&group, &crossbeam_channel::never()));
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    assert!(owner.join_group(&g, &crossbeam_channel::never()));
     assert!(owner.entries.is_empty());
     assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
 }
-
 #[test]
-fn first_inventory_cleanup_reserves_migration_before_any_worker_starts() {
+fn cleanup_clears_only_group_marks_and_reserves_migration() {
     let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("photos");
-    std::fs::create_dir(&root).unwrap();
-    let mut favorite = reconfigure_favorite(91, &root);
-    favorite.auto_index_metadata = false;
-    favorite.auto_index_similar = true;
-    let old = Configuration::new(&[favorite.clone()], vec![]);
-    favorite.auto_index_metadata = true;
-    let next = Configuration::new(&[favorite], vec![]);
+    let a = t.path().join("a");
+    let b = t.path().join("b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let fa = reconfigure_favorite(1, &a);
+    let fb = reconfigure_favorite(2, &b);
+    let old = Configuration::new(&[fa, fb.clone()], vec![]);
+    let next = Configuration::new(&[fb], vec![]);
+    let oldp = plan(&old);
+    let newp = plan(&next);
+    let g = group(&old, &next);
     let stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    let old_places = plan(&old);
-    let next_places = plan(&next);
-    assert!(old_places.list.is_empty());
-    assert_eq!(next_places.list.len(), 1);
-    assert!(!t.path().join("file_list.db").exists());
-    cleanup(&old_places, &next_places, &next, &stores, &HashSet::new()).unwrap();
     let db = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
+    db.mark_walked(&a, "a").unwrap();
+    db.mark_walked(&b, "b").unwrap();
+    cleanup(&oldp, &newp, &g, &stores).unwrap();
+    assert!(db.walked(&a).unwrap().is_none());
+    assert_eq!(db.walked(&b).unwrap().as_deref(), Some("b"));
     assert_eq!(
         db.state(crate::file_list_migration::MIGRATED)
             .unwrap()
             .as_deref(),
         Some("1")
     );
-    assert!(db.walked(&root).unwrap().is_none());
 }
 
 #[test]
-fn joined_cleanup_removes_rows_and_marks_owned_outside_an_inner_watch_only_place() {
+fn unrelated_link_changes_wait_for_the_related_favorite_setting() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("photos");
-    let inner = root.join("link");
-    let hidden = inner.join("hidden");
-    std::fs::create_dir_all(&hidden).unwrap();
+    let inner = root.join("inner");
+    let other = t.path().join("other");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let a = reconfigure_favorite(1, &root);
+    let b = reconfigure_favorite(2, &inner);
+    let n = reconfigure_favorite(3, &other);
+    let old = Configuration::new(&[a.clone(), b.clone(), n.clone()], vec![]);
+    let merged = plan(&old);
     set_link_boundary_for_test(&inner, true);
     struct Boundary(PathBuf);
     impl Drop for Boundary {
@@ -512,47 +177,41 @@ fn joined_cleanup_removes_rows_and_marks_owned_outside_an_inner_watch_only_place
         }
     }
     let _reset = Boundary(inner.clone());
-    let outer = reconfigure_favorite(101, &root);
-    let mut inside = reconfigure_favorite(102, &inner);
-    inside.auto_index_metadata = false;
+    let mut changed = n.clone();
+    changed.auto_index_similar = true;
+    let next = Configuration::new(&[a.clone(), b.clone(), changed], vec![]);
+    let planned = plan_change(&old, &next, &merged, &ChangeGroup::default());
+    assert_eq!(planned.list, merged.list);
+    let mut inside = b.clone();
     inside.auto_index_similar = true;
-    let old = Configuration::new(&[outer.clone(), inside.clone()], vec![]);
-    let next = Configuration::new(&[outer, inside], vec![hidden.clone()]);
-    let old_places = plan(&old);
-    let next_places = plan(&next);
-    assert_eq!(
-        old_places
-            .list
-            .iter()
-            .map(|p| p.root.clone())
-            .collect::<Vec<_>>(),
-        vec![root_key(&root)]
+    let affected = Configuration::new(&[a, b, n], vec![]);
+    let changed = Configuration::new(
+        &[
+            affected.favorites[0].clone(),
+            inside,
+            affected.favorites[2].clone(),
+        ],
+        vec![],
     );
-    let inner_watch = old_places
-        .watches
-        .iter()
-        .find(|p| p.root == root_key(&inner))
-        .unwrap();
-    assert!(watch_plan(&old_places, inner_watch, &old, &[]).1.is_empty());
-    let db = FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
-    let removed = hidden.join("image.jpg");
-    let kept = root.join("keep.jpg");
-    for image in [&removed, &kept] {
-        db.upsert_file(&crate::file_list_db::ListFile {
-            path: crate::search_index_db::normalize_path(image),
-            real_path: Some(image.to_string_lossy().replace('\\', "/")),
-            kind: crate::fts_index::IndexKind::Image,
-            sig_mtime: 1,
-            sig_size: 1,
-            body_mtime_ms: None,
-            body_size: None,
-        })
-        .unwrap();
-    }
-    db.mark_walked(&root, "old complete inventory").unwrap();
-    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
-    cleanup(&old_places, &next_places, &next, &stores, &HashSet::new()).unwrap();
-    assert!(!db.contains_file(&root_key(&removed)).unwrap());
-    assert!(db.contains_file(&root_key(&kept)).unwrap());
-    assert!(db.walked(&root).unwrap().is_none());
+    let split = plan_change(&affected, &changed, &merged, &ChangeGroup::default());
+    assert_eq!(split.list.len(), 3);
+    assert!(split.list.iter().any(|p| p.root == root_key(&inner)));
+    set_link_boundary_for_test(&inner, false);
+    let mut last = changed.favorites.clone();
+    last[2].auto_index_similar = true;
+    let last = Configuration::new(&last, vec![]);
+    let preserved = plan_change(&changed, &last, &split, &ChangeGroup::default());
+    assert!(preserved.list.iter().any(|p| p.root == root_key(&inner)));
+}
+
+#[test]
+fn inactive_duplicate_metadata_favorite_is_not_a_group_seed() {
+    let winner = reconfigure_favorite(1, Path::new("c:/photos"));
+    let duplicate = reconfigure_favorite(2, Path::new("C:/PHOTOS"));
+    let old = Configuration::new(&[winner.clone(), duplicate.clone()], vec![]);
+    assert!(!old.ownership.favorites[&duplicate.id].effective_metadata);
+    let next = Configuration::new(&[winner], vec![]);
+    assert!(!relevant_changed(&old, &next));
+    let selected = group(&old, &next);
+    assert!(selected.ids.is_empty() && selected.watches.is_empty());
 }

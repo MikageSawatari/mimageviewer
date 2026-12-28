@@ -1,5 +1,219 @@
 // Included in metadata_reconfiguration::tests. Public Runtime operations and
 // pre-existing checkpoints are used except for the explicitly identified hooks below.
+#[test]
+fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes() {
+    // §6 table: each case starts from its own completed inventory. Features
+    // that do not yet supply a ListTarget (AI/idle preparation) stay outside T3-a.
+    for case in [
+        "name",
+        "structure",
+        "thumbs",
+        "skip",
+        "password",
+        "case",
+        "similar_on",
+        "similar_off",
+        "metadata_on",
+        "metadata_off",
+        "add_off",
+        "remove_off",
+        "active_add",
+        "active_remove",
+        "root_move",
+        "common_exclusion",
+        "nested_inner",
+    ] {
+        if case == "case" && !cfg!(windows) {
+            continue;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let current = favorite(701, t.path().join("photos"), case != "metadata_on");
+        current.auto_index_similar = matches!(case, "similar_off" | "metadata_on");
+        reconfiguration_png(&current.path.join("image.png"));
+        let off = favorite(702, current.path.join("unused"), false);
+        let neighbor = favorite(703, t.path().join("neighbor"), true);
+        let extra = favorite(704, t.path().join("extra"), true);
+        let inner = favorite(705, current.path.join("inner"), true);
+        reconfiguration_png(&neighbor.path.join("neighbor.png"));
+        if matches!(case, "active_add" | "active_remove") {
+            reconfiguration_png(&extra.path.join("extra.png"));
+        }
+        if case == "nested_inner" {
+            reconfiguration_png(&inner.path.join("inner.png"));
+        }
+        let mut favorites = vec![current.clone(), neighbor.clone()];
+        if case == "remove_off" {
+            favorites.push(off.clone());
+        }
+        if case == "active_remove" {
+            favorites.push(extra.clone());
+        }
+        let before = Configuration::new(&favorites, vec![]);
+        let data = stores(t.path());
+        let runtime = Runtime::start(data.clone(), before).unwrap();
+        settled(&runtime);
+        initial_done(&runtime);
+        if current.auto_index_metadata {
+            reconfiguration_complete(&runtime, t.path(), &[&current.path]);
+        }
+        reconfiguration_complete(&runtime, t.path(), &[&neighbor.path]);
+        if case == "active_remove" {
+            reconfiguration_complete(&runtime, t.path(), &[&extra.path]);
+        }
+        let old_workers = runtime
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .place_router
+            .workers_for_test();
+        let old_controls = runtime.shared.state.lock().unwrap().controls.clone();
+        let reads = ReconfigurationReads::new(t.path());
+        let mut next = current.clone();
+        match case {
+            "name" => next.name = "renamed".into(),
+            "structure" => next.auto_index_structure = !next.auto_index_structure,
+            "thumbs" => next.auto_index_thumbs = !next.auto_index_thumbs,
+            "similar_on" => next.auto_index_similar = true,
+            "similar_off" => next.auto_index_similar = false,
+            "metadata_on" => next.auto_index_metadata = true,
+            "metadata_off" => next.auto_index_metadata = false,
+            "case" => next.path = PathBuf::from(current.path.to_string_lossy().to_uppercase()),
+            "root_move" => {
+                next.path = t.path().join("moved");
+                reconfiguration_png(&next.path.join("new.png"));
+            }
+            _ => {}
+        }
+        let mut favorites = vec![next.clone(), neighbor.clone()];
+        if case == "add_off" {
+            favorites.push(off);
+        }
+        if case == "active_add" {
+            favorites.push(extra.clone());
+        }
+        if case == "nested_inner" {
+            favorites.push(inner.clone());
+        }
+        let exclusions = if case == "common_exclusion" {
+            vec![t.path().join("excluded")]
+        } else {
+            vec![]
+        };
+        let mut config = Configuration::new(&favorites, exclusions);
+        if case == "skip" {
+            config.skip_offline_change_scan = true;
+        }
+        if case == "password" {
+            config.similar_passwords =
+                Some(crate::pdf_passwords::PdfPasswordStore::empty_for_test());
+        }
+        runtime.submit(config);
+        settled(&runtime);
+        initial_done(&runtime);
+        if next.auto_index_metadata {
+            reconfiguration_complete(&runtime, t.path(), &[&next.path]);
+        }
+        reconfiguration_complete(&runtime, t.path(), &[&neighbor.path]);
+        if case == "active_add" {
+            reconfiguration_complete(&runtime, t.path(), &[&extra.path]);
+        }
+        let folders = reads.take();
+        let expected = match case {
+            "similar_on" | "similar_off" | "metadata_on" | "active_add" | "root_move" => 1,
+            "nested_inner" | "common_exclusion" => 2,
+            _ => 0,
+        };
+        assert_eq!(folders.len(), expected, "§6 case {case}: {folders:?}");
+        let view = runtime.shared.state.lock().unwrap();
+        if case != "common_exclusion" {
+            assert!(
+                !folders.contains(&root_key(&neighbor.path)),
+                "unrelated neighbor was read for {case}"
+            );
+            assert!(
+                Arc::ptr_eq(
+                    &old_workers[&root_key(&neighbor.path)],
+                    &view.place_router.workers_for_test()[&root_key(&neighbor.path)]
+                ),
+                "neighbor worker replaced for {case}"
+            );
+            assert!(
+                old_controls[&neighbor.id].same_instance(&view.controls[&neighbor.id]),
+                "neighbor index replaced for {case}"
+            );
+        }
+        if matches!(
+            case,
+            "name"
+                | "structure"
+                | "thumbs"
+                | "skip"
+                | "password"
+                | "case"
+                | "add_off"
+                | "remove_off"
+                | "active_add"
+                | "active_remove"
+        ) {
+            assert!(
+                Arc::ptr_eq(
+                    &old_workers[&root_key(&current.path)],
+                    &view.place_router.workers_for_test()[&root_key(&current.path)]
+                ),
+                "worker replaced for {case}"
+            );
+            assert!(
+                old_controls[&current.id].same_instance(&view.controls[&current.id]),
+                "index replaced for {case}"
+            );
+        }
+        drop(view);
+        settings_closed(data, runtime);
+    }
+}
+
+#[test]
+fn settings_all_off_ancestor_does_not_bridge_disjoint_active_places() {
+    let t = tempfile::tempdir().unwrap();
+    let bridge = favorite(711, t.path().join("photos"), false);
+    let mut left = favorite(712, bridge.path.join("left"), true);
+    let right = favorite(713, bridge.path.join("right"), true);
+    reconfiguration_png(&left.path.join("left.png"));
+    reconfiguration_png(&right.path.join("right.png"));
+    let data = stores(t.path());
+    let runtime = Runtime::start(
+        data.clone(),
+        Configuration::new(&[bridge.clone(), left.clone(), right.clone()], vec![]),
+    )
+    .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&left.path, &right.path]);
+    let old = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    let controls = runtime.shared.state.lock().unwrap().controls.clone();
+    let reads = ReconfigurationReads::new(t.path());
+    left.auto_index_similar = true;
+    runtime.submit(Configuration::new(
+        &[bridge, left.clone(), right.clone()],
+        vec![],
+    ));
+    reconfiguration_complete(&runtime, t.path(), &[&left.path, &right.path]);
+    assert_eq!(reads.take(), vec![root_key(&left.path)]);
+    let view = runtime.shared.state.lock().unwrap();
+    assert!(Arc::ptr_eq(
+        &old[&root_key(&right.path)],
+        &view.place_router.workers_for_test()[&root_key(&right.path)]
+    ));
+    assert!(controls[&right.id].same_instance(&view.controls[&right.id]));
+    drop(view);
+    settings_closed(data, runtime);
+}
+
 fn settings_closed(stores: Stores, mut runtime: Runtime) {
     runtime.shutdown();
     let writer = Arc::downgrade(&stores.writer);
@@ -7,6 +221,188 @@ fn settings_closed(stores: Stores, mut runtime: Runtime) {
     drop(runtime);
     drop(stores);
     extra_wait_for_store_release(writer, fts);
+}
+
+#[test]
+fn settings_changed_during_migration_start_initial_then_walk_entire_changed_group() {
+    let t = tempfile::tempdir().unwrap();
+    let outer = favorite(721, t.path().join("photos"), true);
+    let inner = favorite(722, outer.path.join("inner"), true);
+    let neighbor = favorite(723, t.path().join("neighbor"), true);
+    let old = outer.path.join("old.png");
+    reconfiguration_png(&old);
+    let data = stores(t.path());
+    let path = root_key(&old);
+    data.meta
+        .upsert_meta_ok(
+            &path,
+            outer.id,
+            &outer.path,
+            crate::fts_index::IndexKind::Image,
+            1,
+            1,
+        )
+        .unwrap();
+    seed_documents(&data, [(path, outer.id)]);
+    let fingerprint = indexer_supervisor::fts_scan_fingerprint(
+        &outer.path,
+        outer.id,
+        &[],
+        &indexer_supervisor::fts_scan_extensions(),
+    );
+    data.meta
+        .mark_scanned_once(&root_key(&outer.path), &fingerprint)
+        .unwrap();
+    let neighbor_image = neighbor.path.join("neighbor.png");
+    reconfiguration_png(&neighbor_image);
+    let neighbor_key = root_key(&neighbor_image);
+    data.meta
+        .upsert_meta_ok(
+            &neighbor_key,
+            neighbor.id,
+            &neighbor.path,
+            crate::fts_index::IndexKind::Image,
+            1,
+            1,
+        )
+        .unwrap();
+    seed_documents(&data, [(neighbor_key, neighbor.id)]);
+    let fingerprint = indexer_supervisor::fts_scan_fingerprint(
+        &neighbor.path,
+        neighbor.id,
+        &[],
+        &indexer_supervisor::fts_scan_extensions(),
+    );
+    data.meta
+        .mark_scanned_once(&root_key(&neighbor.path), &fingerprint)
+        .unwrap();
+    let (entered, copying) = crossbeam_channel::bounded(1);
+    let (release, resume) = crossbeam_channel::bounded(0);
+    crate::file_list_migration::set_stage_hook(
+        &t.path().join("meta.db"),
+        Arc::new(move |phase: &str| {
+            if phase == "before_copy" {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        }),
+    );
+    let mut original = Configuration::new(&[outer.clone(), neighbor.clone()], vec![]);
+    original.skip_offline_change_scan = true;
+    let runtime = Runtime::start(data.clone(), original).unwrap();
+    copying.recv_timeout(Duration::from_secs(60)).unwrap();
+    let added = inner.path.join("added-during-migration.png");
+    reconfiguration_png(&added);
+    let reads = ReconfigurationReads::new(t.path());
+    let mut next = Configuration::new(&[outer.clone(), inner.clone(), neighbor.clone()], vec![]);
+    next.skip_offline_change_scan = true;
+    runtime.submit(next);
+    release.send(()).unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path, &neighbor.path]);
+    assert!(reconfiguration_list_has(t.path(), &added));
+    assert!(has_doc(&data, &root_key(&added)));
+    let folders = reads.take();
+    assert_eq!(
+        folders
+            .iter()
+            .filter(|p| **p == root_key(&outer.path))
+            .count(),
+        1
+    );
+    // The live creation may also cause a Partial before settings are applied.
+    // It cannot replace the full check of the enclosing root.
+    assert!(folders.contains(&root_key(&inner.path)));
+    assert!(
+        !folders.contains(&root_key(&neighbor.path)),
+        "migration plus unrelated settings must not walk a completed neighbor"
+    );
+    settings_closed(data, runtime);
+}
+
+#[test]
+fn settings_changed_after_cleanup_before_start_does_not_restore_an_obsolete_mark() {
+    let t = tempfile::tempdir().unwrap();
+    let outer = favorite(731, t.path().join("photos"), true);
+    let inner = favorite(732, outer.path.join("inner"), true);
+    reconfiguration_png(&outer.path.join("old.png"));
+    let data = stores(t.path());
+    let runtime =
+        Runtime::start(data.clone(), Configuration::new(&[outer.clone()], vec![])).unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    let (entered, cleaned) = crossbeam_channel::bounded(1);
+    let (release, resume) = crossbeam_channel::bounded(0);
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    *runtime.shared.gate.lock().unwrap() =
+        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "cleaned" && once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        }));
+    runtime.submit(Configuration::new(&[outer.clone(), inner], vec![]));
+    cleaned.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(list_mark(t.path(), &outer.path).is_none());
+    let added = outer.path.join("late.png");
+    reconfiguration_png(&added);
+    let mut final_config = Configuration::new(&[outer.clone()], vec![]);
+    final_config.skip_offline_change_scan = true;
+    runtime.submit(final_config);
+    release.send(()).unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    assert!(reconfiguration_list_has(t.path(), &added));
+    assert!(has_doc(&data, &root_key(&added)));
+    let stats = runtime.shared.state.lock().unwrap().controls[&outer.id].snapshot_stats();
+    assert!(!stats.in_full_scan && stats.initial_scan_done && !stats.initial_scan_skipped);
+    settings_closed(data, runtime);
+}
+
+#[test]
+fn settings_removing_common_exclusion_across_link_walks_both_places_and_finds_new_files() {
+    let t = tempfile::tempdir().unwrap();
+    let outer = favorite(741, t.path().join("photos"), true);
+    let link = outer.path.join("link");
+    let inner = favorite(742, link.join("inner"), true);
+    let _boundary = ReconfigurationLinkBoundary::new(link.clone());
+    let normal = outer.path.join("normal.png");
+    reconfiguration_png(&normal);
+    std::fs::create_dir_all(&inner.path).unwrap();
+    let data = stores(t.path());
+    let runtime = Runtime::start(
+        data.clone(),
+        Configuration::new(&[outer.clone(), inner.clone()], vec![inner.path.clone()]),
+    )
+    .unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    let (entered, joined) = crossbeam_channel::bounded(1);
+    let (release, resume) = crossbeam_channel::bounded(0);
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    *runtime.shared.gate.lock().unwrap() =
+        Some(Arc::new(move |_: &Configuration, phase: &'static str| {
+            if phase == "joined" && once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        }));
+    let reads = ReconfigurationReads::new(t.path());
+    runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
+    joined.recv_timeout(Duration::from_secs(60)).unwrap();
+    let added = inner.path.join("during-change.png");
+    reconfiguration_png(&added);
+    release.send(()).unwrap();
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
+    let mut actual = reads.take();
+    actual.sort();
+    let mut expected = vec![
+        root_key(&outer.path),
+        root_key(&link),
+        root_key(&inner.path),
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
+    assert!(reconfiguration_list_has(t.path(), &added));
+    assert!(has_doc(&data, &root_key(&added)));
+    assert!(data.meta.get(&root_key(&normal)).unwrap().is_some());
+    settings_closed(data, runtime);
 }
 
 /// Signals once the settings worker waits for a place that is still writing.
@@ -63,14 +459,28 @@ fn settings_internal_watch_only_place_waits_for_outer_write_before_becoming_list
     .unwrap();
     at_write.recv_timeout(Duration::from_secs(60)).unwrap();
     let at_join = settings_changed_while_writing(&runtime, &outer.path);
+    let (started, start_signal) = crossbeam_channel::bounded(1);
+    crate::file_list_supervisor::set_watch_start_hook(
+        &inner.path,
+        Arc::new(move || {
+            started.send(()).unwrap();
+        }),
+    );
     inner.auto_index_metadata = true;
     runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
     at_join.recv_timeout(Duration::from_secs(60)).unwrap();
     // The outer write that is still held does not know the inner place and
     // removes everything below it, so the inner place must not exist yet.
-    assert!(!reconfiguration_list_has(t.path(), &image));
+    assert!(
+        matches!(
+            start_signal.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ),
+        "new inner monitor cannot start before the outer writer joins"
+    );
     assert!(list_mark(t.path(), &inner.path).is_none());
     release.send(()).unwrap();
+    start_signal.recv_timeout(Duration::from_secs(60)).unwrap();
     reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
     assert!(reconfiguration_list_has(t.path(), &image));
     assert!(list_mark(t.path(), &inner.path).is_some());
@@ -171,7 +581,7 @@ fn settings_two_places_rollback_while_stopping_rebuilds_missing_ranges_after_res
     settings_closed(data, restarted);
 }
 
-fn settings_overwritten_initial_walks_taken_over_scope(restart: bool) {
+fn settings_initial_precedes_pending_change(restart: bool) {
     let t = tempfile::tempdir().unwrap();
     let outer = favorite(621, t.path().join("photos"), true);
     let inner = favorite(622, outer.path.join("link/inner"), true);
@@ -186,11 +596,15 @@ fn settings_overwritten_initial_walks_taken_over_scope(restart: bool) {
     settings_closed(data, runtime);
     let (entered, at_start) = crossbeam_channel::bounded(1);
     let (release, resume) = crossbeam_channel::bounded(0);
+    let (published, published_configs) = crossbeam_channel::unbounded();
     let hook: Arc<dyn Fn(&Configuration, &'static str) + Send + Sync> =
-        Arc::new(move |_: &Configuration, phase: &'static str| {
+        Arc::new(move |config: &Configuration, phase: &'static str| {
             if phase == "before_snapshot" {
                 entered.send(()).unwrap();
                 resume.recv().unwrap();
+            }
+            if phase == "applied" {
+                published.send(config.favorites.len()).unwrap();
             }
         });
     let mut saved = Configuration::new(&[outer.clone()], vec![]);
@@ -214,18 +628,28 @@ fn settings_overwritten_initial_walks_taken_over_scope(restart: bool) {
         settings_closed(data, restarted);
     } else {
         reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+        assert_eq!(
+            published_configs.recv().unwrap(),
+            2,
+            "initial must start first"
+        );
+        assert_eq!(
+            published_configs.recv().unwrap(),
+            1,
+            "pending follows as an ordinary change"
+        );
         assert!(reads.take().contains(&root_key(&inner.path)));
         assert!(reconfiguration_list_has(t.path(), &image));
         settings_closed(data, runtime);
     }
 }
 #[test]
-fn settings_overwrites_initial_before_receipt_and_still_walks_new_scope() {
-    settings_overwritten_initial_walks_taken_over_scope(false);
+fn settings_starts_initial_before_pending_change_and_walks_new_scope() {
+    settings_initial_precedes_pending_change(false);
 }
 #[test]
-fn settings_overwrites_initial_then_exits_and_restart_walks_new_scope() {
-    settings_overwritten_initial_walks_taken_over_scope(true);
+fn settings_pending_before_initial_then_exits_and_restart_walks_new_scope() {
+    settings_initial_precedes_pending_change(true);
 }
 
 /// The watch reports ready only after the walk that repairs it. Waiting for that

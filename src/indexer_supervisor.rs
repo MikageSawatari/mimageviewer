@@ -358,7 +358,7 @@ pub fn spawn(
     );
     let feeds = std::collections::HashMap::from([(handle.favorite_id, handle.feed_sender())]);
     let mut owner = crate::file_list_runtime::Owner::prepare_group_with_source(
-        &config, feeds, &stores, false, router, None, None,
+        &config, feeds, &stores, router, None, None,
     )
     .unwrap();
     owner.start();

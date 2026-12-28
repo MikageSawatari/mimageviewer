@@ -1,6 +1,6 @@
 //! Metadata scopes share one deterministic ownership rule; no filesystem I/O.
 use crate::settings::FavoriteEntry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -190,36 +190,6 @@ impl MetadataOwnership {
         out.sort_by_key(Uuid::to_string);
         out
     }
-    /// Both snapshots participate, including disabled favorites and both sides of root changes.
-    pub fn overlap_group(&self, next: &Self, seeds: &HashSet<Uuid>, all: bool) -> HashSet<Uuid> {
-        if all {
-            return self
-                .favorites
-                .keys()
-                .chain(next.favorites.keys())
-                .copied()
-                .collect();
-        }
-        let mut group = seeds.clone();
-        loop {
-            let roots: Vec<_> = self
-                .favorites
-                .values()
-                .chain(next.favorites.values())
-                .filter(|f| group.contains(&f.id))
-                .map(|f| f.root.clone())
-                .collect();
-            let before = group.len();
-            for f in self.favorites.values().chain(next.favorites.values()) {
-                if roots.iter().any(|r| overlaps(r, &f.root)) {
-                    group.insert(f.id);
-                }
-            }
-            if before == group.len() {
-                return group;
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -289,31 +259,5 @@ mod tests {
             exclusions: vec!["c:/a".into()],
         };
         assert!(blocked.sql_ranges().is_empty());
-    }
-    #[test]
-    fn overlap_is_transitive_through_old_and_new_roots() {
-        let old = metadata_ownership(
-            &[
-                fav(1, "c:/a/one", true),
-                fav(2, "c:/a", false),
-                fav(3, "c:/a/two", true),
-                fav(4, "d:/unrelated", true),
-            ],
-            &[],
-        );
-        let new = metadata_ownership(
-            &[
-                fav(1, "e:/new", true),
-                fav(2, "c:/a", false),
-                fav(3, "c:/a/two", true),
-                fav(4, "d:/unrelated", true),
-            ],
-            &[],
-        );
-        assert_eq!(
-            old.overlap_group(&new, &HashSet::from([Uuid::from_u128(1)]), false),
-            HashSet::from([1, 2, 3].map(Uuid::from_u128))
-        );
-        assert_eq!(old.overlap_group(&new, &HashSet::new(), true).len(), 4);
     }
 }

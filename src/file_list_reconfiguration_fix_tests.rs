@@ -290,7 +290,7 @@ fn consecutive_inventory_then_watch_disable_remove_rows_and_marks() {
 }
 
 #[test]
-fn link_plan_change_recreates_owners_even_when_favorite_signatures_are_unchanged() {
+fn unrelated_setting_change_keeps_previous_link_boundary_and_owners() {
     let t = tempfile::tempdir().unwrap();
     let outer = favorite(421, t.path().join("photos"), true);
     let inner = favorite(422, outer.path.join("link/inner"), true);
@@ -310,23 +310,54 @@ fn link_plan_change_recreates_owners_even_when_favorite_signatures_are_unchanged
         &[&outer.path, &inner.path, &neighbor.path],
     );
     let controls = runtime.shared.state.lock().unwrap().controls.clone();
+    let workers = runtime
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .place_router
+        .workers_for_test();
+    let reads = ReconfigurationReads::new(t.path());
     crate::file_list_runtime::set_link_boundary_for_test(&boundary.0, false);
+    neighbor.name = "name only".into();
+    runtime.submit(Configuration::new(
+        &[outer.clone(), inner.clone(), neighbor.clone()],
+        vec![],
+    ));
+    reconfiguration_complete(
+        &runtime,
+        t.path(),
+        &[&outer.path, &inner.path, &neighbor.path],
+    );
+    assert!(reads.take().is_empty());
+    for favorite in [&outer, &inner, &neighbor] {
+        assert!(Arc::ptr_eq(
+            &workers[&root_key(&favorite.path)],
+            &runtime
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .place_router
+                .workers_for_test()[&root_key(&favorite.path)]
+        ));
+    }
     neighbor.auto_index_metadata = false;
     runtime.submit(Configuration::new(
         &[outer.clone(), inner.clone(), neighbor],
         vec![],
     ));
-    reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
+    reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
     for favorite in [&outer, &inner] {
         assert!(
-            !controls[&favorite.id]
+            controls[&favorite.id]
                 .same_instance(&runtime.shared.state.lock().unwrap().controls[&favorite.id])
         );
     }
     let added = inner.path.join("after.png");
     reconfiguration_png(&added);
-    // A real watcher notification must reach the new owner after the old inner worker exits.
-    reconfiguration_wait("merged owner did not receive a watched addition", || {
+    // An unrelated setting must not re-probe this link boundary (§6).
+    reconfiguration_wait("unchanged owner did not receive a watched addition", || {
         has_doc(&stores, &root_key(&added))
     });
     assert_eq!(

@@ -53,7 +53,7 @@ fn reconfiguration_list_has(data: &std::path::Path, path: &std::path::Path) -> b
 }
 
 #[test]
-fn reconfigure_nested_add_walks_only_added_root_and_remove_reads_nothing() {
+fn reconfigure_nested_add_and_remove_walk_the_whole_overlapping_place_once() {
     let t = tempfile::tempdir().unwrap();
     let outer = favorite(301, t.path().join("photos"), true);
     let inner = favorite(302, outer.path.join("inner"), true);
@@ -78,7 +78,10 @@ fn reconfigure_nested_add_walks_only_added_root_and_remove_reads_nothing() {
         vec![],
     ));
     reconfiguration_complete(&runtime, t.path(), &[&outer.path, &other.path]);
-    assert_eq!(reads.take(), vec![root_key(&inner.path)]);
+    assert_eq!(
+        reads.take(),
+        vec![root_key(&inner.path), root_key(&outer.path)]
+    );
     assert_eq!(
         stores
             .meta
@@ -90,7 +93,10 @@ fn reconfigure_nested_add_walks_only_added_root_and_remove_reads_nothing() {
     );
     runtime.submit(Configuration::new(&[outer.clone(), other.clone()], vec![]));
     reconfiguration_complete(&runtime, t.path(), &[&outer.path, &other.path]);
-    assert!(reads.take().is_empty());
+    assert_eq!(
+        reads.take(),
+        vec![root_key(&outer.path), root_key(&inner.path)]
+    );
     assert_eq!(
         stores
             .meta
@@ -115,7 +121,7 @@ fn reconfigure_nested_add_walks_only_added_root_and_remove_reads_nothing() {
 }
 
 #[test]
-fn reconfigure_same_root_metadata_owner_switch_reuses_inventory_without_walking() {
+fn reconfigure_same_root_metadata_owner_switch_walks_once() {
     let t = tempfile::tempdir().unwrap();
     let mut first = favorite(304, t.path().join("photos"), true);
     let mut second = favorite(305, first.path.clone(), false);
@@ -134,7 +140,7 @@ fn reconfigure_same_root_metadata_owner_switch_reuses_inventory_without_walking(
     second.auto_index_metadata = true;
     runtime.submit(Configuration::new(&[first.clone(), second.clone()], vec![]));
     reconfiguration_complete(&runtime, t.path(), &[&second.path]);
-    assert!(reads.take().is_empty());
+    assert_eq!(reads.take(), vec![root_key(&first.path)]);
     assert_eq!(
         stores
             .meta
@@ -149,7 +155,7 @@ fn reconfigure_same_root_metadata_owner_switch_reuses_inventory_without_walking(
 }
 
 #[test]
-fn reconfigure_explicit_inner_below_internal_name_walks_only_its_new_place() {
+fn reconfigure_explicit_inner_below_internal_name_walks_both_overlapping_places_once() {
     let t = tempfile::tempdir().unwrap();
     let outer = favorite(306, t.path().join("photos"), true);
     let inner = favorite(307, outer.path.join("._work").join("inner"), true);
@@ -166,7 +172,11 @@ fn reconfigure_explicit_inner_below_internal_name_walks_only_its_new_place() {
     let old_workers = router.workers_for_test();
     runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
     reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
-    assert_eq!(reads.take(), vec![root_key(&inner.path)]);
+    let mut actual = reads.take();
+    actual.sort();
+    let mut expected = vec![root_key(&outer.path), root_key(&inner.path)];
+    expected.sort();
+    assert_eq!(actual, expected);
     let new_workers = router.workers_for_test();
     assert!(!Arc::ptr_eq(
         &old_workers[&root_key(&outer.path)],
@@ -190,7 +200,7 @@ fn reconfigure_explicit_inner_below_internal_name_walks_only_its_new_place() {
 }
 
 #[test]
-fn reconfigure_inner_across_link_boundary_reads_its_place_once_and_reuses_outer_watch() {
+fn reconfigure_inner_across_link_boundary_walks_both_places_once() {
     struct LinkBoundary(PathBuf);
     impl Drop for LinkBoundary {
         fn drop(&mut self) {
@@ -215,7 +225,15 @@ fn reconfigure_inner_across_link_boundary_reads_its_place_once_and_reuses_outer_
     let original = router.workers_for_test()[&root_key(&outer.path)].clone();
     runtime.submit(Configuration::new(&[outer.clone(), inner.clone()], vec![]));
     reconfiguration_complete(&runtime, t.path(), &[&outer.path, &inner.path]);
-    assert_eq!(reads.take(), vec![root_key(&inner.path)]);
+    let mut actual = reads.take();
+    actual.sort();
+    let mut expected = vec![
+        root_key(&outer.path),
+        root_key(&link),
+        root_key(&inner.path),
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
     assert_eq!(
         stores
             .meta
@@ -369,27 +387,24 @@ fn reconfigure_changes_during_index_gap_survive_in_inventory_and_new_feed() {
     std::fs::remove_file(&deleted).unwrap();
     std::fs::rename(&before, &after).unwrap();
     reconfiguration_png(&added);
-    // The OS watcher continues while there is no place worker. Its queued
-    // notifications belong to the successor; Recheck commands are discarded.
+    // The old watch is gone. The successor starts its watch before the full
+    // walk, which recovers every change made during this gap (§6 steps 4–5).
     release.send(()).unwrap();
     reconfiguration_complete(&runtime, t.path(), &[&outer.path]);
-    reconfiguration_wait("handed-over notifications were not reflected", || {
+    reconfiguration_wait("changes made while stopped were not reflected", || {
         !reconfiguration_list_has(t.path(), &deleted)
             && !reconfiguration_list_has(t.path(), &before)
             && reconfiguration_list_has(t.path(), &after)
             && reconfiguration_list_has(t.path(), &added)
     });
-    reconfiguration_wait(
-        "replacement feed did not consume handed-over changes",
-        || {
-            [&deleted, &before]
+    reconfiguration_wait("replacement feed did not consume the full walk", || {
+        [&deleted, &before]
+            .iter()
+            .all(|p| stores.meta.get(&root_key(p)).unwrap().is_none())
+            && [&after, &added]
                 .iter()
-                .all(|p| stores.meta.get(&root_key(p)).unwrap().is_none())
-                && [&after, &added]
-                    .iter()
-                    .all(|p| stores.meta.get(&root_key(p)).unwrap().is_some())
-        },
-    );
+                .all(|p| stores.meta.get(&root_key(p)).unwrap().is_some())
+    });
     for path in [&deleted, &before] {
         assert!(stores.meta.get(&root_key(path)).unwrap().is_none());
     }

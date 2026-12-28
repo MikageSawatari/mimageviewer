@@ -159,177 +159,6 @@ fn exhausted_watch_restarts_immediately_and_only_walks_once() {
 }
 
 #[test]
-fn stop_discards_rechecks_but_invalidates_queued_full_and_walk() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("root");
-    std::fs::create_dir(&root).unwrap();
-    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
-    let mut runtime = review_runtime(&db, &root, Sink::default());
-    runtime.command(Command::Start(vec![]));
-    drain(&mut runtime);
-    assert!(db.walked(&root).unwrap().is_some());
-    let (tx, rx) = crossbeam_channel::unbounded();
-    for _ in 0..256 {
-        tx.send(Command::Recheck(root.join("missing.jpg"))).unwrap();
-    }
-    tx.send(Command::Full).unwrap();
-    tx.send(Command::Walk(root.clone())).unwrap();
-    runtime.cancel.store(true, Ordering::SeqCst);
-    runtime.finish(&rx);
-    assert!(db.walked(&root).unwrap().is_none());
-    assert!(runtime.work.is_empty());
-}
-
-#[test]
-fn a_taken_watch_notification_finishes_even_after_cancel() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("root");
-    std::fs::create_dir(&root).unwrap();
-    let image = root.join("image.jpg");
-    std::fs::write(&image, b"image").unwrap();
-    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
-    let mut runtime = review_runtime(&db, &root, Sink::default());
-    runtime.cancel.store(true, Ordering::SeqCst);
-    runtime.change(image.clone(), ChangeKind::Upsert, false, true);
-    assert!(db.contains_file(&root_key(&image)).unwrap());
-}
-
-#[test]
-fn a_live_watch_and_queued_events_are_returned_from_the_worker() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("root");
-    std::fs::create_dir(&root).unwrap();
-    let (sender, events) = crossbeam_channel::unbounded();
-    let initial = Handover {
-        watch: Box::new(Handle(Arc::new(AtomicBool::new(false)))),
-        events_tx: sender.clone(),
-        events,
-    };
-    let factory = Factory::default();
-    let starts = factory.starts.clone();
-    let database = t.path().join("list.db");
-    let control = spawn_using_handover(
-        database.clone(),
-        config(&root, true),
-        Sink::default(),
-        Arc::new(GlobalIoSemaphore::new(1)),
-        || true,
-        factory,
-        TestClock::default(),
-        FsWalkerIo,
-        Some(initial),
-    )
-    .unwrap();
-    // Held never takes a watch notification; both ordinary and overflow notices survive.
-    for path in [root.join("new.jpg"), PathBuf::from(OVERFLOW_MARKER_PATH)] {
-        sender
-            .send(DebouncedChange {
-                favorite_id: uuid::Uuid::nil(),
-                path,
-                kind: ChangeKind::Upsert,
-                added_or_renamed: true,
-            })
-            .unwrap();
-    }
-    control.signal_handover();
-    let result = control.join_handover(&crossbeam_channel::never());
-    let handover = match result {
-        Ok(Some(handover)) => handover,
-        _ => panic!("healthy watch must transfer"),
-    };
-    assert_eq!(handover.events.len(), 2);
-    assert!(!handover.watch.stopped());
-    assert!(
-        starts.lock().unwrap().is_empty(),
-        "a handed-over watch is not recreated"
-    );
-    // The old worker has stopped, but its OS watcher and FIFO remain live.
-    let image = root.join("new.jpg");
-    std::fs::write(&image, b"image added during handover").unwrap();
-    let (sink, notices) = crossbeam_channel::unbounded::<PlaceEvent>();
-    let next_factory = Factory::default();
-    let next_starts = next_factory.starts.clone();
-    let next = spawn_using_handover(
-        database.clone(),
-        config(&root, true),
-        sink,
-        Arc::new(GlobalIoSemaphore::new(1)),
-        || false,
-        next_factory,
-        TestClock::default(),
-        FsWalkerIo,
-        Some(handover),
-    )
-    .unwrap();
-    next.commands.send(Command::Start(vec![])).unwrap();
-    let mut received_image = false;
-    let mut received_overflow = false;
-    loop {
-        match notices.recv_timeout(Duration::from_secs(3)).unwrap() {
-            PlaceEvent::Change { path, .. } | PlaceEvent::FolderChange { path, .. }
-                if path == image =>
-            {
-                received_image = true
-            }
-            PlaceEvent::Overflow => {
-                assert!(
-                    received_image,
-                    "ordinary notice must precede the queued overflow"
-                );
-                received_overflow = true;
-            }
-            PlaceEvent::RangeFinished { .. } => break,
-            _ => {}
-        }
-    }
-    assert!(received_image && received_overflow);
-    assert!(
-        FileListDb::open_at(&database)
-            .unwrap()
-            .contains_file(&root_key(&image))
-            .unwrap()
-    );
-    assert!(
-        next_starts.lock().unwrap().is_empty(),
-        "the successor uses the same OS watch"
-    );
-    next.signal_stop();
-    assert!(next.join_until(Instant::now() + Duration::from_secs(3)));
-}
-
-#[test]
-fn lost_watch_is_dropped_instead_of_returned_for_handover() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("root");
-    std::fs::create_dir(&root).unwrap();
-    let (sender, events) = crossbeam_channel::unbounded();
-    let control = spawn_using_handover(
-        t.path().join("list.db"),
-        config(&root, false),
-        Sink::default(),
-        Arc::new(GlobalIoSemaphore::new(1)),
-        || true,
-        Factory::default(),
-        TestClock::default(),
-        FsWalkerIo,
-        Some(Handover {
-            watch: Box::new(LostWatchHandle {
-                lost: Arc::new(AtomicBool::new(true)),
-                checks: Default::default(),
-            }),
-            events_tx: sender,
-            events,
-        }),
-    )
-    .unwrap();
-    control.signal_handover();
-    assert!(matches!(
-        control.join_handover(&crossbeam_channel::never()),
-        Ok(None)
-    ));
-}
-
-#[test]
 fn healthy_watch_is_retained_for_full_and_walk() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");
@@ -345,103 +174,203 @@ fn healthy_watch_is_retained_for_full_and_walk() {
 }
 
 #[test]
-fn unavailable_watch_is_not_handed_over_and_successor_repairs_once() {
+fn stopping_a_taken_change_cancels_io_wait_while_the_permit_is_still_held() {
+    for watched in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let image = root.join("image.jpg");
+        std::fs::write(&image, b"image").unwrap();
+        let database = temp.path().join("list.db");
+        let sem = Arc::new(GlobalIoSemaphore::new(1));
+        let permit = sem.acquire(crate::io_semaphore::IoPriority::High);
+        let (entered, reached) = crossbeam_channel::bounded(1);
+        let (release, released) = crossbeam_channel::bounded(1);
+        crate::file_list_test_probe::set_before_change_hook(
+            &image,
+            Arc::new(move |_| {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+            }),
+        );
+        let (sink, events) = crossbeam_channel::unbounded::<PlaceEvent>();
+        let control = spawn_using(
+            database.clone(),
+            config(&root, true),
+            sink,
+            sem.clone(),
+            || true,
+            Factory {
+                initial: watched.then(|| image.clone()),
+                ..Default::default()
+            },
+            TestClock::default(),
+            FsWalkerIo,
+        )
+        .unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            PlaceEvent::WatchReady
+        ));
+        control
+            .commands
+            .send(if watched {
+                Command::Start(vec![])
+            } else {
+                Command::Recheck(image.clone())
+            })
+            .unwrap();
+        reached.recv_timeout(Duration::from_secs(3)).unwrap();
+        release.send(()).unwrap();
+        // The permit remains unavailable until after join. This observes actual
+        // queueing, and avoids relying on how quickly the worker reaches acquire.
+        while sem.waiting_for_test(crate::io_semaphore::IoPriority::Low) == 0 {
+            std::thread::yield_now();
+        }
+        control.signal_stop();
+        assert!(control.join_until(Instant::now() + Duration::from_secs(3)));
+        assert_eq!(sem.stats(), (0, 1));
+        assert!(
+            !FileListDb::open_at(&database)
+                .unwrap()
+                .contains_file(&root_key(&image))
+                .unwrap()
+        );
+        crate::file_list_test_probe::clear_before_change_hook(&image);
+        drop(permit);
+    }
+}
+
+#[test]
+fn stopping_held_worker_discards_unstarted_confirmations_without_changing_mark() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("root");
     std::fs::create_dir(&root).unwrap();
-    let image = root.join("image.jpg");
-    std::fs::write(&image, b"initial").unwrap();
-    let database = temp.path().join("list.db");
-    let (sink, notices) = crossbeam_channel::unbounded::<PlaceEvent>();
-    let control = spawn_using_handover(
-        database.clone(),
-        config(&root, true),
-        sink,
-        Arc::new(GlobalIoSemaphore::new(1)),
-        || false,
-        Factory {
-            answers: VecDeque::from([false]),
-            ..Default::default()
-        },
-        TestClock::default(),
-        FsWalkerIo,
-        None,
-    )
-    .unwrap();
-    assert!(matches!(
-        notices.recv_timeout(Duration::from_secs(3)).unwrap(),
-        PlaceEvent::WatchUnavailable(_)
-    ));
-    control.signal_handover();
-    let inherited = match control.join_handover(&crossbeam_channel::never()) {
-        Ok(watch) => watch,
-        Err(_) => panic!("unavailable worker must stop"),
+    let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+    db.mark_walked(&root, "f").unwrap();
+    let mut runtime = review_runtime(&db, &root, Sink::default());
+    let (_, events) = crossbeam_channel::unbounded();
+    runtime.cancel.store(true, Ordering::SeqCst);
+    runtime.command_with_events(Command::Full, &events);
+    runtime.command_with_events(Command::Walk(root.clone()), &events);
+    assert!(runtime.work.is_empty());
+    assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
+}
+
+#[test]
+fn adding_inner_origin_rewalks_outer_alias_target_with_unchanged_common_exclusion() {
+    struct AliasIo {
+        alias: PathBuf,
+        target: PathBuf,
+        reads: std::cell::RefCell<Vec<PathBuf>>,
+    }
+    impl WalkerIo for AliasIo {
+        type Entries = std::vec::IntoIter<std::io::Result<std::fs::DirEntry>>;
+        fn read_dir(&self, path: &Path) -> std::io::Result<Self::Entries> {
+            self.reads.borrow_mut().push(path.to_path_buf());
+            let mut entries = std::fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|e| e.path());
+            Ok(entries.into_iter().map(Ok).collect::<Vec<_>>().into_iter())
+        }
+        fn file_type(&self, e: &std::fs::DirEntry) -> std::io::Result<std::fs::FileType> {
+            e.file_type()
+        }
+        fn metadata(&self, e: &std::fs::DirEntry) -> std::io::Result<std::fs::Metadata> {
+            e.metadata()
+        }
+        fn mark_visited(&self, path: &Path, visited: &mut HashSet<String>) -> bool {
+            crate::fs_entry::mark_directory_visited(
+                if path == self.alias {
+                    &self.target
+                } else {
+                    path
+                },
+                visited,
+            )
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("outer");
+    let inner = root.join("a_inner");
+    let alias = inner.join("link");
+    let target = root.join("z_real");
+    // Mirror the two names for one physical subtree. Identity is supplied by
+    // mark_visited, so neither privileged symlink creation nor read order matters.
+    for directory in [alias.join("hidden"), target.join("hidden")] {
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("image.jpg"), b"image").unwrap();
+    }
+    let excluded = vec![alias.join("hidden")];
+    let image = target.join("hidden/image.jpg");
+    let outer_id = uuid::Uuid::new_v4();
+    let inner_id = uuid::Uuid::new_v4();
+    let make_config = |include_inner: bool| {
+        let mut targets = vec![crate::file_list_places::ListTarget {
+            favorite_id: outer_id,
+            path: root.clone(),
+            wants_list: true,
+            wants_similar_watch: false,
+        }];
+        if include_inner {
+            targets.push(crate::file_list_places::ListTarget {
+                favorite_id: inner_id,
+                path: inner.clone(),
+                wants_list: true,
+                wants_similar_watch: false,
+            });
+        }
+        let places = crate::file_list_places::plan_places(&targets, &excluded, |_| false);
+        assert_eq!(places.watches.len(), 1);
+        assert_eq!(places.list.len(), 1);
+        PlaceConfig {
+            watch: places.watches[0].clone(),
+            lists: places
+                .list
+                .iter()
+                .map(|place| ListPlan {
+                    place: place.clone(),
+                    roots: places
+                        .walks
+                        .iter()
+                        .filter(|r| r.place == place.root)
+                        .cloned()
+                        .collect(),
+                    fingerprint: "same-exclusion".into(),
+                })
+                .collect(),
+            common_excluded: excluded.clone(),
+            startup: Startup::Check,
+        }
     };
-    assert!(inherited.is_none(), "retry state cannot be handed over");
-
-    let reads = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
-    let observed_reads = reads.clone();
-    crate::search_walker::set_read_dir_hook(
-        &root,
-        Arc::new(move |path| {
-            observed_reads.lock().unwrap().push(path.to_path_buf());
-        }),
-    );
-    let clock = TestClock::default();
-    let factory = Factory::default();
-    let starts = factory.starts.clone();
-    let (sink, notices) = crossbeam_channel::unbounded::<PlaceEvent>();
-    let next = spawn_using_handover(
-        database.clone(),
-        config(&root, true),
-        sink,
-        Arc::new(GlobalIoSemaphore::new(1)),
-        || false,
-        factory,
-        clock.clone(),
-        FsWalkerIo,
-        inherited,
-    )
-    .unwrap();
-    assert!(matches!(
-        notices.recv_timeout(Duration::from_secs(3)).unwrap(),
-        PlaceEvent::WatchReady
-    ));
-    next.commands.send(Command::Start(vec![])).unwrap();
-    loop {
-        if matches!(
-            notices.recv_timeout(Duration::from_secs(3)).unwrap(),
-            PlaceEvent::RangeFinished { .. }
-        ) {
-            break;
-        }
+    let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+    for with_inner in [false, true] {
+        let (events, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            &db,
+            make_config(with_inner),
+            Sink::default(),
+            Factory::default(),
+            TestClock::default(),
+            AliasIo {
+                alias: alias.clone(),
+                target: target.clone(),
+                reads: Default::default(),
+            },
+            events,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.command(Command::Start(vec![]));
+        drain(&mut runtime);
+        let reads = runtime.io.reads.borrow();
+        assert_eq!(reads.iter().filter(|p| **p == root).count(), 1);
+        assert!(reads.contains(&alias));
+        assert_eq!(reads.contains(&target), with_inner);
+        assert_eq!(reads.contains(&target.join("hidden")), with_inner);
+        assert_eq!(db.contains_file(&root_key(&image)).unwrap(), with_inner);
+        assert!(!reads.contains(&excluded[0]));
+        assert_eq!(db.walked(&root).unwrap().as_deref(), Some("same-exclusion"));
     }
-
-    clock.0.store(1000, Ordering::SeqCst);
-    // Each changed single-file recheck is a channel barrier, not a walk. Two
-    // barriers force a new health round after the clock advance, even if the
-    // first command woke a receiver whose health check preceded that advance.
-    for bytes in [&b"first change"[..], &b"second, longer change"[..]] {
-        std::fs::write(&image, bytes).unwrap();
-        next.commands.send(Command::Recheck(image.clone())).unwrap();
-        loop {
-            if matches!(notices.recv_timeout(Duration::from_secs(3)).unwrap(), PlaceEvent::Change {path,..} if path == image)
-            {
-                break;
-            }
-        }
-    }
-    assert_eq!(*starts.lock().unwrap(), vec![root.clone()]);
-    assert_eq!(*reads.lock().unwrap(), vec![root.clone()]);
-    assert_eq!(
-        FileListDb::open_at(&database)
-            .unwrap()
-            .walked(&root)
-            .unwrap()
-            .as_deref(),
-        Some("f")
-    );
-    next.signal_stop();
-    assert!(next.join_until(Instant::now() + Duration::from_secs(3)));
-    crate::search_walker::clear_read_dir_hook(&root);
 }

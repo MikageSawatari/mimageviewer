@@ -193,7 +193,6 @@ pub(crate) struct ListPlan {
 pub(crate) enum Startup {
     Check,
     SkipMatching,
-    Origins(Vec<WalkRoot>),
 }
 pub(crate) struct PlaceConfig {
     pub watch: Place,
@@ -210,26 +209,13 @@ fn unavailable_lists(config: &mut PlaceConfig) -> Vec<OwnedRange> {
         })
         .collect()
 }
-pub(crate) struct Handover {
-    pub watch: Box<dyn WatchHandle>,
-    pub events_tx: Sender<DebouncedChange>,
-    pub events: Receiver<DebouncedChange>,
-}
-#[derive(Clone, Copy)]
-pub(crate) enum StopDisposition {
-    Drop,
-    Handover,
-}
 pub(crate) enum Command {
     Start(Vec<(String, String)>),
     Full,
     Walk(PathBuf),
     Recheck(PathBuf),
     Stop,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "pause wake-up command is used in T3-b")
-    )]
+    #[cfg(test)]
     Pulse,
 }
 enum Phase {
@@ -308,22 +294,7 @@ struct Runtime<'a, F, C, I> {
     cancel: Arc<AtomicBool>,
 }
 impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
-    #[cfg(test)]
     fn new(
-        db: impl Into<Option<&'a FileListDb>>,
-        config: PlaceConfig,
-        sink: impl PlaceSink + 'a,
-        factory: F,
-        clock: C,
-        io: I,
-        events_tx: Sender<DebouncedChange>,
-        control: (Arc<GlobalIoSemaphore>, Arc<AtomicBool>),
-    ) -> Self {
-        Self::new_with_watch(
-            db, config, sink, factory, clock, io, events_tx, control, None,
-        )
-    }
-    fn new_with_watch(
         db: impl Into<Option<&'a FileListDb>>,
         config: PlaceConfig,
         sink: impl PlaceSink + 'a,
@@ -332,14 +303,10 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         io: I,
         events_tx: Sender<DebouncedChange>,
         control: (Arc<GlobalIoSemaphore>, Arc<AtomicBool>),
-        watch: Option<Box<dyn WatchHandle>>,
     ) -> Self {
         let db = db.into();
         let mut sink = guarded_sink(sink, control.1.clone());
-        let watch = match watch
-            .map(Ok)
-            .unwrap_or_else(|| factory.start(&config.watch.path, events_tx.clone()))
-        {
+        let watch = match factory.start(&config.watch.path, events_tx.clone()) {
             Ok(handle) => {
                 sink.event(PlaceEvent::WatchReady);
                 #[cfg(test)]
@@ -522,11 +489,6 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             }
         }
         if self.cancel.load(Ordering::SeqCst) {
-            match command {
-                Command::Full => self.full(),
-                Command::Walk(path) => self.request(&path),
-                _ => {}
-            }
             self.command(Command::Stop);
             return;
         }
@@ -603,17 +565,6 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         }
         false
     }
-    fn finish(&mut self, commands: &Receiver<Command>) {
-        for command in commands.try_iter() {
-            match command {
-                Command::Full => self.full(),
-                Command::Walk(path) => self.request(&path),
-                _ => {}
-            }
-        }
-        self.cancel_work();
-        self.command(Command::Stop);
-    }
     fn cancel_work(&mut self) {
         while let Some(mut work) = self.work.pop_front() {
             if !matches!(work.kind, WorkKind::Full { .. }) {
@@ -689,29 +640,17 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                     }) || !matches!(self.watch, WatchState::Active(_))
                         || matches!(self.config.startup, Startup::Check)
                         || mark.as_deref() != Some(plan.fingerprint.as_str());
-                    let roots = plan
-                        .roots
-                        .iter()
-                        .filter(|root| {
-                            all || match &self.config.startup {
-                                Startup::Origins(requested) => requested.iter().any(|r| {
-                                    r.place == plan.place.root && r.range.root == root.range.root
-                                }),
-                                _ => false,
-                            }
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    // Registered origins are independent ownership boundaries. A skipped
-                    // outer origin must not tell an inner owner to skip its pending walk.
-                    for root in &plan.roots {
-                        self.sink.event(PlaceEvent::Initial {
-                            range: root.range.clone(),
-                            walk: roots.iter().any(|r| r.range.root == root.range.root),
-                            available: true,
-                        });
+                    self.sink.event(PlaceEvent::Initial {
+                        range: OwnedRange {
+                            root: plan.place.root.clone(),
+                            exclusions: plan.place.excluded_roots.clone(),
+                        },
+                        walk: all,
+                        available: true,
+                    });
+                    if all {
+                        self.enqueue(&plan, plan.roots.clone(), WorkKind::Full { all: true });
                     }
-                    self.enqueue(&plan, roots, WorkKind::Full { all });
                 }
                 Err(e) => {
                     self.sink.event(PlaceEvent::Initial {
@@ -770,7 +709,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             self.casing = ExistingPathCasingCache::default();
         }
         let sem = self.sem.clone();
-        let cancel = AtomicBool::new(false);
+        let cancel = self.cancel.clone();
         let Some(_permit) = sem.acquire_cancellable(crate::io_semaphore::IoPriority::Low, &cancel)
         else {
             return;
@@ -1187,35 +1126,18 @@ impl<S: PlaceSink> PlaceSink for CancelSink<S> {
 pub(crate) struct PlaceControl {
     pub commands: Sender<Command>,
     cancel: Arc<AtomicBool>,
-    disposition: Arc<std::sync::Mutex<StopDisposition>>,
     finished: Receiver<()>,
-    handle: Option<std::thread::JoinHandle<Option<Handover>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 impl PlaceControl {
     pub(crate) fn cancellation(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
     }
-    pub(crate) fn stop_disposition(&self) -> Arc<std::sync::Mutex<StopDisposition>> {
-        self.disposition.clone()
-    }
-    pub(crate) fn signal_handover(&self) {
-        let mut disposition = self.disposition.lock().unwrap();
-        if !self.cancel.load(Ordering::SeqCst) {
-            *disposition = StopDisposition::Handover;
-        }
-        self.cancel.store(true, Ordering::SeqCst);
-        let _ = self.commands.send(Command::Stop);
-    }
     pub(crate) fn signal_stop(&self) {
-        let mut disposition = self.disposition.lock().unwrap();
-        *disposition = StopDisposition::Drop;
         self.cancel.store(true, Ordering::SeqCst);
         let _ = self.commands.send(Command::Stop);
     }
-    pub(crate) fn join_handover(
-        mut self,
-        shutdown: &Receiver<()>,
-    ) -> Result<Option<Handover>, Self> {
+    pub(crate) fn join_or_shutdown(mut self, shutdown: &Receiver<()>) -> Result<(), Self> {
         let finished = crossbeam_channel::select_biased! {
             recv(shutdown) -> _ => false,
             recv(self.finished) -> _ => true,
@@ -1223,7 +1145,10 @@ impl PlaceControl {
         if !finished {
             return Err(self);
         }
-        Ok(self.handle.take().and_then(|h| h.join().ok()).flatten())
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        Ok(())
     }
     pub(crate) fn join_until(mut self, deadline: Instant) -> bool {
         self.signal_stop();
@@ -1233,16 +1158,7 @@ impl PlaceControl {
             .is_ok()
         {
             if let Some(handle) = self.handle.take() {
-                if let Ok(Some(handover)) = handle.join() {
-                    if let Err(error) = std::thread::Builder::new()
-                        .name("file-list-watch-drop".into())
-                        .spawn(move || drop(handover))
-                    {
-                        crate::logger::log(format!(
-                            "file list dropping handed over watch: {error}"
-                        ));
-                    }
-                }
+                let _ = handle.join();
             }
             true
         } else {
@@ -1255,28 +1171,6 @@ impl Drop for PlaceControl {
         self.signal_stop();
     }
 }
-pub(crate) fn spawn_with_handover(
-    db_path: PathBuf,
-    config: PlaceConfig,
-    sink: impl PlaceSink + 'static,
-    sem: Arc<GlobalIoSemaphore>,
-    should_wait: impl Fn() -> bool + Send + 'static,
-    handover: Option<Handover>,
-) -> std::io::Result<PlaceControl> {
-    spawn_using_handover(
-        db_path,
-        config,
-        sink,
-        sem,
-        should_wait,
-        NativeWatch,
-        Monotonic(Instant::now()),
-        FsWalkerIo,
-        handover,
-    )
-}
-
-#[cfg(test)]
 pub(crate) fn spawn(
     db_path: PathBuf,
     config: PlaceConfig,
@@ -1339,7 +1233,6 @@ pub(crate) fn spawn_with_notifications(
         FsWalkerIo,
     )
 }
-#[cfg(test)]
 fn spawn_using(
     db_path: PathBuf,
     config: PlaceConfig,
@@ -1350,41 +1243,11 @@ fn spawn_using(
     clock: impl Clock + Send + 'static,
     io: impl WalkerIo + Send + 'static,
 ) -> std::io::Result<PlaceControl> {
-    spawn_using_handover(
-        db_path,
-        config,
-        sink,
-        sem,
-        should_wait,
-        factory,
-        clock,
-        io,
-        None,
-    )
-}
-fn spawn_using_handover(
-    db_path: PathBuf,
-    config: PlaceConfig,
-    sink: impl PlaceSink + 'static,
-    sem: Arc<GlobalIoSemaphore>,
-    should_wait: impl Fn() -> bool + Send + 'static,
-    factory: impl WatchFactory + Send + 'static,
-    clock: impl Clock + Send + 'static,
-    io: impl WalkerIo + Send + 'static,
-    handover: Option<Handover>,
-) -> std::io::Result<PlaceControl> {
     let (commands, rx) = crossbeam_channel::unbounded();
-    let (watch, tx, events) = if let Some(handover) = handover {
-        (Some(handover.watch), handover.events_tx, handover.events)
-    } else {
-        let (tx, events) = crossbeam_channel::unbounded();
-        (None, tx, events)
-    };
+    let (tx, events) = crossbeam_channel::unbounded();
     let (done, finished) = crossbeam_channel::bounded(1);
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
-    let disposition = Arc::new(std::sync::Mutex::new(StopDisposition::Drop));
-    let requested = disposition.clone();
     let handle = std::thread::Builder::new().name("file-list-place".into()).spawn(move || {
         let mut sink = sink;
         let mut config = config;
@@ -1400,8 +1263,8 @@ fn spawn_using_handover(
                 }
             }
         };
-        let mut runtime = Runtime::new_with_watch(db.as_ref(), config, sink, factory, clock, io,
-            tx, (sem.clone(), stop.clone()), watch);
+        let mut runtime = Runtime::new(db.as_ref(), config, sink, factory, clock, io,
+            tx, (sem.clone(), stop.clone()));
         runtime.unavailable = unavailable;
         let never = crossbeam_channel::never();
         loop {
@@ -1422,23 +1285,14 @@ fn spawn_using_handover(
                 default(wait) => {},
             }
         }
-        runtime.finish(&rx);
-        let handover = if matches!(*requested.lock().unwrap(), StopDisposition::Handover)
-            && matches!(&runtime.watch, WatchState::Active(handle) if !handle.stopped() && !handle.watch_lost()) {
-            match std::mem::replace(&mut runtime.watch, WatchState::Offline { attempt: 0, next: None }) {
-                WatchState::Active(watch) => Some(Handover { watch, events_tx: runtime.events_tx.clone(), events }),
-                _ => unreachable!(),
-            }
-        } else { None };
+        runtime.command(Command::Stop);
         drop(runtime);
         drop(db);
         let _ = done.send(());
-        handover
     })?;
     Ok(PlaceControl {
         commands,
         cancel,
-        disposition,
         finished,
         handle: Some(handle),
     })

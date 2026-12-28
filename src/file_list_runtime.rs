@@ -26,7 +26,6 @@ struct Route {
     commands: Sender<Command>,
     notifier: Option<SimilarIndexNotifier>,
     registrations: Vec<Registration>,
-    disposition: Arc<Mutex<file_list_supervisor::StopDisposition>>,
 }
 #[derive(Clone, Default)]
 pub(crate) struct Router(Arc<Mutex<Vec<Route>>>);
@@ -67,15 +66,13 @@ impl Router {
                 Command::Full => Command::Full,
                 Command::Stop => Command::Stop,
                 Command::Start(hints) => Command::Start(hints.clone()),
+                #[cfg(test)]
                 Command::Pulse => continue,
             };
             if matches!(&command, Command::Stop) {
-                let mut disposition = route.disposition.lock().unwrap();
-                *disposition = file_list_supervisor::StopDisposition::Drop;
                 route
                     .cancel
                     .store(true, std::sync::atomic::Ordering::SeqCst);
-                drop(disposition);
                 if let Some(n) = &route.notifier {
                     for (_, _, registration) in &route.registrations {
                         n.revoke_watch(registration);
@@ -86,100 +83,129 @@ impl Router {
         }
     }
 }
-struct Held {
-    watch: file_list_supervisor::Handover,
-    registrations: Vec<Registration>,
-}
-#[derive(Default, Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ChangeGroup {
     pub ids: HashSet<Uuid>,
     pub watches: HashSet<String>,
 }
-impl ChangeGroup {
-    pub(crate) fn all(old: &Configuration, next: &Configuration, a: &Places, b: &Places) -> Self {
-        Self {
-            ids: old
-                .ownership
-                .favorites
-                .keys()
-                .chain(next.ownership.favorites.keys())
-                .copied()
-                .chain(a.targets.iter().chain(&b.targets).map(|t| t.favorite_id))
-                .collect(),
-            watches: a
-                .watches
-                .iter()
-                .chain(&b.watches)
-                .map(|p| p.root.clone())
-                .collect(),
-        }
-    }
-}
 fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, bool)> {
     let f = config.favorites.iter().find(|f| f.id == id)?;
-    Some((
-        crate::search_index_db::normalize_path(&f.path),
-        config.ownership.favorites.get(&id)?.effective_metadata,
-        f.auto_index_similar,
-    ))
+    let metadata = config
+        .ownership
+        .favorites
+        .get(&id)
+        .is_some_and(|o| o.effective_metadata);
+    (metadata || f.auto_index_similar).then(|| (root_key(&f.path), metadata, f.auto_index_similar))
 }
-fn binding(places: &Places, id: Uuid) -> (Option<String>, Option<String>) {
-    let Some(target) = places.targets.iter().find(|t| t.favorite_id == id) else {
-        return (None, None);
-    };
-    let key = root_key(&target.path);
-    let find = |roots: &[Place]| {
-        roots
+pub(crate) fn relevant_changed(old: &Configuration, next: &Configuration) -> bool {
+    old.excluded
+        .iter()
+        .map(|p| root_key(p))
+        .collect::<HashSet<_>>()
+        != next
+            .excluded
             .iter()
-            .filter(|p| {
-                contains(&p.root, &key) && !p.excluded_roots.iter().any(|e| contains(e, &key))
-            })
-            .max_by_key(|p| p.root.len())
-            .map(|p| p.root.clone())
-    };
-    (find(&places.watches), find(&places.list))
+            .map(|p| root_key(p))
+            .collect::<HashSet<_>>()
+        || old
+            .favorites
+            .iter()
+            .chain(&next.favorites)
+            .any(|f| signature(old, f.id) != signature(next, f.id))
 }
-fn same_lists(a: &[ListPlan], b: &[ListPlan]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.place == y.place && x.roots == y.roots && x.fingerprint == y.fingerprint
-        })
-}
-/// One closure over the watch and index assignments; no I/O or mutation.
-fn expand_group(
+/// The group depends only on immutable settings and plans, never worker state.
+pub(crate) fn change_group(
     old: &Configuration,
     next: &Configuration,
     a: &Places,
     b: &Places,
-    assignments: &[(String, bool, HashSet<Uuid>)],
-    mut group: ChangeGroup,
+    seeds: &ChangeGroup,
 ) -> ChangeGroup {
-    let all: HashSet<_> = old
-        .ownership
+    let mut group = seeds.clone();
+    let active: HashSet<_> = old
         .favorites
-        .keys()
-        .chain(next.ownership.favorites.keys())
-        .copied()
+        .iter()
+        .chain(&next.favorites)
+        .filter(|f| signature(old, f.id).is_some() || signature(next, f.id).is_some())
+        .map(|f| f.id)
         .collect();
-    group.ids.extend(all.into_iter().filter(|id| {
-        signature(old, *id) != signature(next, *id) || binding(a, *id) != binding(b, *id)
-    }));
-    for (root, changed, _) in assignments {
-        if *changed {
-            group.watches.insert(root.clone());
+    group.ids.retain(|id| active.contains(id));
+    group.ids.extend(
+        active
+            .iter()
+            .filter(|id| signature(old, **id) != signature(next, **id))
+            .copied(),
+    );
+    let common = a.common_excluded != b.common_excluded;
+    let members = |places: &Places, watch: &Place| {
+        places
+            .targets
+            .iter()
+            .filter(|t| {
+                (t.wants_list || t.wants_similar_watch)
+                    && contains(&watch.root, &root_key(&t.path))
+                    && !watch
+                        .excluded_roots
+                        .iter()
+                        .any(|e| contains(e, &root_key(&t.path)))
+            })
+            .map(|t| t.favorite_id)
+            .collect::<HashSet<_>>()
+    };
+    let shape = |places: &Places, w: &Place| {
+        let lists = places
+            .list
+            .iter()
+            .filter(|p| {
+                contains(&w.root, &p.root) && !w.excluded_roots.iter().any(|e| contains(e, &p.root))
+            })
+            .map(|p| (p.root.clone(), p.excluded_roots.clone()))
+            .collect::<Vec<_>>();
+        let roots = places
+            .walks
+            .iter()
+            .filter(|r| {
+                contains(&w.root, &r.place)
+                    && !w.excluded_roots.iter().any(|e| contains(e, &r.place))
+            })
+            .map(|r| (r.place.clone(), r.range.clone()))
+            .collect::<Vec<_>>();
+        (w.excluded_roots.clone(), members(places, w), lists, roots)
+    };
+    for w in a.watches.iter().chain(&b.watches) {
+        let previous = a.watches.iter().find(|p| p.root == w.root);
+        let following = b.watches.iter().find(|p| p.root == w.root);
+        if common
+            || previous
+                .zip(following)
+                .is_none_or(|(x, y)| shape(a, x) != shape(b, y))
+        {
+            group.watches.insert(w.root.clone());
         }
     }
     loop {
         let before = (group.ids.len(), group.watches.len());
-        group.ids = old.ownership.overlap_group(
-            &next.ownership,
-            &group.ids,
-            a.common_excluded != b.common_excluded,
-        );
-        for (root, _, ids) in assignments {
-            if group.watches.contains(root) || !ids.is_disjoint(&group.ids) {
-                group.watches.insert(root.clone());
-                group.ids.extend(ids);
+        for (places, cfg) in [(a, old), (b, next)] {
+            for w in &places.watches {
+                let ids = members(places, w);
+                let related = cfg
+                    .favorites
+                    .iter()
+                    .filter(|f| signature(cfg, f.id).is_some() && group.ids.contains(&f.id))
+                    .any(|f| {
+                        contains(&root_key(&f.path), &w.root)
+                            || contains(&w.root, &root_key(&f.path))
+                    });
+                if group
+                    .watches
+                    .iter()
+                    .any(|root| contains(root, &w.root) || contains(&w.root, root))
+                    || related
+                    || !ids.is_disjoint(&group.ids)
+                {
+                    group.watches.insert(w.root.clone());
+                    group.ids.extend(ids);
+                }
             }
         }
         if before == (group.ids.len(), group.watches.len()) {
@@ -189,10 +215,8 @@ fn expand_group(
 }
 struct Entry {
     place: Place,
-    ids: HashSet<Uuid>,
     control: PlaceControl,
     registrations: Vec<Registration>,
-    lists: Vec<ListPlan>,
 }
 /// Build the immutable inventory assigned to one monitor without I/O.
 fn watch_plan(
@@ -236,7 +260,6 @@ pub(crate) struct Owner {
     empty: Vec<Registration>,
     empty_initial: Vec<(Sender<Event>, crate::metadata_ownership::OwnedRange)>,
     handoffs: Vec<(String, String)>,
-    held: HashMap<String, Held>,
 }
 #[cfg(test)]
 fn link_boundaries() -> &'static Mutex<HashSet<String>> {
@@ -288,6 +311,54 @@ pub(crate) fn migration_needed(stores: &Stores) -> bool {
     }
 }
 pub(crate) fn plan(config: &Configuration) -> Places {
+    plan_using(config, is_link)
+}
+/// Keep unrelated boundaries from the applied plan; settings changes only
+/// inspect links in the ranges whose relevant settings actually changed.
+pub(crate) fn plan_change(
+    old: &Configuration,
+    next: &Configuration,
+    previous: &Places,
+    seeds: &ChangeGroup,
+) -> Places {
+    let common = old
+        .excluded
+        .iter()
+        .map(|p| root_key(p))
+        .collect::<HashSet<_>>()
+        != next
+            .excluded
+            .iter()
+            .map(|p| root_key(p))
+            .collect::<HashSet<_>>();
+    let affected: HashSet<_> = old
+        .favorites
+        .iter()
+        .chain(&next.favorites)
+        .filter(|f| signature(old, f.id).is_some() || signature(next, f.id).is_some())
+        .filter(|f| common || signature(old, f.id) != signature(next, f.id))
+        .map(|f| root_key(&f.path))
+        .chain(seeds.watches.iter().cloned())
+        .collect();
+    let boundaries: HashSet<_> = previous
+        .watches
+        .iter()
+        .chain(&previous.list)
+        .map(|p| p.root.clone())
+        .collect();
+    plan_using(next, |path| {
+        let key = root_key(path);
+        if affected
+            .iter()
+            .any(|root| contains(root, &key) || contains(&key, root))
+        {
+            is_link(path)
+        } else {
+            boundaries.contains(&key)
+        }
+    })
+}
+fn plan_using(config: &Configuration, is_link: impl Fn(&Path) -> bool) -> Places {
     let targets = config
         .favorites
         .iter()
@@ -305,23 +376,11 @@ pub(crate) fn plan(config: &Configuration) -> Places {
     file_list_places::plan_places(&targets, &config.excluded, is_link)
 }
 fn extensions_for_places(places: &Places, load: impl FnOnce() -> Vec<String>) -> Vec<String> {
-    #[cfg(test)]
-    for place in &places.list {
-        if let Some(extensions) = test_extensions().lock().unwrap().get(&place.root) {
-            return extensions.clone();
-        }
-    }
     if places.list.is_empty() {
         Vec::new()
     } else {
         load()
     }
-}
-#[cfg(test)]
-fn test_extensions() -> &'static Mutex<HashMap<String, Vec<String>>> {
-    static EXTENSIONS: std::sync::OnceLock<Mutex<HashMap<String, Vec<String>>>> =
-        std::sync::OnceLock::new();
-    EXTENSIONS.get_or_init(Default::default)
 }
 fn fingerprint(root: &str, config: &Configuration, extensions: &[String]) -> String {
     let mut excluded = config
@@ -381,7 +440,6 @@ impl Owner {
         config: &Configuration,
         feeds: HashMap<Uuid, Sender<Event>>,
         stores: &Stores,
-        force_walk: bool,
         router: Router,
         selected: Option<&HashSet<Uuid>>,
         source: Option<&rusqlite::Connection>,
@@ -389,16 +447,13 @@ impl Owner {
         if selected.is_none() && !plan(config).list.is_empty() {
             let _ = migration_needed(stores);
         }
-        Self::prepare_group(
-            config, feeds, stores, force_walk, router, selected, source, false,
-        )
+        Self::prepare_group(config, feeds, stores, router, selected, source, false)
     }
     #[cfg(test)]
     pub(crate) fn prepare_group(
         config: &Configuration,
         feeds: HashMap<Uuid, Sender<Event>>,
         stores: &Stores,
-        force_walk: bool,
         router: Router,
         selected: Option<&HashSet<Uuid>>,
         source: Option<&rusqlite::Connection>,
@@ -408,11 +463,9 @@ impl Owner {
             config,
             feeds,
             stores,
-            force_walk,
             router,
             selected,
-            source,
-            source_failed,
+            Some((source, source_failed)),
             plan(config),
         )
     }
@@ -420,41 +473,10 @@ impl Owner {
         config: &Configuration,
         feeds: HashMap<Uuid, Sender<Event>>,
         stores: &Stores,
-        force_walk: bool,
         router: Router,
         selected: Option<&HashSet<Uuid>>,
-        source: Option<&rusqlite::Connection>,
-        source_failed: bool,
+        migration: Option<(Option<&rusqlite::Connection>, bool)>,
         places: Places,
-    ) -> Result<Self, String> {
-        Self::prepare(
-            config,
-            feeds,
-            stores,
-            force_walk,
-            router,
-            selected,
-            source,
-            source_failed,
-            places,
-            HashMap::new(),
-            vec![],
-            vec![],
-        )
-    }
-    fn prepare(
-        config: &Configuration,
-        feeds: HashMap<Uuid, Sender<Event>>,
-        stores: &Stores,
-        force_walk: bool,
-        router: Router,
-        selected: Option<&HashSet<Uuid>>,
-        source: Option<&rusqlite::Connection>,
-        source_failed: bool,
-        places: Places,
-        mut held: HashMap<String, Held>,
-        mut inherited_empty: Vec<Registration>,
-        walks: Vec<crate::file_list_places::WalkRoot>,
     ) -> Result<Self, String> {
         for (id, feed) in &feeds {
             if selected.is_some_and(|ids| !ids.contains(id)) {
@@ -501,7 +523,6 @@ impl Owner {
             empty: vec![],
             empty_initial: vec![],
             handoffs: vec![],
-            held: HashMap::new(),
         };
         let similar = if stores.similar.is_some() {
             config
@@ -518,48 +539,17 @@ impl Owner {
             if selected.is_some_and(|g| ids.is_disjoint(g)) {
                 continue;
             }
-            let inherited = held.remove(&watch.root).and_then(|held| {
-                if held.watch.watch.stopped() || held.watch.watch.watch_lost() {
-                    if let Some(n) = &stores.similar {
-                        for (_, _, r) in &held.registrations {
-                            n.revoke_watch(r);
-                        }
-                    }
-                    drop_held(held);
-                    None
-                } else {
-                    Some(held)
-                }
-            });
-            let was_inherited = inherited.is_some();
-            let mut old_registrations = inherited
-                .as_ref()
-                .map(|h| h.registrations.clone())
-                .unwrap_or_default();
             let registrations = similar
                 .iter()
                 .filter(|(id, _)| ids.contains(id))
                 .filter_map(|(id, path)| {
-                    if let Some(index) = old_registrations.iter().position(|(old, p, _)| {
-                        old == id
-                            && crate::search_index_db::normalize_path(p)
-                                == crate::search_index_db::normalize_path(path)
-                    }) {
-                        Some(old_registrations.remove(index))
-                    } else {
-                        stores
-                            .similar
-                            .as_ref()?
-                            .begin_watch(*id, path)
-                            .map(|r| (*id, path.clone(), r))
-                    }
+                    stores
+                        .similar
+                        .as_ref()?
+                        .begin_watch(*id, path)
+                        .map(|r| (*id, path.clone(), r))
                 })
                 .collect::<Vec<_>>();
-            if let Some(n) = &stores.similar {
-                for (_, _, r) in old_registrations {
-                    n.revoke_watch(&r);
-                }
-            }
             let unavailable = unavailable_deliveries(config, &feeds, &ids, &lists);
             let lists = if db.is_some() { lists } else { vec![] };
             let sink = RoutingSink {
@@ -572,27 +562,13 @@ impl Owner {
                 notifier: stores.similar.clone(),
             };
             let gate = stores.gate.clone();
-            match file_list_supervisor::spawn_with_handover(
+            match file_list_supervisor::spawn(
                 db_path.clone(),
                 PlaceConfig {
                     watch: watch.clone(),
                     lists: lists.clone(),
                     common_excluded: config.excluded.clone(),
-                    startup: if was_inherited {
-                        Startup::Origins(
-                            walks
-                                .iter()
-                                .filter(|r| {
-                                    contains(&watch.root, &r.place)
-                                        && !watch
-                                            .excluded_roots
-                                            .iter()
-                                            .any(|e| contains(e, &r.place))
-                                })
-                                .cloned()
-                                .collect(),
-                        )
-                    } else if config.skip_offline_change_scan && !force_walk && selected.is_none() {
+                    startup: if migration.is_some() && config.skip_offline_change_scan {
                         Startup::SkipMatching
                     } else {
                         Startup::Check
@@ -601,7 +577,6 @@ impl Owner {
                 sink,
                 stores.io.clone(),
                 move || gate.is_paused() || !gate.is_idle(),
-                inherited.map(|h| h.watch),
             ) {
                 Ok(control) => {
                     if db.is_none() {
@@ -610,17 +585,14 @@ impl Owner {
                     owner.router.0.lock().unwrap().push(Route {
                         place: watch.clone(),
                         cancel: control.cancellation(),
-                        disposition: control.stop_disposition(),
                         commands: control.commands.clone(),
                         notifier: stores.similar.clone(),
                         registrations: registrations.clone(),
                     });
                     owner.entries.push(Entry {
                         place: watch.clone(),
-                        ids,
                         control,
                         registrations,
-                        lists,
                     });
                 }
                 Err(e) => {
@@ -638,11 +610,14 @@ impl Owner {
             if selected.is_some_and(|ids| !ids.contains(&target.favorite_id)) {
                 continue;
             }
-            if owner
-                .entries
-                .iter()
-                .any(|e| e.ids.contains(&target.favorite_id))
-            {
+            if owner.entries.iter().any(|e| {
+                contains(&e.place.root, &root_key(&target.path))
+                    && !e
+                        .place
+                        .excluded_roots
+                        .iter()
+                        .any(|x| contains(x, &root_key(&target.path)))
+            }) {
                 continue;
             }
             if !config
@@ -654,17 +629,7 @@ impl Owner {
             }
             if let Some(n) = &stores.similar {
                 if target.wants_similar_watch {
-                    let inherited = inherited_empty
-                        .iter()
-                        .position(|(id, path, _)| {
-                            *id == target.favorite_id
-                                && crate::search_index_db::normalize_path(path)
-                                    == crate::search_index_db::normalize_path(&target.path)
-                        })
-                        .map(|index| inherited_empty.remove(index).2);
-                    if let Some(r) =
-                        inherited.or_else(|| n.begin_watch(target.favorite_id, &target.path))
-                    {
+                    if let Some(r) = n.begin_watch(target.favorite_id, &target.path) {
                         n.watch_ready(&r);
                         owner
                             .empty
@@ -683,7 +648,7 @@ impl Owner {
                 }
             }
         }
-        if let Some(db) = db {
+        if let (Some(db), Some((source, source_failed))) = (db, migration) {
             let migration = if source_failed {
                 db.set_state(crate::file_list_migration::MIGRATED, "1")
                     .and_then(|_| Err(rusqlite::Error::InvalidQuery))
@@ -721,13 +686,6 @@ impl Owner {
                 }
             }
         }
-        if let Some(n) = &stores.similar {
-            for (_, _, r) in inherited_empty {
-                n.revoke_watch(&r);
-            }
-        }
-        owner.held = held;
-        owner.discard_held();
         Ok(owner)
     }
     pub(crate) fn request_favorite(&self, id: Uuid) {
@@ -787,56 +745,27 @@ impl Owner {
             }
         }
     }
-    pub(crate) fn change_group(
-        &self,
-        old: &Configuration,
-        next: &Configuration,
-        places: &Places,
-        seeds: &ChangeGroup,
-    ) -> ChangeGroup {
-        let extensions =
-            extensions_for_places(places, crate::indexer_supervisor::fts_scan_extensions);
-        let roots: HashSet<_> = self
-            .places
-            .watches
-            .iter()
-            .chain(&places.watches)
-            .map(|w| w.root.clone())
-            .collect();
-        let mut assignments = vec![];
-        for root in roots {
-            let prior = self.entries.iter().find(|e| e.place.root == root);
-            let new = places.watches.iter().find(|w| w.root == root);
-            let (newids, newlists) = new
-                .map(|w| watch_plan(places, w, next, &extensions))
-                .unwrap_or_default();
-            let changed = match (prior, new) {
-                (Some(e), Some(w)) => {
-                    e.place != *w
-                        || e.ids != newids
-                        || !same_lists(&e.lists, &newlists)
-                        || self.places.common_excluded != places.common_excluded
-                }
-                _ => true,
-            };
-            let mut ids = newids;
-            if let Some(e) = prior {
-                ids.extend(&e.ids);
-            }
-            assignments.push((root, changed, ids));
-        }
-        expand_group(old, next, &self.places, places, &assignments, seeds.clone())
-    }
-    pub(crate) fn signal_group(&self, group: &ChangeGroup, next: &Places) {
+    pub(crate) fn signal_group(&self, group: &ChangeGroup) {
         for entry in self
             .entries
             .iter()
             .filter(|e| group.watches.contains(&e.place.root))
         {
-            if next.watches.iter().any(|p| p.root == entry.place.root) {
-                entry.control.signal_handover();
-            } else {
-                entry.control.signal_stop();
+            entry.control.signal_stop();
+        }
+        if let Some(n) = &self.notifier {
+            for (_, _, r) in self
+                .entries
+                .iter()
+                .filter(|e| group.watches.contains(&e.place.root))
+                .flat_map(|e| &e.registrations)
+                .chain(
+                    self.empty
+                        .iter()
+                        .filter(|(id, _, _)| group.ids.contains(id)),
+                )
+            {
+                n.revoke_watch(r);
             }
         }
     }
@@ -857,30 +786,13 @@ impl Owner {
                 .lock()
                 .unwrap()
                 .retain(|r| r.place.root != entry.place.root);
-            match entry.control.join_handover(shutdown) {
-                Ok(Some(watch)) => {
-                    self.held.insert(
-                        entry.place.root,
-                        Held {
-                            watch,
-                            registrations: entry.registrations,
-                        },
-                    );
-                }
-                Ok(None) => {
-                    if let Some(n) = &self.notifier {
-                        for (_, _, r) in entry.registrations {
-                            n.revoke_watch(&r);
-                        }
-                    }
-                }
-                Err(control) => {
-                    self.entries.push(Entry { control, ..entry });
-                    self.entries.extend(stopped);
-                    return false;
-                }
+            if let Err(control) = entry.control.join_or_shutdown(shutdown) {
+                self.entries.push(Entry { control, ..entry });
+                self.entries.extend(stopped);
+                return false;
             }
         }
+        self.empty.retain(|(id, _, _)| !group.ids.contains(id));
         true
     }
     pub(crate) fn rebuild(
@@ -890,44 +802,15 @@ impl Owner {
         stores: &Stores,
         group: &ChangeGroup,
         places: Places,
-        hints: Cleanup,
     ) -> Result<Self, String> {
-        let held = std::mem::take(&mut self.held);
-        let (inherited_empty, keep): (Vec<_>, Vec<_>) = self
-            .empty
-            .drain(..)
-            .partition(|(id, _, _)| group.ids.contains(id));
-        self.empty = keep;
-        let mut next = Self::prepare(
+        Self::prepare_planned(
             config,
             feeds,
             stores,
-            false,
             self.router.clone(),
             Some(&group.ids),
             None,
-            false,
             places,
-            held,
-            inherited_empty,
-            hints.walks,
-        )?;
-        next.handoffs.extend(hints.handoffs);
-        Ok(next)
-    }
-    pub(crate) fn cleanup_after_stop(
-        &self,
-        old: &Places,
-        next: &Places,
-        config: &Configuration,
-        stores: &Stores,
-    ) -> Result<Cleanup, String> {
-        cleanup(
-            old,
-            next,
-            config,
-            stores,
-            &self.held.keys().cloned().collect(),
         )
     }
     pub(crate) fn join_until(mut self, deadline: Instant) -> bool {
@@ -941,18 +824,7 @@ impl Owner {
                 .retain(|r| r.place.root != e.place.root);
             ok &= e.control.join_until(deadline);
         }
-        self.discard_held();
         ok
-    }
-    fn discard_held(&mut self) {
-        for (_, held) in self.held.drain() {
-            if let Some(n) = &self.notifier {
-                for (_, _, r) in &held.registrations {
-                    n.revoke_watch(r);
-                }
-            }
-            drop_held(held);
-        }
     }
     pub(crate) fn absorb(&mut self, mut other: Self) {
         self.places = other.places.clone();
@@ -960,14 +832,6 @@ impl Owner {
         self.unavailable.append(&mut other.unavailable);
         self.empty.append(&mut other.empty);
         self.empty_initial.append(&mut other.empty_initial);
-    }
-}
-fn drop_held(held: Held) {
-    if let Err(error) = std::thread::Builder::new()
-        .name("file-list-watch-drop".into())
-        .spawn(move || drop(held))
-    {
-        crate::logger::log(format!("file list watch drop thread: {error}"));
     }
 }
 struct RoutingSink {
@@ -1192,102 +1056,29 @@ impl PlaceSink for RoutingSink {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Cleanup {
-    pub handoffs: Vec<(String, String)>,
-    pub walks: Vec<crate::file_list_places::WalkRoot>,
-}
-pub(crate) fn cleanup(
+pub(crate) fn clear_group_marks(
     old: &Places,
     next: &Places,
-    config: &Configuration,
-    stores: &Stores,
-    preserved: &HashSet<String>,
-) -> Result<Cleanup, String> {
-    let delta = file_list_places::diff_places(old, next, false);
-    let path = stores
-        .derived_text_paths
-        .path(crate::derived_text::DerivedTextKind::Caption)
-        .parent()
-        .ok_or("missing data directory")?
-        .join("file_list.db");
-    if !path.exists() && next.list.is_empty() {
-        return Ok(Cleanup {
-            handoffs: vec![],
-            walks: delta.walks,
-        });
-    }
-    let db = FileListDb::open_at(&path).map_err(|e| e.to_string())?;
-    let mut clear: HashSet<_> = delta.clear_walked.iter().cloned().collect();
-    let mut hints = vec![];
-    let extensions = extensions_for_places(next, crate::indexer_supervisor::fts_scan_extensions);
-    for p in &next.list {
-        if db
-            .walked(&p.path)
-            .map_err(|e| e.to_string())?
-            .is_some_and(|mark| mark != fingerprint(&p.root, config, &extensions))
-        {
-            clear.insert(p.root.clone());
-        }
-    }
-
-    for walk in &delta.walks {
-        if !clear.contains(&walk.place)
-            && next.watches.iter().any(|w| {
-                preserved.contains(&w.root)
-                    && contains(&w.root, &walk.place)
-                    && !w.excluded_roots.iter().any(|e| contains(e, &walk.place))
-            })
-        {
-            if let Some(mark) = db
-                .walked(Path::new(&walk.place))
-                .map_err(|e| e.to_string())?
-            {
-                hints.push((walk.place.clone(), mark));
-            }
-        }
-    }
-    clear.extend(delta.walks.iter().map(|w| w.place.clone()));
-    for root in clear {
-        db.clear_walked(Path::new(&root))
-            .map_err(|e| e.to_string())?;
-    }
-    for range in delta.delete_ranges {
-        db.delete_range(&range).map_err(|e| e.to_string())?;
-    }
-    if old.list.is_empty() && !next.list.is_empty() {
-        db.set_state(crate::file_list_migration::MIGRATED, "1")
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(Cleanup {
-        handoffs: hints,
-        walks: delta.walks,
-    })
-}
-/// All place writers have joined. Saved settings may have outlived their
-/// application; invalidate only their marks, without changing inventory rows.
-pub(crate) fn clear_unapplied_marks(
-    old: &Places,
-    next: &Configuration,
+    group: &ChangeGroup,
     stores: &Stores,
 ) -> Result<(), String> {
-    let delta = file_list_places::diff_places(old, &plan(next), false);
-    cleanup_delta(
-        file_list_places::PlacesDelta {
-            clear_walked: delta
-                .clear_walked
-                .into_iter()
-                .chain(delta.walks.into_iter().map(|w| w.place))
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        },
-        stores,
-    )
-}
-fn cleanup_delta(delta: file_list_places::PlacesDelta, stores: &Stores) -> Result<(), String> {
-    if delta.delete_ranges.is_empty() && delta.clear_walked.is_empty() {
+    let roots: HashSet<_> = [old, next]
+        .into_iter()
+        .flat_map(|places| {
+            places
+                .list
+                .iter()
+                .filter(move |p| {
+                    places.watches.iter().any(|w| {
+                        group.watches.contains(&w.root)
+                            && contains(&w.root, &p.root)
+                            && !w.excluded_roots.iter().any(|e| contains(e, &p.root))
+                    })
+                })
+                .map(|p| p.root.clone())
+        })
+        .collect();
+    if roots.is_empty() {
         return Ok(());
     }
     let path = stores
@@ -1300,14 +1091,34 @@ fn cleanup_delta(delta: file_list_places::PlacesDelta, stores: &Stores) -> Resul
         return Ok(());
     }
     let db = FileListDb::open_at(&path).map_err(|e| e.to_string())?;
-    // Marks go first: rows must never be missing under a mark.
-    for root in delta.clear_walked {
+    for root in roots {
         db.clear_walked(Path::new(&root))
             .map_err(|e| e.to_string())?;
     }
-    for range in delta.delete_ranges {
+    Ok(())
+}
+pub(crate) fn cleanup(
+    old: &Places,
+    next: &Places,
+    group: &ChangeGroup,
+    stores: &Stores,
+) -> Result<(), String> {
+    clear_group_marks(old, next, group, stores)?;
+    let path = stores
+        .derived_text_paths
+        .path(crate::derived_text::DerivedTextKind::Caption)
+        .parent()
+        .ok_or("missing data directory")?
+        .join("file_list.db");
+    if !path.exists() && next.list.is_empty() {
+        return Ok(());
+    }
+    let db = FileListDb::open_at(&path).map_err(|e| e.to_string())?;
+    for range in file_list_places::diff_places(old, next) {
         db.delete_range(&range).map_err(|e| e.to_string())?;
     }
+    db.set_state(crate::file_list_migration::MIGRATED, "1")
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1395,7 +1206,6 @@ mod tests {
                 excluded_roots: vec![],
             },
             cancel: cancel.clone(),
-            disposition: Arc::new(Mutex::new(file_list_supervisor::StopDisposition::Drop)),
             commands,
             notifier: None,
             registrations: vec![],
@@ -1417,7 +1227,6 @@ mod tests {
                     excluded_roots: vec![],
                 },
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                disposition: Arc::new(Mutex::new(file_list_supervisor::StopDisposition::Drop)),
                 commands,
                 notifier: None,
                 registrations: vec![],

@@ -1891,7 +1891,7 @@ mod tests {
     }
 
     #[test]
-    fn incremental_reconcile_uses_existing_supervisor_watcher_without_new_fulls() {
+    fn incremental_reconcile_rebuilds_changed_group_and_repairs_both_indexes() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("similar-only");
         std::fs::create_dir_all(&root).unwrap();
@@ -2017,22 +2017,12 @@ mod tests {
             "add/change/rename/remove should converge through one or more delta batches"
         );
 
-        // A metadata-only setting change hands the same OS watch and Similar
-        // registration to the replacement worker, without a gap needing a Full.
-        // Active handover repeats Ready, but never replaces a registration.
-        let lifecycle_calls = || {
-            similar
-                .notifier()
-                .watch_calls_for_test(favorite.id)
-                .into_iter()
-                .filter(|call| *call != "ready")
-                .collect::<Vec<_>>()
-        };
-        let calls_before = lifecycle_calls();
+        // ?6 recreates this group and its Similar registration for metadata-on.
+        let calls_before = similar.notifier().watch_calls_for_test(favorite.id);
         favorite.auto_index_metadata = true;
         manager.sync_with_favorites(std::slice::from_ref(&favorite));
         wait_until(
-            "metadata setting adopted without replacing the shared watcher",
+            "metadata setting and rebuilt watcher did not finish",
             || {
                 !manager.is_reconciling()
                     && manager.supervisor_count() == 1
@@ -2043,7 +2033,17 @@ mod tests {
                     })
             },
         );
-        assert_eq!(lifecycle_calls(), calls_before);
+        let calls_after = similar.notifier().watch_calls_for_test(favorite.id);
+        for event in ["begin", "revoke"] {
+            assert_eq!(
+                calls_after.iter().filter(|c| **c == event).count(),
+                calls_before.iter().filter(|c| **c == event).count() + 1
+            );
+        }
+        wait_until(
+            "replacement watcher did not schedule its repair Full",
+            || similar.reconcile_job_counts_for_test().0 == 2,
+        );
 
         let after_setting = root.join("after-metadata-enabled.png");
         image::RgbImage::from_fn(33, 27, |x, y| {
@@ -2064,11 +2064,14 @@ mod tests {
                         .any(|row| row.item.item_key == similar_key && row.item.width == 33)
             },
         );
-        assert_eq!(lifecycle_calls(), calls_before);
+        assert_eq!(
+            similar.notifier().watch_calls_for_test(favorite.id),
+            calls_after
+        );
         assert_eq!(
             similar.reconcile_job_counts_for_test().0,
-            1,
-            "a retained shared watch needs no repair Full; Full starts: {:?}",
+            2,
+            "a recreated shared watch schedules one repair Full; Full starts: {:?}",
             similar.full_job_history_for_test()
         );
     }
