@@ -71,12 +71,15 @@ fn perform_check(current_version: &str) -> Result<UpdateInfo, String> {
     let current = semver::Version::parse(current_version)
         .map_err(|e| format!("current version parse: {e}"))?;
     let user_agent = format!("mImageViewer/{current_version}");
+    // Windows の失効確認に約 10 秒かかる場合に備え、全体の期限に余裕を持たせる。
+    // 接続できないときの待ちは従来どおり 10 秒に保つ。
     let resp = crate::https_client::agent_builder()?
+        .timeout_connect(Duration::from_secs(10))
         .build()
         .get(RELEASES_LATEST_URL)
         .set("User-Agent", &user_agent)
         .set("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(25))
         .call()
         .map_err(|e| {
             let failure = crate::https_client::classify(&e);

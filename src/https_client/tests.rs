@@ -324,6 +324,7 @@ fn raw_http_clients_require_explicit_exemptions() {
         "Agent::new(",
         "Agent::default(",
         "agent(",
+        "builder(",
         "get(",
         "post(",
         "put(",
@@ -331,6 +332,7 @@ fn raw_http_clients_require_explicit_exemptions() {
         "head(",
         "patch(",
         "request(",
+        "request_url(",
     ]
     .iter()
     .map(|tail| ["ureq", "::", tail].concat())
