@@ -32385,6 +32385,70 @@ impl App {
         );
     }
 
+    /// Publish the values handed to view-trim persistence. Remote writes have
+    /// no originating viewer, so their publication includes the mounted one.
+    pub(crate) fn publish_saved_view_trim<'a>(
+        &mut self,
+        book: Option<(&Path, crate::view_trim::ViewTrimBookState)>,
+        pages: impl IntoIterator<Item = (&'a str, Option<crate::view_trim::ViewTrimPageOverride>)>,
+        include_mounted: bool,
+    ) {
+        let book = book.map(|(key, state)| (crate::path_key::normalize(key), state));
+        let pages: HashMap<_, _> = pages.into_iter().collect();
+        let apply = |app: &mut Self| {
+            let mut affects_display = false;
+            if let Some((key, state)) = &book
+                && !app.view_trim_save_pending
+                && app
+                    .spread_container_key_with_fallback()
+                    .is_some_and(|container| crate::path_key::normalize(&container.exact) == *key)
+            {
+                affects_display = app.view_trim_book_preference != state.preference
+                    || app.view_trim_book_settings != state.book_settings;
+                app.view_trim_book_preference = state.preference;
+                app.view_trim_book_settings = state.book_settings;
+                app.view_trim_page_spread_separate = state.book_settings.spread_separate;
+            }
+            if !pages.is_empty() {
+                for idx in 0..app.items.len() {
+                    if app.view_trim_dirty_page_overrides.contains(&idx) {
+                        continue;
+                    }
+                    let Some(key) = app.page_path_key(idx) else {
+                        continue;
+                    };
+                    let Some(&value) = pages.get(key.as_str()) else {
+                        continue;
+                    };
+                    if app.view_trim_page_overrides.get(&idx).copied() == value {
+                        continue;
+                    }
+                    if let Some(value) = value {
+                        app.view_trim_page_overrides.insert(idx, value);
+                    } else {
+                        app.view_trim_page_overrides.remove(&idx);
+                    }
+                    app.sync_prepared_page_edit_key_for_idx(idx);
+                    affects_display |= app.fullscreen_idx == Some(idx)
+                        || app
+                            .fullscreen_page_layout
+                            .page_indices()
+                            .any(|page| page == idx);
+                }
+            }
+            if affects_display && let Some(idx) = app.fullscreen_idx {
+                app.reanchor_continuous_reading_after_view_trim_change(idx);
+            }
+        };
+        if include_mounted {
+            apply(self);
+        }
+        #[cfg(windows)]
+        for id in self.other_viewer_context_ids() {
+            let _ = self.with_viewer_context_state(id, |app| apply(app));
+        }
+    }
+
     pub(crate) fn persist_current_view_trim_book_state(&mut self) {
         if self.view_trim_db.is_none() || self.spread_container_key().is_none() {
             return;

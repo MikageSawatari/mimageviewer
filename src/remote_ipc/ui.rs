@@ -796,6 +796,7 @@ enum PendingRemoteReadingWrite {
     },
     ViewTrim {
         pending: ClaimedRemoteWrite,
+        key: std::path::PathBuf,
         receiver: std::sync::mpsc::Receiver<Result<crate::view_trim::ViewTrimBookState, String>>,
     },
 }
@@ -2196,7 +2197,11 @@ impl crate::app::App {
                     };
                     pending.complete(UiWriteOutcome::Write(response));
                 }
-                PendingRemoteReadingWrite::ViewTrim { pending, receiver } => {
+                PendingRemoteReadingWrite::ViewTrim {
+                    pending,
+                    key,
+                    receiver,
+                } => {
                     let ownership = pending.ownership_response();
                     if ownership.status != SessionStatus::Active {
                         pending.complete(UiWriteOutcome::Session(ownership));
@@ -2205,7 +2210,11 @@ impl crate::app::App {
                     let result = match receiver.try_recv() {
                         Ok(result) => result,
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            waiting.push(PendingRemoteReadingWrite::ViewTrim { pending, receiver });
+                            waiting.push(PendingRemoteReadingWrite::ViewTrim {
+                                pending,
+                                key,
+                                receiver,
+                            });
                             continue;
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -2213,7 +2222,7 @@ impl crate::app::App {
                         }
                     };
                     let response = match result {
-                        Ok(state) => self.complete_remote_view_trim_write(state),
+                        Ok(state) => self.complete_remote_view_trim_write(&key, state),
                         Err(error) => write_error(RemoteWriteErrorCode::PersistenceFailed, error),
                     };
                     pending.complete(UiWriteOutcome::Write(response));
@@ -2729,13 +2738,20 @@ impl crate::app::App {
                         "本への追加を取り消しています",
                     ));
                 }
-                Ok(service.set_view_trim_book(key, state, pending.composition_admission().clone()))
+                let exact = key.exact.clone();
+                Ok((
+                    exact,
+                    service.set_view_trim_book(key, state, pending.composition_admission().clone()),
+                ))
             })();
             match result {
-                Ok(receiver) => self
-                    .remote_session_ui
-                    .pending_reading_writes
-                    .push(PendingRemoteReadingWrite::ViewTrim { pending, receiver }),
+                Ok((key, receiver)) => self.remote_session_ui.pending_reading_writes.push(
+                    PendingRemoteReadingWrite::ViewTrim {
+                        pending,
+                        key,
+                        receiver,
+                    },
+                ),
                 Err(error) => {
                     pending.complete(UiWriteOutcome::Write(RemoteWriteResponse::Error(error)))
                 }
@@ -3784,13 +3800,15 @@ impl crate::app::App {
                 "view_trim.db への保存に失敗しました",
             );
         }
-        self.complete_remote_view_trim_write(state)
+        self.complete_remote_view_trim_write(&key.exact, state)
     }
 
     fn complete_remote_view_trim_write(
         &mut self,
+        key: &std::path::Path,
         state: crate::view_trim::ViewTrimBookState,
     ) -> RemoteWriteResponse {
+        self.publish_saved_view_trim(Some((key, state)), std::iter::empty(), true);
         if matches!(
             self.settings.fullscreen_fit_mode,
             crate::settings::FullscreenFitMode::MarginFit
