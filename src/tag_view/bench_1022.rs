@@ -960,6 +960,7 @@ fn measure_service_typing(
 #[test]
 #[ignore = "§1.1022 計測用: 合成 tags.db の索引・常駐 worker をアプリ起動なしで測る"]
 fn tag_search_1022_measure_indexed() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
     let dir = bench_dir();
     let db_path = dir.join("tags.db");
     assert!(db_path.exists(), "{db_path:?} が無い (先に generate)");

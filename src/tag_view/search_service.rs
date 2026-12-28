@@ -632,6 +632,7 @@ mod tests {
 
     #[test]
     fn tag_search_1022_worker_single_reader_replaces_one_waiting_request() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
         fixture(temp.path(), false);
         let (probe, entered, gate) = blocking_probe(SearchStage::Build, 2);
@@ -679,6 +680,7 @@ mod tests {
 
     #[test]
     fn tag_search_1022_worker_shutdown_stops_every_stage_and_closes_db() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
         for (stage, occurrence) in [
             (SearchStage::Build, 4), // 4,096-row check, after cache/build entry
             (SearchStage::Match, 4),
@@ -706,6 +708,7 @@ mod tests {
 
     #[test]
     fn tag_search_1022_worker_cancel_stops_every_request_stage() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
         for stage in [
             SearchStage::Match,
             SearchStage::Classify,
@@ -739,6 +742,7 @@ mod tests {
 
     #[test]
     fn tag_search_1022_worker_reuses_connection_observes_commits_and_reopens_directory() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("first");
         let second = temp.path().join("second");

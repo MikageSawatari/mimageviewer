@@ -1526,20 +1526,20 @@ fn tag_view_1367_waiting_context_does_not_block_sibling_edits_or_detached_crop()
     finish_tag_edits_1367(&mut app);
     assert_tag_edits_1367(&app, &paths[1], &params, crop);
     // Headless independent-window bundle: exercise the same tag adoption and crop entry,
-    // without creating an HWND or touching the desktop.
-    app.with_viewer_context(sibling, |owner| {
-        owner.items_are_tag_view = false;
-        let result = service_tag_1367(owner);
-        owner.apply_prepared_tag_view_result(result);
-        let idx = assert_tag_edits_1367(owner, &paths[1], &params, crop);
-        owner.enter_export_crop_mode(idx);
-        assert!(owner.export_crop_mode);
-        assert_eq!(
-            owner.export_crop_for_idx(idx, [100, 100]).unwrap().rect,
-            crop.rect
-        );
-    })
-    .unwrap();
+    // without creating an HWND or touching the desktop. Edit tools belong to the foreground
+    // window, so the user's window has to be in front, not a temporary service projection.
+    app.mount_foreground_context_for_test(sibling);
+    assert!(app.page_edit_tools_owned_by_projected_context());
+    app.items_are_tag_view = false;
+    let result = service_tag_1367(&mut app);
+    app.apply_prepared_tag_view_result(result);
+    let idx = assert_tag_edits_1367(&app, &paths[1], &params, crop);
+    app.enter_export_crop_mode(idx);
+    assert!(app.export_crop_mode);
+    assert_eq!(
+        app.export_crop_for_idx(idx, [100, 100]).unwrap().rect,
+        crop.rect
+    );
 }
 
 #[test]
