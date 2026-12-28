@@ -205,6 +205,12 @@ const ALLOWLIST_ENTRIES: &[AllowlistEntry] = &[
         reason: "Takes, index-shifts, and immediately reassigns per-item maps after batch deletion; every value stays in the same mounted context and the temporary ownership exists only to transform keys in place.",
     },
     AllowlistEntry {
+        file: "src/app/item_rows.rs",
+        function: "take_unchanged_row_page_edits",
+        rule: Rule::A2b,
+        reason: "1.1321: the only caller, replace_item_rows, takes the mounted context's per-row edit maps, keeps the rows whose page is unchanged, replaces the rows, and reinstalls the maps in the same context within one synchronous call. No other context, window or worker owns the temporary projection.",
+    },
+    AllowlistEntry {
         file: "src/app/snapshot_ops.rs",
         function: "activate_snapshot",
         rule: Rule::A2b,
@@ -260,7 +266,10 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn    App ::  pub (super) fn invalidate_thumb_adjust_for_page_keys (& mut self , keys : & std :: collections :: HashSet < String > ,)",
     "inherent fn    App ::  pub (super) fn evict_pinned_adjustment_materializations (& mut self , keys : & std :: collections :: HashSet < String > ,)",
     "inherent fn    App ::  pub (super) fn publish_finished_adjustment_page_edit (& mut self , owner : & PageEditOwner , params : & Option < crate :: adjustment :: AdjustParams > ,)",
-    "inherent fn    App ::  pub (super) fn publish_accepted_local_page_edits (& mut self , documents : & HashMap < String , local_adjust_core :: LocalAdjustmentLayers > ,)",
+    // 1.1321: edit_bundle_app is a crate-root module, so pub(super) cannot reach it. The registry
+    // applies one accepted value by stable page key to each context's own rows; no owner moves.
+    "inherent fn    App ::  pub (crate) fn publish_accepted_local_page_edits (& mut self , documents : & HashMap < String , local_adjust_core :: LocalAdjustmentLayers > ,)",
+    "inherent fn    App ::  pub (crate) fn publish_accepted_crop_page_edits (& mut self , key : & str , accepted : Option < crate :: export_crop :: CropSettings > ,)",
     "inherent fn    App ::  pub (super) fn refresh_pending_page_edit_projections (& mut self)",
     // 1.341 reads mounted/at-rest readiness and addresses the existing owning
     // context/viewport. Only explicit settings/tray operations visit all owners;
