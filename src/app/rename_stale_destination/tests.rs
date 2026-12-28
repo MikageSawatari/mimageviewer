@@ -2828,3 +2828,207 @@ fn rename1381_book_manager_preserves_parked_cache_reader_edits_and_pending_recon
     .unwrap();
     assert!(!cancel.load(Ordering::Relaxed));
 }
+
+/// Timing for `docs/rename-stale-folder-plan.md` section 6. Run by hand:
+/// `cargo nextest run -p mimageviewer --lib --run-ignored only --no-capture -E 'test(measure_folder1246)'`
+fn measure_folder1246(label: &str, pages: usize, archives: usize, thumbs: usize, stale: bool) {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let (a, b) = (data.join("A"), data.join("B"));
+    std::fs::create_dir(&b).unwrap();
+    env.settings.sidecar_backup_enabled = true;
+    env.settings.tag_sidecar_backup_enabled = true;
+    env.rename_migration_journal_admission = crate::app::RenameMigrationJournalAdmission::Durable;
+    drop(crate::tags_db::TagsDb::open_at(&data.join("tags.db")).unwrap());
+
+    let archive_name = |i: usize| format!("x{i:05}.{}", if i % 2 == 0 { "rar" } else { "zip" });
+    for i in 0..archives {
+        std::fs::write(b.join(archive_name(i)), b"archive").unwrap();
+    }
+    let params = serde_json::to_string(&crate::adjustment::AdjustParams {
+        brightness: 12.0,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut rows = 0usize;
+    for root in [Some(&b), stale.then_some(&a)].into_iter().flatten() {
+        let mut keys = (0..pages)
+            .map(|i| root.join(format!("p{i:05}.jpg")).display().to_string())
+            .collect::<Vec<_>>();
+        for i in 0..archives {
+            let archive = root.join(archive_name(i));
+            let container = if i % 2 == 0 {
+                crate::archive_cache::cache_zip_path_for_data_dir(&data, &archive)
+            } else {
+                archive
+            };
+            keys.push(format!("{}::p.jpg", container.display()));
+        }
+        let keys = keys
+            .iter()
+            .map(|key| crate::adjustment_db::normalize_path(Path::new(key)))
+            .collect::<Vec<_>>();
+        for (file, sql) in [
+            ("rating.db", "INSERT INTO ratings(path,stars) VALUES(?1,3)"),
+            (
+                "adjustment.db",
+                "INSERT INTO page_params(page_path,params_json) VALUES(?1,?2)",
+            ),
+            (
+                "tags.db",
+                "INSERT INTO item_tags(item_key,tag,tag_key,applied_at) VALUES(?1,'t','t',1)",
+            ),
+        ] {
+            let mut conn = rusqlite::Connection::open(data.join(file)).unwrap();
+            let tx = conn.transaction().unwrap();
+            {
+                let mut statement = tx.prepare(sql).unwrap();
+                for key in &keys {
+                    rows += if file == "adjustment.db" {
+                        statement.execute([key, &params]).unwrap()
+                    } else {
+                        statement.execute([key]).unwrap()
+                    };
+                }
+            }
+            tx.commit().unwrap();
+        }
+        let catalog =
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), root).unwrap();
+        for i in 0..thumbs {
+            catalog
+                .save_thumb_bytes(
+                    &format!("p{i:05}.jpg"),
+                    1,
+                    1,
+                    Some((100, 100)),
+                    &[7u8; 20_000],
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                )
+                .unwrap();
+        }
+    }
+
+    // B and the old A both have a saved backup file; then A is moved away.
+    if archives > 0 {
+        for root in [Some(&b), stale.then_some(&a)].into_iter().flatten() {
+            let mut sidecar = crate::sidecar::SidecarFile::new(root.clone());
+            for i in 0..archives {
+                sidecar.set_tags(&archive_name(i), ["t"]);
+            }
+            std::fs::create_dir_all(root).unwrap();
+            assert!(sidecar.flush_blocking());
+            env.sidecars.insert(root.clone(), sidecar);
+        }
+        if stale {
+            std::fs::rename(&a, data.join("moved")).unwrap();
+        }
+    }
+
+    let shell_at = std::rc::Rc::new(std::cell::Cell::new(None));
+    let enumerated = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (at, found) = (shell_at.clone(), enumerated.clone());
+    let _reset = Folder1246ShellReset;
+    crate::ui_dialogs::rename_item::RENAME_SHELL_STARTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_, target, name| {
+            at.set(Some(std::time::Instant::now()));
+            let (tx, rx) = mpsc::channel();
+            let found = found.clone();
+            std::thread::spawn(move || {
+                let new_path = target.with_file_name(name);
+                std::fs::rename(&target, &new_path).unwrap();
+                let started = std::time::Instant::now();
+                let enumeration = rename_key_migration::collect_converted_archive_rels(&new_path);
+                *found.lock().unwrap() =
+                    Some((started.elapsed(), enumeration.converted_archive_rels.len()));
+                let _ = tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                    target,
+                    new_path,
+                    operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(
+                        0,
+                        Ok(false),
+                        0,
+                    ),
+                    converted_archive_rels: enumeration.converted_archive_rels,
+                    converted_archive_enumeration_incomplete: enumeration.incomplete,
+                    origin_destination_was_absent: true,
+                }));
+            });
+            rx
+        }))
+    });
+    let ctx = eframe::egui::Context::default();
+    let front = env.foreground_viewer_context_id().unwrap();
+    let started = std::time::Instant::now();
+    env.with_owner_viewer_context(front, |app| {
+        app.start_rename_item_after_confirmation(&ctx, None, b.clone(), "A".into(), false)
+    })
+    .unwrap();
+    let start_call = started.elapsed();
+    let (mut ui_rename, mut ui_migration) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    while env.rename_pending.is_some()
+        || env.rename_migration_in_flight.is_some()
+        || !env.rename_migration_queue.is_empty()
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(300));
+        env.with_owner_viewer_context(front, |app| {
+            let poll = std::time::Instant::now();
+            app.poll_rename_pending(&ctx);
+            ui_rename = ui_rename.max(poll.elapsed());
+            let poll = std::time::Instant::now();
+            app.poll_rename_migration_pending(&ctx);
+            ui_migration = ui_migration.max(poll.elapsed());
+        })
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let total = started.elapsed();
+    println!(
+        "MEASURE {label}: rows={rows} before_shell={:?} total={total:?} enumerate={:?} ui_start={start_call:?} ui_poll_rename_max={ui_rename:?} ui_poll_migration_max={ui_migration:?}",
+        shell_at.get().unwrap().duration_since(started),
+        enumerated.lock().unwrap(),
+    );
+    // The measured run must really have moved B and set A aside.
+    let conn = rusqlite::Connection::open(data.join("rating.db")).unwrap();
+    let count = |like: &str| -> usize {
+        conn.query_row(
+            "SELECT COUNT(*) FROM ratings WHERE path LIKE ?1",
+            [like],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(a.join("mimageviewer.dat").is_file(), archives > 0);
+    assert_eq!(count("%/a/p%.jpg"), pages);
+    assert_eq!(count("%/b/p%.jpg"), 0);
+    assert_eq!(
+        count("%/a (前の項目 %)/p%.jpg"),
+        if stale { pages } else { 0 }
+    );
+}
+
+#[test]
+#[ignore]
+fn measure_folder1246_ten_thousand_pages_with_stale_rows() {
+    measure_folder1246("(a) 10000 pages x2, 1000 thumbs", 10_000, 0, 1_000, true);
+}
+
+#[test]
+#[ignore]
+fn measure_folder1246_two_thousand_archives_without_stale_rows() {
+    measure_folder1246("(b) 2000 archives, no stale rows", 0, 2_000, 0, false);
+}
+
+#[test]
+#[ignore]
+fn measure_folder1246_two_thousand_archives_with_stale_rows() {
+    measure_folder1246(
+        "(c) 2000 archives, stale rows, backup on",
+        0,
+        2_000,
+        0,
+        true,
+    );
+}
