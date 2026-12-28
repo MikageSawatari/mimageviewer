@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -529,13 +529,13 @@
    ]
   },
   "books.html#12": {
-   "hash": "b945e6958a059fee",
+   "hash": "443be41dfc4af027",
    "aliases": [
-    "動画のページ数と順番が分かりません。",
-    "本に動画を入れると、元画像が消えて困ります。",
-    "1GB 超えると追加できず、確認画面が面倒です。",
-    "補正や回転を動画に焼き込めないと困ります。",
-    "元画像を移動すると、本が開けなくなっちゃいます。"
+    "動画追加で本が壊れる",
+    "ページ番号がずれる",
+    "本の名前変えられない",
+    "動画追加で保存できない",
+    "ページ一覧に動画映らない"
    ]
   },
   "books.html#13": {
@@ -646,6 +646,16 @@
     "写真集を ZIP に変換したいけど、どこを押せばいい？",
     "画像を ZIP に変換して、後で削除しても大丈夫？",
     "ZIP ファイルの保存先や、名前がわからない"
+   ]
+  },
+  "books.html#page-origin": {
+   "hash": "6dec44421cf2a500",
+   "aliases": [
+    "画像を元フォルダに移動させたい",
+    "追加したページがどこから来たか知りたい",
+    "元の場所の記録がないと困る",
+    "コピーした本でも元ファイルがなくても大丈夫",
+    "パスをコピーして別のフォルダに貼りたい"
    ]
   },
   "browser-integration.html#0": {
@@ -839,13 +849,13 @@
    ]
   },
   "collections.html#source": {
-   "hash": "ff700f8c632f472d",
+   "hash": "7774329340d81853",
    "aliases": [
     "元のフォルダに移動したいけど、どうすればいい？",
-    "見つからないファイルを一括で外したい",
+    "見つかってないファイル、まとめて外したい",
+    "コピーしたパスで、元のフォルダを開きたい",
     "登録だけ消したいけど、ファイルは残したい",
-    "フォルダ名を変えても、古い登録を消したい",
-    "リストの更新中なのに、操作できない"
+    "見つけられない項目、更新して外したい"
    ]
   },
   "collections.html#start": {
@@ -2043,7 +2053,7 @@
    ]
   },
   "fullscreen.html#spread": {
-   "hash": "ec410a255d1a9ea6",
+   "hash": "7dea69341754b435",
    "aliases": [
     "見開きで読みたいけど、キーを押しても動かない",
     "左右に並べて見たいのに、横長になって表示されない",
@@ -2123,13 +2133,13 @@
    ]
   },
   "gamepad.html#3": {
-   "hash": "5ebac8f8f0b8f34d",
+   "hash": "6e8cae8dd61631f6",
    "aliases": [
-    "画像の右上ボタンが何をするか知りたい",
-    "ゲームパッドの操作をカスタマイズしたい",
-    "検索中もリングで本を前後に動かしたい",
-    "ピッカーパネルで項目を簡単に選んでいたい",
-    "画面切り替えのボタン設定を変えたい"
+    "画像の表示方法を変えたい",
+    "動画の音量を操作したい",
+    "検索中も本を前後に動かしたい",
+    "ピッカーパネルの項目を変えたい",
+    "画面の切り替え方法がわからない"
    ]
   },
   "gamepad.html#4": {
@@ -2363,7 +2373,7 @@
    ]
   },
   "grid.html#file-ops": {
-   "hash": "f05dbaa716a7bd3e",
+   "hash": "6f529182df8d06da",
    "aliases": [
     "整理先をどうやって開くか分からない",
     "ファイルの移動先を指定したい",
@@ -2383,7 +2393,7 @@
    ]
   },
   "grid.html#folder-thumb-pin": {
-   "hash": "6dde0f53b01cfaa1",
+   "hash": "aecbc61d94342957",
    "aliases": [
     "表紙だけ見たいけど、画像全体で表示されて困る",
     "右クリックで範囲指定したいけど、メニューが見つからない",
@@ -2403,7 +2413,7 @@
    ]
   },
   "grid.html#layout": {
-   "hash": "6cc985201cb46cd7",
+   "hash": "93f8f033cfd1147c",
    "aliases": [
     "画像を並べて見たい",
     "右クリックで設定したい",
@@ -2723,12 +2733,13 @@
    ]
   },
   "known-issues.html#3": {
-   "hash": "367d0fe2f0bc58e9",
+   "hash": "ab432c7074544095",
    "aliases": [
-    "動画の全画面で右クリックしてもメニューが見えない",
-    "動画の下のバーや右のパネルが固定されているとメニューが隠れる",
-    "動画のシークバーで再生時間を動かすことができない",
-    "動画の再生時間が正しく表示されていない"
+    "動画の再生時間を戻せない",
+    "動画の進め方が止まる",
+    "動画の位置が戻らない",
+    "動画の進め方がおかしい",
+    "動画の再生時間が正しくない"
    ]
   },
   "local-adjustment.html#0": {
@@ -3230,13 +3241,13 @@
    ]
   },
   "music.html#bookmark": {
-   "hash": "87890d242026343e",
+   "hash": "28ab42cdb2df5b51",
    "aliases": [
-    "再生中の場所をメモしたい",
-    "好きな場所へ素早く飛ばしたい",
-    "リストをまとめて保存したい",
-    "ブックマーク一覧をコピーしたい",
-    "同じ動画でも場所が違わない"
+    "再生中の動画の好きな場所を保存したい",
+    "ブックマーク一覧をコピーして他で使う",
+    "同じ場所に二重に保存して困っている",
+    "ブックマークの位置を J キーで飛ばしたい",
+    "音声ファイルでも同じマークが見えるか"
    ]
   },
   "music.html#controls": {
@@ -3250,13 +3261,13 @@
    ]
   },
   "music.html#layout": {
-   "hash": "e319ed0c47c4b869",
+   "hash": "152184aae53453e3",
    "aliases": [
-    "波形の行長を短く長く変えたい",
+    "波形の表示範囲を狭くしたい",
     "再生位置をシークバーで動かしたい",
-    "ブックマークの位置を確認したい",
-    "低音とベースのレーンが見たい",
-    "曲の調が推定できない"
+    "ブックマークの印が見えない",
+    "波形の行の長さを 30 秒にしたい",
+    "低音とベースのレーンが見たい"
    ]
   },
   "music.html#loop": {
@@ -3368,13 +3379,13 @@
    ]
   },
   "operation-script.html#operations": {
-   "hash": "461850488b9aa501",
+   "hash": "37fe1e6f9c204d7a",
    "aliases": [
     "画像を全画面で見る方法がわからない",
-    "動画再生とスライドショーの切り替え",
-    "ピン留めやレーティングの変更",
-    "キャプチャ保存やクリップボードへのコピー",
-    "操作の順番や組み合わせのルール"
+    "動画再生とスライドショーを同時にしたい",
+    "ピン留めタグを消したい",
+    "キャプチャをクリップボードにコピーしたい",
+    "操作の順番や制限がわかりにくい"
    ]
   },
   "operation-script.html#overview": {
@@ -3910,7 +3921,7 @@
    ]
   },
   "settings.html#data-paths": {
-   "hash": "ace1caaf7fefc137",
+   "hash": "d49f7c4e512af82c",
    "aliases": [
     "画像の回転角度が保存されない",
     "付箋の位置がリセットされてしまう",
@@ -4170,7 +4181,7 @@
    ]
   },
   "settings.html#prefs-performance-library": {
-   "hash": "15f6a5451f856086",
+   "hash": "0694194ef782b1de",
    "aliases": [
     "画像がゆっくり動くのをどうにかしたい",
     "PDF が開くのが遅い、どうすればいい？",
@@ -4350,7 +4361,7 @@
    ]
   },
   "settings.html#video-settings": {
-   "hash": "50b5660d0ec7bfbe",
+   "hash": "b031b3a69230237f",
    "aliases": [
     "再生音声が聞こえない",
     "スピーカーが選べない",
@@ -4450,7 +4461,7 @@
    ]
   },
   "shortcuts.html#fullscreen": {
-   "hash": "9db8322e976e5722",
+   "hash": "e41acc1afe933e48",
    "aliases": [
     "画像を全画面で見る方法がわかりません",
     "ページ一覧を開いてからどうすればいいか",
@@ -10888,13 +10899,13 @@
    ]
   },
   "tags.html#ai-tags": {
-   "hash": "47646ed61920fb4d",
+   "hash": "a5347feedfb22f65",
    "aliases": [
     "画像に自動でタグ付けしたい",
-    "AI がタグを付けられない",
-    "タグの付け外しはできない",
-    "画像を外部に送る必要はない",
-    "タグが別に表示される"
+    "AI がタグを付けたら消したい",
+    "AI タグと手タグをまとめたい",
+    "AI タグは変更できないのか",
+    "タグ付けでサブフォルダ含めたい"
    ]
   },
   "tags.html#apply": {
@@ -10908,13 +10919,13 @@
    ]
   },
   "tags.html#compatibility": {
-   "hash": "169c6bab6cc12dfd",
+   "hash": "9c71efccc3664531",
    "aliases": [
-    "Lightroom や Bridge へのタグ書き込みがしたい",
-    "AI でつけたタグも外部ソフトに送れない",
-    "古いバージョンのタグが取り込まれない",
-    "写真管理ソフトにタグを渡したい",
-    "フォルダにタグのバックアップを保存したい"
+    "タグを Lightroom に自動で送りたいけどできない",
+    "古い # 付きタグが読み込めない",
+    "タグのバックアップを別のフォルダに保存したい",
+    "写真ソフトにタグを渡す方法がわからない",
+    "タグの自動保存がオフになっている"
    ]
   },
   "tags.html#display": {
@@ -12556,13 +12567,13 @@
    ]
   },
   "tut-grid-power.html#1": {
-   "hash": "06e3f37d2fff25ff",
+   "hash": "5b250fd2d53a603f",
    "aliases": [
     "ソート順を変えたい",
     "並び順を逆転させたい",
-    "ファイルの並びを整理したい",
-    "数字の並びが自然に並ばない",
-    "古い順に並べたい"
+    "古い順に並べたい",
+    "番号順で並べたい",
+    "サイズ順で並べたい"
    ]
   },
   "tut-grid-power.html#2": {
@@ -12586,13 +12597,13 @@
    ]
   },
   "tut-grid-power.html#4": {
-   "hash": "3489d6e6c40e57a7",
+   "hash": "76b7a367db9ca97f",
    "aliases": [
-    "ピン留めしたい画像が選べない",
-    "固定したいサムネイルが見つからない",
-    "ピン留め解除が面倒で困る",
-    "好きな画像を固定したいけど方法がわからない",
-    "ピン留め機能を使いたいのに表示されない"
+    "サムネイルをピン留めしたい",
+    "固定したい画像が選べない",
+    "ピン留め解除したい",
+    "固定した画像が赤枠で表示されない",
+    "ピン留め機能を使いたい"
    ]
   },
   "tut-local-adjust.html#0": {
@@ -13508,7 +13519,7 @@
    ]
   },
   "video.html#loop": {
-   "hash": "7423dd42fb3bd3e8",
+   "hash": "cc364eecd3c91e63",
    "aliases": [
     "動画が止まらずにまた最初から再生されるのが嫌",
     "ループボタンで再生モードを変えたい",
@@ -13538,7 +13549,7 @@
    ]
   },
   "video.html#playback": {
-   "hash": "f9229be413e33051",
+   "hash": "8ae53d1710f2ea0c",
    "aliases": [
     "フルスクリーンで動画再生したい",
     "カクつく動画もスムーズに再生したい",
