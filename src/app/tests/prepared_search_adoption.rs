@@ -1163,7 +1163,7 @@ fn tag_view_1367_every_saved_edit_reaches_the_first_list_and_a_repeated_search()
 }
 
 fn seed_tag_1367(
-    app: &mut App,
+    app: &mut crate::app::tests::phase_c_support::AppTestEnv,
 ) -> (
     Vec<PathBuf>,
     crate::adjustment::AdjustParams,
