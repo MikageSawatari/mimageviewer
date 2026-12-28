@@ -21,7 +21,17 @@
   - 期待と違った所: 右クリックメニューを映像の左クリックで閉じると再生が切り替わる (6 回中 6 回、v6.6.0 でも 1 回)。後ろの動画の窓をダブルクリックすると、前に出たうえで再生が切り替わる (4 回中 4 回)。全画面の動画から ↑ で画像へ戻る時、一覧の窓とデスクトップとタスクバーが 0.07〜0.13 秒見える (3 回中 3 回、v6.6.0 は約 0.07 秒)。
   - 確かめられていない: タスクバーが動画の上に残る件は、v6.6.0 でも 0 回だったので、直ったとは言えない。
 
-## v6.8.0 (開発中)
+## v6.8.0 (公開作業 2026-12-29)
+
+- **配布ビルドの入力**: `master` の `b65d60923`。製品のコードは、下の lib 全件 (`07f83f282`) と同じ。その後にコードで変えたのは、テスト 2 本だけ。
+- **自動テスト**: 配布ビルド前の test-full は 32,980 件中 32,978 件成功、2 件失敗 (メイン PC、2026-12-28、2,871 秒)。どちらもテスト側の待ち方の誤り。操作カスタマイズの画面のテストは、起動の準備が終わる前にキーを送っていて、その状態を作ると同じ失敗が 10 回中 10 回出た (サブ PC)。`831160e85` で直し、305 件と、その 1 件の 20 回の繰り返しが成功。配布ビルドは、利用者の了承「省いて進める」で `-SkipRustTests`。
+- **ReleaseChecks**: サブ PC の Claude が実行 (2026-12-16 の常設の了承)。キット `relcheck-b65d60923-20261228-151956` (manifest `1d9b7613e4d865d4f2087fbc1a8dc4b6571ffab7f644d4c4082eec22defc01cf`)、run `release-checks-20261228-152325-bab9e757`、PASS_WITH_WARNINGS (失敗 0)。警告は最初のフレームの間隔 189 ms / 201 ms (上限 500 ms) と、RDP の下での描画 16 ms 未満の割合。前の版 (192 ms / 176 ms) と同じ程度。メイン PC の受け取りの検査も通過。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge -SkipRustTests`、2026-12-29 00:01 完了): 単体 exe・setup.exe・portable の exe は Authenticode の署名が Valid でタイムスタンプ付き。PE 依存の閉包 (portable 36・installer 1)、app icon、vst3-identity・vlm-identity の照合も通過。SHA-256: `mimageviewer.exe` `23874a08c829a3554177122f141dcb4f6d0acfc6a81969dea84fd8b977aebde6` (561,142,360 bytes)、`mImageViewer_setup.exe` `20339edbf950007728e7efcec0d51330ade80c868f48459ee13242b6c799cbf1` (186,842,632 bytes)、`mImageViewer_portable_v6.8.0.zip` `4dd55361614b947dc09425af0705eca32e8ae11cffa3229a11021cd4f03df190` (210,881,274 bytes)、`mImageViewer_installer_v6.8.0.zip` `ae06f6cb298dc33b8c212b7c7579aea9c5d5ead4827bacf11ce913d6ce28901b` (186,381,466 bytes)。
+- **VirusTotal (2026-12-28、送信は利用者の了承のうえ利用者が実行)**: `effetune/mIV Sound.vst3/Contents/x86_64-win/mIV Sound.vst3` (署名済み、9,517,656 bytes、0.24.0-miv.3) sha256 `5c5dd4a202614ff7791d85ea50a6a305222e311988047f533d9a5d022bf3b7d1`。結果のページの見出しは「No security vendors flagged this file as malicious」(ClaudeCode が見た)、0 件で Google・Microsoft とも検出なし (利用者の報告)。https://www.virustotal.com/gui/file/5c5dd4a202614ff7791d85ea50a6a305222e311988047f533d9a5d022bf3b7d1 。portable 版の中のものは、署名を除いた中身が同じ。VST3 host は C++ を変えていないので省略。
+- **利用者のインストーラ版の確認 (2026-12-28 23:28)**: 「それ以外の確認はどれも大丈夫そうです」。気づいた点は 2 つ。スペクトラムの不ぞろいな線 (§1.1376、v6.9 で直す)。既定の表示が 3D にならなかった件は、表示を一度でも編集・選択していると残す決まりのとおり。
+- **ポータブル版の起動 (サブ PC2 の Claude、2026-12-29)**: 画像・PDF・動画とも 1 秒以内に窓が出て、10 秒後も応答し、終了後に mIV は残らなかった。`data` は展開したフォルダにでき、`%APPDATA%\mimageviewer` の 2,056 件は変わらなかった。「初回設定」の「開始」の後と、音は見ていない。結果は `mimageviewer-subpc\v680-portable\results`。
+- **検索の bench**: 流していない。v6.7.0 から `rust-toolchain.toml`・`vendor/tantivy`・索引のコードに変更が無いため。
+- **公開**: 利用者の了承 (2026-12-28)「ビルドできたら公開をすすめる形で良さそうです」。タグ `v6.8.0` と `main` を 1 回の push で送る。`release/v6.7` (`f8593893d`) は、中身を変えずに取り込み済みとして記録した (`git merge -s ours`)。結果は公開後に追記する。
 
 - **本体 lib の全件 (`-Features test-script`、重いテストも含む、メイン PC、2026-12-28、`07f83f282`)**: 30,560 件すべて成功、飛ばしたもの 164 件、2,355 秒。`cargo fmt --check` と `viewer_context_audit` も成功。
 - **操作カスタマイズの確認 B: v6.7.0 からの引き継ぎと働き方 (§1.1212・§1.1319、サブ PC の Claude、2026-12-28、`2ca73e5bb` の dev 版 v68-assign)**: 違う 0、できない 0。報告書は `C:\home\mimageviewer-subpc\v68-assign\results\subpc\report.md`。
