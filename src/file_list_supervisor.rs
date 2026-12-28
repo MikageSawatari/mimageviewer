@@ -99,24 +99,6 @@ pub(crate) trait WatchFactory {
 }
 pub(crate) struct NativeWatch;
 #[cfg(test)]
-fn watch_failures() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
-    static FAILURES: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, String>>,
-    > = std::sync::OnceLock::new();
-    FAILURES.get_or_init(Default::default)
-}
-#[cfg(test)]
-pub(crate) fn set_watch_failure_for_test(path: &Path, reason: &str) {
-    watch_failures()
-        .lock()
-        .unwrap()
-        .insert(root_key(path), reason.to_owned());
-}
-#[cfg(test)]
-pub(crate) fn clear_watch_failure_for_test(path: &Path) {
-    watch_failures().lock().unwrap().remove(&root_key(path));
-}
-#[cfg(test)]
 type WatchStartHook = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 fn watch_start_hooks()
@@ -159,14 +141,6 @@ impl WatchFactory for NativeWatch {
             let hook = watch_start_hooks().lock().unwrap().remove(&root_key(path));
             if let Some(hook) = hook {
                 hook();
-            }
-            if let Some(reason) = watch_failures()
-                .lock()
-                .unwrap()
-                .get(&root_key(path))
-                .cloned()
-            {
-                return Err(reason);
             }
         }
         FsWatcher::start(uuid::Uuid::nil(), path, events)

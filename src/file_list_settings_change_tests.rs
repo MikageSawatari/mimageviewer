@@ -27,7 +27,7 @@ fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes
             continue;
         }
         let t = tempfile::tempdir().unwrap();
-        let current = favorite(701, t.path().join("photos"), case != "metadata_on");
+        let mut current = favorite(701, t.path().join("photos"), case != "metadata_on");
         current.auto_index_similar = matches!(case, "similar_off" | "metadata_on");
         reconfiguration_png(&current.path.join("image.png"));
         let off = favorite(702, current.path.join("unused"), false);

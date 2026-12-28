@@ -69,9 +69,12 @@ fn shared_watch_targets_are_closed_under_the_existing_overlap_group() {
     let mut changed_inner = inner.clone();
     changed_inner.auto_index_metadata = false;
     let next = Configuration::new(&[outer, changed_inner, unrelated.clone()], vec![]);
-    let group = old
-        .ownership
-        .overlap_group(&next.ownership, &HashSet::from([inner.id]), false);
+    let group = crate::file_list_runtime::change_group(
+        &old,
+        &next,
+        &crate::file_list_runtime::ChangeGroup::default(),
+    );
+    assert!(group.contains(&inner.id));
     assert!(!group.contains(&unrelated.id));
     for config in [&old, &next] {
         let places = crate::file_list_runtime::plan(config);
