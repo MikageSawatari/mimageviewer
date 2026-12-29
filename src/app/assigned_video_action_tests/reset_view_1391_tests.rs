@@ -121,3 +121,103 @@ fn reset_view_1391_native_key_assignment_zoom_panorama_and_hidden_cursor() {
     );
     assert_eq!(app.panorama_state().unwrap().yaw, pano.yaw);
 }
+
+#[test]
+fn reset_view_1391_native_drag_continues_from_reset_pose() {
+    use crate::video::native_window::{NativeVideoMouseEvent, NativeVideoWindowEvent};
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(KeyAction::FsResetView);
+    let region = egui::vec2(640., 480.);
+    let start = egui::pos2(400., 200.);
+    let next = egui::pos2(460., 230.);
+    let delta = next - start;
+    let movement = NativeVideoWindowEvent::MouseMove(NativeVideoMouseEvent {
+        x: next.x as i32,
+        y: next.y as i32,
+        shift: false,
+        ctrl: false,
+    });
+    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+        panic!("video fixture")
+    };
+    player.set_panorama_metadata_for_test(
+        1920,
+        1080,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+        None,
+        crate::video::spherical_metadata::VideoStereoLayout::Mono,
+    );
+    let source = VideoZoomSourceGeometry::new(
+        1920,
+        1080,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+    );
+    let mut zoom = VideoZoomState::new();
+    assert!(zoom.apply_wheel(480., [150., 120.], [region.x, region.y], source));
+    app.video_zoom_state = Some(zoom);
+    app.native_video_pointer_down = Some(NativeVideoPointerDown::ZoomPan {
+        fs_idx: 0,
+        last_position_points: start,
+        region_size_points: region,
+        pixels_per_point: 1.,
+    });
+    app.dispatch_native_video_key_event(&ctx, 0, native_key(false));
+    assert_eq!(app.video_zoom_state, Some(VideoZoomState::default()));
+    let mut expected = VideoZoomState::default();
+    expected.apply_drag([delta.x, delta.y], [region.x, region.y], source);
+    app.handle_native_video_window_event(&ctx, 0, movement.clone());
+    assert_eq!(app.video_zoom_state, Some(expected));
+    assert!(
+        matches!(app.native_video_pointer_down, Some(NativeVideoPointerDown::ZoomPan { last_position_points, .. }) if last_position_points == next)
+    );
+
+    app.video_zoom_state = None;
+    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+        panic!("video fixture")
+    };
+    player.set_panorama_metadata_for_test(
+        2000,
+        1000,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+        None,
+        crate::video::spherical_metadata::VideoStereoLayout::Mono,
+    );
+    let mut pano = crate::panorama::PanoramaState::new(
+        0.2,
+        -0.1,
+        crate::panorama::PanoProjection::Perspective,
+    );
+    pano.yaw = 1.2;
+    pano.pitch = 0.4;
+    pano.fov_y = 0.5;
+    app.set_fs_exclusive_view(FsExclusiveView::Panorama(pano.clone()), "reset_test");
+    app.native_video_pointer_down = Some(NativeVideoPointerDown::PanoramaDrag {
+        fs_idx: 0,
+        last_position_points: start,
+        viewport_height_points: region.y,
+        pixels_per_point: 1.,
+    });
+    app.run_assigned_native_video_action(
+        &ctx,
+        press(KeyAction::FsResetView, false),
+        RingScriptPhase::BeforeRender,
+    );
+    pano.reset();
+    assert!(pano.apply_drag_delta(delta, region.y));
+    app.handle_native_video_window_event(&ctx, 0, movement);
+    let actual = app.panorama_state().unwrap();
+    assert_eq!(
+        (actual.yaw, actual.pitch, actual.fov_y),
+        (pano.yaw, pano.pitch, pano.fov_y)
+    );
+    assert!(
+        matches!(app.native_video_pointer_down, Some(NativeVideoPointerDown::PanoramaDrag { last_position_points, .. }) if last_position_points == next)
+    );
+}

@@ -49,6 +49,7 @@ fn image_action_rejects_repeat(key: KeyAction) -> bool {
             | FsSiblingPrevLast
             | FsListOrderPrevLast
             | FsDisplayMirrorToggle
+            | FsResetView
     )
 }
 
@@ -511,10 +512,8 @@ impl App {
         remote_target: bool,
     ) -> bool {
         use KeyAction::*;
-        if key == FsResetView
-            && (!self.fs_reset_view_surface_allowed(idx) || self.fs_context_menu_idx.is_some())
-        {
-            return false;
+        if key == FsResetView {
+            return self.fs_reset_view_input_allowed(ctx, idx, remote_target);
         }
         if matches!(
             key,
@@ -571,19 +570,27 @@ impl App {
         let normalize_nav = false;
         if image_action_is_navigation(key)
             && !normalize_nav
-            && if remote_target {
-                self.fs_context_menu_idx.is_some()
-                    || self.spread_popup_open
-                    || self.fit_popup_open
-                    || self.fs_overflow_panel_state.is_open()
-            } else {
-                self.fs_navigation_front_menu_presented(ctx)
-            }
+            && self.fs_assignment_navigation_menu_presented(ctx, remote_target)
         {
             return false;
         }
         true
     }
+    pub(super) fn fs_assignment_navigation_menu_presented(
+        &mut self,
+        ctx: &egui::Context,
+        remote_target: bool,
+    ) -> bool {
+        if remote_target {
+            self.fs_context_menu_idx.is_some()
+                || self.spread_popup_open
+                || self.fit_popup_open
+                || self.fs_overflow_panel_state.is_open()
+        } else {
+            self.fs_navigation_front_menu_presented(ctx)
+        }
+    }
+
     pub(super) fn apply_assigned_image_key_body(
         &mut self,
         ctx: &egui::Context,

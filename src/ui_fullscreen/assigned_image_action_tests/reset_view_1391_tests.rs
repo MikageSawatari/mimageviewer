@@ -103,3 +103,95 @@ fn reset_view_1391_image_key_mouse_ring_gesture_gamepad_and_surface_gates() {
     assert!(app.reset_fs_view_for_input(&ctx, 1, false));
     assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
 }
+
+#[test]
+fn reset_view_1391_image_menus_repeat_and_shared_key_priority() {
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsResetView);
+    let action = KeyAction::FsResetView;
+    let key_pair = || {
+        let mut release = key(false);
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        vec![key(false), release]
+    };
+    for menu in 0..6 {
+        app.fs_zoom = 2.;
+        crate::test_ui::run_1212_pass(&ctx, raw(key_pair()), |ctx| {
+            match menu {
+                0 => app.fs_context_menu_idx = Some(1),
+                1 => app.fit_popup_open = true,
+                2 => app.spread_popup_open = true,
+                3 => app.panorama_projection_popup_open = true,
+                4 => egui::Popup::open_id(ctx, fs_rotation_popup_id()),
+                _ => egui::Popup::open_id(
+                    ctx,
+                    egui::Id::unique(FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID).with("popup"),
+                ),
+            }
+            app.handle_fs_key_input(ctx, 1, false);
+            assert!(
+                ctx.input(|input| input.events.iter().any(|event| matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::F16,
+                        pressed: true,
+                        ..
+                    }
+                ))),
+                "menu {menu}"
+            );
+            assert_eq!(app.fs_zoom, 2.);
+            assert!(matches!(
+                app.run_assigned_action(ctx, press(action, false), RingScriptPhase::DrawOwned),
+                AssignedOutcome::Rejected(_)
+            ));
+            assert_eq!(app.fs_zoom, 2.);
+            app.fs_context_menu_idx = None;
+            app.fit_popup_open = false;
+            app.spread_popup_open = false;
+            app.panorama_projection_popup_open = false;
+            egui::Popup::close_all(ctx);
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+    // Prime the held-key state without dispatching the initial press.
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![key(false)]), |_| {})
+        .drop_without_applying_deltas();
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![key(true)]), |ctx| {
+        assert!(ctx.input(|input| input.events.iter().any(|event| matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::F16,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        ))));
+        app.handle_fs_key_input(ctx, 1, false);
+        assert_eq!(app.fs_zoom, 2.);
+        assert!(matches!(
+            app.run_assigned_action(ctx, press(action, true), RingScriptPhase::DrawOwned),
+            AssignedOutcome::Rejected(_)
+        ));
+        assert_eq!(app.fs_zoom, 2.);
+    })
+    .drop_without_applying_deltas();
+    crate::key_input::clear_test_frame();
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![key_pair()[1].clone()]), |_| {})
+        .drop_without_applying_deltas();
+    // Existing page navigation wins an overlapping binding.
+    app.keymap = crate::keymap::Keymap::from_ini_str(
+        "[FsCommon]\nFsResetView = F16\n[FsImage]\nFsPageNext = F16\n",
+    );
+    crate::test_ui::run_1212_pass(&ctx, raw(key_pair()), |ctx| {
+        let result = app.handle_fs_key_input(ctx, 1, false);
+        assert!(!result.page_nav.is_none());
+        assert_eq!(app.fs_zoom, 2.);
+    })
+    .drop_without_applying_deltas();
+    crate::key_input::clear_test_frame();
+}

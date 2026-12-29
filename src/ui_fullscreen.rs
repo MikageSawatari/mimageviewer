@@ -43415,20 +43415,11 @@ impl App {
                 }
             }
         }
-        if self.fs_reset_view_surface_allowed(fs_idx)
-            && (!is_video_fs
-                || self.assigned_egui_video_owner_allowed(
-                    ctx,
-                    fs_idx,
-                    KeyAction::FsResetView,
-                    false,
-                ))
-            && if is_video_fs {
-                self.keymap
-                    .consume_action_no_repeat(ctx, KeyAction::FsResetView)
-            } else {
-                self.keymap.consume_action(ctx, KeyAction::FsResetView)
-            }
+        if !route.prelude.dismiss_overflow_panel
+            && self.fs_reset_view_input_allowed(ctx, fs_idx, false)
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::FsResetView)
         {
             self.reset_fs_view_for_input(ctx, fs_idx, false);
         }
@@ -46048,11 +46039,6 @@ impl App {
         overflow_touch_excluded: &[egui::Rect],
         side_panel_layout: Option<SidePanelLayout>,
     ) -> FsWheelFrameResult {
-        // A key reset may have retired the press after the frame-start snapshot.
-        if let FullscreenPrimarySuppression::PointerStream(reason) = self.fs_primary_suppression {
-            primary_suppression = primary_suppression
-                .overridden_by(FullscreenPrimarySuppressionDecision::Suppress(reason));
-        }
         let initial_primary_suppressed = primary_suppression.suppresses_current_frame();
         *navigator_reservation = None;
         let side_panel_layout = side_panel_layout.filter(|_| {
@@ -46429,7 +46415,6 @@ impl App {
                         side_panel_layout,
                     );
                     let close = self.apply_fs_canvas_click(
-                        ctx,
                         canvas_click,
                         &mut page_nav,
                         navigation_operation,
@@ -48187,7 +48172,7 @@ impl App {
             // 分析モード: 左クリックでのナビを無効化（パン用のドラッグは analysis_panel 側）
             // ダブルクリックでズームリセット
             if input.double_clicked {
-                self.reset_fs_analysis_transform(ctx);
+                self.reset_fs_analysis_transform();
             }
             // 右クリックは analysis_panel 側で処理
         } else if input.plane_drag_owned {
@@ -48331,7 +48316,6 @@ impl App {
             canvas_click = FsCanvasClickAction::None;
         }
         close |= self.apply_fs_canvas_click(
-            ctx,
             canvas_click,
             &mut page_nav,
             navigation_operation,
@@ -48456,22 +48440,7 @@ impl App {
         (belongs_to_view, can_reset)
     }
 
-    fn retire_fs_view_reset_drags(&mut self, ctx: &egui::Context) {
-        self.cancel_plane_drag(ctx);
-        self.fs_canvas_drag.set_pan_start(None);
-        self.fs_canvas_drag.set_rotation_start(None);
-        self.analysis_pan_drag_start = None;
-        self.fullscreen_navigator_interaction.invalidate();
-        if let Some(drag) = &mut self.fs_middle_zoom_drag {
-            drag.phase = ZoomDragPhase::AwaitRelease;
-        }
-        if ctx.input(|input| input.pointer.primary_down()) {
-            let _ = self.arm_fs_primary_suppression(ctx, FullscreenPrimarySuppressionReason::Other);
-        }
-    }
-
-    fn reset_fs_canvas_transform(&mut self, ctx: &egui::Context) {
-        self.retire_fs_view_reset_drags(ctx);
+    fn reset_fs_canvas_transform(&mut self) {
         if self.fs_exclusive_view.is_plane_view() {
             self.set_fs_exclusive_view(
                 crate::fs_exclusive_view::FsExclusiveView::None,
@@ -48480,24 +48449,19 @@ impl App {
         }
         self.clear_fs_initial_placement_request();
         self.fs_automatic_initial_view = None;
-        self.fs_page_scroll_animation = None;
         self.fs_zoom = 1.0;
         self.fs_pan = egui::Vec2::ZERO;
         self.fs_free_rotation = 0.0;
         self.maybe_rerender_pdf(1.0);
-        ctx.request_repaint();
     }
 
-    fn reset_fs_analysis_transform(&mut self, ctx: &egui::Context) {
-        self.retire_fs_view_reset_drags(ctx);
+    fn reset_fs_analysis_transform(&mut self) {
         self.analysis_zoom = 1.0;
         self.analysis_pan = egui::Vec2::ZERO;
         self.maybe_rerender_pdf(1.0);
-        ctx.request_repaint();
     }
 
     fn reset_fs_panorama_transform(&mut self, ctx: &egui::Context) {
-        self.retire_fs_view_reset_drags(ctx);
         if let Some(pano) = self.panorama_state_mut() {
             pano.reset();
             ctx.request_repaint();
@@ -48515,6 +48479,99 @@ impl App {
             && !self.fs_zoom_mode_effective()
     }
 
+    /// Only start-relative drags of the visible surface can overwrite a reset.
+    /// A stored start may survive a release delivered to a different surface.
+    fn fs_reset_view_drag_active(&self, ctx: &egui::Context, idx: usize) -> bool {
+        #[cfg(windows)]
+        if self.native_video_assigned_surface(idx) {
+            return false;
+        }
+        if self.is_panorama_mode_active(idx) {
+            return false;
+        }
+        let owner = self.fs_zoom_owner();
+        let viewport = self.fs_page_scroll_destination_viewport();
+        ctx.input_for(viewport, |input| {
+            let live =
+                |button| input.pointer.button_down(button) || input.pointer.button_released(button);
+            let primary = live(egui::PointerButton::Primary);
+            let zoom = self.fs_middle_zoom_drag.as_ref().is_some_and(|drag| {
+                drag.owner == owner
+                    && drag.surface == ZoomDragSurface::Viewer
+                    && live(match drag.input {
+                        ZoomDragInput::Middle => egui::PointerButton::Middle,
+                        ZoomDragInput::Scrub => egui::PointerButton::Primary,
+                    })
+            });
+            if owner == FsZoomOwner::Analysis {
+                return zoom || (primary && self.analysis_pan_drag_start.is_some());
+            }
+            let canvas = primary
+                && !self.continuous_reading_active_for_idx(idx)
+                && (self.fs_canvas_drag.pan_start().is_some()
+                    || self.fs_canvas_drag.rotation_start().is_some()
+                    || self.fs_canvas_drag.is_plane_drag());
+            let navigator = !self.fs_exclusive_view.is_depth()
+                && !self.fs_exclusive_view.is_plane_view()
+                && self
+                    .fullscreen_navigator_interaction
+                    .flat()
+                    .is_some_and(|interaction| {
+                        // A released selection can still own a committed center until the
+                        // next geometry is painted. It is not an abandoned drag start.
+                        matches!(
+                            interaction.geometry,
+                            FsNavigatorGeometryIntent::Center { .. }
+                        ) || match interaction.gesture {
+                            FsNavigatorPointerGesture::Pan { .. }
+                            | FsNavigatorPointerGesture::AwaitingPan { .. } => primary,
+                            FsNavigatorPointerGesture::Select { .. } => {
+                                live(egui::PointerButton::Secondary)
+                            }
+                            _ => false,
+                        }
+                    });
+            zoom || canvas || navigator
+        })
+    }
+
+    pub(super) fn fs_reset_view_input_allowed(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        remote_target: bool,
+    ) -> bool {
+        if !self.fs_reset_view_surface_allowed(idx)
+            || self.any_modal_dialog_open_for_fullscreen_keys()
+            || (!remote_target && (self.ime_input_active(ctx) || ctx.egui_wants_keyboard_input()))
+            || self.fs_assignment_navigation_menu_presented(ctx, remote_target)
+            || self.fs_context_menu_idx.is_some()
+            || self.fs_overflow_panel_state.is_open()
+            || self.spread_popup_open
+            || self.fit_popup_open
+            || self.panorama_projection_popup_open
+            || (!remote_target && egui::Popup::is_any_open(ctx))
+            || egui::Popup::current_open_id_for(ctx, self.fs_page_scroll_destination_viewport())
+                .is_some()
+            || self.fs_reset_view_drag_active(ctx, idx)
+        {
+            return false;
+        }
+        if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+            #[cfg(windows)]
+            if self.native_video_assigned_surface(idx) && self.native_assigned_input_blocked(idx) {
+                return false;
+            }
+            return self.assigned_egui_video_owner_allowed(
+                ctx,
+                idx,
+                KeyAction::FsResetView,
+                remote_target,
+            );
+        }
+        true
+    }
+
     /// All assigned and physical reset inputs select exactly one visible owner.
     pub(crate) fn reset_fs_view_for_input(
         &mut self,
@@ -48523,10 +48580,9 @@ impl App {
         native: bool,
     ) -> bool {
         if !self.fs_reset_view_surface_allowed(idx)
-            || self.any_modal_dialog_open_for_fullscreen_keys()
-            || self.ime_input_active(ctx)
-            || (!native && ctx.egui_wants_keyboard_input())
-            || self.fs_context_menu_idx.is_some()
+            || (native
+                && (self.any_modal_dialog_open_for_fullscreen_keys()
+                    || self.fs_context_menu_idx.is_some()))
         {
             return false;
         }
@@ -48559,7 +48615,8 @@ impl App {
         }
         if self.analysis_mode {
             if self.analysis_zoom != 1.0 || self.analysis_pan != egui::Vec2::ZERO {
-                self.reset_fs_analysis_transform(ctx);
+                self.reset_fs_analysis_transform();
+                ctx.request_repaint();
             }
         } else if self.is_panorama_mode_active(idx) {
             if self.fs_panorama_has_transform() {
@@ -48575,7 +48632,9 @@ impl App {
             )
             .1
         {
-            self.reset_fs_canvas_transform(ctx);
+            self.reset_fs_canvas_transform();
+            self.fs_page_scroll_animation = None;
+            ctx.request_repaint();
         }
         true
     }
@@ -48592,7 +48651,6 @@ impl App {
     /// canvas action, including initial-placement retirement and PDF rerendering.
     fn apply_fs_canvas_click(
         &mut self,
-        ctx: &egui::Context,
         canvas_click: FsCanvasClickAction,
         page_nav: &mut FsPageNavRequest,
         navigation_operation: &mut Option<ViewerOperationId>,
@@ -48602,7 +48660,7 @@ impl App {
         match canvas_click {
             FsCanvasClickAction::None | FsCanvasClickAction::DepthFocusAt(_) => {}
             FsCanvasClickAction::CloseViewer => close = true,
-            FsCanvasClickAction::ResetTransform => self.reset_fs_canvas_transform(ctx),
+            FsCanvasClickAction::ResetTransform => self.reset_fs_canvas_transform(),
             FsCanvasClickAction::ToggleVideo(idx) => {
                 if let Some(player) = self.fs_video_player(idx) {
                     player.toggle_play();
@@ -70707,7 +70765,6 @@ impl App {
             }
             if outcome.background_clicked && music_background_click_allowed {
                 self.apply_fs_canvas_click(
-                    ctx,
                     self.plan_music_background_click(fs_idx),
                     &mut FsPageNavRequest::default(),
                     &mut None,

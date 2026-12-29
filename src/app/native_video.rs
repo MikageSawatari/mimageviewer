@@ -10108,10 +10108,6 @@ impl App {
         if !self.native_video_panorama_input_active(fs_idx) {
             return;
         }
-        if matches!(self.native_video_pointer_down, Some(NativeVideoPointerDown::PanoramaDrag { fs_idx: drag_idx, .. }) if drag_idx == fs_idx)
-        {
-            self.native_video_pointer_down = None;
-        }
         if let Some(state) = self.panorama_state_mut() {
             state.reset();
         }
@@ -10187,10 +10183,6 @@ impl App {
     pub(crate) fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_zoom_input_active(fs_idx) {
             return;
-        }
-        if matches!(self.native_video_pointer_down, Some(NativeVideoPointerDown::ZoomPan { fs_idx: drag_idx, .. }) if drag_idx == fs_idx)
-        {
-            self.native_video_pointer_down = None;
         }
         if let Some(state) = self.video_zoom_state.as_mut() {
             state.reset();

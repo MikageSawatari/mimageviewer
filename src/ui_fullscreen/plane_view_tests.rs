@@ -489,7 +489,6 @@ mod gpu_tests {
                 }
                 2 => {
                     app.apply_fs_canvas_click(
-                        &viewer.ctx,
                         FsCanvasClickAction::ResetTransform,
                         &mut FsPageNavRequest::default(),
                         &mut None,
