@@ -110,6 +110,85 @@ fn reset_view_1391_egui_video_keys_assignments_repeat_and_music_gate() {
 }
 
 #[test]
+fn reset_view_1391_egui_video_normalize_modal_blocks_until_provisional_gain() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let ctx = egui::Context::default();
+    let mut app = public_fixture(&ctx, KeyAction::FsResetView, 0);
+    let player = app.fs_video_player(1).unwrap();
+    let path = player.path().clone();
+    let stream_index = player.applied_audio_stream_index().unwrap();
+    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        owner_context_id: app.projected_viewer_context_id_for_test(),
+        fs_idx: 1,
+        stream_index,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        progress: std::sync::Arc::new(
+            crate::video::normalize_scanner::NormalizeScanProgress::default(),
+        ),
+        rx: std::sync::mpsc::channel().1,
+        was_playing: false,
+        file_path: path,
+        target_lufs_milli: -14_000,
+        provisional_applied: false,
+        provisional_result: None,
+        _join: std::thread::spawn(|| {}),
+    });
+    let before = (2., egui::vec2(30., 20.));
+    let reset = (1., egui::Vec2::ZERO);
+    for provisional_applied in [false, true] {
+        app.normalize_state.as_mut().unwrap().provisional_applied = provisional_applied;
+        assert_eq!(
+            app.normalize_scan_is_modal_for_current_player(1),
+            !provisional_applied
+        );
+
+        (app.fs_zoom, app.fs_pan) = before;
+        let mut release = key_event(false);
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        crate::test_ui::run_1212_pass(&ctx, public_raw(vec![key_event(false), release]), |ctx| {
+            app.handle_fs_key_input(ctx, 1, false);
+            let unconsumed = ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::F16,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+            });
+            assert_eq!(unconsumed, !provisional_applied);
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+        let expected = if provisional_applied { reset } else { before };
+        assert_eq!((app.fs_zoom, app.fs_pan), expected);
+
+        (app.fs_zoom, app.fs_pan) = before;
+        crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
+            let outcome = app.run_assigned_action(
+                ctx,
+                press(KeyAction::FsResetView, false),
+                RingScriptPhase::DrawOwned,
+            );
+            if provisional_applied {
+                assert!(matches!(outcome, AssignedOutcome::Fullscreen { .. }));
+            } else {
+                assert!(matches!(outcome, AssignedOutcome::Rejected(_)));
+            }
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+        assert_eq!((app.fs_zoom, app.fs_pan), expected);
+    }
+}
+
+#[test]
 fn reset_view_1391_egui_video_text_ime_and_modal_reject() {
     use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
     let _serial = crate::key_input::lock_test_input();

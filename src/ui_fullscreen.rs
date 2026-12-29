@@ -43415,7 +43415,11 @@ impl App {
                 }
             }
         }
-        if self.fs_reset_view_input_allowed(ctx, fs_idx)
+        let reset_view_allowed = self.fs_reset_view_input_allowed(ctx, fs_idx);
+        #[cfg(windows)]
+        let reset_view_allowed = reset_view_allowed
+            && (!current_item_is_video || !self.normalize_scan_is_modal_for_current_player(fs_idx));
+        if reset_view_allowed
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::FsResetView)

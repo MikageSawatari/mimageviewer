@@ -134,6 +134,81 @@ fn reset_view_1391_native_key_assignment_zoom_panorama_and_hidden_cursor() {
 }
 
 #[test]
+fn reset_view_1391_native_normalize_modal_blocks_until_provisional_gain() {
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(KeyAction::FsResetView);
+    let player = app.fs_video_player(0).unwrap();
+    let path = player.path().clone();
+    let stream_index = player.applied_audio_stream_index().unwrap();
+    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        owner_context_id: app.projected_viewer_context_id_for_test(),
+        fs_idx: 0,
+        stream_index,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        progress: std::sync::Arc::new(
+            crate::video::normalize_scanner::NormalizeScanProgress::default(),
+        ),
+        rx: std::sync::mpsc::channel().1,
+        was_playing: false,
+        file_path: path,
+        target_lufs_milli: -14_000,
+        provisional_applied: false,
+        provisional_result: None,
+        _join: std::thread::spawn(|| {}),
+    });
+    let source = VideoZoomSourceGeometry::new(
+        1920,
+        1080,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+    );
+    let mut zoom = VideoZoomState::new();
+    assert!(zoom.apply_wheel(480., [160., 100.], [640., 480.], source));
+    assert_ne!(zoom, VideoZoomState::default());
+    for provisional_applied in [false, true] {
+        app.normalize_state.as_mut().unwrap().provisional_applied = provisional_applied;
+        assert_eq!(
+            app.normalize_scan_is_modal_for_current_player(0),
+            !provisional_applied
+        );
+        let expected = Some(if provisional_applied {
+            VideoZoomState::default()
+        } else {
+            zoom
+        });
+
+        app.video_zoom_state = Some(zoom);
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, 0, native_key(false)),
+            if provisional_applied {
+                NativeVideoKeyOutcome::Action(KeyAction::FsResetView)
+            } else {
+                NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal)
+            }
+        );
+        assert_eq!(app.video_zoom_state, expected);
+
+        app.video_zoom_state = Some(zoom);
+        let outcome = app.run_assigned_native_video_action(
+            &ctx,
+            press(KeyAction::FsResetView, false),
+            RingScriptPhase::BeforeRender,
+        );
+        if provisional_applied {
+            assert!(matches!(outcome, AssignedOutcome::Executed { .. }));
+        } else {
+            assert!(matches!(
+                outcome,
+                AssignedOutcome::Rejected("normalize modal")
+            ));
+        }
+        assert_eq!(app.video_zoom_state, expected);
+    }
+}
+
+#[test]
 fn reset_view_1391_native_text_and_modal_owners_reject() {
     use crate::video::native_presenter::NativeOverlayInputRouting;
     use crate::video::native_window::NativeVideoWindowEvent;
