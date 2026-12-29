@@ -1865,8 +1865,7 @@ fn trim1396_08_store_copy_rename_import_zip_and_cleanup_reload_table() {
         Some(&preference(ViewTrimBookPreference::None))
     );
 
-    // Cleanup runs against a missing book row from a disposable fixture. Keep
-    // the actual test folders intact and let the normal scanner classify it.
+    // The normal cleanup scan excludes drive-stripped stores, even for missing books.
     let missing = data.join("trim1396-missing");
     f.service
         .set_view_trim_book(
@@ -1889,6 +1888,13 @@ fn trim1396_08_store_copy_rename_import_zip_and_cleanup_reload_table() {
         panic!("cleanup scan canceled")
     };
     scan.include_missing_folders = true;
+    let missing_key = crate::path_key::normalize(&missing);
+    assert!(!scan.candidate_keys().any(|key| key == missing_key.as_str()));
+    assert!(scan.excluded.iter().any(|entry| {
+        entry.store == "表示トリム"
+            && entry.rows > 0
+            && entry.reason == "ドライブ文字を保存しないキーから実体を安全に逆引きできないため"
+    }));
     let result = crate::metadata_cleanup::spawn_delete(data.clone(), data.join("books"), scan)
         .rx
         .recv_timeout(Duration::from_secs(30))
@@ -1898,11 +1904,10 @@ fn trim1396_08_store_copy_rename_import_zip_and_cleanup_reload_table() {
     };
     assert!(delete.errors.is_empty(), "{:?}", delete.errors);
     f.read_table();
-    assert!(
-        !f.app
-            .view_trim_books
-            .rows
-            .contains_key(&crate::path_key::normalize(&missing))
+    assert_eq!(f.reopen(&missing, None), manual(0.19));
+    assert_eq!(
+        f.app.view_trim_books.rows.get(&missing_key),
+        Some(&manual(0.19))
     );
     f.finish();
 }
