@@ -4,7 +4,7 @@
 - Commit: 87c8771ab952a8018d7373c8a5c8baa865ddecab
 - Why this commit: it is the `external/effetune` submodule of EffeTune Mixwright v0.24.0,
   release commit 6046e6f0e1ab4bf8a4e62166a2059964b5fe04f2. mIV Sound derives from that release.
-- mIV Sound: 0.24.0-miv.3
+- mIV Sound: 0.24.0-miv.4
 - Fork source: https://github.com/MikageSawatari/miv-sound
 - Docs version: v0.24.0
 - Fork corrections: docs/effetune-docs-overrides; see docs/effetune-fork-plan.md section 10.

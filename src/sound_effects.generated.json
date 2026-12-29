@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "sound_version": "0.24.0-miv.3",
+  "sound_version": "0.24.0-miv.4",
   "native_dsp_types": [
     "AMRadioSimulatorPlugin",
     "AdaptivePredictionEffectPlugin",
@@ -1552,7 +1552,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-effects.js",
-      "sha256": "a654955f905794a6b8ff19d8ea6ae139bf9b0e5375c9f35bdf2739979e6567f2"
+      "sha256": "1c8e063f2f255d1bfebe18cabe5074728da630ede0c5e828138f5ad3c3195af1"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-feed.js",
@@ -1620,7 +1620,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-renderer.js",
-      "sha256": "d202a3091cd984e77f48ad0413ece979bb3db2dd893eabce3628d518b46a86e8"
+      "sha256": "9a7d53d834ee6077d4f0342f47a3c189c96291ed4715052729c72dafb120c867"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/js/visualizer/visualizer-seek-bar.js",
@@ -1676,7 +1676,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/spectrum_analyzer.js",
-      "sha256": "8bdd1c112794b097b8198aa96648f82a223a40b5669cf393739057b881a040cd"
+      "sha256": "29ca238bc00263365158ee961ad695ba91e2fef347b95016263f8bc7aaf44a7b"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/plugins/analyzer/stereo_meter.js",
@@ -2236,7 +2236,7 @@
     },
     {
       "path": "vendor/miv-sound/VERSION",
-      "sha256": "8347d37f9ed18eaac1fce632b614a70f45bc9d20933273e72070b58af9905c0e"
+      "sha256": "bb92ad5ee87aff585d320ded21b6d5a33dfa398e80d321be4d4e859f833846a2"
     }
   ],
   "range_note": "Values, units, ranges, steps and defaults use stored form. display gives the display unit, range and formula from stored v. scale: log describes knob motion, not stored form. range_verified: false marks indicative ranges without a located JS or DSP pack clamp. Ranges may depend on other values or sample rate; mIV Sound normalizes values. Retrieve state after reload.",

@@ -8,7 +8,7 @@
 名称・クレジットは §2、保存と初回コピーは §4〜5、ポータブルの有効化は F4、統合文書と Counter 復帰は §19。
 原文 EffeTune / EffeTune Mixwright（Frieve、MIT）の名前は転載注記・license に残す。
 
-現行版は **0.24.0-miv.3**（上流説明書 **v0.24.0**）。既定 snapshot は
+現行版は **0.24.0-miv.4**（上流説明書 **v0.24.0**）。既定 snapshot は
 `third_party/effetune-docs/87c8771a/`、公開出力は143 HTML＋4画像。
 更新記録は派生版計画 §23 を参照。
 
