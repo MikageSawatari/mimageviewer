@@ -734,6 +734,14 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
             if fixed {
                 app.toggle_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
                 assert!(app.is_snapshot_active());
+                // The switch reads sidecars again, and the viewer drops input until then.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while app.sidecar_restore_blocks_projected_context() {
+                    assert!(std::time::Instant::now() < deadline, "{kind}");
+                    app.poll_sidecar_restore(&ctx);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(app.is_snapshot_active());
                 app.fullscreen_idx = Some(0);
                 if kind == "image" {
                     ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
@@ -759,8 +767,7 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                         )),
                         focused: true,
                         events: if fixed && choosing.get() {
-                            // The open menu owns keys, so a wheel is the input the
-                            // frame tail can still see.
+                            // Any user input lets the frame tail clear the hint.
                             vec![egui::Event::MouseWheel {
                                 unit: egui::MouseWheelUnit::Point,
                                 delta: egui::Vec2::ZERO,
