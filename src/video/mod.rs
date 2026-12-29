@@ -12605,6 +12605,34 @@ impl VideoPlayer {
         self.clock.set_paused_position(position_secs);
     }
 
+    /// How many frames of `queued` the presenter takes on this pass, and the one it shows.
+    #[cfg(test)]
+    pub(crate) fn select_picture_for_test(&self, queued: &[f64]) -> (usize, Option<f64>) {
+        let serial = self.current_seek_serial();
+        let candidates: Vec<_> = queued
+            .iter()
+            .map(|pts_secs| frame_selection::FrameCandidate {
+                pts_secs: *pts_secs,
+                seek_serial: serial,
+            })
+            .collect();
+        let actions = frame_selection::select_frame_for_present(
+            &candidates,
+            self.clock.now_secs(),
+            serial,
+            serial,
+            false,
+            self.clock.is_seeking(),
+            clock::DISPLAY_LEAD_TOLERANCE_SECS,
+        )
+        .actions;
+        let shown = actions
+            .iter()
+            .position(|action| *action == frame_selection::PopAction::Display)
+            .map(|index| queued[index]);
+        (actions.len(), shown)
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn enable_dsp_acquisition_for_test(&mut self) {
         self.audio = Some(self.audio.take().unwrap().with_dsp_chain_for_test(

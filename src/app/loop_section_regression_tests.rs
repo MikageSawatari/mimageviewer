@@ -242,6 +242,78 @@ fn loop_section_1290_actual_eof_then_apply_and_tick_keep_final_interval_twice() 
     }
 }
 
+/// Plays from 19.5 to the end of a section at 20.0 and returns every picture shown before the
+/// return to the section start is requested. The presenter looks at its queue every millisecond;
+/// the UI runs only when the boundary check asked for it, as in undisturbed native playback.
+fn pictures_shown_before_loop_return(
+    route: Route,
+    ab: crate::video::AbRepeatState,
+    end: f64,
+    fps: f64,
+) -> Vec<f64> {
+    let (mut app, idx) = fixture(route, 15.0);
+    let player = app.fs_video_player(idx).unwrap();
+    player.set_ab_repeat(ab);
+    let serial = player.current_seek_serial();
+    let first = ((19.5 - end) * fps).ceil() as i32;
+    let mut queued: Vec<f64> = (first..=6).map(|n| end + f64::from(n) / fps).collect();
+    let mut shown = Vec::new();
+    let mut next_ui = 19.5;
+    for millis in 0..=600 {
+        let now = 19.5 + f64::from(millis) / 1000.0;
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_frozen_position_for_test(now);
+        let (taken, picture) = player.select_picture_for_test(&queued);
+        shown.extend(picture);
+        queued.drain(..taken);
+        if now + 1.0e-9 >= next_ui {
+            let wait = match route {
+                Route::VideoBookmark | Route::VideoChapter => {
+                    app.tick_native_video_loop_boundary(idx)
+                }
+                Route::VideoAudio | Route::Music => unreachable!("no picture"),
+            };
+            if app.fs_video_player(idx).unwrap().current_seek_serial() != serial {
+                return shown;
+            }
+            next_ui = now + wait.expect("the end of the section is ahead").as_secs_f64();
+        }
+    }
+    panic!("{route:?} {ab:?}: never returned to the section start");
+}
+
+/// §1.1389 probe: what the released code shows at the end of a section, by the way it is set.
+#[test]
+fn loop_end_1389_probe_same_end_shows_the_same_pictures_for_bookmark_chapter_and_ab() {
+    use crate::video::AbRepeatState::{Active, Off};
+    for fps in [24.0, 30.0, 60.0] {
+        let ab = Active { a: 10.0, b: 20.0 };
+        for (name, route, ab) in [
+            ("bookmark", Route::VideoBookmark, Off),
+            ("chapter", Route::VideoChapter, Off),
+            ("ab", Route::VideoBookmark, ab),
+        ] {
+            let shown = pictures_shown_before_loop_return(route, ab, 20.0, fps);
+            println!("1389 {name} fps={fps} last={:?}", &shown[shown.len() - 2..]);
+            // The next section starts with the picture at 20.0.
+            assert_eq!(shown.last(), Some(&20.0), "{name} fps={fps}");
+        }
+        // B on the last picture of the scene: one picture past the end is never reached.
+        let last = 20.0 - 1.0 / fps;
+        let ab = Active { a: 10.0, b: last };
+        let shown = pictures_shown_before_loop_return(Route::VideoBookmark, ab, last, fps);
+        println!(
+            "1389 ab-last fps={fps} last={:?}",
+            &shown[shown.len() - 2..]
+        );
+        assert_eq!(
+            shown.last(),
+            Some(&last),
+            "ab on the last picture fps={fps}"
+        );
+    }
+}
+
 /// B ちょうどで止めた着地が手前でも、再生を再開したら A へ戻る (A-B は実位置のまま)。
 #[test]
 fn loop_section_1290_ab_repeat_keeps_raw_baseline_when_paused_at_b() {
