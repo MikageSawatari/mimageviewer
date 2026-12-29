@@ -236,6 +236,8 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
     let mut candidates = Vec::new();
     let mut deletes = Vec::new();
     let mut cache = ExistingPathCasingCache::default();
+    let mut presence = crate::file_list_observation::ComparePresence::default();
+    let mut observed = 0;
     if running && !result.cancelled {
         for (key, row) in remaining {
             if scope
@@ -250,7 +252,13 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                 break;
             }
             let actual = io_path(scope.favorite_root, &key);
-            match index_candidate::before_delete_with_gate(
+            if observed == BATCH {
+                presence = Default::default();
+                observed = 0;
+            }
+            observed += 1;
+            match index_candidate::compare_before_delete(
+                &mut presence,
                 scope.list_place,
                 &actual,
                 key.clone(),
@@ -298,6 +306,8 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                     break;
                 }
                 cache = ExistingPathCasingCache::default();
+                presence = Default::default();
+                observed = 0;
             }
         }
     }
@@ -694,6 +704,85 @@ mod tests {
         .unwrap();
         assert_eq!(result.deleted, 1);
         assert!(io.reads.borrow().is_empty());
+    }
+
+    #[test]
+    fn missing_parent_proof_is_reused_only_within_each_comparison_batch() {
+        for mode in ["missing", "present", "parent-error", "place-error"] {
+            let (_t, root, list, meta) = fixture();
+            let parent = root.join("fictional-folder");
+            if mode == "present" {
+                std::fs::create_dir(&parent).unwrap();
+            }
+            let count = if mode == "missing" { BATCH + 1 } else { 12 };
+            for i in 0..count {
+                meta.upsert_meta_ok(
+                    &root_key(&parent.join(format!("{i}.png"))),
+                    uuid::Uuid::from_u128(1),
+                    &root,
+                    IndexKind::Image,
+                    1,
+                    1,
+                )
+                .unwrap();
+            }
+            let fault = match mode {
+                "parent-error" => Fault::Exists(parent.clone()),
+                "place-error" => Fault::Exists(root.clone()),
+                _ => Fault::default(),
+            };
+            let io = CountingIo {
+                fault,
+                ..Default::default()
+            };
+            let range = range(&root);
+            let cancel = AtomicBool::new(false);
+            let result = compare(
+                &list,
+                &meta,
+                context(&range, &range, &root, &cancel),
+                &io,
+                stats,
+            )
+            .unwrap();
+            let calls = io.exists.borrow();
+            let parents = calls
+                .iter()
+                .filter(|p| root_key(p) == root_key(&parent))
+                .count();
+            let places = calls
+                .iter()
+                .filter(|p| root_key(p) == root_key(&root))
+                .count();
+            let files = calls.len() - parents - places;
+            match mode {
+                "missing" => {
+                    assert_eq!(result.deleted, count);
+                    assert_eq!((files, parents, places), (2, 2, 2));
+                    for proof in calls.chunks_exact(3) {
+                        assert_eq!(root_key(proof[0].parent().unwrap()), root_key(&parent));
+                        assert_eq!(root_key(&proof[1]), root_key(&parent));
+                        assert_eq!(root_key(&proof[2]), root_key(&root));
+                    }
+                }
+                "present" => {
+                    assert_eq!(result.deleted, count);
+                    assert_eq!((files, parents, places), (count, 1, count));
+                }
+                "parent-error" => {
+                    assert_eq!(result.deleted, 0);
+                    assert_eq!(result.skipped, count);
+                    assert_eq!((files, parents), (count, 1));
+                }
+                "place-error" => {
+                    assert_eq!(result.deleted, 0);
+                    assert_eq!(result.skipped, count);
+                    assert_eq!((files, parents, places), (count, 1, count));
+                }
+                _ => unreachable!(),
+            }
+            assert!(io.reads.borrow().is_empty());
+        }
     }
     #[test]
     fn real_files_are_rechecked_at_each_bounded_batch_without_deleting_skipped_rows() {

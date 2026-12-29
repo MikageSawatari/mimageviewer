@@ -27,12 +27,24 @@ pub(crate) struct ListStamp {
     pub sig_size: i64,
 }
 
-// The parent point permits a scope rooted at one file. Folder bounds use the
-// UNIQUE path index. Each query joins the candidate folders only once.
-const RANGE_FROM: &str = " FROM folders f JOIN list_files l ON l.folder_id=f.id
-    WHERE (f.path=?1 OR (f.path>=?2 AND f.path<?4))
-    AND (f.path || '/' || l.name=?2 OR
-        (f.path || '/' || l.name>=?3 AND f.path || '/' || l.name<?4))";
+// Point lookup and descendant lookup are disjoint. Drive/UNC roots use the
+// same normalized string bounds as OwnedRange. Drive roots have no point.
+const POINT_FROM: &str = " FROM folders f CROSS JOIN list_files l INDEXED BY sqlite_autoindex_list_files_1 ON l.folder_id=f.id WHERE f.path=?1 AND l.name=?2";
+const DESCENDANTS_FROM: &str = " FROM folders f CROSS JOIN list_files l INDEXED BY sqlite_autoindex_list_files_1 ON l.folder_id=f.id WHERE (f.path=?1 OR (f.path>=?2 AND f.path<?3))";
+const DELETE_POINT: &str =
+    "DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2";
+const INCLUDED_RANGES: &str = "WITH included_ranges AS MATERIALIZED (SELECT json_extract(value,'$[0]') AS lo,json_extract(value,'$[1]') AS hi FROM json_each(?4)) ";
+fn included(path: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM included_ranges WHERE {path}>=lo AND {path}<hi)")
+}
+fn delete_descendants_sql() -> String {
+    // rowid is the storage key of this table (also used by newest-first
+    // paging). The subquery finds only the matching folder's rows by its PK.
+    format!(
+        "{INCLUDED_RANGES}DELETE FROM list_files WHERE rowid IN (SELECT l.rowid{DESCENDANTS_FROM} AND {})",
+        included("f.path || '/' || l.name")
+    )
+}
 
 /// No ORDER BY: visitation order is unspecified, with no sorting or row buffer.
 fn visit_rows<T>(
@@ -42,22 +54,35 @@ fn visit_rows<T>(
     decode: impl Fn(&rusqlite::Row<'_>, String) -> rusqlite::Result<T>,
     mut visit: impl FnMut(T) -> std::ops::ControlFlow<()>,
 ) -> rusqlite::Result<()> {
-    let parent = split_key(&scope.root).map_or(scope.root.as_str(), |(p, _)| p);
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT f.path || '/' || l.name,{columns}{RANGE_FROM}"
-    ))?;
-    let mut rows = stmt.query(params![
-        parent,
-        scope.root,
-        format!("{}/", scope.root),
-        format!("{}0", scope.root)
-    ])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        if scope.contains(&path) && visit(decode(row, path)?).is_break() {
-            break;
+    if !scope.contains(&scope.root) {
+        return Ok(());
+    }
+    let mut read = |predicate: &str, values: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<bool> {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT f.path || '/' || l.name,{columns}{predicate}"
+        ))?;
+        let mut rows = stmt.query(values)?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if scope.contains(&path) && visit(decode(row, path)?).is_break() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if let Ok((parent, name)) = split_key(&scope.root) {
+        if !read(POINT_FROM, &[&parent, &name])? {
+            return Ok(());
         }
     }
+    read(
+        DESCENDANTS_FROM,
+        &[
+            &scope.root,
+            &format!("{}/", scope.root),
+            &format!("{}0", scope.root),
+        ],
+    )?;
     Ok(())
 }
 
@@ -468,7 +493,9 @@ pub(crate) fn put_file(tx: &Transaction<'_>, file: &ListFile) -> rusqlite::Resul
 }
 
 fn delete_scope(tx: &Transaction<'_>, scope: &OwnedRange) -> rusqlite::Result<usize> {
-    let parent = split_key(&scope.root).map_or(scope.root.as_str(), |(p, _)| p);
+    if !scope.contains(&scope.root) {
+        return Ok(0);
+    }
     // Bind the small interval list once, rather than repeating the folder join
     // for each interval. JSON1 is included in the existing bundled SQLite (also
     // used by adjustment_db). No per-file key buffer or parameter-count limit.
@@ -480,18 +507,23 @@ fn delete_scope(tx: &Transaction<'_>, scope: &OwnedRange) -> rusqlite::Result<us
     let ranges = serde_json::to_string(&ranges)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     // Decode interval bounds once per statement, not once per candidate row.
-    let bounds = "WITH included_ranges AS MATERIALIZED (SELECT json_extract(value,'$[0]') AS lo,json_extract(value,'$[1]') AS hi FROM json_each(?5)) ";
-    let included = |path: &str| {
-        format!("EXISTS(SELECT 1 FROM included_ranges WHERE {path}>=lo AND {path}<hi)")
-    };
     let prefix = format!("{}/", scope.root);
     let end = format!("{}0", scope.root);
-    let values = params![parent, scope.root, prefix, end, ranges];
-    let mut changed = tx.prepare_cached(&format!("{bounds}DELETE FROM list_files WHERE (folder_id,name) IN (SELECT l.folder_id,l.name{RANGE_FROM} AND {})", included("f.path || '/' || l.name")))?.execute(values)?;
-    changed += tx.prepare_cached(&format!("{bounds}DELETE FROM folders WHERE path>=?2 AND path<?4 AND {} AND NOT EXISTS(SELECT 1 FROM list_files WHERE folder_id=folders.id)", included("folders.path")))?.execute(values)?;
+    let values = params![scope.root, prefix, end, ranges];
+    let mut changed = 0;
+    if let Ok((parent, name)) = split_key(&scope.root) {
+        changed += tx
+            .prepare_cached(DELETE_POINT)?
+            .execute(params![parent, name])?;
+    }
+    changed += tx
+        .prepare_cached(&delete_descendants_sql())?
+        .execute(values)?;
+    const FOLDER_BOUNDS: &str = "(path=?1 OR (path>=?2 AND path<?3))";
+    changed += tx.prepare_cached(&format!("{INCLUDED_RANGES}DELETE FROM folders WHERE {FOLDER_BOUNDS} AND {} AND NOT EXISTS(SELECT 1 FROM list_files WHERE folder_id=folders.id)", included("folders.path")))?.execute(values)?;
     changed += tx
         .prepare_cached(&format!(
-            "{bounds}DELETE FROM walked WHERE place>=?2 AND place<?4 AND {}",
+            "{INCLUDED_RANGES}DELETE FROM walked WHERE (place=?1 OR (place>=?2 AND place<?3)) AND {}",
             included("walked.place")
         ))?
         .execute(values)?;
@@ -503,6 +535,86 @@ mod tests {
     use super::*;
     fn db() -> FileListDb {
         FileListDb::from_connection(Connection::open_in_memory().unwrap()).unwrap()
+    }
+    #[test]
+    fn single_file_range_visit_and_delete_vm_work_is_independent_of_siblings() {
+        use rusqlite::StatementStatus::VmStep;
+        fn evidence(n: usize) -> [i32; 4] {
+            let db = db();
+            db.write(|tx| {
+                for i in 0..n {
+                    put_file(tx, &file(&format!("q:/fiction/{i:05}.jpg")))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            let scope = OwnedRange {
+                root: "q:/fiction/00000.jpg".into(),
+                exclusions: vec![],
+            };
+            let point =
+                format!("SELECT f.path || '/' || l.name,l.kind,l.sig_mtime,l.sig_size{POINT_FROM}");
+            let descendants = format!(
+                "SELECT f.path || '/' || l.name,l.kind,l.sig_mtime,l.sig_size{DESCENDANTS_FROM}"
+            );
+            let delete_descendants = delete_descendants_sql();
+            let sql: [&str; 4] = [&point, &descendants, DELETE_POINT, &delete_descendants];
+            for statement in sql {
+                db.conn
+                    .prepare_cached(statement)
+                    .unwrap()
+                    .reset_status(VmStep);
+            }
+            let mut visited = vec![];
+            db.visit_range(&scope, |row| visited.push(row.path))
+                .unwrap();
+            assert_eq!(visited, vec![scope.root.clone()]);
+            assert_eq!(db.delete_range(&scope).unwrap(), 1);
+            assert!(!db.contains_file(&scope.root).unwrap());
+            sql.map(|s| db.conn.prepare_cached(s).unwrap().get_status(VmStep))
+        }
+        let small = evidence(10);
+        let large = evidence(10_000);
+        for (s, l) in small.into_iter().zip(large) {
+            assert!(
+                s > 0 && l > 0 && l <= s + 32,
+                "VM steps small={s}, large={l}"
+            );
+        }
+    }
+
+    #[test]
+    fn point_and_descendants_are_disjoint_even_during_file_folder_replacement() {
+        let db = db();
+        let paths = [
+            "q:/fiction/item.png",
+            "q:/fiction/item.png/inside.png",
+            "q:/fiction/item.png/excluded/keep.png",
+            "q:/fiction/item.png-next.png",
+        ];
+        for path in paths {
+            db.upsert_file(&file(path)).unwrap();
+        }
+        let scope = OwnedRange {
+            root: paths[0].into(),
+            exclusions: vec!["q:/fiction/item.png/excluded".into()],
+        };
+        let mut found = vec![];
+        db.visit_range(&scope, |row| found.push(row.path)).unwrap();
+        found.sort();
+        assert_eq!(found, vec![paths[0].to_owned(), paths[1].to_owned()]);
+        let mut first = vec![];
+        db.visit_range_until(&scope, |row| {
+            first.push(row.path);
+            std::ops::ControlFlow::Break(())
+        })
+        .unwrap();
+        assert_eq!(first.len(), 1);
+        db.delete_range(&scope).unwrap();
+        assert!(db.read_range(&scope).unwrap().is_empty());
+        for path in &paths[2..] {
+            assert!(db.contains_file(path).unwrap());
+        }
     }
     #[test]
     fn root_deletion_is_empty_and_trailing_separators_use_the_same_key() {

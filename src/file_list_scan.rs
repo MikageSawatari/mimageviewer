@@ -641,6 +641,7 @@ pub(crate) mod tests {
     pub(crate) struct CountingIo {
         pub reads: RefCell<Vec<PathBuf>>,
         pub restores: RefCell<Vec<PathBuf>>,
+        pub exists: RefCell<Vec<PathBuf>>,
         pub fault: Fault,
     }
     fn same(a: &Path, b: &Path) -> bool {
@@ -859,6 +860,7 @@ pub(crate) mod tests {
             }
         }
         fn try_exists(&self, p: &Path) -> io::Result<bool> {
+            self.exists.borrow_mut().push(p.to_path_buf());
             if matches!(&self.fault, Fault::Exists(q) if same(q,p)) {
                 denied()
             } else {

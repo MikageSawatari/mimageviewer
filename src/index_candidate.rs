@@ -174,7 +174,63 @@ pub(crate) fn before_delete(
     cache: &mut ExistingPathCasingCache,
     io: &impl WalkerIo,
 ) -> rusqlite::Result<DeleteDecision> {
-    match observe_presence(place, path, |p| io.try_exists(p)) {
+    after_presence(
+        observe_presence(place, path, |p| io.try_exists(p)),
+        place,
+        path,
+        key,
+        keep_existing_book,
+        captions,
+        excluded,
+        cache,
+        io,
+    )
+}
+
+/// Only the bounded list comparison can reuse a proven missing parent.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compare_before_delete(
+    presence: &mut crate::file_list_observation::ComparePresence,
+    place: &Path,
+    path: &Path,
+    key: String,
+    keep_existing_book: bool,
+    captions: Option<&CaptionDb>,
+    excluded: &[PathBuf],
+    cache: &mut ExistingPathCasingCache,
+    io: &impl WalkerIo,
+    gate: Option<&crate::activity_gate::ActivityGate>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> rusqlite::Result<DeleteDecision> {
+    if crate::activity_gate::wait_and_check_cancel(gate, cancel) {
+        return Ok(DeleteDecision::Uncertain);
+    }
+    after_presence(
+        presence.observe(place, path, |p| io.try_exists(p)),
+        place,
+        path,
+        key,
+        keep_existing_book,
+        captions,
+        excluded,
+        cache,
+        io,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn after_presence(
+    presence: Presence,
+    place: &Path,
+    path: &Path,
+    key: String,
+    keep_existing_book: bool,
+    captions: Option<&CaptionDb>,
+    excluded: &[PathBuf],
+    cache: &mut ExistingPathCasingCache,
+    io: &impl WalkerIo,
+) -> rusqlite::Result<DeleteDecision> {
+    match presence {
         Presence::Absent => return Ok(DeleteDecision::Delete),
         Presence::Uncertain => return Ok(DeleteDecision::Uncertain),
         Presence::Present => {}

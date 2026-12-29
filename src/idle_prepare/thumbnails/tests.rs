@@ -606,6 +606,103 @@ fn incremental_precedes_review_and_overflow_restarts() {
     assert!(matches!(f.work.stage, Stage::Counting(_)));
 }
 
+#[test]
+fn unreadable_catalog_is_local_to_its_folder_at_each_review_stage() {
+    for mode in ["count", "build", "incremental", "before-create"] {
+        let mut f = Fixture::new();
+        if mode == "incremental" {
+            f.reset();
+            assert!(matches!(f.next(), Search::Exhausted));
+        }
+        let good = f.image("good.png", true);
+        let (good_stamp, _) = ThumbnailWork::metadata_stamp(&good).unwrap();
+        let mut good_row = list_file(&good, NOW - 1, good_stamp.body_size, true);
+        good_row.body_mtime_ms = Some(good_stamp.body_mtime_ms);
+        f.list.upsert_file(&good_row).unwrap();
+        let folder = f.root.join("fictional-bad-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let bad = f.image("fictional-bad-folder/bad.png", true);
+        let (stamp, _) = ThumbnailWork::metadata_stamp(&bad).unwrap();
+        let mut row = list_file(&bad, NOW, stamp.body_size, true);
+        row.body_mtime_ms = Some(stamp.body_mtime_ms);
+        f.list.upsert_file(&row).unwrap();
+        let corrupt = db_path_for(&f.work.cache_dir, &folder);
+        let damage = || {
+            std::fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
+            std::fs::write(&corrupt, b"fictional invalid SQLite catalog").unwrap();
+        };
+        match mode {
+            "count" => {
+                damage();
+                f.reset();
+            }
+            "build" => {
+                f.reset();
+                while matches!(f.work.stage, Stage::Counting(_)) {
+                    assert!(matches!(f.step(), Search::More));
+                }
+                damage();
+            }
+            "incremental" => {
+                damage();
+                f.notice(&bad, Scope::File);
+                f.notice(&good, Scope::File);
+            }
+            "before-create" => {
+                f.reset();
+                let c = f.candidate();
+                assert_eq!(c.row.key, root_key(&bad));
+                damage();
+                assert!(matches!(f.create(c).unwrap(), CreateOutcome::Cancelled));
+            }
+            _ => unreachable!(),
+        }
+        let c = f.candidate();
+        assert_eq!(c.row.key, root_key(&good), "{mode}");
+        assert!(matches!(f.create(c).unwrap(), CreateOutcome::Created));
+        assert!(matches!(f.next(), Search::Exhausted), "{mode}");
+        assert_eq!(f.work.bad_catalogs.len(), 1);
+        assert!(f.work.bad_catalogs_reported);
+        assert_eq!(
+            std::fs::read(&corrupt).unwrap(),
+            b"fictional invalid SQLite catalog"
+        );
+        assert_eq!(f.work.recent.len(), 1);
+        if mode != "incremental" {
+            assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 1)));
+        }
+        f.assert_marker_empty();
+    }
+}
+
+#[test]
+fn corrupt_catalog_save_error_skips_folder_but_other_save_errors_still_stop() {
+    for code in [
+        rusqlite::ffi::SQLITE_CORRUPT,
+        rusqlite::ffi::SQLITE_NOTADB,
+        rusqlite::ffi::SQLITE_IOERR,
+    ] {
+        let mut f = Fixture::new();
+        f.image("fictional-save.png", true);
+        f.reset();
+        let c = f.candidate();
+        f.work.save_hook = Some(Box::new(move |_, _| {
+            Err(CacheThumbnailError::Save(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(code),
+                None,
+            )))
+        }));
+        let result = f.create(c);
+        if code == rusqlite::ffi::SQLITE_IOERR {
+            assert!(matches!(result, Err(Failure::Database(_))));
+        } else {
+            assert!(matches!(result, Ok(CreateOutcome::Cancelled)));
+            assert!(matches!(f.next(), Search::Exhausted));
+        }
+        f.assert_marker_empty();
+    }
+}
+
 const BENCH_MARKER: &str = "idle-prepare-fixture-v1.txt";
 
 fn benchmark_folder(root: &Path, index: usize) -> PathBuf {

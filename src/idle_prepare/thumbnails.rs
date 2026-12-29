@@ -179,6 +179,8 @@ pub(crate) struct ThumbnailWork {
     increases: BTreeSet<String>,
     incremental: Option<CheckedRow>,
     missing: BTreeMap<Uuid, Missing>,
+    bad_catalogs: BTreeSet<String>,
+    bad_catalogs_reported: bool,
     now: Instant,
     progress: Arc<Mutex<Progress>>,
     recent: VecDeque<Duration>,
@@ -222,6 +224,8 @@ impl ThumbnailWork {
             increases: BTreeSet::new(),
             incremental: None,
             missing: BTreeMap::new(),
+            bad_catalogs: BTreeSet::new(),
+            bad_catalogs_reported: false,
             now: Instant::now(),
             progress: Arc::new(Mutex::new(Progress::default())),
             recent: VecDeque::new(),
@@ -288,6 +292,8 @@ impl ThumbnailWork {
         self.increases.clear();
         self.incremental = None;
         self.missing.clear();
+        self.bad_catalogs.clear();
+        self.bad_catalogs_reported = false;
         self.counts_dirty = false;
         self.start_count(None);
         Ok(())
@@ -318,9 +324,37 @@ impl ThumbnailWork {
         }
     }
 
+    /// One damaged catalog excludes its folder from this review only. The
+    /// product never rebuilds a catalog, so stopping here would stop every run.
+    fn bad_catalog(&mut self, folder: &Path, error: &rusqlite::Error) {
+        if self.bad_catalogs.insert(root_key(folder)) && self.bad_catalogs.len() == 1 {
+            crate::logger::log(format!(
+                "idle_prepare: skipping unreadable catalog {folder:?}: {error}"
+            ));
+        }
+    }
+
+    fn catalog_failed(&self, folder: &Path) -> bool {
+        !self.bad_catalogs.is_empty() && self.bad_catalogs.contains(&root_key(folder))
+    }
+
+    fn log_bad_catalogs(&mut self) {
+        if !self.bad_catalogs_reported && !self.bad_catalogs.is_empty() {
+            crate::logger::log(format!(
+                "idle_prepare: skipped catalogs: {}",
+                self.bad_catalogs.len()
+            ));
+            self.bad_catalogs_reported = true;
+        }
+    }
+
     /// No source-path stat/read/casing restoration in a review. An old catalog
     /// is opened read-only and only signatures (not image blobs) are selected.
-    fn catalog_stamps(&mut self, rows: &[Row]) -> Result<Option<Stamps>, Failure> {
+    fn catalog_stamps(&mut self, rows: &[Row]) -> CatalogRead {
+        let folder = rows[0].folder();
+        if self.catalog_failed(folder) {
+            return CatalogRead::Bad;
+        }
         let work = CatalogWork::capture(&self.cache_dir);
         let all_names = rows.iter().any(|row| row.real_name.is_none());
         let names = rows
@@ -338,9 +372,12 @@ impl ThumbnailWork {
                 None => Ok(HashMap::new()),
             });
         match result {
-            Ok(stamps) => Ok(Some(Stamps::new(stamps, all_names))),
-            Err(_) if !work.is_admitted() => Ok(None),
-            Err(e) => Err(e.into()),
+            Ok(stamps) => CatalogRead::Ready(Stamps::new(stamps, all_names)),
+            Err(_) if !work.is_admitted() => CatalogRead::Cancelled,
+            Err(e) => {
+                self.bad_catalog(folder, &e);
+                CatalogRead::Bad
+            }
         }
     }
 
@@ -361,35 +398,52 @@ impl ThumbnailWork {
                     return Ok(true);
                 }
                 if catalog.is_none() {
-                    #[cfg(test)]
-                    {
-                        self.catalog_opens += 1;
-                    }
-                    let opened = work
-                        .open_existing(row.folder())
-                        .and_then(|opened| match opened {
-                            None => Ok(CountCatalog::Missing),
-                            Some(db) if unknown => db
-                                .thumbnail_stamps(&[], true)
-                                .map(|stamps| CountCatalog::Folded(Stamps::new(stamps, true))),
-                            Some(db) => Ok(CountCatalog::Exact(db)),
-                        });
-                    match opened {
-                        Ok(opened) => catalog = Some(opened),
-                        Err(_) if !work.is_admitted() => return Ok(false),
-                        Err(error) => return Err(error.into()),
+                    if self.catalog_failed(row.folder()) {
+                        catalog = Some(CountCatalog::Bad);
+                    } else {
+                        #[cfg(test)]
+                        {
+                            self.catalog_opens += 1;
+                        }
+                        let opened =
+                            work.open_existing(row.folder())
+                                .and_then(|opened| match opened {
+                                    None => Ok(CountCatalog::Missing),
+                                    Some(db) if unknown => {
+                                        db.thumbnail_stamps(&[], true).map(|stamps| {
+                                            CountCatalog::Folded(Stamps::new(stamps, true))
+                                        })
+                                    }
+                                    Some(db) => Ok(CountCatalog::Exact(db)),
+                                });
+                        match opened {
+                            Ok(opened) => catalog = Some(opened),
+                            Err(_) if !work.is_admitted() => return Ok(false),
+                            Err(error) => {
+                                self.bad_catalog(row.folder(), &error);
+                                catalog = Some(CountCatalog::Bad);
+                            }
+                        }
                     }
                 }
                 let done = match catalog.as_ref().unwrap().matches(&row) {
                     Ok(done) => done,
                     Err(_) if !work.is_admitted() => return Ok(false),
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        self.bad_catalog(row.folder(), &error);
+                        catalog = Some(CountCatalog::Bad);
+                        for count in counts.values_mut() {
+                            count.1 = 0;
+                        }
+                        has_candidate = false;
+                        false
+                    }
                 };
                 let count = counts.entry(self.target_id(&row).unwrap()).or_default();
                 count.0 += 1;
                 if done {
                     count.1 += 1;
-                } else if !Self::skipped(db, &row)? {
+                } else if !matches!(catalog, Some(CountCatalog::Bad)) && !Self::skipped(db, &row)? {
                     has_candidate = true;
                 }
                 Ok(true)
@@ -459,6 +513,7 @@ impl ThumbnailWork {
                 && self.increases.is_empty()
                 && self.missing.is_empty()
             {
+                self.log_bad_catalogs();
                 return Ok(Search::Exhausted);
             }
             return Ok(Search::More);
@@ -523,11 +578,13 @@ impl ThumbnailWork {
                         self.update_review_row(&item.row.key, Some(&item.row), Some(check));
                     }
                     None => {
-                        if let Some(stamps) =
-                            self.catalog_stamps(std::slice::from_ref(&item.row))?
-                        {
-                            item.check = Some(Self::check(&stamps, &item.row, db)?);
-                        }
+                        item.check = match self.catalog_stamps(std::slice::from_ref(&item.row)) {
+                            CatalogRead::Ready(stamps) => {
+                                Some(Self::check(&stamps, &item.row, db)?)
+                            }
+                            CatalogRead::Bad => Some(Check::Skipped),
+                            CatalogRead::Cancelled => None,
+                        };
                         self.incremental = Some(item);
                         return Ok(Some(Search::More));
                     }
@@ -594,13 +651,14 @@ impl ThumbnailWork {
         while plan.page.front().is_some_and(|r| {
             matches!(r.check, Some(Check::Complete | Check::Skipped))
                 || !self.eligible(&r.row, self.review_only)
+                || self.catalog_failed(r.row.folder())
         }) {
             let row = plan.page.pop_front().unwrap();
             if self.eligible(&row.row, self.review_only) {
                 Self::count_build(
                     &mut plan,
                     self.target_id(&row.row).unwrap(),
-                    row.check == Some(Check::Complete),
+                    row.check == Some(Check::Complete) && !self.catalog_failed(row.row.folder()),
                 );
             }
         }
@@ -621,13 +679,18 @@ impl ThumbnailWork {
                 .filter(|r| r.row.folder_id == folder && r.check.is_none())
                 .map(|r| r.row.clone())
                 .collect::<Vec<_>>();
-            if let Some(stamps) = self.catalog_stamps(&rows)? {
+            let read = self.catalog_stamps(&rows);
+            if !matches!(read, CatalogRead::Cancelled) {
                 for item in plan
                     .page
                     .iter_mut()
                     .filter(|r| r.row.folder_id == folder && r.check.is_none())
                 {
-                    item.check = Some(Self::check(&stamps, &item.row, db)?);
+                    item.check = Some(match &read {
+                        CatalogRead::Ready(stamps) => Self::check(stamps, &item.row, db)?,
+                        CatalogRead::Bad => Check::Skipped,
+                        CatalogRead::Cancelled => unreachable!(),
+                    });
                 }
             }
         } else if !plan.end {
@@ -677,6 +740,7 @@ impl ThumbnailWork {
 
     fn done_step(&mut self, db: &IdlePrepareDb) -> Result<Search<Candidate>, Failure> {
         self.save_progress(db)?;
+        self.log_bad_catalogs();
         let next = self.now + super::decision::CONDITION_INTERVAL;
         for item in self.missing.values_mut() {
             item.retry_at.get_or_insert(next);
@@ -777,6 +841,9 @@ impl ThumbnailWork {
         candidate: &Candidate,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
+        if self.catalog_failed(candidate.row.folder()) {
+            return Ok(CreateOutcome::Cancelled);
+        }
         let path = PathBuf::from(&candidate.row.key);
         let io = self.io.clone();
         let _permit = io.acquire(IoPriority::Low);
@@ -846,7 +913,10 @@ impl ThumbnailWork {
         let stamps = match result {
             Ok(stamps) => Stamps::new(stamps, candidate.row.real_name.is_none()),
             Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                self.bad_catalog(candidate.row.folder(), &e);
+                return Ok(CreateOutcome::Cancelled);
+            }
         };
         if stamps.matches_signature(&candidate.row, mtime, stamp.body_size) {
             return Ok(CreateOutcome::AlreadyExists);
@@ -867,6 +937,10 @@ impl ThumbnailWork {
         let catalog = match work.open(folder) {
             Ok(catalog) => catalog,
             Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
+            Err(error) if catalog_corrupt(&error) => {
+                self.bad_catalog(candidate.row.folder(), &error);
+                return Ok(CreateOutcome::Cancelled);
+            }
             Err(error) => return Err(error.into()),
         };
         let current = self.shared_settings.latest();
@@ -904,6 +978,10 @@ impl ThumbnailWork {
             Ok(_) => Ok(CreateOutcome::Created),
             Err(_) if !work.is_admitted() || catalog.is_retired() => Ok(CreateOutcome::Cancelled),
             Err(CacheThumbnailError::Cancelled) => Ok(CreateOutcome::Cancelled),
+            Err(CacheThumbnailError::Save(error)) if catalog_corrupt(&error) => {
+                self.bad_catalog(candidate.row.folder(), &error);
+                Ok(CreateOutcome::Cancelled)
+            }
             Err(CacheThumbnailError::Save(error)) => Err(error.into()),
             Err(CacheThumbnailError::Unreadable) => {
                 #[cfg(test)]
@@ -1018,8 +1096,19 @@ struct Stamps {
     folded: HashMap<String, Vec<(i64, i64)>>,
 }
 
+enum CatalogRead {
+    Ready(Stamps),
+    Bad,
+    Cancelled,
+}
+
+fn catalog_corrupt(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::SqliteFailure(e, _) if matches!(e.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
+}
+
 enum CountCatalog {
     Missing,
+    Bad,
     Exact(crate::catalog::CatalogDb),
     Folded(Stamps),
 }
@@ -1027,7 +1116,7 @@ enum CountCatalog {
 impl CountCatalog {
     fn matches(&self, row: &Row) -> rusqlite::Result<bool> {
         match self {
-            Self::Missing => Ok(false),
+            Self::Missing | Self::Bad => Ok(false),
             Self::Folded(stamps) => Ok(stamps.matches(row)),
             Self::Exact(db) => Ok(db
                 .thumbnail_stamp(row.real_name.as_deref().unwrap_or(row.name()))?

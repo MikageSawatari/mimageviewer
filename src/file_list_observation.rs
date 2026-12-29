@@ -1,5 +1,6 @@
 //! Shared absence boundary for inventory and index-side deletion checks.
 use std::path::Path;
+use std::{collections::HashMap, path::PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Presence {
     Present,
@@ -19,6 +20,73 @@ pub(crate) fn observe_presence(
             _ => Presence::Uncertain,
         },
         Err(_) => Presence::Uncertain,
+    }
+}
+
+/// Evidence scoped to one bounded index comparison batch. Only a missing
+/// parent followed by a visible place proves absence for its other children.
+#[derive(Default)]
+pub(crate) struct ComparePresence {
+    parents: HashMap<PathBuf, ParentObservation>,
+}
+
+#[derive(Clone, Copy)]
+enum ParentObservation {
+    Present,
+    Missing,
+    MissingConfirmed,
+    Uncertain,
+}
+
+impl ComparePresence {
+    pub(crate) fn observe(
+        &mut self,
+        place: &Path,
+        target: &Path,
+        mut exists: impl FnMut(&Path) -> std::io::Result<bool>,
+    ) -> Presence {
+        let parent = target.parent();
+        if parent.is_some_and(|p| {
+            matches!(
+                self.parents.get(p),
+                Some(ParentObservation::MissingConfirmed)
+            )
+        }) {
+            return Presence::Absent;
+        }
+        match exists(target) {
+            Ok(true) => return Presence::Present,
+            Err(_) => return Presence::Uncertain,
+            Ok(false) => {}
+        }
+        let Some(parent) = parent.filter(|p| {
+            let place = crate::metadata_ownership::root_key(place);
+            let parent = crate::metadata_ownership::root_key(p);
+            parent != place && crate::metadata_ownership::contains(&place, &parent)
+        }) else {
+            return match exists(place) {
+                Ok(true) => Presence::Absent,
+                _ => Presence::Uncertain,
+            };
+        };
+        let parent_state =
+            self.parents
+                .entry(parent.to_path_buf())
+                .or_insert_with(|| match exists(parent) {
+                    Ok(true) => ParentObservation::Present,
+                    Ok(false) => ParentObservation::Missing,
+                    Err(_) => ParentObservation::Uncertain,
+                });
+        if matches!(parent_state, ParentObservation::Uncertain) {
+            return Presence::Uncertain;
+        }
+        if !matches!(exists(place), Ok(true)) {
+            return Presence::Uncertain;
+        }
+        if matches!(parent_state, ParentObservation::Missing) {
+            *parent_state = ParentObservation::MissingConfirmed;
+        }
+        Presence::Absent
     }
 }
 
