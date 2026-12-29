@@ -1,6 +1,6 @@
 //! Read only the shared file list for estimates and deletion notices.
 use super::{
-    decision::Failure,
+    decision::{Failure, Kind},
     list::Reader,
     thumbnails::{SettingsSnapshot, cutoff},
 };
@@ -44,7 +44,7 @@ fn visit_targets(
             return Ok(true);
         }
         for row in &rows {
-            if let Some(target) = snapshot.target(row, at) {
+            if let Some(target) = snapshot.target(Kind::Thumbnail, row, at) {
                 if !visit(target.id, row.folder()) {
                     return Ok(true);
                 }
@@ -52,6 +52,36 @@ fn visit_targets(
         }
         cursor = rows.last().map(|r| r.newest_cursor());
     }
+}
+
+/// The tag-removal worker supplies the same drive-preserving keys it will pass
+/// to the FIFO writer, including expanded folder children.
+pub(crate) fn auto_tag_deletion_matches(
+    data: &Path,
+    snapshot: &SettingsSnapshot,
+    keys: &[String],
+    cancelled: impl Fn() -> bool,
+) -> Result<bool, Failure> {
+    if snapshot.targets_for(Kind::AutoTag).is_empty() || cancelled() {
+        return Ok(false);
+    }
+    let reader = Reader::new(data);
+    if reader.open()?.is_none() {
+        return Err(Failure::Database("file list is not available".into()));
+    }
+    let at = wall_ms();
+    for key in keys {
+        if cancelled() {
+            return Ok(false);
+        }
+        if snapshot.covers(Kind::AutoTag, Path::new(key))
+            && let Some(row) = reader.by_key(key)?
+            && snapshot.target(Kind::AutoTag, &row, at).is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn estimates(

@@ -6,11 +6,13 @@ use eframe::egui;
 use crate::app::App;
 use crate::auto_tag_job::AutoTagActivity;
 use crate::feedback::FeedbackKind;
+use crate::idle_prepare::{thumbnails::SettingsSnapshot, ui_query};
 use crate::tags_db::TagsDb;
 
 pub(crate) struct AutoTagRemovalCandidates {
     keys: Vec<String>,
     count: usize,
+    recreate: bool,
 }
 
 pub(crate) enum AutoTagRemovalPhase {
@@ -20,6 +22,7 @@ pub(crate) enum AutoTagRemovalPhase {
     Confirm {
         keys: Vec<String>,
         count: usize,
+        recreate: bool,
     },
     Deleting,
 }
@@ -46,7 +49,39 @@ fn count_folders_at(
     } else {
         0
     };
-    Ok(AutoTagRemovalCandidates { keys, count })
+    Ok(AutoTagRemovalCandidates {
+        keys,
+        count,
+        recreate: false,
+    })
+}
+
+fn capture_idle_targets(settings: &crate::settings::Settings) -> Option<SettingsSnapshot> {
+    settings
+        .idle_prepare_enabled
+        .then(|| SettingsSnapshot::from_settings(settings, std::path::Path::new("")))
+}
+
+fn count_with_notice(
+    path: &std::path::Path,
+    data: &std::path::Path,
+    keys: Vec<String>,
+    folders: Vec<String>,
+    snapshot: Option<&SettingsSnapshot>,
+    cancelled: impl Fn() -> bool,
+) -> Result<AutoTagRemovalCandidates, String> {
+    let mut candidates = count_folders_at(path, keys, folders)?;
+    if candidates.count != 0
+        && let Some(snapshot) = snapshot
+    {
+        candidates.recreate =
+            ui_query::auto_tag_deletion_matches(data, snapshot, &candidates.keys, cancelled)
+                .unwrap_or_else(|error| {
+                    crate::logger::log(format!("idle AI tag deletion notice: {error:?}"));
+                    false
+                });
+    }
+    Ok(candidates)
 }
 
 impl App {
@@ -100,6 +135,8 @@ impl App {
         }
         let targets = self.auto_tag_targets(background);
         let path = TagsDb::db_path();
+        let data = crate::data_dir::get();
+        let snapshot = capture_idle_targets(&self.settings);
         let hold = std::sync::Arc::new(self.idle_prepare.owner.hold());
         // The counting state and this worker are the only owners. Closing the
         // dialog drops the state owner, so the worker can skip the count.
@@ -130,7 +167,10 @@ impl App {
                         _ => None,
                     })
                     .collect();
-                let result = count_folders_at(&path, keys, folders);
+                let result =
+                    count_with_notice(&path, &data, keys, folders, snapshot.as_ref(), || {
+                        std::sync::Arc::strong_count(&worker_hold) == 1
+                    });
                 drop(worker_hold);
                 let _ = tx.send(result);
                 crate::perf::event(
@@ -171,10 +211,18 @@ impl App {
                     FeedbackKind::Info,
                 );
             }
-            Ok(Ok(AutoTagRemovalCandidates { keys, count })) => {
+            Ok(Ok(AutoTagRemovalCandidates {
+                keys,
+                count,
+                recreate,
+            })) => {
                 self.auto_tag = Some(Box::new(AutoTagActivity::Removing {
                     hold: hold.clone(),
-                    phase: AutoTagRemovalPhase::Confirm { keys, count },
+                    phase: AutoTagRemovalPhase::Confirm {
+                        keys,
+                        count,
+                        recreate,
+                    },
                 }));
             }
             Ok(Err(error)) => self.auto_tag_removal_failed(error),
@@ -306,10 +354,13 @@ fn draw_auto_tag_removal_dialog(
                 action = ConfirmationAction::Cancel;
             }
         }
-        AutoTagRemovalPhase::Confirm { count, .. } => {
+        AutoTagRemovalPhase::Confirm { count, recreate, .. } => {
             ui.label(format!(
                 "AI が付けたタグと内容の区分を {count} 件から消します。この操作は元に戻せません。"
             ));
+            if *recreate {
+                ui.add(egui::Label::new(egui::RichText::new("空き時間の用意がオンのお気に入りの画像には、あとで自動的にもう一度タグが付きます。付けたくないときは、先に「お気に入り」で「AI タグ」をオフにしてください。").small()).wrap());
+            }
             ui.horizontal(|ui| {
                 if ui.button("消す").clicked_by(egui::PointerButton::Primary) {
                     action = ConfirmationAction::Remove;
@@ -406,6 +457,85 @@ mod tests {
     }
 
     #[test]
+    fn auto_tag_removal_notice_uses_captured_range_and_expanded_keys() {
+        use crate::{
+            file_list_db::{FileListDb, ListFile},
+            fts_index::IndexKind,
+            settings::{FavoriteEntry, IdlePrepareRange, Settings},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tags.db");
+        let db = TagsDb::open_at(&path).unwrap();
+        let recent = "q:/fiction/inner/recent.png";
+        let old = "q:/fiction/old.png";
+        for key in [recent, old] {
+            db.connection().execute("INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor, rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at) VALUES (?1, 1, 'model', 'vocab', 0.2, 0.9, 0.1, 0, 0, 1)", [key]).unwrap();
+        }
+        let mut favorite = FavoriteEntry::new("fiction".into(), "Q:/fiction".into());
+        favorite.idle_prepare_auto_tags = true;
+        favorite.idle_prepare_range = IdlePrepareRange::Days7;
+        let mut settings = Settings {
+            favorites: vec![favorite],
+            ..Default::default()
+        };
+        let count = |settings: &Settings, keys: Vec<String>, folders: Vec<String>, cancelled| {
+            let snapshot = capture_idle_targets(settings);
+            count_with_notice(&path, temp.path(), keys, folders, snapshot.as_ref(), || {
+                cancelled
+            })
+            .unwrap()
+        };
+        let missing = count(&settings, vec![recent.into()], vec![], false);
+        assert_eq!(missing.count, 1);
+        assert!(!missing.recreate);
+        let inventory = FileListDb::open_at(&temp.path().join("file_list.db")).unwrap();
+        let now = ui_query::wall_ms() / 1000;
+        for (key, mtime) in [(recent, now), (old, now - 30 * 86400)] {
+            inventory
+                .upsert_file(&ListFile {
+                    path: key.into(),
+                    real_path: Some(key.into()),
+                    kind: IndexKind::Image,
+                    sig_mtime: mtime,
+                    sig_size: 100,
+                    body_mtime_ms: Some(mtime * 1000),
+                    body_size: Some(100),
+                })
+                .unwrap();
+        }
+        assert!(count(&settings, vec![recent.into()], vec![], false).recreate);
+        assert!(!count(&settings, vec![old.into()], vec![], false).recreate);
+        let folder = count(
+            &settings,
+            vec!["q:/fiction".into()],
+            vec!["q:/fiction".into()],
+            false,
+        );
+        assert_eq!(folder.count, 2);
+        assert!(folder.recreate);
+        assert!(!count(&settings, vec![recent.into()], vec![], true).recreate);
+        let captured = capture_idle_targets(&settings).unwrap();
+        settings.idle_prepare_enabled = false;
+        assert!(!count(&settings, vec![recent.into()], vec![], false).recreate);
+        assert!(
+            count_with_notice(
+                &path,
+                temp.path(),
+                vec![recent.into()],
+                vec![],
+                Some(&captured),
+                || false
+            )
+            .unwrap()
+            .recreate
+        );
+        settings.idle_prepare_enabled = true;
+        settings.favorites[0].idle_prepare_auto_tags = false;
+        settings.favorites[0].auto_index_thumbs = true;
+        assert!(!count(&settings, vec![recent.into()], vec![], false).recreate);
+    }
+
+    #[test]
     fn auto_tag_removal_count_includes_rating_only_and_deduplicates_keys() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("tags.db");
@@ -440,9 +570,42 @@ mod tests {
             phase: AutoTagRemovalPhase::Confirm {
                 keys: vec!["one.png".into()],
                 count: 1,
+                recreate: false,
             },
         }));
         env
+    }
+
+    #[test]
+    fn auto_tag_removal_confirmation_shows_notice_only_for_matching_keys() {
+        for recreate in [false, true] {
+            let mut env = confirmation_env();
+            let Some(AutoTagActivity::Removing {
+                phase:
+                    AutoTagRemovalPhase::Confirm {
+                        recreate: notice, ..
+                    },
+                ..
+            }) = env.auto_tag.as_deref_mut()
+            else {
+                panic!("confirmation expected")
+            };
+            *notice = recreate;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(800.0, 500.0))
+                .build_ui_state(
+                    |ui, env: &mut AppTestEnvForTest| env.show_auto_tag_removal_dialog(ui.ctx()),
+                    env,
+                );
+            harness.run_steps(3);
+            let notice =
+                harness.query_by_label_contains("空き時間の用意がオンのお気に入りの画像には");
+            assert_eq!(notice.is_some(), recreate);
+            harness.get_by_label("キャンセル").click();
+            harness.run_steps(2);
+            assert!(harness.state().auto_tag.is_none());
+        }
     }
 
     #[test]
@@ -468,6 +631,7 @@ mod tests {
             .send(Ok(AutoTagRemovalCandidates {
                 keys: vec!["one.png".into()],
                 count: 1,
+                recreate: false,
             }))
             .unwrap();
         // Count adoption and an Enter intended for the previous UI share this frame.
@@ -523,6 +687,7 @@ mod tests {
             Ok(AutoTagRemovalCandidates {
                 keys: vec!["none".into()],
                 count: 0,
+                recreate: false,
             }),
             Err("fixture DB error".into()),
         ] {
@@ -546,7 +711,8 @@ mod tests {
         assert!(
             tx.send(Ok(AutoTagRemovalCandidates {
                 keys: vec![],
-                count: 1
+                count: 1,
+                recreate: false,
             }))
             .is_err()
         );

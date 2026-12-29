@@ -1,7 +1,7 @@
 use super::{widgets::*, *};
 use crate::idle_prepare::{
     db::Counts,
-    decision::{AppReason, Kind, WaitReason},
+    decision::{AppReason, Kind, KindState, Remaining, WaitReason},
     inventory::ListState,
     owner::Status,
     review::Progress,
@@ -17,67 +17,91 @@ use uuid::Uuid;
 pub(super) struct IdleRows {
     pub switch: egui::Rect,
     pub count: egui::Rect,
+    pub tag_switch: egui::Rect,
+    pub tag_count: egui::Rect,
     pub range: egui::Rect,
     pub estimate: egui::Rect,
 }
 
 pub(super) struct IdleView {
     pub status: Status,
-    pub progress: Progress,
+    pub progress: BTreeMap<Kind, Progress>,
     pub lists: BTreeMap<Uuid, ListState>,
+    pub kinds: Vec<KindState>,
+    pub model_index_present: bool,
 }
 
+const MODEL_MISSING: &str = "AI タグのモデルがありません";
+const MODEL_HELP: &str =
+    "AI タグのモデルがありません。「空き時間の用意」タブから環境設定を開いて取得できます";
+
 impl IdleView {
-    pub(super) fn read(app: &App) -> Self {
+    pub(super) fn read(app: &App, model_index_present: bool) -> Self {
         let lists: BTreeMap<_, _> = app
             .settings
             .favorites
             .iter()
             .map(|f| (f.id, app.idle_list_state(&f.path)))
             .collect();
-        let mut progress = app.idle_prepare.progress().unwrap_or_default();
-        progress
-            .counts
-            .retain(|id, _| lists.get(id) != Some(&ListState::Building));
+        let (status, kinds) = app.idle_prepare.owner.status_and_kinds();
+        let progress = Kind::PRIORITY
+            .iter()
+            .map(|&kind| {
+                let mut progress = app.idle_prepare.progress_for(kind).unwrap_or_default();
+                progress
+                    .counts
+                    .retain(|id, _| lists.get(id) != Some(&ListState::Building));
+                (kind, progress)
+            })
+            .collect();
         Self {
-            status: app.idle_prepare.status(),
+            status,
             progress,
             lists,
+            kinds,
+            model_index_present,
         }
+    }
+
+    pub(super) fn model_missing(&self) -> bool {
+        !self.model_index_present
+            || self
+                .kinds
+                .iter()
+                .any(|k| k.kind == Kind::AutoTag && k.remaining == Remaining::ModelMissing)
     }
 
     fn list(&self, id: Uuid) -> ListState {
         self.lists.get(&id).copied().unwrap_or_default()
     }
 
-    fn counts(&self, ids: &[Uuid]) -> Option<(u64, u64)> {
+    fn counts(&self, kind: Kind, ids: &[Uuid]) -> Option<(u64, u64)> {
         ids.iter().try_fold((0, 0), |(done, total), id| {
             let Counts {
                 completed, target, ..
-            } = self.progress.counts.get(id)?;
+            } = self.progress.get(&kind)?.counts.get(id)?;
             Some((done + *completed as u64, total + *target as u64))
         })
     }
 
-    pub(super) fn presentation(&self, id: Uuid, enabled: bool) -> IndexPresentation {
+    pub(super) fn presentation(&self, kind: Kind, id: Uuid, enabled: bool) -> IndexPresentation {
         let mark = if !enabled {
             Mark::Off
-        } else if matches!(
-            self.status,
-            Status::Waiting {
-                reason: WaitReason::Failed { .. },
-                ..
-            }
-        ) {
+        } else if (kind == Kind::AutoTag && self.model_missing())
+            || self
+                .kinds
+                .iter()
+                .any(|k| k.kind == kind && matches!(k.remaining, Remaining::Failed(_)))
+        {
             Mark::Failed
         } else if self
             .progress
-            .counts
-            .get(&id)
+            .get(&kind)
+            .and_then(|p| p.counts.get(&id))
             .is_some_and(|c| c.completed == c.target)
         {
             Mark::On
-        } else if matches!(self.status, Status::Running(_) | Status::Stopping(_))
+        } else if matches!(self.status, Status::Running(active) | Status::Stopping(active) if active == kind)
             || self.list(id) == ListState::Building
         {
             Mark::Working
@@ -87,18 +111,25 @@ impl IdleView {
         IndexPresentation {
             mark,
             text: if enabled {
-                self.favorite_counts(&[id])
+                self.row_counts(kind, &[id])
             } else {
                 String::new()
             },
         }
     }
 
-    fn favorite_counts(&self, enabled: &[Uuid]) -> String {
+    fn row_counts(&self, kind: Kind, enabled: &[Uuid]) -> String {
+        if kind == Kind::AutoTag && !enabled.is_empty() && self.model_missing() {
+            return "モデルがありません".into();
+        }
+        self.favorite_counts(kind, enabled)
+    }
+
+    fn favorite_counts(&self, kind: Kind, enabled: &[Uuid]) -> String {
         if enabled.is_empty() {
             return String::new();
         }
-        if let Some((done, total)) = self.counts(enabled) {
+        if let Some((done, total)) = self.counts(kind, enabled) {
             format!("{} / {} 枚", format_count(done), format_count(total))
         } else if enabled
             .iter()
@@ -167,10 +198,11 @@ pub(super) fn draw_global(
     app: &mut App,
     data: &IdleView,
     changes: &mut Vec<FavoriteChangeRequest>,
-) {
+) -> bool {
     let mut dirty = false;
+    let mut open_preferences = false;
     heading(ui, "空き時間の用意");
-    egui::ScrollArea::vertical()
+    let _scroll = egui::ScrollArea::vertical()
         .scroll_source(egui::scroll_area::ScrollSource {
             drag: egui::scroll_area::DragScroll::Always,
             ..Default::default()
@@ -178,6 +210,7 @@ pub(super) fn draw_global(
         .id_salt("idle_prepare_global")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             let settings: &mut crate::settings::Settings = &mut app.settings;
             dirty |= global_switch(ui, "空き時間に用意する", &mut settings.idle_prepare_enabled);
             note(
@@ -205,6 +238,15 @@ pub(super) fn draw_global(
                 "バッテリーでも用意する",
                 &mut settings.idle_prepare_on_battery,
             );
+            let row = fixed_row(ui, 24.0);
+            if let Some(value) = draw_switch_with_extra(
+                ui, row, "GPU の空きを待つ", settings.idle_prepare_wait_for_gpu as usize, 1,
+                "ほかのアプリが GPU を使っている間と、動画を再生している間は、AI タグを作りません",
+                global_extra(row),
+            ) {
+                settings.idle_prepare_wait_for_gpu = value;
+                dirty = true;
+            }
             dirty |= global_choices(
                 ui,
                 "空き容量の下限",
@@ -224,55 +266,25 @@ pub(super) fn draw_global(
                 ui,
                 "更新日時の新しい画像から順に用意します。どのお気に入りで用意するかは「お気に入りごとの設定」で決めます。",
             );
-            let ids: Vec<_> = settings
-                .favorites
-                .iter()
-                .filter(|f| f.auto_index_thumbs)
-                .map(|f| f.id)
-                .collect();
-            let count_row = fixed_row(ui, 24.0);
-            text(
-                ui,
-                count_row,
-                if ids.is_empty() {
-                    "サムネイル: 対象なし".to_owned()
-                } else {
-                    format!("サムネイル: {}", data.favorite_counts(&ids))
-                },
-            );
-            let totals = data.counts(&ids).filter(|_| !ids.is_empty());
-            let eta_row = fixed_row(ui, 24.0);
-            let capacity_row = fixed_row(ui, 24.0);
-            if let Some((done, total)) = totals {
-                let remaining = total.saturating_sub(done);
-                if let Some(ms) = data.progress.mean_ms {
-                    let minutes = (remaining as f64 * ms / 60000.0).ceil() as u64;
-                    text(
-                        ui,
-                        eta_row,
-                        format!("残り時間の目安: 約 {}", minutes_text(minutes)),
-                    );
-                }
-                text(
-                    ui,
-                    capacity_row,
-                    format!("増える容量の目安: 約 {}", size_text(remaining)),
-                );
+            for &kind in Kind::PRIORITY {
+                let ids: Vec<_> = settings.favorites.iter().filter(|f| favorite_enabled(f, kind)).map(|f| f.id).collect();
+                open_preferences |= draw_global_progress(ui, data, kind, &ids);
             }
+            let skipped = data.progress.get(&Kind::Thumbnail).map_or(0, |p| p.skipped);
             let row = fixed_row(ui, 27.0);
             text(
                 ui,
                 slot(row, 0.0, 230.0),
                 format!(
                     "作れなかった画像: {} 枚",
-                    format_count(data.progress.skipped as u64)
+                    format_count(skipped as u64)
                 ),
             );
             if button_at(
                 ui,
                 slot(row, 234.0, 110.0),
                 "idle_retry",
-                data.progress.skipped != 0,
+                skipped != 0,
                 "もう一度試す",
             )
             .clicked()
@@ -281,12 +293,90 @@ pub(super) fn draw_global(
                 app.show_feedback_toast("もう一度試す操作を受け付けました".into());
             }
         });
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("idle_global_scroll"),
+            (_scroll.content_size.y, _scroll.inner_rect.height()),
+        )
+    });
     if dirty {
         changes.push(FavoriteChangeRequest {
             targets: vec![],
             change: FavoriteChange::IdleSettingsChanged,
         });
     }
+    open_preferences
+}
+
+fn favorite_enabled(favorite: &crate::settings::FavoriteEntry, kind: Kind) -> bool {
+    match kind {
+        Kind::Thumbnail => favorite.auto_index_thumbs,
+        Kind::AutoTag => favorite.idle_prepare_auto_tags,
+    }
+}
+
+fn draw_global_progress(ui: &mut egui::Ui, data: &IdleView, kind: Kind, ids: &[Uuid]) -> bool {
+    let title = match kind {
+        Kind::Thumbnail => "サムネイル",
+        Kind::AutoTag => "AI タグ",
+    };
+    let missing = kind == Kind::AutoTag && !ids.is_empty() && data.model_missing();
+    let counts = if ids.is_empty() {
+        "対象なし".into()
+    } else {
+        data.favorite_counts(kind, ids)
+    };
+    let row = fixed_row(ui, 24.0);
+    let compact = row.width() < 650.0;
+    let left = if compact { row } else { slot(row, 0.0, 300.0) };
+    let label = format!("{title}: {counts}");
+    text(ui, left, &label).on_hover_text(label);
+    let detail = if compact {
+        fixed_row(ui, 24.0)
+    } else {
+        slot(row, 304.0, row.width() - 304.0)
+    };
+    if missing {
+        let button_width = 130.0;
+        // Keep the button next to the reason it answers.
+        let button_x = (detail.width() - button_width).clamp(0.0, 170.0);
+        text(
+            ui,
+            slot(detail, 0.0, button_x - 4.0),
+            egui::RichText::new(MODEL_MISSING).size(DETAIL_TEXT),
+        )
+        .on_hover_text(MODEL_HELP);
+        return button_at(
+            ui,
+            slot(detail, button_x, button_width),
+            "idle_tagger_preferences",
+            true,
+            "環境設定を開く",
+        )
+        .clicked();
+    }
+    let mut parts = Vec::new();
+    if !ids.is_empty()
+        && let Some((done, total)) = data.counts(kind, ids)
+    {
+        let remaining = total.saturating_sub(done);
+        if let Some(ms) = data.progress.get(&kind).and_then(|p| p.mean_ms) {
+            let minutes = (remaining as f64 * ms / 60000.0).ceil() as u64;
+            parts.push(format!("残り 約 {}", minutes_text(minutes)));
+        }
+        if kind == Kind::Thumbnail {
+            parts.push(format!("増える容量 約 {}", size_text(remaining)));
+        }
+    }
+    let details = parts.join(" ・ ");
+    text(
+        ui,
+        detail,
+        egui::RichText::new(&details).size(DETAIL_TEXT).weak(),
+    )
+    .on_hover_text(details);
+    false
 }
 
 fn note(ui: &mut egui::Ui, value: &str) {
@@ -306,7 +396,7 @@ fn global_choices<T: Copy + PartialEq + std::fmt::Display>(
     choices: impl IntoIterator<Item = T>,
     unit: &str,
 ) -> bool {
-    let row = fixed_row(ui, 27.0);
+    let row = fixed_row(ui, 24.0);
     let left = 122.0 + global_extra(row);
     text(ui, slot(row, 0.0, left), title);
     let mut dirty = false;
@@ -321,7 +411,7 @@ fn global_choices<T: Copy + PartialEq + std::fmt::Display>(
 }
 
 fn global_switch(ui: &mut egui::Ui, title: &str, value: &mut bool) -> bool {
-    let row = fixed_row(ui, 27.0);
+    let row = fixed_row(ui, 24.0);
     let extra = global_extra(row);
     if let Some(new) = draw_switch_with_extra(ui, row, title, *value as usize, 1, title, extra) {
         *value = new;
@@ -486,7 +576,7 @@ impl Estimate {
                         .iter()
                         .map(|(id, _)| counts.get(id).copied().unwrap_or(0))
                         .sum();
-                    format!("範囲内を全部作ると約 {}", size_text(count))
+                    format!("サムネイルを全部作ると約 {}", size_text(count))
                 },
             );
         }
@@ -614,34 +704,53 @@ mod tests {
         let b = Uuid::from_u128(2);
         let mut view = IdleView {
             status: Status::Ready,
-            progress: Progress::default(),
+            progress: BTreeMap::from([(Kind::Thumbnail, Progress::default())]),
+            kinds: vec![],
+            model_index_present: true,
             lists: BTreeMap::from([(a, ListState::Ready), (b, ListState::Building)]),
         };
-        view.progress.counts.insert(
-            a,
-            Counts {
-                target: 15310,
-                completed: 12300,
-                counted_at_ms: 0,
-            },
-        );
-        assert_eq!(view.favorite_counts(&[a]), "12,300 / 15,310 枚");
+        view.progress
+            .get_mut(&Kind::Thumbnail)
+            .unwrap()
+            .counts
+            .insert(
+                a,
+                Counts {
+                    target: 15310,
+                    completed: 12300,
+                    counted_at_ms: 0,
+                },
+            );
         assert_eq!(
-            view.favorite_counts(&[a, b]),
+            view.favorite_counts(Kind::Thumbnail, &[a]),
+            "12,300 / 15,310 枚"
+        );
+        assert_eq!(
+            view.favorite_counts(Kind::Thumbnail, &[a, b]),
             "ファイルの一覧を作っています"
         );
         view.lists.insert(b, ListState::Ready);
-        assert_eq!(view.favorite_counts(&[a, b]), "空き時間に数えます");
-        view.progress.counts.insert(
-            b,
-            Counts {
-                target: 2,
-                completed: 1,
-                counted_at_ms: 0,
-            },
+        assert_eq!(
+            view.favorite_counts(Kind::Thumbnail, &[a, b]),
+            "空き時間に数えます"
         );
-        assert_eq!(view.favorite_counts(&[a, b]), "12,301 / 15,312 枚");
-        assert_eq!(view.favorite_counts(&[]), "");
+        view.progress
+            .get_mut(&Kind::Thumbnail)
+            .unwrap()
+            .counts
+            .insert(
+                b,
+                Counts {
+                    target: 2,
+                    completed: 1,
+                    counted_at_ms: 0,
+                },
+            );
+        assert_eq!(
+            view.favorite_counts(Kind::Thumbnail, &[a, b]),
+            "12,301 / 15,312 枚"
+        );
+        assert_eq!(view.favorite_counts(Kind::Thumbnail, &[]), "");
     }
 
     #[test]
@@ -667,6 +776,53 @@ mod tests {
         assert!(estimate.result.is_none());
         assert!(stop.load(std::sync::atomic::Ordering::Relaxed));
     }
+
+    #[test]
+    fn idle_kind_marks_keep_failed_and_missing_separate_from_running() {
+        let id = Uuid::from_u128(1);
+        let mut view = IdleView {
+            status: Status::Running(Kind::Thumbnail),
+            progress: BTreeMap::new(),
+            lists: BTreeMap::from([(id, ListState::Ready)]),
+            kinds: vec![KindState {
+                kind: Kind::AutoTag,
+                has_target: true,
+                remaining: Remaining::Yes,
+            }],
+            model_index_present: true,
+        };
+        assert_eq!(
+            view.presentation(Kind::Thumbnail, id, true).mark,
+            Mark::Working
+        );
+        assert_eq!(view.presentation(Kind::AutoTag, id, true).mark, Mark::On);
+        for remaining in [
+            Remaining::Failed(Failure::Work("fictional".into())),
+            Remaining::ModelMissing,
+        ] {
+            view.kinds[0].remaining = remaining;
+            assert_eq!(
+                view.presentation(Kind::Thumbnail, id, true).mark,
+                Mark::Working
+            );
+            assert_eq!(
+                view.presentation(Kind::AutoTag, id, true).mark,
+                Mark::Failed
+            );
+            assert_eq!(view.presentation(Kind::AutoTag, id, false).mark, Mark::Off);
+        }
+        assert_eq!(view.row_counts(Kind::AutoTag, &[id]), "モデルがありません");
+        view.kinds[0].remaining = Remaining::Yes;
+        view.model_index_present = false;
+        assert_eq!(
+            view.presentation(Kind::AutoTag, id, true).mark,
+            Mark::Failed
+        );
+        assert_eq!(
+            view.presentation(Kind::Thumbnail, id, true).mark,
+            Mark::Working
+        );
+    }
 }
 
 pub(super) fn draw_favorite(
@@ -680,6 +836,8 @@ pub(super) fn draw_favorite(
     let IdleRows {
         switch,
         count,
+        tag_switch,
+        tag_count,
         range,
         estimate,
     } = rows;
@@ -689,24 +847,50 @@ pub(super) fn draw_favorite(
         .iter()
         .filter(|f| targets.contains(&f.id))
         .collect();
+    for (kind, title, help, switch, count) in [
+        (
+            Kind::Thumbnail,
+            "サムネイル",
+            "空き時間にサムネイルを用意します",
+            switch,
+            count,
+        ),
+        (
+            Kind::AutoTag,
+            "AI タグ",
+            "空き時間に AI タグを付けます",
+            tag_switch,
+            tag_count,
+        ),
+    ] {
+        let enabled: Vec<_> = selected
+            .iter()
+            .filter(|f| favorite_enabled(f, kind))
+            .map(|f| f.id)
+            .collect();
+        if let Some(value) = draw_switch(ui, switch, title, enabled.len(), targets.len(), help) {
+            changes.push(FavoriteChangeRequest {
+                targets: targets.to_vec(),
+                change: match kind {
+                    Kind::Thumbnail => FavoriteChange::IdleThumbnail(value),
+                    Kind::AutoTag => FavoriteChange::IdleAutoTag(value),
+                },
+            });
+        }
+        let counts = data.row_counts(kind, &enabled);
+        text_right(ui, count, egui::RichText::new(&counts).size(DETAIL_TEXT)).on_hover_text(
+            if kind == Kind::AutoTag && !enabled.is_empty() && data.model_missing() {
+                MODEL_HELP
+            } else {
+                &counts
+            },
+        );
+    }
     let enabled: Vec<_> = selected
         .iter()
-        .filter(|f| f.auto_index_thumbs)
+        .filter(|f| f.auto_index_thumbs || f.idle_prepare_auto_tags)
         .map(|f| f.id)
         .collect();
-    if let Some(value) = draw_switch(
-        ui,
-        switch,
-        "サムネイル",
-        enabled.len(),
-        targets.len(),
-        "空き時間にサムネイルを用意します",
-    ) {
-        changes.push(FavoriteChangeRequest {
-            targets: targets.to_vec(),
-            change: FavoriteChange::IdleThumbnail(value),
-        });
-    }
     let first = selected.first().map(|f| f.idle_prepare_range);
     let initial = first.filter(|v| selected.iter().all(|f| f.idle_prepare_range == *v));
     let mut value = initial;
@@ -737,8 +921,6 @@ pub(super) fn draw_favorite(
             change: FavoriteChange::IdleRange(value),
         });
     }
-    let counts = data.favorite_counts(&enabled);
-    text_right(ui, count, egui::RichText::new(&counts).size(DETAIL_TEXT)).on_hover_text(&counts);
     let states = selected.iter().map(|f| (f.id, data.list(f.id))).collect();
     let missing_on = enabled
         .iter()

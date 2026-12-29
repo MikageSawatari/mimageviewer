@@ -13,6 +13,7 @@ pub(crate) enum Tab {
 pub(crate) struct FavoritesEditorState {
     pub(crate) tab: Tab,
     pub(super) estimate: super::idle_tab::Estimate,
+    pub(super) model_index_present: Option<bool>,
     selected: HashSet<Uuid>,
     last: Option<Uuid>,
     anchor: Option<Uuid>,
@@ -21,6 +22,13 @@ pub(crate) struct FavoritesEditorState {
 }
 
 impl FavoritesEditorState {
+    pub(in crate::ui_dialogs) fn model_index_present(
+        &mut self,
+        read: impl FnOnce() -> bool,
+    ) -> bool {
+        *self.model_index_present.get_or_insert_with(read)
+    }
+
     pub(super) fn reconcile(&mut self, order: &[Uuid]) {
         let old_position = self
             .last

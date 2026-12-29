@@ -42,11 +42,9 @@ impl IdlePrepareApp {
     ) -> bool {
         self.can_start(index_ready) && self.owner.start(work, data).is_ok()
     }
+    #[cfg(test)]
     pub(crate) fn status(&self) -> Status {
         self.owner.status()
-    }
-    pub(crate) fn progress(&self) -> Option<Progress> {
-        self.progress_for(Kind::Thumbnail)
     }
     pub(crate) fn progress_for(&self, kind: Kind) -> Option<Progress> {
         let mut progress = self.progress.as_ref()?.snapshot(kind)?;

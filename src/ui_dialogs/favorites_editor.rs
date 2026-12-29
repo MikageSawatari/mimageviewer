@@ -462,6 +462,29 @@ impl EditorData {
 }
 
 impl App {
+    pub(super) fn forget_favorite_tagger_model_presence(&mut self) {
+        self.favorites_editor_state.model_index_present = None;
+    }
+
+    fn close_favorites_editor(&mut self) {
+        self.favorites_editor_state = Default::default();
+        self.show_favorites_editor = false;
+        self.favorite_delete_confirm = None;
+        self.favorites_index_size_cache = None;
+        self.favorites_index_count_cache = None;
+        // Dropping the receiver retires the index count worker without joining.
+        self.favorites_index_refresh_rx = None;
+        self.favorites_total_eta_cache = None;
+    }
+
+    fn open_favorite_ai_preferences(&mut self) {
+        use super::preferences::{PreferencesOpenRequest, PreferencesPage};
+        if self.can_open_preferences_request() {
+            self.close_favorites_editor();
+            self.open_preferences_request(PreferencesOpenRequest::page(PreferencesPage::AiTagging));
+        }
+    }
+
     pub(crate) fn show_favorites_editor_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_favorites_editor {
             self.favorites_editor_state = Default::default();
@@ -486,6 +509,7 @@ impl App {
         let mut any_setting_dirty = false;
         let mut swap: Option<(usize, usize)> = None;
         let mut open_cache_creator = false;
+        let mut open_ai_preferences = false;
         let (safe_rect, dialog_size, min_dialog_size) =
             favorites_editor_dialog_geometry(ctx.content_rect());
         let safe_size = safe_rect.size();
@@ -690,9 +714,15 @@ impl App {
                 ]
             })
             .collect();
+        let model_index_present = self.favorites_editor_state.model_index_present(|| {
+            // active.json is the first manifest read by scan_verified_pack.
+            crate::tagger_addon::addon_root()
+                .join("active.json")
+                .is_file()
+        });
         let data = EditorData {
             rows,
-            idle: idle_tab::IdleView::read(self),
+            idle: idle_tab::IdleView::read(self, model_index_present),
             startup_diag,
             sizes: self.favorites_index_size_cache.unwrap_or_default(),
             name_total,
@@ -716,7 +746,7 @@ impl App {
             .max_size(safe_size)
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
-                self.draw_favorites_editor_content(
+                open_ai_preferences = self.draw_favorites_editor_content(
                     ui,
                     &data,
                     &order,
@@ -821,15 +851,9 @@ impl App {
             .collect();
         self.favorites_editor_state.reconcile(&current_order);
         if close_requested || !open {
-            self.favorites_editor_state = Default::default();
-            self.show_favorites_editor = false;
-            self.favorite_delete_confirm = None;
-            self.favorites_index_size_cache = None;
-            self.favorites_index_count_cache = None;
-            // 走行中の worker は drop で rx を切るだけ。worker は send 後に
-            // 自然終了するので join は不要 (重い処理は DB COUNT のみ)。
-            self.favorites_index_refresh_rx = None;
-            self.favorites_total_eta_cache = None;
+            self.close_favorites_editor();
+        } else if open_ai_preferences {
+            self.open_favorite_ai_preferences();
         }
 
         // サムネ一括作成ダイアログを起動 (「お気に入り」ダイアログと同じフレームで連続
@@ -871,7 +895,7 @@ impl App {
         swap: &mut Option<(usize, usize)>,
         open_cache: &mut bool,
         close: &mut bool,
-    ) {
+    ) -> bool {
         ui.spacing_mut().scroll = super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
         let size = ui.available_size();
         let rect = ui.allocate_exact_size(size, egui::Sense::hover()).0;
@@ -918,6 +942,7 @@ impl App {
             ui.visuals().widgets.noninteractive.bg_stroke,
         );
         let mut body_ui = child(ui, body, "body");
+        let mut open_ai_preferences = false;
         match self.favorites_editor_state.tab {
             Tab::Favorites => {
                 let left_width = (body.width() - 390.0 - 14.0)
@@ -953,9 +978,12 @@ impl App {
                 );
             }
             Tab::Index => index_tab::draw_index_tab(&mut body_ui, self, data, dirty),
-            Tab::Idle => idle_tab::draw_global(&mut body_ui, self, &data.idle, changes),
+            Tab::Idle => {
+                open_ai_preferences = idle_tab::draw_global(&mut body_ui, self, &data.idle, changes)
+            }
         }
         *close |= draw_editor_footer(ui, footer, data);
+        open_ai_preferences
     }
 }
 

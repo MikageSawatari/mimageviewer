@@ -65,6 +65,12 @@ impl RightRows {
         } else {
             slot(switch, SWITCH_WIDTH, width - SWITCH_WIDTH)
         };
+        let tag_switch = row(ROW);
+        let tag_count = if compact {
+            row(19.0)
+        } else {
+            slot(tag_switch, SWITCH_WIDTH, width - SWITCH_WIDTH)
+        };
         let range = row(ROW);
         let (range, estimate) = if compact {
             (range, row(19.0))
@@ -77,6 +83,8 @@ impl RightRows {
         let idle = super::idle_tab::IdleRows {
             switch,
             count,
+            tag_switch,
+            tag_count,
             range,
             estimate,
         };

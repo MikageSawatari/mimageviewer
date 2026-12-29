@@ -331,6 +331,9 @@ impl App {
         event: AddonEvent,
         cancelling: bool,
     ) {
+        if matches!(&event, AddonEvent::Installed { .. } | AddonEvent::Removed) {
+            self.forget_favorite_tagger_model_presence();
+        }
         match event {
             AddonEvent::Installed { .. } => {
                 if cancelling {
@@ -581,6 +584,52 @@ mod tests {
         );
         assert!(app.auto_tag.is_none());
         assert!(!app.show_auto_tag_progress);
+    }
+
+    #[test]
+    fn favorite_model_presence_reads_once_per_open_and_addon_completion() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let mut reads = 0;
+        assert!(!app.favorites_editor_state.model_index_present(|| {
+            reads += 1;
+            false
+        }));
+        for _ in 0..4 {
+            assert!(
+                !app.favorites_editor_state
+                    .model_index_present(|| panic!("already read"))
+            );
+        }
+        app.handle_tagger_addon_event(
+            &ctx,
+            AddonEvent::Installed {
+                model_id: "fictional".into(),
+            },
+            false,
+        );
+        assert!(app.favorites_editor_state.model_index_present(|| {
+            reads += 1;
+            true
+        }));
+        app.handle_tagger_addon_event(&ctx, AddonEvent::StatusChanged, false);
+        assert!(
+            app.favorites_editor_state
+                .model_index_present(|| panic!("already read"))
+        );
+        app.handle_tagger_addon_event(&ctx, AddonEvent::Removed, false);
+        assert!(!app.favorites_editor_state.model_index_present(|| {
+            reads += 1;
+            false
+        }));
+        assert_eq!(reads, 3);
+        app.show_favorites_editor = false;
+        app.show_favorites_editor_dialog(&ctx);
+        assert!(app.favorites_editor_state.model_index_present(|| {
+            reads += 1;
+            true
+        }));
+        assert_eq!(reads, 4);
     }
 
     #[test]

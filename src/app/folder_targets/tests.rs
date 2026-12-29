@@ -1109,6 +1109,7 @@ fn ui66_early_dialog_keys_do_not_apply_or_close_preferences() {
                             phase: AutoTagRemovalPhase::Confirm {
                                 keys: vec!["fixture".into()],
                                 count: 1,
+                                recreate: false,
                             },
                         }));
                     }

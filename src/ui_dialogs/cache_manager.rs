@@ -58,7 +58,9 @@ impl WarningQuery {
         if snapshot.targets.is_empty() {
             return Self::default();
         }
-        let folder = folder.filter(|folder| snapshot.covers(folder));
+        let folder = folder.filter(|folder| {
+            snapshot.covers(crate::idle_prepare::decision::Kind::Thumbnail, folder)
+        });
         let reserve = ui_query::DeleteMatches {
             any: true,
             folder: folder.is_some(),

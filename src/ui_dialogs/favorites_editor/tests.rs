@@ -302,6 +302,8 @@ fn favorite_editor_reaches_all_selection_actions_and_close_at_150_percent() {
         "リセット",
         "サムネイルをオン",
         "サムネイルをオフ",
+        "AI タグをオン",
+        "AI タグをオフ",
         "用意する範囲",
         "↑",
         "↓",
@@ -1088,7 +1090,12 @@ fn fixed_editor_data(app: &App, warning: bool, working: bool) -> EditorData {
         .collect();
     EditorData {
         rows,
-        idle: idle_tab::IdleView::read(app),
+        idle: idle_tab::IdleView::read(
+            app,
+            app.favorites_editor_state
+                .model_index_present
+                .unwrap_or(true),
+        ),
         startup_diag: Some(crate::indexer_manager::StartupDiag {
             reconciliation_ms: 840,
             io_permits: 2,
@@ -1158,19 +1165,48 @@ fn fixed_harness(
                         thumbnails::SettingsSnapshot,
                     };
                     data.idle.status = Status::Running(Kind::Thumbnail);
-                    data.idle.progress.mean_ms = Some(150.0);
-                    data.idle.progress.skipped = 4;
+                    data.idle
+                        .progress
+                        .get_mut(&Kind::Thumbnail)
+                        .unwrap()
+                        .mean_ms = Some(150.0);
+                    data.idle
+                        .progress
+                        .get_mut(&Kind::Thumbnail)
+                        .unwrap()
+                        .skipped = 4;
+                    data.idle.progress.get_mut(&Kind::AutoTag).unwrap().mean_ms = Some(100.0);
                     for f in &state.app.settings.favorites {
                         data.idle.lists.insert(f.id, ListState::Ready);
                         if f.auto_index_thumbs {
-                            data.idle.progress.counts.insert(
-                                f.id,
-                                Counts {
-                                    target: 15310,
-                                    completed: 12300,
-                                    counted_at_ms: 0,
-                                },
-                            );
+                            data.idle
+                                .progress
+                                .get_mut(&Kind::Thumbnail)
+                                .unwrap()
+                                .counts
+                                .insert(
+                                    f.id,
+                                    Counts {
+                                        target: 15310,
+                                        completed: 12300,
+                                        counted_at_ms: 0,
+                                    },
+                                );
+                        }
+                        if f.idle_prepare_auto_tags {
+                            data.idle
+                                .progress
+                                .get_mut(&Kind::AutoTag)
+                                .unwrap()
+                                .counts
+                                .insert(
+                                    f.id,
+                                    Counts {
+                                        target: 15310,
+                                        completed: 11200,
+                                        counted_at_ms: 0,
+                                    },
+                                );
                         }
                     }
                     let selected = state.app.favorites_editor_state.targets(&order);
@@ -1242,6 +1278,7 @@ fn favorite_editor_geometry_stable_across_selection_flags_warning_and_empty() {
         "アイテム索引をオフ",
         "別バージョン索引をオン",
         "サムネを一括作成…",
+        "AI タグをオン",
         "標準設定を分けるをオン",
         "リセット",
         "表紙の自動切り出し",
@@ -1266,7 +1303,7 @@ fn favorite_editor_geometry_stable_across_selection_flags_warning_and_empty() {
             .accesskit_node()
             .is_disabled()
     );
-    h.state_mut().app.settings.favorites[0].auto_index_thumbs = true;
+    h.state_mut().app.settings.favorites[0].idle_prepare_auto_tags = true;
     h.run_steps(3);
     assert!(
         !h.get_by_role_and_label(egui::Role::ComboBox, "用意する範囲")
@@ -1274,6 +1311,7 @@ fn favorite_editor_geometry_stable_across_selection_flags_warning_and_empty() {
             .is_disabled()
     );
     assert_eq!(right_layout(&h), baseline_rows);
+    h.state_mut().app.settings.favorites[0].auto_index_thumbs = true;
     let window = h
         .get_by_role_and_label(egui::Role::Window, "お気に入り")
         .rect();
@@ -1390,11 +1428,21 @@ fn snapshot_a2(scene: &str, theme: crate::os_theme::ResolvedTheme) {
     }
     if scene.starts_with("idle_") {
         app.settings.favorites[0].auto_index_thumbs = true;
+        app.settings.favorites[0].idle_prepare_auto_tags = true;
         if scene == "idle_global" {
             app.favorites_editor_state.tab = Tab::Idle;
         } else {
             app.favorites_editor_state.click(&ids, ids[1], true, false);
             app.settings.favorites[1].idle_prepare_range = crate::settings::IdlePrepareRange::Days7;
+        }
+    }
+    if matches!(scene, "model_missing" | "global_model_missing") {
+        app.settings.favorites[0].auto_index_thumbs = true;
+        app.settings.favorites[0].idle_prepare_auto_tags = true;
+        app.settings.favorites[1].idle_prepare_auto_tags = true;
+        app.favorites_editor_state.model_index_present = Some(false);
+        if scene == "global_model_missing" {
+            app.favorites_editor_state.tab = Tab::Idle;
         }
     }
     let mut h = fixed_harness(
@@ -1409,7 +1457,9 @@ fn snapshot_a2(scene: &str, theme: crate::os_theme::ResolvedTheme) {
     h.run_steps(3);
     h.snapshot(format!(
         "favorites_editor_{}_{scene}_{}",
-        if scene.starts_with("idle_") {
+        if scene.ends_with("model_missing") {
+            "c4"
+        } else if scene.starts_with("idle_") {
             "b4"
         } else {
             "a2"
@@ -1435,6 +1485,10 @@ snapshot_cases!(
     favorites_editor_b4_idle_global_light,"idle_global",Light;
     favorites_editor_b4_idle_mixed_dark,"idle_mixed",Dark;
     favorites_editor_b4_idle_mixed_light,"idle_mixed",Light;
+    favorites_editor_c4_model_missing_dark,"model_missing",Dark;
+    favorites_editor_c4_model_missing_light,"model_missing",Light;
+    favorites_editor_c4_global_model_missing_dark,"global_model_missing",Dark;
+    favorites_editor_c4_global_model_missing_light,"global_model_missing",Light;
 );
 
 #[test]
@@ -1445,6 +1499,14 @@ fn idle_global_tab_saves_without_changing_favorites_and_keeps_footer() {
     let ids: Vec<_> = h.state().settings.favorites.iter().map(|f| f.id).collect();
     h.get_by_label("空き時間の用意").click();
     h.run_steps(3);
+    let (content, available) = h.ctx.data(|d| {
+        d.get_temp::<(f32, f32)>(egui::Id::unique("idle_global_scroll"))
+            .unwrap()
+    });
+    assert!(
+        content <= available + 0.5,
+        "global tab scrolls: {content} > {available}"
+    );
     let saved = crate::settings::save_generation();
     h.get_by_label("空き時間に用意するをオフ").click();
     h.run_steps(3);
@@ -1460,6 +1522,94 @@ fn idle_global_tab_saves_without_changing_favorites_and_keeps_footer() {
         ids
     );
     assert_eq!(h.get_by_label("閉じる").rect(), footer);
+    let saved = crate::settings::save_generation();
+    h.get_by_label("GPU の空きを待つをオフ").click();
+    h.run_steps(3);
+    assert!(!h.state().settings.idle_prepare_wait_for_gpu);
+    assert_eq!(crate::settings::save_generation(), saved + 1);
+}
+
+#[test]
+fn favorite_editor_auto_tag_single_mixed_and_batch_save_once() {
+    let mut h = editor_harness(three_favorites());
+    h.run_steps(3);
+    let saved = crate::settings::save_generation();
+    h.get_by_label("AI タグをオン").click();
+    h.run_steps(3);
+    assert!(h.state().settings.favorites[0].idle_prepare_auto_tags);
+    assert!(!h.state().settings.favorites[1].idle_prepare_auto_tags);
+    assert!(
+        !h.get_by_role_and_label(egui::Role::ComboBox, "用意する範囲")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(crate::settings::save_generation(), saved + 1);
+    h.get_by_label("すべて選ぶ").click();
+    h.run_steps(3);
+    assert!(
+        !h.get_by_label("AI タグをオン")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        !h.get_by_label("AI タグをオフ")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("AI タグをオン").click();
+    h.run_steps(3);
+    assert!(
+        h.state()
+            .settings
+            .favorites
+            .iter()
+            .all(|f| f.idle_prepare_auto_tags)
+    );
+    assert_eq!(crate::settings::save_generation(), saved + 2);
+    h.get_by_label("AI タグをオフ").click();
+    h.run_steps(3);
+    assert!(
+        h.state()
+            .settings
+            .favorites
+            .iter()
+            .all(|f| !f.idle_prepare_auto_tags)
+    );
+    assert_eq!(crate::settings::save_generation(), saved + 3);
+    assert!(
+        h.get_by_role_and_label(egui::Role::ComboBox, "用意する範囲")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn favorite_editor_model_preferences_closes_only_when_admitted() {
+    for blocked in [false, true] {
+        let mut app = three_favorites();
+        app.settings.favorites[0].idle_prepare_auto_tags = true;
+        app.favorites_editor_state.model_index_present = Some(false);
+        app.favorites_editor_state.tab = Tab::Idle;
+        let _held = blocked.then(|| app.hold_preferences_transfer_for_test());
+        let mut h = editor_harness(app);
+        h.run_steps(3);
+        let (content, available) = h.ctx.data(|d| {
+            d.get_temp::<(f32, f32)>(egui::Id::unique("idle_global_scroll"))
+                .unwrap()
+        });
+        assert!(content <= available + 0.5);
+        h.get_by_label("環境設定を開く").click();
+        h.run_steps(3);
+        assert_eq!(h.state().show_favorites_editor, blocked);
+        assert_eq!(h.state().show_preferences, !blocked);
+        if !blocked {
+            assert_eq!(
+                h.state().preferences_requested_page.unwrap().page,
+                crate::ui_dialogs::preferences::PreferencesPage::AiTagging
+            );
+            assert_eq!(h.state().favorites_editor_state.tab, Tab::Favorites);
+        }
+    }
 }
 
 #[test]

@@ -96,6 +96,7 @@ fn auto_tag_confirm(app: &mut App, _: &egui::Context) {
         phase: crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase::Confirm {
             keys: vec!["inert".into()],
             count: 2,
+            recreate: false,
         },
     }));
 }

@@ -79,7 +79,7 @@ impl Reader {
         error.into()
     }
 
-    fn open(&self) -> Result<Option<Connection>, Failure> {
+    pub(super) fn open(&self) -> Result<Option<Connection>, Failure> {
         let exists = || {
             self.path
                 .try_exists()

@@ -626,6 +626,11 @@ impl IdlePrepareOwner {
         self.shared.state.lock().unwrap().status.clone()
     }
 
+    pub(crate) fn status_and_kinds(&self) -> (Status, Vec<KindState>) {
+        let state = self.shared.state.lock().unwrap();
+        (state.status.clone(), state.kinds.clone())
+    }
+
     pub(crate) fn hold(&self) -> IdleHold {
         let mut state = self.shared.state.lock().unwrap();
         let id = state.next_hold;

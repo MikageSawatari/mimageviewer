@@ -476,6 +476,16 @@ pub(super) fn cases() -> Vec<Case> {
                 "バッテリーでも用意するをオフ",
                 "Would change idle scheduling",
             ),
+            Choice::skip(
+                Role::Button,
+                "GPU の空きを待つをオン",
+                "Dedicated C4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "GPU の空きを待つをオフ",
+                "Dedicated C4 settings test",
+            ),
             Choice::skip(Role::Button, "1 分", "Would change idle scheduling"),
             Choice::skip(Role::Button, "3 分", "Would change idle scheduling"),
             Choice::skip(Role::Button, "10 分", "Would change idle scheduling"),
@@ -579,6 +589,8 @@ pub(super) fn cases() -> Vec<Case> {
                 "サムネイルをオフ",
                 "Dedicated B4 settings test",
             ),
+            Choice::skip(Role::Button, "AI タグをオン", "Dedicated C4 settings test"),
+            Choice::skip(Role::Button, "AI タグをオフ", "Dedicated C4 settings test"),
             Choice::skip(Role::ComboBox, "用意する範囲", "Dedicated B4 range test"),
         ],
     );

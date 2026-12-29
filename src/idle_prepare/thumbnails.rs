@@ -103,15 +103,17 @@ impl SettingsSnapshot {
         .expect("target keys and day counts are serializable")
     }
 
-    pub(crate) fn covers(&self, folder: &Path) -> bool {
+    pub(crate) fn covers(&self, kind: Kind, folder: &Path) -> bool {
         let folder = root_key(folder);
-        self.targets.iter().any(|t| contains(&t.key, &folder))
+        self.targets_for(kind)
+            .iter()
+            .any(|t| contains(&t.key, &folder))
     }
 
-    pub(super) fn target(&self, row: &Row, at_ms: i64) -> Option<&Target> {
+    pub(super) fn target(&self, kind: Kind, row: &Row, at_ms: i64) -> Option<&Target> {
         // A narrower enabled favorite owns its images even when they are too
         // old for its range. Do not fall back to the outer favorite's range.
-        super::review::target_for(&self.targets, row, at_ms)
+        super::review::target_for(self.targets_for(kind), row, at_ms)
     }
 }
 
