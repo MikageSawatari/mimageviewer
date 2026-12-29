@@ -15,6 +15,7 @@ impl Source {
         diagnostics: Arc<AudioDiagnostics>,
         render: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Self {
+        diagnostics.publish_request_id(request.id());
         Self {
             request: Arc::downgrade(request),
             request_id: request.id(),
@@ -22,13 +23,21 @@ impl Source {
             render: Box::new(render),
         }
     }
+    pub(super) fn diagnostics(&self) -> &Arc<AudioDiagnostics> {
+        &self.diagnostics
+    }
 }
 impl Drop for Source {
     fn drop(&mut self) {
+        // Failed candidates are dropped before another attempt for the same request.
+        let Some(stream_id) = self.diagnostics.stream_id() else {
+            return;
+        };
         event(
             "output_source_end",
             self.request_id,
             &[
+                ("stream_id", stream_id.into()),
                 (
                     "callback_count",
                     self.diagnostics
@@ -68,6 +77,22 @@ enum State {
     Source(Source),
     Silence,
     Ended,
+}
+
+pub(in crate::video) struct EndedSource(State);
+impl EndedSource {
+    pub(in crate::video) fn notify_lost(self, error: String, category: u64) {
+        match self.0 {
+            State::Source(source) => {
+                source.diagnostics.record_device_error(category);
+                if let Some(request) = source.request.upgrade() {
+                    request.lost(OutputFailure::DeviceLost(error));
+                }
+            }
+            State::Silence => crate::logger::log(format!("audio standby device lost: {error}")),
+            State::Ended => {}
+        }
+    }
 }
 
 pub(in crate::video) struct Feed(Mutex<State>);
@@ -117,7 +142,7 @@ impl Feed {
         drop(retired);
         true
     }
-    pub(super) fn attach(&self, source: Source) -> bool {
+    pub(super) fn attach(&self, source: Source, stream_id: u64) -> bool {
         let mut state = match self.0.lock() {
             Ok(state) => state,
             Err(error) => {
@@ -127,6 +152,7 @@ impl Feed {
             }
         };
         if matches!(*state, State::Silence) {
+            source.diagnostics.publish_stream_id(stream_id);
             *state = State::Source(source);
             true
         } else {
@@ -135,7 +161,7 @@ impl Feed {
             false
         }
     }
-    pub(in crate::video) fn lost(&self, error: String, category: u64) {
+    pub(in crate::video) fn end(&self) -> EndedSource {
         let retired = {
             // Extract the failed source for the existing loss notification even
             // after a render panic. No further rendering uses a poisoned feed.
@@ -145,15 +171,9 @@ impl Feed {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::replace(&mut *state, State::Ended)
         };
-        match retired {
-            State::Source(source) => {
-                source.diagnostics.record_device_error(category);
-                if let Some(request) = source.request.upgrade() {
-                    request.lost(OutputFailure::DeviceLost(error));
-                }
-            }
-            State::Silence => crate::logger::log(format!("audio standby device lost: {error}")),
-            State::Ended => {}
-        }
+        EndedSource(retired)
+    }
+    pub(in crate::video) fn lost(&self, error: String, category: u64) {
+        self.end().notify_lost(error, category);
     }
 }

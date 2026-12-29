@@ -54,6 +54,7 @@ pub(in crate::video) fn open(
         (wants_exclusive && shared_in_use).then(|| "mIV のほかの画面が共有で使用中".to_owned());
 
     // Select the newest compatible standby. Prefer actual exclusive over a shared fallback.
+    let selection_time = ledger.now();
     let candidate = ledger
         .outputs
         .iter()
@@ -62,7 +63,7 @@ pub(in crate::video) fn open(
             let Owner::Standby { since, .. } = o.owner else {
                 return None;
             };
-            if !same_endpoint(o) {
+            if !same_endpoint(o) || selection_time >= since + ledger.timing.standby {
                 return None;
             }
             let priority = if o.format.backend == kind {
@@ -82,7 +83,10 @@ pub(in crate::video) fn open(
     if let Some(index) = candidate {
         let output = &ledger.outputs[index];
         crate::video::audio::fresh_candidate_buffer(source, target.rate);
-        if output.feed.attach(make_source(output.format.backend)) {
+        if output
+            .feed
+            .attach(make_source(output.format.backend), output.stream_id)
+        {
             let now = ledger.now();
             let output = &mut ledger.outputs[index];
             ledger::standby_end(output, now, "reused", Some(request.id()));
@@ -150,10 +154,14 @@ pub(in crate::video) fn open(
 
     let mut attempt = |kind| {
         crate::video::audio::fresh_candidate_buffer(source, target.rate);
-        let feed = Arc::new(feed::Feed::new(make_source(kind)));
+        let source = make_source(kind);
+        let diagnostics = source.diagnostics().clone();
+        let feed = Arc::new(feed::Feed::new(source));
         let stream_id = crate::video::audio_diagnostics::AudioDiagnostics::allocate_stream_id();
-        physical(kind, &target, feed.clone(), stream_id)
-            .map(|(stream, format)| (stream, feed, format, stream_id))
+        physical(kind, &target, feed.clone(), stream_id).map(|(stream, format)| {
+            diagnostics.publish_stream_id(stream_id);
+            (stream, feed, format, stream_id)
+        })
     };
     let mut exclusive_failure = None;
     if kind == BackendKind::WasapiExclusive {

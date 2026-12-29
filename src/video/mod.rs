@@ -15392,10 +15392,13 @@ impl VideoPlayer {
         self.audio_diagnostics.load_av_drift_ms()
     }
 
-    /// Identity of the successfully started CPAL stream owned by this player. `None` keeps
-    /// video-only/headless/open-failure players out of audio correlation logs.
+    /// Identity of this player's assigned physical audio output, if one has been assigned.
     pub(crate) fn audio_stream_id(&self) -> Option<u64> {
         self.audio.as_ref().and_then(audio::AudioOutput::stream_id)
+    }
+
+    pub(crate) fn audio_request_id(&self) -> Option<u64> {
+        self.audio.as_ref().and_then(audio::AudioOutput::request_id)
     }
 
     fn frame_step_base(&self) -> Option<f64> {

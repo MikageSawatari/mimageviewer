@@ -2360,14 +2360,15 @@ IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以�
 排他の既定レートは DEVICE_STATE_ACTIVE の機器だけから取る。render が全ゼロのブロックにはディザを加えず、種も進めない。
 開始前の失敗は exclusive_open_failed に理由を残し、stream_open に対応する stream だけ stream_end を出す。
 失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
-service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
+service の `ledger.rs` は、開いている物理の出力の一覧を 1 つ所有する (endpoint ごとの共有本数と排他の有無はここから数える)。既存の排他があれば新要求だけ音なし、
 共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
-**止める前に無音を流し切る (§1.1351)。** `AudioBuffer` は「最後に音を書いてから続いた無音」と「1 回で書いた最大量」を、`fill_output` の
-どの出口でも同じ lock の中で数える (書いた列が全部ゼロのときだけ足す)。`audio-device` スレッドは `Release` で、機器のバッファ + 50 ms の
-無音が書かれるまで `Condvar` で待ってから物理 stream を破棄する。共有・排他とも同じ経路で、足りていれば待たない。
-書き込みが来なくなれば必要量 + 500 ms で打ち切ってログに残す。待たないのは機器の喪失と service の停止だけで、閉じる途中に先に届く
-`Lost(DecodeEnded)` では待つ。旧 player を捨てる入口は `request.close()` に揃え、先に物理 stream だけを止める命令は持たない。
-設計: [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md)。
+**閉じた後 3 秒は無音で待機し、次へ使い回す (§1.1408)。** 一覧の各出力は「使用中」か「待機」。`Release` や次の命令、期限で一覧を整理し、
+終わった要求の出力を待機へ移して、最初の失効から 3 秒で破棄する。機器の callback と player の間には `feed.rs` の口が 1 つあり、
+待機中は旧 player を参照せずにゼロを書く。3 秒以内に同じ endpoint・同じ方式の要求が来れば、口の中身を新しい player に替えて使い回す。
+共有と排他は同じ経路。同じ endpoint を別の方式で開くときは、閉じてから 1.1 秒たつまで待ち、待機中の出力を破棄してから開く。
+機器の喪失では待機しない。排他の `Ready` は、`Start` の後に機器がバッファ 1 つ分を引き取った時に返す (上限 2 秒、超えたら共有へ戻る)。
+設計: [audio-standby-1408-plan.md](audio-standby-1408-plan.md)。旧 player を捨てる入口を `request.close()` に揃える規則は
+[audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) §3.3。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
 設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
@@ -4331,7 +4332,7 @@ clock に追従しているが (= pacing は 0)、audio は clock より数秒�
 
 `AudioOutput::drop` は (a) 要求を `close()` して source を失効させ (以後の callback は無音だけを書く)、`audio-device` スレッドへ
 `Release` を送る、(b) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、(c) pump thread を join、の 3 段で終了する。
-物理 stream は service が無音を流し切ってから破棄する (§1.1351)。UI はその待ちに関わらない。
+物理 stream は service が無音のまま 3 秒待機させ、次に使い回されなければ破棄する (§1.1408)。UI はその待ちに関わらない。
 
 (c) を **同期 join** で行うと、pump 自身が back-pressure deadlock (decoder/engine
 side の停滞で `audio_tx` を drain できず、demux も詰まる連鎖) に陥っていた場合に
@@ -4570,8 +4571,8 @@ r4 を cargo fmt した 0100f5814 は、設計担当が関連 nextest 52 件成�
 
 実装・検証の記録は [dupe 実機フィードバック](duplicate-detection-feedback-20260909.md)。`--perf-log` 有効時に、既存の zero-fill 計装へ次を追加する。再生処理・Normalize・VST・検索アルゴリズムの動作は変えない。
 
-- `audio_out.stream_open` / `stream_end`: CPAL stream 寿命ごとの `stream_id`。新しい成功 stream は新 ID。source の変更や viewer 移動は stream の作り直しと同一視しない。
-- `audio_out.bind`: `stream_id` を `viewer_context_id`、source key/epoch、window/native placement、seek serial、engine state、再生意図・速度、Normalize 初期状態/scan、VST 状態へ非 RT 側で関連付ける。`fs_idx` 単独で所有者を決めない。
+- `audio_out.stream_open` / `stream_end`: 物理の stream (共有・排他) の寿命ごとの `stream_id`。新しい stream は新 ID。§1.1408 から、1 本を続けて複数の player が使う。player ごとの event は `request_id` と、使っている `stream_id` (決まるまでは null) を出す。player の終わりは `output_source_end`、待機の終わりは `output_standby_end`。source の変更や viewer 移動は stream の作り直しと同一視しない。
+- `audio_out.bind`: `request_id` と `stream_id` を `viewer_context_id`、source key/epoch、window/native placement、seek serial、engine state、再生意図・速度、Normalize 初期状態/scan、VST 状態へ非 RT 側で関連付ける。`fs_idx` 単独で所有者を決めない。
 - `audio_out.snapshot`: 従来の processed/audio_tx に `raw_pending_secs` を追加。underrun begin/end の累積 seq と前回差分、silence 量を併記し、poll 間の複数回の不足を回数として残す。全ての区間の開始/終了時刻を完全復元するものではない。
 - callback の count/delta、expected period、latest/max interval、late count/max、buffer lock wait 最大、fill 所要最大を snapshot へ出す。最大値は集計区間の観測値で、同じ callback で同時に起きたとは限らない。`engine_state` / `seek_serial` と併読し、pause/seek/EOF を音飛びと自動判定しない。
 - `audio_out.device_error`: CPAL が通知した error の category/count/wall と stream を記録する。device/error callback の format/logger や stale/PDC 診断出力は atomic 記録と外側の集約へ分ける。

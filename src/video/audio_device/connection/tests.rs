@@ -9,10 +9,12 @@ const STEP: Duration = Duration::from_millis(10);
 
 struct Device {
     id: u64,
+    opened_request_id: u64,
     kind: BackendKind,
     endpoint: String,
     feed: Weak<feed::Feed>,
     stops: AtomicUsize,
+    before_drop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl Device {
     fn render(&self) -> (Vec<f32>, Option<Arc<AudioDiagnostics>>) {
@@ -34,7 +36,19 @@ struct Stream(Arc<Device>);
 impl PhysicalOutput for Stream {}
 impl Drop for Stream {
     fn drop(&mut self) {
+        let before_drop = self.0.before_drop.lock().unwrap().take();
+        if let Some(before_drop) = before_drop {
+            before_drop();
+        }
         self.0.stops.fetch_add(1, Ordering::SeqCst);
+        if self.0.id != 0 {
+            physical_end_event(
+                "stream_end",
+                self.0.opened_request_id,
+                self.0.id,
+                &[("backend", format!("{:?}", self.0.kind).into())],
+            );
+        }
     }
 }
 #[derive(Default)]
@@ -55,6 +69,7 @@ struct Options {
     fail_shared: bool,
     gate: Option<(Sender<()>, Receiver<()>)>,
     source_gate: Option<(Sender<()>, Receiver<()>)>,
+    before_select: Option<Box<dyn FnOnce() + Send>>,
     encoding: SampleEncoding,
     default: bool,
 }
@@ -67,6 +82,7 @@ impl Default for Options {
             fail_shared: false,
             gate: None,
             source_gate: None,
+            before_select: None,
             encoding: SampleEncoding::Float32,
             default: false,
         }
@@ -117,8 +133,11 @@ impl Harness {
         Self::at_rate(96_000)
     }
     fn at_rate(rate: u32) -> Self {
+        Self::with_standby(rate, STANDBY)
+    }
+    fn with_standby(rate: u32, standby: Duration) -> Self {
         let time = ManualTime::new();
-        let service = AudioDeviceService::spawn_with_timing(time.timing(STANDBY, MODE_WAIT));
+        let service = AudioDeviceService::spawn_with_timing(time.timing(standby, MODE_WAIT));
         service.resolve_rate(Box::new(move || RunningOutput {
             sample_rate: rate,
             endpoint: None,
@@ -157,7 +176,7 @@ impl Harness {
             self.rate,
         )));
         let diag = Arc::new(AudioDiagnostics::new(Instant::now()));
-        diag.publish_stream_id(request.id());
+        diag.publish_request_id(request.id());
         let weak_source = Arc::downgrade(&source);
         let weak_diag = Arc::downgrade(&diag);
         let revokes = Arc::new(AtomicUsize::new(0));
@@ -173,6 +192,9 @@ impl Harness {
                     let (id, ()) =
                         selection.resolve_device(|| Some(endpoint.clone()), |_| Some(()))?;
                     let _ = request.endpoint.set(id.clone());
+                    if let Some(before_select) = options.before_select {
+                        before_select();
+                    }
                     let mut source_gate = options.source_gate;
                     let ready = Arc::new(AtomicBool::new(false));
                     let result = open(
@@ -207,6 +229,16 @@ impl Harness {
                             })
                         },
                         |kind, target, feed, id| {
+                            // Model the WASAPI exclusion rule at the physical open boundary.
+                            assert!(
+                                !hardware.devices.lock().unwrap().iter().any(|device| {
+                                    device.endpoint == target.endpoint
+                                        && device.stops() == 0
+                                        && (kind == BackendKind::WasapiExclusive
+                                            || device.kind == BackendKind::WasapiExclusive)
+                                }),
+                                "incompatible physical output still open"
+                            );
                             hardware.attempts.lock().unwrap().push((
                                 kind,
                                 target.endpoint.clone(),
@@ -257,10 +289,12 @@ impl Harness {
                             }
                             let device = Arc::new(Device {
                                 id,
+                                opened_request_id: request.id(),
                                 kind,
                                 endpoint: target.endpoint.clone(),
                                 feed: Arc::downgrade(&feed),
                                 stops: AtomicUsize::new(0),
+                                before_drop: Mutex::new(None),
                             });
                             hardware.devices.lock().unwrap().push(device.clone());
                             let mut format = OpenedFormat::shared(
@@ -1034,6 +1068,7 @@ fn newest_compatible_shared_standby_is_selected() {
 fn loss_during_reuse_refuses_attachment_and_opens_new_stream() {
     for exclusive in [false, true] {
         let h = Harness::new();
+        let captured = event_capture(&h);
         let a = h.arm("a", exclusive, 0.25);
         a.begin();
         a.close();
@@ -1062,6 +1097,12 @@ fn loss_during_reuse_refuses_attachment_and_opens_new_stream() {
         assert_eq!(dev.stops(), 1);
         assert_eq!(h.devices().len(), 2);
         h.devices()[1].expect_audio(0.5);
+        b.close();
+        h.barrier();
+        let events = captured.lock().unwrap();
+        let ends = request_events(&events, "output_source_end", b.request.id());
+        assert_eq!(ends.len(), 1);
+        assert_eq!(event_id(ends[0], "stream_id"), Some(h.devices()[1].id));
     }
 }
 #[test]
@@ -1105,10 +1146,12 @@ fn warmup_is_counted_as_shared_but_never_reused() {
                 let feed = Arc::new(feed::Feed::silent());
                 let device = Arc::new(Device {
                     id: 0,
+                    opened_request_id: 0,
                     kind: BackendKind::SharedCpal,
                     endpoint: "a".into(),
                     feed: Arc::downgrade(&feed),
                     stops: AtomicUsize::new(0),
+                    before_drop: Mutex::new(None),
                 });
                 hardware.devices.lock().unwrap().push(device.clone());
                 Ok((
@@ -1215,4 +1258,300 @@ fn shared_standby_releases_player_source_and_request_and_service() {
     worker.join().unwrap();
     assert!(weak_service.upgrade().is_none());
     assert_eq!(dev.stops(), 1);
+}
+
+#[test]
+fn exclusive_render_exit_retires_before_slow_teardown_and_next_open() {
+    for (panic_exit, standby) in [(false, false), (true, false), (false, true), (true, true)] {
+        let h = Harness::new();
+        let a = h.arm("a", true, 0.25);
+        a.begin();
+        if standby {
+            a.close();
+            h.barrier();
+        }
+        let old = h.devices()[0].clone();
+        let old_feed = old.feed.upgrade().unwrap();
+        let (retired_tx, retired_rx) = crossbeam_channel::bounded(1);
+        let (resume_tx, resume_rx) = crossbeam_channel::bounded(1);
+        let (cleanup_tx, cleanup_rx) = crossbeam_channel::bounded(1);
+        let (dropping_tx, dropping_rx) = crossbeam_channel::bounded(1);
+        *old.before_drop.lock().unwrap() = Some(Box::new(move || {
+            dropping_tx.send(()).unwrap();
+            cleanup_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }));
+        let renderer = std::thread::spawn(move || {
+            let mut retired = None;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                exclusive::retire_after_render(
+                    || {
+                        let origin = Instant::now();
+                        let step = std::cell::Cell::new(0);
+                        exclusive::render_loop(
+                            100,
+                            Duration::from_millis(220),
+                            || Ok(0),
+                            |frames| {
+                                let mut samples = vec![0.0; frames as usize * 2];
+                                feed::Feed::written(old_feed.render(&mut samples), frames);
+                                Ok(())
+                            },
+                            || Ok(origin),
+                            |_| {},
+                            || Ok(()),
+                            || {
+                                step.set(step.get() + 1);
+                                if step.get() == 1 {
+                                    return Ok(exclusive::Wake::Audio);
+                                }
+                                if panic_exit {
+                                    panic!("render panic");
+                                }
+                                Err("render failed")
+                            },
+                            || origin + Duration::from_millis(step.get() * 10),
+                            |_| "unexpected startup timeout",
+                            || "unexpected full timeout",
+                        )
+                    },
+                    || retired = Some(old_feed.end()),
+                )
+            }));
+            assert!(result.is_err() || result.unwrap().is_err());
+            retired_tx.send(()).unwrap();
+            resume_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            retired
+                .unwrap()
+                .notify_lost("old renderer failed".into(), 2);
+            cleanup_tx.send(()).unwrap();
+        });
+        retired_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(old.feed.upgrade().unwrap().ended());
+        let b = h.arm("a", true, 0.5);
+        b.enqueue();
+        // The FIFO must remove/join the old physical output, not attach B to it.
+        dropping_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(h.attempts().len(), 1);
+        assert_eq!(b.request.state(), OutputState::Pending);
+        if !standby {
+            assert!(a.request.ready());
+        }
+        resume_tx.send(()).unwrap();
+        b.wait_ready();
+        renderer.join().unwrap();
+        h.barrier();
+        assert_eq!(old.stops(), 1);
+        assert_eq!(h.devices().len(), 2);
+        h.devices()[1].expect_audio(0.5);
+        assert!(b.request.ready());
+        assert_eq!(b.revokes.load(Ordering::SeqCst), 0);
+        assert!(b.request.take_notice().is_none());
+        if standby {
+            assert_eq!(a.request.state(), OutputState::Closed);
+        } else {
+            assert!(
+                matches!(a.request.state(), OutputState::Lost(OutputFailure::DeviceLost(ref error)) if error == "old renderer failed")
+            );
+            assert_eq!(a.revokes.load(Ordering::SeqCst), 1);
+        }
+    }
+}
+
+#[test]
+fn candidate_expiring_during_cleanup_is_not_reused() {
+    let h = Harness::new();
+    let a = h.arm("a", false, 0.25);
+    let b = h.arm("a", false, 0.5);
+    a.begin();
+    b.begin();
+    a.close();
+    h.barrier();
+    h.advance(STEP);
+    b.close();
+    h.barrier();
+    let devices = h.devices();
+    let time = h.time.clone();
+    *devices[0].before_drop.lock().unwrap() = Some(Box::new(move || time.advance(STEP)));
+    let time = h.time.clone();
+    let c = h.arm_with(
+        "a",
+        false,
+        0.75,
+        Options {
+            before_select: Some(Box::new(move || time.advance(STANDBY - STEP))),
+            ..Default::default()
+        },
+    );
+    c.begin();
+    h.barrier();
+    assert_eq!(h.devices().len(), 3);
+    assert_eq!(devices[0].stops(), 1);
+    assert_eq!(devices[1].stops(), 1);
+    h.devices()[2].expect_audio(0.75);
+}
+
+#[test]
+fn reused_output_expires_from_second_close_not_first_close() {
+    for exclusive in [false, true] {
+        let standby = Duration::from_secs(3);
+        let two_seconds = Duration::from_secs(2);
+        let h = Harness::with_standby(96_000, standby);
+        let a = h.arm("a", exclusive, 0.25);
+        a.begin();
+        a.close();
+        h.barrier();
+        let device = h.devices()[0].clone();
+        h.advance(two_seconds);
+        let b = h.arm("a", exclusive, 0.5);
+        b.begin();
+        assert_eq!(h.devices().len(), 1);
+        h.advance(two_seconds);
+        assert_eq!(device.stops(), 0);
+        device.expect_audio(0.5);
+        b.close();
+        h.barrier();
+        h.advance(standby - Duration::from_millis(1));
+        assert_eq!(device.stops(), 0);
+        device.expect_audio(0.0);
+        h.advance(Duration::from_millis(1));
+        assert_eq!(device.stops(), 1);
+    }
+}
+
+#[test]
+fn shared_sibling_continues_when_other_shared_output_expires() {
+    let h = Harness::new();
+    let a = h.arm("a", false, 0.25);
+    let b = h.arm("a", false, 0.5);
+    a.begin();
+    b.begin();
+    let devices = h.devices();
+    devices[1].expect_audio(0.5);
+    a.close();
+    h.barrier();
+    devices[0].expect_audio(0.0);
+    devices[1].expect_audio(0.5);
+    h.advance(STANDBY);
+    assert_eq!(devices[0].stops(), 1);
+    assert_eq!(devices[1].stops(), 0);
+    devices[1].expect_audio(0.5);
+    assert!(b.request.ready());
+    assert_eq!(b.revokes.load(Ordering::SeqCst), 0);
+}
+
+fn event_capture(h: &Harness) -> EventCapture {
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    h.service
+        .tx
+        .send(Command::CaptureEvents(capture.clone()))
+        .unwrap();
+    h.barrier();
+    capture
+}
+fn event_id(event: &CapturedEvent, name: &str) -> Option<u64> {
+    event.field(name).and_then(serde_json::Value::as_u64)
+}
+fn request_events<'a>(
+    events: &'a [CapturedEvent],
+    name: &str,
+    request: u64,
+) -> Vec<&'a CapturedEvent> {
+    events
+        .iter()
+        .filter(|event| event.name == name && event_id(event, "request_id") == Some(request))
+        .collect()
+}
+#[test]
+fn physical_and_request_ids_match_new_reused_and_fallback_outputs() {
+    for (exclusive, fallback) in [(false, false), (true, false), (true, true)] {
+        let h = Harness::new();
+        let captured = event_capture(&h);
+        let a = h.arm_with(
+            "a",
+            exclusive,
+            0.25,
+            Options {
+                fail_exclusive: fallback,
+                ..Default::default()
+            },
+        );
+        let a_id = a.request.id();
+        {
+            let diag = a.diagnostics.upgrade().unwrap();
+            assert_eq!(diag.request_id(), Some(a_id));
+            assert_eq!(diag.stream_id(), None);
+        }
+        a.begin();
+        let device = h.devices()[0].clone();
+        assert_ne!(device.id, a_id);
+        {
+            let diag = a.diagnostics.upgrade().unwrap();
+            assert_eq!(diag.stream_id(), Some(device.id));
+            assert_eq!(diag.request_id(), Some(a_id));
+        }
+        a.close();
+        h.barrier();
+        let b = h.arm("a", exclusive, 0.5);
+        let b_id = b.request.id();
+        assert_eq!(b.diagnostics.upgrade().unwrap().stream_id(), None);
+        b.begin();
+        h.barrier();
+        assert_eq!(h.devices().len(), 1);
+        {
+            let diag = b.diagnostics.upgrade().unwrap();
+            assert_eq!(diag.stream_id(), Some(device.id));
+            assert_eq!(diag.request_id(), Some(b_id));
+        }
+        b.close();
+        h.barrier();
+        h.advance(STANDBY);
+        let events = captured.lock().unwrap();
+        for (request, reused) in [(a_id, false), (b_id, true)] {
+            for name in ["device_format", "output_ready"] {
+                let records = request_events(&events, name, request);
+                assert_eq!(records.len(), 1, "{name}: {events:?}");
+                assert_eq!(event_id(records[0], "stream_id"), Some(device.id));
+                assert_eq!(
+                    records[0].field("reused"),
+                    Some(&serde_json::Value::Bool(reused))
+                );
+            }
+            let records = request_events(&events, "output_source_end", request);
+            assert_eq!(records.len(), 1);
+            assert_eq!(event_id(records[0], "stream_id"), Some(device.id));
+        }
+        let reused = request_events(&events, "output_standby_end", a_id);
+        assert_eq!(reused.len(), 1);
+        assert_eq!(event_id(reused[0], "stream_id"), Some(device.id));
+        assert_eq!(event_id(reused[0], "previous_request_id"), Some(a_id));
+        assert_eq!(event_id(reused[0], "next_request_id"), Some(b_id));
+        assert_eq!(
+            reused[0]
+                .field("outcome")
+                .and_then(serde_json::Value::as_str),
+            Some("reused")
+        );
+        let expired = request_events(&events, "output_standby_end", b_id);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(event_id(expired[0], "stream_id"), Some(device.id));
+        assert_eq!(event_id(expired[0], "previous_request_id"), Some(b_id));
+        assert_eq!(
+            expired[0].field("next_request_id"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            expired[0]
+                .field("outcome")
+                .and_then(serde_json::Value::as_str),
+            Some("expired")
+        );
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|event| event.name == "stream_end")
+            .collect();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(event_id(ends[0], "stream_id"), Some(device.id));
+        assert_eq!(event_id(ends[0], "opened_request_id"), Some(a_id));
+        assert!(ends[0].field("request_id").is_none());
+    }
 }

@@ -61,15 +61,27 @@ impl PhysicalStart {
 impl Drop for PhysicalStart {
     fn drop(&mut self) {
         if self.started {
-            super::event(
+            super::physical_end_event(
                 "stream_end",
                 self.request_id,
-                &[
-                    ("stream_id", self.stream_id.into()),
-                    ("backend", "WasapiExclusive".into()),
-                ],
+                self.stream_id,
+                &[("backend", "WasapiExclusive".into())],
             );
         }
+    }
+}
+
+// Retire the feed before the render scope releases its device resources, including
+// when the renderer unwinds. The caller owns the detached source until teardown ends.
+pub(super) fn retire_after_render<T, E>(
+    render: impl FnOnce() -> Result<T, E>,
+    retire: impl FnOnce(),
+) -> Result<T, E> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(render));
+    retire();
+    match result {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
@@ -897,7 +909,7 @@ mod tests {
                                             || Ok(100),
                                             |_| Ok(()),
                                             || {
-                                                physical.record(&[]);
+                                                physical.record(&[("stream_id", stream_id.into())]);
                                                 Ok(origin)
                                             },
                                             |_| panic!("device never consumed any frames"),
@@ -946,12 +958,33 @@ mod tests {
                 && format.endpoint_id == "fixed"
                 && format.sample_rate == 44_100
                 && format.fallback_notice.as_deref().is_some_and(|notice| notice.contains(START_TIMEOUT_REASON))));
+        let recorded = events.recv_timeout(Duration::from_secs(1)).unwrap();
+        let start = recorded
+            .iter()
+            .find(|event| event.name == "stream_open")
+            .unwrap();
+        let end = recorded
+            .iter()
+            .find(|event| event.name == "stream_end")
+            .unwrap();
+        assert_eq!(start.field("stream_id"), end.field("stream_id"));
         assert_eq!(
-            events
-                .recv_timeout(Duration::from_secs(1))
-                .unwrap()
+            end.field("opened_request_id")
+                .and_then(serde_json::Value::as_u64),
+            Some(request_id)
+        );
+        assert!(end.field("request_id").is_none());
+        assert_eq!(
+            recorded
                 .into_iter()
-                .filter(|(name, _)| name != "output_source_end")
+                .map(|event| {
+                    let id = event
+                        .field("request_id")
+                        .or_else(|| event.field("opened_request_id"))
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap();
+                    (event.name, id)
+                })
                 .collect::<Vec<_>>(),
             vec![
                 ("stream_open".to_owned(), request_id),

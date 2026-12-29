@@ -102,11 +102,11 @@ impl Drop for StreamResources {
         let release_started = Instant::now();
         drop((output, client, device));
         let com_release_ms = release_started.elapsed().as_secs_f64() * 1000.0;
-        super::super::event(
+        super::super::physical_end_event(
             "exclusive_stop",
             self.physical.request_id,
+            self.physical.stream_id,
             &[
-                ("stream_id", self.physical.stream_id.into()),
                 ("stop_ms", stop_ms.into()),
                 ("com_release_ms", com_release_ms.into()),
             ],
@@ -279,7 +279,7 @@ fn device_info_with_rates(
     };
     (default_rate, rates)
 }
-pub(in crate::video) fn open<R>(
+pub(in crate::video) fn open<R, T>(
     request_id: u64,
     stream_id: u64,
     id: String,
@@ -287,7 +287,8 @@ pub(in crate::video) fn open<R>(
     rate: u32,
     mut render: impl FnMut(&mut [f32]) -> R + Send + 'static,
     mut written: impl FnMut(R, u32) + Send + 'static,
-    lost: impl Fn(String) + Send + 'static,
+    retire: impl FnOnce() -> T + Send + 'static,
+    lost: impl FnOnce(T, String) + Send + 'static,
 ) -> Result<(PhysicalStream, OpenedFormat), String> {
     let stop = Arc::new(Event::new(true).map_err(|e| e.to_string())?);
     let worker_stop = stop.clone();
@@ -296,6 +297,7 @@ pub(in crate::video) fn open<R>(
         .name("audio-exclusive".into())
         .spawn(move || {
             let mut reply = OpenReply(Some(reply));
+            let mut retired = None;
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                     let com = Com::new(COINIT_MULTITHREADED).map_err(|e| e.to_string())?;
@@ -376,7 +378,7 @@ pub(in crate::video) fn open<R>(
                         let wake_100ns = (period / 2).max(1);
                         let timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
                             + Duration::from_millis(200);
-                        let running = render_loop(
+                        let running = retire_after_render(|| render_loop(
                             frames,
                             timeout,
                             || unsafe { client.GetCurrentPadding() },
@@ -431,7 +433,7 @@ pub(in crate::video) fn open<R>(
                                 windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, START_TIMEOUT_REASON)
                             },
                             || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full"),
-                        );
+                        ), || retired = Some(retire()));
                         running?;
                         Ok(())
                     })
@@ -442,7 +444,11 @@ pub(in crate::video) fn open<R>(
                 Err(_) => Some("exclusive renderer panicked".into()),
             };
             if let Some(error) = error {
-                reply.failed(error, lost);
+                reply.failed(error, |error| {
+                    if let Some(source) = retired {
+                        lost(source, error);
+                    }
+                });
             }
         })
         .map_err(|e| e.to_string())?;
@@ -601,7 +607,8 @@ mod tests {
                 count.fetch_add(1, Ordering::AcqRel);
             },
             |_, _| {},
-            move |error| {
+            || (),
+            move |(), error| {
                 lost.lock().unwrap().push(error);
             },
         )

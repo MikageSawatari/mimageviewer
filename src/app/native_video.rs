@@ -1602,6 +1602,7 @@ pub(super) fn apply_normalize_gain_with_perf(
                         .audio_stream_id()
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
+                ("request_id", player.audio_request_id().into()),
                 (
                     "source_epoch",
                     player
@@ -1637,6 +1638,7 @@ pub(super) fn apply_normalize_gain_with_perf(
                         .audio_stream_id()
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
+                ("request_id", player.audio_request_id().into()),
                 (
                     "source_epoch",
                     player
@@ -2021,7 +2023,7 @@ impl App {
         let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
             return;
         };
-        let Some(stream_id) = player.audio_stream_id() else {
+        let Some(request_id) = player.audio_request_id() else {
             return;
         };
         let source_key = crate::path_key::normalize_keep_drive(player.path());
@@ -2053,7 +2055,8 @@ impl App {
             Some(&source_key),
             self.input_seq,
             &[
-                ("stream_id", serde_json::Value::from(stream_id)),
+                ("stream_id", player.audio_stream_id().into()),
+                ("request_id", request_id.into()),
                 (
                     "viewer_context_id",
                     serde_json::Value::from(self.projected_viewer_context_id().serial()),
@@ -2176,6 +2179,12 @@ impl App {
                     current_player
                         .and_then(crate::video::VideoPlayer::audio_stream_id)
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
+                ),
+                (
+                    "request_id",
+                    current_player
+                        .and_then(crate::video::VideoPlayer::audio_request_id)
+                        .into(),
                 ),
                 (
                     "source_epoch",

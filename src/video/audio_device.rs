@@ -516,6 +516,8 @@ enum Command {
     Open(Arc<AudioOutputRequest>, OpenJob, Instant),
     Release,
     WarmUp(WarmUpJob, Duration),
+    #[cfg(test)]
+    CaptureEvents(EventCapture),
 }
 pub struct AudioDeviceService {
     #[cfg(test)]
@@ -615,6 +617,11 @@ impl AudioDeviceService {
                                     }
                                 },
                                 Command::Release => {}
+                                #[cfg(test)]
+                                Command::CaptureEvents(events) => {
+                                    CAPTURED_EVENTS
+                                        .with(|capture| *capture.borrow_mut() = Some(events));
+                                }
                                 Command::Open(request, job, queued_at) => {
                                     if !matches!(request.state(), OutputState::Pending) {
                                         continue;
@@ -734,10 +741,25 @@ impl AudioDeviceService {
 }
 
 #[cfg(test)]
-type CapturedEvent = (String, u64);
+#[derive(Clone, Debug)]
+struct CapturedEvent {
+    name: String,
+    fields: Vec<(String, serde_json::Value)>,
+}
+#[cfg(test)]
+impl CapturedEvent {
+    fn field(&self, name: &str) -> Option<&serde_json::Value> {
+        self.fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
+}
+#[cfg(test)]
+type EventCapture = Arc<Mutex<Vec<CapturedEvent>>>;
 #[cfg(test)]
 std::thread_local! {
-    static CAPTURED_EVENTS: std::cell::RefCell<Option<Vec<CapturedEvent>>> = const { std::cell::RefCell::new(None) };
+    static CAPTURED_EVENTS: std::cell::RefCell<Option<EventCapture>> = const { std::cell::RefCell::new(None) };
 }
 #[cfg(test)]
 fn capture_events_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
@@ -747,20 +769,50 @@ fn capture_events_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>
             CAPTURED_EVENTS.with(|events| *events.borrow_mut() = None);
         }
     }
-    CAPTURED_EVENTS.with(|events| {
-        assert!(events.borrow_mut().replace(Vec::new()).is_none());
-    });
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    CAPTURED_EVENTS.with(|events| assert!(events.borrow_mut().replace(capture.clone()).is_none()));
     let _reset = Reset;
     let result = run();
-    let events = CAPTURED_EVENTS.with(|events| events.borrow_mut().take().unwrap());
+    let events = std::mem::take(&mut *capture.lock().unwrap());
     (result, events)
 }
 
 fn event(name: &str, id: u64, fields: &[(&str, serde_json::Value)]) {
+    event_with_id(name, ("request_id", id.into()), fields);
+}
+
+pub(super) fn physical_end_event(
+    name: &str,
+    opened_request_id: u64,
+    stream_id: u64,
+    fields: &[(&str, serde_json::Value)],
+) {
+    let mut fields = fields.to_vec();
+    fields.push(("stream_id", stream_id.into()));
+    event_with_id(
+        name,
+        ("opened_request_id", opened_request_id.into()),
+        &fields,
+    );
+}
+
+fn event_with_id(
+    name: &str,
+    identity: (&str, serde_json::Value),
+    fields: &[(&str, serde_json::Value)],
+) {
     #[cfg(test)]
     if CAPTURED_EVENTS.with(|events| {
-        if let Some(events) = events.borrow_mut().as_mut() {
-            events.push((name.to_owned(), id));
+        if let Some(events) = events.borrow().as_ref() {
+            let mut fields: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect();
+            fields.push((identity.0.to_owned(), identity.1.clone()));
+            events.lock().unwrap().push(CapturedEvent {
+                name: name.to_owned(),
+                fields,
+            });
             true
         } else {
             false
@@ -770,7 +822,7 @@ fn event(name: &str, id: u64, fields: &[(&str, serde_json::Value)]) {
     }
     if crate::perf::is_enabled() {
         let mut fields = fields.to_vec();
-        fields.push(("request_id", id.into()));
+        fields.push(identity);
         crate::perf::event("audio_out", name, None, 0, &fields);
     }
 }
