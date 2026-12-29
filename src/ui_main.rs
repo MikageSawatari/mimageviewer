@@ -23131,6 +23131,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         max_offset: f32,
         mut resolved: crate::app::ResolvedGridScroll,
     ) -> GridTouchScrollResult {
+        let details = self.settings.grid_view_mode == GridViewMode::Details;
+        let widget_passthrough =
+            details && touch_frame.owner() == crate::touch_input::TouchOwner::WidgetPassthrough;
+        // A details pinch does not consume the vertical settle initiated by ScrollGridEnd.
+        let details_pinch = details && touch_frame.owner() == crate::touch_input::TouchOwner::Pinch;
         let before_touch = self.grid_scroll.offset();
         let scroll_state = grid_touch_scroll_state(
             ctx,
@@ -23248,7 +23253,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                     touch_input_changed = true;
                 }
-                crate::touch_input::TouchCommand::Zoom { factor, .. } => {
+                crate::touch_input::TouchCommand::Zoom { factor, .. } if !details => {
                     let old_cols = self.settings.grid_cols;
                     let update = apply_grid_pinch_column_factor(
                         ctx,
@@ -23270,9 +23275,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         ));
                     }
                 }
-                crate::touch_input::TouchCommand::PinchEnd => {
+                crate::touch_input::TouchCommand::PinchEnd if !details => {
                     finish_grid_pinch_column_gesture(self, ctx, "pinch_end");
                 }
+                crate::touch_input::TouchCommand::Zoom { .. }
+                | crate::touch_input::TouchCommand::PinchEnd => {}
                 // The grid gives pinch exclusive ownership: centroid
                 // motion must not scroll while scale changes columns.
                 crate::touch_input::TouchCommand::Pan { .. } => {}
@@ -23285,6 +23292,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             started_at,
         } = touch_scroll_phase
             && touch_frame.is_active()
+            && !details_pinch
         {
             let position = grid_touch_snap_position_at(
                 animation,
@@ -23303,7 +23311,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 ));
             }
         }
-        if (touch_frame.touch_cancelled()
+        if (widget_passthrough
+            || touch_frame.touch_cancelled()
             || touch_frame.owner() == crate::touch_input::TouchOwner::Cancelled)
             && fractional_drag_y > GRID_TOUCH_REMAINDER_EPSILON
         {
@@ -23387,8 +23396,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let display_scroll_offset_y = self.grid_scroll.offset() + fractional_drag_y;
         // Raw thumbnail gestures own Y from the tap candidate through the terminal
         // touch frame. Correlation keeps ordinary mouse and retired tails distinct.
-        let touch_owns_native_y =
-            touch_scroll_enabled && touch_frame.grid_owns_native_y(self.grid_scroll_scope());
+        let touch_owns_native_y = touch_scroll_enabled
+            && !widget_passthrough
+            && touch_frame.grid_owns_native_y(self.grid_scroll_scope());
         #[cfg(test)]
         let pinch_owns_scroll = touch_scroll_enabled
             && ((touch_frame.is_active()
@@ -23403,7 +23413,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 | crate::touch_input::TouchCommand::PinchEnd
                         )
                     }));
-        if touch_input_changed
+        if widget_passthrough {
+            if touch_input_changed || glide_advanced {
+                // Hand off a settled anchor without blocking native bar capture.
+                resolved.position =
+                    egui::scroll_area::ExternalScrollPosition::Set(display_scroll_offset_y);
+            }
+        } else if touch_input_changed
             || touch_scroll_active
             || snap_glide_active
             || glide_advanced
@@ -23442,6 +23458,72 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
     }
 
+    fn details_list_layout(&self, ui: &egui::Ui) -> DetailsListLayoutResolution {
+        resolve_details_list_layout(
+            ui.available_rect_before_wrap(),
+            ui.available_height().max(0.0),
+            ui.spacing().item_spacing.y,
+            self.visible_indices.len() as f32 * Self::DETAILS_ROW_H,
+            ui.ctx().pixels_per_point(),
+            &self.settings,
+            self.items_are_rating_view,
+            self.items_are_tag_view,
+        )
+    }
+
+    fn details_touch_exclusions(
+        ui: &egui::Ui,
+        resolved: DetailsListLayoutResolution,
+    ) -> Vec<egui::Rect> {
+        let surface = ui.available_rect_before_wrap();
+        let header_bottom = surface.top() + Self::DETAILS_HEADER_H;
+        let body_bottom = surface.bottom() - resolved.hbar;
+        let mut excluded = vec![egui::Rect::from_min_max(
+            surface.min,
+            egui::pos2(surface.right(), header_bottom),
+        )];
+        if resolved.horizontal_policy.overflow {
+            excluded.push(egui::Rect::from_min_max(
+                egui::pos2(surface.left(), body_bottom),
+                surface.max,
+            ));
+        }
+        if resolved.needs_vscroll {
+            // The vertical bar is part of the horizontally scrolling pane. Its
+            // lane is clipped by the outer ScrollArea just like the header/rows.
+            let horizontal_offset = if resolved.horizontal_policy.overflow {
+                let previous_id_key = ui.make_persistent_id((
+                    "details_list_previous_horizontal_id",
+                    ui.ctx().viewport_id(),
+                ));
+                ui.ctx()
+                    .data(|data| data.get_temp::<egui::Id>(previous_id_key))
+                    .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))
+                    .map_or(0.0, |state| state.unclamped_offset().x)
+            } else {
+                0.0
+            };
+            let origin = details_scroll_content_origin_x(
+                surface.left() - horizontal_offset,
+                ui.ctx().pixels_per_point(),
+            );
+            let right = origin
+                + resolved
+                    .horizontal_policy
+                    .scroll_extent
+                    .max(surface.width());
+            let lane = egui::Rect::from_min_max(
+                egui::pos2(right - resolved.gutter, header_bottom),
+                egui::pos2(right, body_bottom),
+            )
+            .intersect(surface);
+            if lane.is_positive() {
+                excluded.push(lane);
+            }
+        }
+        excluded
+    }
+
     fn render_details_list(
         &mut self,
         ui: &mut egui::Ui,
@@ -23451,6 +23533,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         suppress_primary_pointer: bool,
         previous_grid_click_pairing: GridClickPairingState,
         touch_frame: &crate::touch_correlation::TouchFrame,
+        resolved_layout: DetailsListLayoutResolution,
+        touch_scroll_enabled: bool,
     ) -> Option<AddressBarNav> {
         let horizontal_source_rect = ui.available_rect_before_wrap();
         let avail_w = horizontal_source_rect.width().max(1.0);
@@ -23470,7 +23554,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // 横方向の要否は egui の丸め後 content_size に任せず、アプリが所有する全列幅を
         // 物理ピクセル右端へ変換して決める。横バーが出ると縦 viewport が縮み、縦バー gutter が
         // 新たに必要になる場合があるため、false -> true の単調な状態を最大 3 回で収束させる。
-        let pixels_per_point = ui.ctx().pixels_per_point();
         let DetailsListLayoutResolution {
             layout,
             horizontal_policy,
@@ -23478,16 +23561,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             viewport_h_est,
             needs_vscroll,
             gutter,
-        } = resolve_details_list_layout(
-            horizontal_source_rect,
-            avail_h,
-            ui.spacing().item_spacing.y,
-            natural_h,
-            pixels_per_point,
-            &self.settings,
-            self.items_are_rating_view,
-            self.items_are_tag_view,
-        );
+        } = resolved_layout;
         let details_scroll_style = details_scroll_style();
         let content_w = layout.pane_w;
         self.last_details_name_width = layout.name_w;
@@ -23505,6 +23579,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let capture_drop_folders =
             self.is_physical_folder_listing() && self.grid_item_input_allowed();
         let mut egui_offset_y = self.grid_scroll.offset();
+        let mut touch_owns_native_y = false;
+        let mut fractional_drag_y = 0.0;
         let mut hovered_preview: Option<(usize, egui::Rect)> = None;
         let mut vertical_scroll_debug = None;
         let primary_click_pos = (!suppress_primary_pointer)
@@ -23574,8 +23650,33 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .flatten();
                 let resolved =
                     self.grid_scroll
-                        .resolve_layout(geometry, scroll_to, selected_position, false);
+                        .resolve_layout(geometry, scroll_to, selected_position, true);
                 let total_h = resolved.geometry.content_h;
+                // The header can open a cover in this pass, after the sole
+                // recognizer drive. Use the same input gate before applying motion.
+                let touch_scroll_enabled =
+                    touch_scroll_enabled && self.grid_scroll_input_allowed(ctx);
+                let grid_context = self.grid_scroll_context_id();
+                if !touch_scroll_enabled {
+                    clear_grid_touch_scroll_remainder(ctx, grid_context);
+                }
+                let touch = self.apply_grid_touch_scroll(
+                    ctx,
+                    grid_context,
+                    touch_frame,
+                    touch_scroll_enabled,
+                    (1, content_w, Self::DETAILS_ROW_H, viewport_h),
+                    resolved.geometry.max_offset,
+                    resolved,
+                );
+                touch_owns_native_y = touch.touch_owns_native_y;
+                fractional_drag_y = touch.fractional_drag_y;
+                let suppress_hovered_preview = touch.touch_scroll_active
+                    || touch.touch_input_changed
+                    || touch.snap_glide_active
+                    || touch.glide_advanced
+                    || grid_touch_fraction_is_visible(fractional_drag_y);
+                let resolved = touch.resolved;
 
                 let old_scroll_style = ui.spacing().scroll;
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -23662,7 +23763,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 row_rect,
                                 idx,
                                 &no_thumbnail_overlays,
-                                false,
+                                touch_frame.has_touch_derived_pointer_activity(),
                                 suppress_primary_pointer,
                                 touch_frame,
                                 previous_grid_click_pairing,
@@ -23692,7 +23793,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 false,
                                 grid_row_text_tooltips_enabled(self.settings.grid_view_mode),
                             ) {
-                                hovered_preview = Some((idx, preview_rect));
+                                if !suppress_hovered_preview {
+                                    hovered_preview = Some((idx, preview_rect));
+                                }
                             }
                             if self.selected == Some(idx) {
                                 self.selected_cell_rect = Some(row_rect);
@@ -23717,8 +23820,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 content_top,
                                 inner_rect: scroll_output.inner_rect,
                                 state: scroll_output.state,
-                                pinch_owns_scroll: false,
-                                touch_owns_native_y: false,
+                                pinch_owns_scroll: touch.pinch_owns_scroll,
+                                touch_owns_native_y,
                                 surface_rect: horizontal_source_rect,
                                 horizontal_id: Some(horizontal_id),
                             },
@@ -23780,7 +23883,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         // Commit this list's ScrollArea result before background actions can
         // replace the list and establish the destination's own scroll position.
-        if (egui_offset_y - self.grid_scroll.offset()).abs() > Self::DETAILS_ROW_H * 0.5 {
+        if should_sync_grid_scrollbar(
+            touch_owns_native_y,
+            fractional_drag_y,
+            egui_offset_y,
+            self.grid_scroll.offset(),
+            Self::DETAILS_ROW_H,
+        ) {
             self.grid_scroll.adopt_readback(egui_offset_y);
         }
 
@@ -25566,18 +25675,24 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 // Sole MainGrid driver. Embedded still fullscreen returns
                 // before render_grid, preventing a double feed on main ctx.
                 let grid_scroll_covered = self.grid_scroll_covered(ctx);
-                let touch_scroll_enabled =
-                    self.settings.grid_view_mode != GridViewMode::Details
-                    && !self.items.is_empty()
+                let touch_scroll_enabled = !self.items.is_empty()
                     && self.grid_scroll_input_allowed(ctx);
+                let details_layout = (self.settings.grid_view_mode == GridViewMode::Details
+                    && !self.visible_indices.is_empty())
+                    .then(|| self.details_list_layout(ui));
                 let grid_scope = self.grid_scroll_scope();
                 let grid_context = self.grid_scroll_context_id();
                 #[cfg(test)]
                 let grid_surface_rect = ui.max_rect();
                 sync_grid_pinch_session(self, ctx, grid_context, grid_scope);
                 let grid_touch_geometry = crate::touch_input::TapZoneGeometry {
-                    surface: ui.max_rect(), excluded: Vec::new(),
-                    behavior: crate::touch_input::TouchSurfaceBehavior::Grid,
+                    surface: ui.max_rect(),
+                    excluded: details_layout.map_or_else(Vec::new, |layout| Self::details_touch_exclusions(ui, layout)),
+                    behavior: if self.settings.grid_view_mode == GridViewMode::Details {
+                        crate::touch_input::TouchSurfaceBehavior::DetailsGrid
+                    } else {
+                        crate::touch_input::TouchSurfaceBehavior::Grid
+                    },
                 };
                 let mut touch_frame = crate::touch_correlation::drive_egui_grid_touch_input(
                     ctx,
@@ -25752,6 +25867,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         suppress_primary_pointer,
                         previous_grid_click_pairing,
                         &touch_frame,
+                        details_layout.expect("nonempty details layout"),
+                        touch_scroll_enabled,
                     );
                     self.finish_grid_pointer_trace(ctx);
                     return nav;
@@ -41065,6 +41182,7 @@ mod details_header_right_click_tests {
                     egui::CentralPanel::default().show(root_ui, |ui| {
                         let list_origin = ui.available_rect_before_wrap().min;
                         let header_fill = ui.visuals().extreme_bg_color;
+                        let resolved_layout = state.app.details_list_layout(ui);
                         let _ = state.app.render_details_list(
                             ui,
                             ctx,
@@ -41073,6 +41191,8 @@ mod details_header_right_click_tests {
                             false,
                             GridClickPairingState::default(),
                             &crate::touch_correlation::TouchFrame::default(),
+                            resolved_layout,
+                            false,
                         );
                         state.header_rect = ctx.graphics(|graphics| {
                             graphics.get(ui.layer_id()).and_then(|paint| {

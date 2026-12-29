@@ -190,7 +190,6 @@ impl App {
     /// `note_grid_touch_scroll_activity` を明示的に呼ぶ。
     pub(super) fn detect_scroll_input_intent(&mut self, ctx: &egui::Context) {
         let grid_touch_scroll_intent = !crate::touch_correlation::touch_gestures_disabled()
-            && self.settings.grid_view_mode != crate::settings::GridViewMode::Details
             && !self.viewer_session_blocks_main_window()
             && !self.any_dialog_open()
             && ctx.input(|input| {

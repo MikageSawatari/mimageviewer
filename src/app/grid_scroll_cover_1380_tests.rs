@@ -422,6 +422,21 @@ impl Fixture {
             .expect("actual selection bar background")
             .interact_rect
     }
+    fn swipe_for_glide(&mut self) -> (egui::Pos2, f32) {
+        let p = self.point();
+        let target = self.app.grid_scroll.offset();
+        let row_h = self.app.grid_scroll.geometry().row_h;
+        self.press_vertical_background(p, true);
+        let moved = self.move_to(p + egui::vec2(0.0, row_h * 0.75));
+        close(moved.viewport_y, target - row_h * 0.75);
+        // Reverse toward the bottom boundary. Half a row remains at release,
+        // and the snap target differs from the canonical anchor a cover keeps.
+        let release = p + egui::vec2(0.0, row_h * 0.5);
+        let moved = self.move_to(release);
+        close(moved.viewport_y, target - row_h * 0.5);
+        close(self.app.grid_scroll.offset(), target - row_h);
+        (release, target)
+    }
     fn mouse_coast(&mut self) -> GridScrollRenderWitness {
         let p = self.point();
         let down = self.press_vertical_background(p, false);
@@ -536,6 +551,15 @@ fn assert_frozen(frame: GridScrollRenderWitness, y: f32) {
     close(frame.viewport_y, y);
     close(frame.state.unclamped_offset().y, y);
     assert_eq!(frame.state.velocity().y, 0.0);
+}
+
+fn assert_touch_settled(f: &mut Fixture, y: f32) {
+    // The production glide is 130 ms of wall time. Wait past its full duration
+    // so the terminal result is independent of how fast the test renders passes.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_frozen(f.draw(vec![]), y);
+    close(f.app.grid_scroll.offset(), y);
+    assert_eq!(f.fraction(), 0.0);
 }
 
 fn assert_horizontal_frozen(f: &Fixture, x: f32) {
@@ -707,41 +731,45 @@ fn scroll_cover_1380_glide_and_details_inertia_stop_after_cover() {
     for details in [false, true] {
         for interrupted in [false, true] {
             let mut f = Fixture::new(details);
-            let p = f.point();
-            let distance = if details {
-                73.0
-            } else {
-                f.app.grid_scroll.geometry().row_h * 0.5
-            };
-            f.press_vertical_background(p, true);
-            f.move_to(p + egui::vec2(0.0, distance * 0.5));
-            f.move_to(p + egui::vec2(0.0, distance));
-            let ended = f.end(p + egui::vec2(0.0, distance));
-            if details {
-                assert!(ended.state.velocity().y < -1.0);
-            } else {
-                // An unfinished release snap has a fractional position. Observe
-                // it immediately instead of depending on wall-clock test speed.
-                assert!(f.fraction() > 0.0, "release must start a glide");
-            }
+            let (p, target) = f.swipe_for_glide();
+            let ended = f.end(p);
+            let anchor = f.app.grid_scroll.offset();
+            assert!(f.fraction() > 0.0, "release must start a glide");
+            assert_eq!(ended.state.velocity().y, 0.0);
+            assert!(target - ended.viewport_y > 0.6);
             if interrupted {
                 f.cover = Cover::Origin;
-            }
-            let first = f.draw(vec![]);
-            let second = f.draw(vec![]);
-            if interrupted {
-                close(first.viewport_y, second.viewport_y);
+                assert_frozen(f.draw(vec![]), anchor);
                 assert_eq!(f.fraction(), 0.0);
-            }
-            f.cover = Cover::None;
-            let terminal = f.draw(vec![]);
-            if interrupted {
-                close(terminal.viewport_y, second.viewport_y);
-            } else if details {
-                assert!((terminal.viewport_y - ended.viewport_y).abs() > 0.6);
+                assert_frozen(f.draw(vec![]), anchor);
+                f.cover = Cover::None;
+                assert_frozen(f.draw(vec![]), anchor);
+                assert_touch_settled(&mut f, anchor);
             } else {
-                assert!((terminal.viewport_y - ended.viewport_y).abs() > 0.6 || f.fraction() > 0.0);
+                assert_touch_settled(&mut f, target);
             }
+        }
+    }
+    // Details still has native inertia for a mouse drag on its real background.
+    for interrupted in [false, true] {
+        let mut f = Fixture::new(true);
+        let released = f.mouse_coast();
+        assert!(released.state.velocity().y < -1.0);
+        let anchor = f.app.grid_scroll.offset();
+        if interrupted {
+            f.cover = Cover::Origin;
+        }
+        let first = f.draw(vec![]);
+        let second = f.draw(vec![]);
+        if interrupted {
+            assert_frozen(first, anchor);
+            assert_frozen(second, anchor);
+            f.cover = Cover::None;
+            assert_frozen(f.draw(vec![]), anchor);
+            assert_frozen(f.draw(vec![]), anchor);
+        } else {
+            assert!((second.viewport_y - released.viewport_y).abs() > 0.6);
+            assert!(second.state.velocity().y.abs() > 1.0);
         }
     }
 }
@@ -969,52 +997,45 @@ fn scroll_cover_1380_release_and_cover_same_frame_clear_native_velocity_in_both_
         for second_contact in [false, true] {
             for covered in [false, true] {
                 let mut f = Fixture::new(details);
-                let p = f.point();
-                let initial = f.app.grid_scroll.offset();
-                f.press_vertical_background(p, true);
-                f.move_to(p + egui::vec2(0.0, 30.0));
-                let moved = f.move_to(p + egui::vec2(0.0, 65.0));
-                assert!(
-                    moved.viewport_y < initial - 1.0,
-                    "same initial swipe must move"
-                );
+                let (p, target) = f.swipe_for_glide();
                 if second_contact {
+                    // The first contact moved below the body; start the second
+                    // contact inside the original background as before.
+                    let row_h = f.app.grid_scroll.geometry().row_h;
                     f.draw(vec![touch(
                         2,
                         egui::TouchPhase::Start,
-                        p - egui::vec2(50.0, 0.0),
+                        p - egui::vec2(50.0, row_h * 0.5),
                     )]);
                 }
+                let anchor = f.app.grid_scroll.offset();
                 if covered {
                     f.cover = Cover::Origin;
                 }
-                let released = f.end(p + egui::vec2(0.0, 65.0));
-                let glide_started = !details && f.fraction() > 0.0;
+                let released = f.end(p);
+                assert_eq!(released.state.velocity().y, 0.0);
                 if covered {
-                    close(released.state.velocity().y, 0.0);
+                    assert_frozen(released, anchor);
+                    assert_eq!(f.fraction(), 0.0);
+                } else if !second_contact {
+                    // Both list modes start the same directional snap. Observe
+                    // the remainder in the release pass, then its exact target.
+                    assert!(f.fraction() > 0.0, "uncovered release must start a glide");
+                    assert!(target - released.viewport_y > 0.6);
                 }
-                let mut last = released;
                 for _ in 0..4 {
                     let idle = f.draw(vec![]);
                     if covered {
-                        close(idle.viewport_y, released.viewport_y);
-                        close(idle.state.velocity().y, 0.0);
+                        assert_frozen(idle, anchor);
                     }
-                    last = idle;
-                }
-                if !covered && !second_contact {
-                    assert!(
-                        (last.viewport_y - released.viewport_y).abs() > 0.6
-                            || released.state.velocity().y.abs() > 1.0
-                            || glide_started,
-                        "uncovered release must coast or glide details={details}"
-                    );
                 }
                 f.cover = Cover::None;
                 let closed = f.draw(vec![]);
                 if covered {
-                    close(closed.viewport_y, released.viewport_y);
-                    close(closed.state.velocity().y, 0.0);
+                    assert_frozen(closed, anchor);
+                    assert_touch_settled(&mut f, anchor);
+                } else if !second_contact {
+                    assert_touch_settled(&mut f, target);
                 }
             }
         }
@@ -1473,17 +1494,18 @@ fn scroll_cover_1380_details_header_right_click_stops_coast_before_body_in_same_
     for is_touch in [false, true] {
         for open_header in [false, true] {
             let mut f = Fixture::new(true);
-            let released = if is_touch {
-                let p = f.point();
-                f.press_vertical_background(p, true);
-                // PointerGone on release does not add a velocity-history sample.
-                f.move_to(p + egui::vec2(0.0, 30.0));
-                f.move_to(p + egui::vec2(0.0, 65.0));
-                f.end(p + egui::vec2(0.0, 65.0))
+            let (released, target) = if is_touch {
+                let (p, target) = f.swipe_for_glide();
+                let released = f.end(p);
+                assert!(f.fraction() > 0.0, "release must start a glide");
+                assert_eq!(released.state.velocity().y, 0.0);
+                assert!(target - released.viewport_y > 0.6);
+                (released, Some(target))
             } else {
-                f.mouse_coast()
+                let released = f.mouse_coast();
+                assert!(released.state.velocity().y.abs() > 1.0);
+                (released, None)
             };
-            assert!(released.state.velocity().y.abs() > 1.0);
             let y = f.app.grid_scroll.offset();
             let header = egui::pos2(
                 released.inner_rect.left() + 100.0,
@@ -1507,15 +1529,29 @@ fn scroll_cover_1380_details_header_right_click_stops_coast_before_body_in_same_
                     "actual header context menu must open"
                 );
                 assert_frozen(frame, y);
+                assert_eq!(f.fraction(), 0.0);
                 let next = f.draw(vec![]);
                 assert_frozen(next, y);
                 assert!(App::details_column_context_menu_is_open(&f.ctx));
                 assert_ne!(frame.horizontal_id, next.horizontal_id);
+                let popup_id = egui::Popup::current_open_id_for(&f.ctx, f.ctx.viewport_id())
+                    .expect("actual header context menu");
+                egui::Popup::close_id(&f.ctx, popup_id);
+                assert!(!App::details_column_context_menu_is_open(&f.ctx));
+                assert_frozen(f.draw(vec![]), y);
+                if is_touch {
+                    assert_touch_settled(&mut f, y);
+                } else {
+                    assert_frozen(f.draw(vec![]), y);
+                }
+            } else if let Some(target) = target {
+                assert_touch_settled(&mut f, target);
             } else {
                 assert!(
                     frame.state.velocity().y.abs() > 1.0,
-                    "uncovered coast control touch={is_touch}"
+                    "uncovered mouse coast control"
                 );
+                assert!((frame.viewport_y - released.viewport_y).abs() > 0.6);
             }
         }
     }

@@ -1111,7 +1111,7 @@ impl TouchCorrelationState {
             CommandScope::Retired => false,
         };
         frame.touch_cancelled |= phase == TouchPhase::Cancel && accepted;
-        let accepted_grid_tap = geometry.behavior == crate::touch_input::TouchSurfaceBehavior::Grid
+        let accepted_grid_tap = geometry.behavior.is_grid()
             && accepted
             && self.recognizer().accepts_grid_tap_end(sample);
         let single_contact_completed =
