@@ -932,11 +932,15 @@ pub fn clear_nested_cache() {
     NESTED_CACHE.clear();
 }
 
-/// Only a writer replacing this file may retire its shared parsed directory. Read-only
-/// navigation keeps templates alive across contexts; on Windows their retained file
-/// handles otherwise prevent atomic replacement even with delete sharing enabled.
+/// Only a writer replacing this file may retire its shared parsed directory and decoded
+/// name index. Read-only navigation keeps templates alive across contexts; on Windows
+/// their retained file handles otherwise prevent atomic replacement even with delete
+/// sharing enabled. The name index must also be rebuilt for same-size, same-mtime replacements.
 pub(crate) fn retire_archive_directory_for_mutation(path: &Path) {
     ARCHIVE_DIRECTORY_CACHE.retire_mutated_path(path);
+    if let Ok(mut cache) = DECODED_NAME_INDEX_CACHE.lock() {
+        cache.retain(|(key, _)| !crate::path_key::eq_keep_drive(&key.path, path));
+    }
 }
 
 /// Release retained ZIP handles after registering the mutation fence.
@@ -4850,6 +4854,37 @@ mod tests {
         );
         assert_eq!(cache.parse_count(), sibling_parse_count);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn mutation_retirement_discards_only_the_matching_decoded_name_index() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let changed = data.path().join("Changed.zip");
+        let sibling = data.path().join("Sibling.zip");
+        for path in [&changed, &sibling] {
+            write_test_zip(path, &[("page.jpg", b"PAGE")]);
+            let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+            let key = ArchiveCacheKey::from_path(path).unwrap();
+            assert_eq!(
+                decoded_name_index(&mut archive, "page.jpg", Some(key), None).unwrap(),
+                0
+            );
+        }
+        let changed_key = ArchiveCacheKey::from_path(&changed).unwrap();
+        let sibling_key = ArchiveCacheKey::from_path(&sibling).unwrap();
+        assert!(decoded_name_cache_get(&changed_key).is_some());
+        let sibling_index = decoded_name_cache_get(&sibling_key).unwrap();
+
+        retire_archive_directory_for_mutation(Path::new(&crate::path_key::normalize_keep_drive(
+            &changed,
+        )));
+
+        assert!(decoded_name_cache_get(&changed_key).is_none());
+        assert!(Arc::ptr_eq(
+            &sibling_index,
+            &decoded_name_cache_get(&sibling_key).unwrap()
+        ));
+        retire_archive_directory_for_mutation(&sibling);
     }
 
     #[test]
