@@ -71663,6 +71663,7 @@ impl App {
 
     pub(crate) fn grid_scroll_covered(&self, ctx: &egui::Context) -> bool {
         // ダイアログや popup 内の ScrollArea へ入力を残し、背面の一覧を動かさない。
+        // 入力機器ごとの例外は設けない。開いたまま一覧を操作する modeless な窓は判定に含めない。
         // PDF/ZIP 列挙・確認なし変換の deferred reopen 待ちも全画面の続きとして扱う。
         // 静止画 in-window の holdover の背後で一覧のスクロールや列数変更を受けないため。
         self.viewer_session_blocks_main_window()

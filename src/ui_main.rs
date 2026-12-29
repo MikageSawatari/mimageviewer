@@ -1943,7 +1943,6 @@ fn sync_grid_pinch_session(
 struct GridNativeScrollCover {
     covered: bool,
     epoch: u64,
-    last_motion_was_touch: bool,
 }
 
 #[cfg(test)]
@@ -23064,25 +23063,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
     const DETAILS_HEADER_H: f32 = 26.0;
     const DETAILS_ROW_H: f32 = 28.0;
 
-    /// A cover ends only touch-owned native motion, including release velocity and bar capture.
-    /// Retain its last owner through coast and unrelated clicks; mouse coast stays unchanged.
-    /// Menu-closing mouse presses and same-cover discard passes reuse the epoch.
+    /// A cover freezes vertical input from every device so native motion cannot leak through.
+    /// Change the session at both cover boundaries to retire held presses until a fresh press.
     fn grid_native_scroll_input(
         &self,
         ctx: &egui::Context,
         mut resolved: crate::app::ResolvedGridScroll,
     ) -> egui::scroll_area::ExternalVerticalScroll {
         let covered = self.grid_scroll_covered(ctx);
-        let touch_present = ctx.input(|input| {
-            input.any_touches()
-                || input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::Touch { .. }))
-        });
-        let transport = Self::grid_scroll_transport_id(ctx);
-        let dragging_grid = matches!(ctx.dragged_id(), Some(id)
-            if id == transport.with("area") || id == transport.with(1_usize));
         let key = egui::Id::unique((
             "grid_native_scroll_cover_1380",
             ctx.viewport_id(),
@@ -23092,21 +23080,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             let mut state = data
                 .get_temp::<GridNativeScrollCover>(key)
                 .unwrap_or_default();
-            if touch_present {
-                state.last_motion_was_touch = true;
-            } else if dragging_grid {
-                state.last_motion_was_touch = false;
-            }
-            if (!state.covered && covered && state.last_motion_was_touch)
-                || (state.covered && !covered && touch_present)
-            {
+            if state.covered != covered {
                 state.epoch = state.epoch.wrapping_add(1);
             }
             state.covered = covered;
             data.insert_temp(key, state);
             state.epoch
         });
-        if covered && touch_present {
+        if covered {
             resolved.position =
                 egui::scroll_area::ExternalScrollPosition::AppGesture(self.grid_scroll.offset());
         }
@@ -23116,7 +23097,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         } else {
             scope.with(("grid_scroll_cover_1380", epoch))
         };
-        resolved.external(session, transport)
+        resolved.external(session, Self::grid_scroll_transport_id(ctx))
     }
 
     fn render_details_list(
