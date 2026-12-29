@@ -915,6 +915,26 @@ fn renamed_image_uses_current_catalog_spelling_and_requests_one_recheck() {
 }
 
 #[test]
+fn missing_image_is_rechecked_only_when_its_real_spelling_is_known() {
+    for known in [false, true] {
+        let mut f = Fixture::new();
+        std::fs::create_dir_all(&f.root).unwrap();
+        // A migrated row keeps only the comparison key. The inventory would
+        // drop the row if that key's absence were reported to its writer.
+        f.put(&f.root.join("Photo.png"), NOW, 23, known);
+        f.reset();
+        let candidate = f.candidate();
+        assert_eq!(candidate.row.real_name.is_some(), known);
+        assert!(matches!(
+            f.create(candidate).unwrap(),
+            CreateOutcome::Cancelled
+        ));
+        assert_eq!(f.requests.lock().unwrap().len(), usize::from(known));
+        assert!(matches!(f.next(), Search::Exhausted));
+    }
+}
+
+#[test]
 fn inventory_real_folder_and_filename_are_used_for_metadata() {
     let mut f = Fixture::new();
     std::fs::create_dir_all(f.root.join("MixedFolder")).unwrap();

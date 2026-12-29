@@ -932,9 +932,12 @@ impl ThumbnailWork {
             self.source_reads += 1;
         }
         let recorded = candidate.row.source_path();
-        let path = ExistingPathCasingCache::default()
-            .restore(&recorded)
-            .unwrap_or(recorded);
+        let restored = ExistingPathCasingCache::default().restore(&recorded);
+        // A migrated row has only its comparison key. When that key cannot be
+        // resolved, its absence says nothing about the image's real spelling.
+        let spelling_known = restored.is_some()
+            || (candidate.row.real_folder.is_some() && candidate.row.real_name.is_some());
+        let path = restored.unwrap_or(recorded);
         #[cfg(test)]
         {
             self.source_reads += 1;
@@ -950,7 +953,9 @@ impl ThumbnailWork {
             Ok(stamp) => stamp,
             Err(error) => {
                 if Self::missing_path(&error) {
-                    (self.request_recheck)(path.clone());
+                    if spelling_known {
+                        (self.request_recheck)(path.clone());
+                    }
                     if let Some(target) = self
                         .settings
                         .targets
