@@ -122,7 +122,7 @@ fn select_and_open_media(
             use crate::operation_script::{CompiledOperationScript, OperationScriptState};
             app.settings.operation_script_enabled = true;
             let source = r#"fn slots() { [#{slot:1,label:"open",run:"entry"}] }
-                             fn entry(s) { #{run:["GridOpenSelected"]} }"#;
+                             fn entry(s) { ["GridOpenSelected"] }"#;
             app.operation_script.state = OperationScriptState::Ready(Box::new(
                 CompiledOperationScript::compile(source).unwrap(),
             ));
