@@ -678,6 +678,7 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
             ("audio", false),
             ("video", false),
             ("image", true),
+            ("video", true),
         ] {
             let (mut app, ctx) = fixture();
             let parent = app.tmp.path().to_path_buf();
@@ -734,6 +735,14 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                 app.toggle_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
                 assert!(app.is_snapshot_active());
                 app.fullscreen_idx = Some(0);
+                if kind == "image" {
+                    ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+                    // Keep the hint unexpired so only the frame tail can clear it.
+                    app.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::SearchEnd {
+                        forward: true,
+                        at: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                    });
+                }
             }
             let child_passes = std::rc::Rc::new(Cell::new(0));
             if kind != "video" {
@@ -750,6 +759,17 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                             egui::vec2(900.0, 700.0),
                         )),
                         focused: true,
+                        events: if fixed {
+                            vec![egui::Event::Key {
+                                key: egui::Key::F24,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            }]
+                        } else {
+                            Vec::new()
+                        },
                         viewports: [
                             (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
                             (
@@ -792,8 +812,14 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
             if fixed {
                 assert_eq!(app.fullscreen_idx, Some(0));
                 assert!(app.is_snapshot_active());
-                assert!(app.fs_feedback_toast.is_some());
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                    Some("スナップショット中は他のフォルダに移動できません")
+                );
                 assert!(!app.context_folder_jump_pending());
+                if kind == "image" {
+                    assert!(app.fs_boundary_hint.is_none());
+                }
                 assert_eq!(render(&mut app, &ctx), (0, 0));
                 assert_eq!(menu.calls().len(), 1);
                 continue;

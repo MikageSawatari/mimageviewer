@@ -1060,8 +1060,8 @@ Windows でのダブルクリック判定間隔はアプリ起動時の Windows 
 - 通常の物理一覧の Folder / ZipFile / PdfFile / ConvertibleArchive セルには、最後に記録した
   画像と動画を合わせた列内の位置 / 総数を読書位置メーターとして表示する。見開きも navigation anchor の位置だけを使う。最大到達位置や読了判定ではない。
   内容・並びが変わっても次の記録までは保存比率を表示する。行無し・旧行の追加情報無し・
-  不正な位置/総数では track も出さない。Remote で記録した本は補助情報を消し、
-  ローカルで再記録するまでメーター不表示とする。従来の raw index による位置復元は維持する。
+  不正な位置/総数では track も出さない。Remote でも検証した表示順の位置 / 総数を補助情報として保存し、
+  メーターに表示する。従来の raw index による位置復元は維持する。
   ConvertibleArchiveは既存の非同期source解決を使い、Directは元書庫key、CachedZipは
   open／保存／復元と同じ実読込path、source確定済みUnavailableだけは現在のdata-dirと
   論理sourceから純粋計算した変換ZIP keyのmapを参照する。同じdata-dirでは変換キャッシュ

@@ -33813,17 +33813,20 @@ impl App {
                     !presentation_was_transitioning,
                     "ui_fullscreen::context_folder_jump_focus",
                 );
+                outcome.exit_accepted = true;
+                outcome.navigation_accepted = true;
+                self.notify_fs_script_frame(&mut script_frame);
+                finish_fs_render_perf(
+                    &mut fs_render_perf,
+                    self.frame_counter,
+                    self.input_seq,
+                    self.fullscreen_idx,
+                );
+                return outcome;
             }
-            outcome.exit_accepted |= accepted;
-            outcome.navigation_accepted |= accepted;
-            self.notify_fs_script_frame(&mut script_frame);
-            finish_fs_render_perf(
-                &mut fs_render_perf,
-                self.frame_counter,
-                self.input_seq,
-                self.fullscreen_idx,
-            );
-            return outcome;
+            if self.fs_feedback_toast.is_some() {
+                ctx.request_repaint();
+            }
         }
         if frame_path_changed || frame_exited {
             self.notify_fs_script_frame(&mut script_frame);

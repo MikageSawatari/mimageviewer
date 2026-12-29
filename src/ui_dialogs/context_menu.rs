@@ -3040,7 +3040,7 @@ impl crate::app::App {
     fn fullscreen_context_menu_is_mixed_folder_listing(&self) -> bool {
         self.fullscreen_close_return_is_main_context()
             && !self.current_viewer_session_is_detached_or_switching()
-            && !self.context_menu_is_compiled_book()
+            && !self.current_context_is_compiled_book()
             && self.context_menu_is_mixed_folder_listing()
     }
 
@@ -4852,6 +4852,7 @@ mod copy_action_tests {
     #[test]
     fn section1415_fullscreen_folder_jump_menu_is_main_viewer_only() {
         use crate::app::ViewerPresentation;
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
         let item = GridItem::Video(app.tmp.path().join("clip.mp4"));
@@ -4894,6 +4895,37 @@ mod copy_action_tests {
             assert!(!has_jump(mounted));
         });
         assert!(has_jump(&mut app));
+
+        app.items_are_reading_history_view = false;
+        let folder = app.tmp.path().to_path_buf();
+        app.current_folder = Some(folder.clone());
+        for origin in ["search", "favorite search", "tag"] {
+            app.global_search.drill =
+                (origin == "search").then(|| crate::global_search_ui::DrillState {
+                    container_root: folder.clone(),
+                    current_path: folder.clone(),
+                    is_zip: false,
+                });
+            app.favsearch.active = origin == "favorite search";
+            app.favsearch.nav_stack = if app.favsearch.active {
+                vec![folder.clone()]
+            } else {
+                Vec::new()
+            };
+            app.tag_view.active = origin == "tag";
+            app.tag_view.nav_stack = if app.tag_view.active {
+                vec![folder.clone()]
+            } else {
+                Vec::new()
+            };
+            assert!(app.context_menu_is_search_context(), "{origin}");
+            app.projection_recipe =
+                ProjectionRecipe::Book(BookScope::CompiledFolder(folder.clone()));
+            assert!(!app.context_menu_is_compiled_book(), "{origin}");
+            assert!(!has_jump(&mut app), "{origin}: compiled book");
+            app.projection_recipe = ProjectionRecipe::OrdinaryList;
+            assert!(has_jump(&mut app), "{origin}: ordinary folder");
+        }
     }
 
     #[test]
