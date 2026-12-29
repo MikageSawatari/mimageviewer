@@ -12,6 +12,7 @@ import time
 
 import torch
 from common import AUDIO, MODELS, RESULTS, STEMS, error_db, gpu_state
+from chunking import ShortOverlap
 from stem_fission import StemSeparator, load_audio, save_wav
 from stem_fission import pipeline
 
@@ -35,21 +36,8 @@ class Timed(StemSeparator):
         return result
 
 
-class ShortOverlap(Timed):
-    """Chunks that only overlap by the 0.8 s cross-fade instead of by half (our idea, not a published setting)."""
-
-    def _separate_song(self, mixture):
-        fade = pipeline.CHUNK_LENGTH // 10
-        hop, samples = pipeline.CHUNK_LENGTH - fade, mixture.shape[-1]
-        padded = torch.nn.functional.pad(mixture, (fade, pipeline.CHUNK_LENGTH), mode="reflect")
-        total, weight = torch.zeros(len(self.stems), *padded.shape), torch.zeros(padded.shape[-1])
-        for start in range(0, fade + samples, hop):
-            end = min(start + pipeline.CHUNK_LENGTH, padded.shape[-1])
-            window = self._window(end - start, first=start == 0, last=end == padded.shape[-1])
-            total[..., start:end] += (window * self._separate_chunk(padded[:, start:end].to(self.device))).cpu()
-            weight[start:end] += window.cpu()
-        names = [s for stems in self.separators for s in stems]
-        return dict(zip(names, (total / weight)[..., fade : fade + samples]))
+class TimedShortOverlap(ShortOverlap, Timed):
+    pass
 
 
 def build(cls, setting):
@@ -64,7 +52,7 @@ def build(cls, setting):
 
 report = {"model": args.model, "before": gpu_state(), "dtype": args.dtype, "torch": torch.__version__, "runs": []}
 for setting in args.settings:
-    cls = ShortOverlap if setting == "short-overlap" else Timed
+    cls = TimedShortOverlap if setting == "short-overlap" else Timed
     torch.cuda.empty_cache()
     begin = time.perf_counter()
     model = build(cls, setting)
@@ -94,6 +82,7 @@ for setting in args.settings:
         for name in stems:
             path = AUDIO / song / f"true-{name}.wav"
             if path.exists():
+                # Only the self-made sound has true parts: this checks the processing, it does not rate the sound.
                 truth = load_audio(path)[0].expand(2, -1)
                 quality[f"sdr_{name}_db"] = -error_db(stems[name], truth)
                 if name == "other":

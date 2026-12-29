@@ -9,7 +9,8 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | ファイル | 役割 |
 | --- | --- |
 | `make_test_song.py` | 自作の 24 秒の試験音と、その正解のパート |
-| `run_upstream.py` | 配布元のコードのままの分離 (`--model kim` で Kim 版)。時間・メモリ・正解との一致度 |
+| `run_upstream.py` | 配布元のコードのままの分離 (`--model kim` で Kim 版)。時間とメモリ |
+| `chunking.py` / `check_processing.py` | 重なりを減らした区切り方と、モデル以外の処理 (つなぎ目・ずれ・音量) の確認 (CPU) |
 | `portable_model.py` / `check_portable.py` | ONNX 向けに書き直したモデルと、配布元との一致の確認 (CPU) |
 | `kim_model.py` / `check_kim.py` | 比較用の Kim 版 (ボーカルだけ) と、重みが合うことの確認 (CPU)。参照したコードとライセンスは先頭に記載 |
 | `export_onnx.py` / `compare_onnx.py` | ONNX への書き出しと、ONNX Runtime での誤差・時間・メモリ |
