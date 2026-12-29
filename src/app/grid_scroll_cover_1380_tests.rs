@@ -1,6 +1,9 @@
 //! Real MainGrid frames, with identical uncovered controls for every input route.
 use super::*;
-use crate::settings::{DetailsColumnId, DetailsColumnWidth, DetailsSelectionBarMode, GridViewMode};
+use crate::settings::{
+    DetailsColumnId, DetailsColumnWidth, DetailsSelectionBarMode, GridViewMode,
+    SelectionInfoDisplayMode,
+};
 use crate::ui_main::{
     GridScrollRenderWitness, grid_scroll_render_witness, grid_touch_scroll_remainder,
 };
@@ -21,8 +24,11 @@ struct Fixture {
     cover: Cover,
     draw_origin_modal: bool,
     draw_grid_context_menu: bool,
+    draw_selection_bar: bool,
+    popup_after_selection_bar: bool,
     discard_once: bool,
     horizontal_handle: Option<egui::Rect>,
+    selection_bar_handle: Option<egui::Rect>,
 }
 impl Fixture {
     fn new(details: bool) -> Self {
@@ -77,8 +83,11 @@ impl Fixture {
             cover: Cover::None,
             draw_origin_modal: false,
             draw_grid_context_menu: false,
+            draw_selection_bar: false,
+            popup_after_selection_bar: false,
             discard_once: false,
             horizontal_handle: None,
+            selection_bar_handle: None,
         };
         fixture.draw(vec![]);
         fixture.draw(vec![]);
@@ -101,6 +110,29 @@ impl Fixture {
         );
         fixture
     }
+    fn new_selection_bar(details: bool) -> Self {
+        let mut fixture = Self::with_settings(details, |settings| {
+            settings.selection_info_display_mode = SelectionInfoDisplayMode::BottomBar;
+            settings.details_selection_bar_mode = DetailsSelectionBarMode::SameAsDetails;
+            settings.details_name_width_auto = false;
+            settings.details_name_width = 800.0;
+            settings.details_column_order = vec![DetailsColumnId::Name, DetailsColumnId::Tags];
+            settings.details_show_tags = true;
+            settings.details_column_widths = vec![DetailsColumnWidth {
+                column: DetailsColumnId::Tags,
+                width: 800.0,
+            }];
+        });
+        fixture.app.selected = None;
+        fixture.draw_selection_bar = true;
+        fixture.draw(vec![]);
+        fixture.draw(vec![]);
+        assert!(
+            fixture.selection_bar_handle.is_some(),
+            "actual selection bar handle"
+        );
+        fixture
+    }
     fn draw(&mut self, events: Vec<egui::Event>) -> GridScrollRenderWitness {
         *self.draw_passes(events, None).last().unwrap()
     }
@@ -114,6 +146,8 @@ impl Fixture {
         let cover = self.cover;
         let draw_origin_modal = self.draw_origin_modal;
         let draw_grid_context_menu = self.draw_grid_context_menu;
+        let draw_selection_bar = self.draw_selection_bar;
+        let popup_after_selection_bar = self.popup_after_selection_bar;
         let discard_once = self.discard_once || second_pass_cover.is_some();
         let app = &mut self.app;
         let mut passes = Vec::new();
@@ -148,6 +182,10 @@ impl Fixture {
                             .then(|| app.capture_grid_context_menu_owner(0));
                     }
                     app.show_vst3_manager = matches!(cover, Cover::Vst);
+                }
+                if draw_selection_bar && popup_after_selection_bar {
+                    assert!(!ctx.any_popup_open());
+                    ctx.root_ui(|ui| app.render_selection_info_bar(ui));
                 }
                 let popup_id = egui::Id::unique("scroll_cover_1380_popup");
                 if matches!(cover, Cover::Popup) {
@@ -226,6 +264,9 @@ impl Fixture {
                         || App::details_column_context_menu_is_open(ctx)
                         || menu_shown_in_frame
                 );
+                if draw_selection_bar && !popup_after_selection_bar {
+                    ctx.root_ui(|ui| app.render_selection_info_bar(ui));
+                }
                 app.process_scroll(ctx);
                 ctx.root_ui(|ui| {
                     let _ = app.render_grid(ui);
@@ -242,11 +283,9 @@ impl Fixture {
                 }
             },
         );
-        self.horizontal_handle = passes
-            .last()
-            .and_then(|frame| frame.horizontal_id)
-            .and_then(|id| self.ctx.read_response(id.with(0_usize)))
-            .and_then(|bar| {
+        let ctx = &self.ctx;
+        let find_handle = |id: egui::Id| {
+            ctx.read_response(id.with(0_usize)).and_then(|bar| {
                 // The solid horizontal handle is the narrower painted rectangle
                 // in the bar lane, distinct from its full-width background.
                 output.shapes.iter().find_map(|shape| {
@@ -262,7 +301,15 @@ impl Fixture {
                         && rect.width() < bar.rect.width() - 1.0)
                         .then_some(rect)
                 })
-            });
+            })
+        };
+        self.horizontal_handle = passes
+            .last()
+            .and_then(|frame| frame.horizontal_id)
+            .and_then(&find_handle);
+        if draw_selection_bar {
+            self.selection_bar_handle = find_handle(self.selection_bar_id());
+        }
         output.drop_without_applying_deltas();
         if let Some(cover) = second_pass_cover {
             assert_eq!(passes.len(), 2, "both cover states must be rendered");
@@ -349,6 +396,31 @@ impl Fixture {
         assert!(outer.interact_rect.contains(point));
         assert!(!frame.inner_rect.contains(point));
         point
+    }
+    fn selection_bar_id(&self) -> egui::Id {
+        self.ctx
+            .data(|data| data.get_temp(egui::Id::unique("selection_info_bottom_bar_scroll_id")))
+            .expect("actual selection bar ScrollArea")
+    }
+    fn selection_bar_state(&self) -> egui::scroll_area::State {
+        egui::scroll_area::State::load(&self.ctx, self.selection_bar_id())
+            .expect("actual selection bar state")
+    }
+    fn selection_bar_track(&self) -> egui::Pos2 {
+        let bar = self
+            .ctx
+            .read_response(self.selection_bar_id().with(0_usize))
+            .expect("actual selection bar scrollbar")
+            .interact_rect;
+        let point = egui::pos2(bar.right() - 12.0, bar.center().y);
+        assert!(bar.contains(point) && point.x > self.selection_bar_handle.unwrap().right() + 8.0);
+        point
+    }
+    fn selection_bar_content(&self) -> egui::Rect {
+        self.ctx
+            .read_response(self.selection_bar_id().with("area"))
+            .expect("actual selection bar background")
+            .interact_rect
     }
     fn mouse_coast(&mut self) -> GridScrollRenderWitness {
         let p = self.point();
@@ -2229,5 +2301,202 @@ fn scroll_cover_1380_horizontal_cover_epochs_remove_old_scroll_states() {
         }
         assert_horizontal_frozen(&f, x);
         current = next;
+    }
+}
+
+fn horizontal_wheel() -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-120.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn assert_selection_bar_frozen(f: &Fixture, x: f32) {
+    let state = f.selection_bar_state();
+    close(state.unclamped_offset().x, x);
+    assert_eq!(state.velocity().x, 0.0);
+}
+
+#[test]
+fn scroll_cover_1380_selection_bar_drag_track_and_wheel() {
+    for details in [false, true] {
+        for cover in [Cover::None, Cover::Popup, Cover::Menu] {
+            for operation in 0..3 {
+                let mut f = Fixture::new_selection_bar(details);
+                let x = f.selection_bar_state().unclamped_offset().x;
+                let content = f.selection_bar_content();
+                let handle = f.selection_bar_handle.unwrap().center();
+                let track = f.selection_bar_track();
+                f.cover = cover;
+                f.draw(vec![]);
+                f.draw(vec![]);
+                match operation {
+                    0 => {
+                        f.mouse_press(handle);
+                        let moved = handle + egui::vec2(60.0, 0.0);
+                        f.mouse_move(moved);
+                        if !matches!(cover, Cover::None) {
+                            assert_selection_bar_frozen(&f, x);
+                        }
+                        f.mouse_release(moved);
+                    }
+                    1 => {
+                        f.mouse_press(track);
+                        if !matches!(cover, Cover::None) {
+                            assert_selection_bar_frozen(&f, x);
+                        }
+                        f.mouse_release(track);
+                    }
+                    _ => {
+                        f.draw(vec![
+                            egui::Event::PointerMoved(content.center()),
+                            horizontal_wheel(),
+                        ]);
+                    }
+                }
+                if matches!(cover, Cover::None) {
+                    assert!(
+                        f.selection_bar_state().unclamped_offset().x > x + 1.0,
+                        "uncovered selection bar operation={operation}, details={details}"
+                    );
+                } else {
+                    assert_selection_bar_frozen(&f, x);
+                    f.draw(vec![]);
+                    assert_selection_bar_frozen(&f, x);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_selection_bar_column_menu_closing_click() {
+    for details in [false, true] {
+        let mut f = Fixture::new_selection_bar(details);
+        let content = f.selection_bar_content();
+        let header = egui::pos2(content.left() + 30.0, content.top() + 10.0);
+        let track = f.selection_bar_track();
+        let x = f.selection_bar_state().unclamped_offset().x;
+        let mut events = vec![egui::Event::PointerMoved(header)];
+        for pressed in [true, false] {
+            events.push(egui::Event::PointerButton {
+                pos: header,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        f.draw(events);
+        assert!(App::details_column_context_menu_is_open(&f.ctx));
+        f.draw(vec![]);
+        assert!(App::details_column_context_menu_is_open(&f.ctx));
+        let popup_id = egui::Popup::current_open_id_for(&f.ctx, f.ctx.viewport_id()).unwrap();
+        let popup = f.ctx.read_response(popup_id).expect("actual column menu");
+        assert!(
+            !popup.rect.contains(track),
+            "track must be outside the column menu"
+        );
+
+        f.draw(vec![
+            egui::Event::PointerMoved(track),
+            button(track, true),
+            button(track, false),
+        ]);
+        assert!(!App::details_column_context_menu_is_open(&f.ctx));
+        assert_selection_bar_frozen(&f, x);
+        f.draw(vec![]);
+        assert_selection_bar_frozen(&f, x);
+
+        f.mouse_press(track);
+        assert!(f.selection_bar_state().unclamped_offset().x > x + 1.0);
+        f.mouse_release(track);
+    }
+}
+
+#[test]
+fn scroll_cover_1380_selection_bar_popup_drawn_later_blocks_wheel() {
+    for details in [false, true] {
+        for cover in [Cover::None, Cover::Popup] {
+            let mut f = Fixture::new_selection_bar(details);
+            let point = f.selection_bar_content().center();
+            let x = f.selection_bar_state().unclamped_offset().x;
+            f.popup_after_selection_bar = true;
+            f.cover = cover;
+            f.draw(vec![]);
+            assert_eq!(
+                egui::Popup::is_any_open(&f.ctx),
+                matches!(cover, Cover::Popup)
+            );
+            f.draw(vec![egui::Event::PointerMoved(point), horizontal_wheel()]);
+            if matches!(cover, Cover::Popup) {
+                assert_selection_bar_frozen(&f, x);
+                f.draw(vec![]);
+                assert_selection_bar_frozen(&f, x);
+            } else {
+                assert!(f.selection_bar_state().unclamped_offset().x > x + 1.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_selection_bar_coast_stops_when_cover_appears() {
+    for details in [false, true] {
+        for cover in [Cover::None, Cover::Popup, Cover::Menu] {
+            let mut f = Fixture::new_selection_bar(details);
+            let content = f.selection_bar_content();
+            // Leave the selection row empty to exercise the native background drag.
+            let point = egui::pos2(content.center().x, content.bottom() - 12.0);
+            f.mouse_press(point);
+            let moved = point - egui::vec2(60.0, 0.0);
+            f.mouse_move(moved);
+            assert_eq!(f.ctx.dragged_id(), Some(f.selection_bar_id().with("area")));
+            f.mouse_release(moved);
+            let released = f.selection_bar_state();
+            assert!(released.velocity().x > 1.0);
+            f.draw(vec![]);
+            let coasting = f.selection_bar_state();
+            let x = coasting.unclamped_offset().x;
+            assert!(coasting.velocity().x > 1.0 && x > released.unclamped_offset().x);
+
+            f.cover = cover;
+            for _ in 0..4 {
+                f.draw(vec![]);
+                if !matches!(cover, Cover::None) {
+                    assert_selection_bar_frozen(&f, x);
+                }
+            }
+            if matches!(cover, Cover::None) {
+                assert!(f.selection_bar_state().unclamped_offset().x > x + 1.0);
+            } else {
+                f.cover = Cover::None;
+                f.draw(vec![]);
+                assert_selection_bar_frozen(&f, x);
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_selection_bar_cover_preserves_offset_and_id() {
+    for details in [false, true] {
+        let mut f = Fixture::new_selection_bar(details);
+        let point = f.selection_bar_handle.unwrap().center();
+        f.mouse_press(point);
+        let moved = point + egui::vec2(60.0, 0.0);
+        f.mouse_move(moved);
+        f.mouse_release(moved);
+        let x = f.selection_bar_state().unclamped_offset().x;
+        assert!(x > 1.0);
+        let id = f.selection_bar_id();
+        for cover in [Cover::Popup, Cover::None, Cover::Menu, Cover::None] {
+            f.cover = cover;
+            f.draw(vec![]);
+            assert_eq!(f.selection_bar_id(), id);
+            assert_selection_bar_frozen(&f, x);
+        }
     }
 }

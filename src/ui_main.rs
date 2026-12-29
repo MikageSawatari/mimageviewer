@@ -26600,6 +26600,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             return;
         }
 
+        let covered = self.grid_scroll_covered(ctx);
         let column_set = selection_info_bottom_bar_column_set(&self.settings);
         let selected_idx = self.selected.filter(|&idx| self.items.get(idx).is_some());
         let available_before = root_ui.available_rect_before_wrap();
@@ -26670,7 +26671,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
                 let previous_scroll_style = ui.spacing().scroll;
                 ui.spacing_mut().scroll = scroll_style;
-                let output = configured_details_horizontal_scroll_area(horizontal_policy, false)
+                if covered {
+                    let kinetic = &mut ui.spacing_mut().scroll.kinetic;
+                    kinetic.decay_time = 0.0;
+                    kinetic.rubber_band = false;
+                }
+                let output = configured_details_horizontal_scroll_area(horizontal_policy, covered)
                     .id_salt("selection_info_bottom_bar_horizontal")
                     .show(ui, |ui| {
                         let old_spacing_y = ui.spacing().item_spacing.y;
@@ -26693,6 +26699,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         ui.spacing_mut().item_spacing.y = old_spacing_y;
                     });
                 ui.spacing_mut().scroll = previous_scroll_style;
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("selection_info_bottom_bar_scroll_id"),
+                        output.id,
+                    );
+                });
                 log_details_layout_debug(
                     ctx,
                     DetailsLayoutDebugSample {
