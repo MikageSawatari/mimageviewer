@@ -2028,6 +2028,116 @@ fn page_jump_1312_arrow_binding_suppresses_fixed_navigation() {
     .drop_without_applying_deltas();
 }
 
+/// One F16 press through the real key handler. Admission-only capture stops before effects.
+struct PeerPress {
+    consumed: bool,
+    jumped: bool,
+    effects: Vec<String>,
+}
+
+fn press_peer_keys(app: &mut App, keys: &[KeyAction]) -> PeerPress {
+    let ctx = egui::Context::default();
+    install_fs_navigator_input_tracking(&ctx);
+    crate::key_input::install_operation_input_plugin(&ctx);
+    let ini: String = keys
+        .iter()
+        .map(|k| format!("[{}]\n{} = F16\n", k.context().ini_name(), k.ini_name()))
+        .collect();
+    app.keymap = crate::keymap::Keymap::from_ini_str(&ini);
+    let (mut consumed, mut jumped) = (false, false);
+    let (_, effects) = root_key_effect_probe::capture_admissions(|| {
+        crate::test_ui::run_1212_pass(&ctx, raw(vec![key(false)]), |ctx| {
+            jumped = app.handle_fs_key_input(ctx, 1, false).jump_to.is_some();
+            consumed = !ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::F16,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+            });
+        })
+        .drop_without_applying_deltas();
+    });
+    PeerPress {
+        consumed,
+        jumped,
+        effects,
+    }
+}
+
+/// Every existing key of `scopes` keeps a press it shares with each of `new`.
+/// Building an App costs about 50 times one press, so the rows share one App. Two checks keep
+/// state left by an earlier row from hiding a failure: a key the shared App rejects must also be
+/// rejected by a fresh App, and each new key must still be admitted alone after every row.
+/// Returns the accepted keys.
+pub(super) fn assert_peers_keep_shared_press(
+    scopes: &[crate::keymap::KeyContext],
+    excluded: &[KeyAction],
+    new: &[KeyAction],
+    fresh: impl Fn(&egui::Context, KeyAction) -> crate::app::AppTestEnvForTest,
+    after_press: impl Fn(&App),
+) -> std::collections::BTreeSet<&'static str> {
+    let shared_ctx = egui::Context::default();
+    // The App owns the process-wide test locks: drop it before building a fresh one.
+    let mut shared = Some(fresh(&shared_ctx, new[0]));
+    let mut accepted = std::collections::BTreeSet::new();
+    let mut rejected = Vec::new();
+    for old in root_key_effect_probe::press_peers(scopes, excluded) {
+        let app = shared.as_mut().unwrap();
+        let admitted = format!("admit:{old:?}");
+        let baseline = press_peer_keys(app, &[old]);
+        if !baseline.consumed {
+            rejected.push(old);
+            continue;
+        }
+        accepted.insert(old.ini_name());
+        assert!(
+            baseline.effects.contains(&admitted),
+            "missing admission trap for {old:?}: {:?}",
+            baseline.effects
+        );
+        after_press(app);
+        for added in new {
+            let new_admitted = format!("admit:{added:?}");
+            let both = press_peer_keys(app, &[old, *added]);
+            assert!(both.consumed, "lost peer {old:?} with {added:?}");
+            assert!(!both.jumped, "{added:?} moved the page with {old:?}");
+            assert!(
+                both.effects.contains(&admitted),
+                "{added:?} hid {old:?}: {:?}",
+                both.effects
+            );
+            assert!(
+                !both.effects.contains(&new_admitted),
+                "{added:?} stole {old:?}: {:?}",
+                both.effects
+            );
+            let alone = press_peer_keys(app, &[*added]);
+            assert!(
+                alone.consumed && alone.effects.contains(&new_admitted),
+                "state left by {old:?} blocks {added:?}: {:?}",
+                alone.effects
+            );
+            after_press(app);
+        }
+    }
+    drop(shared.take());
+    for old in rejected {
+        let ctx = egui::Context::default();
+        let mut app = fresh(&ctx, old);
+        assert!(
+            !press_peer_keys(&mut app, &[old]).consumed,
+            "state left by an earlier row hid {old:?}"
+        );
+    }
+    accepted
+}
+
 crate::test_parts::in_parts!(page_jump_all_image_peers => page_jump_peer_part [small_back small_forward medium_back medium_forward large_back large_forward]);
 fn page_jump_peer_part(part: usize, _: usize) {
     let _serial = crate::key_input::lock_test_input();
@@ -2037,66 +2147,13 @@ fn page_jump_peer_part(part: usize, _: usize) {
         .filter(|a| a.page_jump().is_some())
         .collect();
     assert_eq!(new.len(), 6);
-    let jump = new[part];
-    let mut accepted = std::collections::BTreeSet::new();
-    for old in root_key_effect_probe::press_peers(FS_IMAGE_ACTIVE_SCOPES, &new) {
-        let mut baseline = false;
-        for overlap in [false, true] {
-            if overlap && !baseline {
-                break;
-            }
-            let ctx = egui::Context::default();
-            let mut app = ready(&ctx, old);
-            if overlap {
-                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
-                    "[{}]\n{} = F16\n[FsImage]\n{} = F16\n",
-                    old.context().ini_name(),
-                    old.ini_name(),
-                    jump.ini_name()
-                ));
-            }
-            let mut consumed = false;
-            let (_, effects) = root_key_effect_probe::capture_admissions(|| {
-                crate::test_ui::run_1212_pass(&ctx, raw(vec![key(false)]), |ctx| {
-                    let action = app.handle_fs_key_input(ctx, 1, false);
-                    if overlap {
-                        assert!(action.jump_to.is_none());
-                    }
-                    consumed = !ctx.input(|i| {
-                        i.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::Key {
-                                    key: egui::Key::F16,
-                                    pressed: true,
-                                    ..
-                                }
-                            )
-                        })
-                    });
-                })
-                .drop_without_applying_deltas();
-            });
-            if !overlap {
-                baseline = consumed;
-                if consumed {
-                    accepted.insert(old.ini_name());
-                }
-            }
-            if baseline {
-                assert!(consumed);
-                assert!(
-                    effects.contains(&format!("admit:{old:?}")),
-                    "{old:?}: {effects:?}"
-                );
-                assert!(
-                    !effects.iter().any(|e| e.starts_with("admit:FsPageJump")),
-                    "{jump:?} stole {old:?}: {effects:?}"
-                );
-            }
-        }
-    }
-    assert!(!accepted.is_empty());
+    let accepted = assert_peers_keep_shared_press(
+        FS_IMAGE_ACTIVE_SCOPES,
+        &new,
+        &new[part..=part],
+        ready,
+        |_| {},
+    );
     for required in [KeyAction::FsJumpFirst, KeyAction::FsJumpLast] {
         assert!(accepted.contains(required.ini_name()));
     }
