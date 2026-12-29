@@ -100,17 +100,30 @@ pub(crate) struct InventoryChanges(Arc<Mutex<State>>);
 
 impl InventoryChanges {
     pub(crate) fn list_state(&self, key: &str) -> ListState {
-        self.0
-            .lock()
-            .unwrap()
-            .lists
-            .get(key)
-            .copied()
-            .unwrap_or_default()
+        self.list_state_and_full(Some(key), std::iter::empty()).0
+    }
+
+    /// Read the owning list, independent inner lists and the pending Full
+    /// together. A consumer must not publish counts superseded by Full.
+    pub(crate) fn list_state_and_full<'a>(
+        &self,
+        owner: Option<&str>,
+        mut inner: impl Iterator<Item = &'a str>,
+    ) -> (ListState, bool) {
+        let shared = self.0.lock().unwrap();
+        let mut state = owner
+            .and_then(|key| shared.lists.get(key).copied())
+            .unwrap_or_default();
+        if state == ListState::Ready
+            && inner.any(|key| shared.lists.get(key) == Some(&ListState::Building))
+        {
+            state = ListState::Building;
+        }
+        (state, matches!(shared.changes, Changes::Full))
     }
 
     pub(crate) fn set_list_state(&self, key: &str, state: ListState) {
-        {
+        let wake = {
             let mut shared = self.0.lock().unwrap();
             match state {
                 ListState::Missing => {
@@ -120,9 +133,16 @@ impl InventoryChanges {
                     shared.lists.insert(key.to_owned(), state);
                 }
             }
-        }
-        if state == ListState::Ready {
-            self.full_review();
+            if state == ListState::Ready {
+                let was_empty = shared.changes.is_empty();
+                shared.changes = Changes::Full;
+                was_empty.then(|| shared.wake.clone()).flatten()
+            } else {
+                None
+            }
+        };
+        if let Some(wake) = wake {
+            wake();
         }
     }
 
@@ -201,13 +221,16 @@ fn ready_is_visible_before_full_wakes_consumer() {
     let reader = inbox.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     inbox.set_waker(Some(Arc::new(move || {
-        tx.send((reader.list_state("q:/fiction"), reader.take().0))
-            .unwrap();
+        let snapshot = reader.list_state_and_full(Some("q:/fiction"), std::iter::empty());
+        tx.send((snapshot, reader.take().0)).unwrap();
     })));
     inbox.set_list_state("q:/fiction", ListState::Building);
     assert!(rx.try_recv().is_err());
     inbox.set_list_state("q:/fiction", ListState::Ready);
-    assert_eq!(rx.try_recv().unwrap(), (ListState::Ready, Changes::Full));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        ((ListState::Ready, true), Changes::Full)
+    );
     inbox.set_waker(None);
 }
 

@@ -11,6 +11,7 @@ pub(crate) struct Row {
     pub folder_id: i64,
     pub rowid: i64,
     pub key: String,
+    pub real_folder: Option<String>,
     pub real_name: Option<String>,
     pub sig_mtime: i64,
     pub sig_size: i64,
@@ -19,10 +20,19 @@ pub(crate) struct Row {
 }
 
 impl Row {
+    /// The normalized parent is for inventory comparisons only.
     pub fn folder(&self) -> &Path {
         Path::new(&self.key)
             .parent()
             .expect("inventory file has a parent")
+    }
+    pub fn source_path(&self) -> PathBuf {
+        match (&self.real_folder, &self.real_name) {
+            // The DB strips trailing separators, including drive roots (C:).
+            // Reinsert the separator explicitly, never create a drive-relative path.
+            (Some(folder), Some(name)) => PathBuf::from(format!("{folder}/{name}")),
+            _ => PathBuf::from(&self.key),
+        }
     }
     pub fn name(&self) -> &str {
         self.key.rsplit_once('/').expect("inventory key").1
@@ -40,7 +50,7 @@ pub(crate) struct Reader {
     path: PathBuf,
 }
 
-const SELECT: &str = "SELECT l.folder_id,l.rowid,f.path || '/' || l.name,l.real_name,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size FROM list_files l";
+const SELECT: &str = "SELECT l.folder_id,l.rowid,f.path || '/' || l.name,f.real_path,l.real_name,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size FROM list_files l";
 const JOIN: &str = " JOIN folders f ON f.id=l.folder_id";
 
 fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -48,11 +58,12 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         folder_id: row.get(0)?,
         rowid: row.get(1)?,
         key: row.get(2)?,
-        real_name: row.get(3)?,
-        sig_mtime: row.get(4)?,
-        sig_size: row.get(5)?,
-        body_mtime_ms: row.get(6)?,
-        body_size: row.get(7)?,
+        real_folder: row.get(3)?,
+        real_name: row.get(4)?,
+        sig_mtime: row.get(5)?,
+        sig_size: row.get(6)?,
+        body_mtime_ms: row.get(7)?,
+        body_size: row.get(8)?,
     })
 }
 
@@ -202,6 +213,27 @@ mod tests {
             body_mtime_ms: Some(7000),
             body_size: Some(8),
         }
+    }
+
+    #[test]
+    fn source_path_preserves_real_drive_root_and_falls_back_for_unknown_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = FileListDb::open_at(&dir.path().join("file_list.db")).unwrap();
+        let image = ListFile {
+            path: "q:/photo.jpg".into(),
+            real_path: Some("Q:/Photo.jpg".into()),
+            ..image()
+        };
+        db.upsert_file(&image).unwrap();
+        let reader = Reader::new(dir.path());
+        let mut row = reader.by_key(&image.path).unwrap().unwrap();
+        assert_eq!(row.real_folder.as_deref(), Some("Q:"));
+        assert_eq!(row.source_path(), PathBuf::from("Q:/Photo.jpg"));
+        row.real_name = None;
+        assert_eq!(row.source_path(), PathBuf::from(&image.path));
+        row.real_name = Some("Photo.jpg".into());
+        row.real_folder = None;
+        assert_eq!(row.source_path(), PathBuf::from(&image.path));
     }
 
     #[test]

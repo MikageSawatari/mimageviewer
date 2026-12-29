@@ -49,12 +49,23 @@ impl Router {
     }
 
     pub(crate) fn list_state(&self, path: &Path) -> ListState {
+        self.list_state_and_full(path).0
+    }
+
+    pub(crate) fn list_state_and_full(&self, path: &Path) -> (ListState, bool) {
         let key = root_key(path);
         let routes = self.0.lock().unwrap();
-        routes
+        let owner = routes
             .iter()
             .find_map(|r| r.list_place(&key))
-            .map_or(ListState::Missing, |p| self.1.list_state(&p.root))
+            .map(|p| p.root.as_str());
+        let inner = routes
+            .iter()
+            .filter(|r| !r.cancel.load(std::sync::atomic::Ordering::SeqCst))
+            .flat_map(|r| r.list_places.iter())
+            .filter(|p| contains(&key, &p.root))
+            .map(|p| p.root.as_str());
+        self.1.list_state_and_full(owner, inner)
     }
 
     /// B2b requests a single observation of an existing row from its writer.
@@ -1440,6 +1451,54 @@ mod tests {
         assert_eq!(router.list_state(path), ListState::Missing);
         router.1.set_list_state(&outer.root, ListState::Missing);
         assert_eq!(router.1.list_state(&outer.root), ListState::Missing);
+    }
+    #[test]
+    fn idle_list_state_includes_building_inner_places_but_ignores_missing_and_stopped() {
+        let router = Router::default();
+        let (commands, _rx) = crossbeam_channel::unbounded();
+        let outer = Place {
+            path: "Q:/fiction".into(),
+            root: "q:/fiction".into(),
+            excluded_roots: vec!["q:/fiction/link".into()],
+        };
+        let inner = Place {
+            path: "Q:/fiction/link".into(),
+            root: "q:/fiction/link".into(),
+            excluded_roots: vec![],
+        };
+        let neighbor = Place {
+            path: "Q:/fiction-other".into(),
+            root: "q:/fiction-other".into(),
+            excluded_roots: vec![],
+        };
+        let controls: Vec<_> = [&outer, &inner, &neighbor]
+            .into_iter()
+            .map(|place| {
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                router.0.lock().unwrap().push(Route {
+                    place: place.clone(),
+                    list_places: vec![place.clone()].into(),
+                    cancel: cancel.clone(),
+                    commands: commands.clone(),
+                    notifier: None,
+                    registrations: vec![],
+                });
+                cancel
+            })
+            .collect();
+        let inbox = router.inventory_changes();
+        inbox.set_list_state(&inner.root, ListState::Building);
+        assert_eq!(router.list_state(&outer.path), ListState::Missing);
+        inbox.set_list_state(&outer.root, ListState::Ready);
+        inbox.set_list_state(&neighbor.root, ListState::Building);
+        assert_eq!(router.list_state(&outer.path), ListState::Building);
+        inbox.set_list_state(&inner.root, ListState::Ready);
+        assert_eq!(router.list_state(&outer.path), ListState::Ready);
+        inbox.set_list_state(&inner.root, ListState::Missing);
+        assert_eq!(router.list_state(&outer.path), ListState::Ready);
+        inbox.set_list_state(&inner.root, ListState::Building);
+        controls[1].store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(router.list_state(&outer.path), ListState::Ready);
     }
     #[test]
     fn place_initial_and_walk_events_do_not_reach_an_independent_inner_place() {

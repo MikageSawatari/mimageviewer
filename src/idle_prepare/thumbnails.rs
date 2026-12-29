@@ -181,11 +181,11 @@ struct Missing {
     retry_at: Option<Instant>,
 }
 
-pub(crate) type ReadListState = Arc<dyn Fn(&Path) -> ListState + Send + Sync>;
+pub(crate) type ReadListState = Arc<dyn Fn(&Path) -> (ListState, bool) + Send + Sync>;
 pub(crate) type RequestRecheck = Arc<dyn Fn(PathBuf) -> bool + Send + Sync>;
 
 #[cfg(test)]
-type DecodeHook = Box<dyn FnMut(&Path) + Send>;
+type PathHook = Box<dyn FnMut(&Path) + Send>;
 #[cfg(test)]
 type SaveHook =
     Box<dyn FnMut(&Path, &crate::catalog::CatalogDb) -> Result<(), CacheThumbnailError> + Send>;
@@ -216,7 +216,9 @@ pub(crate) struct ThumbnailWork {
     counts_dirty: bool,
     stopping: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
-    decode_hook: Option<DecodeHook>,
+    decode_hook: Option<PathHook>,
+    #[cfg(test)]
+    metadata_hook: Option<PathHook>,
     #[cfg(test)]
     save_hook: Option<SaveHook>,
     #[cfg(test)]
@@ -265,6 +267,8 @@ impl ThumbnailWork {
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
             decode_hook: None,
+            #[cfg(test)]
+            metadata_hook: None,
             #[cfg(test)]
             save_hook: None,
             #[cfg(test)]
@@ -330,16 +334,22 @@ impl ThumbnailWork {
         Ok(())
     }
 
-    fn favorite_list_state(&self, id: Uuid) -> ListState {
+    fn favorite_list_state(&self, id: Uuid) -> (ListState, bool) {
         self.settings
             .targets
             .iter()
             .find(|t| t.id == id)
-            .map_or(ListState::Missing, |t| (self.list_state)(&t.root))
+            .map_or((ListState::Missing, false), |t| (self.list_state)(&t.root))
     }
 
     fn publish_counts(&self, db: &IdlePrepareDb, id: Uuid, count: Counts) -> Result<(), Failure> {
-        match self.favorite_list_state(id) {
+        let (state, full_pending) = self.favorite_list_state(id);
+        // The next find_step consumes Full and restarts the traversal. Keep
+        // the previous snapshot until then, even if the list is Building.
+        if full_pending {
+            return Ok(());
+        }
+        match state {
             ListState::Ready => {
                 db.save_counts(id, Kind::Thumbnail, count)?;
                 self.progress.lock().unwrap().counts.insert(id, count);
@@ -405,7 +415,8 @@ impl ThumbnailWork {
     /// No source-path stat/read/casing restoration in a review. An old catalog
     /// is opened read-only and only signatures (not image blobs) are selected.
     fn catalog_stamps(&mut self, rows: &[Row]) -> CatalogRead {
-        let folder = rows[0].folder();
+        let source = rows[0].source_path();
+        let folder = source.parent().expect("inventory file has a parent");
         if self.catalog_failed(folder) {
             return CatalogRead::Bad;
         }
@@ -419,12 +430,10 @@ impl ThumbnailWork {
         {
             self.catalog_opens += 1;
         }
-        let result = work
-            .open_existing(rows[0].folder())
-            .and_then(|db| match db {
-                Some(db) => db.thumbnail_stamps(&names, all_names),
-                None => Ok(HashMap::new()),
-            });
+        let result = work.open_existing(folder).and_then(|db| match db {
+            Some(db) => db.thumbnail_stamps(&names, all_names),
+            None => Ok(HashMap::new()),
+        });
         match result {
             Ok(stamps) => CatalogRead::Ready(Stamps::new(stamps, all_names)),
             Err(_) if !work.is_admitted() => CatalogRead::Cancelled,
@@ -440,6 +449,9 @@ impl ThumbnailWork {
         mut plan: CountPlan,
         db: &IdlePrepareDb,
     ) -> Result<Search<Candidate>, Failure> {
+        if plan.cursor == 0 && plan.pending.is_empty() && !plan.end {
+            self.review_at = self.conditions.wall_ms();
+        }
         let oldest = self.review_cutoff();
         if let Some(&folder) = plan.pending.front() {
             let reader = self.reader.clone();
@@ -455,21 +467,19 @@ impl ThumbnailWork {
                     if self.catalog_failed(row.folder()) {
                         catalog = Some(CountCatalog::Bad);
                     } else {
+                        let source = row.source_path();
+                        let folder = source.parent().expect("inventory file has a parent");
                         #[cfg(test)]
                         {
                             self.catalog_opens += 1;
                         }
-                        let opened =
-                            work.open_existing(row.folder())
-                                .and_then(|opened| match opened {
-                                    None => Ok(CountCatalog::Missing),
-                                    Some(db) if unknown => {
-                                        db.thumbnail_stamps(&[], true).map(|stamps| {
-                                            CountCatalog::Folded(Stamps::new(stamps, true))
-                                        })
-                                    }
-                                    Some(db) => Ok(CountCatalog::Exact(db)),
-                                });
+                        let opened = work.open_existing(folder).and_then(|opened| match opened {
+                            None => Ok(CountCatalog::Missing),
+                            Some(db) if unknown => db
+                                .thumbnail_stamps(&[], true)
+                                .map(|stamps| CountCatalog::Folded(Stamps::new(stamps, true))),
+                            Some(db) => Ok(CountCatalog::Exact(db)),
+                        });
                         match opened {
                             Ok(opened) => catalog = Some(opened),
                             Err(_) if !work.is_admitted() => return Ok(false),
@@ -840,8 +850,9 @@ impl ThumbnailWork {
         }
     }
 
-    fn record_completed(&mut self, id: Uuid, created: bool, elapsed: Duration) {
-        let ready = self.favorite_list_state(id) == ListState::Ready;
+    fn record_completed(&mut self, id: Uuid, source: Source, created: bool, elapsed: Duration) {
+        let can_increment =
+            source == Source::Review && self.favorite_list_state(id) == (ListState::Ready, false);
         let mut progress = self.progress.lock().unwrap();
         if created {
             self.recent.push_back(elapsed);
@@ -856,7 +867,7 @@ impl ThumbnailWork {
                     / self.recent.len() as f64,
             );
         }
-        if ready && let Some(count) = progress.counts.get_mut(&id) {
+        if can_increment && let Some(count) = progress.counts.get_mut(&id) {
             // Counts are the last review's target snapshot; changes during a
             // review cannot make the displayed completed exceed that snapshot.
             count.completed = (count.completed + 1).min(count.target);
@@ -911,7 +922,6 @@ impl ThumbnailWork {
         if !work.is_admitted() {
             return Ok(CreateOutcome::Cancelled);
         }
-        let path = PathBuf::from(&candidate.row.key);
         let io = self.io.clone();
         let _permit = io.acquire(IoPriority::Low);
         if self.stopping.load(Ordering::Acquire) || !work.is_admitted() {
@@ -920,6 +930,17 @@ impl ThumbnailWork {
         #[cfg(test)]
         {
             self.source_reads += 1;
+        }
+        let recorded = candidate.row.source_path();
+        let path = ExistingPathCasingCache::default()
+            .restore(&recorded)
+            .unwrap_or(recorded);
+        #[cfg(test)]
+        {
+            self.source_reads += 1;
+            if let Some(hook) = &mut self.metadata_hook {
+                hook(&path);
+            }
         }
         let metadata = Self::metadata_stamp(&path);
         if self.stopping.load(Ordering::Acquire) || !work.is_admitted() {
@@ -967,54 +988,41 @@ impl ThumbnailWork {
                 return Ok(CreateOutcome::Cancelled);
             }
         };
-        if candidate.row.body_stamp() != Some((stamp.body_mtime_ms, stamp.body_size)) {
+        let name = path.file_name().and_then(|name| name.to_str());
+        if candidate.row.body_stamp() != Some((stamp.body_mtime_ms, stamp.body_size))
+            || candidate.row.real_name.as_deref() != name
+        {
             (self.request_recheck)(path.clone());
         }
-        let result = work
-            .open_existing(candidate.row.folder())
-            .and_then(|db| match db {
-                None => Ok(HashMap::new()),
-                Some(db) => db.thumbnail_stamps(
-                    &[candidate
-                        .row
-                        .real_name
-                        .as_deref()
-                        .unwrap_or(candidate.row.name())],
-                    candidate.row.real_name.is_none(),
-                ),
-            });
+        let Some(folder) = path.parent() else {
+            return Ok(CreateOutcome::Cancelled);
+        };
+        let result = work.open_existing(folder).and_then(|db| match (db, name) {
+            (Some(db), Some(name)) => db.thumbnail_stamp(name),
+            _ => Ok(None),
+        });
         if !work.is_admitted() {
             return Ok(CreateOutcome::Cancelled);
         }
-        let stamps = match result {
-            Ok(stamps) => Stamps::new(stamps, candidate.row.real_name.is_none()),
+        let cached = match result {
+            Ok(stamp) => stamp,
             Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
             Err(e) => {
-                self.bad_catalog(candidate.row.folder(), &e);
+                self.bad_catalog(folder, &e);
                 return Ok(CreateOutcome::Cancelled);
             }
         };
-        if stamps.matches_signature(&candidate.row, mtime, stamp.body_size) {
+        if cached == Some((mtime, stamp.body_size)) {
             return Ok(CreateOutcome::AlreadyExists);
         }
         if db.is_skipped(Kind::Thumbnail, &stamp)? {
             return Ok(CreateOutcome::Cancelled);
         }
-        #[cfg(test)]
-        {
-            self.source_reads += 1;
-        }
-        let actual = ExistingPathCasingCache::default()
-            .restore(&path)
-            .unwrap_or(path.clone());
-        let Some(folder) = actual.parent() else {
-            return Ok(CreateOutcome::Cancelled);
-        };
         let catalog = match work.open(folder) {
             Ok(catalog) => catalog,
             Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
             Err(error) if crate::file_list_db::sqlite_corrupt(&error) => {
-                self.bad_catalog(candidate.row.folder(), &error);
+                self.bad_catalog(folder, &error);
                 return Ok(CreateOutcome::Cancelled);
             }
             Err(error) => return Err(error.into()),
@@ -1031,19 +1039,19 @@ impl ThumbnailWork {
                 }
                 #[cfg(test)]
                 if let Some(hook) = &mut self.decode_hook {
-                    hook(&actual);
+                    hook(&path);
                 }
-                decode_cache_thumbnail(&actual, current.thumb_px, &self.raw)
+                decode_cache_thumbnail(&path, current.thumb_px, &self.raw)
             }))
             .ok()
             .flatten()
             .ok_or(CacheThumbnailError::Unreadable)?;
             #[cfg(test)]
             if let Some(hook) = &mut self.save_hook {
-                hook(&actual, &catalog)?;
+                hook(&path, &catalog)?;
             }
             save_cache_thumbnail(
-                &actual,
+                &path,
                 decoded,
                 &catalog,
                 mtime,
@@ -1065,7 +1073,7 @@ impl ThumbnailWork {
             Err(CacheThumbnailError::Save(error))
                 if crate::file_list_db::sqlite_corrupt(&error) =>
             {
-                self.bad_catalog(candidate.row.folder(), &error);
+                self.bad_catalog(folder, &error);
                 Ok(CreateOutcome::Cancelled)
             }
             Err(CacheThumbnailError::Save(error)) => Err(error.into()),
@@ -1092,7 +1100,7 @@ impl Work for ThumbnailWork {
         db.ensure_counts_scope(Kind::Thumbnail, &self.settings.counts_signature())?;
         let mut counts = BTreeMap::new();
         for target in &self.settings.targets {
-            if (self.list_state)(&target.root) == ListState::Building {
+            if (self.list_state)(&target.root).0 == ListState::Building {
                 db.clear_counts(target.id, Kind::Thumbnail)?;
             } else if let Some(count) = db.counts(target.id, Kind::Thumbnail)? {
                 counts.insert(target.id, count);
@@ -1191,6 +1199,7 @@ impl Work for ThumbnailWork {
             }
             self.record_completed(
                 candidate.favorite,
+                candidate.source,
                 matches!(result, CreateOutcome::Created),
                 started.elapsed(),
             );

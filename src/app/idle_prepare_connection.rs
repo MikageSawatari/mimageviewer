@@ -170,7 +170,7 @@ impl App {
             settings.clone(),
             inventory.clone(),
             Arc::new(move |p| router.request_body_recheck(p)),
-            Arc::new(move |p| list_router.list_state(p)),
+            Arc::new(move |p| list_router.list_state_and_full(p)),
             Box::new(SystemConditions::new(self.activity_gate.clone())),
             manager.io_sem(),
             self.raw_develop_executor.clone(),

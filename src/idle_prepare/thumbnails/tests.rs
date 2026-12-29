@@ -10,7 +10,7 @@ use crate::settings::FavoriteEntry;
 const NOW: i64 = 1_800_000_000;
 const KIND: Kind = Kind::Thumbnail;
 
-struct FakeConditions;
+struct FakeConditions(i64);
 impl Conditions for FakeConditions {
     fn last_input_elapsed(&self) -> Option<Duration> {
         None
@@ -22,7 +22,7 @@ impl Conditions for FakeConditions {
         Ok(u64::MAX)
     }
     fn wall_ms(&self) -> i64 {
-        NOW * 1000
+        self.0 * 1000
     }
 }
 
@@ -45,14 +45,19 @@ fn make_work(
         ..Settings::default()
     };
     let snapshot = SettingsSnapshot::from_settings(&settings, &data.join("books"));
+    let changes = inventory.clone();
     ThumbnailWork::new(
         data.to_owned(),
         data.join("cache"),
         SharedSettings::new(snapshot),
         inventory,
         request,
-        Arc::new(|_| ListState::Ready),
-        Box::new(FakeConditions),
+        Arc::new(move |path| {
+            let (_, full_pending) =
+                changes.list_state_and_full(Some(&root_key(path)), std::iter::empty());
+            (ListState::Ready, full_pending)
+        }),
+        Box::new(FakeConditions(NOW)),
         Arc::new(GlobalIoSemaphore::new(1)),
         Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
     )
@@ -238,7 +243,8 @@ fn incomplete_inventory_counts_are_not_published_and_ready_recounts() {
         .replace(SettingsSnapshot::from_settings(&settings, &f.root));
     let inventory = f.work.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state = Arc::new(move |path| state.list_state(&root_key(path)));
+    f.work.list_state =
+        Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
     inventory.set_list_state(&root_key(&other), ListState::Ready);
     for root in [&f.root, &other] {
@@ -276,7 +282,8 @@ fn unclassified_inventory_and_ready_notification_preserve_saved_counts() {
     let mut f = Fixture::new();
     let inventory = f.work.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state = Arc::new(move |path| state.list_state(&root_key(path)));
+    f.work.list_state =
+        Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     f.reset();
     let old = Counts {
         target: 99,
@@ -302,7 +309,8 @@ fn idle_build_creates_available_image_without_publishing_incomplete_count() {
     f.image("fiction.png", true);
     let inventory = f.work.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state = Arc::new(move |path| state.list_state(&root_key(path)));
+    f.work.list_state =
+        Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
     f.reset();
     let candidate = f.candidate();
@@ -325,23 +333,107 @@ fn idle_build_creates_available_image_without_publishing_incomplete_count() {
 fn idle_ready_during_count_publication_leaves_full_review_pending() {
     let mut f = Fixture::new();
     let inventory = f.work.inventory.clone();
+    inventory.set_list_state(&root_key(&f.root), ListState::Building);
+    f.put(&f.root.join("old.png"), NOW, 23, true);
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    save_stamp(&catalog, "old.png", NOW, 23, b"fixture");
+    drop(catalog);
+    f.reset();
+    // Read the final folder page and the final folder before the writer
+    // commits the additional row.
+    assert!(matches!(f.step(), Search::More));
+    assert!(matches!(f.step(), Search::More));
+    assert!(matches!(&f.work.stage, Stage::Counting(plan) if plan.end && plan.pending.is_empty()));
+    f.put(&f.root.join("new.png"), NOW, 24, true);
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    save_stamp(&catalog, "new.png", NOW, 24, b"fixture");
+    drop(catalog);
     let state = inventory.clone();
     let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
     f.work.list_state = Arc::new(move |path| {
         if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            // The writer finishes after the count's decision, before the
-            // worker has published the result. Full must survive Exhausted.
+            // The writer finishes after merge_increases, before the count's
+            // publication decision. Ready and Full must be seen together.
             state.set_list_state(&root_key(path), ListState::Ready);
-            ListState::Building
-        } else {
-            ListState::Ready
         }
+        state.list_state_and_full(Some(&root_key(path)), std::iter::empty())
     });
-    f.reset();
-    assert!(matches!(f.next(), Search::Exhausted));
+    assert!(matches!(f.step(), Search::Exhausted));
     assert!(f.counts().is_none());
+    assert!(f.work.progress.lock().unwrap().counts.is_empty());
     assert!(matches!(f.next(), Search::Exhausted));
-    assert_eq!(f.counts().unwrap().target, 0);
+    assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 2)));
+    let progress = f.work.progress.lock().unwrap();
+    assert_eq!(progress.counts[&Uuid::from_u128(1)].target, 2);
+}
+
+#[test]
+fn idle_ready_during_build_publication_leaves_full_review_pending() {
+    let mut f = Fixture::new();
+    let inventory = f.work.inventory.clone();
+    let state = inventory.clone();
+    f.work.list_state =
+        Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
+    inventory.set_list_state(&root_key(&f.root), ListState::Building);
+    f.image("old.png", true);
+    f.reset();
+    let candidate = f.candidate();
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    assert!(matches!(&f.work.stage, Stage::Building(plan) if plan.end && plan.page.is_empty()));
+    assert!(f.counts().is_none());
+    let added = f.image("new.png", true);
+    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&added).unwrap();
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    save_stamp(&catalog, "new.png", mtime, stamp.body_size, b"fixture");
+    drop(catalog);
+    let state = inventory.clone();
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    f.work.list_state = Arc::new(move |path| {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            state.set_list_state(&root_key(path), ListState::Ready);
+        }
+        state.list_state_and_full(Some(&root_key(path)), std::iter::empty())
+    });
+    assert!(matches!(f.step(), Search::More));
+    assert!(f.counts().is_none());
+    assert!(f.work.progress.lock().unwrap().counts.is_empty());
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 2)));
+    assert_eq!(
+        f.work.progress.lock().unwrap().counts[&Uuid::from_u128(1)].target,
+        2
+    );
+}
+
+#[test]
+fn pending_full_preserves_counts_in_record_completed_and_save_progress() {
+    let mut f = Fixture::new();
+    let inventory = f.work.inventory.clone();
+    let state = inventory.clone();
+    f.work.list_state =
+        Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
+    f.reset();
+    let id = Uuid::from_u128(1);
+    let previous = Counts {
+        target: 2,
+        completed: 0,
+        counted_at_ms: 0,
+    };
+    f.db.save_counts(id, KIND, previous).unwrap();
+    f.work.progress.lock().unwrap().counts.insert(id, previous);
+    inventory.set_list_state(&root_key(&f.root), ListState::Ready);
+    f.work
+        .record_completed(id, Source::Review, true, Duration::from_millis(10));
+    assert_eq!(f.work.progress.lock().unwrap().counts[&id], previous);
+    assert!(f.work.progress.lock().unwrap().mean_ms.is_some());
+    inventory.set_list_state(&root_key(&f.root), ListState::Building);
+    f.work.counts_dirty = true;
+    f.work.save_progress(&f.db).unwrap();
+    assert_eq!(f.counts(), Some(previous));
+    assert_eq!(f.work.progress.lock().unwrap().counts[&id], previous);
 }
 
 #[test]
@@ -446,6 +538,31 @@ fn finite_ranges_stop_at_oldest_and_changed_scope_invalidates_counts() {
     );
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().unwrap().target, 0);
+}
+
+#[test]
+fn review_range_starts_when_counting_first_begins_after_condition_wait() {
+    let mut f = Fixture::new();
+    let settings = Settings {
+        favorites: vec![favorite(&f.root, 1, IdlePrepareRange::Days7)],
+        ..Default::default()
+    };
+    f.work
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(&settings, &f.root));
+    f.put(&f.root.join("old.png"), NOW - 6 * 86400, 23, true);
+    f.put(&f.root.join("recent.png"), NOW - 86400, 24, true);
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    save_stamp(&catalog, "recent.png", NOW - 86400, 24, b"fixture");
+    drop(catalog);
+    f.reset();
+    f.work.conditions = Box::new(FakeConditions(NOW + 2 * 86400));
+    assert!(matches!(f.step(), Search::More));
+    assert_eq!(f.work.review_at, (NOW + 2 * 86400) * 1000);
+    // Further elapsed time within the same count must not move the cutoff.
+    f.work.conditions = Box::new(FakeConditions(NOW + 9 * 86400));
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((1, 1)));
 }
 
 #[test]
@@ -729,6 +846,109 @@ fn incremental_precedes_review_and_overflow_restarts() {
     f.work.inventory.publish(changes);
     assert!(matches!(f.step(), Search::More));
     assert!(matches!(f.work.stage, Stage::Counting(_)));
+}
+
+#[test]
+fn incremental_creation_does_not_increment_previous_review_counts() {
+    let mut f = Fixture::new();
+    f.image("broken.png", false);
+    f.reset();
+    let old = f.candidate();
+    assert!(matches!(
+        f.create(old).unwrap(),
+        CreateOutcome::Unreadable(_)
+    ));
+    assert!(matches!(f.next(), Search::Exhausted));
+    let before = f.counts().unwrap();
+    assert_eq!((before.completed, before.target), (0, 1));
+    let path = f.image("new.png", true);
+    f.notice(&path, Scope::File);
+    let candidate = f.candidate();
+    assert_eq!(candidate.source, Source::Incremental);
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts(), Some(before));
+    let progress = f.work.progress.lock().unwrap();
+    assert_eq!(progress.counts[&Uuid::from_u128(1)], before);
+    assert!(progress.mean_ms.is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn renamed_image_uses_current_catalog_spelling_and_requests_one_recheck() {
+    let mut f = Fixture::new();
+    let before = f.image("MixedPhoto.png", true);
+    let after = f.root.join("MIXEDPHOTO.png");
+    std::fs::rename(&before, &after).unwrap();
+    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&after).unwrap();
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    save_stamp(
+        &catalog,
+        "MIXEDPHOTO.png",
+        mtime,
+        stamp.body_size,
+        b"fixture",
+    );
+    drop(catalog);
+    f.reset();
+    let candidate = f.candidate();
+    assert_eq!(candidate.row.real_name.as_deref(), Some("MixedPhoto.png"));
+    f.work.decode_hook = Some(Box::new(|_| {
+        panic!("already cached under current spelling")
+    }));
+    f.work.save_hook = Some(Box::new(|_, _| {
+        panic!("must not overwrite current spelling")
+    }));
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::AlreadyExists
+    ));
+    assert_eq!(
+        f.requests.lock().unwrap().as_slice(),
+        &[ExistingPathCasingCache::default().restore(&after).unwrap()]
+    );
+    assert!(f.work.recent.is_empty());
+    f.assert_marker_empty();
+}
+
+#[test]
+fn inventory_real_folder_and_filename_are_used_for_metadata() {
+    let mut f = Fixture::new();
+    std::fs::create_dir_all(f.root.join("MixedFolder")).unwrap();
+    let path = f.image("MixedFolder/MixedPhoto.png", true);
+    f.reset();
+    let candidate = f.candidate();
+    assert_eq!(candidate.row.real_name.as_deref(), Some("MixedPhoto.png"));
+    assert!(
+        candidate
+            .row
+            .real_folder
+            .as_ref()
+            .unwrap()
+            .ends_with("/MixedFolder")
+    );
+    assert_eq!(
+        candidate
+            .row
+            .source_path()
+            .to_string_lossy()
+            .replace('\\', "/"),
+        path.to_string_lossy().replace('\\', "/")
+    );
+    let expected = ExistingPathCasingCache::default()
+        .restore(&path)
+        .unwrap_or(path);
+    f.work.metadata_hook = Some(Box::new(move |observed| {
+        assert_eq!(observed, expected.as_path())
+    }));
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    assert!(f.requests.lock().unwrap().is_empty());
 }
 
 #[test]

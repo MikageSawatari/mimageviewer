@@ -1782,6 +1782,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn idle_prepare_recheck_updates_observed_filename_casing() {
+        use crate::idle_prepare::inventory::{InventoryChanges, RecheckOutcome};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("fiction");
+        std::fs::create_dir(&root).unwrap();
+        let before = root.join("MixedPhoto.jpg");
+        let after = root.join("MIXEDPHOTO.jpg");
+        std::fs::write(&before, b"fictional image").unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            &db,
+            config(&root, true),
+            Sink::default(),
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.command(Command::Start(vec![]));
+        drain(&mut runtime);
+        assert!(
+            db.directory_images(&root).unwrap()[0]
+                .real_path
+                .as_ref()
+                .unwrap()
+                .ends_with("/MixedPhoto.jpg")
+        );
+        std::fs::rename(&before, &after).unwrap();
+        let inbox = InventoryChanges::default();
+        runtime.command(Command::RecheckBody(inbox.begin_recheck(after).unwrap()));
+        assert_eq!(inbox.take().1.unwrap().outcome, RecheckOutcome::Checked);
+        let row = db.directory_images(&root).unwrap().remove(0);
+        assert_eq!(row.path, root_key(&before));
+        assert!(row.real_path.unwrap().ends_with("/MIXEDPHOTO.jpg"));
+    }
+
+    #[test]
     fn first_ready_precedes_walk_and_recovery_ready_follows_walk_even_after_start_failure() {
         for initial_ok in [false, true] {
             let temp = tempfile::tempdir().unwrap();
