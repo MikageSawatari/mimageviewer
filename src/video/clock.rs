@@ -1145,7 +1145,7 @@ impl AvClock {
         *state == VideoEos::Complete(self.current_seek_serial())
     }
 
-    fn begin_seek_audio_eos(&self, target_secs: f64) -> u64 {
+    fn begin_seek_audio_eos(&self, target_secs: f64, before_override: impl FnOnce()) -> u64 {
         let mut state = self.audio_eos.lock().unwrap();
         let mut video_state = self.video_eos.lock().unwrap();
         self.demux_exhausted.store(false, Ordering::Release);
@@ -1153,6 +1153,8 @@ impl AvClock {
         *state = AudioEos::Decoding;
         *video_state = VideoEos::Decoding;
         self.seek_override_serial.store(serial, Ordering::Release);
+        // Test seam for the interval before the override becomes visible.
+        before_override();
         self.seek_target_override_bits
             .store(target_secs.to_bits(), Ordering::Release);
         serial
@@ -1162,7 +1164,7 @@ impl AvClock {
         let clamped = target_secs.max(0.0);
         // post-EOF seek サポート: tick が EOF を見て pause しないように先にクリア。
         // decoder の EOF wait ループも peek_seek_request_pending で起床する。
-        let new_serial = self.begin_seek_audio_eos(clamped);
+        let new_serial = self.begin_seek_audio_eos(clamped, || {});
         before_publish();
         let mut guard = self.seek_request.lock().unwrap();
         *guard = Some(SeekRequest {
@@ -1213,7 +1215,7 @@ impl AvClock {
         let seek_start = seek_start_secs.max(0.0);
         let base = base_secs.max(0.0);
         let direction = direction.signum();
-        let new_serial = self.begin_seek_audio_eos(base);
+        let new_serial = self.begin_seek_audio_eos(base, || {});
         self.frame_step_serial.store(new_serial, Ordering::Release);
         before_publish();
         let mut guard = self.seek_request.lock().unwrap();
@@ -1309,6 +1311,15 @@ impl AvClock {
     /// な世代に追いついているか」を判定するために使う。
     pub fn current_seek_serial(&self) -> u64 {
         self.seek_serial.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn frame_selection_seek_state(&self, between_reads: impl FnOnce()) -> (bool, u64) {
+        // The writer advances the serial before releasing the seek override. Read the override
+        // first so a true seeking flag cannot force-display a frame from an older serial.
+        let is_seeking = self.is_seeking();
+        between_reads();
+        (is_seeking, self.current_seek_serial())
     }
 
     pub(crate) fn set_loop_picture_end(&self, end: Option<(u64, f64)>) {
@@ -1656,6 +1667,52 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn loop_end_1389_seek_serial_is_published_before_override() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        assert!(!clock.is_seeking());
+        let serial = clock.begin_seek_audio_eos(10.0, || {
+            assert_eq!(clock.current_seek_serial(), 1);
+            assert!(!clock.is_seeking());
+        });
+        assert_eq!(serial, 1);
+        assert!(clock.is_seeking());
+        assert_eq!(clock.now_secs(), 10.0);
+    }
+
+    #[test]
+    fn loop_end_1389_seek_between_selection_reads_discards_held_picture() {
+        use crate::video::frame_selection::{FrameCandidate, PopAction, select_frame_for_present};
+
+        for already_seeking in [false, true] {
+            let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+            if already_seeking {
+                clock.request_seek(19.98);
+            }
+            let old_serial = clock.current_seek_serial();
+            clock.set_loop_picture_end(Some((old_serial, 19.999)));
+            let queued = [FrameCandidate {
+                pts_secs: 20.0,
+                seek_serial: old_serial,
+            }];
+            let (is_seeking, serial) =
+                clock.frame_selection_seek_state(|| clock.request_seek(10.0));
+            assert_eq!(is_seeking, already_seeking);
+            assert_eq!(serial, old_serial + 1);
+            let selection = select_frame_for_present(
+                &queued,
+                19.99,
+                serial,
+                old_serial,
+                false,
+                is_seeking,
+                DISPLAY_LEAD_TOLERANCE_SECS,
+                clock.loop_picture_end(serial),
+            );
+            assert_eq!(selection.actions, vec![PopAction::DiscardStale]);
+        }
+    }
 
     #[test]
     fn pending_frame_step_requires_live_override_and_matching_serial() {

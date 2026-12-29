@@ -6461,14 +6461,14 @@ fn select_native_frame_candidate(
             },
         }
     } else {
-        let serial = source.clock.current_seek_serial();
+        let (is_seeking, serial) = source.clock.frame_selection_seek_state(|| {});
         frame_selection::select_frame_for_present(
             &candidates,
             now,
             serial,
             source.last_seen_serial,
             waiting_for_first_frame,
-            source.clock.is_seeking(),
+            is_seeking,
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
             source.clock.loop_picture_end(serial),
         )
@@ -12708,7 +12708,7 @@ impl VideoPlayer {
     /// How many frames of `queued` the presenter takes on this pass, and the one it shows.
     #[cfg(test)]
     pub(crate) fn select_picture_for_test(&self, queued: &[f64]) -> (usize, Option<f64>) {
-        let serial = self.current_seek_serial();
+        let (is_seeking, serial) = self.clock.frame_selection_seek_state(|| {});
         let candidates: Vec<_> = queued
             .iter()
             .map(|pts_secs| frame_selection::FrameCandidate {
@@ -12722,7 +12722,7 @@ impl VideoPlayer {
             serial,
             serial,
             false,
-            self.clock.is_seeking(),
+            is_seeking,
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
             self.clock.loop_picture_end(serial),
         )
@@ -19484,7 +19484,7 @@ mod tests {
                 // Substitute only the display/device side of native presentation. Real decoded
                 // frames retain their serial, pacing and FirstFrameReady engine event, without
                 // creating an HWND, D3D device, CPAL device, or interacting with the desktop.
-                let clock_serial = player.current_seek_serial();
+                let (is_seeking, clock_serial) = player.clock.frame_selection_seek_state(|| {});
                 if clock_serial != presenter_last_seen_serial {
                     super::native_drain_unpresented_queue(&mut presenter_frames);
                     presenter_last_seen_serial = clock_serial;
@@ -19513,7 +19513,7 @@ mod tests {
                     clock_serial,
                     presenter_last_seen_serial,
                     presenter_waiting_for_first,
-                    player.clock.is_seeking(),
+                    is_seeking,
                     super::clock::DISPLAY_LEAD_TOLERANCE_SECS,
                     player.clock.loop_picture_end(clock_serial),
                 );
