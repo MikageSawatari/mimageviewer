@@ -95,11 +95,15 @@ fn assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entrie
     }
 }
 
-#[test]
-fn reset_view_1391_real_image_and_panorama_entries_reset_on_release() {
+crate::test_parts::in_parts!(reset_view_1391_real_image_and_panorama_entries_reset_on_release => reset_view_real_entries_part [p0 p1 p2 p3]);
+fn reset_view_real_entries_part(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(1, 1, true);
-    for (linked, panorama) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (linked, panorama) in crate::test_parts::rows_of(
+        vec![(false, false), (true, false), (false, true), (true, true)],
+        part,
+        parts,
+    ) {
         for entry in 0..9 {
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, KeyAction::FsResetView);
