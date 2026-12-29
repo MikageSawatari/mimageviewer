@@ -30748,7 +30748,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         script_frame: Option<&mut FsScriptFrame>,
-    ) -> bool {
+    ) -> crate::ui_dialogs::context_menu::FsContextMenuResult {
         let result = self.show_fs_context_menu(ctx);
         if let Some(script_frame) = script_frame {
             self.collect_fs_script_slot(
@@ -30759,7 +30759,7 @@ impl App {
                 FsScriptEntry::ContextMenu,
             );
         }
-        result.close
+        result
     }
 
     #[cfg(test)]
@@ -30831,7 +30831,12 @@ impl App {
             } else {
                 self.hide_native_video_black_backdrop_if_shown(ctx);
             }
-            if self.present_fs_context_menu_for_frame(ctx, None) {
+            let menu = self.present_fs_context_menu_for_frame(ctx, None);
+            if let Some(request) = menu.folder_jump {
+                let accepted = self.finish_fullscreen_context_folder_jump(ctx, request);
+                outcome.exit_accepted |= accepted;
+                outcome.navigation_accepted |= accepted;
+            } else if menu.close {
                 outcome.detached_close_owner = self
                     .handle_fullscreen_close_request_immediate()
                     .detached_close_owner;
@@ -30863,6 +30868,7 @@ impl App {
             && !self.fs_music_view_active(fs_idx);
 
         let mut close_fs = false;
+        let mut context_folder_jump = None;
         let mut presentation_close_requested = false;
         let mut main_dialog_handoff_close = false;
         let mut close_to_page_list = false;
@@ -33394,7 +33400,12 @@ impl App {
                         if state.is_video {
                             self.maybe_open_native_video_secondary_long_press_menu(ctx, fs_idx);
                         }
-                        if self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame)) {
+                        let menu = self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame));
+                        context_folder_jump = menu.folder_jump;
+                        if context_folder_jump.is_some() {
+                            self.discard_fs_script_request(&mut script_frame, "フォルダに移動するため実行できませんでした");
+                        }
+                        if menu.close {
                             close_fs = true;
                         }
 
@@ -33847,6 +33858,39 @@ impl App {
         outcome.exit_accepted |= frame_exited || self.pending_return_to_parent.is_pending();
         outcome.navigation_accepted |=
             self.fs_frame_navigation_accepted(&FsKeyAction::default(), &script_frame, false);
+        if let Some(request) = context_folder_jump {
+            #[cfg(windows)]
+            let presentation_was_transitioning =
+                self.video_presentation_transition.is_transitioning();
+            #[cfg(not(windows))]
+            let presentation_was_transitioning = false;
+            let adjustment_was_open = self.adjustment_mode.is_open();
+            let accepted = self.finish_fullscreen_context_folder_jump(ctx, request);
+            if accepted {
+                if adjustment_was_open {
+                    crate::ime_focus::record_side_panel_close(
+                        ctx,
+                        "ui_fullscreen::fullscreen_context_folder_jump",
+                    );
+                }
+                self.route_fullscreen_close_entry_focus(
+                    ctx,
+                    crate::app::FullscreenCloseRequestOutcome::ClosedNow,
+                    !presentation_was_transitioning,
+                    "ui_fullscreen::context_folder_jump_focus",
+                );
+            }
+            outcome.exit_accepted |= accepted;
+            outcome.navigation_accepted |= accepted;
+            self.notify_fs_script_frame(&mut script_frame);
+            finish_fs_render_perf(
+                &mut fs_render_perf,
+                self.frame_counter,
+                self.input_seq,
+                self.fullscreen_idx,
+            );
+            return outcome;
+        }
         if frame_path_changed || frame_exited {
             self.notify_fs_script_frame(&mut script_frame);
             finish_fs_render_perf(
