@@ -6165,7 +6165,8 @@ mod tests {
                 std::time::Duration::from_millis(220),
                 || Ok((device.borrow().fifo.len() / 2) as u32),
                 &mut write,
-                || Ok(()),
+                || Ok(start),
+                |_| {},
                 || Ok(()),
                 || {
                     let n = tick.get() + 1;
@@ -6177,6 +6178,7 @@ mod tests {
                     Ok(Wake::Audio)
                 },
                 || start + std::time::Duration::from_millis(tick.get() as u64 * 10),
+                |_| "fake startup timeout",
                 || "fake full timeout",
             )
             .unwrap();
@@ -6377,9 +6379,8 @@ mod tests {
                 audio_device::connection::Target { endpoint: "fake-1351".into(), label: "fake-1351".into(), rate: 44_100 },
                 &render_source, |kind, target, _lost| {
                     assert_eq!(kind, if exclusive { BackendKind::WasapiExclusive } else { BackendKind::SharedCpal });
-                    // connection::open has now installed the fresh candidate. Feed real fill_output.
-                    render_source.lock().unwrap().processed.push_back(make_chunk(vec![0.5; 88_200], 0.0, 88_200.0));
                     let (commands, command_rx) = unbounded();
+                    let (started_tx, started_rx) = bounded(1);
                     let permits = permits.clone();
                     let written = written.clone();
                     let stopped = stopped.clone();
@@ -6389,18 +6390,30 @@ mod tests {
                     let diag = diag.clone();
                     let worker = std::thread::spawn(move || {
                         let device = RefCell::new(RecordedOutput1351::default());
+                        let ready = std::cell::Cell::new(!exclusive);
                         let render = |frames: usize| {
                             let mut samples = vec![f32::NAN; frames * 2];
                             fill_output(&mut samples, &buffer, &clock, &state, &diag, None);
                             device.borrow_mut().write(&samples);
-                            written.send(samples.contains(&0.5)).unwrap();
+                            if ready.get() {
+                                written.send(samples.contains(&0.5)).unwrap();
+                            } else {
+                                assert!(samples.iter().all(|sample| *sample == 0.0));
+                            }
                         };
                         if exclusive {
                             let start = Instant::now();
                             audio_device::exclusive::render_loop(capacity, Duration::from_millis(220),
                                 || Ok::<_, &str>((device.borrow().fifo.len() / 2) as u32),
                                 |frames| { render(frames as usize); Ok(()) },
-                                || Ok(()), || Ok(()), || {
+                                || Ok(start), |_| {
+                                    ready.set(true);
+                                    started_tx.send(()).unwrap();
+                                }, || Ok(()), || {
+                                    if !ready.get() {
+                                        device.borrow_mut().take(441);
+                                        return Ok(audio_device::exclusive::Wake::Audio);
+                                    }
                                     crossbeam_channel::select_biased! {
                                         recv(command_rx) -> _ => Ok(audio_device::exclusive::Wake::Stop),
                                         recv(permits) -> permit => {
@@ -6411,6 +6424,7 @@ mod tests {
                                     }
                                 },
                                 || start + Duration::from_secs_f64(device.borrow().played_frames as f64 / 44_100.0),
+                                |_| "fake device startup timeout",
                                 || "fake device stalled").unwrap();
                             stopped.send(device.into_inner()).unwrap();
                         } else {
@@ -6434,6 +6448,11 @@ mod tests {
                             }
                         }
                     });
+                    if exclusive {
+                        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    }
+                    // The fresh candidate stays silent until the device has started.
+                    render_source.lock().unwrap().processed.push_back(make_chunk(vec![0.5; 88_200], 0.0, 88_200.0));
                     let mut format = OpenedFormat::shared(44_100, target.endpoint.clone(), target.label.clone());
                     format.backend = kind;
                     if exclusive { format.device_buffer_duration = Duration::from_secs_f64(capacity as f64 / 44_100.0); }
@@ -6455,10 +6474,9 @@ mod tests {
                 .with_output_request_for_test(request.clone()),
         );
         let mut heard_previous = false;
-        if exclusive {
-            heard_previous |= writes.recv_timeout(Duration::from_secs(1)).unwrap();
-        }
-        for _ in 0..3 {
+        // Fill the exclusive device with old PCM before closing, including
+        // the buffer that held startup silence until Ready.
+        for _ in 0..if exclusive { 11 } else { 3 } {
             ticks.send(()).unwrap();
             heard_previous |= writes.recv_timeout(Duration::from_secs(1)).unwrap();
         }
@@ -6963,7 +6981,8 @@ mod tests {
                         queued.set(queued.get() + frames);
                         Ok(())
                     },
-                    || Ok(()),
+                    || Ok(start),
+                    |_| {},
                     || Ok(()),
                     || {
                         let n = wakes.get();
@@ -6982,6 +7001,7 @@ mod tests {
                         Ok(Wake::Audio)
                     },
                     || start + std::time::Duration::from_nanos(elapsed.get()),
+                    |_| "startup timeout",
                     || "full timeout",
                 )
                 .unwrap();

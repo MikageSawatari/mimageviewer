@@ -711,7 +711,41 @@ impl AudioDeviceService {
     }
 }
 
+#[cfg(test)]
+type CapturedEvent = (String, u64);
+#[cfg(test)]
+std::thread_local! {
+    static CAPTURED_EVENTS: std::cell::RefCell<Option<Vec<CapturedEvent>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn capture_events_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURED_EVENTS.with(|events| *events.borrow_mut() = None);
+        }
+    }
+    CAPTURED_EVENTS.with(|events| {
+        assert!(events.borrow_mut().replace(Vec::new()).is_none());
+    });
+    let _reset = Reset;
+    let result = run();
+    let events = CAPTURED_EVENTS.with(|events| events.borrow_mut().take().unwrap());
+    (result, events)
+}
+
 fn event(name: &str, id: u64, fields: &[(&str, serde_json::Value)]) {
+    #[cfg(test)]
+    if CAPTURED_EVENTS.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push((name.to_owned(), id));
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
     if crate::perf::is_enabled() {
         let mut fields = fields.to_vec();
         fields.push(("request_id", id.into()));

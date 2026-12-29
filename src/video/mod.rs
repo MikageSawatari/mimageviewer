@@ -23540,7 +23540,6 @@ mod tests {
                     super::audio_device::OpenedFormat::shared(44_100, "fake".into(), "fake".into());
                 format.backend = super::audio_device::BackendKind::WasapiExclusive;
                 format.device_buffer_duration = std::time::Duration::from_millis(40);
-                request.set_ready_format_for_test(format);
                 assert!(
                     player
                         .clock
@@ -23555,6 +23554,8 @@ mod tests {
                 let checked_48ms = Cell::new(false);
                 let pcm_frames_written = Cell::new(0);
                 let elapsed = Cell::new(0u64);
+                let startup_elapsed = Cell::new(0u64);
+                let ready = Cell::new(false);
                 let consumed = Cell::new(0u64);
                 let start = std::time::Instant::now();
                 render_loop(
@@ -23572,6 +23573,13 @@ mod tests {
                         Ok(())
                     },
                     || {
+                        assert_eq!(queue.borrow().len(), 1764);
+                        assert!(queue.borrow().iter().all(|sample| *sample == 0.0));
+                        Ok(start)
+                    },
+                    |_| {
+                        request.set_ready_format_for_test(format);
+                        ready.set(true);
                         // Start with 40ms already in the device, THEN leave 800 PCM frames
                         // (18.14ms, below the 20ms quiet threshold) in the player's queue.
                         assert_eq!(queue.borrow().len(), 1764);
@@ -23585,10 +23593,15 @@ mod tests {
                         player.notify_demux_exhausted_for_test();
                         player.tick(&egui::Context::default());
                         assert!(player.eof_loop_quiet_since.is_some());
-                        Ok(())
                     },
                     || Ok(()),
                     || {
+                        if !ready.get() {
+                            startup_elapsed.set(40);
+                            // Consume the startup buffer before starting the EOF scenario.
+                            queue.borrow_mut().clear();
+                            return Ok(Wake::Audio);
+                        }
                         // Sample the old deadline exactly, in addition to 5ms timer wakes.
                         let ms = match elapsed.get() {
                             45 => 48,
@@ -23634,7 +23647,8 @@ mod tests {
                         assert!(ms < 100, "EOF did not complete");
                         Ok(Wake::Audio)
                     },
-                    || start + std::time::Duration::from_millis(elapsed.get()),
+                    || start + std::time::Duration::from_millis(startup_elapsed.get() + elapsed.get()),
+                    |_| "startup timeout",
                     || "full timeout",
                 )
                 .unwrap();
