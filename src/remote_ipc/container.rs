@@ -23642,11 +23642,11 @@ pub(super) mod tests {
             );
         }
 
-        let page_count = local
-            .items
-            .iter()
-            .filter(|item| item.has_page_data())
-            .count();
+        // Page numbers and totals count videos as well as images, as compiled books do (1.1416).
+        let counted = |item: &crate::grid_item::GridItem| {
+            item.has_page_data() || matches!(item, crate::grid_item::GridItem::Video(_))
+        };
+        let page_count = local.items.iter().filter(|item| counted(item)).count();
         let context = favorite_address(favorite, relative_folder);
         for (expected_index, item) in local.items.iter().enumerate() {
             let crate::grid_item::GridItem::Image(path) = item else {
@@ -23661,7 +23661,7 @@ pub(super) mod tests {
                 validated.page_number as usize,
                 local.items[..=expected_index]
                     .iter()
-                    .filter(|candidate| candidate.has_page_data())
+                    .filter(|candidate| counted(candidate))
                     .count()
             );
         }

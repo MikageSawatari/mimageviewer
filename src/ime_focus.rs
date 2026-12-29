@@ -1467,8 +1467,8 @@ mod tests {
         RawTextEditExemption {
             path: "src/app/gamepad_input/overview_viewer_chrome_tests/assigned_c1.rs",
             line_anchor: "singleline(&mut text)",
-            expected_occurrences: 2,
-            reason: "§1.1212 対象窓の生の TextEdit focus だけで、パッドの割り当て操作を譲ることを検証する test fixture",
+            expected_occurrences: 3,
+            reason: "§1.1212 / §1.1391 生の TextEdit focus だけで、割り当て操作を譲るか・別の窓の操作を妨げないかを検証する test fixture",
         },
         RawTextEditExemption {
             path: "src/keyboard_input.rs",
