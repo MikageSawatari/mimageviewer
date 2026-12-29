@@ -71671,6 +71671,7 @@ impl App {
             || self.any_dialog_open()
             || ctx.any_popup_open()
             || Self::details_column_context_menu_is_open(ctx)
+            || Self::grid_context_menu_shown_this_frame(ctx)
     }
 
     pub(crate) fn grid_scroll_input_allowed(&self, ctx: &egui::Context) -> bool {

@@ -111,6 +111,25 @@ impl TouchFrame {
         self.single_contact_completion_event_indices.clear();
     }
 
+    /// A covered grid must also reject the release of a gesture that already
+    /// ended during this drive. Retire only its exact correlated release.
+    fn retire_grid_motion_releases(&mut self) {
+        for primary in &mut self.primary_events {
+            if primary.phase == PrimaryPhase::Button(false)
+                && matches!(
+                    primary.ownership,
+                    PrimaryOwnership::Current(CommandScope::MainGrid(_))
+                )
+                && self.gesture_events.iter().any(|event| {
+                    event.kind == TouchGestureEventKind::GridMotionRelease(primary.release_ordinal)
+                })
+            {
+                primary.ownership = PrimaryOwnership::Retired;
+                primary.accepted_grid_tap = false;
+            }
+        }
+    }
+
     /// A callback may still own an ordinary completed click while the optional
     /// touch command layer is disabled. Keep that input fact and its provenance.
     fn suppress_commands(&mut self) {
@@ -396,6 +415,20 @@ impl TouchCorrelationState {
                 if !primary_button_matches(event, touch.pos, false) {
                     return false;
                 }
+                if matches!(
+                    touch.ownership,
+                    PrimaryOwnership::Current(CommandScope::MainGrid(_))
+                ) && matches!(
+                    self.recognizer().owner(),
+                    TouchOwner::GridScroll | TouchOwner::Pinch
+                ) {
+                    // Preserve this input fact even if command execution and
+                    // ordinary pointer suppression are subsequently disabled.
+                    frame.gesture_events.push(CorrelatedTouchGestureEvent {
+                        index: event_index,
+                        kind: TouchGestureEventKind::GridMotionRelease(release_ordinal),
+                    });
+                }
                 frame.primary_events.push(CorrelatedPrimary {
                     pos: Some(touch.pos),
                     release_ordinal,
@@ -466,6 +499,7 @@ enum TouchGestureEventKind {
     ActiveAfter,
     Ended(TouchOwner),
     SingleContactEnd,
+    GridMotionRelease(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1480,6 +1514,8 @@ pub(crate) fn block_egui_grid_scroll_and_pinch(
         if state.recognition.scope() != CommandScope::MainGrid(scope) {
             return;
         }
+        frame.retire_grid_motion_releases();
+        state.repeatable_frame.retire_grid_motion_releases();
         let pending_commands = match state.transport.pending.as_ref() {
             Some(
                 PendingSignature::StartMoved(touch)

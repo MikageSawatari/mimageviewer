@@ -20,6 +20,7 @@ struct Fixture {
     screen_height: f32,
     cover: Cover,
     draw_origin_modal: bool,
+    draw_grid_context_menu: bool,
     discard_once: bool,
     horizontal_handle: Option<egui::Rect>,
 }
@@ -75,6 +76,7 @@ impl Fixture {
             screen_height: 481.0,
             cover: Cover::None,
             draw_origin_modal: false,
+            draw_grid_context_menu: false,
             discard_once: false,
             horizontal_handle: None,
         };
@@ -111,9 +113,11 @@ impl Fixture {
         self.time += 1.0 / 60.0;
         let cover = self.cover;
         let draw_origin_modal = self.draw_origin_modal;
+        let draw_grid_context_menu = self.draw_grid_context_menu;
         let discard_once = self.discard_once || second_pass_cover.is_some();
         let app = &mut self.app;
         let mut passes = Vec::new();
+        let mut menu_shown_in_frame = false;
         let output = self.ctx.run_pass(
             egui::RawInput {
                 time: Some(self.time),
@@ -139,8 +143,10 @@ impl Fixture {
                             parent_exists: false,
                         })
                     });
-                    app.context_menu_idx = matches!(cover, Cover::Menu)
-                        .then(|| app.capture_grid_context_menu_owner(0));
+                    if !draw_grid_context_menu {
+                        app.context_menu_idx = matches!(cover, Cover::Menu)
+                            .then(|| app.capture_grid_context_menu_owner(0));
+                    }
                     app.show_vst3_manager = matches!(cover, Cover::Vst);
                 }
                 let popup_id = egui::Id::unique("scroll_cover_1380_popup");
@@ -182,11 +188,43 @@ impl Fixture {
                 if draw_origin_modal {
                     app.show_origin_missing_dialog(ctx);
                 }
+                if draw_grid_context_menu {
+                    // Actual show/close path, including the production
+                    // synchronous native result and egui outside-click close.
+                    if app.context_menu_idx.is_some()
+                        && ctx.input(|input| input.pointer.primary_clicked())
+                    {
+                        let bar = App::grid_scroll_transport_id(ctx).with(1_usize);
+                        let targets = ctx.pointer_button_targets();
+                        for pressed in [true, false] {
+                            assert!(
+                                targets.iter().any(|(_, button, edge, owner, allowed)| {
+                                    *button == egui::PointerButton::Primary
+                                        && *edge == pressed
+                                        && *owner == Some(bar)
+                                        && *allowed
+                                }),
+                                "the closing click must really target the vertical bar"
+                            );
+                        }
+                    }
+                    menu_shown_in_frame |= app.context_menu_idx.is_some_and(|owner| {
+                        app.grid_context_menu_owner_is_current(owner)
+                            && app.items.get(owner.index).is_some()
+                    });
+                    let _ = app.show_context_menu(ctx);
+                    assert_eq!(
+                        App::grid_context_menu_shown_this_frame(ctx),
+                        menu_shown_in_frame
+                    );
+                }
                 // The header-context-menu test opens a separate real popup from
                 // inside render_grid, which may remain open on its following frame.
                 assert_eq!(
                     app.grid_scroll_covered(ctx),
-                    !matches!(cover, Cover::None) || App::details_column_context_menu_is_open(ctx)
+                    !matches!(cover, Cover::None)
+                        || App::details_column_context_menu_is_open(ctx)
+                        || menu_shown_in_frame
                 );
                 app.process_scroll(ctx);
                 ctx.root_ui(|ui| {
@@ -1150,7 +1188,7 @@ fn scroll_cover_1380_mouse_motion_trace_matches_after_cover_cycle() {
 }
 
 #[test]
-fn scroll_cover_1380_menu_closing_mouse_press_can_capture_bar_in_same_frame() {
+fn scroll_cover_1380_fresh_mouse_press_after_menu_is_closed_can_capture_bar() {
     for details in [false, true] {
         for had_menu in [false, true] {
             let mut f = Fixture::new(details);
@@ -1165,8 +1203,150 @@ fn scroll_cover_1380_menu_closing_mouse_press_can_capture_bar_in_same_frame() {
             let moved = f.draw(vec![egui::Event::PointerMoved(p + egui::vec2(0.0, 60.0))]);
             assert!(
                 (moved.viewport_y - initial).abs() > 1.0,
-                "closing menu mouse press retains capture details={details} menu={had_menu}"
+                "fresh mouse press after menu close captures bar details={details} menu={had_menu}"
             );
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_native_grid_menu_cancel_stops_coast_for_entire_frame() {
+    use crate::app::native_video_context_menu_tests::CanceledMenuSelection;
+    use crate::native_context_menu::NativeContextMenuTicks;
+
+    for details in [false, true] {
+        let mut f = Fixture::new(details);
+        let released = f.mouse_coast();
+        assert!(released.state.velocity().y.abs() > 1.0);
+        let y = f.app.grid_scroll.offset();
+        let menu = CanceledMenuSelection::new(NativeContextMenuTicks {
+            opened: 100,
+            closed: 200,
+        });
+        f.app.main_hwnd = Some(1); // The existing test pump replaces the OS menu.
+        f.app.context_menu_idx = Some(f.app.capture_grid_context_menu_owner(0));
+        f.app.context_menu_pos = egui::pos2(12.0, 12.0);
+        f.draw_grid_context_menu = true;
+        f.discard_once = true;
+        let passes = f.draw_passes(vec![], None);
+        f.app.main_hwnd = None;
+        assert_eq!(menu.request_count(), 1);
+        assert!(f.app.context_menu_idx.is_none());
+        assert_eq!(passes.len(), 2);
+        for pass in passes {
+            assert_frozen(pass, y);
+        }
+        f.discard_once = false;
+        assert_frozen(f.draw(vec![]), y);
+        assert_frozen(f.draw(vec![]), y);
+
+        // A stale menu owner must return before making any new coverage mark.
+        let mut stale = f.app.capture_grid_context_menu_owner(0);
+        stale.items_generation = stale.items_generation.wrapping_add(1);
+        f.app.context_menu_idx = Some(stale);
+        assert_frozen(f.draw(vec![]), y);
+        assert!(f.app.context_menu_idx.is_none());
+        assert_eq!(menu.request_count(), 1);
+    }
+}
+
+#[test]
+fn scroll_cover_1380_egui_grid_menu_closing_click_does_not_jump_vertical_bar() {
+    for details in [false, true] {
+        let mut f = Fixture::new(details);
+        // Reading history deliberately uses the actual egui grid menu.
+        f.app.items_are_reading_history_view = true;
+        f.draw_grid_context_menu = true;
+        f.app.context_menu_idx = Some(f.app.capture_grid_context_menu_owner(0));
+        f.app.context_menu_pos = egui::pos2(12.0, 12.0);
+        f.draw(vec![]);
+        f.draw(vec![]);
+        assert!(f.app.context_menu_idx.is_some());
+        let p = f.bar_track();
+        let menu = f
+            .ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("grid_ctx_menu")))
+            .expect("real reading-history menu");
+        assert!(!menu.contains(p), "the bar click must be outside the menu");
+        let y = f.app.grid_scroll.offset();
+        let closed = f.draw(vec![
+            egui::Event::PointerMoved(p),
+            button(p, true),
+            button(p, false),
+        ]);
+        assert!(f.app.context_menu_idx.is_none());
+        assert_frozen(closed, y);
+        assert_frozen(f.draw(vec![]), y);
+        let pressed = f.mouse_press(p);
+        assert!(
+            (pressed.state.unclamped_offset().y - y).abs() > 1.0,
+            "new track press after menu closes must move"
+        );
+        let dragged = f.mouse_move(p + egui::vec2(0.0, 60.0));
+        assert!(
+            (dragged.state.unclamped_offset().y - pressed.state.unclamped_offset().y).abs() > 1.0
+        );
+    }
+}
+
+#[test]
+fn scroll_cover_1380_pinch_terminal_under_cover_does_not_select_cell_but_tap_does() {
+    for pinch in [false, true] {
+        for covered in [false, true] {
+            let mut f = Fixture::new(false);
+            let (index, point) = f.cell_point();
+            let cols = f.app.settings.grid_cols;
+            f.start(point);
+            if pinch {
+                let second = point - egui::vec2(80.0, 0.0);
+                let moved_second = second - egui::vec2(16.0, 0.0);
+                f.draw(vec![touch(2, egui::TouchPhase::Start, second)]);
+                let pinching = f.draw(vec![touch(2, egui::TouchPhase::Move, moved_second)]);
+                assert!(pinching.pinch_owns_scroll);
+                // Stay below the 1.25 column threshold so the first finger
+                // remains on exactly the original cell throughout the pinch.
+                assert_eq!(f.app.settings.grid_cols, cols);
+                f.draw(vec![touch(2, egui::TouchPhase::End, moved_second)]);
+                assert!(f.app.selected.is_none());
+            }
+            if covered {
+                f.cover = Cover::Origin;
+            }
+            assert_eq!(
+                f.app.grid_click_pairing.primary_press_target(),
+                Some(GridPressTarget::Cell(index)),
+                "first finger still owns the cell press"
+            );
+            f.end(point);
+            assert!(
+                f.ctx.input(|input| input.pointer.primary_clicked()),
+                "egui must classify the stationary primary release as a click"
+            );
+            assert_eq!(
+                f.app.selected,
+                if pinch { None } else { Some(index) },
+                "pinch={pinch} covered={covered}"
+            );
+            if pinch {
+                f.cover = Cover::None;
+                f.draw(vec![]);
+                f.start(point);
+                f.end(point);
+                assert_eq!(
+                    f.app.selected,
+                    Some(index),
+                    "a fresh contact must not inherit the retired pinch"
+                );
+                f.app.selected = None;
+                f.draw(vec![]);
+                f.mouse_press(point);
+                f.mouse_release(point);
+                assert_eq!(
+                    f.app.selected,
+                    Some(index),
+                    "a later mouse click must remain eligible"
+                );
+            }
         }
     }
 }

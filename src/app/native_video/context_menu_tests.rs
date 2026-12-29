@@ -1361,12 +1361,16 @@ fn spent_press_1335_single_classifier_transitions() {
     }
 }
 
-struct CanceledMenuSelection(MirrorMenuSelection);
+pub(crate) struct CanceledMenuSelection(MirrorMenuSelection);
 impl CanceledMenuSelection {
-    fn new(ticks: crate::native_context_menu::NativeContextMenuTicks) -> Self {
+    pub(crate) fn new(ticks: crate::native_context_menu::NativeContextMenuTicks) -> Self {
         let capture = MirrorMenuSelection::new();
         CANCELED_MENU_TICKS.with(|slot| assert!(slot.replace(Some(ticks)).is_none()));
         Self(capture)
+    }
+
+    pub(crate) fn request_count(&self) -> usize {
+        self.0.requests().len()
     }
 }
 impl Drop for CanceledMenuSelection {

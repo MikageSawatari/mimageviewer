@@ -1214,6 +1214,18 @@ impl crate::app::App {
             && owner.items_generation == self.items_generation
     }
 
+    fn record_grid_context_menu_shown(ctx: &egui::Context) {
+        let id = egui::Id::unique(("grid_context_menu_shown_frame", ctx.viewport_id()));
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|data| data.insert_temp(id, frame));
+    }
+
+    pub(crate) fn grid_context_menu_shown_this_frame(ctx: &egui::Context) -> bool {
+        let id = egui::Id::unique(("grid_context_menu_shown_frame", ctx.viewport_id()));
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data(|data| data.get_temp::<u64>(id) == Some(frame))
+    }
+
     fn show_bookmark_grid_context_menu(
         &mut self,
         ctx: &egui::Context,
@@ -1229,7 +1241,7 @@ impl crate::app::App {
         let mut copy_path = false;
         let checked_count = self.checked.len();
         let pos = self.context_menu_pos;
-        egui::Window::new("bookmark-grid-context")
+        let shown = egui::Window::new("bookmark-grid-context")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("bookmark_grid_context_menu"))
             .title_bar(false)
@@ -1286,6 +1298,9 @@ impl crate::app::App {
                     close = true;
                 }
             });
+        if shown.is_some() {
+            Self::record_grid_context_menu_shown(ctx);
+        }
         if copy_path {
             let target = self.context_menu_target(
                 idx,
@@ -1395,7 +1410,7 @@ impl crate::app::App {
         let nodes = self.context_menu_nodes(ctx, &target, in_search);
         let mut selected_command = None;
         let mut open = true;
-        egui::Window::new("context_menu")
+        let shown = egui::Window::new("context_menu")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("grid_ctx_menu"))
             .title_bar(false)
@@ -1415,6 +1430,9 @@ impl crate::app::App {
                     close = true;
                 }
             });
+        if shown.is_some() {
+            Self::record_grid_context_menu_shown(ctx);
+        }
         if let Some(command) = selected_command {
             nav = self.dispatch_grid_context_command(
                 ctx,
@@ -1526,6 +1544,17 @@ impl crate::app::App {
         let native_result = crate::native_context_menu::show_native_context_menu(request, || {
             self.admit_book_append_followup_mutation()
         });
+        if surface == ContextMenuSurface::Grid
+            && matches!(
+                &native_result,
+                NativeContextMenuResult::Canceled {
+                    shown_ticks: Some(_)
+                } | NativeContextMenuResult::ShellCommandInvoked
+                    | NativeContextMenuResult::MivCommand(_)
+            )
+        {
+            Self::record_grid_context_menu_shown(ctx);
+        }
         #[cfg(windows)]
         if let Some(ticks) = canceled_video_menu_ticks(target.is_fullscreen_video(), &native_result)
         {
