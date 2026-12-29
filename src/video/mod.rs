@@ -17399,7 +17399,7 @@ impl VideoPlayer {
     }
 
     /// Drop 前に明示的に呼ぶと、音声の要求を先に失効させて pump を終了できる。
-    /// 物理ストリームは audio-device スレッドが必要な無音を流してから解放する。
+    /// 物理ストリームは audio-device スレッドが無音で待機させる。
     /// UI はその完了を待たず、次の動画の準備を進める。
     pub fn shutdown(&mut self) {
         self.engine.lock().unwrap().discard_playback_start();

@@ -106,6 +106,7 @@ impl Drop for StreamResources {
             "exclusive_stop",
             self.physical.request_id,
             &[
+                ("stream_id", self.physical.stream_id.into()),
                 ("stop_ms", stop_ms.into()),
                 ("com_release_ms", com_release_ms.into()),
             ],
@@ -278,13 +279,14 @@ fn device_info_with_rates(
     };
     (default_rate, rates)
 }
-pub(in crate::video) fn open(
+pub(in crate::video) fn open<R>(
     request_id: u64,
+    stream_id: u64,
     id: String,
     label: String,
     rate: u32,
-    mut render: impl FnMut(&mut [f32]) + Send + 'static,
-    mut written: impl FnMut(u32) + Send + 'static,
+    mut render: impl FnMut(&mut [f32]) -> R + Send + 'static,
+    mut written: impl FnMut(R, u32) + Send + 'static,
     lost: impl Fn(String) + Send + 'static,
 ) -> Result<(PhysicalStream, OpenedFormat), String> {
     let stop = Arc::new(Event::new(true).map_err(|e| e.to_string())?);
@@ -342,7 +344,7 @@ pub(in crate::video) fn open(
                         let output: IAudioRenderClient = unsafe { client.GetService()? };
                         // Keep Stop and all endpoint COM releases under one owner on this thread.
                         let mut resources = StreamResources {
-                            physical: PhysicalStart::new(request_id),
+                            physical: PhysicalStart::new(request_id, stream_id),
                             resources: Some((client, output, device)),
                         };
                         let (client, output, _) = resources.resources.as_ref().unwrap();
@@ -350,7 +352,7 @@ pub(in crate::video) fn open(
                         let mut samples = vec![0.0; frames as usize * 2];
                         let mut converter = Converter::default();
                         let mut write = |available: u32| -> windows::core::Result<()> {
-                            render_to_device(&mut render, &mut samples[..available as usize * 2], |samples| {
+                            let ((), target) = render_to_device(&mut render, &mut samples[..available as usize * 2], |samples| {
                                 let data = unsafe { output.GetBuffer(available)? };
                                 let bytes = unsafe {
                                     std::slice::from_raw_parts_mut(
@@ -362,9 +364,10 @@ pub(in crate::video) fn open(
                                 unsafe {
                                     output.ReleaseBuffer(available, 0)?;
                                 }
-                                written(available);
-                                Ok(())
-                            })
+                                Ok::<_, windows::core::Error>(())
+                            })?;
+                            written(target, available);
+                            Ok(())
                         };
                         let mut opened = OpenedFormat::shared(rate, id, label);
                         opened.backend = BackendKind::WasapiExclusive;
@@ -385,7 +388,7 @@ pub(in crate::video) fn open(
                                 let start_time = Instant::now();
                                 physical.record(
                                     &[
-                                        ("stream_id", request_id.into()),
+                                        ("stream_id", stream_id.into()),
                                         ("backend", "WasapiExclusive".into()),
                                         ("sample_rate", rate.into()),
                                         ("period_100ns", period.into()),
@@ -403,7 +406,7 @@ pub(in crate::video) fn open(
                                     "exclusive_started",
                                     request_id,
                                     &[
-                                        ("stream_id", request_id.into()),
+                                        ("stream_id", stream_id.into()),
                                         ("first_consumption_ms", first_ms.into()),
                                         ("startup_ms", elapsed_ms.into()),
                                         ("consumed_frames", progress.consumed_frames.into()),
@@ -589,6 +592,7 @@ mod tests {
         let lost = errors.clone();
         let (stream, format) = open(
             0,
+            0,
             id,
             "probe".into(),
             rate,
@@ -596,7 +600,7 @@ mod tests {
                 out.fill(0.0);
                 count.fetch_add(1, Ordering::AcqRel);
             },
-            |_| {},
+            |_, _| {},
             move |error| {
                 lost.lock().unwrap().push(error);
             },

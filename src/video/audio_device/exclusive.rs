@@ -42,12 +42,14 @@ fn active_device(state: u32) -> bool {
 }
 struct PhysicalStart {
     request_id: u64,
+    stream_id: u64,
     started: bool,
 }
 impl PhysicalStart {
-    fn new(request_id: u64) -> Self {
+    fn new(request_id: u64, stream_id: u64) -> Self {
         Self {
             request_id,
+            stream_id,
             started: false,
         }
     }
@@ -63,7 +65,7 @@ impl Drop for PhysicalStart {
                 "stream_end",
                 self.request_id,
                 &[
-                    ("stream_id", self.request_id.into()),
+                    ("stream_id", self.stream_id.into()),
                     ("backend", "WasapiExclusive".into()),
                 ],
             );
@@ -94,14 +96,14 @@ fn render_bytes(samples: &[f32], converter: &mut Converter, encoding: Encoding, 
         converter.write(samples, encoding, out);
     }
 }
-fn render_to_device<T, E>(
-    render: impl FnOnce(&mut [f32]),
+fn render_to_device<T, E, R>(
+    render: impl FnOnce(&mut [f32]) -> R,
     samples: &mut [f32],
     device: impl FnOnce(&[f32]) -> Result<T, E>,
-) -> Result<T, E> {
+) -> Result<(T, R), E> {
     // Finish source locks and clock updates before acquiring the device buffer.
-    render(samples);
-    device(samples)
+    let rendered = render(samples);
+    device(samples).map(|result| (result, rendered))
 }
 fn optional_mmcss<T, E>(result: Result<T, E>, failed: impl FnOnce(E)) -> Option<T> {
     match result {
@@ -412,7 +414,7 @@ mod tests {
         );
         let acquired = Cell::new(false);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _: Result<(), ()> = render_to_device(
+            let _: Result<((), ()), ()> = render_to_device(
                 |_| panic!("render failed"),
                 &mut samples,
                 |_| {
@@ -434,7 +436,7 @@ mod tests {
     #[test]
     fn unopened_stream_has_no_end_event() {
         let (_, events) = super::super::capture_events_for_test(|| {
-            drop(PhysicalStart::new(1));
+            drop(PhysicalStart::new(1, 1));
         });
         assert!(events.is_empty());
     }
@@ -850,74 +852,90 @@ mod tests {
             ),
             selection.clone(),
         );
-        let weak = Arc::downgrade(&request);
         let request_id = request.id();
         let source = Arc::new(Mutex::new(crate::video::audio::AudioBuffer::empty(44_100)));
         let render_source = source.clone();
         let (captured, events) = unbounded();
         request.arm(
-            Box::new(SharedCpal(move || {
-                let (result, recorded) = super::super::capture_events_for_test(|| {
-                    connection::open(
-                        weak,
-                        &selection,
-                        connection::Target {
-                            endpoint: "fixed".into(),
-                            label: "fixed".into(),
-                            rate: 44_100,
-                        },
-                        &render_source,
-                        |kind, target, lost| {
-                            if kind == BackendKind::WasapiExclusive {
-                                let (tx, rx) = crossbeam_channel::bounded(1);
-                                let reply = OpenReply(Some(tx));
-                                let origin = Instant::now();
-                                let elapsed = Cell::new(Duration::ZERO);
-                                let result = {
-                                    let mut physical = PhysicalStart::new(request_id);
-                                    render_loop(
-                                        100,
-                                        Duration::from_millis(220),
-                                        || Ok(100),
-                                        |_| Ok(()),
-                                        || {
-                                            physical.record(&[]);
-                                            Ok(origin)
-                                        },
-                                        |_| panic!("device never consumed any frames"),
-                                        || Ok(()),
-                                        || {
-                                            elapsed.set(elapsed.get() + Duration::from_millis(10));
-                                            assert!(elapsed.get() <= START_TIMEOUT);
-                                            Ok(Wake::Audio)
-                                        },
-                                        || origin + elapsed.get(),
-                                        |progress| {
-                                            assert_eq!(progress.elapsed, START_TIMEOUT);
-                                            assert_eq!(progress.first_consumption, None);
-                                            assert_eq!(progress.consumed_frames, 0);
-                                            START_TIMEOUT_REASON.to_owned()
-                                        },
-                                        || "full timeout".to_owned(),
-                                    )
-                                };
-                                reply.failed(result.unwrap_err(), lost);
-                                return Err(rx.recv().unwrap().unwrap_err());
-                            }
-                            Ok((
-                                Box::new(Shared) as PhysicalStream,
-                                OpenedFormat::shared(
-                                    target.rate,
-                                    target.endpoint.clone(),
-                                    target.label.clone(),
-                                ),
-                            ))
-                        },
-                    )
-                });
-                captured.send(recorded).unwrap();
-                result
-            })),
+            Box::new(ConnectionJob(
+                move |ledger: &mut ledger::Ledger, request: &Arc<AudioOutputRequest>| {
+                    let (result, recorded) = super::super::capture_events_for_test(|| {
+                        connection::open(
+                            ledger,
+                            request,
+                            &selection,
+                            connection::Target {
+                                endpoint: "fixed".into(),
+                                label: "fixed".into(),
+                                rate: 44_100,
+                                mix_sample_rate: None,
+                            },
+                            &render_source,
+                            |_| {
+                                feed::Source::new(
+                                    request,
+                                    Arc::new(
+                                        crate::video::audio_diagnostics::AudioDiagnostics::new(
+                                            Instant::now(),
+                                        ),
+                                    ),
+                                    |out| out.fill(0.0),
+                                )
+                            },
+                            |kind, target, feed, stream_id| {
+                                if kind == BackendKind::WasapiExclusive {
+                                    let (tx, rx) = crossbeam_channel::bounded(1);
+                                    let reply = OpenReply(Some(tx));
+                                    let origin = Instant::now();
+                                    let elapsed = Cell::new(Duration::ZERO);
+                                    let result = {
+                                        let mut physical =
+                                            PhysicalStart::new(request_id, stream_id);
+                                        render_loop(
+                                            100,
+                                            Duration::from_millis(220),
+                                            || Ok(100),
+                                            |_| Ok(()),
+                                            || {
+                                                physical.record(&[]);
+                                                Ok(origin)
+                                            },
+                                            |_| panic!("device never consumed any frames"),
+                                            || Ok(()),
+                                            || {
+                                                elapsed
+                                                    .set(elapsed.get() + Duration::from_millis(10));
+                                                assert!(elapsed.get() <= START_TIMEOUT);
+                                                Ok(Wake::Audio)
+                                            },
+                                            || origin + elapsed.get(),
+                                            |progress| {
+                                                assert_eq!(progress.elapsed, START_TIMEOUT);
+                                                assert_eq!(progress.first_consumption, None);
+                                                assert_eq!(progress.consumed_frames, 0);
+                                                START_TIMEOUT_REASON.to_owned()
+                                            },
+                                            || "full timeout".to_owned(),
+                                        )
+                                    };
+                                    reply.failed(result.unwrap_err(), |error| feed.lost(error, 2));
+                                    return Err(rx.recv().unwrap().unwrap_err());
+                                }
+                                Ok((
+                                    Box::new(Shared) as PhysicalStream,
+                                    OpenedFormat::shared(
+                                        target.rate,
+                                        target.endpoint.clone(),
+                                        target.label.clone(),
+                                    ),
+                                ))
+                            },
+                        )
+                    });
+                    captured.send(recorded).unwrap();
+                    result
+                },
+            )),
             Box::new(move || {
                 crate::video::audio::revoke_candidate_buffer(&source);
             }),
@@ -929,7 +947,12 @@ mod tests {
                 && format.sample_rate == 44_100
                 && format.fallback_notice.as_deref().is_some_and(|notice| notice.contains(START_TIMEOUT_REASON))));
         assert_eq!(
-            events.recv_timeout(Duration::from_secs(1)).unwrap(),
+            events
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap()
+                .into_iter()
+                .filter(|(name, _)| name != "output_source_end")
+                .collect::<Vec<_>>(),
             vec![
                 ("stream_open".to_owned(), request_id),
                 ("stream_end".to_owned(), request_id),
