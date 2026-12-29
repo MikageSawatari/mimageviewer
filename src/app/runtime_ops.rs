@@ -175,7 +175,7 @@ mod container_icon_scroll_tests {
 // scroll_settle 計装の helper 群は inherent impl (trait method ではない)
 impl App {
     /// `App::update` 冒頭で 1 回呼ぶ。同フレーム内の wheel / arrow keys / Page / Home / End と
-    /// thumbnail grid 上で解釈され得る Touch Move / End を ctx.input から拾い、prefetch 用
+    /// 一覧 (サムネイル・詳細表示) 上で解釈され得る Touch Move / End を ctx.input から拾い、prefetch 用
     /// timestamp を即時更新する。End も対象にすることで、指を止めてから離した frame に
     /// snap glide が始まる前の gate が一瞬開くことを防ぐ。
     ///

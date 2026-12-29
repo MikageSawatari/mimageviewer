@@ -4,7 +4,8 @@ use super::*;
 use crate::settings::{DetailsColumnId, DetailsColumnWidth, GridViewMode};
 use crate::ui_dialogs::origin_missing::{OriginMissingKind, OriginMissingPrompt};
 use crate::ui_main::{
-    GridScrollRenderWitness, grid_scroll_render_witness, grid_touch_scroll_remainder,
+    GridScrollRenderWitness, freeze_grid_touch_glide_for_test, grid_scroll_render_witness,
+    grid_touch_scroll_remainder,
 };
 
 const MODES: [GridViewMode; 2] = [GridViewMode::Thumbnail, GridViewMode::Details];
@@ -21,6 +22,7 @@ struct Fixture {
     ctx: egui::Context,
     time: f64,
     screen_height: f32,
+    left_panel_width: f32,
 }
 
 impl Fixture {
@@ -43,6 +45,7 @@ impl Fixture {
             ctx,
             time: 0.0,
             screen_height: 481.0,
+            left_panel_width: 0.0,
         };
         fixture.draw(vec![]);
         fixture.draw(vec![]);
@@ -55,6 +58,7 @@ impl Fixture {
         let mut touch_derived = false;
         let mut opened = false;
         let screen_height = self.screen_height;
+        let left_panel_width = self.left_panel_width;
         self.ctx
             .run_pass(
                 egui::RawInput {
@@ -69,6 +73,11 @@ impl Fixture {
                 |ctx| {
                     app.process_scroll(ctx);
                     ctx.root_ui(|ui| {
+                        if left_panel_width > 0.0 {
+                            egui::Panel::left("finger_1418_left_panel")
+                                .exact_size(left_panel_width)
+                                .show(ui, |_| {});
+                        }
                         opened |= app.render_grid(ui).is_some();
                     });
                     // A second drive in the same frame only replays the observation that
@@ -173,6 +182,50 @@ impl Fixture {
             .unwrap()
             .clamped_offset()
             .x
+    }
+
+    fn horizontal_state(&self) -> egui::scroll_area::State {
+        egui::scroll_area::State::load(&self.ctx, self.horizontal_id()).unwrap()
+    }
+
+    fn horizontal_wheel(&mut self, delta: f32) {
+        let surface = self.witness().surface_rect;
+        let p = egui::pos2(surface.center().x, surface.top() + 10.0);
+        let wheel = |phase, x| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(x, 0.0),
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Start/Move supply one exact point delta without wheel smoothing.
+        self.draw(vec![
+            egui::Event::PointerMoved(p),
+            wheel(egui::TouchPhase::Start, 0.0),
+            wheel(egui::TouchPhase::Move, delta),
+        ]);
+        self.draw(vec![wheel(egui::TouchPhase::End, 0.0)]);
+        self.draw(vec![]);
+    }
+
+    fn freeze_glide(&self) {
+        freeze_grid_touch_glide_for_test(&self.ctx, self.app.grid_scroll_context_id());
+    }
+
+    fn glide_from_small_drag(&mut self) -> egui::Pos2 {
+        let p = self.row_point(8);
+        self.start(p);
+        // Claim the gesture beyond the tap slop, then move only 35% of a row
+        // vertically toward the next row (the nearest row is the previous one).
+        let sideways = p + egui::vec2(16.0, 0.0);
+        self.move_to(sideways);
+        let moved = sideways - egui::vec2(0.0, 28.0 * 0.35);
+        self.move_to(moved);
+        assert!((self.fraction() - 28.0 * 0.35).abs() < 0.1);
+        assert!(!self.end(moved).drag);
+        self.freeze_glide();
+        assert_eq!(self.app.grid_scroll.offset(), 0.0);
+        moved
     }
 
     fn wide_details(&mut self) {
@@ -641,4 +694,245 @@ fn finger_1418_view_switch_and_generation_retire_fraction() {
     f.app.set_items_generation(generation);
     f.draw(vec![]);
     assert_eq!(f.fraction(), 0.0);
+}
+
+#[test]
+fn finger_1418_details_vertical_bar_exclusion_follows_painted_lane() {
+    let style = egui::style::ScrollStyle::solid();
+    for (zoom, panel_width) in [(1.0, 0.0), (1.25, 96.0)] {
+        for position in 0..4 {
+            let mut f = Fixture::new(GridViewMode::Details);
+            f.left_panel_width = panel_width;
+            f.ctx.set_zoom_factor(zoom);
+            f.wide_details();
+            assert!((f.ctx.pixels_per_point() - zoom).abs() < 0.01);
+            assert!(f.witness().surface_rect.left() > panel_width);
+            f.horizontal_wheel(-10000.0);
+            let max = f.horizontal_offset();
+            assert!(max > 100.0);
+            let at_max = f.witness();
+            let overhang_at_max = at_max.inner_rect.right()
+                + style.bar_inner_margin
+                + style.bar_width
+                + style.bar_outer_margin
+                - at_max.surface_rect.right();
+            // Left, middle, almost visible, and a completely hidden bar in
+            // the gutter (6..10 pt short of the right edge).
+            let back = match position {
+                0 => max,
+                1 => max * 0.5,
+                2 => style.bar_width - 1.0 - overhang_at_max,
+                3 => 8.0 - overhang_at_max,
+                _ => unreachable!(),
+            };
+            if position == 3 {
+                assert!((6.0..=10.0).contains(&back));
+            }
+            f.horizontal_wheel(back);
+            let x = f.horizontal_offset();
+            assert!(
+                (x - (max - back)).abs() < 0.2,
+                "horizontal setup {position} zoom {zoom}"
+            );
+            let w = f.witness();
+            let bar_left = w.inner_rect.right() + style.bar_inner_margin;
+            let visible = position == 2;
+            assert_eq!(
+                bar_left < w.surface_rect.right(),
+                visible,
+                "painted bar {position} zoom {zoom}"
+            );
+            let track = f
+                .ctx
+                .read_response(App::grid_scroll_transport_id(&f.ctx).with(1_usize))
+                .expect("egui always registers the shifted vertical hit lane")
+                .interact_rect;
+            let row = f.row_point(8);
+            // The shifted hit rectangle is wider than the painted sliver. In
+            // the hidden case it must not steal the finger from the list.
+            let p = if visible {
+                let p = egui::pos2(track.left() + 0.2, row.y);
+                assert!(p.x < bar_left - style.bar_inner_margin);
+                p
+            } else {
+                egui::pos2(w.surface_rect.right() - 1.0, row.y)
+            };
+            assert!(track.contains(p));
+            assert!(!f.start(p).drag);
+            assert_eq!(f.witness().touch_owns_native_y, !visible);
+            if visible {
+                let moved = p + egui::vec2(0.0, 80.0);
+                f.move_to(moved);
+                f.end(moved);
+                assert!(f.app.grid_scroll.offset() > 28.0);
+                assert_eq!(f.fraction(), 0.0);
+            } else {
+                let moved = p - egui::vec2(0.0, 16.0);
+                f.move_to(moved);
+                assert!((f.witness().viewport_y - 16.0).abs() < 0.2);
+                f.end(moved);
+                f.finish_glide();
+                assert_eq!(f.app.grid_scroll.offset(), 28.0);
+            }
+            assert!((f.horizontal_offset() - x).abs() < 0.2);
+        }
+    }
+}
+
+#[test]
+fn finger_1418_details_blank_pinch_never_scrolls_horizontally() {
+    for first_released in [None, Some(1), Some(2)] {
+        let mut f = Fixture::new(GridViewMode::Details);
+        f.app.items.truncate(3);
+        f.app.thumbnails.truncate(3);
+        f.app.image_metas.truncate(3);
+        f.app.visible_indices.truncate(3);
+        f.wide_details();
+        let region = f
+            .ctx
+            .read_response(f.horizontal_id().with("area"))
+            .unwrap()
+            .interact_rect;
+        let p = egui::pos2(region.center().x, region.bottom() - 40.0);
+        let w = f.witness();
+        assert!(p.y > w.content_top + 3.0 * 28.0);
+        assert!(region.contains(p));
+        let second = p + egui::vec2(50.0, 0.0);
+        let x = f.horizontal_offset();
+        f.start(p);
+        assert_eq!(f.ctx.dragged_id(), Some(f.horizontal_id().with("area")));
+        let moved = p - egui::vec2(80.0, 0.0);
+        if let Some(first_released) = first_released {
+            f.draw(vec![contact(2, egui::TouchPhase::Start, second)]);
+            assert_eq!(f.horizontal_offset(), x);
+            f.move_to(moved);
+            assert_eq!(f.horizontal_offset(), x);
+            if first_released == 1 {
+                f.end(moved);
+                assert_eq!(f.horizontal_offset(), x);
+                let moved_second = second - egui::vec2(100.0, 0.0);
+                assert!(
+                    !f.draw(vec![
+                        contact(2, egui::TouchPhase::Move, moved_second),
+                        egui::Event::PointerMoved(moved_second)
+                    ])
+                    .drag
+                );
+                assert_eq!(f.horizontal_offset(), x);
+                f.draw(vec![
+                    contact(2, egui::TouchPhase::End, moved_second),
+                    button(moved_second, false),
+                    egui::Event::PointerGone,
+                ]);
+            } else {
+                f.draw(vec![contact(2, egui::TouchPhase::End, second)]);
+                assert_eq!(f.horizontal_offset(), x);
+                let final_pos = moved - egui::vec2(30.0, 0.0);
+                f.move_to(final_pos);
+                assert_eq!(f.horizontal_offset(), x);
+                f.end(final_pos);
+            }
+            assert_eq!(f.horizontal_offset(), x);
+            assert_eq!(f.horizontal_state().velocity().x, 0.0);
+            for _ in 0..4 {
+                f.draw(vec![]);
+                assert_eq!(f.horizontal_offset(), x);
+                assert_eq!(f.horizontal_state().velocity().x, 0.0);
+            }
+        } else {
+            f.move_to(moved);
+            f.end(moved);
+            assert!(f.horizontal_offset() > x + 1.0);
+        }
+    }
+}
+
+#[test]
+fn finger_1418_details_widget_handoff_commits_glide_target() {
+    for widget in 0..3 {
+        let mut f = Fixture::new(GridViewMode::Details);
+        // Use an overflowing list for the horizontal bar, and a fully visible
+        // vertical bar for its own case.
+        if widget == 2 {
+            f.wide_details();
+        }
+        f.glide_from_small_drag();
+        let w = f.witness();
+        let p = match widget {
+            0 => egui::pos2(w.surface_rect.left() + 120.0, w.surface_rect.top() + 10.0),
+            1 => {
+                let track = f
+                    .ctx
+                    .read_response(App::grid_scroll_transport_id(&f.ctx).with(1_usize))
+                    .unwrap()
+                    .interact_rect;
+                // Within the handle before and after the one-row commit.
+                egui::pos2(track.center().x, track.top() + 12.0)
+            }
+            2 => {
+                let track = f
+                    .ctx
+                    .read_response(f.horizontal_id().with(0_usize))
+                    .unwrap()
+                    .interact_rect;
+                egui::pos2(track.left() + 30.0, track.center().y)
+            }
+            _ => unreachable!(),
+        };
+        assert!(!f.start(p).drag);
+        assert!(!f.witness().touch_owns_native_y);
+        assert_eq!(f.fraction(), 0.0);
+        assert_eq!(f.app.grid_scroll.offset(), 28.0, "widget {widget}");
+        f.end(p);
+    }
+}
+
+#[test]
+fn finger_1418_details_pinch_settles_inherited_glide_fraction() {
+    let mut f = Fixture::new(GridViewMode::Details);
+    f.glide_from_small_drag();
+    let p = f.row_point(8);
+    f.start(p);
+    assert!(f.fraction() > 0.0);
+    let second = p + egui::vec2(50.0, 0.0);
+    f.draw(vec![contact(2, egui::TouchPhase::Start, second)]);
+    assert_eq!(f.fraction(), 0.0, "pinch settles without ScrollGridEnd");
+    assert_eq!(f.app.grid_scroll.offset() % 28.0, 0.0);
+    let settled = f.app.grid_scroll.offset();
+    f.draw(vec![contact(2, egui::TouchPhase::End, second)]);
+    f.end(p);
+    assert_eq!(f.fraction(), 0.0);
+    assert_eq!(f.app.grid_scroll.offset(), settled);
+}
+
+#[test]
+fn finger_1418_details_touch_cancel_settles_drag_and_glide() {
+    for glide in [false, true] {
+        let mut f = Fixture::new(GridViewMode::Details);
+        let p = f.row_point(8);
+        f.start(p);
+        let moved = p - egui::vec2(0.0, 16.0);
+        f.move_to(moved);
+        if glide {
+            // Promotion ends the drag and starts a glide while contacts are
+            // still held, so a real backend Cancel can interrupt the glide.
+            f.draw(vec![contact(
+                2,
+                egui::TouchPhase::Start,
+                moved + egui::vec2(50.0, 0.0),
+            )]);
+            f.freeze_glide();
+        }
+        assert!(f.fraction() > 0.0);
+        let cancelled = f.draw(vec![
+            touch(egui::TouchPhase::Cancel, moved),
+            egui::Event::PointerGone,
+        ]);
+        assert!(!cancelled.drag);
+        assert_eq!(f.fraction(), 0.0);
+        assert_eq!(f.app.grid_scroll.offset() % 28.0, 0.0);
+        assert!(!f.draw(vec![]).drag);
+        assert_eq!(f.fraction(), 0.0);
+        assert_eq!(f.witness().state.velocity().y, 0.0);
+    }
 }

@@ -1735,6 +1735,29 @@ pub(crate) fn grid_touch_scroll_remainder(
     grid_touch_scroll_state(ctx, context, scope, anchor_y, row_h, items_generation).remainder_y
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn freeze_grid_touch_glide_for_test(
+    ctx: &egui::Context,
+    context: crate::app::ViewerContextId,
+) {
+    let id = grid_touch_scroll_state_id(ctx, context);
+    ctx.data_mut(|data| {
+        let mut state = data
+            .get_temp::<GridTouchScrollState>(id)
+            .expect("active glide");
+        let GridTouchScrollPhase::Glide { animation, .. } = state.phase else {
+            panic!("expected a glide");
+        };
+        // The production clock uses saturating elapsed time. Keep the sample at
+        // the start of the glide regardless of time spent drawing test frames.
+        state.phase = GridTouchScrollPhase::Glide {
+            animation,
+            started_at: std::time::Instant::now() + std::time::Duration::from_secs(3600),
+        };
+        data.insert_temp(id, state);
+    });
+}
+
 /// Grid retention always belongs to ROOT, even when requested by a fullscreen callback.
 pub(crate) fn root_grid_touch_scroll_remainder(
     ctx: &egui::Context,
@@ -23291,13 +23314,18 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             animation,
             started_at,
         } = touch_scroll_phase
-            && touch_frame.is_active()
-            && !details_pinch
+            && (widget_passthrough || (touch_frame.is_active() && !details_pinch))
         {
-            let position = grid_touch_snap_position_at(
-                animation,
-                snap_now.saturating_duration_since(started_at),
-            );
+            // Native widgets need a canonical position before their press is
+            // handled. Complete the chosen snap instead of losing its direction.
+            let position = if widget_passthrough {
+                animation.target
+            } else {
+                grid_touch_snap_position_at(
+                    animation,
+                    snap_now.saturating_duration_since(started_at),
+                )
+            };
             self.grid_scroll.adopt_offset(position.anchor_y);
             fractional_drag_y = position.remainder_y;
             touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
@@ -23313,7 +23341,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         if (widget_passthrough
             || touch_frame.touch_cancelled()
-            || touch_frame.owner() == crate::touch_input::TouchOwner::Cancelled)
+            || touch_frame.owner() == crate::touch_input::TouchOwner::Cancelled
+            // A tap candidate can interrupt a glide before pinch promotion.
+            // There is then no ScrollGridEnd to settle the inherited remainder.
+            || (details_pinch && matches!(touch_scroll_phase, GridTouchScrollPhase::Contact { .. })))
             && fractional_drag_y > GRID_TOUCH_REMAINDER_EPSILON
         {
             let direction = match touch_scroll_phase {
@@ -23394,8 +23425,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ctx.request_repaint();
         }
         let display_scroll_offset_y = self.grid_scroll.offset() + fractional_drag_y;
-        // Raw thumbnail gestures own Y from the tap candidate through the terminal
-        // touch frame. Correlation keeps ordinary mouse and retired tails distinct.
+        // Raw list gestures own Y from the tap candidate through the terminal
+        // touch frame, except for details widgets. Correlation keeps ordinary
+        // mouse and retired tails distinct.
         let touch_owns_native_y = touch_scroll_enabled
             && !widget_passthrough
             && touch_frame.grid_owns_native_y(self.grid_scroll_scope());
@@ -23512,13 +23544,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .horizontal_policy
                     .scroll_extent
                     .max(surface.width());
-            let lane = egui::Rect::from_min_max(
-                egui::pos2(right - resolved.gutter, header_bottom),
-                egui::pos2(right, body_bottom),
-            )
-            .intersect(surface);
-            if lane.is_positive() {
-                excluded.push(lane);
+            let style = details_scroll_style();
+            let bar_right = right - style.bar_outer_margin;
+            let bar_left = bar_right - style.bar_width;
+            // egui clamps the hit rectangle to the outer clip even when the
+            // solid bar is entirely offscreen. Only a painted bar owns touch.
+            if bar_left < surface.right() {
+                let hit_left =
+                    bar_right.min(surface.right() - style.bar_outer_margin) - style.bar_width;
+                let lane = egui::Rect::from_min_max(
+                    egui::pos2((right - resolved.gutter).min(hit_left), header_bottom),
+                    egui::pos2(right, body_bottom),
+                )
+                .intersect(surface);
+                if lane.is_positive() {
+                    excluded.push(lane);
+                }
             }
         }
         excluded
@@ -23592,13 +23633,25 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let previous_scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = details_scroll_style;
         let (covered, epoch) = self.grid_scroll_cover_epoch(ctx);
-        if covered {
+        let pinch_owns_input = touch_frame.grid_pinch_owns_input(self.grid_scroll_scope());
+        if covered || pinch_owns_input {
             let kinetic = &mut ui.spacing_mut().scroll.kinetic;
             kinetic.decay_time = 0.0;
             kinetic.rubber_band = false;
         }
         let configured_horizontal_scroll_area =
             configured_details_horizontal_scroll_area(horizontal_policy, covered);
+        let configured_horizontal_scroll_area =
+            if pinch_owns_input && !covered && horizontal_policy.overflow {
+                // Raw pinch owns the contacts through their final release. Keep
+                // the bar and wheel enabled, but don't feed the background drag.
+                configured_horizontal_scroll_area.scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Never,
+                    ..egui::scroll_area::ScrollSource::ALL
+                })
+            } else {
+                configured_horizontal_scroll_area
+            };
         let horizontal_salt = ("details_list_horizontal", epoch);
         let horizontal_id = ui.make_persistent_id(egui::IdSalt::new(horizontal_salt));
         // Retire the native bar/background identities while preserving the scroll geometry.
