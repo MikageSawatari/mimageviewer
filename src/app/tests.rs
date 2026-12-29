@@ -76330,6 +76330,7 @@ mod still_window_mode_key_tests {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let video = push_video(&mut app, r"C:\clips\a.mp4");
+        let image = push_image(&mut app, r"C:\pics\next.jpg");
         app.settings.detached_viewer_open_images_in_window = false;
         app.settings.fullfeature_media_window = true;
         app.fullscreen_idx = Some(video);
@@ -76345,7 +76346,7 @@ mod still_window_mode_key_tests {
             Condvar::new(),
         )));
 
-        assert!(app.park_active_detached_context_for_new_grid_open(&ctx, video));
+        assert!(app.park_active_detached_context_for_new_grid_open(&ctx, image));
 
         assert_eq!(
             app.detached_image_windows.len(),
