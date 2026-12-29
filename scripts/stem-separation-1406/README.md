@@ -1,6 +1,6 @@
 # 曲のパート分けの試作 (§1.1406)
 
-調査用。製品からは使わない。結果と経緯は [docs/stem-separation-1406-research.md](../../docs/stem-separation-1406-research.md)。
+調査用。製品からは使わない。§1.1412 (ボーカルを楽器に置き換える) の道具は、2026-12-30 に見送りになった試作の記録。結果と経緯は [docs/stem-separation-1406-research.md](../../docs/stem-separation-1406-research.md)。
 
 モデル・venv・音・結果は `G:\home\miv-stem-fission\` (環境変数 `MIV_STEM_ROOT` で変更可) に置き、コミットしない。
 venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--device cuda` の `export_onnx.py`、`--provider dml` の
@@ -28,7 +28,6 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | `make_melody_page.py` / `melody_page_template.html` | 旋律がどこで崩れるかを聴き比べるページと、その図 |
 | `vocal_tone.py` | 分けたボーカルから歌詞だけを消す。音符も高さも探さない |
 | `make_tone_page.py` / `tone_page_template.html` | その聴き比べページ |
-| `words_left.py` | 歌詞の残り方を、この PC の whisper.cpp の文字起こしで比べる。割合だけを表示し、言葉は出さない |
 | `check_directml_glu.py` | DirectML が GLU を取り違えることを、数値 32 個で示す |
 | `pitch-note-models.csv` | 比べる候補の学習済みモデルの一覧 (URL・大きさ・コードと重みの許諾)。取得は中止 |
 | `note-probe/` | EffeTune の検出部 (Classic / Event) と mIV の HarmNet から音符と確率を書き出す道具。`ROOT/notes/cpp` と `ROOT/notes/harmnet` に置いてビルドする。EffeTune のコードはコミットせず、`prepare.py` が手元の写しから作る |
