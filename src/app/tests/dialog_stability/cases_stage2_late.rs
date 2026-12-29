@@ -278,8 +278,8 @@ pub(super) fn cases() -> Vec<Case> {
             || window("このお気に入りの標準設定が削除されます"),
             |app, _| {
                 app.favorite_default_clear_confirm = Some(FavoriteDefaultClearConfirm {
-                    favorite_id: uuid::Uuid::nil(),
-                    favorite_name: "検証用".into(),
+                    targets: vec![(uuid::Uuid::nil(), "検証用".into())],
+                    disappearing_count: 1,
                 })
             },
             vec![],

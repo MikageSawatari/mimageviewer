@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use eframe::egui;
 
+use super::favorite_changes::{FavoriteChange, FavoriteChangeRequest};
 use crate::app::App;
 use crate::cover_auto_crop::CoverAutoCropScope;
 use crate::indexer_supervisor::{FullScanOutcome, SupervisorStats};
@@ -414,16 +415,9 @@ impl App {
         let mut close_requested = false;
         // このフレームで反映した差分を集めて、ループ後にまとめて apply する
         // (ループ中に self を再帰的に &mut 借りる回避)。
-        let mut name_index_toggles: Vec<(uuid::Uuid, std::path::PathBuf, bool)> = Vec::new();
-        let mut meta_index_toggles: Vec<(uuid::Uuid, bool)> = Vec::new();
-        let mut similar_index_toggles: Vec<(std::path::PathBuf, bool)> = Vec::new();
-        let mut favorite_default_toggles: Vec<(uuid::Uuid, String, bool)> = Vec::new();
-        let mut favorite_view_resets: Vec<uuid::Uuid> = Vec::new();
-        let mut favorite_view_reload_needed = false;
+        let mut changes = Vec::new();
         let mut any_setting_dirty = false;
         let mut swap: Option<(usize, usize)> = None;
-        let mut remove: Option<usize> = None;
-        let mut favorite_removed = false;
         let mut open_cache_creator = false;
         let has_favorites = !self.settings.favorites.is_empty();
         let (safe_rect, dialog_size, min_dialog_size) =
@@ -850,11 +844,10 @@ impl App {
                                             ui.checkbox(&mut separate_standard, "")
                                                 .labelled_by(standard_label.id);
                                         if standard_resp.changed() {
-                                            favorite_default_toggles.push((
-                                                fav_id,
-                                                favorite_name.clone(),
-                                                separate_standard,
-                                            ));
+                                            changes.push(FavoriteChangeRequest {
+                                                targets: vec![fav_id],
+                                                change: FavoriteChange::SeparateStandard(separate_standard),
+                                            });
                                         }
                                         standard_resp.on_hover_text(format!(
                                             "お気に入り「{favorite_name}」に、このお気に入り専用の標準設定を持たせます"
@@ -862,41 +855,30 @@ impl App {
 
                                         if self.favorite_view_states.contains_key(&fav_id) {
                                             if ui.button("リセット").clicked() {
-                                                favorite_view_resets.push(fav_id);
+                                                changes.push(FavoriteChangeRequest { targets: vec![fav_id], change: FavoriteChange::ResetViewState });
                                             }
                                         } else {
                                             ui.weak("未記憶");
                                         }
 
+                                        let mut cover_auto_crop = self.settings.favorites[i].cover_auto_crop;
                                         if draw_favorite_cover_auto_crop_combo(
                                             ui,
                                             fav_id,
-                                            &mut self.settings.favorites[i].cover_auto_crop,
+                                            &mut cover_auto_crop,
                                             global_cover_auto_crop,
                                             cover_auto_crop_label.id,
                                         ) {
-                                            any_setting_dirty = true;
+                                            changes.push(FavoriteChangeRequest { targets: vec![fav_id], change: FavoriteChange::CoverAutoCrop(cover_auto_crop) });
                                         }
 
                                         // 名前索引: チェック + 状態インライン
                                         ui.horizontal(|ui| {
-                                            let struct_resp = ui.checkbox(
-                                                &mut self.settings.favorites[i]
-                                                    .auto_index_structure,
-                                                "",
-                                            ).labelled_by(structure_index_label.id);
+                                            let mut name_on = self.settings.favorites[i].auto_index_structure;
+                                            let struct_resp = ui.checkbox(&mut name_on, "").labelled_by(structure_index_label.id);
                                             if struct_resp.changed() {
-                                                let new_val =
-                                                    self.settings.favorites[i].auto_index_structure;
-                                                name_index_toggles.push((
-                                                    fav_id,
-                                                    fav_path.clone(),
-                                                    new_val,
-                                                ));
-                                                any_setting_dirty = true;
+                                                changes.push(FavoriteChangeRequest { targets: vec![fav_id], change: FavoriteChange::ContainerIndex(name_on) });
                                             }
-                                            let name_on =
-                                                self.settings.favorites[i].auto_index_structure;
                                             draw_state_inline(
                                                 ui,
                                                 name_on,
@@ -909,18 +891,11 @@ impl App {
 
                                         // メタデータ索引: チェック + 状態インライン
                                         ui.horizontal(|ui| {
-                                            let meta_resp = ui.checkbox(
-                                                &mut self.settings.favorites[i].auto_index_metadata,
-                                                "",
-                                            ).labelled_by(metadata_index_label.id);
+                                            let mut meta_on = self.settings.favorites[i].auto_index_metadata;
+                                            let meta_resp = ui.checkbox(&mut meta_on, "").labelled_by(metadata_index_label.id);
                                             if meta_resp.changed() {
-                                                let new_val =
-                                                    self.settings.favorites[i].auto_index_metadata;
-                                                meta_index_toggles.push((fav_id, new_val));
-                                                any_setting_dirty = true;
+                                                changes.push(FavoriteChangeRequest { targets: vec![fav_id], change: FavoriteChange::ItemIndex(meta_on) });
                                             }
-                                            let meta_on =
-                                                self.settings.favorites[i].auto_index_metadata;
                                             draw_state_inline(
                                                 ui,
                                                 meta_on,
@@ -936,25 +911,16 @@ impl App {
                                         if similar_feature_enabled {
                                             // 別バージョン索引: チェック + 全体 worker の状態。
                                             ui.horizontal(|ui| {
-                                                let similar_resp = ui.checkbox(
-                                                    &mut self.settings.favorites[i]
-                                                        .auto_index_similar,
-                                                    "",
-                                                ).labelled_by(similar_index_label.expect(
+                                                let mut similar_on = self.settings.favorites[i].auto_index_similar;
+                                                let similar_resp = ui.checkbox(&mut similar_on, "").labelled_by(similar_index_label.expect(
                                                     "enabled similar feature has a column label",
                                                 ));
                                                 if similar_resp.changed() {
-                                                    similar_index_toggles.push((
-                                                        fav_path.clone(),
-                                                        self.settings.favorites[i]
-                                                            .auto_index_similar,
-                                                    ));
-                                                    any_setting_dirty = true;
+                                                    changes.push(FavoriteChangeRequest { targets: vec![fav_id], change: FavoriteChange::SimilarIndex(similar_on) });
                                                 }
                                                 draw_similar_state_inline(
                                                     ui,
-                                                    self.settings.favorites[i]
-                                                        .auto_index_similar,
+                                                    similar_on,
                                                     similar_progress.as_ref().expect(
                                                         "enabled similar feature has progress",
                                                     ),
@@ -979,7 +945,7 @@ impl App {
                                                 swap = Some((i, i + 1));
                                             }
                                             if ui.button("削除").clicked() {
-                                                self.favorite_delete_confirm = Some(fav_id);
+                                                self.favorite_delete_confirm = Some(vec![fav_id]);
                                             }
                                         });
                                         ui.end_row();
@@ -988,66 +954,24 @@ impl App {
                         });
 
                     // ── 一括操作 (チェックボックスの一括 ON/OFF のみ) ──
-                    // 変化した favorite だけ toggle リストに積んで、ループ後にまとめて
-                    // 副作用 (supervisor sync / name bulk 起動 / cleanup) を走らせる。
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("一括操作:").weak());
-                        if ui.button("コンテナ 全ON").clicked() {
-                            for f in &mut self.settings.favorites {
-                                if !f.auto_index_structure {
-                                    f.auto_index_structure = true;
-                                    name_index_toggles.push((f.id, f.path.clone(), true));
-                                    any_setting_dirty = true;
-                                }
+                        let mut bulk = |label, change| {
+                            if ui.button(label).clicked() {
+                                changes.push(FavoriteChangeRequest {
+                                    targets: self.settings.favorites.iter().map(|favorite| favorite.id).collect(),
+                                    change,
+                                });
                             }
-                        }
-                        if ui.button("コンテナ 全OFF").clicked() {
-                            for f in &mut self.settings.favorites {
-                                if f.auto_index_structure {
-                                    f.auto_index_structure = false;
-                                    name_index_toggles.push((f.id, f.path.clone(), false));
-                                    any_setting_dirty = true;
-                                }
-                            }
-                        }
-                        if ui.button("アイテム 全ON").clicked() {
-                            for f in &mut self.settings.favorites {
-                                if !f.auto_index_metadata {
-                                    f.auto_index_metadata = true;
-                                    meta_index_toggles.push((f.id, true));
-                                    any_setting_dirty = true;
-                                }
-                            }
-                        }
-                        if ui.button("アイテム 全OFF").clicked() {
-                            for f in &mut self.settings.favorites {
-                                if f.auto_index_metadata {
-                                    f.auto_index_metadata = false;
-                                    meta_index_toggles.push((f.id, false));
-                                    any_setting_dirty = true;
-                                }
-                            }
-                        }
+                        };
+                        bulk("コンテナ 全ON", FavoriteChange::ContainerIndex(true));
+                        bulk("コンテナ 全OFF", FavoriteChange::ContainerIndex(false));
+                        bulk("アイテム 全ON", FavoriteChange::ItemIndex(true));
+                        bulk("アイテム 全OFF", FavoriteChange::ItemIndex(false));
                         if similar_feature_enabled {
-                            if ui.button("別バージョン 全ON").clicked() {
-                                for f in &mut self.settings.favorites {
-                                    if !f.auto_index_similar {
-                                        f.auto_index_similar = true;
-                                        similar_index_toggles.push((f.path.clone(), true));
-                                        any_setting_dirty = true;
-                                    }
-                                }
-                            }
-                            if ui.button("別バージョン 全OFF").clicked() {
-                                for f in &mut self.settings.favorites {
-                                    if f.auto_index_similar {
-                                        f.auto_index_similar = false;
-                                        similar_index_toggles.push((f.path.clone(), false));
-                                        any_setting_dirty = true;
-                                    }
-                                }
-                            }
+                            bulk("別バージョン 全ON", FavoriteChange::SimilarIndex(true));
+                            bulk("別バージョン 全OFF", FavoriteChange::SimilarIndex(false));
                         }
                     });
 
@@ -1198,31 +1122,10 @@ impl App {
         // 動き出しに気付くまで最大 1 秒遅れることは許容する (backlog §1.62)。
         ctx.request_repaint_after(favorites_editor_repaint_interval(activity));
 
-        // お気に入り編集には「現在のページ」が無い。ON の種と OFF 後の比較先は
-        // どちらも共通標準に固定する。
-        for (favorite_id, favorite_name, enabled) in favorite_default_toggles {
-            if enabled {
-                let seed = self.settings.global_preset.clone();
-                self.create_favorite_specific_default(favorite_id, &favorite_name, seed);
-            } else {
-                let fallback = self.settings.global_preset.clone();
-                self.request_favorite_specific_default_clear(favorite_id, favorite_name, fallback);
-            }
-        }
-        for favorite_id in favorite_view_resets {
-            favorite_view_reload_needed |=
-                self.reset_favorite_view_state_without_reload(favorite_id);
-        }
-
         // ── 削除確認 ────────────────────────────────────────────────
-        if let Some(fav_id) = self.favorite_delete_confirm {
-            let target = self
-                .settings
-                .favorites
-                .iter()
-                .find(|fav| fav.id == fav_id)
-                .map(|fav| (fav.name.clone(), fav.path.clone()));
-            if let Some((name, path)) = target {
+        if let Some(mut targets) = self.favorite_delete_confirm.take() {
+            targets.retain(|id| self.settings.favorite_by_id(*id).is_some());
+            if !targets.is_empty() {
                 let mut close_confirm = false;
                 let mut confirmed = false;
                 let response = egui::Modal::new(egui::Id::unique("favorite_delete_confirm_modal"))
@@ -1230,13 +1133,30 @@ impl App {
                         ui.set_min_width(420.0);
                         ui.heading("お気に入りを削除");
                         ui.add_space(8.0);
-                        ui.label(format!("「{name}」をお気に入りから削除します。"));
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new(path.to_string_lossy())
-                                .monospace()
-                                .weak(),
-                        );
+                        if let [id] = targets.as_slice() {
+                            let favorite = self.settings.favorite_by_id(*id).expect("existing favorite");
+                            ui.label(format!("「{}」をお気に入りから削除します。", favorite.name));
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new(favorite.path.to_string_lossy())
+                                    .monospace()
+                                    .weak(),
+                            );
+                        } else {
+                            ui.set_max_width(500.0);
+                            ui.label(format!("選んだ {} 件をお気に入りから削除します。", targets.len()));
+                            ui.spacing_mut().scroll = super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for id in &targets {
+                                        let favorite = self.settings.favorite_by_id(*id).expect("existing favorite");
+                                        ui.add(egui::Label::new(&favorite.name).wrap());
+                                        ui.add(egui::Label::new(egui::RichText::new(favorite.path.to_string_lossy()).monospace().weak()).wrap());
+                                    }
+                                });
+                        }
                         ui.add_space(8.0);
                         let removal_description = if similar_feature_enabled {
                             "コンテナ索引・アイテム索引・別バージョン索引・お気に入り標準設定・記憶した表示状態も解除されます。"
@@ -1261,90 +1181,23 @@ impl App {
                         });
                     });
                 if confirmed {
-                    remove = self
-                        .settings
-                        .favorites
-                        .iter()
-                        .position(|fav| fav.id == fav_id);
+                    changes.push(FavoriteChangeRequest {
+                        targets,
+                        change: FavoriteChange::Delete,
+                    });
+                } else if !close_confirm && !response.should_close() {
+                    self.favorite_delete_confirm = Some(targets);
                 }
-                if close_confirm || response.should_close() {
-                    self.favorite_delete_confirm = None;
-                }
-            } else {
-                self.favorite_delete_confirm = None;
             }
         }
 
-        // ── スワップ / 削除 / フラグ変更を反映 ──
-        // 並び替えは副作用なし (UI 順の入れ替えだけ)。削除は supervisor drop と
-        // 索引データのクリーンアップが必要。
         if let Some((a, b)) = swap {
             self.settings.favorites.swap(a, b);
             any_setting_dirty = true;
         }
-        if let Some(i) = remove
-            && self.admit_book_append_followup_mutation()
-        {
-            // 削除対象の favorite の索引データもクリーンアップする。
-            // (フラグが OFF なら副作用なしなので害はない。ON→削除でも正しく掃除される。)
-            let removed = self.settings.favorites.remove(i);
-            favorite_removed = true;
-            if removed.auto_index_structure {
-                name_index_toggles.push((removed.id, removed.path.clone(), false));
-            }
-            if removed.auto_index_metadata {
-                meta_index_toggles.push((removed.id, false));
-            }
-            // 旧版で OFF 後に残った行も含め、favorite 自体の削除では常に掃除を要求する。
-            // 他の ON favorite と範囲が重なる行は SimilarDb 側が保持する。
-            if similar_feature_enabled {
-                similar_index_toggles.push((removed.path.clone(), false));
-            }
-            // 補正のお気に入り標準も即時に掃除する (次回起動時の prune_favorite_params
-            // を待たない)。これで削除直後にフォルダを再訪したとき、残像の favorite 標準が
-            // 効いたまま、という不整合を避ける。
-            self.clear_favorite_default(removed.id);
-            favorite_view_reload_needed |=
-                self.remove_favorite_view_state_without_reload(removed.id);
-            any_setting_dirty = true;
-        }
-
-        // ── フラグ変更の副作用をまとめて実行 ──
-        // 名前索引: true→false は DB 即クリア、false→true は bulk 起動 (冪等)
-        for (fav_id, path, new_on) in &name_index_toggles {
-            self.apply_favorite_name_index_change(*fav_id, path, *new_on);
-        }
-        // メタ索引: 副作用は内部で sync_with_favorites を呼ぶので、複数変更があれば
-        // 最後に 1 回呼ばれる形でよい。ただし OFF→ON で supervisor を spawn する
-        // タイミングは 1 回で十分なので最後の 1 つだけ反映してもよいが、素直に
-        // ループしてもコストは少ない (sync はほぼ idempotent)。
-        for (fav_id, new_on) in &meta_index_toggles {
-            self.apply_favorite_meta_index_change(*fav_id, *new_on);
-        }
-        for (path, new_on) in &similar_index_toggles {
-            self.apply_favorite_similar_index_change(path, *new_on);
-        }
-        if favorite_removed {
-            // A paused similar-only favorite has no toggle side effect, but the shared metadata
-            // manager still owns the canonical favorite snapshot.
-            self.sync_shared_favorite_indexers();
-        }
-
-        // 並び替え / 削除 / 名前編集のみだった場合も save を走らせる
-        if any_setting_dirty {
-            self.settings.save();
-            // 「常駐中はインデックス更新を一時停止する」が変わっていたら、トレイメニューの
-            // checkmark も同期する (環境設定ダイアログの同項目と同じ経路)。
-            if old_pause_minimized != self.settings.pause_indexer_while_minimized {
-                self.sync_tray_pause_check();
-            }
-        }
-        if cover_auto_crop_before != CoverAutoCropScope::from_settings(&self.settings) {
-            // This reload also reflects an active favorite view's removal. Starting its
-            // order refresh first would immediately supersede it with the same scan.
-            self.apply_file_type_visibility_change(ctx);
-        } else if favorite_view_reload_needed {
-            self.apply_sort_change_reload();
+        self.apply_favorite_editor_changes(ctx, changes, any_setting_dirty, cover_auto_crop_before);
+        if old_pause_minimized != self.settings.pause_indexer_while_minimized {
+            self.sync_tray_pause_check();
         }
 
         if close_requested || !open {
@@ -1778,6 +1631,150 @@ mod tests {
     }
 
     #[test]
+    fn favorites_editor_item_all_off_applies_and_saves_once() {
+        use crate::settings::{FavoriteEntry, save_generation};
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = crate::app::setup_app_for_test();
+        for (name, enabled) in [("alpha", true), ("beta", false), ("gamma", true)] {
+            let path = app.tmp.path().join(name);
+            let mut favorite = FavoriteEntry::new(name.into(), path);
+            favorite.auto_index_metadata = enabled;
+            app.settings.favorites.push(favorite);
+        }
+        app.show_favorites_editor = true;
+        let mut harness = editor_harness(app);
+        harness.run_steps(3);
+        harness.get_by_label("アイテム 全OFF").scroll_to_me();
+        harness.run_steps(3);
+        let saved = save_generation();
+        harness.get_by_label("アイテム 全OFF").click();
+        harness.run_steps(3);
+        assert!(
+            harness
+                .state()
+                .settings
+                .favorites
+                .iter()
+                .all(|favorite| !favorite.auto_index_metadata)
+        );
+        assert_eq!(save_generation(), saved + 1);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert!(
+            db.load_into_settings()
+                .unwrap()
+                .favorites
+                .iter()
+                .all(|favorite| !favorite.auto_index_metadata)
+        );
+    }
+
+    #[test]
+    fn favorites_editor_row_item_checkbox_applies_only_that_favorite() {
+        use crate::settings::{FavoriteEntry, save_generation};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut app = crate::app::setup_app_for_test();
+        for name in ["alpha", "beta"] {
+            let path = app.tmp.path().join(name);
+            let mut favorite = FavoriteEntry::new(name.into(), path);
+            favorite.auto_index_metadata = true;
+            app.settings.favorites.push(favorite);
+        }
+        app.show_favorites_editor = true;
+        let label = app.keymap.metadata_index_label();
+        let mut harness = editor_harness(app);
+        harness.run_steps(3);
+        harness
+            .get_all_by_label(&label)
+            .filter(|node| node.accesskit_node().role() == egui::accesskit::Role::CheckBox)
+            .next()
+            .unwrap()
+            .scroll_to_me();
+        harness.run_steps(3);
+        let saved = save_generation();
+        harness
+            .get_all_by_label(&label)
+            .filter(|node| node.accesskit_node().role() == egui::accesskit::Role::CheckBox)
+            .next()
+            .unwrap()
+            .click();
+        harness.run_steps(3);
+        assert!(!harness.state().settings.favorites[0].auto_index_metadata);
+        assert!(harness.state().settings.favorites[1].auto_index_metadata);
+        assert_eq!(save_generation(), saved + 1);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        let favorites = db.load_into_settings().unwrap().favorites;
+        assert!(!favorites[0].auto_index_metadata);
+        assert!(favorites[1].auto_index_metadata);
+    }
+
+    #[test]
+    fn favorites_editor_multi_delete_confirm_fits_small_window_and_uses_surviving_targets() {
+        use crate::settings::{FavoriteEntry, save_generation};
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = crate::app::setup_app_for_test();
+        for row in 0..24 {
+            let path = app.tmp.path().join(format!(
+                "library/photographs-and-books-with-a-long-path/collection-{row}/scanned-albums"
+            ));
+            app.settings
+                .favorites
+                .push(FavoriteEntry::new(format!("library-{row}"), path));
+        }
+        let ids: Vec<_> = app
+            .settings
+            .favorites
+            .iter()
+            .map(|favorite| favorite.id)
+            .collect();
+        let targets = ids[..23].to_vec();
+        app.show_favorites_editor = true;
+        app.favorite_delete_confirm = Some(targets.clone());
+        let mut harness = editor_harness(app);
+        harness.run_steps(3);
+        harness.get_by_label("選んだ 23 件をお気に入りから削除します。");
+        let cancel = harness.get_by_label("キャンセル");
+        assert!(harness.ctx.content_rect().contains_rect(cancel.rect()));
+        let delete = harness.get_all_by_label("削除").last().unwrap();
+        assert!(harness.ctx.content_rect().contains_rect(delete.rect()));
+        let saved = save_generation();
+        cancel.click();
+        harness.run_steps(3);
+        assert!(harness.state().favorite_delete_confirm.is_none());
+        assert_eq!(harness.state().settings.favorites.len(), 24);
+        assert_eq!(save_generation(), saved);
+
+        harness.state_mut().favorite_delete_confirm = Some(targets);
+        harness.run_steps(3);
+        harness
+            .state_mut()
+            .settings
+            .favorites
+            .retain(|favorite| favorite.id != ids[0]);
+        harness.state_mut().settings.favorites.reverse();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().favorite_delete_confirm.as_deref(),
+            Some(&ids[1..23])
+        );
+        harness.get_by_label("選んだ 22 件をお気に入りから削除します。");
+        harness.get_all_by_label("削除").last().unwrap().click();
+        harness.run_steps(3);
+        assert!(harness.state().favorite_delete_confirm.is_none());
+        assert_eq!(harness.state().settings.favorites.len(), 1);
+        assert_eq!(harness.state().settings.favorites[0].id, ids[23]);
+        assert_eq!(save_generation(), saved + 1);
+
+        harness.state_mut().favorite_delete_confirm = Some(ids[..23].to_vec());
+        harness.run_steps(3);
+        assert!(harness.state().favorite_delete_confirm.is_none());
+        assert_eq!(harness.state().settings.favorites.len(), 1);
+        assert_eq!(save_generation(), saved + 1);
+    }
+
+    #[test]
     fn favorite_cover_auto_crop_delete_active_view_starts_one_order_refresh() {
         use crate::settings::{
             FavoriteCoverAutoCropPreference, FavoriteEntry, FavoriteViewState, SortOrder,
@@ -1813,7 +1810,7 @@ mod tests {
             assert_eq!(app.settings.sort_order, SortOrder::FileNameDesc);
             let before = app.current_view_order_refresh_start_count_for_test();
             app.show_favorites_editor = true;
-            app.favorite_delete_confirm = Some(favorite_id);
+            app.favorite_delete_confirm = Some(vec![favorite_id]);
             let mut harness = editor_harness(app);
             harness.run_steps(3);
             // The last Delete belongs to the foreground confirmation modal.

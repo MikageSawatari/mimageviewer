@@ -843,7 +843,7 @@ fn extra_cases() -> Vec<Case> {
             app.favorites_index_size_cache = Some(Default::default());
             let favorite =
                 crate::settings::FavoriteEntry::new("fixture".into(), display_path("favorite"));
-            app.favorite_delete_confirm = Some(favorite.id);
+            app.favorite_delete_confirm = Some(vec![favorite.id]);
             app.settings.favorites = vec![favorite];
             app.show_favorites_editor = true;
         },

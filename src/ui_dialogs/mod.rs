@@ -51,6 +51,7 @@ pub(crate) mod export_batch;
 mod fav_add;
 pub(crate) mod image_combine;
 pub(crate) use fav_add::FavoriteAddFlags;
+mod favorite_changes;
 pub(crate) mod favorites_editor;
 pub mod file_organize;
 mod first_setup;

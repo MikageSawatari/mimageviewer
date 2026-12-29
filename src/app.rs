@@ -14600,8 +14600,8 @@ pub(crate) struct AdjustmentStandardDragSession {
 /// お気に入り専用の標準を解除する前の確認対象。
 #[derive(Debug, Clone)]
 pub(crate) struct FavoriteDefaultClearConfirm {
-    pub favorite_id: uuid::Uuid,
-    pub favorite_name: String,
+    pub targets: Vec<(uuid::Uuid, String)>,
+    pub disappearing_count: usize,
 }
 
 /// 編集内容を正本 (中央 DB) へ書いた結果。
@@ -18777,7 +18777,7 @@ pub struct App {
     // ── お気に入り編集ポップアップ ────────────────────────────────
     pub(crate) show_favorites_editor: bool,
     /// お気に入り編集ダイアログ内で削除確認中の favorite id。
-    pub(crate) favorite_delete_confirm: Option<uuid::Uuid>,
+    pub(crate) favorite_delete_confirm: Option<Vec<uuid::Uuid>>,
     /// インデックスサイズ表示用のキャッシュ。ダイアログ open 時に計算し、
     /// close で None に戻す。毎フレーム `std::fs::metadata` + `read_dir` を
     /// 叩かないようにするため。
@@ -106003,7 +106003,7 @@ impl App {
     ///
     /// Undo/Redo: `capture_adjust_full` がここでの削除も Page 差分として記録し、
     /// 復元は Global → Favorite → Page の順に流れるので、個別は元に戻る。
-    fn prune_page_params_matching_default(&mut self) {
+    fn prune_page_params_matching_default_after_admission(&mut self) {
         let redundant: Vec<usize> = (0..self.items.len())
             .filter(|idx| {
                 self.smart_folder_rule_qualifies_index(*idx)
@@ -106013,13 +106013,17 @@ impl App {
                         .is_some_and(|p| p == self.effective_default_for_idx(*idx))
             })
             .collect();
-        self.clear_page_params_for_indices(&redundant);
+        self.clear_page_params_for_indices_after_admission(&redundant);
     }
 
     fn clear_page_params_for_indices(&mut self, indices: &[usize]) {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
+        self.clear_page_params_for_indices_after_admission(indices);
+    }
+
+    fn clear_page_params_for_indices_after_admission(&mut self, indices: &[usize]) {
         let writes: Vec<_> = indices
             .iter()
             .filter_map(|idx| {
@@ -106051,7 +106055,7 @@ impl App {
         self.settings.global_preset = params;
         self.settings.save();
         let ai_changed_indices = self.inherited_default_ai_changed_indices(&default_params_before);
-        self.prune_page_params_matching_default();
+        self.prune_page_params_matching_default_after_admission();
         self.clear_color_caches_for_standard_change(&effective_before);
         self.clear_ai_caches_for_indices(&ai_changed_indices);
     }
@@ -106090,38 +106094,50 @@ impl App {
         favorite_id: uuid::Uuid,
         new_value: Option<crate::adjustment::AdjustParams>,
     ) {
+        self.apply_favorite_defaults_after_admission([(favorite_id, new_value)]);
+    }
+
+    /// Apply an already admitted operation before pruning against the final inherited defaults.
+    /// `None` は標準設定の解除で、配下はさらに外側の最近祖先の ON お気に入り標準か global へ
+    /// フォールバックする。
+    pub(crate) fn apply_favorite_defaults_after_admission(
+        &mut self,
+        changes: impl IntoIterator<Item = (uuid::Uuid, Option<crate::adjustment::AdjustParams>)>,
+    ) {
         let effective_before = self.snapshot_standard_resource_params();
         let default_params_before = self.snapshot_inherited_default_params();
-        crate::logger::log(match &new_value {
-            Some(p) => format!(
-                "[adjust scope] favorite {favorite_id} <- {}",
-                crate::adjustment::color_log_summary(p)
-            ),
-            None => format!("[adjust scope] favorite {favorite_id} cleared"),
-        });
-        // `favorite_params` 行の存在自体が「独自標準 ON」を表す。内容が無補正や
-        // global と同一でも行を間引かず、明示的な OFF 操作 (`None`) だけで削除する。
-        match &new_value {
-            Some(p) => {
-                self.adjustment_favorite_params
-                    .insert(favorite_id, p.clone());
-                // ここには sidecar mirror が無いので発散はしないが、失敗を黙って
-                // 飲むと「この標準にする」が無言で効かない。
-                let written = Self::edit_store_write(
-                    self.adjustment_db
-                        .as_ref()
-                        .map(|db| db.set_favorite_params(favorite_id, p)),
-                );
-                let _ = self.edit_store_write_succeeded("お気に入りの標準", written);
-            }
-            None => {
-                self.adjustment_favorite_params.remove(&favorite_id);
-                let written = Self::edit_store_write(
-                    self.adjustment_db
-                        .as_ref()
-                        .map(|db| db.remove_favorite_params(favorite_id)),
-                );
-                let _ = self.edit_store_write_succeeded("お気に入りの標準の解除", written);
+        for (favorite_id, new_value) in changes {
+            crate::logger::log(match &new_value {
+                Some(p) => format!(
+                    "[adjust scope] favorite {favorite_id} <- {}",
+                    crate::adjustment::color_log_summary(p)
+                ),
+                None => format!("[adjust scope] favorite {favorite_id} cleared"),
+            });
+            // `favorite_params` 行の存在自体が「独自標準 ON」を表す。内容が無補正や
+            // global と同一でも行を間引かず、明示的な OFF 操作 (`None`) だけで削除する。
+            match &new_value {
+                Some(p) => {
+                    self.adjustment_favorite_params
+                        .insert(favorite_id, p.clone());
+                    // ここには sidecar mirror が無いので発散はしないが、失敗を黙って
+                    // 飲むと「この標準にする」が無言で効かない。
+                    let written = Self::edit_store_write(
+                        self.adjustment_db
+                            .as_ref()
+                            .map(|db| db.set_favorite_params(favorite_id, p)),
+                    );
+                    let _ = self.edit_store_write_succeeded("お気に入りの標準", written);
+                }
+                None => {
+                    self.adjustment_favorite_params.remove(&favorite_id);
+                    let written = Self::edit_store_write(
+                        self.adjustment_db
+                            .as_ref()
+                            .map(|db| db.remove_favorite_params(favorite_id)),
+                    );
+                    let _ = self.edit_store_write_succeeded("お気に入りの標準の解除", written);
+                }
             }
         }
         let ai_changed_indices = self.inherited_default_ai_changed_indices(&default_params_before);
@@ -106130,7 +106146,7 @@ impl App {
         // 維持する。これをやらないと「このお気に入りの標準にする」押下後もページが
         // PageOverride スコープに残り、スコープ表示や U/N/P ショートカットの挙動が
         // 想定外になる (Codex P2 指摘)。
-        self.prune_page_params_matching_default();
+        self.prune_page_params_matching_default_after_admission();
         self.clear_color_caches_for_standard_change(&effective_before);
         self.clear_ai_caches_for_indices(&ai_changed_indices);
     }
@@ -106146,15 +106162,6 @@ impl App {
             return;
         }
         self.apply_favorite_change(favorite_id, Some(params));
-    }
-
-    /// お気に入りの標準設定を解除する。
-    /// 配下は、さらに外側の最近祖先の ON お気に入り標準または global へフォールバックする。
-    pub(crate) fn clear_favorite_default(&mut self, favorite_id: uuid::Uuid) {
-        if !self.admit_book_append_followup_mutation() {
-            return;
-        }
-        self.apply_favorite_change(favorite_id, None);
     }
 
     /// 起動時に `adjustment_db` からお気に入り標準を全件ロードし、
@@ -106661,51 +106668,47 @@ impl App {
         existed
     }
 
-    /// The immediate-apply editor aggregates this rebuild with its crop-policy edits.
-    pub(crate) fn remove_favorite_view_state_without_reload(
-        &mut self,
-        favorite_id: uuid::Uuid,
-    ) -> bool {
-        self.remove_favorite_view_state_deferred(favorite_id).1
-    }
-
-    pub(crate) fn reset_favorite_view_state_without_reload(
-        &mut self,
-        favorite_id: uuid::Uuid,
-    ) -> bool {
-        let (existed, reload) = self.remove_favorite_view_state_deferred(favorite_id);
-        if existed {
-            self.show_feedback_toast("お気に入りの表示状態をリセットしました".to_owned());
-        }
-        reload
-    }
-
     fn remove_favorite_view_state_deferred(&mut self, favorite_id: uuid::Uuid) -> (bool, bool) {
         if !self.admit_book_append_followup_mutation() {
             return (false, false);
         }
-        self.favorite_view_writes.remove(favorite_id);
-        let existed = self.favorite_view_states.remove(&favorite_id).is_some();
-        if let Err(error) = self.submit_favorite_view_store(
-            crate::favorite_view_state::FavoriteViewStoreCommand::Remove { id: favorite_id },
-        ) {
-            crate::logger::log(format!(
-                "favorite view state remove submit failed id={favorite_id}: {error}"
-            ));
-            self.show_feedback_warning(
-                "お気に入りの表示状態を保存データから削除できませんでした".to_owned(),
-            );
+        let (removed, reload) = self.remove_favorite_view_states_after_admission(&[favorite_id]);
+        (removed != 0, reload)
+    }
+
+    /// Remove every target before resolving the final view overlay. The caller owns admission.
+    pub(crate) fn remove_favorite_view_states_after_admission(
+        &mut self,
+        targets: &[uuid::Uuid],
+    ) -> (usize, bool) {
+        let mut removed = 0;
+        for &favorite_id in targets {
+            self.favorite_view_writes.remove(favorite_id);
+            removed += usize::from(self.favorite_view_states.remove(&favorite_id).is_some());
+            if let Err(error) = self.submit_favorite_view_store(
+                crate::favorite_view_state::FavoriteViewStoreCommand::Remove { id: favorite_id },
+            ) {
+                crate::logger::log(format!(
+                    "favorite view state remove submit failed id={favorite_id}: {error}"
+                ));
+                self.show_feedback_warning(
+                    "お気に入りの表示状態を保存データから削除できませんでした".to_owned(),
+                );
+            }
         }
-        let reload = self.settings.active_favorite_view_id() == Some(favorite_id)
+        let reload = self
+            .settings
+            .active_favorite_view_id()
+            .is_some_and(|id| targets.contains(&id))
             && self.reapply_favorite_view_without_seed_without_reload();
-        (existed, reload)
+        (removed, reload)
     }
 
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "Retain the favorite view-state reset lifecycle entry; favorites_editor runtime resets call reset_favorite_view_state_without_reload, then remove_favorite_view_state_deferred"
+            reason = "Retain the favorite view-state reset lifecycle entry; favorites_editor runtime resets call remove_favorite_view_states_after_admission"
         )
     )]
     pub(crate) fn reset_favorite_view_state(&mut self, favorite_id: uuid::Uuid) {

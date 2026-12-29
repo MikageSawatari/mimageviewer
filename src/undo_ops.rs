@@ -508,6 +508,7 @@ impl App {
         use_before: bool,
     ) {
         let mut pages = Vec::new();
+        let mut favorites = Vec::new();
         for &i in order {
             let change = &changes[i];
             let value = if use_before {
@@ -515,6 +516,16 @@ impl App {
             } else {
                 &change.after
             };
+            if let AdjustUndoScope::Favorite(id) = &change.scope {
+                // Preserve the existing layer order while applying each Favorite interval together.
+                self.restore_page_params_for_targets(&pages);
+                pages.clear();
+                favorites.push((*id, value.clone()));
+                continue;
+            }
+            if !favorites.is_empty() {
+                self.apply_favorite_defaults_after_admission(std::mem::take(&mut favorites));
+            }
             let page = match &change.scope {
                 AdjustUndoScope::PageKey(target) => Some(target.clone()),
                 AdjustUndoScope::Page(idx) => self
@@ -535,15 +546,14 @@ impl App {
             self.restore_page_params_for_targets(&pages);
             pages.clear();
             match &change.scope {
-                AdjustUndoScope::Favorite(id) => match value {
-                    Some(params) => self.set_favorite_default(*id, params.clone()),
-                    None => self.clear_favorite_default(*id),
-                },
                 AdjustUndoScope::Global => {
                     self.copy_params_to_global(value.clone().unwrap_or_default())
                 }
                 _ => unreachable!(),
             }
+        }
+        if !favorites.is_empty() {
+            self.apply_favorite_defaults_after_admission(favorites);
         }
         self.restore_page_params_for_targets(&pages);
     }

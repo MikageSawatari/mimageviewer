@@ -535,6 +535,14 @@ fn adjust_scope_standard_label_with_limit(
     }
 }
 
+fn favorite_standard_change_summary(targets: &[(uuid::Uuid, String)], action: &str) -> String {
+    if let [(_, name)] = targets {
+        format!("お気に入り「{name}」用の標準を{action}")
+    } else {
+        format!("お気に入り {} 件用の標準を{action}", targets.len())
+    }
+}
+
 fn favorite_default_clear_needs_confirmation(
     current: &AdjustParams,
     fallback: &AdjustParams,
@@ -16735,47 +16743,72 @@ impl App {
 
     pub(crate) fn create_favorite_specific_default(
         &mut self,
-        favorite_id: uuid::Uuid,
-        favorite_name: &str,
+        targets: &[uuid::Uuid],
         seed: AdjustParams,
     ) {
-        if self.adjustment_favorite_params.contains_key(&favorite_id) {
+        let targets: Vec<_> = self
+            .settings
+            .favorites
+            .iter()
+            .filter(|favorite| {
+                targets.contains(&favorite.id)
+                    && !self.adjustment_favorite_params.contains_key(&favorite.id)
+            })
+            .map(|favorite| (favorite.id, favorite.name.clone()))
+            .collect();
+        if targets.is_empty() || !self.admit_book_append_followup_mutation() {
             return;
         }
-        self.capture_adjust_full(
-            format!("お気に入り「{favorite_name}」用の標準を作成"),
-            |app| app.set_favorite_default(favorite_id, seed),
-        );
-        self.show_feedback_toast(format!("お気に入り「{favorite_name}」用の標準を作成"));
+        let summary = favorite_standard_change_summary(&targets, "作成");
+        self.capture_adjust_full(summary.clone(), |app| {
+            app.apply_favorite_defaults_after_admission(
+                targets.iter().map(|(id, _)| (*id, Some(seed.clone()))),
+            );
+        });
+        self.show_feedback_toast(summary);
     }
 
-    fn clear_favorite_specific_default(&mut self, favorite_id: uuid::Uuid, favorite_name: &str) {
-        if !self.adjustment_favorite_params.contains_key(&favorite_id) {
+    fn clear_favorite_specific_default(&mut self, mut targets: Vec<(uuid::Uuid, String)>) {
+        targets.retain(|(id, _)| {
+            self.settings.favorite_by_id(*id).is_some()
+                && self.adjustment_favorite_params.contains_key(id)
+        });
+        if targets.is_empty() || !self.admit_book_append_followup_mutation() {
             return;
         }
-        self.capture_adjust_full(
-            format!("お気に入り「{favorite_name}」用の標準を解除"),
-            |app| app.clear_favorite_default(favorite_id),
-        );
-        self.show_feedback_toast(format!("お気に入り「{favorite_name}」用の標準を解除"));
+        let summary = favorite_standard_change_summary(&targets, "解除");
+        self.capture_adjust_full(summary.clone(), |app| {
+            app.apply_favorite_defaults_after_admission(targets.iter().map(|(id, _)| (*id, None)));
+        });
+        self.show_feedback_toast(summary);
     }
 
     pub(crate) fn request_favorite_specific_default_clear(
         &mut self,
-        favorite_id: uuid::Uuid,
-        favorite_name: String,
+        targets: &[uuid::Uuid],
         fallback: AdjustParams,
     ) {
-        let Some(current) = self.adjustment_favorite_params.get(&favorite_id) else {
-            return;
-        };
-        if favorite_default_clear_needs_confirmation(current, &fallback) {
+        let mut disappearing_count = 0;
+        let targets: Vec<_> = self
+            .settings
+            .favorites
+            .iter()
+            .filter(|favorite| targets.contains(&favorite.id))
+            .filter_map(|favorite| {
+                let current = self.adjustment_favorite_params.get(&favorite.id)?;
+                disappearing_count += usize::from(favorite_default_clear_needs_confirmation(
+                    current, &fallback,
+                ));
+                Some((favorite.id, favorite.name.clone()))
+            })
+            .collect();
+        if disappearing_count != 0 {
             self.favorite_default_clear_confirm = Some(FavoriteDefaultClearConfirm {
-                favorite_id,
-                favorite_name,
+                targets,
+                disappearing_count,
             });
         } else {
-            self.clear_favorite_specific_default(favorite_id, &favorite_name);
+            self.clear_favorite_specific_default(targets);
         }
     }
 
@@ -16789,8 +16822,13 @@ impl App {
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let mut confirmed = false;
         let mut canceled = false;
+        let title = if pending.targets.len() == 1 {
+            "このお気に入りの標準設定が削除されます"
+        } else {
+            "お気に入りの標準設定が削除されます"
+        };
         crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Window::new("このお気に入りの標準設定が削除されます")
+            egui::Window::new(title)
                 .drag_area(egui::WindowDrag::Anywhere)
                 .order(egui::Order::Debug)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -16799,11 +16837,19 @@ impl App {
                 .show(ctx, |ui| {
                     crate::os_theme::apply_dark_ui(ui);
                     ui.set_min_width(420.0);
-                    ui.label(format!(
-                        "お気に入り「{}」の標準設定を解除します。",
-                        pending.favorite_name
-                    ));
-                    ui.label("このお気に入りの標準設定が削除されます");
+                    if let [(_, name)] = pending.targets.as_slice() {
+                        ui.label(format!("お気に入り「{name}」の標準設定を解除します。"));
+                        ui.label("このお気に入りの標準設定が削除されます");
+                    } else {
+                        ui.label(format!(
+                            "選んだ {} 件のお気に入りの標準設定を解除します。",
+                            pending.targets.len()
+                        ));
+                        ui.label(format!(
+                            "{} 件の専用の標準設定が消えます",
+                            pending.disappearing_count
+                        ));
+                    }
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
@@ -16822,7 +16868,7 @@ impl App {
         canceled |= escape_pressed;
         if confirmed {
             self.favorite_default_clear_confirm = None;
-            self.clear_favorite_specific_default(pending.favorite_id, &pending.favorite_name);
+            self.clear_favorite_specific_default(pending.targets);
         } else if canceled {
             self.favorite_default_clear_confirm = None;
         }
@@ -17837,7 +17883,7 @@ impl App {
             self.adjust_scope_selection,
         );
 
-        if let (Some(enabled), Some((favorite_id, favorite_name))) =
+        if let (Some(enabled), Some((favorite_id, _))) =
             (favorite_default_toggle, fav_info.as_ref())
         {
             if enabled {
@@ -17845,16 +17891,12 @@ impl App {
                 // effective_default を使うことで、入れ子の外側標準が ON の場合も
                 // 見た目を保ったまま内側を独立させられる。
                 let seed = self.effective_default_for_idx(fs_idx).clone();
-                self.create_favorite_specific_default(*favorite_id, favorite_name, seed);
+                self.create_favorite_specific_default(&[*favorite_id], seed);
             } else {
                 let fallback = self
                     .favorite_default_fallback_after_clear_for_idx(fs_idx, *favorite_id)
                     .clone();
-                self.request_favorite_specific_default_clear(
-                    *favorite_id,
-                    favorite_name.clone(),
-                    fallback,
-                );
+                self.request_favorite_specific_default_clear(&[*favorite_id], fallback);
             }
         }
 

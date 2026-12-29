@@ -40646,7 +40646,7 @@ mod favorite_adjustment_defaults_tests {
             matches!(app.resolve_adjust_scope(idx), AdjustScope::FavoriteDefault(id) if id == favorite_id)
         );
 
-        app.clear_favorite_default(favorite_id);
+        app.apply_favorite_defaults_after_admission([(favorite_id, None)]);
         assert!(!app.adjustment_favorite_params.contains_key(&favorite_id));
         assert!(matches!(app.resolve_adjust_scope(idx), AdjustScope::Global));
     }
@@ -40889,7 +40889,7 @@ mod favorite_adjustment_defaults_tests {
         // favorite 未設定のとき effective_default は global なので、個別は当初から冗長
         // (ただし UI 経路では set_page_params が弾くのでここでは手動 insert)。
         // favorite 解除後は「global が新しい default」に戻り、同値の個別は冗長になる。
-        app.clear_favorite_default(fav_id);
+        app.apply_favorite_defaults_after_admission([(fav_id, None)]);
 
         assert!(
             !app.adjustment_page_params.contains_key(&idx),
