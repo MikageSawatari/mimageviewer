@@ -137,7 +137,7 @@ Enter の押しっぱなし・ダブルクリックの 2 打目を窓の側が�
 - `fullfeature_media_window_unbundled_session_parks_on_grid_open` (`app/tests.rs:76329`) は、次も動画の形で「裏へ移す」ことを期待している。**次に開くものを画像に変え、今の確認をすべて残す。** 次がメディアの場合は 1・2 のテストが受け持つ。
   この分け方は、憲法 8 に従い、ClaudeCode (統括) が 2026-12-29 に合意した。
 - `new_media_open_closes_existing_parked_live_window` (`:97216`) は変えない。
-- `app/tests.rs:86099` も裏へ移す関数を直接呼ぶ。実装の時に、同じ分け方が要るかを確かめる。
+- `vst3_deferred_media_open_survives_promote_park_and_completion` (`:86067`) は、既に独立した context を移すテストなので、段 1 の条件に当たらず変わらない。
 
 ## 8. 設計レビューで見てほしいこと
 
