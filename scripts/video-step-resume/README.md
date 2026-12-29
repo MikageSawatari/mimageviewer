@@ -38,6 +38,8 @@ runner は毎回新しい結果ディレクトリを作り、動画 1 本につ�
 
 対象パスと実利用の `%APPDATA%\mimageviewer` の重複を拒否し、パス上の reparse point も拒否する。雛形や出力先には試験専用の場所を使う。runner はそこにだけデータを作り、上限に達した場合も起動した process のハンドルだけを使って終了させる。正常終了または失敗後、`perf_events.jsonl`、`mimageviewer.log`、`trace.jsonl`（取得できたもの）、`run.json`（結果・終了コード・失敗理由）を各動画の結果ディレクトリに残す。試験データも調査用に残す。
 
+試験音は聞こえない。runner が音量を 0.0001 (合成した音で約 −98 dBFS) にするため。音量は出力の callback で最後に掛けるだけで、サンプルの消費・時計・聞こえる位置の計算は音量で変わらない (`src/video/audio.rs`)。ミュートにしないのは、最初の音が出た記録 (`audio_epoch/first_device_output`) が 0 でないサンプルを要するため。音の機器は開いて動かし続ける。
+
 ## 音響効果の条件
 
 `effects-off` は設定でユーザー VST3 と音量ノーマライズを無効にし、試験スクリプトの冒頭で `VideoAudioEffectsToggle` を 1 回実行する。アプリ起動時の bypass は false で、1 回の操作で mIV Sound とユーザー VST3 に共通の一時オフとなる（`src/app.rs` の `audio_effects_bypass` 初期化、`toggle_audio_effects_bypass`、`src/video/audio.rs` の `block_effects_bypassed`）。常設の safety limiter は通常の再生経路に残る。

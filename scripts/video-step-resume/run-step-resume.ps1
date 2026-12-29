@@ -106,6 +106,9 @@ $settings = [ordered]@{
     video_autoplay_mode = 'Always'
     video_autoplay = $true
     video_grid_open_starts_from_beginning = $true
+    # Inaudible (about -98 dBFS with the generated tone) but not zero: the output callback only
+    # multiplies by the volume, and its first-output record needs a non-zero sample.
+    video_volume = 0.0001
     video_playback_speed = 1.0
     video_loop_mode = 'Off'
     video_loop = $false
