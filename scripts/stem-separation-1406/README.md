@@ -26,6 +26,10 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | `instrument-sha256.csv` / `VSCO-2-CE-LICENSE.txt` | 取得した楽器の録音の SHA-256 と、許諾 (CC0) の写し |
 | `melody_line.py` / `melody_notes.py` | 作り直した検出。左右の中央から主旋律の線を追い、つながった音符と、上限つきのハモリにする |
 | `make_melody_page.py` / `melody_page_template.html` | 旋律がどこで崩れるかを聴き比べるページと、その図 |
-| `pitch-note-models.csv` | 比べる候補の学習済みモデルの一覧 (URL・大きさ・コードと重みの許諾)。まだ取得していない |
+| `vocal_tone.py` | 分けたボーカルから歌詞だけを消す。音符も高さも探さない |
+| `make_tone_page.py` / `tone_page_template.html` | その聴き比べページ |
+| `words_left.py` | 歌詞の残り方を、この PC の whisper.cpp の文字起こしで比べる。割合だけを表示し、言葉は出さない |
+| `check_directml_glu.py` | DirectML が GLU を取り違えることを、数値 32 個で示す |
+| `pitch-note-models.csv` | 比べる候補の学習済みモデルの一覧 (URL・大きさ・コードと重みの許諾)。取得は中止 |
 | `note-probe/` | EffeTune の検出部 (Classic / Event) と mIV の HarmNet から音符と確率を書き出す道具。`ROOT/notes/cpp` と `ROOT/notes/harmnet` に置いてビルドする。EffeTune のコードはコミットせず、`prepare.py` が手元の写しから作る |
 | `instrument-downloads.csv` | 取得の了承を受けた楽器の音の一覧 (§1.1412、URL・大きさ・ハッシュ・許諾) |

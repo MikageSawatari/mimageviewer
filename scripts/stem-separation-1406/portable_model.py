@@ -9,6 +9,7 @@ Differences from the published code, all outside or neutral to the maths:
   * RMSNorm is spelled out. In half precision the published eps (1e-24) is 0 and squares overflow above 256,
     so "safe" first divides by the largest magnitude, which cancels out again.
   * Attention is spelled out and can be cut into slices to limit the largest tensor.
+  * GLU cuts its input with two Slice operations (see glu).
 """
 import math
 
@@ -39,6 +40,22 @@ class Rms(nn.Module):
             extra = (math.sqrt(eps) / peak).clamp(max=200.0).square()
             return y / (y.square().mean(-1, keepdim=True) + extra).sqrt() * self.weight
         return y / y.square().mean(-1, keepdim=True).clamp(min=1e-7).sqrt() * self.weight
+
+
+def glu(x, dim=-1):
+    """F.glu without the ONNX Split operation.
+
+    DirectML 1.15.4 in ONNX Runtime 1.24.4 computes "a, b = Split(x); a * Sigmoid(b)" as b * Sigmoid(b) when it
+    fuses the graph: it seems to take the two outputs of one Split for the same tensor. check_directml_glu.py
+    shows it with 32 numbers. Slices are not affected.
+    """
+    half = int(x.shape[dim]) // 2
+    return x.narrow(dim, 0, half) * x.narrow(dim, half, half).sigmoid()
+
+
+class Glu(nn.Module):
+    def forward(self, x):
+        return glu(x)
 
 
 def replace_norms(module: nn.Module, mode: str) -> None:
@@ -164,8 +181,13 @@ class PortableSmall(nn.Module):
             z = z + a.value_gain * v
         x = x + a.out((z.transpose(1, 2) * a.gate(y).sigmoid().unsqueeze(-1)).flatten(-2))
         if block.conv is not None:
-            x = x + block.conv(x)
+            x = x + self._conv(block.conv, x)
         return block.norm(x + block.feed_forward(x))
+
+    @staticmethod
+    def _conv(c, x):  # GatedConv.forward with the other glu
+        y = c.conv(glu(c.proj_in(c.norm_in(x))).transpose(1, 2)).transpose(1, 2)
+        return c.proj_out(F.silu(c.norm_out(y)))
 
     def _spectral(self, a, x):
         frames = int(x.shape[1])

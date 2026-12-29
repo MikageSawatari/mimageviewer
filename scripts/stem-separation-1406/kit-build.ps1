@@ -1,4 +1,6 @@
-$g = 'G:\home\miv-stem-fission'; $k = 'C:\home\mimageviewer-subpc\stem-1406\kit'; $sp = "$g\venv\Lib\site-packages"
+# Builds the folder that measures on another PC. -Models limits it to a few models. ASCII only.
+param([string]$Kit = 'C:\home\mimageviewer-subpc\stem-1406\kit', [string[]]$Models = @())
+$g = 'G:\home\miv-stem-fission'; $k = $Kit; $sp = "$g\venv\Lib\site-packages"
 $q = '/NFL','/NDL','/NJH','/NJS','/NP','/R:1','/W:1'
 New-Item -ItemType Directory -Force "$k\python\site-packages" | Out-Null
 Copy-Item C:\Python313\python.exe, C:\Python313\python3.dll, C:\Python313\python313.dll, C:\Python313\vcruntime140.dll, C:\Python313\vcruntime140_1.dll, C:\Python313\LICENSE.txt "$k\python"
@@ -10,8 +12,9 @@ foreach ($d in (Get-ChildItem $sp -Directory | Where-Object Name -match '^(numpy
 Copy-Item "$PSScriptRoot\kit_bench.py" $k
 Copy-Item "$PSScriptRoot\kit-run-all.ps1" "$k\run-all.ps1"
 Copy-Item "$PSScriptRoot\kit-verify.ps1" "$k\verify.ps1"
+Copy-Item "$PSScriptRoot\kit-recheck.ps1" "$k\recheck.ps1"
 robocopy "$g\kit\data" "$k\data" /E @q
-foreach ($d in (Get-ChildItem "$g\onnx" -Directory | Where-Object { $_.Name -notmatch 'tiny' -and $_.Name -ne 'small-fp32-plain-s1' })) { robocopy $d.FullName "$k\onnx\$($d.Name)" /E @q }
+foreach ($d in (Get-ChildItem "$g\onnx" -Directory | Where-Object { $_.Name -notmatch 'tiny' -and $_.Name -ne 'small-fp32-plain-s1' -and (-not $Models -or $_.Name -in $Models) })) { robocopy $d.FullName "$k\onnx\$($d.Name)" /E @q }
 # The list of hashes that verify.ps1 reads.
 $lines = Get-ChildItem $k -Recurse -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object FullName | ForEach-Object {
     '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.FullName.Substring($k.Length + 1) }

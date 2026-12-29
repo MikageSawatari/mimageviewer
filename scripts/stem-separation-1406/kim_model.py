@@ -13,7 +13,7 @@ from torch import nn
 from torchaudio.functional import melscale_fbanks
 
 from common import ROOT
-from portable_model import Rms, apply_masks, attend, network_inputs, rotate, tables
+from portable_model import Glu, Rms, apply_masks, attend, network_inputs, rotate, tables
 
 CHECKPOINT = ROOT / "models-kim" / "MelBandRoformer.ckpt"
 FREQS, HEAD = 1025, 64
@@ -69,7 +69,7 @@ class Kim(nn.Module):
         self.time = nn.ModuleList(Block(dim, heads, norm) for _ in range(depth))
         self.band = nn.ModuleList(Block(dim, heads, norm) for _ in range(depth))
         self.mask = nn.ModuleList(nn.Sequential(nn.Linear(dim, 4 * dim), nn.Tanh(), nn.Linear(4 * dim, 4 * dim),
-                                                nn.Tanh(), nn.Linear(4 * dim, 2 * n), nn.GLU(-1)) for n in self.sizes)
+                                                nn.Tanh(), nn.Linear(4 * dim, 2 * n), Glu()) for n in self.sizes)
         self.slices, self.frames, self.bands = slices, frames, bands
         self.register_buffer("read", table.nonzero()[:, 1], persistent=False)
         # Every bin is in one or two bands: average their masks by looking both up.

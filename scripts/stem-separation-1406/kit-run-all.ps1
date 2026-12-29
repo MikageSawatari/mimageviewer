@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 function Get-Setting([scriptblock]$Block) { try { & $Block } catch { "unknown: $($_.Exception.Message)" } }
 function Get-Busy {
     @(Get-Process mimageviewer*, ffmpeg, obs64, cargo, cargo-nextest, rustc, link, cl, cmake, ninja, python, vmwp, WindowsSandbox* -ErrorAction SilentlyContinue |
-        ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ','
+        ForEach-Object { $_.ProcessName } | Where-Object { $_ -ne 'mimageviewer-mcp' } | Sort-Object -Unique) -join ','
 }
 function Get-State {
     [ordered]@{
