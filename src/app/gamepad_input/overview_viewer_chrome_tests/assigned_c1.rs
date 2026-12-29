@@ -1468,7 +1468,7 @@ fn reset_view_1391_remote_root_text_and_destination_drag_admission() {
             assert_eq!(app.assigned_remote_target(ctx, press), Some(target));
             assert!(matches!(
                 app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
-                AssignedOutcome::Fullscreen { .. }
+                AssignedOutcome::Executed { .. }
             ));
         })
         .drop_without_applying_deltas();
@@ -1506,7 +1506,7 @@ fn reset_view_1391_remote_root_text_and_destination_drag_admission() {
         crate::test_ui::run_1212_pass(ctx, Default::default(), |ctx| {
             assert!(matches!(
                 app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
-                AssignedOutcome::Fullscreen { .. }
+                AssignedOutcome::Executed { .. }
             ));
         })
         .drop_without_applying_deltas();

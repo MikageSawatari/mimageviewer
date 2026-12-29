@@ -311,14 +311,18 @@ fn reset_view_1391_held_primary_and_zoom_drags_reject_until_next_frame() {
         canvas.app.fs_zoom = 1.;
         canvas.app.fs_pan = egui::Vec2::ZERO;
         canvas.time += 1.;
-        canvas.merge(vec![egui::Event::PointerMoved(pos)]);
+        // egui keeps the modifiers written above until it is told that they changed.
+        canvas.merge(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::PointerMoved(pos),
+        ]);
         assert_eq!(
             canvas.merge(click(pos, egui::Modifiers::NONE)),
             (false, true)
         );
         canvas.merge(vec![button(pos, true, egui::Modifiers::NONE)]);
         canvas.merge(vec![egui::Event::PointerMoved(end)]);
-        assert_ne!(canvas.app.fs_pan, egui::Vec2::ZERO);
+        assert_ne!(canvas.app.fs_pan, egui::Vec2::ZERO, "mode {mode}");
         canvas.merge(vec![button(end, false, egui::Modifiers::NONE)]);
         canvas.time += 1.;
     }
