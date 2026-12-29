@@ -18776,6 +18776,7 @@ pub struct App {
 
     // ── お気に入り編集ポップアップ ────────────────────────────────
     pub(crate) show_favorites_editor: bool,
+    pub(crate) favorites_editor_state: crate::ui_dialogs::favorites_editor::FavoritesEditorState,
     /// お気に入り編集ダイアログ内で削除確認中の favorite id。
     pub(crate) favorite_delete_confirm: Option<Vec<uuid::Uuid>>,
     /// インデックスサイズ表示用のキャッシュ。ダイアログ open 時に計算し、
@@ -23145,6 +23146,7 @@ impl App {
             items_are_smart_folder_view: false,
             items_are_drive_list: false,
             show_favorites_editor: false,
+            favorites_editor_state: Default::default(),
             favorite_delete_confirm: None,
             favorites_index_size_cache: None,
             favorites_index_count_cache: None,

@@ -2876,6 +2876,7 @@ case_tests! {
     dialog_stability_folder_targets => "folder_targets",
     dialog_stability_thumb_quality => "thumb_quality",
     dialog_stability_favorites_editor => "favorites_editor",
+    dialog_stability_favorites_editor_three => "favorites_editor_three",
     dialog_stability_smart_folder_editor => "smart_folder_editor",
     dialog_stability_subfolder_expansion_dialog => "subfolder_expansion_dialog",
     dialog_stability_file_organize => "file_organize",

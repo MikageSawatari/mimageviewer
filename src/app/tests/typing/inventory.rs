@@ -310,8 +310,8 @@ const EXEMPTIONS: &[Entry] = &[
         "section1037 handler test fixture: another focused field defers initial selection",
     ),
     exempt(
-        "src/ui_dialogs/favorites_editor.rs",
-        "&mut self.settings.favorites[i].name",
+        "src/ui_dialogs/favorites_editor/right.rs",
+        "&mut favorite.name",
         1,
         "お気に入り管理の表示名。候補検索はしない",
     ),

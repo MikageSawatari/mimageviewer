@@ -1,0 +1,227 @@
+use super::{widgets::*, *};
+
+pub(super) const INDEX_NAMES: [&str; 3] = ["コンテナ索引", "アイテム索引", "別バージョン索引"];
+pub(super) const INDEX_HELP: [&str; 3] = [
+    "フォルダ / ZIP / PDF を名前で横断検索\nオン (丸): Full 完了または確認省略後の監視\n作業中 (輪): 作成中\n失敗・未完了 (三角): 作成失敗・確認未完了・確認中止",
+    "画像 / PDF / 動画をファイル名・タグ・EXIF・AI プロンプト等で横断検索\nオン (丸): Full 完了または確認省略後の監視\n作業中 (輪): スキャン中または準備中\n失敗・未完了 (三角): 作成失敗・確認未完了・確認中止",
+    "表示中の画像と同じ絵の別バージョンを検索\nオン (丸): 初回作成完了 + ファイルの変更を追従\n作業中 (輪): バックグラウンドで画像を確認中\n失敗・未完了 (三角): 作成失敗・更新未完了・中断",
+];
+
+const HEADER: f32 = 46.0;
+
+fn columns(rect: egui::Rect) -> Vec<egui::Rect> {
+    let mark_width = (rect.width() / 6.0).min(46.0);
+    let name_width = (rect.width() - 30.0 - INDEX_NAMES.len() as f32 * mark_width).max(1.0);
+    let mut cells = vec![slot(rect, 0.0, 30.0), slot(rect, 30.0, name_width)];
+    for column in 0..INDEX_NAMES.len() {
+        cells.push(slot(
+            rect,
+            30.0 + name_width + column as f32 * mark_width,
+            mark_width,
+        ));
+    }
+    cells
+}
+
+pub(super) fn draw_list(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    data: &EditorData,
+    order: &[uuid::Uuid],
+    swap: &mut Option<(usize, usize)>,
+) {
+    let width = ui.available_width();
+    let height = ui.available_height();
+    let footer_height = if width >= 470.0 { 64.0 } else { 104.0 };
+    let list_height = (height - HEADER - footer_height - 8.0).max(1.0);
+    // Header shares the list's reserved scrollbar width to align the columns.
+    let scroll = ui.spacing().scroll;
+    let header = fixed_row(ui, HEADER);
+    let header = egui::Rect::from_min_max(
+        header.min,
+        header.max - egui::vec2(scroll.allocated_width(), 0.0),
+    );
+    let cells = columns(header);
+    let group = egui::Rect::from_min_max(
+        cells[2].min,
+        egui::pos2(cells.last().unwrap().right(), header.top() + 18.0),
+    );
+    paint_text(ui, group, "検索の索引", false, true);
+    ui.painter().line_segment(
+        [group.left_bottom(), group.right_bottom()],
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    for (i, label) in ["番号", "名前", "コンテナ", "アイテム", "別バージョン"]
+        .into_iter()
+        .enumerate()
+    {
+        if i == 4 && !data.similar_enabled() {
+            continue;
+        }
+        let rect = egui::Rect::from_min_max(cells[i].min + egui::vec2(0.0, 21.0), cells[i].max);
+        if i == 4 {
+            let (top, bottom) = (
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)),
+                egui::Rect::from_min_max(egui::pos2(rect.left(), rect.center().y), rect.max),
+            );
+            let mut top_ui = child(ui, top, ("header_top", i));
+            top_ui.centered_and_justified(|ui| ui.label(egui::RichText::new("別").small()));
+            let mut bottom_ui = child(ui, bottom, ("header_bottom", i));
+            bottom_ui.centered_and_justified(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new("バージョン").small()).truncate())
+            });
+        } else {
+            let label = egui::RichText::new(label).small();
+            if i == 1 {
+                // The names below are left-aligned.
+                text(ui, rect.shrink2(egui::vec2(3.0, 0.0)), label);
+            } else {
+                let mut label_ui = child(ui, rect, ("header", i));
+                label_ui.centered_and_justified(|ui| ui.add(egui::Label::new(label).truncate()));
+            }
+        }
+        let help = match i {
+            0 => "操作カスタマイズの「お気に入り1を開く」などで使う順番です。",
+            1 => "名前",
+            _ => INDEX_HELP[i - 2],
+        };
+        ui.interact(
+            rect,
+            ui.scope_id().with(("column", i)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(help);
+    }
+    ui.painter().line_segment(
+        [header.left_bottom(), header.right_bottom()],
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    let list_rect = fixed_row(ui, list_height);
+    let mut list = child(ui, list_rect, "favorite_list");
+    egui::ScrollArea::vertical()
+        .id_salt("favorite_rows")
+        .auto_shrink([false, false])
+        .max_height(list_height)
+        .show(&mut list, |ui| {
+            ui.set_width((width - scroll.allocated_width()).max(1.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if order.is_empty() {
+                ui.label("お気に入りはまだ登録されていません。");
+                return;
+            }
+            for (index, favorite) in app.settings.favorites.iter().enumerate() {
+                let id = favorite.id;
+                let selected = app.favorites_editor_state.contains(id);
+                let rect = fixed_row(ui, 27.0);
+                let cells = columns(rect);
+                let status = &data.rows[index];
+                let mut description = format!("{}\n{}", favorite.name, favorite.path.display());
+                let mut accessible = favorite.name.clone();
+                for (name, presentation) in INDEX_NAMES.iter().zip(status.iter()) {
+                    if let Some(p) = presentation {
+                        let state = if p.text.is_empty() {
+                            p.mark.text()
+                        } else {
+                            &p.text
+                        };
+                        description.push_str(&format!("\n{name}: {state}"));
+                        accessible.push_str(&format!(" / {name}: {}", p.mark.text()));
+                    }
+                }
+                let response = ui.interact(rect, ui.scope_id().with(id), egui::Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, &accessible)
+                });
+                if selected {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+                    ui.painter().rect_filled(
+                        slot(rect, 0.0, 4.0),
+                        0.0,
+                        ui.visuals().selection.stroke.color,
+                    );
+                } else if response.hovered() {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                } else if index % 2 == 1 {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+                }
+                paint_text(ui, cells[0], &(index + 1).to_string(), selected, true);
+                paint_text(
+                    ui,
+                    cells[1].shrink2(egui::vec2(3.0, 0.0)),
+                    &favorite.name,
+                    selected,
+                    false,
+                );
+                for (cell, p) in cells[2..].iter().zip(status) {
+                    if let Some(p) = p {
+                        p.mark.paint(ui, cell.center());
+                    }
+                }
+                if response.clicked() {
+                    let (ctrl, shift) = ui.input(|input| {
+                        (
+                            input.modifiers.ctrl || input.modifiers.command,
+                            input.modifiers.shift,
+                        )
+                    });
+                    app.favorites_editor_state.click(order, id, ctrl, shift);
+                }
+                response.on_hover_text(description);
+            }
+        });
+    let footer_rect = fixed_row(ui, footer_height);
+    let mut footer = child(ui, footer_rect, "list_actions");
+    let targets = app.favorites_editor_state.targets(order);
+    let index = if let [id] = targets.as_slice() {
+        order.iter().position(|candidate| candidate == id)
+    } else {
+        None
+    };
+    footer.separator();
+    footer.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(index.is_some_and(|i| i > 0), egui::Button::new("↑"))
+            .clicked()
+        {
+            if let Some(i) = index {
+                *swap = Some((i - 1, i));
+            }
+        }
+        if ui
+            .add_enabled(
+                index.is_some_and(|i| i + 1 < order.len()),
+                egui::Button::new("↓"),
+            )
+            .clicked()
+        {
+            if let Some(i) = index {
+                *swap = Some((i, i + 1));
+            }
+        }
+        if ui
+            .add_enabled(!targets.is_empty(), egui::Button::new("削除"))
+            .clicked()
+        {
+            app.favorite_delete_confirm = Some(targets);
+        }
+        if ui
+            .add_enabled(!order.is_empty(), egui::Button::new("すべて選ぶ"))
+            .clicked()
+        {
+            app.favorites_editor_state.select_all(order);
+        }
+        ui.weak(egui::RichText::new("Ctrl / Shift で複数選択").size(DETAIL_TEXT));
+    });
+    footer.horizontal_wrapped(|ui| {
+        for mark in [Mark::On, Mark::Working, Mark::Failed] {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                mark.paint(ui, r.center() - egui::vec2(0.0, TEXT_RISE));
+                ui.weak(egui::RichText::new(mark.text()).size(DETAIL_TEXT));
+            });
+        }
+    });
+}

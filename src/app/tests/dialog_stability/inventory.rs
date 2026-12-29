@@ -485,7 +485,7 @@ fn dialog_stability_routine_and_release_cases_match() {
         .captures_iter(source)
         .map(|c| c[1].to_owned())
         .collect();
-    assert_eq!(stage1.len(), 17);
+    assert_eq!(stage1.len(), 18);
     let entries: Vec<_> = include_str!("../../../../.config/nextest-release-only.txt")
         .lines()
         .map(str::trim)
@@ -655,7 +655,10 @@ fn inventory() -> Vec<(&'static str, Coverage)> {
         ("preferences", Cases(vec!["preferences"])),
         ("folder_targets", Cases(vec!["folder_targets"])),
         ("thumb_quality", Cases(vec!["thumb_quality"])),
-        ("favorites_editor", Cases(vec!["favorites_editor"])),
+        (
+            "favorites_editor",
+            Cases(vec!["favorites_editor", "favorites_editor_three"]),
+        ),
         ("smart_folder_editor", Cases(vec!["smart_folder_editor"])),
         (
             "subfolder_expansion_dialog",
