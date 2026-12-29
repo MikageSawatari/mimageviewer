@@ -8151,18 +8151,35 @@ impl App {
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
-        if self.video_continuous_mode.is_enabled() {
-            return None;
+        let serial = self.fs_video_player(fs_idx)?.current_seek_serial();
+        let (deadline, picture_end) = self.native_video_loop_boundary(fs_idx, serial);
+        // Publish once, even on early returns. Clearing before computing the new limit
+        // would let the presenter select a frame from the next section in between.
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.set_loop_picture_end(serial, picture_end);
         }
-        // Phase 1: player + cache から必要データを snapshot。再生中でなければ何もしない。
-        // 一時停止 / scrub 中は baseline だけ最新位置に更新 (Codex P2 第7ラウンド —
+        deadline
+    }
+
+    fn native_video_loop_boundary(
+        &mut self,
+        fs_idx: usize,
+        serial: u64,
+    ) -> (Option<std::time::Duration>, Option<f64>) {
+        use crate::video::clock::DISPLAY_LEAD_TOLERANCE_SECS;
+
+        if self.video_continuous_mode.is_enabled() {
+            return (None, None);
+        }
+        // Phase 1: player + cache から必要データを snapshot。
+        // 一時停止 / scrub 中は baseline と表示制限を更新 (Codex P2 第7ラウンド —
         // 一時停止中に境界手前へ scrub すると即ループ開始点へ戻されるのを防ぐ)。
         // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
         let ab = self.player_ab_repeat(fs_idx);
         let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
-        let (cur, serial, is_playing, speed) = {
+        let (cur, is_playing, is_seeking, speed) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
-                return None;
+                return (None, None);
             };
             (
                 if ab_active {
@@ -8170,18 +8187,30 @@ impl App {
                 } else {
                     player.loop_position_secs()
                 },
-                player.current_seek_serial(),
                 player.is_playing(),
+                player.is_seeking(),
                 player.playback_speed(),
             )
         };
         if !is_playing {
             self.last_loop_pos.insert(fs_idx, (cur, serial));
-            return None;
+            // A settled pause already knows its interval. Keep its limit ready for
+            // playback to resume between ticks; an in-flight seek has no settled interval.
+            if is_seeking {
+                return (None, None);
+            }
         }
 
         if let crate::video::AbRepeatState::Active { a, b } = ab {
-            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+            let (deadline, schedule_from) = if is_playing {
+                self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b)
+            } else {
+                (None, cur)
+            };
+            return (
+                deadline,
+                (schedule_from < b).then_some(b + DISPLAY_LEAD_TOLERANCE_SECS),
+            );
         }
         let display_mode = self.settings.video_loop_mode;
         // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
@@ -8190,7 +8219,7 @@ impl App {
             display_mode,
             crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
         ) {
-            return None;
+            return (None, None);
         }
         // bookmarks は cache 直読み (DB fallback しない)
         let bookmarks = match self
@@ -8199,7 +8228,7 @@ impl App {
             .filter(|c| c.fs_idx == fs_idx)
         {
             Some(c) => c.bookmarks.clone(),
-            None => return None,
+            None => return (None, None),
         };
 
         let chapters_owned = match self.fs_cache.get(&fs_idx) {
@@ -8207,7 +8236,7 @@ impl App {
                 .info()
                 .map(|i| i.chapters.clone())
                 .unwrap_or_default(),
-            _ => return None,
+            _ => return (None, None),
         };
         let chapter_starts = crate::video::decoder::boundary_starts_from_chapters(&chapters_owned);
         let bookmark_starts = crate::video_bookmarks::boundary_starts_from_bookmarks(&bookmarks);
@@ -8218,7 +8247,7 @@ impl App {
             eff,
             crate::settings::VideoLoopMode::Chapter | crate::settings::VideoLoopMode::Bookmark
         ) {
-            return None;
+            return (None, None);
         }
         let starts = match eff {
             crate::settings::VideoLoopMode::Chapter => chapter_starts,
@@ -8226,7 +8255,16 @@ impl App {
             _ => unreachable!(),
         };
         if starts.is_empty() {
-            return None;
+            return (None, None);
+        }
+
+        let next_boundary_from = |from: f64| {
+            let start = crate::settings::start_at(&starts, from).unwrap_or(0.0);
+            crate::settings::first_boundary_after(&starts, start)
+        };
+        let picture_end = |end: f64| end - DISPLAY_LEAD_TOLERANCE_SECS;
+        if !is_playing {
+            return (None, next_boundary_from(cur).map(picture_end));
         }
 
         let (prev_pos, prev_serial) = self
@@ -8286,9 +8324,11 @@ impl App {
                 cur
             }
         };
-        let schedule_start = crate::settings::start_at(&starts, schedule_from).unwrap_or(0.0);
-        crate::settings::first_boundary_after(&starts, schedule_start)
-            .and_then(|boundary| playback_position_deadline(schedule_from, boundary, speed))
+        let boundary = next_boundary_from(schedule_from);
+        (
+            boundary.and_then(|end| playback_position_deadline(schedule_from, end, speed)),
+            boundary.map(picture_end),
+        )
     }
 
     /// 音量ノーマライズ ボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /

@@ -89,6 +89,7 @@ pub(crate) fn intercept_native_fullscreen_menu(
             FsContextMenuResult {
                 close: capture.result.close,
                 script_slot: capture.result.script_slot,
+                folder_jump: capture.result.folder_jump.clone(),
             }
         })
     })
@@ -238,7 +239,7 @@ fn button(button: NativeVideoMouseButton, down: bool) -> NativeVideoMouseButtonE
     }
 }
 
-fn render(app: &mut App, ctx: &egui::Context) {
+fn render(app: &mut App, ctx: &egui::Context) -> (usize, usize) {
     app.frame_counter += 1;
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -253,6 +254,23 @@ fn render(app: &mut App, ctx: &egui::Context) {
         |ui| app.render_fullscreen_viewport(ui),
     );
     output.textures_delta.clear();
+    let root_focus = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map_or(0, |viewport| {
+            viewport
+                .commands
+                .iter()
+                .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                .count()
+        });
+    let total_focus = output
+        .viewport_output
+        .values()
+        .flat_map(|viewport| &viewport.commands)
+        .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+        .count();
+    (root_focus, total_focus)
 }
 
 fn assert_next_left_click_toggles_playback(app: &mut App, ctx: &egui::Context) {
@@ -638,12 +656,339 @@ fn native_video_menu_896_close_choice_uses_existing_close_path() {
     let menu = MenuCapture::with_result(FsContextMenuResult {
         close: true,
         script_slot: None,
+        folder_jump: None,
     });
     app.fs_context_menu_idx = Some(0);
     render(&mut app, &ctx);
     assert_eq!(menu.calls().len(), 1);
     assert!(app.fs_context_menu_idx.is_none());
     assert!(app.fullscreen_idx.is_none());
+}
+
+#[test]
+fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
+    use crate::ui_dialogs::context_menu::{
+        JumpToFolderDestination, JumpToFolderRequest, JumpToFolderSelection,
+    };
+    // Isolate the thread-local immediate viewport renderer.
+    std::thread::spawn(|| {
+        let _input = crate::key_input::lock_test_input();
+        for (kind, fixed) in [
+            ("image", false),
+            ("audio", false),
+            ("video", false),
+            ("image", true),
+            ("video", true),
+        ] {
+            let (mut app, ctx) = fixture();
+            let parent = app.tmp.path().to_path_buf();
+            let source = parent.join(match kind {
+                "image" => "menu.jpg",
+                "audio" => "menu.mp3",
+                _ => "menu.mp4",
+            });
+            app.current_folder = Some(parent.clone());
+            app.items_are_reading_history_view = true;
+            app.image_metas = vec![None];
+            app.items[0] = match kind {
+                "image" => {
+                    let pixels = std::sync::Arc::new(egui::ColorImage::new(
+                        [2, 2],
+                        vec![egui::Color32::BLACK; 4],
+                    ));
+                    let tex = ctx.load_texture(
+                        "section1415-still",
+                        (*pixels).clone(),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    app.fs_cache.insert(
+                        0,
+                        FsCacheEntry::Static {
+                            pdf_metadata: None,
+                            pdf_rerender_failures: Vec::new(),
+                            tex,
+                            pixels,
+                            source_dims: None,
+                            load_seq: 0,
+                            animation: crate::fs_animation::StaticAnimationState::Still,
+                        },
+                    );
+                    GridItem::Image(source.clone())
+                }
+                "audio" => {
+                    let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(
+                        source.clone(),
+                    );
+                    player.configure_native_timing_for_test(10.0, 300.0, false, false);
+                    app.fs_cache.insert(
+                        0,
+                        FsCacheEntry::Video {
+                            player: Box::new(player),
+                            load_seq: 0,
+                        },
+                    );
+                    GridItem::Audio(source.clone())
+                }
+                _ => GridItem::Video(source.clone()),
+            };
+            if fixed {
+                app.toggle_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+                assert!(app.is_snapshot_active());
+                // The switch reads sidecars again, and the viewer drops input until then.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while app.sidecar_restore_blocks_projected_context() {
+                    assert!(std::time::Instant::now() < deadline, "{kind}");
+                    app.poll_sidecar_restore(&ctx);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(app.is_snapshot_active());
+                app.fullscreen_idx = Some(0);
+                if kind == "image" {
+                    ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+                }
+            }
+            let child_passes = std::rc::Rc::new(Cell::new(0));
+            let menu_frame = std::rc::Rc::new(Cell::new(false));
+            if kind != "video" {
+                assert!(!app.fullscreen_embedded_still_active());
+                ctx.set_embed_viewports(false);
+                let observed = child_passes.clone();
+                let choosing = menu_frame.clone();
+                egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+                    assert_ne!(viewport.ids.this, egui::ViewportId::ROOT);
+                    if choosing.get() {
+                        observed.set(observed.get() + 1);
+                    }
+                    let raw = egui::RawInput {
+                        viewport_id: viewport.ids.this,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 700.0),
+                        )),
+                        focused: true,
+                        events: if fixed && choosing.get() {
+                            // Any user input lets the frame tail clear the hint.
+                            vec![egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::Vec2::ZERO,
+                                phase: egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Wheel,
+                                modifiers: egui::Modifiers::NONE,
+                            }]
+                        } else {
+                            Vec::new()
+                        },
+                        viewports: [
+                            (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                            (
+                                viewport.ids.this,
+                                egui::ViewportInfo {
+                                    parent: Some(egui::ViewportId::ROOT),
+                                    focused: Some(true),
+                                    ..Default::default()
+                                },
+                            ),
+                        ]
+                        .into_iter()
+                        .collect(),
+                        ..Default::default()
+                    };
+                    ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui))
+                        .drop_without_applying_deltas();
+                });
+            }
+            let menu = MenuCapture::with_result(FsContextMenuResult {
+                folder_jump: Some(JumpToFolderRequest {
+                    destination: JumpToFolderDestination::PhysicalDirectory(parent.clone()),
+                    selection: JumpToFolderSelection::ExactPath(source),
+                    origin: None,
+                }),
+                ..Default::default()
+            });
+            // Let the viewport's initial visibility and focus commands finish before selection.
+            render(&mut app, &ctx);
+            assert!(menu.calls().is_empty(), "{kind}");
+            assert_eq!(app.fullscreen_idx, Some(0), "{kind}");
+            if fixed && kind == "image" {
+                // Keep the hint unexpired so only the frame tail can clear it.
+                app.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::SearchEnd {
+                    forward: true,
+                    at: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                });
+            }
+            menu_frame.set(true);
+            app.fs_context_menu_idx = Some(0);
+            let focus = render(&mut app, &ctx);
+            menu_frame.set(false);
+            assert_eq!(menu.calls().len(), 1, "{kind}");
+            if kind != "video" {
+                assert!(child_passes.get() > 0, "{kind}");
+            }
+            let expected_focus = usize::from(!fixed && kind != "video");
+            assert_eq!(
+                focus,
+                (expected_focus, expected_focus),
+                "{kind}/fixed={fixed}"
+            );
+            if fixed {
+                assert_eq!(app.fullscreen_idx, Some(0));
+                assert!(app.is_snapshot_active());
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                    Some("スナップショット中は他のフォルダに移動できません")
+                );
+                assert!(!app.context_folder_jump_pending());
+                if kind == "image" {
+                    assert!(app.fs_boundary_hint.is_none());
+                }
+                assert_eq!(render(&mut app, &ctx), (0, 0));
+                assert_eq!(menu.calls().len(), 1);
+                continue;
+            }
+            assert!(app.fullscreen_idx.is_none(), "{kind}");
+            assert!(app.context_folder_jump_pending(), "{kind}");
+            assert!(!app.pending_return_to_parent.is_pending(), "{kind}");
+            let pending = app.folder_pane_open_pending.as_ref().unwrap();
+            assert_eq!(pending.path, parent);
+            let cancel = pending.cancel.clone();
+            assert_eq!(render(&mut app, &ctx), (0, 0));
+            assert_eq!(menu.calls().len(), 1, "{kind}");
+            assert!(std::sync::Arc::ptr_eq(
+                &cancel,
+                &app.folder_pane_open_pending.as_ref().unwrap().cancel
+            ));
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1415_fullscreen_folder_jump_survives_discarded_child_pass() {
+    use crate::ui_dialogs::context_menu::{
+        JumpToFolderDestination, JumpToFolderRequest, JumpToFolderSelection,
+    };
+    // Isolate the thread-local immediate viewport renderer.
+    std::thread::spawn(|| {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx) = fixture();
+        let parent = app.tmp.path().to_path_buf();
+        let source = parent.join("menu.jpg");
+        app.current_folder = Some(parent.clone());
+        app.items_are_reading_history_view = true;
+        app.items[0] = GridItem::Image(source.clone());
+        app.image_metas = vec![None];
+        let pixels =
+            std::sync::Arc::new(egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]));
+        let tex = ctx.load_texture(
+            "section1415-discarded-pass",
+            (*pixels).clone(),
+            egui::TextureOptions::LINEAR,
+        );
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Static {
+                pdf_metadata: None,
+                pdf_rerender_failures: Vec::new(),
+                tex,
+                pixels,
+                source_dims: None,
+                load_seq: 0,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        assert!(!app.fullscreen_embedded_still_active());
+        ctx.set_embed_viewports(false);
+        ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
+        let child_passes = std::rc::Rc::new(Cell::new(0));
+        let observed = child_passes.clone();
+        let menu_frame = std::rc::Rc::new(Cell::new(false));
+        let choosing = menu_frame.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            assert_ne!(viewport.ids.this, egui::ViewportId::ROOT);
+            let input = egui::RawInput {
+                viewport_id: viewport.ids.this,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                focused: true,
+                viewports: [
+                    (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                    (
+                        viewport.ids.this,
+                        egui::ViewportInfo {
+                            parent: Some(egui::ViewportId::ROOT),
+                            focused: Some(true),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            };
+            let mut passes = 0;
+            ctx.run_ui(input, |ui| {
+                passes += 1;
+                (viewport.viewport_ui_cb)(ui);
+                if choosing.get() {
+                    observed.set(observed.get() + 1);
+                    assert_eq!(
+                        MENU_CAPTURE.with(|capture| capture.borrow().as_ref().unwrap().calls.len()),
+                        1
+                    );
+                    if passes == 1 {
+                        ui.ctx()
+                            .request_discard("repeat the child pass after menu selection");
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+            if choosing.get() {
+                assert_eq!(passes, 2);
+            }
+        });
+        let menu = MenuCapture::with_result(FsContextMenuResult {
+            folder_jump: Some(JumpToFolderRequest {
+                destination: JumpToFolderDestination::PhysicalDirectory(parent.clone()),
+                selection: JumpToFolderSelection::ExactPath(source.clone()),
+                origin: None,
+            }),
+            ..Default::default()
+        });
+        // Finish the initial visibility release before testing the discarded menu pass.
+        render(&mut app, &ctx);
+        assert!(menu.calls().is_empty());
+        assert_eq!(app.fullscreen_idx, Some(0));
+        menu_frame.set(true);
+        app.fs_context_menu_idx = Some(0);
+        let focus = render(&mut app, &ctx);
+        menu_frame.set(false);
+        assert_eq!(child_passes.get(), 2);
+        assert_eq!(menu.calls().len(), 1);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.context_folder_jump_pending());
+        assert_eq!(focus, (1, 1));
+        let pending = app.folder_pane_open_pending.as_ref().unwrap();
+        assert_eq!(pending.path, parent);
+        assert!(matches!(
+            &pending.purpose,
+            crate::app::FolderOpenScanPurpose::JumpToPhysicalFolder {
+                selection: JumpToFolderSelection::ExactPath(path),
+                origin: None,
+            } if path == &source
+        ));
+        let cancel = pending.cancel.clone();
+        assert_eq!(render(&mut app, &ctx), (0, 0));
+        assert_eq!(menu.calls().len(), 1);
+        assert!(std::sync::Arc::ptr_eq(
+            &cancel,
+            &app.folder_pane_open_pending.as_ref().unwrap().cancel
+        ));
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]
@@ -660,6 +1005,7 @@ fn native_video_menu_896_script_slot_execution_remains_deferred() {
     let menu = MenuCapture::with_result(FsContextMenuResult {
         close: false,
         script_slot: Some(1),
+        folder_jump: None,
     });
     let muted = app.fs_video_player(0).unwrap().is_muted();
     let settings_muted = app.settings.video_muted;

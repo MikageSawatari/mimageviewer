@@ -334,7 +334,18 @@ pub(crate) struct DetachedWindowManager {
     next_host_incarnation: u64,
     #[cfg(test)]
     live_hwnds_for_test: HashSet<u64>,
+    #[cfg(test)]
+    pub(super) lifecycle_history_for_test: Vec<DetachedWindowTestEvent>,
     last_input_surface: ActionSurface,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DetachedWindowTestEvent {
+    Transition(RuntimeTransition),
+    HostRegistered { window_id: u64, incarnation: u64 },
+    HostRetired { window_id: u64, incarnation: u64 },
+    ShowRequested { window_id: u64, focus: bool },
 }
 
 impl Drop for DetachedWindowManager {
@@ -397,6 +408,8 @@ impl DetachedWindowManager {
             next_host_incarnation: 0,
             #[cfg(test)]
             live_hwnds_for_test: HashSet::new(),
+            #[cfg(test)]
+            lifecycle_history_for_test: Vec::new(),
             last_input_surface: ActionSurface::MainWindow,
         }
     }
@@ -681,6 +694,12 @@ impl DetachedWindowManager {
         window_id: u64,
         request: ShowRequest,
     ) -> Option<ShowRequest> {
+        #[cfg(test)]
+        self.lifecycle_history_for_test
+            .push(DetachedWindowTestEvent::ShowRequested {
+                window_id,
+                focus: request.focus,
+            });
         let Some(placement) = self.host_placement(window_id) else {
             return Some(request);
         };
@@ -816,6 +835,14 @@ impl DetachedWindowManager {
         runtime.native_host = DetachedNativeHost::Absent;
         runtime.host_placement = HostPlacement::default();
         runtime.last_geometry_notification = None;
+        #[cfg(test)]
+        if hwnd != 0 {
+            self.lifecycle_history_for_test
+                .push(DetachedWindowTestEvent::HostRetired {
+                    window_id,
+                    incarnation: runtime.host_incarnation,
+                });
+        }
         (hwnd != 0).then_some(hwnd)
     }
 
@@ -880,6 +907,8 @@ impl DetachedWindowManager {
         let runtime = self.entry_mut(window_id, default_linked);
         let previous =
             (runtime.native_host.cached_hwnd() != 0).then_some(runtime.native_host.cached_hwnd());
+        #[cfg(test)]
+        let previous_incarnation = runtime.host_incarnation;
         runtime.native_host = host;
         if let Some(incarnation) = new_incarnation {
             runtime.last_geometry_notification = None;
@@ -896,6 +925,21 @@ impl DetachedWindowManager {
                 *runtime.host_placement.pending_mode_mut() = pending_mode;
             }
             runtime.host_incarnation = incarnation;
+            #[cfg(test)]
+            {
+                if previous.is_some() {
+                    self.lifecycle_history_for_test
+                        .push(DetachedWindowTestEvent::HostRetired {
+                            window_id,
+                            incarnation: previous_incarnation,
+                        });
+                }
+                self.lifecycle_history_for_test
+                    .push(DetachedWindowTestEvent::HostRegistered {
+                        window_id,
+                        incarnation,
+                    });
+            }
         }
         previous
     }
@@ -949,6 +993,9 @@ impl DetachedWindowManager {
             }
         }
         runtime.state = new_state;
+        #[cfg(test)]
+        self.lifecycle_history_for_test
+            .push(DetachedWindowTestEvent::Transition(transition));
         transition
     }
 
@@ -1379,6 +1426,14 @@ impl DetachedWindowManager {
 
     pub(super) fn remove(&mut self, window_id: u64) -> Option<DetachedWindowRuntime> {
         let mut runtime = self.runtimes.remove(&window_id)?;
+        #[cfg(test)]
+        if runtime.native_host.cached_hwnd() != 0 {
+            self.lifecycle_history_for_test
+                .push(DetachedWindowTestEvent::HostRetired {
+                    window_id,
+                    incarnation: runtime.host_incarnation,
+                });
+        }
         if let Some(binding) = runtime.viewport_binding.as_ref() {
             crate::key_input::retire_native_detached_input_target(binding.registration());
         }
