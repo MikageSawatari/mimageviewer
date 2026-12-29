@@ -50,7 +50,7 @@
 `open_fullscreen` の中には、受け付けが済んだ後、音声モードなどの印を消す前に、前のメディアを片付ける継ぎ目が既にある (`exchange_independent_media_window_for_still`、`app.rs:82026` 付近)。
 同じ場所に「一覧から次のメディアを開く時は、窓を残して前のメディアを片付ける」を並べる。
 
-1. 窓の中の「次へ」で保留した移動 (`native_video_deferred_nav_delta`) を捨てる。この context が持つ差し替え待ち (`current_context_owns_ready_native_video_swap`) に付いた物だけで、裏の窓を捨てる時 (`discard_parked_native_video_pending_for_window`) と同じ規則。残すと、一覧で選んだ動画からさらに隣へ動いてしまう。その後、タイル一覧を閉じる (`close_video_tile_mode`)。
+1. 窓の中の「次へ」で保留した移動 (`native_video_deferred_nav_delta`) を捨てる。この context が持つ差し替え待ち (`current_context_owns_ready_native_video_swap`) に付いた物だけで、裏の窓を捨てる時 (`discard_parked_native_video_pending_for_window`) と同じ規則。残すと、一覧で選んだ動画からさらに隣へ動いてしまう。次のファイルを探している途中の移動 (`media_navigation_pending`) も、この context の物を既存の `cancel_media_navigation_pending_for_current_context` で捨てる。どちらも、今は裏の窓を捨てる時に一緒に捨てている。その後、タイル一覧を閉じる (`close_video_tile_mode`)。
 2. 今ある `retire_media_item_for_detached_host_exchange(previous_idx)` を呼ぶ。再生位置を保存してから、待っている open と差し替えを捨て、音声モード・音楽の画面・player・presenter を片付ける。窓の結び付きと F11 の状態には触らない。
 3. `fullscreen_idx` を `None` にする。**一覧からの open が見る `fullscreen_idx` は、裏へ移した直後と同じになる。** この先の処理 (履歴・Undo・左右反転の知らせ・続きから・自動再生・カーソル) は、今の一覧からの open と同じ条件で動く。
 4. 窓を前に出す。次が動画なら、既にある `request_detached_window_visibility` で 1 回要求する (`prepare_viewer_presentation_open` が `detached_viewer_focus_requested` を消すため)。次が音楽なら、残る `detached_viewer_focus_requested` に任せ、二重に要求しない。
@@ -101,7 +101,7 @@
 6. 前のメディアの再生位置が正しく保存される。音声モードの時は再生時計の位置。
 7. ほかの窓・ほかの context に触らない。既に裏にあるメディアの窓は、今までどおり新しいメディアを開く時に閉じる。
 8. 同じ動画をもう一度開いた時は、今までどおり前に出すだけ。
-9. 前のメディアに向けた操作 (保留した移動) が、次のメディアに効かない。
+9. 前のメディアに向けた操作 (保留した移動、次のファイルを探している途中の移動) が、次のメディアに効かない。
 10. 外部表示の窓の用途と、閉じた後の戻し方を、普通の open に引き継がない。
 
 1 は、3.3 で「窓を残す」とした入口だけが対象。
@@ -181,3 +181,10 @@
 | P1-2 外部表示の窓の用途が、普通の open に残る | 3.1 の条件に用途を入れ、外部表示の窓は今のまま |
 | P2-1・P2-2・P3-1・P3-2 | 3.2・3.3・§7 に反映 |
 | P2-3 片付けの関数が VST の画面を広く閉じる | 別窓では VST の操作が制限されているので、そのまま使う。`retire_mounted_deferred_media_open` は残す |
+
+実装の独立レビュー 1 回目 (Astra / high、2026-12-29、`2bb2a59fe`): CHANGES REQUESTED。骨格と順番は妥当。
+
+| 指摘 | 対応 |
+| --- | --- |
+| P2 次のファイルを探している途中の移動が残り、後で同じ曲を開き直すと効く | 3.2 の 1 と §4 の 9 に入れた |
+| P3 その操作順と、復元待ちから再開した後のテストが無い | テストを足す |
