@@ -3,6 +3,7 @@ use super::*;
 use crate::settings::FullscreenPrimaryClickMode;
 
 mod close_900_tests;
+mod reset_view_1391_tests;
 mod scrub_907_tests;
 mod stall_919_tests;
 mod suppression_906_tests;
@@ -165,6 +166,7 @@ impl Canvas {
                 );
                 let zoom = self.app.fs_zoom;
                 let pan = self.app.fs_pan;
+                let plane_active = self.app.fs_exclusive_view.is_plane_view();
                 outcome = self
                     .app
                     .plan_fs_canvas_click(
@@ -192,7 +194,7 @@ impl Canvas {
                         } else {
                             FullscreenPrimarySuppressionDecision::Allow
                         },
-                        false,
+                        plane_active,
                     )
                     .into();
             },

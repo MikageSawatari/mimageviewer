@@ -10104,9 +10104,13 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_panorama_input_active(fs_idx) {
             return;
+        }
+        if matches!(self.native_video_pointer_down, Some(NativeVideoPointerDown::PanoramaDrag { fs_idx: drag_idx, .. }) if drag_idx == fs_idx)
+        {
+            self.native_video_pointer_down = None;
         }
         if let Some(state) = self.panorama_state_mut() {
             state.reset();
@@ -10180,9 +10184,13 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_zoom_input_active(fs_idx) {
             return;
+        }
+        if matches!(self.native_video_pointer_down, Some(NativeVideoPointerDown::ZoomPan { fs_idx: drag_idx, .. }) if drag_idx == fs_idx)
+        {
+            self.native_video_pointer_down = None;
         }
         if let Some(state) = self.video_zoom_state.as_mut() {
             state.reset();
@@ -14210,6 +14218,9 @@ impl App {
                 }
             }
         }
+        if !key.repeat && matches(KeyAction::FsResetView) {
+            return Some(KeyAction::FsResetView);
+        }
         None
     }
 
@@ -15407,6 +15418,16 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoTimelineRangeWider,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat && resolved_action == Some(KeyAction::FsResetView) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsResetView,
                     close_owner,
                     &mut hud_activity,
                 )

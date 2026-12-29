@@ -1,5 +1,7 @@
 //! A3: resolved dispatch, owner-pass arbitration and physical ingress.
 use super::*;
+#[cfg(windows)]
+mod reset_view_1391_tests;
 use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhase};
 use crate::assigned_route::{AssignmentInput, action_screens, canonical};
 use crate::keyboard_input::{KeyboardOwner, TextInputPhase};

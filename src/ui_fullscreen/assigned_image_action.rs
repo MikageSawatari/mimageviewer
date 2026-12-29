@@ -511,6 +511,11 @@ impl App {
         remote_target: bool,
     ) -> bool {
         use KeyAction::*;
+        if key == FsResetView
+            && (!self.fs_reset_view_surface_allowed(idx) || self.fs_context_menu_idx.is_some())
+        {
+            return false;
+        }
         if matches!(
             key,
             HelpShowContextShortcuts
@@ -773,6 +778,7 @@ impl App {
                 if key == FsFisheyeIn { 1.0 } else { -1.0 },
             ),
             FsPlaneTiltReset => self.reset_plane_tilt(ctx),
+            FsResetView => return self.reset_fs_view_for_input(ctx, fs_idx, false).into(),
             FsLoupeLockToggle => {
                 if !image_exclusive_key_allowed(key, self.fs_exclusive_view_active(fs_idx)) {
                     return ImageActionResult::Rejected;

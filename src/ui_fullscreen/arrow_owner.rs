@@ -83,6 +83,7 @@ impl App {
             FsSeekStripToggle => self.fullscreen_seek_overlay_state_allowed(idx, !image),
             FsSpaceCheck | FsClose => route == ArrowRoute::Image,
             FsScrubZoomHold => self.scrub_zoom_canvas_allowed(idx),
+            FsResetView => self.fs_reset_view_surface_allowed(idx),
             VideoPlayPause => route != ArrowRoute::Image,
             VideoAddToCollectionTarget => self.fullscreen_idx == Some(idx),
             UndoLastAction => route != ArrowRoute::NativeVideo,
@@ -116,7 +117,7 @@ impl App {
         use KeyAction::*;
         if matches!(
             key,
-            FsPanorama | FsPanoramaProjection | FsDisplayMirrorToggle
+            FsPanorama | FsPanoramaProjection | FsResetView | FsDisplayMirrorToggle
         ) {
             return false;
         }

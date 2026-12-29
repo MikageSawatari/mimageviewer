@@ -1,5 +1,6 @@
 //! A4 resolved egui owner delivery, independent of the release/candidate gate.
 use super::*;
+mod reset_view_1391_tests;
 use crate::app::assigned_action::{
     AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
 };

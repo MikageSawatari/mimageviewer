@@ -1,5 +1,7 @@
 //! Native key and resolved action parity; no real playback or external tools.
 use super::*;
+#[path = "assigned_video_action_tests/reset_view_1391_tests.rs"]
+mod reset_view_1391_tests;
 use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhase};
 fn ready(action: KeyAction) -> crate::app::AppTestEnvForTest {
     let mut app = crate::app::setup_app_for_test();
