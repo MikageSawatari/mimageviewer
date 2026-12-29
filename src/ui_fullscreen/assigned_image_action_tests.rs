@@ -2149,9 +2149,11 @@ fn page_jump_peer_part(part: usize, _: usize) {
         .filter(|a| a.page_jump().is_some())
         .collect();
     assert_eq!(new.len(), 6);
+    // The view reset was added later, so it yields to these keys instead.
+    let excluded = [&new[..], &[KeyAction::FsResetView]].concat();
     let accepted = assert_peers_keep_shared_press(
         FS_IMAGE_ACTIVE_SCOPES,
-        &new,
+        &excluded,
         &new[part..=part],
         ready,
         |_| {},

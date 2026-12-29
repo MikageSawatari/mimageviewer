@@ -61,3 +61,6 @@
    `docs/input-assignment-1212-a3-actions.md` と `docs/input-assignment-1212-a4-actions.md` に `FsResetView` の 1 行と、文中の件数。
    行の過不足は `assigned_image_inventory_…`・`assigned_video_inventory_…` の試験が見つける。
 3. `tests/snapshots` の操作一覧の画像は、合わせた後に作り直す。違いが件数の数字とスクロールバーの位置だけかを目で確かめる。
+4. 操作を足した枝どうしでは、「ほかの全操作に譲る」ことを見る試験 (`page_jump_all_image_peers`・`timeline_range_all_egui_peers`・
+   `timeline_range_all_native_peers_…`・`reset_view_1391_yields_to_every_…`) の除外の表に、後から足した側の操作を入れる。
+   同じキーを両方に付けたとき、後から足した操作が譲る。どちらが後かは、キーを受ける処理の並び順に合わせる。

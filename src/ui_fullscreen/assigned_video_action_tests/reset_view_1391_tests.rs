@@ -526,3 +526,27 @@ fn reset_view_1391_egui_video_ring_and_gesture_release_reset() {
         );
     }
 }
+
+#[test]
+fn reset_view_1391_yields_to_every_egui_video_key() {
+    let _serial = crate::key_input::lock_test_input();
+    let accepted = assigned_image_action_tests::assert_peers_keep_shared_press(
+        FS_VIDEO_ACTIVE_SCOPES,
+        &[KeyAction::FsResetView],
+        &[KeyAction::FsResetView],
+        |ctx, old| {
+            let mut app = public_fixture(ctx, old, 0);
+            seed_range_owner_regression(&mut app);
+            app
+        },
+        |_| {},
+    );
+    for required in [
+        KeyAction::FsPanorama,
+        KeyAction::VideoPlayPause,
+        KeyAction::VideoTimelineRangeNarrower,
+        KeyAction::VideoTimelineRangeWider,
+    ] {
+        assert!(accepted.contains(required.ini_name()), "{required:?}");
+    }
+}

@@ -325,3 +325,23 @@ fn reset_view_1391_image_middle_short_click_resets_after_release() {
         assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
     }
 }
+
+#[test]
+fn reset_view_1391_yields_to_every_image_key() {
+    let _serial = crate::key_input::lock_test_input();
+    let accepted = assert_peers_keep_shared_press(
+        FS_IMAGE_ACTIVE_SCOPES,
+        &[KeyAction::FsResetView],
+        &[KeyAction::FsResetView],
+        ready,
+        |_| {},
+    );
+    for required in [
+        KeyAction::FsZoomIn,
+        KeyAction::FsFitModeCycle,
+        KeyAction::FsPageJumpBackSmall,
+        KeyAction::FsPageJumpForwardLarge,
+    ] {
+        assert!(accepted.contains(required.ini_name()), "{required:?}");
+    }
+}

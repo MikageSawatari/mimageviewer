@@ -1652,7 +1652,8 @@ fn timeline_range_peer_surface(surface: usize, _: usize) {
     ];
     let accepted = assigned_image_action_tests::assert_peers_keep_shared_press(
         FS_VIDEO_ACTIVE_SCOPES,
-        &ranges,
+        // The view reset was added later, so it yields to these keys instead.
+        &[ranges[0], ranges[1], KeyAction::FsResetView],
         &ranges,
         |ctx, old| {
             let mut app = public_fixture(ctx, old, surface);

@@ -1611,7 +1611,9 @@ fn timeline_range_all_native_peers_and_untrapped_order() {
     let mut accepted = std::collections::BTreeSet::new();
     let mut rejected = Vec::new();
     let mut shared = fresh(ranges[0]);
-    for old in probe::press_peers(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, &ranges) {
+    // Keys added later yield to every earlier key, and to each other in this order.
+    let added = [ranges[0], ranges[1], KeyAction::FsResetView];
+    for old in probe::press_peers(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, &added) {
         if UNTRAPPED.iter().any(|(key, _)| *key == old) {
             continue;
         }
@@ -1620,20 +1622,26 @@ fn timeline_range_all_native_peers_and_untrapped_order() {
             continue;
         }
         accepted.insert(old.ini_name());
-        for range in ranges {
-            let both = press(&mut shared, &[old, range]);
+        for new in added {
+            let both = press(&mut shared, &[old, new]);
             assert_eq!(
                 both,
                 NativeVideoKeyOutcome::Action(old),
-                "{old:?} lost to {range:?}"
+                "{old:?} lost to {new:?}"
             );
-            let alone = press(&mut shared, &[range]);
+            let alone = press(&mut shared, &[new]);
             assert_eq!(
                 alone,
-                NativeVideoKeyOutcome::Action(range),
-                "state left by {old:?} blocks {range:?}"
+                NativeVideoKeyOutcome::Action(new),
+                "state left by {old:?} blocks {new:?}"
             );
         }
+    }
+    for range in ranges {
+        assert_eq!(
+            press(&mut shared, &[range, KeyAction::FsResetView]),
+            NativeVideoKeyOutcome::Action(range)
+        );
     }
     // The App owns the process-wide test locks: drop it before building a fresh one.
     drop(shared);
