@@ -83680,6 +83680,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::remote_ipc::session::RemoteControlPhase::AcquiringRemote,
             "remote work must wait for the local worker terminal lease"
         );
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
         drop(local_ai_activity);
         app.poll_remote_session(&ctx);
         assert_eq!(
@@ -83687,6 +83688,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::remote_ipc::session::RemoteControlPhase::RemoteActive
         );
 
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
         let control_before = handle.snapshot().control_return_sequence;
         handle.local_disconnect();
         assert_eq!(
@@ -83711,6 +83713,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             control_before.wrapping_add(1)
         );
         assert!(!app.remote_session_blocks_local_control());
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
 
         // A later frame must not observe the completed drain as another release/reload.
         app.poll_remote_session(&ctx);
@@ -84498,6 +84501,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     fn local_ai_remote_barrier_snapshot_names_every_closed_condition() {
         let snapshot = LocalAiRemoteBarrierSnapshot {
+            idle_prepare_busy: true,
             sana_colorize_pending: 0,
             mounted: MountedAiRemoteBarrierSnapshot {
                 final_ai_pending: 2,
@@ -84524,6 +84528,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(!snapshot.is_quiesced());
         let blockers = snapshot.blocker_summary();
         for expected in [
+            "idle_prepare_busy",
             "mounted(final_ai_pending=2,erase_inpaint_pending=1)",
             "detached(final_ai_pending=1,erase_inpaint_pending=0)",
             "ai_upscale_pending=3",

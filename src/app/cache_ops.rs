@@ -408,6 +408,9 @@ impl App {
     // キャッシュ作成（バックグラウンドで選択フォルダ以下を再帰処理）
     // -------------------------------------------------------------------
     pub(crate) fn start_cache_creation(&mut self) {
+        if self.cc.worker_active.load(Ordering::Acquire) {
+            return;
+        }
         // 選択されたお気に入りを集める（名前とパスのペア）
         let targets: Vec<(String, PathBuf)> = self
             .settings
@@ -428,6 +431,7 @@ impl App {
         }
 
         // 状態リセット
+        let hold = self.idle_prepare.owner.hold();
         self.cc.running = true;
         self.cc.counting.store(true, Ordering::Relaxed);
         self.cc.total.store(0, Ordering::Relaxed);
@@ -448,7 +452,6 @@ impl App {
         let total = Arc::clone(&self.cc.total);
         let done = Arc::clone(&self.cc.done);
         let size_atomic = Arc::clone(&self.cc.cache_size);
-        let finished = Arc::clone(&self.cc.finished);
         let current = Arc::clone(&self.cc.current);
         let thumb_px = self.settings.thumb_px;
         let thumb_quality = self.settings.thumb_quality;
@@ -459,7 +462,7 @@ impl App {
         let books_root = self.settings.book_root.clone();
 
         let catalog_work = crate::catalog::CatalogWork::default();
-        std::thread::spawn(move || {
+        let build = move || {
             // baseline: worker 冒頭で取得 (UI スレッドブロッキング回避)
             let cache_dir = crate::catalog::default_cache_dir();
             let (_, baseline) = crate::catalog::cache_stats(&cache_dir);
@@ -477,7 +480,6 @@ impl App {
             counting.store(false, Ordering::Relaxed);
 
             if cancel.load(Ordering::Relaxed) {
-                finished.store(true, Ordering::Relaxed);
                 return;
             }
 
@@ -485,7 +487,6 @@ impl App {
             let pool = match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
                 Ok(p) => p,
                 Err(_) => {
-                    finished.store(true, Ordering::Relaxed);
                     return;
                 }
             };
@@ -1131,9 +1132,69 @@ impl App {
 
                 done.fetch_add(1, Ordering::Relaxed);
             }
+        };
+        let _ = self.spawn_cache_creation_worker(hold, build);
+    }
 
-            finished.store(true, Ordering::Relaxed);
-        });
+    /// The worker owns the quiet wait and its hold from admission to terminal.
+    /// No UI frame is required to start or cancel the admitted processing.
+    pub(in crate::app) fn spawn_cache_creation_worker(
+        &mut self,
+        hold: crate::idle_prepare::owner::IdleHold,
+        build: impl FnOnce() + Send + 'static,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        if self.cc.worker_active.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        self.cc.preparing.store(true, Ordering::Release);
+        let completion = CacheCreationCompletion {
+            hold: Some(hold),
+            active: self.cc.worker_active.clone(),
+            finished: self.cc.finished.clone(),
+            counting: self.cc.counting.clone(),
+            preparing: self.cc.preparing.clone(),
+        };
+        let cancel = self.cc.cancel.clone();
+        match std::thread::Builder::new()
+            .name("cache-creator".into())
+            .spawn(move || {
+                let (quiet_tx, quiet_rx) = std::sync::mpsc::channel();
+                completion
+                    .hold
+                    .as_ref()
+                    .unwrap()
+                    .notify_when_quiet(move || {
+                        let _ = quiet_tx.send(());
+                    });
+                if quiet_rx.recv().is_err() || cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                completion.preparing.store(false, Ordering::Release);
+                build();
+            }) {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                crate::logger::log(format!("cache-creator: worker start failed: {error}"));
+                None
+            }
+        }
+    }
+}
+
+struct CacheCreationCompletion {
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
+    active: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    counting: Arc<AtomicBool>,
+    preparing: Arc<AtomicBool>,
+}
+impl Drop for CacheCreationCompletion {
+    fn drop(&mut self) {
+        self.hold.take();
+        self.preparing.store(false, Ordering::Release);
+        self.counting.store(false, Ordering::Release);
+        self.finished.store(true, Ordering::Release);
+        self.active.store(false, Ordering::Release);
     }
 }
 

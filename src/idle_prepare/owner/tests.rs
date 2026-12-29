@@ -643,3 +643,90 @@ fn unreadable_image_is_recorded_and_worker_continues() {
     let db = IdlePrepareDb::open(h.dir.path()).unwrap();
     assert!(db.is_skipped(Kind::Thumbnail, &stamp).unwrap());
 }
+
+#[test]
+fn worker_activity_drops_without_app_frame_and_two_activities_do_not_release_each_other() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let create = h.create(0);
+    let first = h.owner.activity(AppReason::FileOperation);
+    let second = h.owner.activity(AppReason::FileOperation);
+    create.send(Ok(CreateOutcome::Created)).unwrap();
+    h.waiting(|r| *r == WaitReason::App(AppReason::FileOperation));
+    drop(first);
+    assert!(h.events.try_recv().is_err());
+    drop(second);
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn worker_playback_sources_wake_without_a_frame_and_keep_sibling_playback() {
+    use std::sync::atomic::AtomicU64;
+    let mut h = Harness::new(false);
+    let clock_a = Arc::new(crate::video::clock::AvClock::new(
+        1.0,
+        Arc::new(AtomicU64::new(0)),
+    ));
+    let clock_b = Arc::new(crate::video::clock::AvClock::new(
+        1.0,
+        Arc::new(AtomicU64::new(0)),
+    ));
+    clock_a.set_playing(true);
+    clock_b.set_playing(true);
+    let cancel_a = Arc::new(AtomicBool::new(false));
+    let cancel_b = Arc::new(AtomicBool::new(false));
+    h.owner.publish_app_conditions(
+        policy(),
+        true,
+        vec![
+            PlaybackSource::new(&clock_a, &cancel_a),
+            PlaybackSource::new(&clock_b, &cancel_b),
+        ],
+    );
+    h.start();
+    h.waiting(|r| *r == WaitReason::App(AppReason::Playback));
+    clock_a.set_playing(false);
+    assert!(clock_b.is_playing());
+    assert!(h.events.try_recv().is_err());
+    clock_b.set_playing(false);
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn worker_settings_update_keeps_cursor_unless_target_changed() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let create = h.create(0);
+    h.owner.update_settings(policy(), true, false, || {});
+    create.send(Ok(CreateOutcome::Created)).unwrap();
+    let search = h.search(1);
+    h.owner.update_settings(policy(), true, true, || {});
+    search.send(Ok(Search::Exhausted)).unwrap();
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn disabled_settings_change_runs_only_bookkeeping_and_keeps_waiting() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    let mut disabled = policy();
+    disabled.enabled = false;
+    h.owner.update_settings(disabled, true, true, || {});
+    h.reset();
+    h.waiting(|r| *r == WaitReason::Disabled);
+    assert!(h.events.try_recv().is_err());
+    h.finish();
+}

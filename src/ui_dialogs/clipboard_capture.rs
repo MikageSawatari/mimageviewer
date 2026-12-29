@@ -135,12 +135,13 @@ impl App {
             );
             return;
         };
-        let session = service.start(
+        let session = service.start_with_idle_activity(
             snapshot.html.page_url.clone(),
             snapshot.html.candidates.clone(),
             destination,
             snapshot.timestamp.clone(),
             ctx.clone(),
+            Some(self.idle_prepare.owner.activity_source()),
         );
         if automatic {
             self.clipboard_capture_service

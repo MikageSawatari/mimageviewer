@@ -6,6 +6,7 @@ use super::decision::{
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 #[cfg(test)]
 use std::time::Duration;
@@ -55,6 +56,14 @@ pub(crate) enum CreateOutcome {
 /// before returning: the owner can become quiet as soon as the unit returns.
 pub(crate) trait Work: Send + 'static {
     type Candidate;
+
+    fn load_bookkeeping(&mut self, _db: &IdlePrepareDb) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn update_skipped_count(&mut self, _db: &IdlePrepareDb) -> Result<(), Failure> {
+        Ok(())
+    }
 
     /// Read only scheduling observations (no candidate/storage work). Called
     /// again after a deadline/notification and before admitting each unit.
@@ -119,10 +128,34 @@ enum PlanChange {
     Arrived,
     Recheck,
     Reset,
+    Settings,
     RetrySkipped,
 }
 
 type Wake = Box<dyn FnOnce() + Send + 'static>;
+
+/// Read the existing playback and terminal flags, without retaining the player.
+pub(crate) struct PlaybackSource {
+    clock: std::sync::Weak<crate::video::clock::AvClock>,
+    cancel: std::sync::Weak<AtomicBool>,
+}
+impl PlaybackSource {
+    pub(crate) fn new(clock: &Arc<crate::video::clock::AvClock>, cancel: &Arc<AtomicBool>) -> Self {
+        Self {
+            clock: Arc::downgrade(clock),
+            cancel: Arc::downgrade(cancel),
+        }
+    }
+    fn is_active(&self) -> bool {
+        self.cancel
+            .upgrade()
+            .is_some_and(|cancel| !cancel.load(Ordering::Acquire))
+            && self.clock.upgrade().is_some_and(|clock| clock.is_playing())
+    }
+    fn same_player(&self, other: &Self) -> bool {
+        self.clock.ptr_eq(&other.clock) && self.cancel.ptr_eq(&other.cancel)
+    }
+}
 
 struct State {
     policy: Policy,
@@ -131,6 +164,10 @@ struct State {
     pending: PlanChange,
     holds: BTreeMap<u64, Option<Wake>>,
     next_hold: u64,
+    revision: u64,
+    activities: BTreeMap<u64, super::decision::AppReason>,
+    next_activity: u64,
+    playback: Vec<PlaybackSource>,
 }
 
 impl State {
@@ -141,6 +178,21 @@ impl State {
                 self.kind.remaining,
                 Remaining::Yes | Remaining::MissingDrive(_)
             )
+    }
+
+    fn apply_policy(&mut self, policy: Policy, has_target: bool) -> bool {
+        if self.kind.has_target == has_target && self.policy == policy {
+            return false;
+        }
+        let reset = self.kind.has_target != has_target;
+        let enabled_changed = self.policy.enabled != policy.enabled;
+        if reset {
+            self.request_reset();
+        }
+        self.kind.has_target = has_target;
+        self.policy = policy;
+        self.revision += 1;
+        reset || enabled_changed || self.needs_conditions()
     }
 
     fn request_reset(&mut self) {
@@ -160,6 +212,19 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     clock: Arc<dyn Clock>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl Shared {
+    fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        let mut state = self.state.lock().unwrap();
+        state.status = match state.status {
+            Status::Running(kind) | Status::Stopping(kind) => Status::Stopping(kind),
+            _ => Status::Stopped,
+        };
+        self.changed.notify_all();
+    }
 }
 
 pub(crate) struct IdlePrepareOwner {
@@ -185,9 +250,14 @@ impl IdlePrepareOwner {
                     pending: PlanChange::Reset,
                     holds: BTreeMap::new(),
                     next_hold: 0,
+                    revision: 0,
+                    activities: BTreeMap::new(),
+                    next_activity: 0,
+                    playback: Vec::new(),
                 }),
                 changed: Condvar::new(),
                 clock,
+                stopping: Arc::new(AtomicBool::new(false)),
             }),
         }
     }
@@ -223,21 +293,87 @@ impl IdlePrepareOwner {
     /// Publish App-side blockers. A changed target set requires a full review.
     pub(crate) fn set_policy(&self, policy: Policy, has_target: bool) {
         let mut state = self.shared.state.lock().unwrap();
-        if state.kind.has_target == has_target && state.policy == policy {
-            return;
+        if state.apply_policy(policy, has_target) {
+            self.shared.changed.notify_all();
         }
-        let reset = state.kind.has_target != has_target
-            || state.policy.enabled != policy.enabled
-            || state.policy.allow_in_tray != policy.allow_in_tray
-            || state.policy.allow_battery != policy.allow_battery;
-        if reset {
+    }
+
+    pub(crate) fn policy(&self) -> Policy {
+        self.shared.state.lock().unwrap().policy.clone()
+    }
+
+    /// The snapshot is memory-only. Publish it at the same admission boundary
+    /// as the policy and optional review invalidation, including observation-only settings.
+    pub(crate) fn update_settings(
+        &self,
+        policy: Policy,
+        has_target: bool,
+        reset: bool,
+        publish: impl FnOnce(),
+    ) {
+        let mut state = self.shared.state.lock().unwrap();
+        publish();
+        if reset || state.kind.has_target != has_target {
             state.request_reset();
+            state.pending = state.pending.max(PlanChange::Settings);
         }
         state.kind.has_target = has_target;
         state.policy = policy;
-        if reset || state.needs_conditions() {
+        state.revision += 1;
+        self.shared.changed.notify_all();
+    }
+
+    /// Publish every window's playback sources and projected blockers at one
+    /// admission boundary, so switching between two reasons cannot admit work.
+    pub(crate) fn publish_app_conditions(
+        &self,
+        policy: Policy,
+        has_target: bool,
+        clocks: Vec<PlaybackSource>,
+    ) {
+        let mut state = self.shared.state.lock().unwrap();
+        let playback_changed = clocks.len() != state.playback.len()
+            || !clocks
+                .iter()
+                .zip(&state.playback)
+                .all(|(a, b)| a.same_player(b));
+        if playback_changed {
+            for source in &clocks {
+                if let Some(clock) = source.clock.upgrade() {
+                    clock.set_idle_prepare_waker(self.condition_waker());
+                }
+            }
+            state.playback = clocks;
+            state.revision += 1;
+        }
+        let wake = state.apply_policy(policy, has_target);
+        if wake || (playback_changed && state.needs_conditions()) {
             self.shared.changed.notify_all();
         }
+    }
+
+    pub(crate) fn condition_waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let weak = Arc::downgrade(&self.shared);
+        Arc::new(move || {
+            if let Some(shared) = weak.upgrade() {
+                let mut state = shared.state.lock().unwrap();
+                state.revision += 1;
+                if state.needs_conditions() {
+                    shared.changed.notify_all();
+                }
+            }
+        })
+    }
+
+    pub(crate) fn stopping_flag(&self) -> Arc<AtomicBool> {
+        self.shared.stopping.clone()
+    }
+
+    pub(crate) fn activity_source(&self) -> IdleActivitySource {
+        IdleActivitySource(Arc::downgrade(&self.shared))
+    }
+    pub(crate) fn activity(&self, reason: super::decision::AppReason) -> IdleActivity {
+        self.activity_source().begin(reason).expect("owner exists")
     }
 
     /// Full review requested by a settings/target change. A fatal error remains
@@ -272,6 +408,44 @@ impl IdlePrepareOwner {
         self.shared.changed.notify_all();
     }
 
+    #[cfg(test)]
+    pub(crate) fn activity_count_for_test(&self, reason: super::decision::AppReason) -> usize {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .activities
+            .values()
+            .filter(|&&active| active == reason)
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_count_for_test(&self) -> usize {
+        self.shared.state.lock().unwrap().holds.len()
+    }
+    #[cfg(test)]
+    pub(crate) fn reset_pending_for_test(&self) -> bool {
+        self.shared.state.lock().unwrap().pending >= PlanChange::Reset
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_status_for_test(&self, predicate: impl Fn(&Status) -> bool) {
+        let state = self.shared.state.lock().unwrap();
+        let (state, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(10), |state| {
+                !predicate(&state.status)
+            })
+            .unwrap();
+        assert!(
+            predicate(&state.status),
+            "unexpected status: {:?}",
+            state.status
+        );
+    }
+
     pub(crate) fn status(&self) -> Status {
         self.shared.state.lock().unwrap().status.clone()
     }
@@ -292,12 +466,52 @@ impl IdlePrepareOwner {
     }
 
     pub(crate) fn stop(&self) {
-        let mut state = self.shared.state.lock().unwrap();
-        state.status = match state.status {
-            Status::Running(kind) | Status::Stopping(kind) => Status::Stopping(kind),
-            _ => Status::Stopped,
-        };
-        self.shared.changed.notify_all();
+        self.shared.stop();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct IdleActivitySource(std::sync::Weak<Shared>);
+impl IdleActivitySource {
+    pub(crate) fn begin(&self, reason: super::decision::AppReason) -> Option<IdleActivity> {
+        let shared = self.0.upgrade()?;
+        let mut state = shared.state.lock().unwrap();
+        let id = state.next_activity;
+        state.next_activity += 1;
+        state.activities.insert(id, reason);
+        state.revision += 1;
+        if state.needs_conditions() {
+            shared.changed.notify_all();
+        }
+        Some(IdleActivity {
+            shared: self.0.clone(),
+            id,
+        })
+    }
+}
+pub(crate) struct IdleActivity {
+    shared: std::sync::Weak<Shared>,
+    id: u64,
+}
+impl IdleActivity {
+    /// The settings-family worker may require process exit before the UI has
+    /// harvested its result. Retire the old settings' preparation immediately.
+    pub(crate) fn stop_owner(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.stop();
+        }
+    }
+}
+impl Drop for IdleActivity {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            let mut state = shared.state.lock().unwrap();
+            state.activities.remove(&self.id);
+            state.revision += 1;
+            if state.needs_conditions() {
+                shared.changed.notify_all();
+            }
+        }
     }
 }
 
@@ -313,6 +527,11 @@ pub(crate) struct IdleHold {
 }
 
 impl IdleHold {
+    pub(crate) fn invalidate_plan(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.request_reset();
+        self.shared.changed.notify_all();
+    }
     pub(crate) fn is_quiet(&self) -> bool {
         self.shared.state.lock().unwrap().status.is_quiet()
     }
@@ -342,7 +561,10 @@ impl Drop for IdleHold {
         let waiter = state.holds.remove(&self.id);
         if state.holds.is_empty() {
             state.pending = state.pending.max(PlanChange::Recheck);
-            if state.needs_conditions() {
+            if state.needs_conditions()
+                || (state.pending >= PlanChange::Settings
+                    && !matches!(state.kind.remaining, Remaining::Failed(_)))
+            {
                 self.shared.changed.notify_all();
             }
         }
@@ -353,20 +575,43 @@ impl Drop for IdleHold {
 }
 
 enum Step<C> {
+    Bookkeeping(PlanChange),
     Search(PlanChange),
     Create(C),
 }
 
 fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
-    let mut db = None;
+    crate::logger::log("idle_prepare: worker started");
+    struct EndLog;
+    impl Drop for EndLog {
+        fn drop(&mut self) {
+            crate::logger::log("idle_prepare: worker ended");
+        }
+    }
+    let _end = EndLog;
+    let initialization = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let db = IdlePrepareDb::open(&data_dir)?;
+        work.load_bookkeeping(&db)?;
+        Ok(db)
+    }))
+    .unwrap_or_else(|_| Err(Failure::Work("bookkeeping panicked".into())));
+    let mut db = match initialization {
+        Ok(db) => Some(db),
+        Err(error) => {
+            crate::logger::log(format!("idle_prepare: bookkeeping unavailable: {error:?}"));
+            shared.state.lock().unwrap().kind.remaining = Remaining::Failed(error);
+            None
+        }
+    };
     let mut candidate = None;
+    let mut last_reason = None;
     loop {
-        let policy = {
+        let (policy, revision) = {
             let state = shared.state.lock().unwrap();
             if state.status == Status::Stopped {
                 return;
             }
-            state.policy.clone()
+            (state.policy.clone(), state.revision)
         };
         let observed = work.observe(&policy, shared.clock.now());
         let now = shared.clock.now();
@@ -375,19 +620,42 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
             return;
         }
         // A policy update during the observation cannot publish stale settings.
-        if state.policy != policy {
+        if state.revision != revision {
             continue;
+        }
+        let mut policy = policy;
+        policy
+            .app_reasons
+            .extend(state.activities.values().copied());
+        if state.playback.iter().any(PlaybackSource::is_active) {
+            policy
+                .app_reasons
+                .insert(super::decision::AppReason::Playback);
         }
         let decision = decide(
             now,
-            &state.policy,
+            &policy,
             std::slice::from_ref(&state.kind),
             !state.holds.is_empty(),
             &observed,
         );
+        // A committed settings change invalidates persisted counts even while
+        // the feature is disabled or waiting for conditions. Explicit Retry
+        // also edits only idle_prepare.db. Neither operation inspects images.
+        let bookkeeping = matches!(decision, Decision::Wait { .. })
+            && state.pending >= PlanChange::Settings
+            && state.holds.is_empty()
+            && !matches!(state.kind.remaining, Remaining::Failed(_));
         let kind = match decision {
             Decision::Run(kind) => kind,
+            Decision::Wait { .. } if bookkeeping => state.kind.kind,
             Decision::Wait { reason, until } => {
+                if last_reason.as_ref() != Some(&reason) {
+                    last_reason = Some(reason.clone());
+                    drop(state);
+                    crate::logger::log(format!("idle_prepare: waiting {reason:?}"));
+                    continue;
+                }
                 state.status = Status::Waiting {
                     reason: reason.clone(),
                     until,
@@ -415,11 +683,14 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 continue;
             }
         };
+        let resumed = last_reason.take().is_some();
         // The same critical section owns both the decision and the permit.
         // Searching and creating are distinct permits, so a hold between them
         // prevents the create even if the search found an unconsumed candidate.
         let change = std::mem::replace(&mut state.pending, PlanChange::None);
-        let step = if change == PlanChange::None
+        let step = if bookkeeping {
+            Step::Bookkeeping(change)
+        } else if change == PlanChange::None
             && let Some(item) = candidate.take()
         {
             Step::Create(item)
@@ -428,6 +699,9 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         };
         state.status = Status::Running(kind);
         drop(state);
+        if resumed {
+            crate::logger::log("idle_prepare: resumed");
+        }
 
         // A panic must not leave Running behind: holders would never see quiet.
         let unit = std::panic::AssertUnwindSafe(|| {
@@ -436,15 +710,25 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
             }
             let db = db.as_mut().unwrap();
             match step {
+                Step::Bookkeeping(change) => {
+                    candidate = None;
+                    if change == PlanChange::RetrySkipped {
+                        db.retry_skipped()?;
+                        work.update_skipped_count(db)?;
+                    }
+                    work.reset_plan(db)?;
+                    Ok(None)
+                }
                 Step::Search(change) => {
                     // Drop stale local candidates outside the mutex.
                     candidate = None;
                     match change {
                         PlanChange::RetrySkipped => {
                             db.retry_skipped()?;
+                            work.update_skipped_count(db)?;
                             work.reset_plan(db)?;
                         }
-                        PlanChange::Reset => work.reset_plan(db)?,
+                        PlanChange::Reset | PlanChange::Settings => work.reset_plan(db)?,
                         PlanChange::Recheck => work.discard_checks(),
                         PlanChange::Arrived | PlanChange::None => {}
                     }
@@ -453,7 +737,10 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 Step::Create(item) => {
                     match work.create(kind, item, db)? {
                         CreateOutcome::Unreadable(item) => {
-                            db.skip(kind, &item, SkipReason::UnreadableImage)?
+                            if !shared.stopping.load(Ordering::Acquire) {
+                                db.skip(kind, &item, SkipReason::UnreadableImage)?;
+                                work.update_skipped_count(db)?;
+                            }
                         }
                         CreateOutcome::Created
                         | CreateOutcome::AlreadyExists

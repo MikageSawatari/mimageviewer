@@ -15,7 +15,12 @@ thread_local! {
     pub(crate) static RENAME_SHELL_STARTER: std::cell::RefCell<Option<Box<dyn Fn(Option<isize>, PathBuf, String) -> RenameReceiver>>> = const { std::cell::RefCell::new(None) };
 }
 
-fn start_shell_rename(owner: Option<isize>, target: PathBuf, name: String) -> RenameReceiver {
+fn start_shell_rename(
+    owner: Option<isize>,
+    target: PathBuf,
+    name: String,
+    activity: crate::idle_prepare::owner::IdleActivity,
+) -> RenameReceiver {
     #[cfg(test)]
     if let Some(rx) = RENAME_SHELL_STARTER.with(|starter| {
         starter
@@ -25,7 +30,7 @@ fn start_shell_rename(owner: Option<isize>, target: PathBuf, name: String) -> Re
     }) {
         return rx;
     }
-    crate::shell_file_ops::rename_item_async(owner, target, name)
+    crate::shell_file_ops::rename_item_async_with_activity(owner, target, name, activity)
 }
 pub(crate) enum RenamePhase {
     Parking(crate::app::rename_stale_destination::ParkingPending),
@@ -200,7 +205,7 @@ impl App {
                     }
                 }
             } else {
-                start_shell_rename(owner, target, name).into()
+                start_shell_rename(owner, target, name, self.idle_file_activity()).into()
             },
             collection_scope,
         });
@@ -224,7 +229,12 @@ impl App {
                         self.adopt_stale_destination_parking(&parking.destination, result);
                         self.rename_pending = Some(RenamePending {
                             rx: RenamePhase::Shell {
-                                rx: start_shell_rename(parking.owner, parking.target, parking.name),
+                                rx: start_shell_rename(
+                                    parking.owner,
+                                    parking.target,
+                                    parking.name,
+                                    self.idle_file_activity(),
+                                ),
                                 parents: parking.parents,
                             },
                             collection_scope: pending.collection_scope,

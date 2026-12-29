@@ -168,6 +168,7 @@ pub struct AvClock {
     /// 風に扱う)。`EngineActor` の `published_state` PLAYING bit と並列に管理されている
     /// 互換用複製。新規読み手は EngineActor の `published_state` を見ること。
     playing: AtomicBool,
+    idle_prepare_wake: std::sync::OnceLock<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// pending なシーク要求。`None` = 未消費なし。
     /// take/request の両方が Mutex を取り、整合性のある (target, serial)
     /// ペアを観測できるようにする。
@@ -416,6 +417,7 @@ impl AvClock {
         Self {
             master_clock,
             playing: AtomicBool::new(false),
+            idle_prepare_wake: std::sync::OnceLock::new(),
             seek_request: Mutex::new(None),
             #[cfg(test)]
             seek_requests_owned_by_test: AtomicBool::new(false),
@@ -710,7 +712,7 @@ impl AvClock {
         // anchor を先に Frozen に書いてから playing=false (= now_secs が anchor.pts_secs
         // を返す状態) に降ろす。順序を逆にすると、playing=false → anchor 書き換え前の
         // ごく短い間に extrapolation 結果がリークする可能性がある。
-        self.playing.store(false, Ordering::Release);
+        self.publish_playing(false);
     }
 
     /// **EngineActor 専用**: `Playing` 遷移時に呼ぶ。anchor を指定値 (Audio/Wall source)
@@ -730,7 +732,7 @@ impl AvClock {
         );
         let anchor = anchor.with_speed(self.playback_speed());
         self.master_clock.set_anchor(anchor);
-        self.playing.store(true, Ordering::Release);
+        self.publish_playing(true);
     }
 
     /// 真の音声フレームが pump に到達した時に呼ぶ。これで `audio_active = true`
@@ -833,7 +835,22 @@ impl AvClock {
             self.master_clock
                 .set_anchor(ClockAnchor::frozen_at(frozen_pts).with_speed(self.playback_speed()));
         }
-        self.playing.store(playing, Ordering::Release);
+        self.publish_playing(playing);
+    }
+
+    pub(crate) fn set_idle_prepare_waker(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.idle_prepare_wake.set(wake);
+    }
+    pub(super) fn wake_idle_prepare(&self) {
+        if let Some(wake) = self.idle_prepare_wake.get() {
+            wake();
+        }
+    }
+    fn publish_playing(&self, value: bool) {
+        let old = self.playing.swap(value, Ordering::AcqRel);
+        if old != value {
+            self.wake_idle_prepare();
+        }
     }
 
     /// シーク要求を出す。デコーダは [`AvClock::take_seek_request`] で取り出す。

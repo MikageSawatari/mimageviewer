@@ -307,6 +307,7 @@ impl App {
         let routed_presenters = self.prepare_media_session_for_tray_residency();
         let retained_viewports = self.sync_retained_viewport_visibility_for_tray(ctx, false);
         self.window_visible = false;
+        self.sync_idle_prepare_reasons();
         #[cfg(windows)]
         if let Some(gate) = self.effetune.gui_gate() {
             gate.set_auto_factor(crate::effetune::gui_gate::AutoSuppression::RootHidden, true);
@@ -413,6 +414,7 @@ impl App {
         self.window_visible = true;
         self.sync_tray_resident_media_wake();
         let restored_viewports = self.sync_retained_viewport_visibility_for_tray(ctx, true);
+        self.sync_idle_prepare_reasons();
         crate::set_ui_heartbeat_suspended(
             false,
             "App::update heartbeat resumed after tray restore".to_string(),

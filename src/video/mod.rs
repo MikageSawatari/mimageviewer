@@ -13675,6 +13675,11 @@ impl VideoPlayer {
     pub fn is_playing(&self) -> bool {
         self.clock.is_playing()
     }
+    pub(crate) fn idle_prepare_playback_source(
+        &self,
+    ) -> crate::idle_prepare::owner::PlaybackSource {
+        crate::idle_prepare::owner::PlaybackSource::new(&self.clock, &self.cancel)
+    }
 
     /// 「ユーザーが再生したいと思っているか」の intent。
     /// `is_playing()` は engine が `Playing` state にあるか (= AvClock が実際に進んで
@@ -17076,6 +17081,7 @@ impl VideoPlayer {
             }
             native_drain_unpresented_queue(&mut self.future_frames);
         }
+        self.clock.wake_idle_prepare();
     }
 
     /// Drop 前に明示的に呼ぶと、AudioOutput の停止 (cpal Stream pause/drop +
@@ -17106,6 +17112,7 @@ impl VideoPlayer {
             request.close();
         }
         self.audio.take();
+        self.clock.wake_idle_prepare();
     }
 }
 
@@ -17129,6 +17136,7 @@ impl Drop for VideoPlayer {
             request.close();
         }
         self.audio.take();
+        self.clock.wake_idle_prepare();
         // decoder thread は cancel フラグを見て終了
     }
 }

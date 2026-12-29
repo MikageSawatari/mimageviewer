@@ -1371,3 +1371,28 @@ fn agent_settings_queued_get_and_set_recheck_live_admission_without_activation()
         }
     }
 }
+
+#[test]
+fn idle_prepare_agent_settings_commit_publishes_policy_and_snapshot() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let root = app.tmp.path().join("fictional-books");
+    app.settings.book_root = Some(root.clone());
+    app.settings.idle_prepare_enabled = true;
+    app.settings.idle_prepare_quiet_minutes = 3;
+    app.settings.idle_prepare_min_free_gb = 20;
+    assert!(app.settings.save_checked());
+    let settings = (*app.settings).clone();
+    app.idle_prepare.seed_settings_for_test(&settings, root);
+    app.sync_idle_prepare_settings();
+    assert!(app.idle_prepare.owner.policy().enabled);
+    app.agent_set_settings(
+        &changes(json!({"idle_prepare_enabled": false, "idle_prepare_quiet_minutes": 10, "idle_prepare_min_free_gb": 50})),
+        "fictional-client",
+        &ctx,
+    ).unwrap();
+    assert!(!app.idle_prepare.owner.policy().enabled);
+    let snapshot = app.idle_prepare.latest_settings_for_test();
+    assert_eq!(snapshot.quiet, std::time::Duration::from_secs(600));
+    assert_eq!(snapshot.min_free_bytes, 50 * 1024 * 1024 * 1024);
+}

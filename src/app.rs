@@ -874,6 +874,7 @@ pub(crate) mod ask_ai;
 mod context_state_tests;
 pub(crate) mod external_open;
 mod help_ask;
+mod idle_prepare_connection;
 #[cfg(all(test, windows))]
 pub(crate) mod left_panel_lock_tests;
 mod logic_service;
@@ -5642,7 +5643,6 @@ impl IndexerInit {
     pub(crate) fn is_some(&self) -> bool {
         self.as_ref().is_some()
     }
-    #[cfg(test)]
     pub(crate) fn is_none(&self) -> bool {
         self.as_ref().is_none()
     }
@@ -12220,6 +12220,7 @@ pub(crate) struct AiJob {
 }
 
 pub struct LocalAiActivityLease {
+    idle_activity: Mutex<Option<crate::idle_prepare::owner::IdleActivity>>,
     diagnostic: Option<ActivityLease>,
     active: Arc<AtomicUsize>,
 }
@@ -12245,6 +12246,7 @@ struct VideoUpscaleRemoteBarrierSnapshot {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LocalAiRemoteBarrierSnapshot {
+    idle_prepare_busy: bool,
     mounted: MountedAiRemoteBarrierSnapshot,
     detached: Option<MountedAiRemoteBarrierSnapshot>,
     ai_upscale_pending: usize,
@@ -12260,7 +12262,8 @@ pub(crate) struct LocalAiRemoteBarrierSnapshot {
 
 impl LocalAiRemoteBarrierSnapshot {
     pub(crate) fn is_quiesced(self) -> bool {
-        self.mounted.is_quiesced()
+        !self.idle_prepare_busy
+            && self.mounted.is_quiesced()
             && self.detached.is_none_or(|detached| detached.is_quiesced())
             && self.ai_upscale_pending == 0
             && self.retained_final_ai_orphans == 0
@@ -12277,6 +12280,9 @@ impl LocalAiRemoteBarrierSnapshot {
 
     pub(crate) fn blocker_summary(self) -> String {
         let mut blockers = Vec::new();
+        if self.idle_prepare_busy {
+            blockers.push("idle_prepare_busy".to_owned());
+        }
         if !self.mounted.is_quiesced() {
             blockers.push(format!(
                 "mounted(final_ai_pending={},erase_inpaint_pending={})",
@@ -12340,6 +12346,20 @@ impl LocalAiRemoteBarrierSnapshot {
 }
 
 impl LocalAiActivityLease {
+    pub(crate) fn attach_idle_activity(
+        &mut self,
+        source: &crate::idle_prepare::owner::IdleActivitySource,
+    ) {
+        *self.idle_activity.get_mut().unwrap() =
+            source.begin(crate::idle_prepare::decision::AppReason::LocalAi);
+    }
+
+    /// Some viewer phases retain an Arc until UI adoption for the Remote
+    /// barrier. The worker independently releases the actual idle activity
+    /// at its terminal, even if there is no frame to adopt the result.
+    pub(crate) fn worker_execution(self: &Arc<Self>) -> LocalAiWorkerExecution {
+        LocalAiWorkerExecution(self.clone())
+    }
     /// 借用を 1 つ立てる。**数える相手 (`active`) を必ず伴う。**
     ///
     /// 本体は [`App::local_ai_activity_lease`] から取る。crate 外の呼び出し (統合テストや
@@ -12350,6 +12370,7 @@ impl LocalAiActivityLease {
         Self {
             active,
             diagnostic: None,
+            idle_activity: Mutex::new(None),
         }
     }
 }
@@ -12357,6 +12378,14 @@ impl LocalAiActivityLease {
 impl Drop for LocalAiActivityLease {
     fn drop(&mut self) {
         self.active.fetch_sub(1, Ordering::AcqRel);
+        self.idle_activity.get_mut().unwrap().take();
+    }
+}
+
+pub(crate) struct LocalAiWorkerExecution(Arc<LocalAiActivityLease>);
+impl Drop for LocalAiWorkerExecution {
+    fn drop(&mut self) {
+        self.0.idle_activity.lock().unwrap().take();
     }
 }
 
@@ -14936,6 +14965,9 @@ pub(crate) struct ThumbQualityState {
 // -----------------------------------------------------------------------
 
 pub(crate) struct CacheCreatorState {
+    /// Worker has been admitted and is waiting for the idle hold to become quiet.
+    pub preparing: Arc<AtomicBool>,
+    pub worker_active: Arc<AtomicBool>,
     pub show: bool,
     /// 各お気に入りのチェック状態（settings.favorites と同じ長さ）
     pub checked: Vec<bool>,
@@ -14965,6 +14997,8 @@ impl Default for CacheCreatorState {
             show: false,
             checked: Vec::new(),
             running: false,
+            preparing: Arc::new(AtomicBool::new(false)),
+            worker_active: Arc::new(AtomicBool::new(false)),
             counting: Arc::new(AtomicBool::new(false)),
             total: Arc::new(AtomicUsize::new(0)),
             done: Arc::new(AtomicUsize::new(0)),
@@ -19233,6 +19267,7 @@ pub struct App {
     pub(crate) cache_manager_confirm_delete_all: bool,
     /// 集計 / 削除のバックグラウンド実行ハンドル。保持中はダイアログのボタンを無効化する。
     pub(crate) cache_maint_pending: Option<crate::cache_maintenance::CacheMaintPending>,
+    pub(crate) idle_prepare: idle_prepare_connection::IdlePrepareApp,
     /// 変換済みアーカイブキャッシュ管理ダイアログのロード / 削除ワーカーのハンドル。
     pub(crate) archive_cache_maint_pending: Option<crate::cache_maintenance::ArchiveMaintPending>,
     pub(crate) epub_cache_maint_pending: Option<crate::cache_maintenance::EpubMaintPending>,
@@ -21999,8 +22034,9 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.idle_prepare.stop();
+        self.cc.cancel.store(true, Ordering::Release);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
-
         self.ref_board_service.retire();
         // Export workers may retain an Arc; application shutdown still closes admission now.
         self.sana_colorize.shutdown();
@@ -22175,6 +22211,7 @@ impl App {
             ctx.global_style().visuals.dark_mode,
             ctx,
             hwnd,
+            self.idle_prepare.owner.activity_source(),
         );
     }
 
@@ -23355,6 +23392,7 @@ impl App {
             cache_manager_result: None,
             cache_manager_confirm_delete_all: false,
             cache_maint_pending: None,
+            idle_prepare: Default::default(),
             archive_cache_maint_pending: None,
             epub_cache_maint_pending: None,
             archive_cache_db,
@@ -36949,6 +36987,8 @@ impl App {
 
     fn refresh_similar_index_password_config(&mut self) {
         let excluded = vec![self.settings.books_root_path()];
+        self.idle_prepare.remember_books_root(excluded[0].clone());
+        self.sync_idle_prepare_settings();
         if let Some(manager) = self.indexer_init.as_mut() {
             manager.sync_with_configuration_and_passwords(
                 &self.settings.favorites,
@@ -38255,6 +38295,7 @@ impl App {
             self.sync_after_restore(ctx);
         } else if !is_visible_now && self.window_visible {
             self.window_visible = false;
+            self.sync_idle_prepare_reasons();
             let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
             crate::set_ui_heartbeat_suspended(
                         !keep_heartbeat_alive,
@@ -38388,6 +38429,7 @@ impl App {
         self.housekeeping_armed = self.indexer_init.is_some();
         self.publish_agent_index();
         self.sync_shared_favorite_indexers();
+        self.start_idle_prepare_after_index_ready();
         if full_check_requested {
             self.request_index_full_check_shared();
         }
@@ -58713,7 +58755,16 @@ impl App {
         ctx: &egui::Context,
         targets: Vec<crate::ui_dialogs::context_menu::DeleteTarget>,
     ) {
-        self.start_delete_files_with(ctx, targets, crate::delete_worker::spawn_with_stack);
+        let activity = self.idle_file_activity();
+        self.start_delete_files_with(ctx, targets, move |paths, scopes, hwnd, stack| {
+            crate::delete_worker::spawn_with_stack_and_activity(
+                paths,
+                scopes,
+                hwnd,
+                stack,
+                Some(activity),
+            )
+        });
     }
 
     pub(crate) fn start_delete_files_with(
@@ -59063,9 +59114,11 @@ impl App {
         let n_total = paths.len();
         let (tx, rx) = std::sync::mpsc::channel::<crate::ui_dialogs::context_menu::CopyOutcome>();
         let hwnd = self.main_hwnd;
+        let activity = self.idle_file_activity();
         let spawn_result = std::thread::Builder::new()
             .name("file-drop-validate".into())
             .spawn(move || {
+                let _activity = activity;
                 let outcome = crate::file_drag::copy_dropped_paths_blocking(
                     hwnd,
                     paths,
@@ -62492,9 +62545,11 @@ impl App {
             intent,
             shelf_scope: Some(scope),
         });
+        let activity = self.idle_file_activity();
         match std::thread::Builder::new()
             .name(thread_name.into())
             .spawn(move || {
+                let _activity = activity;
                 let _ = tx.send(f());
             }) {
             Ok(_) => {
@@ -63041,6 +63096,7 @@ impl App {
         use crate::auto_aspect_cache::CollectionAutoAspectMaintenance;
         use crate::cache_maintenance::CacheMaintTask;
 
+        let hold = (!matches!(task, CacheMaintTask::Stats)).then(|| self.idle_prepare.owner.hold());
         let operation = match &task {
             CacheMaintTask::Stats | CacheMaintTask::DeleteFolder { .. } => {
                 CollectionAutoAspectMaintenance::Count
@@ -63055,11 +63111,12 @@ impl App {
             .as_mut()
             .ok_or_else(|| "Collection Auto 比率 cache worker を利用できません".to_owned())
             .and_then(|cache| cache.begin_maintenance(operation));
-        crate::cache_maintenance::spawn(
+        crate::cache_maintenance::spawn_with_idle_hold(
             task,
             cache_dir,
             self.video_tile_cache.clone(),
             collection_reply,
+            hold,
         )
     }
 
@@ -64831,6 +64888,9 @@ impl App {
         ctx: &egui::Context,
         pages: &[usize],
     ) {
+        if self.page_overview.session().is_none() {
+            self.requested.set_idle_visible(pages.iter().copied());
+        }
         self.ensure_foreground_thumbnail_requests(
             ctx,
             pages,
@@ -65151,6 +65211,8 @@ impl App {
             }
         }
         if self.settings.grid_view_mode == crate::settings::GridViewMode::Details {
+            self.requested
+                .set_idle_visible(self.details_hover_thumb_idx.into_iter());
             if !navigation_pages.is_empty() {
                 self.ensure_navigation_target_thumbnail_requests(ctx, &navigation_pages);
             }
@@ -65218,6 +65280,11 @@ impl App {
             vis_keep_start_capped,
             vis_keep_end,
         } = self.grid_thumbnail_retention_geometry(ctx);
+        self.requested.set_idle_visible(
+            self.visible_indices[vis_first..strict_visible_end]
+                .iter()
+                .copied(),
+        );
 
         // Build the shared owner projection from the already capped grid slice. Do not derive the
         // grid owner from the previous aggregate keep_set: that would keep released hover/seek
@@ -71828,10 +71895,12 @@ impl App {
                             );
                             return;
                         }
-                        if let Err(error) = app
-                            .clipboard_capture_service
-                            .manual_capture(kind, folder, ctx)
-                        {
+                        if let Err(error) = app.clipboard_capture_service.manual_capture(
+                            kind,
+                            folder,
+                            ctx,
+                            app.idle_file_activity(),
+                        ) {
                             app.show_feedback_warning_on(error, ActionSurface::MainWindow);
                         }
                     }
@@ -93704,6 +93773,14 @@ impl App {
     }
 
     pub(crate) fn begin_local_ai_remote_barrier(&mut self, ctx: &egui::Context) -> bool {
+        if self.idle_prepare.remote_hold.is_none() {
+            let hold = self.idle_prepare.owner.hold();
+            if !hold.is_quiet() {
+                let ctx = ctx.clone();
+                hold.notify_when_quiet(move || ctx.request_repaint_of(egui::ViewportId::ROOT));
+            }
+            self.idle_prepare.remote_hold = Some(hold);
+        }
         // Close the single admission owner before a barrier can observe an idle queue.
         self.reconcile_sana_colorize_service(ctx);
         if let Some(bridge) = self.remote_ai_execution_bridge() {
@@ -93863,6 +93940,7 @@ impl App {
     pub(crate) fn local_ai_activity_lease(&self) -> LocalAiActivityLease {
         {
             let mut lease = LocalAiActivityLease::new(Arc::clone(&self.local_ai_activity));
+            lease.attach_idle_activity(&self.idle_prepare.owner.activity_source());
             lease.diagnostic = self
                 .diagnostic_checkpoint
                 .as_ref()
@@ -93888,6 +93966,11 @@ impl App {
                     paused_idle: running.paused_idle.load(Ordering::Acquire),
                 });
         LocalAiRemoteBarrierSnapshot {
+            idle_prepare_busy: self
+                .idle_prepare
+                .remote_hold
+                .as_ref()
+                .is_some_and(|hold| !hold.is_quiet()),
             mounted,
             detached,
             ai_upscale_pending: self.ai_upscale_pending.len(),
@@ -93911,6 +93994,7 @@ impl App {
     }
 
     pub(crate) fn release_local_ai_remote_barrier(&mut self, resume_video_upscale: bool) {
+        self.idle_prepare.remote_hold.take();
         if resume_video_upscale && let Some(running) = self.video_upscale_running.as_ref() {
             running
                 .pause
@@ -115192,6 +115276,7 @@ impl eframe::App for App {
         self.poll_folder_order_completions();
         self.publish_diagnostic_display();
         self.service_app_logic(ctx, frame);
+        self.sync_idle_prepare_reasons();
         if !self.root_hover_eligible(ctx) {
             self.list_video_preview.cancel("ineligible");
         }
@@ -115356,12 +115441,15 @@ impl eframe::App for App {
             trace.finish(miv_startup::Outcome::Ok);
         }
         self.publish_main_drop_geometry(ctx, main_drop_geometry);
+        self.sync_idle_prepare_reasons();
         self.end_root_input_gate_pass();
         #[cfg(all(windows, feature = "test-script"))]
         crate::test_script::publish_tail(ctx, self.test_script_snapshot(ctx));
     }
 
     fn on_exit(&mut self) {
+        self.idle_prepare.stop();
+        self.cc.cancel.store(true, Ordering::Release);
         self.ref_board_service.retire();
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);

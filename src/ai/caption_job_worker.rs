@@ -122,10 +122,20 @@ impl Drop for CaptionWorker {
     }
 }
 
+#[cfg(test)]
 pub fn spawn_caption_worker(
     config: CaptionWorkerConfig,
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
+) -> io::Result<CaptionWorker> {
+    spawn_caption_worker_with_activity(config, cancel, repaint, None)
+}
+
+pub(crate) fn spawn_caption_worker_with_activity(
+    config: CaptionWorkerConfig,
+    cancel: Arc<AtomicBool>,
+    repaint: egui::Context,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
 ) -> io::Result<CaptionWorker> {
     #[cfg(test)]
     if let Some(worker) = TEST_SPAWN.with_borrow_mut(|slot| {
@@ -158,6 +168,9 @@ pub fn spawn_caption_worker(
             if let Err(error) = &result {
                 crate::logger::log(format!("caption_job: {error}"));
             }
+            // run_worker has stopped the child process. Release the activity
+            // before reporting completion, even if no UI frame adopts it.
+            drop(activity);
             send_event(&event_tx, &repaint, CaptionWorkerEvent::Finished(result));
         })?;
     Ok(CaptionWorker {
@@ -768,10 +781,16 @@ mod tests {
         let path = image(temp.path());
         let rotations = RotationDb::open_at(&config.rotation_db_path).unwrap();
         rotations.set(&path, Rotation::Cw90).unwrap();
-        let worker = spawn_caption_worker(
+        use crate::idle_prepare::{
+            decision::{AppReason, Policy},
+            owner::IdlePrepareOwner,
+        };
+        let owner = IdlePrepareOwner::new(Policy::default(), false);
+        let worker = spawn_caption_worker_with_activity(
             config,
             Arc::new(AtomicBool::new(false)),
             egui::Context::default(),
+            Some(owner.activity(AppReason::LocalAi)),
         )
         .unwrap();
         worker
@@ -781,6 +800,7 @@ mod tests {
             )))
             .unwrap();
         assert!(matches!(next(&worker), CaptionWorkerEvent::Started(_)));
+        assert_eq!(owner.activity_count_for_test(AppReason::LocalAi), 1);
         assert!(matches!(
             next(&worker),
             CaptionWorkerEvent::ItemDone(CaptionItemOutcome::Created)
@@ -801,11 +821,13 @@ mod tests {
             worker.events.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
+        assert_eq!(owner.activity_count_for_test(AppReason::LocalAi), 1);
         worker.commands.send(CaptionWorkerCommand::Finish).unwrap();
         assert!(matches!(
             next(&worker),
             CaptionWorkerEvent::Finished(Ok(()))
         ));
+        assert_eq!(owner.activity_count_for_test(AppReason::LocalAi), 0);
     }
 
     #[test]

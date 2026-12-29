@@ -588,6 +588,7 @@ struct Shared {
     changed: Condvar,
     disk: Option<AiColorizeDiskCache>,
     activity: Arc<AtomicUsize>,
+    idle_activity: std::sync::OnceLock<crate::idle_prepare::owner::IdleActivitySource>,
     diagnostic_checkpoint: Mutex<Option<CheckpointPublisher>>,
     #[cfg(test)]
     priority_notifications: AtomicUsize,
@@ -783,6 +784,7 @@ impl SanaColorizeService {
             changed: Condvar::new(),
             disk,
             activity,
+            idle_activity: std::sync::OnceLock::new(),
             diagnostic_checkpoint: Mutex::new(None),
             #[cfg(test)]
             priority_notifications: AtomicUsize::new(0),
@@ -797,6 +799,13 @@ impl SanaColorizeService {
                 run(worker, runner, idle_release);
             })?;
         Ok(Self { shared })
+    }
+
+    pub(crate) fn set_idle_prepare_source(
+        &self,
+        source: crate::idle_prepare::owner::IdleActivitySource,
+    ) {
+        let _ = self.shared.idle_activity.set(source);
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -1804,7 +1813,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 };
             }
         };
-        let activity = crate::LocalAiActivityLease::new(Arc::clone(&shared.activity));
+        let mut activity = crate::LocalAiActivityLease::new(Arc::clone(&shared.activity));
+        if let Some(source) = shared.idle_activity.get() {
+            activity.attach_idle_activity(source);
+        }
         let diagnostic_cancel = Arc::new(AtomicBool::new(false));
         let diagnostic_job = shared
             .diagnostic_checkpoint

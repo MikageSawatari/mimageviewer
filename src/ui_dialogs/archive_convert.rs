@@ -2336,6 +2336,7 @@ impl App {
             self.start_sibling_zip_convert();
             return;
         }
+        let activity = self.idle_file_activity();
         let Some(state) = self.archive_convert.as_mut() else {
             return;
         };
@@ -2367,6 +2368,7 @@ impl App {
         let db_worker = Arc::clone(&db);
         let archive_cache_max_bytes = self.settings.archive_cache_max_bytes;
         thread::spawn(move || {
+            let _activity = activity;
             // 変換と保守 (clear_all / delete_entry) を直列化する。guard は worker thread
             // スコープを抜けるまで保持され、その間は maintenance がブロックされる。
             // MutexGuard は !Send なのでここで取り、同 thread 内の record() まで持ち越す。
@@ -2449,6 +2451,7 @@ impl App {
     }
 
     fn start_sibling_zip_convert(&mut self) {
+        let activity = self.idle_file_activity();
         let Some(state) = self.archive_convert.as_mut() else {
             return;
         };
@@ -2461,6 +2464,7 @@ impl App {
         let cancel_worker = Arc::clone(&state.cancel);
         let progress_worker = Arc::clone(&progress);
         thread::spawn(move || {
+            let _activity = activity;
             let cb = |p: ConvertProgress| {
                 progress_worker
                     .files_done

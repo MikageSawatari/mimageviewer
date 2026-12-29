@@ -115,10 +115,22 @@ impl GridPreviewPlayer {
         wake: PreviewWake,
         permit: PreviewPermit,
     ) -> Self {
-        Self::spawn_using(path, out_size, wake, permit, |worker| {
+        Self::spawn_with_activity(path, out_size, wake, permit, None)
+    }
+    pub(crate) fn spawn_with_activity(
+        path: PathBuf,
+        out_size: [u32; 2],
+        wake: PreviewWake,
+        permit: PreviewPermit,
+        activity: Option<crate::idle_prepare::owner::IdleActivity>,
+    ) -> Self {
+        Self::spawn_using(path, out_size, wake, permit, move |worker| {
             std::thread::Builder::new()
                 .name("grid-video-preview".into())
-                .spawn(worker)
+                .spawn(move || {
+                    let _activity = activity;
+                    worker();
+                })
                 .map(|_| ())
         })
     }

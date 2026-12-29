@@ -118,6 +118,7 @@ struct PasteRequest {
 
 /// Wake even on worker unwind/disconnection, after closing the result sender.
 struct Completion {
+    _activity: Option<crate::idle_prepare::owner::IdleActivity>,
     sender: Option<mpsc::Sender<ShellPasteCompletion>>,
     ctx: egui::Context,
 }
@@ -148,11 +149,21 @@ impl Default for ShellPasteService {
 }
 
 impl ShellPasteService {
+    #[cfg(test)]
     pub(crate) fn submit(
         &mut self,
         hwnd: isize,
         folder: PathBuf,
         ctx: egui::Context,
+    ) -> Result<mpsc::Receiver<ShellPasteCompletion>, String> {
+        self.submit_with_activity(hwnd, folder, ctx, None)
+    }
+    pub(crate) fn submit_with_activity(
+        &mut self,
+        hwnd: isize,
+        folder: PathBuf,
+        ctx: egui::Context,
+        activity: Option<crate::idle_prepare::owner::IdleActivity>,
     ) -> Result<mpsc::Receiver<ShellPasteCompletion>, String> {
         if matches!(self.state, ServiceState::NotStarted) {
             self.state = match self.start_worker() {
@@ -172,6 +183,7 @@ impl ShellPasteService {
                 hwnd,
                 folder,
                 completion: Completion {
+                    _activity: activity,
                     sender: Some(sender),
                     ctx,
                 },

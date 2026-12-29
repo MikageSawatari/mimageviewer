@@ -2486,6 +2486,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 )
             });
             app.install_hq_startup(&hq_models, hq_startup_notice);
+            depth_export_workers.set_idle_activity(app.idle_prepare.owner.activity_source());
             app.depth_export_workers = Some(depth_export_workers);
             app.install_loop_anim_draft_writer(loop_anim_draft_writer, &cc.egui_ctx);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());

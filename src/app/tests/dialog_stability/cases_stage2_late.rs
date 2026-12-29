@@ -180,17 +180,34 @@ pub(super) fn cases() -> Vec<Case> {
     );
     cache.phases = vec![
         phase(
+            "waiting",
+            "準備しています…",
+            |app, _| {
+                app.cc.running = true;
+                app.cc
+                    .preparing
+                    .store(true, std::sync::atomic::Ordering::Release);
+                app.cc
+                    .counting
+                    .store(true, std::sync::atomic::Ordering::Release);
+            },
+            vec![Anchor::None(
+                "Start is replaced by Cancel while waiting for quiet",
+            )],
+        ),
+        phase(
             "counting",
             "フォルダを列挙中…",
             |app, _| {
+                app.cc
+                    .preparing
+                    .store(false, std::sync::atomic::Ordering::Release);
                 app.cc.running = true;
                 app.cc
                     .counting
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             },
-            vec![Anchor::None(
-                "Start is replaced by Cancel when counting begins",
-            )],
+            vec![Anchor::Widget(Role::Button, "  キャンセル  ")],
         ),
         phase(
             "running",

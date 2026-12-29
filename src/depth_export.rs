@@ -136,6 +136,7 @@ struct ExportWorker {
 
 #[derive(Default)]
 struct ExportWorkersState {
+    idle_activity: Option<crate::idle_prepare::owner::IdleActivitySource>,
     closed: bool,
     workers: Vec<ExportWorker>,
 }
@@ -237,6 +238,9 @@ impl<T> DepthExportJob<T> {
 }
 
 impl DepthExportWorkers {
+    pub(crate) fn set_idle_activity(&self, source: crate::idle_prepare::owner::IdleActivitySource) {
+        self.0.lock().unwrap().idle_activity = Some(source);
+    }
     pub(crate) fn start(
         &self,
         request: DepthExportRequest,
@@ -335,9 +339,13 @@ impl DepthExportWorkers {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let (tx, rx) = mpsc::channel();
+        let activity = state.idle_activity.as_ref().and_then(|source| {
+            source.begin(crate::idle_prepare::decision::AppReason::FileOperation)
+        });
         let thread = std::thread::Builder::new()
             .name("depth-export".into())
             .spawn(move || {
+                let _activity = activity;
                 let result = run(&worker_cancel, &|completed, total| {
                     let _ = tx.send(DepthExportEvent::Progress { completed, total });
                     ctx.request_repaint_of(viewport);

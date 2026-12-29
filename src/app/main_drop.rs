@@ -215,11 +215,19 @@ impl App {
         ctx: &egui::Context,
         request: ShellTransferRequest,
     ) {
+        let activity = self.idle_file_activity();
         self.submit_shell_transfer_with(
             ctx,
             request,
             Self::book_root_path,
-            crate::shell_file_ops::transfer_items_async,
+            move |hwnd, request, ctx| {
+                crate::shell_file_ops::transfer_items_async_with_activity(
+                    hwnd,
+                    request,
+                    ctx,
+                    Some(activity),
+                )
+            },
         );
     }
 
@@ -456,7 +464,13 @@ impl App {
                 &[("origin", serde_json::Value::from(origin.perf_tag()))],
             );
         }
-        match self.shell_paste_service.submit(hwnd, folder, ctx.clone()) {
+        let activity = self.idle_file_activity();
+        match self.shell_paste_service.submit_with_activity(
+            hwnd,
+            folder,
+            ctx.clone(),
+            Some(activity),
+        ) {
             Ok(rx) => {
                 self.shell_paste_request = Some(ShellPasteRunning {
                     rx,

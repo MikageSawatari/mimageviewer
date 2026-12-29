@@ -566,14 +566,8 @@ impl IndexerManager {
         self.sync_with_configuration(favorites, self.excluded_roots.clone());
     }
 
-    pub(crate) fn idle_prepare_inventory(
-        &self,
-    ) -> crate::idle_prepare::inventory::InventoryChanges {
-        self.runtime.place_router().inventory_changes()
-    }
-
-    pub(crate) fn request_idle_prepare_body_recheck(&self, path: std::path::PathBuf) -> bool {
-        self.runtime.place_router().request_body_recheck(path)
+    pub(crate) fn idle_prepare_router(&self) -> crate::file_list_runtime::Router {
+        self.runtime.place_router()
     }
     pub fn sync_with_configuration(
         &mut self,

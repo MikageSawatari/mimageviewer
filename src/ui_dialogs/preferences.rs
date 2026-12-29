@@ -3520,6 +3520,9 @@ impl App {
         {
             self.auto_tag_listing_filter_changed();
         }
+        if !books_root_changed {
+            self.sync_idle_prepare_settings();
+        }
     }
 
     pub(crate) fn open_preferences_page(&mut self, page: PreferencesPage) {

@@ -65,6 +65,17 @@ impl SettingsSnapshot {
         }
     }
 
+    fn counts_signature(&self) -> String {
+        serde_json::to_string(
+            &self
+                .targets
+                .iter()
+                .map(|target| (target.id, &target.key, target.range.days()))
+                .collect::<Vec<_>>(),
+        )
+        .expect("target keys and day counts are serializable")
+    }
+
     fn target(&self, row: &Row, at_ms: i64) -> Option<&Target> {
         // A narrower enabled favorite owns its images even when they are too
         // old for its range. Do not fall back to the outer favorite's range.
@@ -90,7 +101,7 @@ impl SharedSettings {
     pub(crate) fn replace(&self, snapshot: SettingsSnapshot) {
         *self.0.lock().unwrap() = Arc::new(snapshot);
     }
-    fn latest(&self) -> Arc<SettingsSnapshot> {
+    pub(crate) fn latest(&self) -> Arc<SettingsSnapshot> {
         self.0.lock().unwrap().clone()
     }
 }
@@ -99,6 +110,8 @@ impl SharedSettings {
 pub(crate) struct Progress {
     pub counts: BTreeMap<Uuid, Counts>,
     pub mean_ms: Option<f64>,
+    pub skipped: usize,
+    pub(crate) targets: Vec<Target>,
 }
 
 #[derive(Clone)]
@@ -147,6 +160,7 @@ pub(crate) struct Candidate {
     row: Row,
     favorite: Uuid,
     source: Source,
+    admission: crate::catalog::CatalogAdmission,
 }
 
 struct Missing {
@@ -185,6 +199,7 @@ pub(crate) struct ThumbnailWork {
     progress: Arc<Mutex<Progress>>,
     recent: VecDeque<Duration>,
     counts_dirty: bool,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     decode_hook: Option<DecodeHook>,
     #[cfg(test)]
@@ -230,6 +245,7 @@ impl ThumbnailWork {
             progress: Arc::new(Mutex::new(Progress::default())),
             recent: VecDeque::new(),
             counts_dirty: false,
+            stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
             decode_hook: None,
             #[cfg(test)]
@@ -243,6 +259,10 @@ impl ThumbnailWork {
 
     pub(crate) fn progress(&self) -> Arc<Mutex<Progress>> {
         self.progress.clone()
+    }
+
+    pub(crate) fn set_stopping(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
+        self.stopping = flag;
     }
 
     fn start_count(&mut self, only: Option<Uuid>) {
@@ -275,18 +295,12 @@ impl ThumbnailWork {
 
     fn reset(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
         let latest = self.shared_settings.latest();
-        if latest.targets != self.settings.targets {
-            for id in self
-                .settings
-                .targets
-                .iter()
-                .chain(&latest.targets)
-                .map(|t| t.id)
-                .collect::<BTreeSet<_>>()
-            {
-                db.clear_counts(id, Kind::Thumbnail)?;
-            }
-            self.progress.lock().unwrap().counts.clear();
+        if db.ensure_counts_scope(Kind::Thumbnail, &latest.counts_signature())?
+            || latest.targets != self.settings.targets
+        {
+            let mut progress = self.progress.lock().unwrap();
+            progress.counts.clear();
+            progress.targets = latest.targets.clone();
         }
         self.settings = latest;
         self.increases.clear();
@@ -570,6 +584,7 @@ impl ThumbnailWork {
                             row: item.row.clone(),
                             favorite: self.target_id(&item.row).unwrap(),
                             source: Source::Incremental,
+                            admission: CatalogWork::capture(&self.cache_dir).identity().1,
                         };
                         self.incremental = Some(item);
                         return Ok(Some(Search::Found(candidate)));
@@ -668,6 +683,7 @@ impl ThumbnailWork {
                     row: first.row.clone(),
                     favorite: self.target_id(&first.row).unwrap(),
                     source: Source::Review,
+                    admission: CatalogWork::capture(&self.cache_dir).identity().1,
                 };
                 self.stage = Stage::Building(plan);
                 return Ok(Search::Found(item));
@@ -841,17 +857,32 @@ impl ThumbnailWork {
         candidate: &Candidate,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
+        use std::sync::atomic::Ordering;
+        if self.stopping.load(Ordering::Acquire) {
+            return Ok(CreateOutcome::Cancelled);
+        }
         if self.catalog_failed(candidate.row.folder()) {
+            return Ok(CreateOutcome::Cancelled);
+        }
+        let work = CatalogWork::with_admission(&self.cache_dir, candidate.admission);
+        if !work.is_admitted() {
             return Ok(CreateOutcome::Cancelled);
         }
         let path = PathBuf::from(&candidate.row.key);
         let io = self.io.clone();
         let _permit = io.acquire(IoPriority::Low);
+        if self.stopping.load(Ordering::Acquire) || !work.is_admitted() {
+            return Ok(CreateOutcome::Cancelled);
+        }
         #[cfg(test)]
         {
             self.source_reads += 1;
         }
-        let (stamp, mtime) = match Self::metadata_stamp(&path) {
+        let metadata = Self::metadata_stamp(&path);
+        if self.stopping.load(Ordering::Acquire) || !work.is_admitted() {
+            return Ok(CreateOutcome::Cancelled);
+        }
+        let (stamp, mtime) = match metadata {
             Ok(stamp) => stamp,
             Err(error) => {
                 if Self::missing_path(&error) {
@@ -896,7 +927,6 @@ impl ThumbnailWork {
         if candidate.row.body_stamp() != Some((stamp.body_mtime_ms, stamp.body_size)) {
             (self.request_recheck)(path.clone());
         }
-        let work = CatalogWork::capture(&self.cache_dir);
         let result = work
             .open_existing(candidate.row.folder())
             .and_then(|db| match db {
@@ -910,6 +940,9 @@ impl ThumbnailWork {
                     candidate.row.real_name.is_none(),
                 ),
             });
+        if !work.is_admitted() {
+            return Ok(CreateOutcome::Cancelled);
+        }
         let stamps = match result {
             Ok(stamps) => Stamps::new(stamps, candidate.row.real_name.is_none()),
             Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
@@ -943,6 +976,9 @@ impl ThumbnailWork {
             }
             Err(error) => return Err(error.into()),
         };
+        if self.stopping.load(Ordering::Acquire) || !work.is_admitted() || catalog.is_retired() {
+            return Ok(CreateOutcome::Cancelled);
+        }
         let current = self.shared_settings.latest();
         let result = db.with_read_marker(Kind::Thumbnail, &stamp, || {
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -975,8 +1011,13 @@ impl ThumbnailWork {
             )
         })?;
         match result {
+            _ if self.stopping.load(Ordering::Acquire)
+                || !work.is_admitted()
+                || catalog.is_retired() =>
+            {
+                Ok(CreateOutcome::Cancelled)
+            }
             Ok(_) => Ok(CreateOutcome::Created),
-            Err(_) if !work.is_admitted() || catalog.is_retired() => Ok(CreateOutcome::Cancelled),
             Err(CacheThumbnailError::Cancelled) => Ok(CreateOutcome::Cancelled),
             Err(CacheThumbnailError::Save(error)) if catalog_corrupt(&error) => {
                 self.bad_catalog(candidate.row.folder(), &error);
@@ -1002,6 +1043,26 @@ impl ThumbnailWork {
 
 impl Work for ThumbnailWork {
     type Candidate = Candidate;
+    fn load_bookkeeping(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
+        db.ensure_counts_scope(Kind::Thumbnail, &self.settings.counts_signature())?;
+        let mut counts = BTreeMap::new();
+        for target in &self.settings.targets {
+            if let Some(count) = db.counts(target.id, Kind::Thumbnail)? {
+                counts.insert(target.id, count);
+            }
+        }
+        let skipped = db.skipped_count()?;
+        let mut progress = self.progress.lock().unwrap();
+        progress.counts = counts;
+        progress.skipped = skipped;
+        progress.targets = self.settings.targets.clone();
+        Ok(())
+    }
+    fn update_skipped_count(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
+        let skipped = db.skipped_count()?;
+        self.progress.lock().unwrap().skipped = skipped;
+        Ok(())
+    }
     fn observe(&mut self, _: &Policy, now: Instant) -> Observation {
         self.now = now;
         let latest = self.shared_settings.latest();

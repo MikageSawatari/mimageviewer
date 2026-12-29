@@ -102,9 +102,11 @@ impl App {
         let worker_target = target.clone();
         let worker_destination = destination.clone();
         let ctx = ctx.clone();
+        let activity = self.idle_file_activity();
         std::thread::Builder::new()
             .name("rename-stale-destination".into())
             .spawn(move || {
+                let _activity = activity;
                 let result = run_parking(
                     &data_dir,
                     &worker_target,

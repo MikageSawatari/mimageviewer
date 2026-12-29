@@ -829,7 +829,15 @@ impl App {
 
         // サムネ一括作成ダイアログを起動 (「お気に入り」ダイアログと同じフレームで連続
         // 操作可能にするため、閉じる/閉じない は問わず後段で呼ぶ)。
-        if open_cache_creator {
+        if open_cache_creator
+            && self
+                .cc
+                .worker_active
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.cc.show = true;
+            self.cc.running = true;
+        } else if open_cache_creator {
             self.cc.checked = vec![false; self.settings.favorites.len()];
             self.cc.running = false;
             self.cc.result = None;

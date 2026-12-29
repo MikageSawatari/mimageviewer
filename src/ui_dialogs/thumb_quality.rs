@@ -977,11 +977,13 @@ impl App {
             if apply_a {
                 self.settings.thumb_px = self.tq.a_size;
                 self.settings.thumb_quality = self.tq.a_quality;
+                self.sync_idle_prepare_settings();
                 self.settings.save();
                 self.close_thumb_quality_dialog();
             } else if apply_b {
                 self.settings.thumb_px = self.tq.b_size;
                 self.settings.thumb_quality = self.tq.b_quality;
+                self.sync_idle_prepare_settings();
                 self.settings.save();
                 self.close_thumb_quality_dialog();
             } else if close_requested || !open || (escape_pressed && !self.tq.fullscreen) {

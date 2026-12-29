@@ -6,7 +6,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 const FILE_NAME: &str = "idle_prepare.db";
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ItemStamp {
@@ -94,7 +94,8 @@ impl IdlePrepareDb {
                     favorite_id TEXT NOT NULL, kind INTEGER NOT NULL,
                     target INTEGER NOT NULL CHECK(target>=0),
                     completed INTEGER NOT NULL CHECK(completed>=0 AND completed<=target),
-                    counted_at_ms INTEGER NOT NULL, PRIMARY KEY(favorite_id,kind));",
+                    counted_at_ms INTEGER NOT NULL, PRIMARY KEY(favorite_id,kind));
+                 CREATE TABLE counts_scope(kind INTEGER PRIMARY KEY, signature TEXT NOT NULL);",
             )?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
@@ -169,6 +170,11 @@ impl IdlePrepareDb {
         Ok(())
     }
 
+    pub(crate) fn skipped_count(&self) -> rusqlite::Result<usize> {
+        self.conn
+            .query_row("SELECT count(*) FROM skipped", [], |r| r.get(0))
+    }
+
     /// Surround the actual image read, after the final signature/admission
     /// check. All normal returns, including cancellation and decode failure,
     /// clear the marker. A failed DB write propagates and stops the kind.
@@ -214,6 +220,32 @@ impl IdlePrepareDb {
             .is_some_and(|previous| previous.kind == kind as i64 && previous.item == *item)
     }
 
+    /// The whole target set defines ownership across nested favorites. An old
+    /// count is meaningless if any target/range changed, including changes
+    /// committed immediately before exit.
+    pub(crate) fn ensure_counts_scope(
+        &self,
+        kind: Kind,
+        signature: &str,
+    ) -> rusqlite::Result<bool> {
+        let current = self
+            .conn
+            .query_row(
+                "SELECT signature FROM counts_scope WHERE kind=?1",
+                [kind as i64],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if current.as_deref() == Some(signature) {
+            return Ok(false);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM counts WHERE kind=?1", [kind as i64])?;
+        tx.execute("INSERT INTO counts_scope(kind,signature) VALUES(?1,?2) ON CONFLICT(kind) DO UPDATE SET signature=excluded.signature",params![kind as i64, signature])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub(crate) fn save_counts(
         &self,
         favorite_id: Uuid,
@@ -237,6 +269,7 @@ impl IdlePrepareDb {
         ).optional()
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_counts(&self, favorite_id: Uuid, kind: Kind) -> rusqlite::Result<()> {
         self.conn.execute(
             "DELETE FROM counts WHERE favorite_id=?1 AND kind=?2",
@@ -275,6 +308,7 @@ fn validate(conn: &Connection) -> rusqlite::Result<()> {
     conn.prepare("SELECT kind,item_key,body_mtime_ms,body_size,reason FROM skipped")?;
     conn.prepare("SELECT singleton,kind,item_key,body_mtime_ms,body_size,attempts FROM reading")?;
     conn.prepare("SELECT favorite_id,kind,target,completed,counted_at_ms FROM counts")?;
+    conn.prepare("SELECT kind,signature FROM counts_scope")?;
     let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     if check != "ok" {
         return Err(rusqlite::Error::InvalidQuery);
@@ -473,5 +507,28 @@ mod tests {
         db.clear_counts(a, kind).unwrap();
         assert_eq!(db.counts(a, kind).unwrap(), None);
         assert_eq!(db.counts(b, kind).unwrap(), Some(first));
+    }
+    #[test]
+    fn persisted_counts_scope_clears_old_targets_after_restart_without_removing_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let kind = Kind::Thumbnail;
+        let id = Uuid::from_u128(1);
+        let count = Counts {
+            target: 4,
+            completed: 2,
+            counted_at_ms: 123,
+        };
+        {
+            let db = IdlePrepareDb::open(dir.path()).unwrap();
+            assert!(db.ensure_counts_scope(kind, "fictional scope A").unwrap());
+            db.save_counts(id, kind, count).unwrap();
+            db.skip(kind, &item(), SkipReason::UnreadableImage).unwrap();
+        }
+        let db = IdlePrepareDb::open(dir.path()).unwrap();
+        assert!(!db.ensure_counts_scope(kind, "fictional scope A").unwrap());
+        assert_eq!(db.counts(id, kind).unwrap(), Some(count));
+        assert!(db.ensure_counts_scope(kind, "fictional scope B").unwrap());
+        assert_eq!(db.counts(id, kind).unwrap(), None);
+        assert!(db.is_skipped(kind, &item()).unwrap());
     }
 }

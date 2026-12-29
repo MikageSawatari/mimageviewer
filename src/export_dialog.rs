@@ -1301,6 +1301,12 @@ pub struct ExportPending {
 }
 
 pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, String> {
+    spawn_export_worker_with_activity(request, None)
+}
+pub(crate) fn spawn_export_worker_with_activity(
+    request: ExportRequest,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
+) -> Result<ExportPending, String> {
     let total = request.entries.len();
     if total == 0 {
         return Err("エクスポートする項目がありません".to_string());
@@ -1310,7 +1316,10 @@ pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, Stri
     let worker_cancel = Arc::clone(&cancel);
     std::thread::Builder::new()
         .name("ctrl-e-export".into())
-        .spawn(move || run_export(request, worker_cancel, tx))
+        .spawn(move || {
+            let _activity = activity;
+            run_export(request, worker_cancel, tx)
+        })
         .map_err(|e| format!("エクスポート worker を開始できません: {e}"))?;
     Ok(ExportPending {
         origin: ExportOrigin::Single,

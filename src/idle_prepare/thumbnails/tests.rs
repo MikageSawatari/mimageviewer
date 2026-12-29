@@ -906,3 +906,44 @@ fn idle_prepare_count_benchmark() {
         units.last().unwrap()
     );
 }
+
+#[test]
+fn deletion_admission_wins_over_decode_panic_and_corrupt_save() {
+    for decode_panic in [true, false] {
+        let mut f = Fixture::new();
+        let path = f.image("fictional.png", true);
+        f.reset();
+        let candidate = f.candidate();
+        let cache = f.work.cache_dir.clone();
+        if decode_panic {
+            f.work.decode_hook = Some(Box::new(move |_| {
+                crate::catalog::delete_all_cache(&cache);
+                panic!("fictional decode panic during clear");
+            }));
+        } else {
+            f.work.save_hook = Some(Box::new(move |_, _| {
+                crate::catalog::delete_all_cache(&cache);
+                Err(CacheThumbnailError::Save(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    None,
+                )))
+            }));
+        }
+        let (stamp, _) = ThumbnailWork::metadata_stamp(&path).unwrap();
+        assert!(matches!(f.create(candidate), Ok(CreateOutcome::Cancelled)));
+        assert!(!f.db.is_skipped(KIND, &stamp).unwrap());
+        assert!(f.work.bad_catalogs.is_empty());
+        f.assert_marker_empty();
+    }
+}
+
+#[test]
+fn candidate_captured_before_completed_delete_cannot_adopt_new_epoch() {
+    let mut f = Fixture::new();
+    f.image("fictional.png", true);
+    f.reset();
+    let candidate = f.candidate();
+    crate::catalog::delete_all_cache(&f.work.cache_dir);
+    assert!(matches!(f.create(candidate), Ok(CreateOutcome::Cancelled)));
+    f.assert_marker_empty();
+}

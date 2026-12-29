@@ -3447,6 +3447,56 @@ impl ContextAsyncOwner {
 
 #[cfg(windows)]
 impl<'a> ContextRef<'a> {
+    pub(in crate::app) fn idle_prepare_reasons(
+        self,
+        visible: bool,
+        clocks: &mut Vec<crate::idle_prepare::owner::PlaybackSource>,
+        reasons: &mut std::collections::BTreeSet<crate::idle_prepare::decision::AppReason>,
+    ) {
+        use crate::idle_prepare::decision::AppReason;
+        let (idx, cache, pending, requested, keep, foreground, slideshow, layout) =
+            match self.source {
+                ContextRefSource::Mounted(app) => (
+                    app.fullscreen_idx,
+                    &app.fs_cache,
+                    &app.fs_pending,
+                    &app.requested,
+                    &app.keep_set,
+                    &app.still_seek_thumbnail_pages,
+                    app.slideshow_playing,
+                    &app.fullscreen_page_layout,
+                ),
+                ContextRefSource::AtRest(bundle) => (
+                    bundle.fullscreen_idx,
+                    &bundle.fs_cache,
+                    &bundle.fs_pending,
+                    &bundle.requested,
+                    &bundle.keep_set,
+                    &bundle.still_seek_thumbnail_pages,
+                    bundle.slideshow_playing,
+                    &bundle.fullscreen_page_layout,
+                ),
+            };
+        if let Some(FsCacheEntry::Video { player, .. }) = idx.and_then(|i| cache.get(&i)) {
+            clocks.push(player.idle_prepare_playback_source());
+        }
+        if visible && slideshow {
+            reasons.insert(AppReason::Slideshow);
+        }
+        if visible
+            && ((idx.is_none() && requested.idle_visible_pending(keep))
+                || idx.is_some_and(|i| {
+                    requested.idle_visible_pending(foreground)
+                        || pending.contains_key(&i)
+                        || layout
+                            .page_indices()
+                            .any(|page| pending.contains_key(&page))
+                }))
+        {
+            reasons.insert(AppReason::VisibleLoading);
+        }
+    }
+
     pub(in crate::app) fn folder_order(self) -> &'a crate::folder_order::FolderOrderState {
         match self.source {
             ContextRefSource::Mounted(app) => &app.folder_order,

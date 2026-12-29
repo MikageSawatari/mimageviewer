@@ -79,7 +79,7 @@ pub(crate) fn spawn(
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
-    let worker_lease = lease.clone();
+    let worker_lease = lease.worker_execution();
     std::thread::Builder::new()
         .name("loop-anim-source".into())
         .spawn(move || {

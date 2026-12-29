@@ -92,6 +92,7 @@ enum Phase {
 }
 
 struct Session {
+    idle_activity: Option<crate::idle_prepare::owner::IdleActivitySource>,
     id: u64,
     directory: PathBuf,
     page_url: String,
@@ -110,6 +111,11 @@ struct Session {
 }
 
 impl Session {
+    fn idle_file_activity(&self) -> Option<crate::idle_prepare::owner::IdleActivity> {
+        self.idle_activity.as_ref().and_then(|source| {
+            source.begin(crate::idle_prepare::decision::AppReason::FileOperation)
+        })
+    }
     fn fetching(&self) -> bool {
         !self.cancelled.load(Ordering::Acquire)
             && *self.phase.lock().unwrap_or_else(|p| p.into_inner()) == Phase::Fetching
@@ -282,10 +288,22 @@ impl CaptureFetchService {
         timestamp: CaptureTimestamp,
         ctx: egui::Context,
     ) -> CaptureFetchSession {
+        self.start_with_idle_activity(page_url, candidates, destination, timestamp, ctx, None)
+    }
+    pub(crate) fn start_with_idle_activity(
+        &self,
+        page_url: String,
+        candidates: Vec<String>,
+        destination: CaptureDestination,
+        timestamp: CaptureTimestamp,
+        ctx: egui::Context,
+        idle_activity: Option<crate::idle_prepare::owner::IdleActivitySource>,
+    ) -> CaptureFetchSession {
         let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let (results_tx, results) = bounded(BACKLOG);
         let (cancel_sender, cancel_receiver) = bounded(0);
         let owner = Arc::new(Session {
+            idle_activity,
             id,
             directory: self
                 .queue
@@ -371,7 +389,9 @@ fn run_job(queue: &Arc<Queue>, job: Job) {
         }
         Job::Fetch(session, index, url) => {
             if session.fetching() {
+                let activity = session.idle_file_activity();
                 let result = fetch_image(&session, index, &url, DEADLINE, IMAGE_BYTES);
+                drop(activity);
                 if session.fetching() {
                     session.publish(CaptureFetchEvent::Fetched { index, result });
                 }
@@ -379,7 +399,9 @@ fn run_job(queue: &Arc<Queue>, job: Job) {
             session.fetched();
         }
         Job::Save(session, selected) => {
+            let activity = session.idle_file_activity();
             let summary = save_selected(&session, &selected);
+            drop(activity);
             *session.phase.lock().unwrap_or_else(|p| p.into_inner()) = Phase::Finished;
             session.publish(CaptureFetchEvent::SaveComplete(summary));
         }
@@ -1173,6 +1195,7 @@ impl CaptureFetchSession {
                 pending: AtomicUsize::new(1),
                 bytes: AtomicU64::new(0),
                 queue: Weak::new(),
+                idle_activity: None,
             }),
             results,
         }

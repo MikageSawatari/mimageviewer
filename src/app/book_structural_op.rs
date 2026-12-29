@@ -393,9 +393,11 @@ impl App {
                 let trims: UnsavedTrims = Arc::new(std::sync::Mutex::new(trims));
                 let worker_trims = Arc::clone(&trims);
                 let (tx, rx) = mpsc::channel();
+                let activity = self.idle_file_activity();
                 match std::thread::Builder::new()
                     .name(name.into())
                     .spawn(move || {
+                        let _activity = activity;
                         let result = (|| {
                             {
                                 // Until this pre-FS save succeeds, the original dirty payload

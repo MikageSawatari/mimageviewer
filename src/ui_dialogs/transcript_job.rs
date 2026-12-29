@@ -1,7 +1,7 @@
 //! 文字起こしの受付・待ち行列・進捗を所有する。実ファイルには worker だけが触れる。
 use crate::ai::transcript_job_worker::{
     TranscriptItemOutcome, TranscriptTarget, TranscriptWorker, TranscriptWorkerCommand,
-    TranscriptWorkerConfig, TranscriptWorkerEvent, spawn_transcript_worker,
+    TranscriptWorkerConfig, TranscriptWorkerEvent, spawn_transcript_worker_with_activity,
 };
 use crate::app::{ActionSurface, App};
 use crate::feedback::FeedbackKind;
@@ -339,7 +339,12 @@ impl App {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        match spawn_transcript_worker(config, cancel.clone(), ctx.clone()) {
+        match spawn_transcript_worker_with_activity(
+            config,
+            cancel.clone(),
+            ctx.clone(),
+            Some(self.idle_prepare.owner.activity_source()),
+        ) {
             Ok(worker) => {
                 let mut job = TranscriptJob::new(worker, cancel);
                 job.append(targets);

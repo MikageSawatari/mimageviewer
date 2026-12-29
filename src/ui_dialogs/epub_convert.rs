@@ -451,7 +451,10 @@ fn start_inspect(state: &mut EpubConvertState) -> Result<(), String> {
     Ok(())
 }
 
-fn start_convert(state: &mut EpubConvertState) -> Result<(), String> {
+fn start_convert(
+    state: &mut EpubConvertState,
+    activity: crate::idle_prepare::owner::IdleActivity,
+) -> Result<(), String> {
     #[cfg(test)]
     if worker_test_support::dispatch(state, worker_test_support::Work::Convert) {
         return Ok(());
@@ -462,6 +465,7 @@ fn start_convert(state: &mut EpubConvertState) -> Result<(), String> {
     std::thread::Builder::new()
         .name("epub-convert".into())
         .spawn(move || {
+            let _activity = activity;
             let (progress_tx, progress_rx) = mpsc::channel();
             let forward_tx = tx.clone();
             let forward = std::thread::spawn(move || {
@@ -495,13 +499,17 @@ fn start_convert(state: &mut EpubConvertState) -> Result<(), String> {
     Ok(())
 }
 
-fn start_save(state: &mut EpubConvertState) -> Result<(), String> {
+fn start_save(
+    state: &mut EpubConvertState,
+    activity: crate::idle_prepare::owner::IdleActivity,
+) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     let path = state.src_path.clone();
     let cancel = state.cancel.clone();
     std::thread::Builder::new()
         .name("epub-save-pdf".into())
         .spawn(move || {
+            let _activity = activity;
             let (progress_tx, progress_rx) = mpsc::channel();
             let forward_tx = tx.clone();
             let forward = std::thread::spawn(move || {
@@ -652,7 +660,7 @@ impl App {
                     rx,
                 });
                 let started = if self.settings.epub_convert_suppresses_confirm() {
-                    start_convert(&mut state)
+                    start_convert(&mut state, self.idle_file_activity())
                 } else {
                     start_inspect(&mut state)
                 };
@@ -1019,7 +1027,7 @@ impl App {
                 state.suppress_confirm_next_time,
             );
         }
-        if convert && let Err(message) = start_convert(&mut state) {
+        if convert && let Err(message) = start_convert(&mut state, self.idle_file_activity()) {
             state.phase = EpubConvertPhase::Error(message);
             self.foreground_external_view_error(
                 self.epub_conversion_viewer_adoption(&state),
@@ -1027,7 +1035,7 @@ impl App {
                 ctx,
             );
         }
-        if save && let Err(message) = start_save(&mut state) {
+        if save && let Err(message) = start_save(&mut state, self.idle_file_activity()) {
             state.phase = EpubConvertPhase::SaveError(message);
             self.foreground_external_view_error(
                 self.epub_conversion_viewer_adoption(&state),

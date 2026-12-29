@@ -629,11 +629,12 @@ impl App {
         };
         self.settings_restore_state.pending = None;
         let repaint_ctx = ctx.clone();
-        match settings_restore::start_settings_family_operation(
+        match settings_restore::start_settings_family_operation_with_activity(
             dir,
             action,
             self.remote_settings_reader_control(),
             std::sync::Arc::new(move || repaint_ctx.request_repaint()),
+            Some(self.idle_file_activity()),
         ) {
             Ok(task) => {
                 crate::logger::log(format!(
@@ -695,6 +696,9 @@ impl App {
                         completed.reader_release,
                         completed.mutation,
                     ));
+                    if result_kind(&result) != ResultKind::FailedRecoverable {
+                        self.idle_prepare.stop();
+                    }
                     self.settings_restore_state.result = Some(result);
                     if let (Some(retry), Some(error)) =
                         (completed.remote_retry, completed.remote_resume_error)
@@ -710,6 +714,7 @@ impl App {
                     }
                 }
                 settings_restore::SettingsFamilyOperationPoll::WorkerFailed(error) => {
+                    self.idle_prepare.stop();
                     deferred_close = close_intent;
                     let action_label = describe_pending(&action).to_owned();
                     self.settings_restore_state.result = Some(ActionResult::FailedTerminal {

@@ -162,9 +162,14 @@ fn convert_error_label(e: &ConvertError) -> String {
     }
 }
 
-fn spawn(jobs: Vec<BatchConvertJob>, cancel: Arc<AtomicBool>) -> Receiver<BatchConvertMsg> {
+fn spawn(
+    jobs: Vec<BatchConvertJob>,
+    cancel: Arc<AtomicBool>,
+    activity: crate::idle_prepare::owner::IdleActivity,
+) -> Receiver<BatchConvertMsg> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let _activity = activity;
         for job in &jobs {
             if cancel.load(Ordering::Relaxed) {
                 break;
@@ -268,7 +273,7 @@ impl App {
 
         let total = jobs.len();
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = spawn(jobs, Arc::clone(&cancel));
+        let rx = spawn(jobs, Arc::clone(&cancel), self.idle_file_activity());
         self.batch_convert = Some(BatchConvertPending {
             rx,
             cancel,
