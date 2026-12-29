@@ -979,6 +979,8 @@ mod book_origin_jump;
 mod book_origin_jump_tests;
 mod drive_jump;
 #[cfg(all(test, windows))]
+mod grid_finger_drag_1418_tests;
+#[cfg(all(test, windows))]
 mod grid_scroll_cover_1380_tests;
 mod list_order_navigation;
 #[cfg(test)]
