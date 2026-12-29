@@ -1,0 +1,15 @@
+# 曲のパート分けの試作 (§1.1406)
+
+調査用。製品からは使わない。結果と経緯は [docs/stem-separation-1406-research.md](../../docs/stem-separation-1406-research.md)。
+
+モデル・venv・音・結果は `G:\home\miv-stem-fission\` (環境変数 `MIV_STEM_ROOT` で変更可) に置き、コミットしない。
+venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--device cuda` の `export_onnx.py`、`--provider dml` の
+`compare_onnx.py`) は共有の `run-heavy.ps1 -Gpu` を通す。
+
+| ファイル | 役割 |
+| --- | --- |
+| `make_test_song.py` | 自作の 24 秒の試験音と、その正解のパート |
+| `run_upstream.py` | 配布元のコードのままの分離。時間・メモリ・正解との一致度 |
+| `portable_model.py` / `check_portable.py` | ONNX 向けに書き直したモデルと、配布元との一致の確認 (CPU) |
+| `export_onnx.py` / `compare_onnx.py` | ONNX への書き出しと、ONNX Runtime での誤差・時間・メモリ |
+| `make_page.py` / `page_template.html` | 聴き比べページ |
