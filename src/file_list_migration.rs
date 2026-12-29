@@ -105,10 +105,15 @@ pub(crate) fn migrate_inner(
     fingerprint: impl Fn(&str) -> String,
     checkpoint: impl FnMut(usize) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<Migration> {
-    if db.state(MIGRATED)?.is_some() {
+    let mark = |error: &rusqlite::Error| {
+        if let Some(path) = db.path() {
+            crate::file_list_db::mark_for_rebuild(path, error);
+        }
+    };
+    if db.state(MIGRATED).inspect_err(&mark)?.is_some() {
         return Ok(Migration::default());
     }
-    db.set_state(MIGRATED, "1")?;
+    db.set_state(MIGRATED, "1").inspect_err(&mark)?;
     let source = Connection::open_with_flags(
         source,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -145,10 +150,15 @@ pub(crate) fn migrate_from_connection(
     extensions: &[String],
     fingerprint: impl Fn(&str) -> String,
 ) -> rusqlite::Result<Migration> {
-    if db.state(MIGRATED)?.is_some() {
+    let mark = |error: &rusqlite::Error| {
+        if let Some(path) = db.path() {
+            crate::file_list_db::mark_for_rebuild(path, error);
+        }
+    };
+    if db.state(MIGRATED).inspect_err(&mark)?.is_some() {
         return Ok(Migration::default());
     }
-    db.set_state(MIGRATED, "1")?;
+    db.set_state(MIGRATED, "1").inspect_err(&mark)?;
     migrate_from_connection_inner(
         db,
         source,
@@ -209,7 +219,11 @@ fn migrate_from_connection_inner(
                 for (path,kind,mtime,size) in &batch {
                     if crate::search_index_db::normalize_path(Path::new(path)) != *path || !path.rsplit_once('/').is_some_and(|(_,name)|!name.is_empty()) { skipped += 1; continue; }
                     if !matches!(kind, 1 | 3 | 4 | 5) || !places.list.iter().any(|p|contains(&p.root,path)) || places.common_excluded.iter().any(|e|contains(e,path)) { continue; }
-                    put_file(tx, &ListFile { path: path.clone(), real_path: None, kind: crate::fts_index::IndexKind::from_i64(*kind), sig_mtime: *mtime, sig_size: *size, body_mtime_ms: None, body_size: None })?;
+                    put_file(tx, &ListFile { path: path.clone(), real_path: None, kind: crate::fts_index::IndexKind::from_i64(*kind), sig_mtime: *mtime, sig_size: *size, body_mtime_ms: None, body_size: None }).inspect_err(|error| {
+                        if let Some(path) = db.path() {
+                            crate::file_list_db::mark_for_rebuild(path, error);
+                        }
+                    })?;
                     copied += 1;
                 }
                 cursor = batch.last().expect("nonempty batch").0.clone();
@@ -644,6 +658,19 @@ pub(crate) mod tests {
             db.walked(Path::new("z:/unavailable")).unwrap().as_deref(),
             None
         );
+    }
+
+    #[test]
+    fn corrupt_migration_source_does_not_mark_inventory_for_rebuild() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("fts_meta.db");
+        std::fs::write(&src, b"broken source fixture").unwrap();
+        let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+        let (places, owners) = setup(&[favorite(1, "q:/fiction")], &[]);
+        let error = migrate(&db, &src, &places, &owners, &[], |_| "f".into()).unwrap_err();
+        assert!(crate::file_list_db::sqlite_corrupt(&error));
+        assert!(!temp.path().join("list.db.rebuild").exists());
+        assert_eq!(db.state(MIGRATED).unwrap().as_deref(), Some("1"));
     }
     #[test]
     fn migrated_signature_matches_walk_and_body_values_are_filled_once() {

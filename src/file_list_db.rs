@@ -5,7 +5,7 @@ use crate::metadata_ownership::{OwnedRange, root_key};
 use crate::search_index_db::normalize_path;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ListFile {
@@ -90,6 +90,37 @@ pub(crate) struct FileListDb {
     conn: Connection,
 }
 
+pub(crate) fn sqlite_corrupt(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::SqliteFailure(e, _) if matches!(e.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
+}
+
+fn rebuild_marker(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".rebuild");
+    PathBuf::from(name)
+}
+
+/// Only an actual SQLite corruption error requests replacement at startup.
+pub(crate) fn mark_for_rebuild(path: &Path, error: &rusqlite::Error) {
+    if !sqlite_corrupt(error) {
+        return;
+    }
+    let marker = rebuild_marker(path);
+    crate::logger::log(format!("file_list corruption {}: {error}", path.display()));
+    if let Err(error) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+    {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            crate::logger::log(format!(
+                "file_list rebuild marker {}: {error}",
+                marker.display()
+            ));
+        }
+    }
+}
+
 // Split the normalized string, never Path::parent: Windows roots must round-trip
 // byte-for-byte (including the slash after a drive or UNC share).
 fn split_key(path: &str) -> rusqlite::Result<(&str, &str)> {
@@ -103,49 +134,68 @@ impl FileListDb {
         Self::from_connection(Connection::open(path)?)
     }
 
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(Path::new)
+    }
+
     /// Preserve an unreadable inventory and its WAL before one fresh creation.
     /// The worker supplies a notification sink; never use FailureReporter (FTS).
     pub(crate) fn open_recovering(
         path: &Path,
         mut notify: impl FnMut(&str),
     ) -> Result<Self, String> {
-        match Self::open_at(path).and_then(|db| {
-            let check: String = db.conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-            if check != "ok" {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            Ok(db)
-        }) {
-            Ok(db) => Ok(db),
-            Err(error) => {
-                crate::logger::log(format!("file_list: open failed: {error}"));
-                notify("ファイル一覧を開けませんでした。一覧を作り直します。");
-                let recreate = || -> Result<Self, String> {
-                    let suffix = format!(".unreadable-{}", uuid::Uuid::new_v4());
-                    for tail in ["", "-wal", "-shm"] {
-                        let source = path.with_file_name(format!(
-                            "{}{tail}",
-                            path.file_name().ok_or("missing DB name")?.to_string_lossy()
-                        ));
-                        if source.try_exists().map_err(|e| e.to_string())? {
-                            let destination = source.with_file_name(format!(
-                                "{}{suffix}",
-                                source
-                                    .file_name()
-                                    .ok_or("missing DB name")?
-                                    .to_string_lossy()
-                            ));
-                            std::fs::rename(&source, destination).map_err(|e| e.to_string())?;
-                        }
-                    }
-                    Self::open_at(path).map_err(|e| e.to_string())
-                };
-                recreate().inspect_err(|e| {
-                    crate::logger::log(format!("file_list: recreation failed: {e}"));
-                    notify("ファイル一覧を作成できませんでした。次回の起動時に確認し直します。");
-                })
+        let marker = rebuild_marker(path);
+        if marker.exists() {
+            crate::logger::log(format!(
+                "file_list: rebuild marker found: {}",
+                marker.display()
+            ));
+        } else {
+            match Self::open_at(path) {
+                Ok(db) => return Ok(db),
+                Err(error) => {
+                    crate::logger::log(format!("file_list: open failed: {error}"));
+                    mark_for_rebuild(path, &error);
+                }
             }
         }
+        notify("ファイル一覧を開けませんでした。一覧を作り直します。");
+        let recreate = || -> Result<Self, String> {
+            let suffix = format!(".unreadable-{}", uuid::Uuid::new_v4());
+            for tail in ["", "-wal", "-shm"] {
+                let source = path.with_file_name(format!(
+                    "{}{tail}",
+                    path.file_name().ok_or("missing DB name")?.to_string_lossy()
+                ));
+                if source.try_exists().map_err(|e| e.to_string())? {
+                    let destination = source.with_file_name(format!(
+                        "{}{suffix}",
+                        source
+                            .file_name()
+                            .ok_or("missing DB name")?
+                            .to_string_lossy()
+                    ));
+                    std::fs::rename(&source, destination).map_err(|e| e.to_string())?;
+                }
+            }
+            Self::open_at(path).map_err(|e| e.to_string())
+        };
+        let db = recreate().inspect_err(|e| {
+            crate::logger::log(format!("file_list: recreation failed: {e}"));
+            notify("ファイル一覧を作成できませんでした。次回の起動時に確認し直します。");
+        })?;
+        if let Err(error) = std::fs::remove_file(&marker) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logger::log(format!(
+                    "file_list remove rebuild marker {}: {error}",
+                    marker.display()
+                ));
+            }
+        }
+        Ok(db)
     }
 
     fn from_connection(conn: Connection) -> rusqlite::Result<Self> {
@@ -177,8 +227,8 @@ impl FileListDb {
         if version != 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        // Validate only the published version and column shape. Startup's
-        // open_recovering performs the one inventory-wide integrity check.
+        // Validate only the published version and column shape. Corruption of
+        // data pages is detected by ordinary inventory reads and writes.
         conn.prepare_cached("SELECT f.path,f.real_path,l.name,l.real_name,l.kind,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size FROM folders f JOIN list_files l ON l.folder_id=f.id")?;
         conn.prepare_cached("SELECT place,fingerprint FROM walked")?;
         conn.prepare_cached("SELECT key,value FROM state")?;
@@ -1145,15 +1195,15 @@ mod tests {
     }
 
     #[test]
-    fn open_at_checks_schema_but_only_open_recovering_checks_all_data() {
+    fn open_recovering_checks_schema_without_checking_stored_rows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file_list.db");
         let db = FileListDb::open_at(&path).unwrap();
         db.upsert_file(&file("c:/photos/a.jpg")).unwrap();
         db.set_state("migration", "done").unwrap();
         // A CHECK violation has intact SQLite pages and valid column shape.
-        // quick_check detects it, while opening a consumer connection must not
-        // scan the stored rows merely to validate their constraints.
+        // Startup no longer scans stored rows, so this is deliberately not
+        // a reason to quarantine the inventory at open time.
         db.conn
             .execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE list_files SET kind=2;")
             .unwrap();
@@ -1166,15 +1216,64 @@ mod tests {
         drop(consumer);
         let mut notices = 0;
         let startup = FileListDb::open_recovering(&path, |_| notices += 1).unwrap();
-        assert_eq!(notices, 1);
-        assert!(startup.state("migration").unwrap().is_none());
+        assert_eq!(notices, 0);
+        assert_eq!(startup.state("migration").unwrap().as_deref(), Some("done"));
+        assert!(!rebuild_marker(&path).exists());
         assert_eq!(
             std::fs::read_dir(dir.path())
                 .unwrap()
                 .filter_map(Result::ok)
                 .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
                 .count(),
-            1
+            0
         );
+    }
+
+    #[test]
+    fn healthy_inventory_has_no_rebuild_marker_or_quarantine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let db = FileListDb::open_recovering(&path, |_| panic!("healthy open")).unwrap();
+        db.set_state("migration", "done").unwrap();
+        drop(db);
+        let db = FileListDb::open_recovering(&path, |_| panic!("healthy reopen")).unwrap();
+        assert_eq!(db.state("migration").unwrap().as_deref(), Some("done"));
+        assert!(!rebuild_marker(&path).exists());
+        assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".unreadable-")
+        }));
+    }
+
+    #[test]
+    fn busy_and_check_constraint_errors_do_not_request_inventory_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let db = FileListDb::open_at(&path).unwrap();
+        db.upsert_file(&file("c:/fiction/a.jpg")).unwrap();
+        db.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let busy = db.set_state("fiction", "value").unwrap_err();
+        assert!(matches!(
+            &busy,
+            rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::DatabaseBusy
+        ));
+        mark_for_rebuild(&path, &busy);
+        assert!(!rebuild_marker(&path).exists());
+        other.execute_batch("ROLLBACK").unwrap();
+        let constraint = db
+            .conn
+            .execute("UPDATE list_files SET kind=2", [])
+            .unwrap_err();
+        assert!(matches!(
+            &constraint,
+            rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation
+        ));
+        mark_for_rebuild(&path, &constraint);
+        assert!(!rebuild_marker(&path).exists());
     }
 }

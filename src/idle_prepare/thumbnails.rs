@@ -1013,7 +1013,7 @@ impl ThumbnailWork {
         let catalog = match work.open(folder) {
             Ok(catalog) => catalog,
             Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
-            Err(error) if catalog_corrupt(&error) => {
+            Err(error) if crate::file_list_db::sqlite_corrupt(&error) => {
                 self.bad_catalog(candidate.row.folder(), &error);
                 return Ok(CreateOutcome::Cancelled);
             }
@@ -1062,7 +1062,9 @@ impl ThumbnailWork {
             }
             Ok(_) => Ok(CreateOutcome::Created),
             Err(CacheThumbnailError::Cancelled) => Ok(CreateOutcome::Cancelled),
-            Err(CacheThumbnailError::Save(error)) if catalog_corrupt(&error) => {
+            Err(CacheThumbnailError::Save(error))
+                if crate::file_list_db::sqlite_corrupt(&error) =>
+            {
                 self.bad_catalog(candidate.row.folder(), &error);
                 Ok(CreateOutcome::Cancelled)
             }
@@ -1206,10 +1208,6 @@ enum CatalogRead {
     Ready(Stamps),
     Bad,
     Cancelled,
-}
-
-fn catalog_corrupt(error: &rusqlite::Error) -> bool {
-    matches!(error, rusqlite::Error::SqliteFailure(e, _) if matches!(e.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
 }
 
 enum CountCatalog {

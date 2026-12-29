@@ -7,7 +7,7 @@ fn comparison_read_failures_report_only_index_owned_databases_once_for_every_rea
             3 => CompareReason::FolderChanged,
             _ => CompareReason::OriginFinished(WalkOutcome::Complete),
         };
-        for source in 0..3 {
+        for source in 0..4 {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("photos");
             let book = root.join("book");
@@ -46,6 +46,9 @@ fn comparison_read_failures_report_only_index_owned_databases_once_for_every_rea
                 t.path().join("list.db")
             };
             let mut cache = ListConnection::new(path);
+            if source == 3 {
+                std::fs::write(&cache.path, b"broken inventory fixture").unwrap();
+            }
             if source == 1 {
                 rusqlite::Connection::open(stores.meta.database_path().unwrap())
                     .unwrap()
@@ -86,13 +89,21 @@ fn comparison_read_failures_report_only_index_owned_databases_once_for_every_rea
                 FullScanOutcome::Failed,
                 "source={source}, reason={reason:?}"
             );
-            assert_eq!(stores.meta.tantivy_rebuild_pending().unwrap(), source != 0);
+            let index_owned = matches!(source, 1 | 2);
+            assert_eq!(stores.meta.tantivy_rebuild_pending().unwrap(), index_owned);
             let notices = stores.writer.test_take_failure_notifications();
-            if source == 0 {
-                assert!(notices.is_empty());
-            } else {
+            if index_owned {
                 assert_eq!(notices, vec![crate::fts_integrity::UPDATE_FAILURE_NOTICE]);
+                assert!(stores.reporter.take_file_list_notification().is_none());
+            } else {
+                assert!(notices.is_empty());
+                assert_eq!(
+                    stores.reporter.take_file_list_notification(),
+                    Some(crate::fts_integrity::FILE_LIST_FAILURE_NOTICE)
+                );
             }
+            assert!(stores.reporter.take_file_list_notification().is_none());
+            assert_eq!(cache.path.with_file_name("list.db.rebuild").exists(), source == 3);
         }
     }
 }

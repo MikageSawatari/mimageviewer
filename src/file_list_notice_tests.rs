@@ -54,6 +54,32 @@ fn inventory_open_failure_notifies_without_reserving_an_index_rebuild() {
 }
 
 #[test]
+fn inventory_cleanup_failures_mark_corruption_and_notify_only_once() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("fiction");
+    std::fs::create_dir(&root).unwrap();
+    let favorite = reconfigure_favorite(803, &root);
+    let config = Configuration::new(&[favorite.clone()], vec![]);
+    let places = plan(&config);
+    let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+    let path = t.path().join("file_list.db");
+    let bytes = b"broken inventory fixture";
+    std::fs::write(&path, bytes).unwrap();
+    let group = HashSet::from([favorite.id]);
+    assert!(clear_group_marks(&places, &places, &group, &stores).is_err());
+    assert!(t.path().join("file_list.db.rebuild").exists());
+    assert_eq!(
+        stores.reporter.take_file_list_notification(),
+        Some(crate::fts_integrity::FILE_LIST_FAILURE_NOTICE)
+    );
+    // With no affected roots, cleanup itself opens the inventory.
+    assert!(cleanup(&places, &places, &HashSet::new(), &stores).is_err());
+    assert!(stores.reporter.take_file_list_notification().is_none());
+    assert!(!stores.meta.tantivy_rebuild_pending().unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
 fn inventory_write_failure_clears_mark_and_skipped_restart_walks_again() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("photos");
@@ -85,6 +111,7 @@ fn inventory_write_failure_clears_mark_and_skipped_restart_walks_again() {
             .take_file_list_notification()),
         crate::fts_integrity::FILE_LIST_FAILURE_NOTICE
     );
+    assert!(!t.path().join("file_list.db.rebuild").exists());
     notice_wait("failed write must invalidate mark", || {
         db.walked(&root).unwrap().is_none().then_some(())
     });

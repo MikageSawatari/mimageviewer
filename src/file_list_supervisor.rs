@@ -342,6 +342,10 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
     }
     fn failure(&mut self, place: &Place, error: rusqlite::Error) {
         crate::logger::log(format!("file_list[{}]: {error}", place.root));
+        let db = self.db.expect("list database");
+        if let Some(path) = db.path() {
+            crate::file_list_db::mark_for_rebuild(path, &error);
+        }
         if self.failed.insert(place.root.clone()) {
             self.sink.event(PlaceEvent::WriteFailed {
                 place: place.path.clone(),
@@ -354,8 +358,11 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 session.record_failure();
             }
         }
-        if let Err(e) = self.db.expect("list database").clear_walked(&place.path) {
+        if let Err(e) = db.clear_walked(&place.path) {
             crate::logger::log(format!("file_list clearing mark: {e}"));
+            if let Some(path) = db.path() {
+                crate::file_list_db::mark_for_rebuild(path, &e);
+            }
         }
     }
     fn enqueue(&mut self, plan: &ListPlan, roots: Vec<WalkRoot>, kind: WorkKind) {
@@ -1361,6 +1368,7 @@ fn spawn_using(
                 Ok(db) => Some(db),
                 Err(error) => {
                     crate::logger::log(format!("file_list open: {error}"));
+                    crate::file_list_db::mark_for_rebuild(&db_path, &error);
                     sink.event(PlaceEvent::WriteFailed { place: config.watch.path.clone(), error: error.to_string() });
                     unavailable = unavailable_lists(&mut config);
                     None

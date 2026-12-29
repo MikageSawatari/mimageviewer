@@ -320,10 +320,18 @@ pub(crate) fn migration_needed(stores: &Stores) -> bool {
     else {
         return true;
     };
-    match FileListDb::open_recovering(&data.join("file_list.db"), |m| crate::logger::log(m)) {
-        Ok(db) => db
-            .state(crate::file_list_migration::MIGRATED)
-            .map_or(true, |v| v.is_none()),
+    let path = data.join("file_list.db");
+    match FileListDb::open_recovering(&path, |m| crate::logger::log(m)) {
+        Ok(db) => match db.state(crate::file_list_migration::MIGRATED) {
+            Ok(value) => value.is_none(),
+            Err(error) => {
+                crate::file_list_db::mark_for_rebuild(&path, &error);
+                if crate::file_list_db::sqlite_corrupt(&error) {
+                    stores.reporter.report_file_list_failure();
+                }
+                true
+            }
+        },
         Err(e) => {
             crate::logger::log(format!("file list migration preflight: {e}"));
             stores.reporter.report_file_list_failure();
@@ -500,11 +508,12 @@ impl Owner {
         let db = if !needs_inventory {
             None
         } else {
-            let result = FileListDb::open_at(&db_path).map_err(|e| e.to_string());
+            let result = FileListDb::open_at(&db_path);
             match result {
                 Ok(db) => Some(db),
                 Err(e) => {
                     crate::logger::log(format!("file_list initialization failed: {e}"));
+                    crate::file_list_db::mark_for_rebuild(&db_path, &e);
                     stores.reporter.report_file_list_failure();
                     None
                 }
@@ -659,6 +668,9 @@ impl Owner {
         if let (Some(db), Some((source, source_failed))) = (db, migration) {
             let migration = if source_failed {
                 db.set_state(crate::file_list_migration::MIGRATED, "1")
+                    .inspect_err(|error| {
+                        crate::file_list_db::mark_for_rebuild(&db_path, error);
+                    })
                     .and_then(|_| Err(rusqlite::Error::InvalidQuery))
             } else if let Some(source) = source {
                 crate::file_list_migration::migrate_from_connection(
@@ -1136,10 +1148,14 @@ pub(crate) fn clear_group_marks(
     if !path.exists() {
         return Ok(());
     }
-    let db = FileListDb::open_at(&path).map_err(|e| e.to_string())?;
+    let report = |error: rusqlite::Error| {
+        crate::file_list_db::mark_for_rebuild(&path, &error);
+        stores.reporter.report_file_list_failure();
+        error.to_string()
+    };
+    let db = FileListDb::open_at(&path).map_err(&report)?;
     for root in roots {
-        db.clear_walked(Path::new(&root))
-            .map_err(|e| e.to_string())?;
+        db.clear_walked(Path::new(&root)).map_err(&report)?;
     }
     Ok(())
 }
@@ -1159,12 +1175,17 @@ pub(crate) fn cleanup(
     if !path.exists() && next.list.is_empty() {
         return Ok(());
     }
-    let db = FileListDb::open_at(&path).map_err(|e| e.to_string())?;
+    let report = |error: rusqlite::Error| {
+        crate::file_list_db::mark_for_rebuild(&path, &error);
+        stores.reporter.report_file_list_failure();
+        error.to_string()
+    };
+    let db = FileListDb::open_at(&path).map_err(&report)?;
     for range in file_list_places::diff_places(old, next) {
-        db.delete_range(&range).map_err(|e| e.to_string())?;
+        db.delete_range(&range).map_err(&report)?;
     }
     db.set_state(crate::file_list_migration::MIGRATED, "1")
-        .map_err(|e| e.to_string())?;
+        .map_err(&report)?;
     Ok(())
 }
 

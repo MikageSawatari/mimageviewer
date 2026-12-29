@@ -63,6 +63,11 @@ impl Reader {
         }
     }
 
+    fn read_error(&self, error: rusqlite::Error) -> Failure {
+        crate::file_list_db::mark_for_rebuild(&self.path, &error);
+        error.into()
+    }
+
     fn open(&self) -> Result<Option<Connection>, Failure> {
         let exists = || {
             self.path
@@ -75,9 +80,11 @@ impl Reader {
         let conn = match Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
             Ok(conn) => conn,
             Err(_) if !exists()? => return Ok(None),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(self.read_error(error)),
         };
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|e| self.read_error(e))?;
         match version {
             0 => Ok(None),
             1 => Ok(Some(conn)),
@@ -94,10 +101,14 @@ impl Reader {
         };
         // Keep the unit bounded even where none of the folders have eligible
         // images. Per-folder filtering is done by visit_folder.
-        let mut stmt = c.prepare("SELECT id FROM folders WHERE id>?1 ORDER BY id LIMIT ?2")?;
+        let mut stmt = c
+            .prepare("SELECT id FROM folders WHERE id>?1 ORDER BY id LIMIT ?2")
+            .map_err(|e| self.read_error(e))?;
         let rows = stmt
-            .query_map(params![cursor, PAGE as i64], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .query_map(params![cursor, PAGE as i64], |r| r.get(0))
+            .map_err(|e| self.read_error(e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| self.read_error(e))?;
         Ok(Some(rows))
     }
 
@@ -113,17 +124,26 @@ impl Reader {
         let Some(c) = self.open()? else {
             return Ok(None);
         };
-        let tx = c.unchecked_transaction()?;
+        let tx = c.unchecked_transaction().map_err(|e| self.read_error(e))?;
         // The implicit (folder_id,name) primary-key index keeps each query
         // local to this folder, independently of the global mtime index.
-        let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM list_files INDEXED BY sqlite_autoindex_list_files_1 WHERE folder_id=?1 AND kind=1 AND sig_mtime>=?2 AND real_name IS NULL)",params![folder,cutoff],|r|r.get(0))?;
+        let unknown: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM list_files INDEXED BY sqlite_autoindex_list_files_1 WHERE folder_id=?1 AND kind=1 AND sig_mtime>=?2 AND real_name IS NULL)",
+            params![folder, cutoff],
+            |r| r.get(0),
+        ).map_err(|e| self.read_error(e))?;
         let sql = format!(
             "{SELECT} INDEXED BY sqlite_autoindex_list_files_1{JOIN} WHERE l.folder_id=?1 AND l.kind=1 AND l.sig_mtime>=?2"
         );
-        let mut stmt = tx.prepare(&sql)?;
-        let mut rows = stmt.query(params![folder, cutoff])?;
-        while let Some(row) = rows.next()? {
-            if !visit(decode(row)?, unknown)? {
+        let mut stmt = tx.prepare(&sql).map_err(|e| self.read_error(e))?;
+        let mut rows = stmt
+            .query(params![folder, cutoff])
+            .map_err(|e| self.read_error(e))?;
+        while let Some(row) = rows.next().map_err(|e| self.read_error(e))? {
+            // The visitor also accesses catalogs and idle_prepare.db. Only
+            // errors from the inventory connection can mark this database.
+            let row = decode(row).map_err(|e| self.read_error(e))?;
+            if !visit(row, unknown)? {
                 return Ok(Some(false));
             }
         }
@@ -142,10 +162,12 @@ impl Reader {
         let sql = format!(
             "{SELECT} INDEXED BY list_files_kind_mtime{JOIN} WHERE l.kind=1 AND l.sig_mtime>=?1 AND (l.sig_mtime,l.rowid)<(?2,?3) ORDER BY l.sig_mtime DESC,l.rowid DESC LIMIT ?4"
         );
-        let mut stmt = c.prepare(&sql)?;
+        let mut stmt = c.prepare(&sql).map_err(|e| self.read_error(e))?;
         let rows = stmt
-            .query_map(params![cutoff, time, rowid, PAGE as i64], decode)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .query_map(params![cutoff, time, rowid, PAGE as i64], decode)
+            .map_err(|e| self.read_error(e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| self.read_error(e))?;
         Ok(Some(rows))
     }
 
@@ -158,6 +180,101 @@ impl Reader {
         };
         let sql = format!("{SELECT}{JOIN} WHERE f.path=?1 AND l.name=?2 AND l.kind=1");
         Ok(c.query_row(&sql, params![folder, name], decode)
-            .optional()?)
+            .optional()
+            .map_err(|e| self.read_error(e))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_list_db::{FileListDb, ListFile};
+    use crate::fts_index::IndexKind;
+    use std::io::{Seek, SeekFrom, Write};
+
+    fn image() -> ListFile {
+        ListFile {
+            path: "q:/fiction/photo.jpg".into(),
+            real_path: None,
+            kind: IndexKind::Image,
+            sig_mtime: 7,
+            sig_size: 8,
+            body_mtime_ms: Some(7000),
+            body_size: Some(8),
+        }
+    }
+
+    #[test]
+    fn inventory_page_corruption_marks_next_start_and_preserves_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let marker = dir.path().join("file_list.db.rebuild");
+        let db = FileListDb::open_at(&path).unwrap();
+        db.upsert_file(&image()).unwrap();
+        db.set_state("migration", "done").unwrap();
+        drop(db);
+        let conn = Connection::open(&path).unwrap();
+        let page_size: u64 = conn
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .unwrap();
+        let page: u64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name='list_files_kind_mtime'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        assert!(page > 1);
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start((page - 1) * page_size)).unwrap();
+        file.write_all(&[0]).unwrap(); // Invalid b-tree page type; schema is intact.
+        file.sync_all().unwrap();
+        drop(file);
+        let original = std::fs::read(&path).unwrap();
+        let reader = Reader::new(dir.path());
+        assert_eq!(reader.folder_page(0).unwrap().unwrap().len(), 1);
+        assert!(!marker.exists());
+        assert!(reader.newest_page(None, i64::MIN).is_err());
+        assert!(marker.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let mut notices = 0;
+        let db = FileListDb::open_recovering(&path, |_| notices += 1).unwrap();
+        assert_eq!(notices, 1);
+        assert!(!marker.exists());
+        assert!(db.state("migration").unwrap().is_none());
+        let saved: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("file_list.db.unreadable-")
+            })
+            .collect();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(std::fs::read(&saved[0]).unwrap(), original);
+    }
+
+    #[test]
+    fn inventory_visitor_failure_does_not_mark_another_database_as_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file_list.db");
+        let db = FileListDb::open_at(&path).unwrap();
+        db.upsert_file(&image()).unwrap();
+        let reader = Reader::new(dir.path());
+        let folder = reader.folder_page(0).unwrap().unwrap()[0];
+        let result = reader.visit_folder(folder, i64::MIN, |_, _| {
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                None,
+            )
+            .into())
+        });
+        assert!(result.is_err());
+        assert!(!dir.path().join("file_list.db.rebuild").exists());
     }
 }

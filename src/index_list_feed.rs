@@ -438,6 +438,10 @@ fn compare(
     };
     let outcome = match work() {
         Err(e) => {
+            if let crate::index_list_compare::CompareError::Inventory(error) = &e {
+                crate::file_list_db::mark_for_rebuild(&cache.path, error);
+                writer.report_file_list_failure();
+            }
             e.report(writer);
             crate::logger::log(format!("index comparison: {e}"));
             FullScanOutcome::Failed
