@@ -5,6 +5,7 @@ use crate::{
     file_list_supervisor::{
         self, Command, ListPlan, PlaceConfig, PlaceControl, PlaceEvent, PlaceSink, Startup,
     },
+    idle_prepare::inventory::{Changes, InventoryChanges, Scope},
     index_list_feed::Event,
     metadata_ownership::{MetadataOwnership, contains, root_key},
     metadata_reconfiguration::{Configuration, Stores},
@@ -22,14 +23,49 @@ type Registration = (Uuid, PathBuf, SimilarWatchRegistration);
 #[derive(Clone)]
 struct Route {
     place: Place,
+    // A watch-only inner place can be separate while its inventory is owned
+    // by the outer place. Body requests follow the list writer.
+    list_places: Arc<[Place]>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     commands: Sender<Command>,
     notifier: Option<SimilarIndexNotifier>,
     registrations: Vec<Registration>,
 }
 #[derive(Clone, Default)]
-pub(crate) struct Router(Arc<Mutex<Vec<Route>>>);
+pub(crate) struct Router(Arc<Mutex<Vec<Route>>>, InventoryChanges);
 impl Router {
+    pub(crate) fn inventory_changes(&self) -> InventoryChanges {
+        self.1.clone()
+    }
+
+    /// B2b requests a single unknown-body observation from the owning place.
+    /// The request is admitted only while the bounded result slot is free.
+    pub(crate) fn request_body_recheck(&self, path: PathBuf) -> bool {
+        let key = root_key(&path);
+        let commands = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                !r.cancel.load(std::sync::atomic::Ordering::SeqCst)
+                    && r.list_places.iter().any(|p| {
+                        contains(&p.root, &key)
+                            && !p.excluded_roots.iter().any(|e| contains(e, &key))
+                    })
+            })
+            .map(|r| r.commands.clone());
+        let Some(commands) = commands else {
+            return false;
+        };
+        let Some(request) = self.1.begin_recheck(path) else {
+            return false;
+        };
+        // Even when the place stopped concurrently, dropping the request
+        // produces the cancellation result and releases the slot on take().
+        let _ = commands.send(Command::RecheckBody(request));
+        true
+    }
     #[cfg(test)]
     pub(crate) fn workers_for_test(&self) -> HashMap<String, Arc<std::sync::atomic::AtomicBool>> {
         self.0
@@ -63,6 +99,7 @@ impl Router {
             let c = match &command {
                 Command::Walk(p) => Command::Walk(p.clone()),
                 Command::Recheck(p) => Command::Recheck(p.clone()),
+                Command::RecheckBody(_) => continue,
                 Command::Full => Command::Full,
                 Command::Stop => Command::Stop,
                 Command::Start(hints) => Command::Start(hints.clone()),
@@ -84,18 +121,28 @@ impl Router {
     }
 }
 pub(crate) type ChangeGroup = HashSet<Uuid>;
-fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, Option<String>)> {
-    let f = config.favorites.iter().find(|f| f.id == id)?;
-    let metadata = config
+fn effective_metadata(config: &Configuration, id: Uuid) -> bool {
+    config
         .ownership
         .favorites
         .get(&id)
-        .is_some_and(|o| o.effective_metadata);
+        .is_some_and(|o| o.effective_metadata)
+}
+
+fn wants_list(config: &Configuration, favorite: &crate::settings::FavoriteEntry) -> bool {
+    effective_metadata(config, favorite.id) || favorite.auto_index_thumbs
+}
+
+fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, bool, Option<String>)> {
+    let f = config.favorites.iter().find(|f| f.id == id)?;
+    let metadata = effective_metadata(config, id);
+    let list = wants_list(config, f);
     // Match the scheduler's registration key: discarding it must rebuild the group.
-    (metadata || f.auto_index_similar).then(|| {
+    (list || f.auto_index_similar).then(|| {
         (
             root_key(&f.path),
             metadata,
+            list,
             f.auto_index_similar
                 .then(|| crate::search_index_db::normalize_path(&f.path)),
         )
@@ -112,7 +159,7 @@ fn active_paths(old: &Configuration, next: &Configuration) -> Vec<(Uuid, String)
             config
                 .favorites
                 .iter()
-                .filter_map(|f| signature(config, f.id).map(|(path, _, _)| (f.id, path)))
+                .filter_map(|f| signature(config, f.id).map(|(path, _, _, _)| (f.id, path)))
         })
         .collect()
 }
@@ -309,11 +356,7 @@ fn plan_using(config: &Configuration, is_link: impl Fn(&Path) -> bool) -> Places
         .map(|f| ListTarget {
             favorite_id: f.id,
             path: f.path.clone(),
-            wants_list: config
-                .ownership
-                .favorites
-                .get(&f.id)
-                .is_some_and(|o| o.effective_metadata),
+            wants_list: wants_list(config, f),
             wants_similar_watch: f.auto_index_similar,
         })
         .collect::<Vec<_>>();
@@ -498,6 +541,7 @@ impl Owner {
             let unavailable = unavailable_deliveries(config, &feeds, &ids, &lists);
             let lists = if db.is_some() { lists } else { vec![] };
             let sink = RoutingSink {
+                inventory: owner.router.inventory_changes(),
                 reporter: stores.reporter.clone(),
                 watch: watch.clone(),
                 places: places.clone(),
@@ -519,6 +563,7 @@ impl Owner {
                     } else {
                         Startup::Check
                     },
+                    review_after_initial: migration.is_none(),
                 },
                 sink,
                 stores.io.clone(),
@@ -530,6 +575,11 @@ impl Owner {
                     }
                     owner.router.0.lock().unwrap().push(Route {
                         place: watch.clone(),
+                        list_places: lists
+                            .iter()
+                            .map(|p| p.place.clone())
+                            .collect::<Vec<_>>()
+                            .into(),
                         cancel: control.cancellation(),
                         commands: control.commands.clone(),
                         notifier: stores.similar.clone(),
@@ -759,6 +809,7 @@ impl Owner {
     }
 }
 struct RoutingSink {
+    inventory: InventoryChanges,
     reporter: Arc<crate::fts_integrity::FailureReporter>,
     watch: Place,
     places: Places,
@@ -783,6 +834,15 @@ impl RoutingSink {
     }
 }
 impl PlaceSink for RoutingSink {
+    fn inventory_changed(&mut self, changes: Changes) {
+        let mut changes = changes;
+        if let Changes::Paths(paths) = &mut changes {
+            paths.retain(|path, scope| {
+                file_list_places::notifies_list(&self.places, path, *scope == Scope::Folder)
+            });
+        }
+        self.inventory.publish(changes);
+    }
     fn stopped(&mut self) {
         let range = crate::metadata_ownership::OwnedRange {
             root: self.watch.root.clone(),
@@ -1077,6 +1137,7 @@ pub(crate) fn similar_test_sink(
     let places = plan(config);
     let favorite = &config.favorites[0];
     RoutingSink {
+        inventory: InventoryChanges::default(),
         reporter: test_failure_reporter(),
         watch: places.watches[0].clone(),
         places,
@@ -1094,6 +1155,7 @@ pub(crate) fn single_test_sink(
 ) -> impl PlaceSink + 'static + use<> {
     let places = plan(config);
     RoutingSink {
+        inventory: InventoryChanges::default(),
         reporter: test_failure_reporter(),
         watch: places.watches[0].clone(),
         places,
@@ -1152,6 +1214,7 @@ mod tests {
                 root: "d:/photos".into(),
                 excluded_roots: vec![],
             },
+            list_places: Arc::from([]),
             cancel: cancel.clone(),
             commands,
             notifier: None,
@@ -1173,6 +1236,7 @@ mod tests {
                     root: root_key(Path::new(path)),
                     excluded_roots: vec![],
                 },
+                list_places: Arc::from([]),
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 commands,
                 notifier: None,
@@ -1187,6 +1251,61 @@ mod tests {
         assert!(matches!(rx_a.try_recv(),Ok(Command::Walk(p)) if p==path));
         assert!(rx_b.try_recv().is_err());
     }
+
+    #[test]
+    fn idle_prepare_body_recheck_router_bounds_requests_and_delivers_cancellation() {
+        use crate::idle_prepare::inventory::RecheckOutcome;
+        let router = Router::default();
+        let (a, rx_a) = crossbeam_channel::unbounded();
+        let (b, rx_b) = crossbeam_channel::unbounded();
+        // A separate similar-only inner watch is not the list writer.
+        let outer = Place {
+            path: "Q:/fiction".into(),
+            root: "q:/fiction".into(),
+            excluded_roots: vec![],
+        };
+        let inner = Place {
+            path: "Q:/fiction/inner".into(),
+            root: "q:/fiction/inner".into(),
+            excluded_roots: vec![],
+        };
+        let mut outer_watch = outer.clone();
+        outer_watch.excluded_roots.push(inner.root.clone());
+        router.0.lock().unwrap().extend([
+            Route {
+                place: outer_watch,
+                list_places: vec![outer].into(),
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                commands: a,
+                notifier: None,
+                registrations: vec![],
+            },
+            Route {
+                place: inner,
+                list_places: Arc::from([]),
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                commands: b,
+                notifier: None,
+                registrations: vec![],
+            },
+        ]);
+        let path = PathBuf::from("Q:/fiction/inner/one.jpg");
+        assert!(router.request_body_recheck(path.clone()));
+        assert!(!router.request_body_recheck(PathBuf::from("Q:/fiction/two.jpg")));
+        let Ok(Command::RecheckBody(request)) = rx_a.try_recv() else {
+            panic!("missing body recheck")
+        };
+        assert_eq!(request.path(), path.as_path());
+        assert!(rx_b.try_recv().is_err());
+        drop(request); // stopped place drops the queued request
+        assert!(!router.request_body_recheck(path.clone()));
+        let completed = router.inventory_changes().take().1.unwrap();
+        assert_eq!(completed.outcome, RecheckOutcome::Cancelled);
+        assert_eq!(completed.path, root_key(&path));
+        assert!(!router.request_body_recheck(PathBuf::from("Q:/outside/one.jpg")));
+        assert!(router.request_body_recheck(path));
+        assert!(matches!(rx_a.try_recv(), Ok(Command::RecheckBody(_))));
+    }
     #[test]
     fn place_initial_and_walk_events_do_not_reach_an_independent_inner_place() {
         let favorite = |id, path: &str| crate::settings::FavoriteEntry {
@@ -1198,6 +1317,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
         };
         let config = Configuration::new(
             &[favorite(1, "C:/photos"), favorite(2, "C:/photos/link")],
@@ -1224,6 +1344,7 @@ mod tests {
             .unwrap()
             .clone();
         let mut sink = RoutingSink {
+            inventory: InventoryChanges::default(),
             reporter: test_failure_reporter(),
             watch: outer.clone(),
             places,
@@ -1259,6 +1380,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
         };
         let config = Configuration::new(
             &[favorite(1, "C:/photos/a"), favorite(2, "C:/photos/b")],
@@ -1316,6 +1438,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
         };
         let config = Configuration::new(&[f], vec![]);
         let (feed, rx) = crossbeam_channel::unbounded();
@@ -1330,6 +1453,7 @@ mod tests {
             |_| false,
         );
         let sink = RoutingSink {
+            inventory: InventoryChanges::default(),
             reporter: test_failure_reporter(),
             watch: places.watches[0].clone(),
             places,

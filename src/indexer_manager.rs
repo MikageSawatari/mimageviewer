@@ -2,8 +2,8 @@
 //!
 //! 全お気に入りの `SupervisorHandle` を束ねて、以下を提供する:
 //!
-//! - 起動時: `auto_index_metadata` / `auto_index_similar` のどちらかが true の
-//!   お気に入りに対して Supervisor を spawn
+//! - 起動時: 実効のアイテム索引・空き時間のサムネイル・別バージョン索引に必要な
+//!   共有の場所を起動し、実効のアイテム索引に対して索引 Supervisor を spawn
 //! - お気に入り変更時: `sync_with_favorites` で追加/削除/フラグ変更を反映
 //! - 起動時 reconciliation (§5.6.3): pending/failed/tombstone を supervisor 起動前に掃除
 //! - Ctrl+G 検索: `spawn_search` で global_search::run を別スレッド実行
@@ -564,6 +564,16 @@ impl IndexerManager {
     /// UI スレッドは I/O・join・DB lock を待たない。
     pub fn sync_with_favorites(&mut self, favorites: &[FavoriteEntry]) {
         self.sync_with_configuration(favorites, self.excluded_roots.clone());
+    }
+
+    pub(crate) fn idle_prepare_inventory(
+        &self,
+    ) -> crate::idle_prepare::inventory::InventoryChanges {
+        self.runtime.place_router().inventory_changes()
+    }
+
+    pub(crate) fn request_idle_prepare_body_recheck(&self, path: std::path::PathBuf) -> bool {
+        self.runtime.place_router().request_body_recheck(path)
     }
     pub fn sync_with_configuration(
         &mut self,

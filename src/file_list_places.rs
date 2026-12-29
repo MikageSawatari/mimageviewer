@@ -309,14 +309,18 @@ pub(crate) fn route_change(
         .map(|(favorite_id, path)| Delivery { favorite_id, path })
         .collect();
     out.metadata.sort_by_key(|d| d.favorite_id);
-    out.notify_list = places.list.iter().any(|p| {
-        (contains(&p.root, &key) || (directory && contains(&key, &p.root)))
+    out.notify_list = notifies_list(places, &key, directory);
+    out
+}
+
+pub(crate) fn notifies_list(places: &Places, key: &str, directory: bool) -> bool {
+    places.list.iter().any(|p| {
+        (contains(&p.root, key) || (directory && contains(key, &p.root)))
             && !places
                 .common_excluded
                 .iter()
-                .any(|e| contains(e, &key) || contains(e, &p.root))
-    });
-    out
+                .any(|e| contains(e, key) || contains(e, &p.root))
+    })
 }
 
 #[cfg(test)]
@@ -549,6 +553,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
         }
     }
     #[test]

@@ -31,6 +31,14 @@ impl Configuration {
     fn exclusions(&self) -> HashSet<String> {
         self.excluded.iter().map(|p| root_key(p)).collect()
     }
+
+    fn idle_prepare_settings(&self) -> HashMap<Uuid, (String, crate::settings::IdlePrepareRange)> {
+        self.favorites
+            .iter()
+            .filter(|f| f.auto_index_thumbs)
+            .map(|f| (f.id, (root_key(&f.path), f.idle_prepare_range)))
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -92,6 +100,9 @@ pub(crate) struct Stores {
 }
 
 impl Runtime {
+    pub(crate) fn place_router(&self) -> crate::file_list_runtime::Router {
+        self.shared.state.lock().unwrap().place_router.clone()
+    }
     pub fn start(stores: Stores, initial: Configuration) -> std::io::Result<Self> {
         Self::start_inner(
             stores,
@@ -547,6 +558,18 @@ fn cleanup_indexes(
     for id in group {
         let previous = old.ownership.favorites.get(id);
         let current = next.ownership.favorites.get(id);
+        // A list-only favorite adds no item-index cleanup/ingest work. Keep
+        // the existing cleanup behavior for metadata and similar registrations.
+        if !previous.is_some_and(|p| p.effective_metadata)
+            && !current.is_some_and(|p| p.effective_metadata)
+            && !old
+                .favorites
+                .iter()
+                .chain(&next.favorites)
+                .any(|f| f.id == *id && f.auto_index_similar)
+        {
+            continue;
+        }
         let purge = previous.is_some_and(|p| {
             current
                 .is_none_or(|n| p.root != n.root || (p.effective_metadata && !n.effective_metadata))
@@ -821,8 +844,13 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
             view.pending.take().unwrap()
         };
         if !crate::file_list_runtime::relevant_changed(&old, &next) {
+            let idle_changed = old.idle_prepare_settings() != next.idle_prepare_settings();
             configure_similar(&stores, &next);
             old = next;
+            if idle_changed {
+                let router = shared.state.lock().unwrap().place_router.clone();
+                router.inventory_changes().full_review();
+            }
             publish_applied(&shared, &old);
             continue;
         }
@@ -889,6 +917,10 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
             &group,
             None,
         );
+        // Covers removal of the last list as well. Surviving rebuilt places
+        // publish again after their initial walk has committed.
+        let router = shared.state.lock().unwrap().place_router.clone();
+        router.inventory_changes().full_review();
         publish_applied(&shared, &old);
     }
     finish_runtime(
@@ -959,6 +991,7 @@ pub(crate) mod tests {
             auto_index_similar: false,
             auto_index_structure: false,
             auto_index_thumbs: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
         }
     }
     pub(crate) fn stores(tmp: &std::path::Path) -> Stores {
@@ -2444,6 +2477,7 @@ pub(crate) mod tests {
     include!("file_list_pause_tests.rs");
     include!("file_list_reconfiguration_extra_tests.rs");
     include!("file_list_settings_change_tests.rs");
+    include!("idle_prepare_list_tests.rs");
     include!("file_list_coverage_tests.rs");
 }
 impl Drop for Runtime {

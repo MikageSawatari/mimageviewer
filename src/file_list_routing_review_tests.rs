@@ -20,6 +20,7 @@ fn inner_owner_finishes_once_without_waiting_for_or_inheriting_outer_failure() {
     let (ta, ra) = crossbeam_channel::unbounded();
     let (tb, rb) = crossbeam_channel::unbounded();
     let mut sink = RoutingSink {
+        inventory: InventoryChanges::default(),
         reporter: test_failure_reporter(),
         watch: places.watches[0].clone(),
         places,
@@ -100,6 +101,7 @@ fn outer_watch_leaves_the_contents_of_an_independent_inner_place_to_that_place()
     let (tb, rb) = crossbeam_channel::unbounded();
     for (root, expected) in [(&outer, 0), (&inner, 1)] {
         let mut sink = RoutingSink {
+            inventory: InventoryChanges::default(),
             reporter: test_failure_reporter(),
             watch: places
                 .watches

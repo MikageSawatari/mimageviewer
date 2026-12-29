@@ -76,6 +76,7 @@ mod ownership_count_tests {
             auto_index_metadata: true,
             auto_index_structure: false,
             auto_index_thumbs: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: crate::settings::FavoriteCoverAutoCropPreference::FollowGlobal,
         }
@@ -179,6 +180,7 @@ mod ownership_count_tests {
             auto_index_metadata: true,
             auto_index_structure: false,
             auto_index_thumbs: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: crate::settings::FavoriteCoverAutoCropPreference::FollowGlobal,
         };

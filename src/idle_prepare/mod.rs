@@ -6,4 +6,5 @@
 
 pub(crate) mod db;
 pub(crate) mod decision;
+pub(crate) mod inventory;
 pub(crate) mod owner;

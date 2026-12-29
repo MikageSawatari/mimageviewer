@@ -2,8 +2,8 @@
 // pre-existing checkpoints are used except for the explicitly identified hooks below.
 #[test]
 fn settings_table_reads_once_for_index_changes_and_zero_for_presentation_changes() {
-    // §6 table: each case starts from its own completed inventory. Features
-    // that do not yet supply a ListTarget (AI/idle preparation) stay outside T3-a.
+    // §6 table: each case starts from its own completed inventory. Toggling
+    // thumbnails on an existing effective metadata owner keeps its list.
     for case in [
         "name",
         "structure",

@@ -1,5 +1,6 @@
 //! Worker-owned file inventory. No settings/profile access and no FTS invalidation.
 use crate::fts_index::IndexKind;
+use crate::idle_prepare::inventory::{Changes, Scope};
 use crate::metadata_ownership::{OwnedRange, root_key};
 use crate::search_index_db::normalize_path;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -233,6 +234,15 @@ impl FileListDb {
             .query_row(params![folder,name],|r|r.get(0))
     }
 
+    /// A recheck only needs to observe a migrated row with an unknown body.
+    pub(crate) fn needs_body_recheck(&self, key: &str) -> rusqlite::Result<bool> {
+        let Ok((folder, name)) = split_key(key) else {
+            return Ok(false);
+        };
+        self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM list_files l JOIN folders f ON f.id=l.folder_id WHERE f.path=?1 AND l.name=?2 AND (l.body_mtime_ms IS NULL OR l.body_size IS NULL))")?
+            .query_row(params![folder,name], |r| r.get(0))
+    }
+
     pub(crate) fn delete_file(&self, path: &Path) -> rusqlite::Result<usize> {
         if path.parent().is_none() {
             return Ok(0);
@@ -255,6 +265,7 @@ impl FileListDb {
     ) -> rusqlite::Result<usize> {
         self.reconcile_directory_protected(directory, children, files, &[])
     }
+    #[cfg(test)]
     pub(crate) fn reconcile_directory_protected(
         &self,
         directory: &Path,
@@ -262,6 +273,19 @@ impl FileListDb {
         files: &[ListFile],
         protected: &[String],
     ) -> rusqlite::Result<usize> {
+        self.reconcile_directory_changes(directory, children, files, protected)
+            .map(|(count, _)| count)
+    }
+
+    /// Return the exact committed changed file keys and changed directory
+    /// scopes. Bound the result even for a very large single directory.
+    pub(crate) fn reconcile_directory_changes(
+        &self,
+        directory: &Path,
+        children: &[String],
+        files: &[ListFile],
+        protected: &[String],
+    ) -> rusqlite::Result<(usize, Changes)> {
         let root = root_key(directory);
         let child_keys: BTreeSet<_> = children.iter().map(|p| root_key(Path::new(p))).collect();
         if child_keys
@@ -275,6 +299,8 @@ impl FileListDb {
         }
         self.write(|tx| {
             let mut changed = put_folder(tx, &root, Some(directory.to_string_lossy().trim_end_matches(['/', '\\'])))?;
+            let mut notices = Changes::default();
+            if changed > 0 { notices.record(root.clone(), Scope::Folder); }
             let old = {
                 let mut stmt = tx.prepare_cached("SELECT path FROM folders WHERE path>=?1 AND path<?2")?;
                 let rows = stmt.query_map(params![format!("{root}/"),format!("{root}0")], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -285,9 +311,18 @@ impl FileListDb {
             let prefix = format!("{root}/");
             let old_children: BTreeSet<_> = old.iter().filter_map(|p| p.strip_prefix(prefix.as_str())).map(|rest| format!("{root}/{}", rest.split('/').next().unwrap_or(rest))).collect();
             for child in old_children {
-                if !child_keys.contains(&child) { changed += delete_scope(tx, &OwnedRange { root: child, exclusions: protected.to_vec() })?; }
+                if !child_keys.contains(&child) {
+                    let count = delete_scope(tx, &OwnedRange { root: child.clone(), exclusions: protected.to_vec() })?;
+                    changed += count;
+                    if count > 0 { notices.record(child, Scope::Folder); }
+                }
             }
-            for child in children { changed += put_folder(tx, &root_key(Path::new(child)), Some(child.trim_end_matches(['/', '\\'])))?; }
+            for child in children {
+                let key = root_key(Path::new(child));
+                let count = put_folder(tx, &key, Some(child.trim_end_matches(['/', '\\'])))?;
+                changed += count;
+                if count > 0 { notices.record(key, Scope::Folder); }
+            }
             let old_names = {
                 let mut stmt = tx.prepare_cached("SELECT name FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1)")?;
                 let rows = stmt.query_map([&root], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -295,10 +330,16 @@ impl FileListDb {
             };
             let names: BTreeSet<_> = files.iter().map(|f| split_key(&f.path).map(|(_,n)| n)).collect::<rusqlite::Result<_>>()?;
             for name in old_names { if !names.contains(name.as_str()) && !protected.iter().any(|p| crate::metadata_ownership::contains(p, &format!("{root}/{name}"))) {
-                changed += tx.prepare_cached("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2")?.execute( params![root,name])?;
+                let count = tx.prepare_cached("DELETE FROM list_files WHERE folder_id=(SELECT id FROM folders WHERE path=?1) AND name=?2")?.execute( params![root,name])?;
+                changed += count;
+                if count > 0 { notices.record(format!("{root}/{name}"), Scope::File); }
             } }
-            for file in files { changed += put_file(tx, file)?; }
-            Ok(changed)
+            for file in files {
+                let count = put_file(tx, file)?;
+                changed += count;
+                if count > 0 { notices.record(file.path.clone(), Scope::File); }
+            }
+            Ok((changed, notices))
         })
     }
 

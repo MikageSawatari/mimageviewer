@@ -251,7 +251,8 @@ fn cancellation_after_metadata_does_not_publish_a_single_change() {
             &[],
             &CancelIo(&stop),
             &mut Default::default(),
-            &stop
+            &stop,
+            &mut Default::default(),
         )
         .unwrap(),
         ChangeResult::Uncertain

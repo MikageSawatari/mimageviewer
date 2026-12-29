@@ -445,10 +445,79 @@ pub struct FavoriteEntry {
     pub auto_index_metadata: bool,
     /// サムネイル事前キャッシュを自動生成するか。
     pub auto_index_thumbs: bool,
+    /// 空き時間に用意する画像の更新日時の範囲 (種類共通)。
+    pub idle_prepare_range: IdlePrepareRange,
     /// 現在の画像の別バージョンを探す索引の対象にするか。
     pub auto_index_similar: bool,
     /// 表紙の自動切り出し。全体設定に従う場合は親のお気に入りの指定も引き継ぐ。
     pub cover_auto_crop: FavoriteCoverAutoCropPreference,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IdlePrepareRange {
+    #[default]
+    All,
+    Year,
+    Days90,
+    Days30,
+    Days7,
+}
+
+impl IdlePrepareRange {
+    pub fn days(self) -> i64 {
+        match self {
+            Self::All => 0,
+            Self::Year => 365,
+            Self::Days90 => 90,
+            Self::Days30 => 30,
+            Self::Days7 => 7,
+        }
+    }
+
+    pub fn from_days(days: i64) -> Self {
+        match days {
+            0 => Self::All,
+            365 => Self::Year,
+            90 => Self::Days90,
+            30 => Self::Days30,
+            // An unknown explicit value must not broaden the amount of work.
+            _ => Self::Days7,
+        }
+    }
+}
+
+impl serde::Serialize for IdlePrepareRange {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i64(self.days())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for IdlePrepareRange {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Days {
+            Signed(i64),
+            Unsigned(u64),
+        }
+        Ok(
+            match <Days as serde::Deserialize>::deserialize(deserializer)? {
+                Days::Signed(days) => Self::from_days(days),
+                Days::Unsigned(days) => i64::try_from(days).map_or(Self::Days7, Self::from_days),
+            },
+        )
+    }
+}
+
+pub(crate) const IDLE_PREPARE_QUIET_MINUTES: [u32; 4] = [1, 3, 10, 30];
+pub(crate) const IDLE_PREPARE_MIN_FREE_GB: [u32; 5] = [5, 10, 20, 50, 100];
+
+fn default_idle_prepare_quiet_minutes() -> u32 {
+    3
+}
+
+fn default_idle_prepare_min_free_gb() -> u32 {
+    20
 }
 
 // -----------------------------------------------------------------------
@@ -625,6 +694,8 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 #[serde(default)]
                 auto_index_thumbs: bool,
                 #[serde(default)]
+                idle_prepare_range: IdlePrepareRange,
+                #[serde(default)]
                 auto_index_similar: bool,
                 #[serde(default)]
                 cover_auto_crop: FavoriteCoverAutoCropPreference,
@@ -645,6 +716,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                     auto_index_structure: false,
                     auto_index_metadata: false,
                     auto_index_thumbs: false,
+                    idle_prepare_range: IdlePrepareRange::All,
                     auto_index_similar: false,
                     cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
                 })
@@ -656,6 +728,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_structure,
                 auto_index_metadata,
                 auto_index_thumbs,
+                idle_prepare_range,
                 auto_index_similar,
                 cover_auto_crop,
             } => Ok(FavoriteEntry {
@@ -665,6 +738,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_structure,
                 auto_index_metadata,
                 auto_index_thumbs,
+                idle_prepare_range,
                 auto_index_similar,
                 cover_auto_crop,
             }),
@@ -678,13 +752,14 @@ impl serde::Serialize for FavoriteEntry {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("FavoriteEntry", 8)?;
+        let mut s = serializer.serialize_struct("FavoriteEntry", 9)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("path", &self.path)?;
         s.serialize_field("auto_index_structure", &self.auto_index_structure)?;
         s.serialize_field("auto_index_metadata", &self.auto_index_metadata)?;
         s.serialize_field("auto_index_thumbs", &self.auto_index_thumbs)?;
+        s.serialize_field("idle_prepare_range", &self.idle_prepare_range)?;
         s.serialize_field("auto_index_similar", &self.auto_index_similar)?;
         s.serialize_field("cover_auto_crop", &self.cover_auto_crop)?;
         s.end()
@@ -701,6 +776,7 @@ impl FavoriteEntry {
             auto_index_structure: false,
             auto_index_metadata: false,
             auto_index_thumbs: false,
+            idle_prepare_range: IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
         }
@@ -7232,6 +7308,17 @@ pub struct Settings {
     #[serde(default)]
     pub skip_offline_change_scan: bool,
 
+    #[serde(default = "default_true")]
+    pub idle_prepare_enabled: bool,
+    #[serde(default = "default_idle_prepare_quiet_minutes")]
+    pub idle_prepare_quiet_minutes: u32,
+    #[serde(default = "default_true")]
+    pub idle_prepare_while_minimized: bool,
+    #[serde(default)]
+    pub idle_prepare_on_battery: bool,
+    #[serde(default = "default_idle_prepare_min_free_gb")]
+    pub idle_prepare_min_free_gb: u32,
+
     /// タスクトレイに常駐している間 (= ウィンドウ非表示中) にバックグラウンドインデクサ
     /// (初回スキャン + notify-rs 経由の ingest) を一時停止する。ウィンドウを開き直すと
     /// 自動的に再開し、溜まっていた notify-rs イベントを順次処理する。
@@ -9667,6 +9754,11 @@ impl Default for Settings {
             susie_allow_parallel: true,
             minimize_to_tray_on_close: false,
             skip_offline_change_scan: false,
+            idle_prepare_enabled: true,
+            idle_prepare_quiet_minutes: default_idle_prepare_quiet_minutes(),
+            idle_prepare_while_minimized: true,
+            idle_prepare_on_battery: false,
+            idle_prepare_min_free_gb: default_idle_prepare_min_free_gb(),
             pause_indexer_while_minimized: false,
             write_rating_to_xmp: false,
             update_check_enabled: true,
@@ -12018,6 +12110,12 @@ impl Settings {
     /// 読み込んだ設定値を安全範囲に補正する (JSON 手編集で範囲外の値が入った場合の防衛)。
     /// お気に入りの UUID マイグレーションもここで行う。
     pub(super) fn sanitize(&mut self) {
+        if !IDLE_PREPARE_QUIET_MINUTES.contains(&self.idle_prepare_quiet_minutes) {
+            self.idle_prepare_quiet_minutes = default_idle_prepare_quiet_minutes();
+        }
+        if !IDLE_PREPARE_MIN_FREE_GB.contains(&self.idle_prepare_min_free_gb) {
+            self.idle_prepare_min_free_gb = default_idle_prepare_min_free_gb();
+        }
         self.ai_upscale_resident_limit = self.ai_upscale_resident_limit.clamp(1, 5);
         self.auto_tag_threshold_general =
             normalize_auto_tag_threshold(self.auto_tag_threshold_general);
@@ -21410,7 +21508,7 @@ mod tests {
             entry.auto_index_similar = true;
             entry.cover_auto_crop = *preference;
             let json = serde_json::to_value(&entry).unwrap();
-            assert_eq!(json.as_object().unwrap().len(), 8);
+            assert_eq!(json.as_object().unwrap().len(), 9);
             assert_eq!(
                 json["cover_auto_crop"],
                 serde_json::to_value(preference).unwrap()
@@ -21431,6 +21529,54 @@ mod tests {
         let entry: FavoriteEntry = serde_json::from_str(json).unwrap();
         assert_eq!(entry.name, "bar");
         assert_eq!(entry.path, PathBuf::from(r"C:\foo\bar"));
+        assert_eq!(entry.idle_prepare_range, IdlePrepareRange::All);
+    }
+
+    #[test]
+    fn idle_prepare_favorite_json_roundtrip_and_unknown_days() {
+        let old: FavoriteEntry =
+            serde_json::from_value(serde_json::json!({"name":"fiction", "path":"Q:/fiction"}))
+                .unwrap();
+        assert_eq!(old.idle_prepare_range, IdlePrepareRange::All);
+        for (days, range) in [
+            (0, IdlePrepareRange::All),
+            (365, IdlePrepareRange::Year),
+            (90, IdlePrepareRange::Days90),
+            (30, IdlePrepareRange::Days30),
+            (7, IdlePrepareRange::Days7),
+        ] {
+            let mut source = Settings::default();
+            let mut favorite = old.clone();
+            favorite.idle_prepare_range = range;
+            favorite.auto_index_thumbs = true;
+            source.favorites.push(favorite);
+            let json = serde_json::to_value(&source).unwrap();
+            assert_eq!(json["favorites"][0]["idle_prepare_range"], days);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.favorites[0].idle_prepare_range, range);
+            assert!(restored.favorites[0].auto_index_thumbs);
+        }
+        for days in [-1, 1, 31, 999] {
+            let favorite: FavoriteEntry = serde_json::from_value(serde_json::json!({"name":"fiction", "path":"Q:/fiction", "idle_prepare_range": days})).unwrap();
+            assert_eq!(favorite.idle_prepare_range, IdlePrepareRange::Days7);
+        }
+        let favorite: FavoriteEntry = serde_json::from_value(serde_json::json!({"name":"fiction", "path":"Q:/fiction", "idle_prepare_range": u64::MAX})).unwrap();
+        assert_eq!(favorite.idle_prepare_range, IdlePrepareRange::Days7);
+    }
+
+    #[test]
+    fn idle_prepare_global_defaults_and_sanitize() {
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(settings.idle_prepare_enabled);
+        assert_eq!(settings.idle_prepare_quiet_minutes, 3);
+        assert!(settings.idle_prepare_while_minimized);
+        assert!(!settings.idle_prepare_on_battery);
+        assert_eq!(settings.idle_prepare_min_free_gb, 20);
+        settings.idle_prepare_quiet_minutes = 4;
+        settings.idle_prepare_min_free_gb = 21;
+        settings.sanitize();
+        assert_eq!(settings.idle_prepare_quiet_minutes, 3);
+        assert_eq!(settings.idle_prepare_min_free_gb, 20);
     }
 
     #[test]

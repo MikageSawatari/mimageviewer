@@ -377,6 +377,7 @@ fn test_configuration(params: &SupervisorParams) -> crate::metadata_reconfigurat
         auto_index_similar: params.similar_notifier.is_some(),
         auto_index_structure: false,
         auto_index_thumbs: false,
+        idle_prepare_range: crate::settings::IdlePrepareRange::All,
     };
     let mut c =
         crate::metadata_reconfiguration::Configuration::new(&[f], params.excluded_roots.clone());
@@ -456,6 +457,7 @@ fn supervisor_loop(
             } else {
                 Startup::Check
             },
+            review_after_initial: false,
         },
         crate::file_list_runtime::single_test_sink(&config, feed_tx.clone()),
         io_sem.clone(),
@@ -788,6 +790,7 @@ fn run_initial_scan_inner(
             lists,
             common_excluded: excluded_roots.to_vec(),
             startup: Startup::Check,
+            review_after_initial: false,
         },
         sink,
         Arc::new(GlobalIoSemaphore::new(1)),

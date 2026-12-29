@@ -42,6 +42,7 @@ pub(crate) struct ScanSession<'a> {
 
 pub(crate) struct FolderStep {
     pub path: PathBuf,
+    pub inventory_changes: crate::idle_prepare::inventory::Changes,
     #[cfg(test)]
     pub changed: usize,
 }
@@ -213,6 +214,8 @@ impl<'a> ScanSession<'a> {
         else {
             return Ok(None);
         };
+        use crate::idle_prepare::inventory::{Changes, Scope};
+        let mut notices = Changes::default();
         let mut _changed = 0;
         if depth > search_walker::MAX_DEPTH {
             self.diag.depth_limit_hits += 1;
@@ -269,7 +272,19 @@ impl<'a> ScanSession<'a> {
             {
                 self.failures += 1;
                 for file in &files {
-                    _changed += self.db.upsert_file_protected(file, &self.protected)?;
+                    let had_descendants = self.db.has_descendants(&file.path)?;
+                    let count = self.db.upsert_file_protected(file, &self.protected)?;
+                    _changed += count;
+                    if count > 0 {
+                        notices.record(
+                            file.path.clone(),
+                            if had_descendants {
+                                Scope::Folder
+                            } else {
+                                Scope::File
+                            },
+                        );
+                    }
                 }
             } else {
                 // Independent roots are present children even when traversal is
@@ -279,12 +294,14 @@ impl<'a> ScanSession<'a> {
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect();
-                _changed += self.db.reconcile_directory_protected(
+                let (count, changed) = self.db.reconcile_directory_changes(
                     &actual,
                     &children,
                     &files,
                     &self.protected,
                 )?;
+                _changed += count;
+                notices = changed;
             }
             // Reverse insertion preserves read_dir order while finishing each
             // subtree before the next sibling or independent inner origin.
@@ -302,6 +319,7 @@ impl<'a> ScanSession<'a> {
         }
         Ok(Some(FolderStep {
             path,
+            inventory_changes: notices,
             #[cfg(test)]
             changed: _changed,
         }))
@@ -372,6 +390,7 @@ pub(crate) fn apply_change_protected(
         io,
         casing,
         &AtomicBool::new(false),
+        &mut crate::idle_prepare::inventory::Changes::default(),
     )
 }
 
@@ -386,7 +405,9 @@ pub(crate) fn apply_change_cancellable(
     io: &impl WalkerIo,
     casing: &mut crate::path_key::ExistingPathCasingCache,
     cancel: &AtomicBool,
+    inventory: &mut crate::idle_prepare::inventory::Changes,
 ) -> rusqlite::Result<ChangeResult> {
+    use crate::idle_prepare::inventory::Scope;
     macro_rules! writing {
         ($operation:expr) => {{
             if cancel.load(Ordering::SeqCst) {
@@ -414,13 +435,22 @@ pub(crate) fn apply_change_cancellable(
         crate::file_list_observation::Presence::Uncertain => return Ok(ChangeResult::Uncertain),
     };
     let removed_absent = if !exists {
-        writing!(db.delete_range(&scope)?)
+        let file = db.contains_file(&key)?;
+        let count = writing!(db.delete_range(&scope)?);
+        if count > 0 {
+            inventory.record(key.clone(), if file { Scope::File } else { Scope::Folder });
+        }
+        count
     } else {
         0
     };
     if crate::file_list_eligibility::is_excluded(place, path, common) {
         let removed = if exists {
-            writing!(db.delete_range(&scope)?)
+            let count = writing!(db.delete_range(&scope)?);
+            if count > 0 {
+                inventory.record(key.clone(), Scope::Folder);
+            }
+            count
         } else {
             removed_absent
         };
@@ -447,6 +477,9 @@ pub(crate) fn apply_change_cancellable(
     };
     if metadata.as_ref().is_some_and(|m| m.is_dir()) {
         let removed = writing!(db.delete_file(path)?);
+        if removed > 0 {
+            inventory.record(key.clone(), Scope::File);
+        }
         return Ok(if added_or_renamed {
             ChangeResult::Walk {
                 range: scope,
@@ -464,7 +497,11 @@ pub(crate) fn apply_change_cancellable(
         // The sidecar may have replaced a directory, including one whose
         // ancestor row was omitted by migration. Still refresh sibling images.
         let removed = if exists {
-            writing!(db.delete_range(&scope)?)
+            let count = writing!(db.delete_range(&scope)?);
+            if count > 0 {
+                inventory.record(key.clone(), Scope::Folder);
+            }
+            count
         } else {
             removed_absent
         };
@@ -485,6 +522,7 @@ pub(crate) fn apply_change_cancellable(
                 .unwrap_or_else(|| PathBuf::from(&row.path));
             if let Some(file) = observe_file(&actual, io, casing) {
                 if writing!(db.upsert_file_protected(&file, protected)?) > 0 {
+                    inventory.record(file.path.clone(), Scope::File);
                     changed.push(file.path);
                 }
             }
@@ -513,7 +551,9 @@ pub(crate) fn apply_change_cancellable(
     let path = actual.as_path();
     let metadata = metadata.expect("existing path was observed above");
     let Some(kind) = search_walker::inventory_kind(path) else {
-        return Ok(if writing!(db.delete_range(&scope)?) > 0 {
+        let count = writing!(db.delete_range(&scope)?);
+        return Ok(if count > 0 {
+            inventory.record(key.clone(), Scope::Folder);
             ChangeResult::Removed(scope)
         } else {
             ChangeResult::Excluded
@@ -535,6 +575,16 @@ pub(crate) fn apply_change_cancellable(
     let file = list_file(candidate, ms);
     let removed_scope = db.has_descendants(&key)?;
     let changed = writing!(db.upsert_file_protected(&file, protected)?);
+    if changed > 0 {
+        inventory.record(
+            file.path.clone(),
+            if removed_scope {
+                Scope::Folder
+            } else {
+                Scope::File
+            },
+        );
+    }
     Ok(if removed_scope && changed > 0 {
         ChangeResult::Removed(scope)
     } else if changed > 0 {

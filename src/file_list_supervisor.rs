@@ -66,11 +66,15 @@ pub(crate) enum PlaceEvent {
 }
 pub(crate) trait PlaceSink: Send {
     fn event(&mut self, event: PlaceEvent);
+    fn inventory_changed(&mut self, _changes: crate::idle_prepare::inventory::Changes) {}
     fn stopped(&mut self) {}
 }
 impl<T: PlaceSink + ?Sized> PlaceSink for Box<T> {
     fn event(&mut self, event: PlaceEvent) {
         (**self).event(event);
+    }
+    fn inventory_changed(&mut self, changes: crate::idle_prepare::inventory::Changes) {
+        (**self).inventory_changed(changes);
     }
     fn stopped(&mut self) {
         (**self).stopped();
@@ -173,6 +177,7 @@ pub(crate) struct PlaceConfig {
     pub lists: Vec<ListPlan>,
     pub common_excluded: Vec<PathBuf>,
     pub startup: Startup,
+    pub review_after_initial: bool,
 }
 fn unavailable_lists(config: &mut PlaceConfig) -> Vec<OwnedRange> {
     std::mem::take(&mut config.lists)
@@ -188,6 +193,7 @@ pub(crate) enum Command {
     Full,
     Walk(PathBuf),
     Recheck(PathBuf),
+    RecheckBody(crate::idle_prepare::inventory::BodyRecheck),
     Stop,
     #[cfg(test)]
     Pulse,
@@ -262,6 +268,7 @@ struct Runtime<'a, F, C, I> {
     last_progress: Duration,
     failed: HashSet<String>,
     marks: HashMap<String, String>,
+    review_after_walk: HashSet<String>,
     events_tx: Sender<DebouncedChange>,
     casing: ExistingPathCasingCache,
     sem: Arc<GlobalIoSemaphore>,
@@ -278,6 +285,11 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         events_tx: Sender<DebouncedChange>,
         control: (Arc<GlobalIoSemaphore>, Arc<AtomicBool>),
     ) -> Self {
+        let review_after_walk = if config.review_after_initial {
+            config.lists.iter().map(|p| p.place.root.clone()).collect()
+        } else {
+            HashSet::new()
+        };
         let db = db.into();
         let mut sink = guarded_sink(sink, control.1.clone());
         let watch = match factory.start(&config.watch.path, events_tx.clone()) {
@@ -319,6 +331,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             last_progress: Duration::ZERO,
             failed: HashSet::new(),
             marks: HashMap::new(),
+            review_after_walk,
             events_tx,
             casing: ExistingPathCasingCache::default(),
             sem: control.0,
@@ -409,6 +422,10 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                     self.failure(&plan.place, e);
                 }
             }
+            if self.review_after_walk.remove(&plan.place.root) {
+                self.sink
+                    .inventory_changed(crate::idle_prepare::inventory::Changes::Full);
+            }
         }
     }
     fn request(&mut self, path: &Path) {
@@ -497,6 +514,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 self.change(path, ChangeKind::Upsert, false, false);
                 self.casing = ExistingPathCasingCache::default();
             }
+            Command::RecheckBody(request) => self.recheck_body(request),
             Command::Stop if !matches!(self.phase, Phase::Stopped) => {
                 self.phase = Phase::Stopped;
                 self.cancel_work();
@@ -504,6 +522,66 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             }
             _ => {}
         }
+    }
+
+    fn recheck_body(&mut self, request: crate::idle_prepare::inventory::BodyRecheck) {
+        use crate::idle_prepare::inventory::RecheckOutcome;
+        if !matches!(self.phase, Phase::Running) || self.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let path = request.path().to_path_buf();
+        let key = root_key(&path);
+        let Some(plan) = self
+            .config
+            .lists
+            .iter()
+            .find(|p| {
+                contains(&p.place.root, &key)
+                    && !p.place.excluded_roots.iter().any(|e| contains(e, &key))
+            })
+            .map(|p| p.place.clone())
+        else {
+            return;
+        };
+        let Some(db) = self.db else { return };
+        match db.needs_body_recheck(&key) {
+            Ok(true) => {
+                self.casing = ExistingPathCasingCache::default();
+                // Re-read on the sole place writer. An observation provided by
+                // another thread could overwrite a more recent watcher update.
+                self.change(path, ChangeKind::Upsert, false, false);
+                self.casing = ExistingPathCasingCache::default();
+            }
+            Ok(false) => {
+                request.finish(RecheckOutcome::Checked);
+                return;
+            }
+            Err(error) => {
+                self.failure(&plan, error);
+                request.finish(RecheckOutcome::Failed);
+                return;
+            }
+        }
+        let outcome = if self.cancel.load(Ordering::SeqCst) {
+            RecheckOutcome::Cancelled
+        } else if self.failed.contains(&plan.root) {
+            RecheckOutcome::Failed
+        } else {
+            // A failed observation can leave an unknown row even without a
+            // SQLite error. Report it as failed rather than requesting it again.
+            match db.needs_body_recheck(&key) {
+                Ok(false) => RecheckOutcome::Checked,
+                Ok(true) => {
+                    crate::logger::log(format!("file_list: body recheck could not observe {key}"));
+                    RecheckOutcome::Failed
+                }
+                Err(error) => {
+                    self.failure(&plan, error);
+                    RecheckOutcome::Failed
+                }
+            }
+        };
+        request.finish(outcome);
     }
     /// Inspect OS watch loss only for explicit confirmation requests. Periodic
     /// health checks intentionally retain the released reconnect policy.
@@ -667,6 +745,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         }
     }
     fn change(&mut self, path: PathBuf, kind: ChangeKind, added: bool, from_watch: bool) {
+        use crate::idle_prepare::inventory::Changes;
         #[cfg(test)]
         crate::file_list_test_probe::before_change(&path);
         if self.config.lists.is_empty() {
@@ -691,6 +770,8 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
 
         if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
             self.sink.event(PlaceEvent::Overflow);
+            self.review_after_walk
+                .extend(self.config.lists.iter().map(|p| p.place.root.clone()));
             self.full();
             return;
         }
@@ -706,6 +787,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             return;
         }
         let mut event = None;
+        let mut inventory = Changes::default();
         for index in 0..self.config.lists.len() {
             let plan = self.config.lists[index].place.clone();
             let key = key.clone();
@@ -726,6 +808,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 &self.io,
                 &mut self.casing,
                 &cancel,
+                &mut inventory,
             ) {
                 Ok(ChangeResult::Walk { path: walk, .. }) if from_watch => {
                     for work in &mut self.work {
@@ -802,6 +885,9 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 kind,
                 from_watch,
             }));
+        }
+        if !inventory.is_empty() {
+            self.sink.inventory_changed(inventory);
         }
     }
     fn health(&mut self) {
@@ -909,7 +995,13 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         let WorkState::Walking(session) = &mut work.state else {
             unreachable!()
         };
-        let result = session.step(&self.io, sem, cancel);
+        let mut result = session.step(&self.io, sem, cancel);
+        if let Ok(Some(step)) = &mut result {
+            if !step.inventory_changes.is_empty() {
+                self.sink
+                    .inventory_changed(std::mem::take(&mut step.inventory_changes));
+            }
+        }
         let done = result.is_err() || session.is_finished();
         if matches!(work.kind, WorkKind::Full { .. }) {
             if let Ok(Some(step)) = &result {
@@ -1095,6 +1187,9 @@ impl<S: PlaceSink> PlaceSink for CancelSink<S> {
     }
     fn stopped(&mut self) {
         self.sink.stopped();
+    }
+    fn inventory_changed(&mut self, changes: crate::idle_prepare::inventory::Changes) {
+        self.sink.inventory_changed(changes);
     }
 }
 pub(crate) struct PlaceControl {
@@ -1362,6 +1457,7 @@ pub(crate) mod tests {
                 .collect(),
             common_excluded: vec![],
             startup: Startup::Check,
+            review_after_initial: false,
         }
     }
     fn drain<F: WatchFactory, C: Clock, I: WalkerIo>(r: &mut Runtime<'_, F, C, I>) {
@@ -1374,6 +1470,160 @@ pub(crate) mod tests {
             r.step(&sem, &stop);
         }
         panic!("walk did not finish");
+    }
+
+    #[test]
+    fn idle_prepare_committed_notifications_and_body_recheck() {
+        use crate::idle_prepare::inventory::{Changes, InventoryChanges, RecheckOutcome, Scope};
+        struct InventorySink {
+            db_path: PathBuf,
+            expected: Arc<Mutex<Option<(String, bool)>>>,
+            inbox: InventoryChanges,
+            events: Sink,
+        }
+        impl PlaceSink for InventorySink {
+            fn event(&mut self, event: PlaceEvent) {
+                self.events.event(event);
+            }
+            fn inventory_changed(&mut self, changes: Changes) {
+                if let Some((key, present)) = &*self.expected.lock().unwrap() {
+                    if matches!(&changes, Changes::Paths(paths) if paths.contains_key(key)) {
+                        let reader = FileListDb::open_at(&self.db_path).unwrap();
+                        assert_eq!(reader.contains_file(key).unwrap(), *present);
+                        if *present {
+                            assert!(!reader.needs_body_recheck(key).unwrap());
+                        }
+                    }
+                }
+                self.inbox.publish(changes);
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("fiction");
+        std::fs::create_dir(&root).unwrap();
+        let image = root.join("a.jpg");
+        let key = root_key(&image);
+        std::fs::write(&image, b"fictional image").unwrap();
+        let path = t.path().join("list.db");
+        let db = FileListDb::open_at(&path).unwrap();
+        let inbox = InventoryChanges::default();
+        let events = Sink::default();
+        let expected = Arc::new(Mutex::new(Some((key.clone(), true))));
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut r = Runtime::new(
+            &db,
+            config(&root, true),
+            InventorySink {
+                db_path: path,
+                expected: expected.clone(),
+                inbox: inbox.clone(),
+                events: events.clone(),
+            },
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        r.command(Command::Start(vec![]));
+        drain(&mut r);
+        assert!(
+            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+        );
+        // Identical watcher result still reaches the original sink, but not idle.
+        let original_events = events.0.lock().unwrap().len();
+        r.change(image.clone(), ChangeKind::Upsert, false, true);
+        assert_eq!(events.0.lock().unwrap().len(), original_events + 1);
+        assert!(inbox.take().0.is_empty());
+        r.command(Command::Full);
+        drain(&mut r);
+        assert!(inbox.take().0.is_empty());
+
+        let unknown = |db: &FileListDb| {
+            let mut f = db.directory_images(&root).unwrap().remove(0);
+            f.body_mtime_ms = None;
+            f.body_size = None;
+            db.upsert_file(&f).unwrap();
+        };
+        unknown(&db);
+        let reads_before = r.io.reads.borrow().len();
+        r.command(Command::RecheckBody(
+            inbox.begin_recheck(image.clone()).unwrap(),
+        ));
+        let (changes, completed) = inbox.take();
+        assert!(matches!(changes, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File)));
+        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        let known = db.directory_images(&root).unwrap().remove(0);
+        assert!(known.body_mtime_ms.is_some());
+        assert!(known.body_size.is_some());
+        assert_eq!(r.io.reads.borrow().len(), reads_before);
+
+        // Already known rows are not re-observed, even if the file subsequently
+        // changes. The ordinary watcher is responsible for that change.
+        std::fs::write(&image, b"new fictional image with different size").unwrap();
+        r.command(Command::RecheckBody(
+            inbox.begin_recheck(image.clone()).unwrap(),
+        ));
+        let (changes, completed) = inbox.take();
+        assert!(changes.is_empty());
+        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert_eq!(db.directory_images(&root).unwrap(), vec![known]);
+
+        // A full walk discovers the changed signature even without a watcher.
+        r.command(Command::Full);
+        drain(&mut r);
+        assert!(
+            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+        );
+
+        // Sidecar notices keep their original index routing, but the inventory
+        // consumer gets the changed image's committed key, including removal.
+        let side = root.join("a.jpg.txt");
+        std::fs::write(&side, b"fictional sidecar").unwrap();
+        r.change(side.clone(), ChangeKind::Upsert, true, true);
+        assert!(
+            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+        );
+        std::fs::remove_file(&side).unwrap();
+        r.change(side, ChangeKind::Remove, false, true);
+        assert!(
+            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+        );
+
+        // A normal watcher update interleaved before the pending recheck wins.
+        unknown(&db);
+        let request = inbox.begin_recheck(image.clone()).unwrap();
+        std::fs::write(&image, b"even newer fictional image").unwrap();
+        r.change(image.clone(), ChangeKind::Upsert, false, true);
+        let newer = db.directory_images(&root).unwrap();
+        assert!(newer[0].body_size.is_some());
+        r.command(Command::RecheckBody(request));
+        assert_eq!(db.directory_images(&root).unwrap(), newer);
+        assert_eq!(inbox.take().1.unwrap().outcome, RecheckOutcome::Checked);
+
+        // A migrated row whose image disappeared is removed and completes too.
+        unknown(&db);
+        *expected.lock().unwrap() = Some((key.clone(), false));
+        std::fs::remove_file(&image).unwrap();
+        r.command(Command::RecheckBody(
+            inbox.begin_recheck(image.clone()).unwrap(),
+        ));
+        let (changes, completed) = inbox.take();
+        assert!(matches!(changes, Changes::Paths(paths) if paths.contains_key(&key)));
+        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(!db.contains_file(&key).unwrap());
+
+        r.change(
+            PathBuf::from(OVERFLOW_MARKER_PATH),
+            ChangeKind::Upsert,
+            false,
+            true,
+        );
+        drain(&mut r);
+        assert_eq!(inbox.take().0, Changes::Full);
     }
 
     #[test]
@@ -1712,6 +1962,7 @@ pub(crate) mod tests {
                 .collect(),
             common_excluded: vec![],
             startup: Startup::Check,
+            review_after_initial: false,
         };
         let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
         let (tx, _) = crossbeam_channel::unbounded();
@@ -1790,6 +2041,7 @@ pub(crate) mod tests {
                 }],
                 common_excluded: vec![],
                 startup: Startup::Check,
+                review_after_initial: false,
             };
             let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
             let sink = Sink::default();
