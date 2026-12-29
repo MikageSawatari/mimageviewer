@@ -2230,7 +2230,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                         egui::RichText::new(
                             "1 行 1 件、「hh:mm:ss タイトル」または「mm:ss タイトル」形式で\n\
                              貼り付けると一括登録できます (動画コメント等のチャプター記法に対応)。\n\
-                             既存のブックマークと時刻が ±1 秒以内の行は重複として skip します。",
+                             同じ位置にブックマークがある行は、重複として飛ばします。",
                         )
                         .size(11.5)
                         .weak(),
@@ -2405,11 +2405,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
         // 状態ごと破棄して dialog を閉じる。再度開けば textarea も初期化される。
         *dialog = None;
     } else if register {
-        let entry_tuples: Vec<(f64, String)> =
-            entries.into_iter().map(|e| (e.pts_secs, e.title)).collect();
-        commands.push(NativeOverlayCommand::BulkAddBookmarks {
-            entries: entry_tuples,
-        });
+        commands.push(NativeOverlayCommand::BulkAddBookmarks { entries });
         *dialog = None;
     } else if cancel {
         *dialog = None;

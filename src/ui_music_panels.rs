@@ -1655,8 +1655,12 @@ impl App {
     }
 
     /// 一括ブックマーク登録 (中央モーダルの `BulkAddBookmarks { entries }` コマンドを翻訳)。
-    /// 動画と同じ重複判定 (±1s) で追加する。
-    fn bulk_add_music_bookmarks(&mut self, fs_idx: usize, entries: Vec<(f64, String)>) {
+    /// 時刻の表記精度を保って、動画と共通の DB の重複判定で追加する。
+    fn bulk_add_music_bookmarks(
+        &mut self,
+        fs_idx: usize,
+        entries: Vec<crate::video_bookmarks_parser::ParsedEntry>,
+    ) {
         let Some(path) = self.fs_music_source_for_idx(fs_idx) else {
             return;
         };
@@ -1664,10 +1668,6 @@ impl App {
             self.show_feedback_warning("登録できる行がありません".to_string());
             return;
         }
-        let refs: Vec<(f64, Option<&str>)> = entries
-            .iter()
-            .map(|(secs, title)| (*secs, Some(title.as_str())))
-            .collect();
         // DB エラー / DB 未オープンは黙って捨てずに通知する (Codex P3、動画と同流儀)。
         if self.video_bookmark_db.is_none() {
             self.show_feedback_warning("ブックマーク DB を開けませんでした".to_string());
@@ -1676,7 +1676,7 @@ impl App {
         let Some(db) = self.user_video_bookmark_db() else {
             return;
         };
-        let result = db.bulk_add_if_no_duplicate(&path, &refs, 1.0);
+        let result = db.bulk_add_if_no_duplicate(&path, &entries);
         match result {
             Ok(s) => {
                 self.reload_music_bookmarks(&path);
@@ -2272,34 +2272,38 @@ impl App {
 
         // ── 発行コマンドを music の実操作へ翻訳する ──
         for cmd in commands {
-            match cmd {
-                NativeOverlayCommand::Seek { target_secs } => {
-                    self.music_seek_to(fs_idx, target_secs)
-                }
-                NativeOverlayCommand::AddBookmarkAt { target_secs } => {
-                    self.add_music_bookmark_at(fs_idx, target_secs)
-                }
-                NativeOverlayCommand::AddBookmarkCurrent => {
-                    self.add_music_bookmark_at_current(fs_idx)
-                }
-                NativeOverlayCommand::DeleteBookmark { id } => {
-                    self.delete_music_bookmark(fs_idx, id)
-                }
-                NativeOverlayCommand::SetBookmarkTitle { id, title } => {
-                    self.rename_music_bookmark(fs_idx, id, &title)
-                }
-                NativeOverlayCommand::BulkAddBookmarks { entries } => {
-                    self.bulk_add_music_bookmarks(fs_idx, entries)
-                }
-                NativeOverlayCommand::ExportBookmarksToClipboard { seconds_only } => {
-                    self.export_music_bookmarks(fs_idx, ctx, seconds_only)
-                }
-                NativeOverlayCommand::ClearAllBookmarksForCurrent => {
-                    self.clear_all_music_bookmarks(fs_idx)
-                }
-                // ピン留めや動画専用コマンドは音声パネルでは発行されない。
-                _ => {}
+            self.handle_music_bookmark_command(ctx, fs_idx, cmd);
+        }
+    }
+
+    #[cfg(windows)]
+    fn handle_music_bookmark_command(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        cmd: NativeOverlayCommand,
+    ) {
+        match cmd {
+            NativeOverlayCommand::Seek { target_secs } => self.music_seek_to(fs_idx, target_secs),
+            NativeOverlayCommand::AddBookmarkAt { target_secs } => {
+                self.add_music_bookmark_at(fs_idx, target_secs)
             }
+            NativeOverlayCommand::AddBookmarkCurrent => self.add_music_bookmark_at_current(fs_idx),
+            NativeOverlayCommand::DeleteBookmark { id } => self.delete_music_bookmark(fs_idx, id),
+            NativeOverlayCommand::SetBookmarkTitle { id, title } => {
+                self.rename_music_bookmark(fs_idx, id, &title)
+            }
+            NativeOverlayCommand::BulkAddBookmarks { entries } => {
+                self.bulk_add_music_bookmarks(fs_idx, entries)
+            }
+            NativeOverlayCommand::ExportBookmarksToClipboard { seconds_only } => {
+                self.export_music_bookmarks(fs_idx, ctx, seconds_only)
+            }
+            NativeOverlayCommand::ClearAllBookmarksForCurrent => {
+                self.clear_all_music_bookmarks(fs_idx)
+            }
+            // ピン留めや動画専用コマンドは音声パネルでは発行されない。
+            _ => {}
         }
     }
 
@@ -4841,6 +4845,44 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn bulk_1413_music_overlay_command_duplicate_and_export_round_trip() {
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("bulk-1413.flac");
+        app.items = vec![GridItem::Audio(path.clone())];
+        app.fullscreen_idx = Some(0);
+        let ctx = egui::Context::default();
+        for case in crate::video_bookmarks::bulk_1413_cases::cases() {
+            let entries = case.prepare(app.video_bookmark_db.as_ref().unwrap(), &path);
+            let empty = entries.is_empty();
+            app.feedback_toasts_for_test.clear();
+            app.handle_music_bookmark_command(
+                &ctx,
+                0,
+                NativeOverlayCommand::BulkAddBookmarks { entries },
+            );
+            case.assert_bookmarks(app.video_bookmark_db.as_ref().unwrap(), &path);
+            let expected = if empty {
+                "登録できる行がありません".to_string()
+            } else {
+                format!(
+                    "一括登録: {} 件追加 / 重複 {} / エラー 0",
+                    case.added_count(),
+                    case.skipped
+                )
+            };
+            assert_eq!(
+                app.feedback_toasts_for_test
+                    .last()
+                    .map(|toast| toast.0.as_str()),
+                Some(expected.as_str()),
+                "{}",
+                case.name
+            );
+        }
+    }
+
     #[test]
     fn near_marker_1359_music_add_and_duplicate_feedback() {
         let mut app = crate::app::setup_app_for_test();
@@ -5125,7 +5167,10 @@ mod tests {
                         "add" => app.add_music_bookmark_at(0, 8.0),
                         "delete" => app.delete_music_bookmark(0, id),
                         "title" => app.rename_music_bookmark(0, id, "after"),
-                        "bulk" => app.bulk_add_music_bookmarks(0, vec![(8.0, "after".into())]),
+                        "bulk" => app.bulk_add_music_bookmarks(
+                            0,
+                            crate::video_bookmarks_parser::parse_chapter_text("0:08 after").0,
+                        ),
                         "clear" => app.clear_all_music_bookmarks(0),
                         _ => unreachable!(),
                     }

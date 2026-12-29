@@ -1408,8 +1408,12 @@ presenter の hard close 検出で音楽ビューへ復帰、`CloseFullscreen` /
 
 ### 7.5 ブックマーク（左パネル、動画機構を再利用 D5.1。5c-A で動画 UI を共有）
 
-§1.1359: 手動追加は `video_bookmarks::VideoBookmarkDb::add_unless_same_position` に集約し、
-`SAME_POSITION_SECS` (0.001 秒) 以内だけを重複として拒否する。一括登録の ±1 秒は維持する。
+§1.1359 / §1.1413: 手動追加と一括登録は `video_bookmarks.rs` の同じ位置
+(`SAME_POSITION_SECS` = 0.001 秒以内) の判定を共有する (K1)。
+一括登録では、登録前の一覧を `format_chapter_lines(…, true)` で書き出し、
+`parse_chapter_text` で解析した行と時刻・タイトル・表記精度が一致する行も重複として飛ばす。
+書き出しの照合対象はトランザクション内で追加前に一度だけ作る。
+同じ貼り付け内で追加した行とは同じ位置だけで比較する。
 前後移動の判断は `video_bookmarks::marker_target` に集約する (K1: 画面・入力間で統一)。
 `VideoPlayer::marker_landed_secs` は pending または中断されていない最後の seek 先を読むだけで、状態を追加しない。
 現在位置から 0.5 秒以内の着地点を使い、次は現在位置と着地点の大きい方から 0.001 秒超先、

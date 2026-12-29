@@ -13064,7 +13064,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,
-        entries: Vec<(f64, String)>,
+        entries: Vec<crate::video_bookmarks_parser::ParsedEntry>,
     ) {
         if self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -13084,34 +13084,25 @@ impl App {
         };
         // 動画長を超える時刻は登録しない (= 不正なリスト保護)。duration が 0 (未確定)
         // のときは range check を skip し、`finite_video_target_secs` の clamp に任せる。
-        let mut prepared: Vec<(f64, Option<String>)> = Vec::with_capacity(entries.len());
+        let mut prepared = Vec::with_capacity(entries.len());
         let mut skipped_out_of_range = 0usize;
-        for (pts_raw, title) in entries {
-            if duration > 0.0 && pts_raw > duration + 0.5 {
+        for mut entry in entries {
+            if duration > 0.0 && entry.pts_secs > duration + 0.5 {
                 skipped_out_of_range += 1;
                 continue;
             }
-            let pts = finite_video_target_secs(pts_raw, duration);
-            let title_opt = if title.trim().is_empty() {
-                None
-            } else {
-                Some(title)
-            };
-            prepared.push((pts, title_opt));
+            entry.pts_secs = finite_video_target_secs(entry.pts_secs, duration);
+            prepared.push(entry);
         }
         // 1 トランザクションで bulk INSERT。autocommit のオーバーヘッドを削減して
         // 大量貼り付け時に UI スレッドが長時間ブロックしないようにする (Codex P2 #2)。
-        let entries_ref: Vec<(f64, Option<&str>)> = prepared
-            .iter()
-            .map(|(pts, t)| (*pts, t.as_deref()))
-            .collect();
-        let result = if entries_ref.is_empty() {
+        let result = if prepared.is_empty() {
             Ok(crate::video_bookmarks::BulkAddSummary::default())
         } else {
             let Some(db) = self.user_video_bookmark_db() else {
                 return;
             };
-            db.bulk_add_if_no_duplicate(&path, &entries_ref, 1.0)
+            db.bulk_add_if_no_duplicate(&path, &prepared)
         };
         let (added, skipped_duplicates, errors) = match result {
             Ok(summary) => (summary.added, summary.skipped_duplicates, summary.errors),
@@ -20758,6 +20749,78 @@ mod configurable_video_seek_dispatch_tests {
         reset_seek_player(&mut app, idx);
         app.fullscreen_idx = Some(idx);
         (app, idx)
+    }
+
+    #[test]
+    fn bulk_1413_video_output_event_duplicate_and_export_round_trip() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        for case in crate::video_bookmarks::bulk_1413_cases::cases() {
+            let entries = case.prepare(app.video_bookmark_db.as_ref().unwrap(), &path);
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::BulkAddBookmarks { entries },
+            );
+            case.assert_bookmarks(app.video_bookmark_db.as_ref().unwrap(), &path);
+            let mut expected = format!("一括登録: {} 件追加", case.added_count());
+            if case.skipped > 0 {
+                expected.push_str(&format!(" / 重複 skip {} 件", case.skipped));
+            }
+            let toasts = probe.drain_toasts();
+            assert_eq!(toasts.len(), 1, "{}", case.name);
+            assert_eq!(toasts[0].0, expected, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn bulk_1413_video_output_event_range_clamp_and_counts() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => {
+                player.set_duration_for_test(20.0);
+                player.install_native_ui_probe_for_test()
+            }
+            _ => unreachable!(),
+        };
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        let (entries, errors) = crate::video_bookmarks_parser::parse_chapter_text(
+            "\n0:19.300\n0:20.500 end\n0:20.000 changed\n0:20.501 outside\n",
+        );
+        assert!(errors.is_empty());
+        app.handle_native_video_output_event(&ctx, idx, epoch, Ev::BulkAddBookmarks { entries });
+        assert_eq!(
+            app.video_bookmark_db
+                .as_ref()
+                .unwrap()
+                .list_marker_meta(&path),
+            vec![(19.3, None), (20.0, Some("end".into()))]
+        );
+        let toasts = probe.drain_toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(
+            toasts[0].0,
+            "一括登録: 2 件追加 / 重複 skip 1 件 / 範囲外 1 件"
+        );
     }
 
     #[test]

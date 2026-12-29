@@ -7602,9 +7602,9 @@ pub enum NativeOverlayCommand {
     },
     DeletePin,
     /// 一括ブックマーク登録 (YouTube コメント形式のチャプター列を一括追加)。
-    /// 重複は ±1s で skip、結果はトーストで通知。
+    /// 時刻の表記精度も DB の重複判定へ渡し、結果はトーストで通知。
     BulkAddBookmarks {
-        entries: Vec<(f64, String)>,
+        entries: Vec<crate::video_bookmarks_parser::ParsedEntry>,
     },
     /// 現在再生中の動画のブックマーク一覧をクリップボードへコピー。
     /// `seconds_only` が true なら整数秒に floor、false なら小数 3 桁 (= ms 精度) で出力。
