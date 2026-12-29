@@ -17,3 +17,5 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | `check_real.py` | 本物の重みでの、書き直したモデルと配布元との一致の確認 (CPU)。乱数の重みの確認だけでは間違いを見逃した |
 | `prepare_kit_data.py` / `kit_bench.py` / `kit-*.ps1` | 別の PC で測る一式。PyTorch もインストールも要らない。`kit-build.ps1` が組み立て、`kit-run-all.ps1` が順に測る |
 | `make_page.py` / `page_template.html` | 聴き比べページ |
+| `vocal_pitch.py` | 分けたボーカルの高さを曲全体で追う (§1.1412)。学習したモデルは使わない |
+| `instrument-downloads.csv` | 楽器の音の候補の一覧 (§1.1412、URL・大きさ・ハッシュ・許諾) |
