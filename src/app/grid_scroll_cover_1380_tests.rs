@@ -230,6 +230,9 @@ impl Fixture {
                 ctx.root_ui(|ui| {
                     let _ = app.render_grid(ui);
                 });
+                if App::details_column_context_menu_is_open(ctx) {
+                    assert!(ctx.any_popup_open(), "the actual header popup is drawn");
+                }
                 passes.push(
                     grid_scroll_render_witness(ctx, app.grid_scroll_context_id())
                         .expect("actual grid viewport"),
@@ -1432,7 +1435,10 @@ fn scroll_cover_1380_details_header_right_click_stops_coast_before_body_in_same_
                     "actual header context menu must open"
                 );
                 assert_frozen(frame, y);
-                assert_frozen(f.draw(vec![]), y);
+                let next = f.draw(vec![]);
+                assert_frozen(next, y);
+                assert!(App::details_column_context_menu_is_open(&f.ctx));
+                assert_ne!(frame.horizontal_id, next.horizontal_id);
             } else {
                 assert!(
                     frame.state.velocity().y.abs() > 1.0,
@@ -1793,24 +1799,44 @@ fn scroll_cover_1380_horizontal_held_drag_retires_at_cover() {
             f.mouse_press(p);
             f.mouse_move(p + delta);
             assert_eq!(f.ctx.dragged_id(), Some(own));
+            let stable = f.draw(vec![]);
             let x = f.horizontal_state().unclamped_offset().x;
             assert!(x > 1.0);
             if interrupted {
                 f.cover = Cover::Origin;
             }
-            f.mouse_move(p + delta * 2.0);
+            let frame = f.mouse_move(p + delta * 2.0);
             if interrupted {
                 assert_horizontal_frozen(&f, x);
-                assert_ne!(f.ctx.dragged_id(), Some(own));
+                close(frame.inner_rect.left(), stable.inner_rect.left());
+                let current = if bar {
+                    f.horizontal_id().with(0_usize)
+                } else {
+                    f.horizontal_id().with("area")
+                };
+                // egui may retain the old, disappeared drag owner. It must
+                // never deliver that drag to the replacement ScrollArea.
+                assert_ne!(current, own);
+                assert_ne!(f.ctx.dragged_id(), Some(current));
             }
             f.cover = Cover::None;
-            f.mouse_move(p + delta * 3.0);
+            let mut pos = p + delta * 3.0;
+            let frame = f.mouse_move(pos);
             if interrupted {
                 assert_horizontal_frozen(&f, x);
+                close(frame.inner_rect.left(), stable.inner_rect.left());
             } else {
                 assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
             }
-            f.mouse_release(p + delta * 3.0);
+            for _ in 0..2 {
+                pos += delta * 0.125;
+                let frame = f.mouse_move(pos);
+                if interrupted {
+                    assert_horizontal_frozen(&f, x);
+                    close(frame.inner_rect.left(), stable.inner_rect.left());
+                }
+            }
+            f.mouse_release(pos);
             if interrupted {
                 assert_horizontal_frozen(&f, x);
             }
@@ -1943,5 +1969,265 @@ fn scroll_cover_1380_horizontal_cover_keeps_header_resize_capture() {
                 > width
         );
         f.mouse_release(end);
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_track_press_on_cover_boundary_stays_frozen() {
+    for cover_frames in [1, 3] {
+        for short_click in [false, true] {
+            for covered in [false, true] {
+                let mut f = Fixture::new_horizontal();
+                let initial = f.draw(vec![]);
+                let x = f.horizontal_state().unclamped_offset().x;
+                let bar = f.horizontal_bar();
+                let handle = f.horizontal_handle.unwrap();
+                let p = egui::pos2((handle.right() + bar.right()) * 0.5, bar.center().y);
+                assert!(bar.contains(p) && p.x > handle.right() + 8.0);
+                let owner = f.horizontal_id().with(0_usize);
+
+                if covered {
+                    f.cover = Cover::Origin;
+                }
+                let mut events = vec![egui::Event::PointerMoved(p), button(p, true)];
+                if short_click {
+                    events.push(button(p, false));
+                }
+                let pressed = f.draw(events);
+                assert!(f.ctx.pointer_button_targets().iter().any(
+                    |(_, button, pressed, target, allowed)| *button == egui::PointerButton::Primary
+                        && *pressed
+                        && *target == Some(owner)
+                        && *allowed
+                ));
+                if covered {
+                    assert_horizontal_frozen(&f, x);
+                    close(pressed.inner_rect.left(), initial.inner_rect.left());
+                } else {
+                    assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+                }
+
+                let mut pos = p;
+                for _ in 1..cover_frames {
+                    let frame = if short_click {
+                        f.draw(vec![])
+                    } else {
+                        pos.x -= 12.0;
+                        f.mouse_move(pos)
+                    };
+                    if covered {
+                        assert_horizontal_frozen(&f, x);
+                        close(frame.inner_rect.left(), initial.inner_rect.left());
+                    }
+                }
+                f.cover = Cover::None;
+                for _ in 0..3 {
+                    let frame = if short_click {
+                        f.draw(vec![])
+                    } else {
+                        // Let the original press cross the uncover boundary,
+                        // including movement beyond egui's click tolerance.
+                        pos.x -= 12.0;
+                        f.mouse_move(pos)
+                    };
+                    if covered {
+                        assert_horizontal_frozen(&f, x);
+                        close(frame.inner_rect.left(), initial.inner_rect.left());
+                    } else {
+                        assert!(frame.inner_rect.left() < initial.inner_rect.left() - 1.0);
+                    }
+                }
+                if !short_click {
+                    f.mouse_release(pos);
+                }
+                for _ in 0..3 {
+                    let frame = f.draw(vec![]);
+                    if covered {
+                        assert_horizontal_frozen(&f, x);
+                        close(frame.inner_rect.left(), initial.inner_rect.left());
+                    }
+                }
+
+                // A new press after uncovering must still act on the bar.
+                let fresh = f.horizontal_handle.unwrap().center();
+                let before = f.horizontal_state().unclamped_offset().x;
+                let delta = egui::vec2(if covered { 40.0 } else { -40.0 }, 0.0);
+                f.mouse_press(fresh);
+                f.mouse_move(fresh + delta);
+                assert!((f.horizontal_state().unclamped_offset().x - before).abs() > 1.0);
+                f.mouse_release(fresh + delta);
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_track_release_after_one_frame_cover_stays_frozen() {
+    for covered in [false, true] {
+        let mut f = Fixture::new_horizontal();
+        let initial = f.draw(vec![]);
+        let x = f.horizontal_state().unclamped_offset().x;
+        let bar = f.horizontal_bar();
+        let handle = f.horizontal_handle.unwrap();
+        let p = egui::pos2((handle.right() + bar.right()) * 0.5, bar.center().y);
+        assert!(p.x > handle.right() + 8.0);
+        if covered {
+            f.cover = Cover::Origin;
+        }
+        f.mouse_press(p);
+        if covered {
+            assert_horizontal_frozen(&f, x);
+        } else {
+            assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+        }
+        // No intervening move: the old press is still a click candidate.
+        f.cover = Cover::None;
+        let released = f.mouse_release(p);
+        if covered {
+            assert_horizontal_frozen(&f, x);
+            close(released.inner_rect.left(), initial.inner_rect.left());
+        }
+        for _ in 0..3 {
+            let frame = f.draw(vec![]);
+            if covered {
+                assert_horizontal_frozen(&f, x);
+                close(frame.inner_rect.left(), initial.inner_rect.left());
+            } else {
+                assert!(frame.inner_rect.left() < initial.inner_rect.left() - 1.0);
+            }
+        }
+        if covered {
+            f.mouse_press(p);
+            assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+            f.mouse_release(p);
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_width_shrink_clamps_like_uncovered() {
+    for fit in [false, true] {
+        let mut control = Vec::new();
+        for covered in [false, true] {
+            let mut f = Fixture::with_settings(true, |settings| {
+                settings.details_name_width_auto = false;
+                settings.details_name_width = 800.0;
+                settings.details_show_preview = true;
+                settings.details_column_widths = vec![DetailsColumnWidth {
+                    column: DetailsColumnId::Preview,
+                    width: 96.0,
+                }];
+                settings.details_show_rating = false;
+                settings.details_show_rated_at = false;
+                settings.details_show_applied_at = false;
+                settings.details_show_tags = false;
+                settings.details_show_kind = false;
+                settings.details_show_page_count = false;
+                settings.details_show_place = false;
+                settings.details_show_size = false;
+                settings.details_show_modified = false;
+                settings.details_show_created = false;
+                settings.details_show_state = false;
+                settings.details_show_image_dimensions = false;
+                settings.details_show_video_duration = false;
+                settings.details_show_video_dimensions = false;
+                settings.details_show_video_codec = false;
+            });
+            let unscrolled_left = f.draw(vec![]).inner_rect.left();
+            let bar = f.horizontal_bar();
+            let p = egui::pos2(bar.right() - 8.0, bar.center().y);
+            assert!(p.x > f.horizontal_handle.unwrap().right());
+            f.draw(vec![
+                egui::Event::PointerMoved(p),
+                button(p, true),
+                button(p, false),
+            ]);
+            f.draw(vec![]);
+            let x = f.horizontal_state().unclamped_offset().x;
+            assert!(x > 100.0, "actual bar must reach the right edge");
+            if covered {
+                f.cover = Cover::Origin;
+            }
+            f.draw(vec![]);
+            assert_horizontal_frozen(&f, x);
+            f.app.settings.details_name_width = if fit { 200.0 } else { 720.0 };
+            let mut trace = Vec::new();
+            for _ in 0..4 {
+                let frame = f.draw(vec![]);
+                let state = f.horizontal_state();
+                close(state.unclamped_offset().x, state.clamped_offset().x);
+                assert_eq!(state.velocity().x, 0.0);
+                trace.push((state.clamped_offset().x, frame.inner_rect.left()));
+            }
+            let (clamped, drawn_left) = *trace.last().unwrap();
+            assert!(clamped < x - 1.0);
+            if fit {
+                close(clamped, 0.0);
+                close(drawn_left, unscrolled_left);
+            } else {
+                assert!(clamped > 1.0 && f.horizontal_handle.is_some());
+            }
+            if covered {
+                assert_eq!(trace.len(), control.len());
+                for ((x, left), (control_x, control_left)) in
+                    trace.into_iter().zip(control.iter().copied())
+                {
+                    close(x, control_x);
+                    close(left, control_left);
+                }
+            } else {
+                control = trace;
+            }
+            f.cover = Cover::None;
+            for _ in 0..3 {
+                let frame = f.draw(vec![]);
+                assert_horizontal_frozen(&f, clamped);
+                close(frame.inner_rect.left(), drawn_left);
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_cover_epochs_remove_old_scroll_states() {
+    let mut f = Fixture::new_horizontal();
+    let p = f.horizontal_handle.unwrap().center();
+    f.mouse_press(p);
+    f.mouse_move(p + egui::vec2(40.0, 0.0));
+    f.mouse_release(p + egui::vec2(40.0, 0.0));
+    let x = f.horizontal_state().unclamped_offset().x;
+    assert!(x > 1.0);
+    let mut current = f.horizontal_id();
+    let mut retired = Vec::new();
+    for cover in [
+        Cover::Origin,
+        Cover::None,
+        Cover::Origin,
+        Cover::None,
+        Cover::Origin,
+        Cover::None,
+    ] {
+        f.cover = cover;
+        f.draw(vec![]);
+        let next = f.horizontal_id();
+        retired.push(current);
+        assert!(!retired.contains(&next));
+        for id in &retired {
+            assert!(egui::scroll_area::State::load(&f.ctx, *id).is_none());
+        }
+        assert_horizontal_frozen(&f, x);
+        f.discard_once = true;
+        let passes = f.draw_passes(vec![], None);
+        f.discard_once = false;
+        assert_eq!(passes.len(), 2);
+        for pass in passes {
+            assert_eq!(
+                pass.horizontal_id,
+                Some(next),
+                "unchanged cover keeps its identity"
+            );
+        }
+        assert_horizontal_frozen(&f, x);
+        current = next;
     }
 }

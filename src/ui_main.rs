@@ -23065,13 +23065,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
     const DETAILS_HEADER_H: f32 = 26.0;
     const DETAILS_ROW_H: f32 = 28.0;
 
-    /// A cover freezes vertical input from every device so native motion cannot leak through.
-    /// Change the session at both cover boundaries to retire held presses until a fresh press.
-    fn grid_native_scroll_input(
-        &self,
-        ctx: &egui::Context,
-        mut resolved: crate::app::ResolvedGridScroll,
-    ) -> egui::scroll_area::ExternalVerticalScroll {
+    /// Change the epoch at both cover boundaries to retire held presses until a fresh press.
+    fn grid_scroll_cover_epoch(&self, ctx: &egui::Context) -> (bool, u64) {
         let covered = self.grid_scroll_covered(ctx);
         let key = egui::Id::unique((
             "grid_native_scroll_cover_1380",
@@ -23089,6 +23084,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             data.insert_temp(key, state);
             state.epoch
         });
+        (covered, epoch)
+    }
+
+    /// A cover freezes vertical input from every device so native motion cannot leak through.
+    fn grid_native_scroll_input(
+        &self,
+        ctx: &egui::Context,
+        mut resolved: crate::app::ResolvedGridScroll,
+    ) -> egui::scroll_area::ExternalVerticalScroll {
+        let (covered, epoch) = self.grid_scroll_cover_epoch(ctx);
         if covered {
             resolved.position =
                 egui::scroll_area::ExternalScrollPosition::AppGesture(self.grid_scroll.offset());
@@ -23175,29 +23180,31 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let mut primary_click_hit_cell = false;
         let previous_scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = details_scroll_style;
-        let covered = self.grid_scroll_covered(ctx);
-        let horizontal_salt = "details_list_horizontal";
-        let horizontal_id = ui.make_persistent_id(egui::IdSalt::new(horizontal_salt));
+        let (covered, epoch) = self.grid_scroll_cover_epoch(ctx);
         if covered {
             let kinetic = &mut ui.spacing_mut().scroll.kinetic;
             kinetic.decay_time = 0.0;
             kinetic.rubber_band = false;
-            if [horizontal_id.with("area"), horizontal_id.with(0_usize)]
-                .into_iter()
-                .any(|own| {
-                    ctx.dragged_id() == Some(own)
-                        || ctx
-                            .read_response(own)
-                            .is_some_and(|response| response.is_pointer_button_down_on())
-                })
-            {
-                // Native egui can retain a click candidate until movement exceeds
-                // its click tolerance. Retire just the horizontal drag capture.
-                ctx.stop_dragging();
-            }
         }
         let configured_horizontal_scroll_area =
             configured_details_horizontal_scroll_area(horizontal_policy, covered);
+        let horizontal_salt = ("details_list_horizontal", epoch);
+        let horizontal_id = ui.make_persistent_id(egui::IdSalt::new(horizontal_salt));
+        // Retire the native bar/background identities while preserving the scroll geometry.
+        // The child Ui's scope is independent of the ScrollArea salt.
+        let previous_id_key =
+            ui.make_persistent_id(("details_list_previous_horizontal_id", ctx.viewport_id()));
+        let previous_id = ctx.data_mut(|data| {
+            let previous = data.get_temp::<egui::Id>(previous_id_key);
+            data.insert_temp(previous_id_key, horizontal_id);
+            previous
+        });
+        if let Some(previous_id) = previous_id.filter(|&id| id != horizontal_id) {
+            if let Some(state) = egui::scroll_area::State::load(ctx, previous_id) {
+                state.store(ctx, horizontal_id);
+            }
+            ctx.data_mut(|data| data.remove::<egui::scroll_area::State>(previous_id));
+        }
         let horizontal_output = configured_horizontal_scroll_area
             .id_salt(horizontal_salt)
             .show(ui, |ui| {
