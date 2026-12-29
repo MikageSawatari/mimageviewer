@@ -33335,8 +33335,8 @@ impl App {
                             self.maybe_open_native_video_secondary_long_press_menu(ctx, fs_idx);
                         }
                         let menu = self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame));
-                        context_folder_jump = menu.folder_jump;
-                        if context_folder_jump.is_some() {
+                        if let Some(request) = menu.folder_jump {
+                            context_folder_jump = Some(request);
                             self.discard_fs_script_request(&mut script_frame, "フォルダに移動するため実行できませんでした");
                         }
                         if menu.close {
