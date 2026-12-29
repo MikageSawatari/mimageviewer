@@ -1542,7 +1542,7 @@ fn timeline_range_1297_open_strip_text_normalize_and_music_vst_owner() {
                 }
                 crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
                     if block == "text" {
-                        ctx.memory_mut(|m| m.request_focus(egui::Id::new("range-owner-text")));
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("range-owner-text")));
                         assert!(ctx.egui_wants_keyboard_input());
                     }
                     let allowed = app.assigned_egui_video_owner_allowed(ctx, 1, action, false);

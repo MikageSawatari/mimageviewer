@@ -56056,14 +56056,6 @@ impl App {
         self.purge_video_resume_positions_for_rename_scope(removed, true, false, None);
     }
 
-    fn purge_video_resume_positions_for_rename_destination(
-        &mut self,
-        removed: &[PathBuf],
-        include_shared: bool,
-    ) {
-        self.purge_video_resume_positions_for_rename_scope(removed, include_shared, true, None);
-    }
-
     fn purge_video_resume_positions_for_rename_scope(
         &mut self,
         removed: &[PathBuf],
@@ -56185,6 +56177,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     fn purge_shared_metadata_for_rename_destination(
         &mut self,
         removed: &[PathBuf],
