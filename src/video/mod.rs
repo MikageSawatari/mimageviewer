@@ -8224,6 +8224,15 @@ impl NativePresentCompletion {
                     0,
                     &[
                         ("pts", serde_json::Value::from(pts)),
+                        ("clock_now", serde_json::Value::from(now_for_drift)),
+                        (
+                            "audio_audible_pts",
+                            serde_json::json!(source.audio_diagnostics.load_audio_audible_pts()),
+                        ),
+                        (
+                            "playing",
+                            serde_json::Value::from(source.clock.is_playing()),
+                        ),
                         (
                             "source_epoch",
                             serde_json::Value::from(source.source_epoch as i64),
@@ -13080,6 +13089,12 @@ impl VideoPlayer {
         ));
         let displayed_frame_seq = Arc::new(AtomicU64::new(0));
         let last_displayed_pts_bits = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
+        if crate::perf::is_enabled() {
+            engine
+                .lock()
+                .unwrap()
+                .attach_playing_perf_diagnostics(&audio_diagnostics, &last_displayed_pts_bits);
+        }
         let frame_step_active = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let duration_secs_bits = Arc::new(AtomicU64::new(0.0_f64.to_bits()));
@@ -14177,12 +14192,48 @@ impl VideoPlayer {
         }
     }
 
+    fn play_requested_perf_fields(&self) -> [(&'static str, serde_json::Value); 8] {
+        use serde_json::Value;
+        [
+            ("seek_serial", Value::from(self.clock.current_seek_serial())),
+            ("engine_state", Value::from(self.engine_state_name())),
+            ("clock_now", Value::from(self.clock.now_secs())),
+            (
+                "last_displayed_pts",
+                serde_json::json!(self.last_displayed_pts_secs()),
+            ),
+            (
+                "frame_step_active",
+                Value::from(self.is_frame_step_active()),
+            ),
+            ("is_seeking", Value::from(self.clock.is_seeking())),
+            (
+                "audio_audible_pts",
+                serde_json::json!(self.audio_diagnostics.load_audio_audible_pts()),
+            ),
+            ("video_rx_len", Value::from(self.decode.video_rx.len())),
+        ]
+    }
+
+    fn emit_play_requested_perf(&self) {
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                "video",
+                "play_requested",
+                None,
+                0,
+                &self.play_requested_perf_fields(),
+            );
+        }
+    }
+
     pub fn toggle_play(&self) {
         #[cfg(windows)]
         if self.pause_dsp_acquisition_for_user() {
             return;
         }
         if self.is_at_eof() || !self.intent_playing() {
+            self.emit_play_requested_perf();
             self.register_playback_start(PlaybackStartOrigin::UserPlay);
         } else {
             self.engine.lock().unwrap().discard_playback_start();
@@ -14344,6 +14395,9 @@ impl VideoPlayer {
         // `intent_playing()` を見れば「現状再生したいか」が分かるので、UI の意図と
         // engine の意図がずれているとき正しく dispatch する。
         let prev_intent = self.intent_playing();
+        if crate::perf::is_enabled() && p && (!prev_intent || self.is_at_eof()) {
+            self.emit_play_requested_perf();
+        }
         crate::logger::log(format!(
             "[video-debug] set_playing({p}) called: prev_intent={prev_intent} is_playing={} engine_state={} seek_serial={} video_rx_len={} audio_rx_len={}",
             self.clock.is_playing(),
@@ -19063,6 +19117,20 @@ mod tests {
         );
         assert_eq!(player.current_seek_serial(), 0);
         assert!(player.is_at_eof());
+    }
+
+    #[test]
+    fn step_resume_play_requested_fields_include_paused_picture_and_audio_null() {
+        let player =
+            super::VideoPlayer::disconnected_for_test(std::path::PathBuf::from("step.mp4"), 10.0);
+        player.set_last_displayed_pts_for_test(9.75);
+        let fields: std::collections::HashMap<_, _> =
+            player.play_requested_perf_fields().into_iter().collect();
+        assert_eq!(fields["last_displayed_pts"], serde_json::json!(9.75));
+        assert_eq!(fields["frame_step_active"], serde_json::json!(false));
+        assert!(fields["audio_audible_pts"].is_null());
+        assert!(fields.contains_key("video_rx_len"));
+        assert!(fields.contains_key("engine_state"));
     }
 
     fn playback_start_test_player() -> super::VideoPlayer {
