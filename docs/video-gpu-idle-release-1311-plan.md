@@ -1,6 +1,6 @@
 # 動画を閉じた後に GPU メモリを返す (§1.1311)
 
-ステータス: **設計 (Astra のレビュー 2 回を反映 / 未実装)**。版の目標は v6.11。
+ステータス: **実装済み / 実機未確認**。版の目標は v6.11。
 関連: [next-release-backlog.md](next-release-backlog.md) §1.1311 / [ai-idle-release-1308-plan.md](ai-idle-release-1308-plan.md) §8 (受け口はここで決めてある) /
 [video-architecture.md](video-architecture.md) 「ライフサイクル管理」
 

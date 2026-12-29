@@ -198,6 +198,7 @@ Remote の AI 結果は `TrtRouteGeneration` (revision と pool の番号) を�
 
 - `AiRuntimeInitOwner::start` (製品の初期化の入口) は何度も呼ばれる。初期化の開始を受理した 1 回だけ、
   `ai-idle-release` を 1 本起こす。条件変数で眠り、期限か利用の終わりで起きる。sleep の繰り返しは作らない。
+  §1.1311 で判定と thread の実装を `src/idle_release.rs` へ移し、AI は解放処理の戻り値を常に `false` として同じ動きを保つ。
 - 持つのは tracker と `Weak<AiRuntimeInitOwner>` だけ。外すときに owner から runtime と worker の持ち主を得る。
   眠っている間は強い参照を持たない。owner の `Drop` が thread を起こして終わらせる。UI は join しない。
 - TensorRT の worker プロセスの中の runtime では動かさない (親がプロセスごと終わらせる)。
@@ -214,7 +215,11 @@ Remote の AI 結果は `TrtRouteGeneration` (revision と pool の番号) を�
 空き時間の用意も同じ `AiUseTracker` に乗る。用意の作業は §3.3 と同じく
 `AiJobHold` を 1 つ持ち、終わったときに `request_early_release()` を呼べば、専用の後始末は要らない。Sana の 60 秒の持ち主をここへまとめるかは、§1.1268 で決める。
 
-- §1.1311 (動画の面の解放): 載せられる。`AiUseTracker` の印・5 分・前倒しの判断は AI の型に依存しないので、動画は**別の 1 個**を持ち (AI と時刻を共有すると互いに解放を遅らせる)、`run` が直接呼んでいる `AiRuntimeInitOwner::release_idle_resources` を差し替えられる形にして `GpuVideoDevice::release_idle_pools` を呼ぶ。今回はどちらも実装しない。
+- §1.1311 (動画の面の解放): `src/idle_release.rs` に `UseTracker` / `UseLease` / `JobHold` と判定・thread を共通化した。
+  AI の名前は別名として残し、動画は **別の 1 個** の `UseTracker` を持つ。共有デバイスで作る `HwDevice` が `UseLease` を持ち、
+  `run` の解放処理として `GpuVideoDevice::release_unused(Idle5Min)` を呼ぶ。使用中の面が残った場合は 5 分後に再度外す。
+  動画のトレイ格納時は独立した thread で `release_unused(Tray)` を呼び、`request_early_release()` は使わない。
+  詳細は [§1.1311 の設計](video-gpu-idle-release-1311-plan.md)。
 
 ## 9. テスト (実 GPU を使わない)
 

@@ -102,8 +102,8 @@ use self::surface_policy::{
 /// 周回のたびに追い出して毎 frame OpenSharedResource1 するため、上限を pool に揃える。
 /// 新 decoder の spawn → SwitchSource → render thread の clear の間に旧 cache が
 /// pool から退去した割り当てを保持すると、保持の上限は 4K BGRA で最大 約 256 MiB/core
-/// 増える。トレイ格納時の `GpuVideoDevice::release_idle_pools` も pool の未使用 slot だけを
-/// 退去し、この cache は消さないので、非表示中も最大で容量分の参照が残る。
+/// 増える。トレイ格納時の `GpuVideoDevice::release_unused` も pool の未使用 slot だけを
+/// 退去して Flush する。この cache は消さないので、非表示中も最大で容量分の参照が残る。
 /// これらの有限の増加は設計担当が許容している (§1.1075 独立レビュー)。
 /// 動画切替 (SwitchSource) ごとに clear して旧動画分のキャッシュを残さない。
 const SHARED_TEXTURE_CACHE_CAPACITY: usize = OUTPUT_RING_SIZE;
@@ -10628,6 +10628,8 @@ impl NativeRenderCore {
         let cleared = self.shared_texture_cache.len();
         self.shared_texture_cache.clear();
         if cleared > 0 {
+            // Audio mode may switch sources without another Present.
+            unsafe { self.d3d_context.Flush() };
             crate::logger::log(format!(
                 "[native-presenter] shared_texture_cache cleared on source switch (entries={cleared})"
             ));
