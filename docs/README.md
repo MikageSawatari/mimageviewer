@@ -41,6 +41,7 @@
 | [test-build-memory-plan.md](test-build-memory-plan.md) | 全体テストのビルドのメモリ対策 (§1.908 統合テストを `tests/integration.rs` の 1 crate に、§1.910 test-full の同時数上限 8、§1.909 は採らない)。計測の方法と結果、`--test <name>` から `--test integration <name>::` への読み替え |
 | [development-build-and-test-native.md](development-build-and-test-native.md) | Windows ネイティブ挙動の実機確認用バイナリと、検証起動時の設定データ保護 |
 | [git-workflow.md](git-workflow.md) | 整形・コミット・共有作業ツリー・worktree 撤去の運用 |
+| [forum-reply-policy.md](forum-reply-policy.md) | 利用者報告の調査・返信。5ch の直接取得を禁止する原則と、利用者が新着を確認して明示依頼する特定の Codex 会話だけの例外 |
 | [v5-integration.md](v5-integration.md) | v5 系の統合順、merge 衝突の解消、統合後の検証と引き渡しの記録。master は v4 系に維持 |
 | [public-wording-policies.md](public-wording-policies.md) | 公開文書の表記ポリシー (外部ダウンローダ・モザイク関連) と、コード修正時のドキュメント同時更新 |
 | [tag-storage-and-xmp.md](tag-storage-and-xmp.md) | タグ / レーティングの保存先、ファイルへ XMP を書く経路と ExifTool 検証 |
