@@ -1,6 +1,6 @@
 """Builds the listening page for the vocal played by an instrument (backlog 1.1412). CPU only.
 
-The instruments are computed here, so nothing has to be fetched: a small organ and a music box.
+Flute, violin, organ and harp are the CC0 recordings of sampled_instruments.py; the music box is computed here.
     python make_notes_page.py --songs user-1 user-2
 """
 import argparse
@@ -13,6 +13,7 @@ import numpy as np
 from torchaudio.functional import resample
 
 import common
+import sampled_instruments
 import vocal_notes_data as data
 import vocal_pitch
 import vocal_to_notes as tidy
@@ -26,13 +27,6 @@ parser.add_argument("--setting", default="medium-bf16")
 args = parser.parse_args()
 RATE = 44100
 (args.out / "audio").mkdir(parents=True, exist_ok=True)
-
-
-def organ(f, seconds, rng):
-    t = np.arange(int((seconds + 0.12) * RATE)) / RATE
-    x = sum(a * np.sin(2 * np.pi * f * h * t + rng.uniform(0, 6.28))
-            for h, a in ((0.5, .25), (1, 1), (2, .5), (3, .22), (4, .16), (6, .05), (8, .04)) if f * h < 15000)
-    return x * np.minimum(1, t / 0.018) * np.clip((seconds + 0.1 - t) / 0.1, 0, 1) ** 1.5
 
 
 def music_box(f, seconds, rng):
@@ -49,7 +43,16 @@ def music_box(f, seconds, rng):
     return x * np.minimum(1, t / 0.001) * np.clip((length - t) / 0.25, 0, 1) * (440 / f) ** 0.25
 
 
-INSTRUMENTS = {"organ": ("オルガン", organ), "musicbox": ("オルゴール", music_box)}
+# name on the page, sound, lowest key it can play
+INSTRUMENTS = {**{k: (label, sampled_instruments.sound(k), min(r["low"] for r in sampled_instruments.recordings(k).values()))
+                  for k, label in (("flute", "フルート"), ("violin", "ヴァイオリン"), ("organ", "オルガン"), ("harp", "ハープ"))},
+               "musicbox": ("オルゴール", music_box, 0)}
+
+
+def reach(notes, low, up):
+    """Raises the line by whole octaves, and any note still below the instrument's lowest key by itself."""
+    key = notes[:, 2] + up
+    return np.column_stack((notes[:, :2], key + 12 * np.ceil(np.maximum(0, low - key) / 12), notes[:, 3]))
 
 
 def play(notes, sound, tune, count):
@@ -139,22 +142,26 @@ for song in args.songs:
             "tidy": ("しっかり整えた", lead, second)}
     tracks, peak = {}, float(max(mix.abs().max(), back.abs().max()))
     voice = loudness(mono.numpy())
-    for key, (_, sound) in INSTRUMENTS.items():
+    raised = {}
+    for key, (_, sound, low) in INSTRUMENTS.items():
+        up = raised[key] = 12 if np.mean(lead[:, 2] < low) > 0.05 else 0  # the same for every version
         for name, (_, notes, more) in sets.items():
-            x = play(notes, sound, tune, len(mono))
+            x = play(reach(notes, low, up), sound, tune, len(mono))
             scale = 0.8 * voice / loudness(x)
             tracks[f"{name}-{key}"] = x * scale
             if more is not None:
-                tracks[f"{name}-{key}-harmony"] = play(more, sound, tune, len(mono)) * scale
+                tracks[f"{name}-{key}-harmony"] = play(reach(more, low, up), sound, tune, len(mono)) * scale
     peak = max(peak, *(float(np.abs(x).max()) for x in tracks.values()))
     down = min(1.0, 0.98 / peak)
-    entry = {"label": label, "seconds": len(mono) / rate, "spots": spots, "tune": round(tune * 100),
+    entry = {"label": label, "seconds": len(mono) / rate, "spots": spots, "tune": round(tune * 100), "raised": raised,
              "counts": {k: [len(n), 0 if m is None else len(m), float(np.mean(n[:, 1] - n[:, 0] < 0.1))] for k, (_, n, m) in sets.items()},
              "files": {"mix": embed(mix.numpy() * down, f"{song}-mix"), "back": embed(back.numpy() * down, f"{song}-back"),
                        **{k: embed(x * down, f"{song}-{k}") for k, x in tracks.items()}}}
     songs.append(entry)
-    print(song, f"tuning {tune * 100:.0f} cents, {slides} slides, x{down:.2f}", {k: v for k, v in entry["counts"].items()}, spots)
+    print(song, f"tuning {tune * 100:.0f} cents, {slides} slides, x{down:.2f}", {k: v for k, v in entry["counts"].items()}, raised, spots)
 page = (Path(__file__).parent / "notes_page_template.html").read_text(encoding="utf-8")
-page = page.replace("/*SONGS*/[]", json.dumps(songs, ensure_ascii=False).replace("</", "<\\/"))
+buttons = "".join(f'<button data-inst="{k}">{v[0]}</button>' for k, v in INSTRUMENTS.items())
+assert page.count("<!--INSTRUMENTS-->") == 1
+page = page.replace("<!--INSTRUMENTS-->", buttons).replace("/*SONGS*/[]", json.dumps(songs, ensure_ascii=False).replace("</", "<\\/"))
 (args.out / "index.html").write_text(page, encoding="utf-8")
 print("wrote", args.out / "index.html")

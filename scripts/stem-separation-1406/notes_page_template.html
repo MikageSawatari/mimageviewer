@@ -14,7 +14,7 @@ button[aria-pressed=true]{background:var(--on);border-color:var(--on);color:var(
 input[type=range]{accent-color:var(--on);flex:1 1 260px}output{font-variant-numeric:tabular-nums}#play{min-width:96px}#state{min-height:1.6em}
 </style></head><body><main>
 <h1>ボーカルを楽器に置き換える聴き比べ</h1>
-<p class="sub">分けたボーカルを音符に直し、伴奏に重ねた試作です。楽器の音は計算で作った仮のものです。再生中に切り替えられます。</p>
+<p class="sub">分けたボーカルを音符に直し、伴奏に重ねた試作です。フルート・ヴァイオリン・オルガン・ハープは本物の録音 (VSCO 2 Community Edition、CC0)、オルゴールは計算で作った音です。再生中に切り替えられます。</p>
 <div class="card">
  <div class="row"><label class="name" for="song">曲</label><select id="song"></select></div>
  <div class="row"><button id="play" aria-pressed="false">再生</button><input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="再生位置"><output id="time"></output></div>
@@ -22,7 +22,7 @@ input[type=range]{accent-color:var(--on);flex:1 1 260px}output{font-variant-nume
 </div>
 <div class="card">
  <div class="row"><span class="name">聴く音</span><button data-view="mix">元の曲</button><button data-view="back">伴奏だけ</button><button data-view="raw">整えない</button><button data-view="light">軽く整えた</button><button data-view="tidy">しっかり整えた</button></div>
- <div class="row"><span class="name">楽器</span><button data-inst="organ">オルガン</button><button data-inst="musicbox">オルゴール</button></div>
+ <div class="row"><span class="name">楽器</span><!--INSTRUMENTS--></div>
  <div class="row"><span class="name">ハモリ</span><button id="harmony">ハモリも鳴らす</button><button id="solo">楽器だけを聴く</button></div>
  <div class="row"><label class="name" for="vol">楽器の音量</label><input id="vol" type="range" min="0" max="150" step="1"><output id="vout"></output></div>
  <p class="sub" id="about"></p>
@@ -32,7 +32,7 @@ input[type=range]{accent-color:var(--on);flex:1 1 260px}output{font-variant-nume
 </main>
 <script>window.PCM={};window.SONGS=/*SONGS*/[];</script>
 <script>
-const $=s=>document.querySelector(s),state={song:0,view:"tidy",last:"tidy",inst:"organ",harmony:true,solo:false,vol:1};
+const $=s=>document.querySelector(s),state={song:0,view:"tidy",last:"tidy",inst:"flute",harmony:true,solo:false,vol:1};
 const ABOUT={mix:"元の曲そのものです。",back:"元の曲から、分けたボーカルを引いた音です。",raw:"見つけた音符をそのまま鳴らします。ハモリも区別せずに入っています。",light:"細かい音も残します。しゃくりや早口の一部も音符になります。",tidy:"しゃくりは着いた先の音にまとめ、短い音や早口・語りは鳴らしません。強さもそろえます。"};
 let ctx,buffers={},nodes={},playing=false,offset=0,startedAt=0,token=0,seeking=false;
 const song=()=>SONGS[state.song],len=()=>song().seconds,noted=()=>!["mix","back"].includes(state.view);
@@ -56,7 +56,7 @@ function show(v){state.view=v;if(v!="mix")state.last=v;change()}
 function press(q,v){document.querySelectorAll(`[data-${q}]`).forEach(b=>b.setAttribute("aria-pressed",b.dataset[q]==v))}
 function paint(){const p=$("#play");p.textContent=playing?"一時停止":"再生";p.setAttribute("aria-pressed",playing);press("view",state.view);press("inst",state.inst);
  $("#harmony").setAttribute("aria-pressed",state.harmony);$("#harmony").disabled=state.view=="raw";$("#solo").setAttribute("aria-pressed",state.solo);$("#vol").value=state.vol*100;$("#vout").textContent=Math.round(state.vol*100)+"%";
- const c=song().counts[state.view];$("#about").textContent=ABOUT[state.view]+(c?` 音符 ${c[0]} 個${c[1]?`、ハモリ ${c[1]} 個`:""} (0.1 秒より短い音 ${Math.round(c[2]*100)}%)。`:"");if(ctx&&playing)apply()}
+ const c=song().counts[state.view];$("#about").textContent=ABOUT[state.view]+(c?` 音符 ${c[0]} 個${c[1]?`、ハモリ ${c[1]} 個`:""} (0.1 秒より短い音 ${Math.round(c[2]*100)}%)。${song().raised[state.inst]?"この曲では、楽器の音域に合わせて 1 オクターブ上げています。":""}`:"");if(ctx&&playing)apply()}
 function seek(t){const was=playing;token++;stop();offset=t;if(was)play()}
 function pick(){$("#seek").max=len();$("#spots").innerHTML='<p class="name">聴き比べどころ</p>';for(const [n,ts] of Object.entries(song().spots)){const r=document.createElement("div");r.className="row";const s=document.createElement("span");s.className="sub";s.textContent=ts.length?n:n+": 見つかりませんでした";r.append(s);
  for(const t of ts){const b=document.createElement("button");b.textContent=fmt(t);b.onclick=()=>{token++;stop();offset=t;play()};r.append(b)}$("#spots").append(r)}
