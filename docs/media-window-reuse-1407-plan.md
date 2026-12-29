@@ -1,6 +1,6 @@
 # 一覧から別の動画・音楽を開いた時、メディアの窓を作り直さず中身だけ差し替える (§1.1407)
 
-状態: 設計 (第 3 版)。未実装。版は v6.11 (利用者 2026-12-29)。設計: ClaudeCode Opus 5.6。
+状態: 設計 (第 3 版)。段 1 実装済み、実装のレビューと実機はこれから。版は v6.11 (利用者 2026-12-29)。設計: ClaudeCode Opus 5.6。
 独立設計レビュー (Codex GPT-6.3 Astra / high、2026-12-29): 1 回目は CHANGES REQUESTED。構造の修正であることには合意。2 回目も CHANGES REQUESTED (骨格は維持、残り 2 件)、3 回目に ACCEPT (第 3 版 `a96b070ff`)。「症状への当て物ではなく構造の修正」に、ClaudeCode (統括) と Astra の双方が合意。指摘と対応は §10。
 関係する文書: [detached-rework-plan.md](detached-rework-plan.md) §2 (憲法)、[video-architecture.md](video-architecture.md)「表示配置モード」、[behavior-principles.md](behavior-principles.md)。
 行番号は master `c4415505f` のもの。コードの読みだけに基づき、実機では確かめていない。
