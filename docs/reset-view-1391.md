@@ -36,3 +36,18 @@
 
 設計の簡素化: 新しい状態は足さない。「ドラッグ中は受けない」も考えたが、押したのに効かない場面が増えるので、
 ドラッグを終わらせる形にした。
+
+## 件数を固定した所と画像 (枝を合わせるときの直し方)
+
+操作を足した枝どうしは、件数を固定した所で必ずぶつかる。直しは「件数を数え直し、表に行を足す」だけなので、
+別のコミットに分けた。ぶつかったら、相手の側を採ってから次のとおりに直す。
+
+1. 数字は、両方の枝が足した数を足す。§1.1391 の分は、すべて +1 (操作 1 つ、画像と動画の両方に出る)。
+   - `src/assigned_route/input_assignment_1212.rs` の `count` (721 → 722)
+   - `src/assigned_route/input_assignment_a4.rs`・`src/ui_fullscreen/assigned_video_action_tests.rs`・
+     `src/app/assigned_video_action_tests.rs` の動画の操作の数 (93 → 94)
+   - `src/ui_fullscreen/assigned_image_action_tests.rs` の画像の操作の数 (193 → 194)
+2. 表の行は両方残す。§1.1391 の分は、`input_assignment_1212.rs` の `video_only` に `FsResetView`、
+   `docs/input-assignment-1212-a3-actions.md` と `docs/input-assignment-1212-a4-actions.md` に `FsResetView` の 1 行と、文中の件数。
+   行の過不足は `assigned_image_inventory_…`・`assigned_video_inventory_…` の試験が見つける。
+3. `tests/snapshots` の操作一覧の画像は、合わせた後に作り直す。違いが件数の数字とスクロールバーの位置だけかを目で確かめる。
