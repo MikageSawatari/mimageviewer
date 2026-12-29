@@ -8,10 +8,12 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 
 | ファイル | 役割 |
 | --- | --- |
-| `make_test_song.py` | 自作の 24 秒の試験音と、その正解のパート |
+| `make_test_song.py` | 自作の試験音 (24 秒、または `--seconds 180` で楽器を増やした 3 分) と、その正解のパート |
 | `run_upstream.py` | 配布元のコードのままの分離 (`--model kim` で Kim 版)。時間とメモリ |
 | `chunking.py` / `check_processing.py` | 重なりを減らした区切り方と、モデル以外の処理 (つなぎ目・ずれ・音量) の確認 (CPU) |
 | `portable_model.py` / `check_portable.py` | ONNX 向けに書き直したモデルと、配布元との一致の確認 (CPU) |
 | `kim_model.py` / `check_kim.py` | 比較用の Kim 版 (ボーカルだけ) と、重みが合うことの確認 (CPU)。参照したコードとライセンスは先頭に記載 |
 | `export_onnx.py` / `compare_onnx.py` | ONNX への書き出しと、ONNX Runtime での誤差・時間・メモリ |
+| `check_real.py` | 本物の重みでの、書き直したモデルと配布元との一致の確認 (CPU)。乱数の重みの確認だけでは間違いを見逃した |
+| `prepare_kit_data.py` / `kit_bench.py` / `kit-*.ps1` | 別の PC で測る一式。PyTorch もインストールも要らない。`kit-build.ps1` が組み立て、`kit-run-all.ps1` が順に測る |
 | `make_page.py` / `page_template.html` | 聴き比べページ |
