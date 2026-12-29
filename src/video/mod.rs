@@ -3538,11 +3538,14 @@ fn native_video_panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
 pub(crate) struct NativeOpenSnapshotForTest {
     pub user_rotation: crate::rotation_db::Rotation,
     pub display_mirror: bool,
+    pub initial_tile_overlay: bool,
 }
 
 #[cfg(all(test, windows))]
 pub(crate) struct VideoOpenSnapshotForTest {
     pub path: PathBuf,
+    pub resume: Option<crate::settings::VideoResumePosition>,
+    pub autoplay: bool,
     pub native_output: Option<NativeOpenSnapshotForTest>,
     /// Receiver for the output installed before open returns, including initial toasts.
     pub native_probe: Option<NativeUiProbeForTest>,
@@ -12924,10 +12927,13 @@ impl VideoPlayer {
                 };
                 opens.push(VideoOpenSnapshotForTest {
                     path: path.clone(),
+                    resume: resume_secs,
+                    autoplay,
                     native_output: native_output_config.as_ref().map(|config| {
                         NativeOpenSnapshotForTest {
                             user_rotation: config.user_rotation,
                             display_mirror: config.display_mirror,
+                            initial_tile_overlay: config.initial_tile_overlay,
                         }
                     }),
                     native_probe,

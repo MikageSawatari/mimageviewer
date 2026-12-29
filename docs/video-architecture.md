@@ -3612,9 +3612,13 @@ viewer session の表示先は `ViewerPresentation::{MainWindow, Fullscreen, Det
 detached が有効なときは画像・動画とも `DetachedWindow` を優先し、閉じた session は
 Enter / ダブルクリック等で次に開くまで再表示しない。
 `Settings.detached_viewer_open_images_in_window` が ON のときも、動画 / 音声の新規 open は
-`DetachedWindow` を既定にする。ただしメディアは静止画 always-new のように複数 window を増やさず、
-既存の detached メディア host を再利用して source を差し替える。動画 / 音声表示中の F12 は現在のメディアだけの
-一時的な migration で、この永続既定は変更しない。
+`DetachedWindow` を既定にする。メディアは静止画 always-new のように複数 window を増やさない。
+通常用途でメイン一覧に結び付いた閉じかけでないメディア窓は、同じ一覧から次の動画・音声を開くときに
+host と配置・F11 の状態を維持し、前のメディアを退役して一覧用の通常 open を行う (§1.1407 段 1)。
+画像を開くときは従来どおり再生を続ける窓へ退避し、その後に最初に開くメディアは窓を作り直す。外部表示用途の窓、スタック展開や一覧の読み直し、
+別フォルダへの移動後に独立した context となった窓は従来の窓の作り直し経路を通る。
+独立した context からメイン一覧への host の移譲は [段 2](media-window-reuse-1407-plan.md#6-段-2-今回は入れない) の対象。
+動画 / 音声表示中の F12 は現在のメディアだけの一時的な migration で、この永続既定は変更しない。
 
 | | Fullscreen | MainWindow | DetachedWindow |
 | --- | --- | --- | --- |

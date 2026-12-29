@@ -2349,8 +2349,12 @@ impl crate::app::App {
         // 判定する。別 media/still のときだけ現 active context を先に park する。
         // (review-v2.3.0 追補4: stack flat grid open)
         #[cfg(windows)]
-        if let std::ops::ControlFlow::Break(admission) =
-            self.prepare_detached_context_for_grid_open_with_admission(ctx, agg_idx)
+        if let std::ops::ControlFlow::Break(admission) = self
+            .prepare_detached_context_for_grid_open_with_admission(
+                ctx,
+                agg_idx,
+                crate::app::GridOpenListChange::Replace,
+            )
         {
             return crate::app::ActionRouteResult::new(true, admission);
         }
