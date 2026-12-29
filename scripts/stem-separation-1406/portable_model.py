@@ -2,7 +2,8 @@
 
 Differences from the published code, all outside or neutral to the maths:
   * STFT, iSTFT, resampling and the mel filter are not in the network. Inputs are the normalized log-mel
-    [1, 800, 128] and the mixture spectrogram as real numbers [1, 4, 801, 1025]; the output is the masks
+    [1, 800, 128] and the mixture spectrogram as real numbers [1, 4 = (channel, real/imag), 801, 1025] (note the
+    order: it differs from that of the output); the output is the masks
     [1, 16, 801, 1025] = (real/imag, stem, channel).
   * Rotary embeddings use real cos/sin tables instead of complex numbers.
   * RMSNorm is spelled out. In half precision the published eps (1e-24) is 0 and squares overflow above 256,
@@ -182,7 +183,7 @@ def network_inputs(chunk):
     mono = enc.resample(chunk.mean(1), sep.SAMPLE_RATE, enc.SAMPLE_RATE)
     window = torch.hann_window(sep.N_FFT, device=chunk.device)
     z = torch.stft(chunk.flatten(0, 1), sep.N_FFT, sep.HOP_LENGTH, window=window, return_complex=True).transpose(1, 2)
-    return enc.log_mel_spectrogram(mono), torch.view_as_real(z).movedim(-1, 0).flatten(0, 1).unsqueeze(0), z
+    return enc.log_mel_spectrogram(mono), torch.view_as_real(z).movedim(-1, 1).flatten(0, 1).unsqueeze(0), z
 
 
 def apply_masks(masks, z, samples, stems=4):

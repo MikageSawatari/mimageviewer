@@ -88,8 +88,8 @@ class Kim(nn.Module):
         return self
 
     def forward(self, spectrum):
-        """Maps [1, 4 = (real/imag, channel), frames, freqs] to masks of the same shape."""
-        x = spectrum.unflatten(1, (2, 2)).permute(0, 3, 4, 2, 1)[:, :, self.read].flatten(2)
+        """Maps [1, 4 = (channel, real/imag), frames, freqs] to masks [1, 4 = (real/imag, channel), frames, freqs]."""
+        x = spectrum.unflatten(1, (2, 2)).permute(0, 3, 4, 1, 2)[:, :, self.read].flatten(2)
         x = torch.stack([f(part) for f, part in zip(self.split, x.split(self.sizes, -1))], 2)
         for time, band in zip(self.time, self.band):
             x = time(x.transpose(1, 2).flatten(0, 1), self.tables[self.frames], self.slices)
