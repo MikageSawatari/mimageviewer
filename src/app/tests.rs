@@ -31027,6 +31027,166 @@ mod phase_c_folder_nav_history_tests {
 
     #[cfg(windows)]
     #[test]
+    fn section1415_context_jump_retires_each_mixed_listing_only_on_success() {
+        use crate::app::top_level_grid_view::{
+            SmartFolderViewState, TopLevelGridRestore, TopLevelGridSurface as Surface,
+        };
+        use crate::bookmark_browser::{BookmarkBrowserRow, BookmarkRowSource};
+        use crate::ui_dialogs::context_menu::{
+            JumpToFolderDestination, JumpToFolderRequest, JumpToFolderSelection,
+        };
+        for listing in ["rating", "smart", "expansion", "history", "bookmarks"] {
+            let mut app = setup_app();
+            app.active_quick_folder_slot = None;
+            app.settings.sidecar_backup_enabled = false;
+            let origin = app.tmp.path().join("origin");
+            let destination = app.tmp.path().join("destination");
+            std::fs::create_dir_all(&destination).unwrap();
+            std::fs::create_dir_all(&origin).unwrap();
+            let exact = destination.join("z-target.mp4");
+            std::fs::write(&exact, []).unwrap();
+            std::fs::write(destination.join("a-other.mp4"), []).unwrap();
+            app.install_new_items(vec![GridItem::Video(exact.clone())], vec![None]);
+            app.visible_indices = vec![0];
+            app.selected = Some(0);
+            let restore = TopLevelGridRestore::Folder(origin.clone());
+            let (surface, path) = match listing {
+                "rating" => {
+                    app.items_are_rating_view = true;
+                    app.rating_view_stars = 4;
+                    app.rating_view_rows_stars = Some(4);
+                    app.rating_view_return_to =
+                        Some(crate::app::tests::grid_origin_for_test(restore.clone()));
+                    (
+                        Surface::Rating { stars: 4 },
+                        super::rating_view_synthetic_path(),
+                    )
+                }
+                "smart" => {
+                    let id = uuid::Uuid::new_v4();
+                    app.items_are_smart_folder_view = true;
+                    app.current_smart_folder_id = Some(id);
+                    app.smart_folder_saved_folder = Some(origin.clone());
+                    (
+                        Surface::SmartFolder(SmartFolderViewState::root(id, vec![])),
+                        super::smart_folder::smart_folder_synthetic_path(id),
+                    )
+                }
+                "expansion" => {
+                    app.items_are_subfolder_expansion_view = true;
+                    app.subfolder_expansion_root = Some(origin.clone());
+                    app.subfolder_expansion_saved_folder = Some(origin.clone());
+                    (
+                        Surface::SubfolderExpansion,
+                        super::subfolder_expansion_synthetic_path(),
+                    )
+                }
+                "history" => {
+                    app.items_are_reading_history_view = true;
+                    (
+                        Surface::ReadingHistory(
+                            crate::app::top_level_grid_view::ReadingHistoryRootRestore::unavailable(
+                            ),
+                        ),
+                        super::reading_history_synthetic_path(),
+                    )
+                }
+                "bookmarks" => {
+                    app.items_are_bookmark_view = true;
+                    let row = BookmarkBrowserRow {
+                        source: BookmarkRowSource::Media {
+                            id: 1,
+                            path: exact.clone(),
+                            pts_secs: 0.0,
+                            title: None,
+                            is_audio: false,
+                        },
+                        item: GridItem::Video(exact.clone()),
+                        relative_page_provenance: None,
+                        image_meta: None,
+                        marker_thumbnail: None,
+                        created_at_ms: 0,
+                        missing: false,
+                    };
+                    app.bookmark_browser_rows = vec![row.clone()];
+                    app.bookmark_view_state = Some(super::BookmarkViewState::Restoring {
+                        grid: super::BookmarkViewReturnGridState::capture(
+                            &app.bookmark_browser_rows,
+                            app.selected,
+                            row.stable_key(),
+                            0.0,
+                        ),
+                    });
+                    (Surface::Bookmarks, super::bookmark_view_synthetic_path())
+                }
+                _ => unreachable!(),
+            };
+            app.current_folder = Some(path.clone());
+            app.top_level_grid_view
+                .begin(surface.clone(), Some(restore));
+            let request = || JumpToFolderRequest {
+                destination: JumpToFolderDestination::PhysicalDirectory(destination.clone()),
+                selection: JumpToFolderSelection::ExactPath(exact.clone()),
+                origin: None,
+            };
+            let ctx = egui::Context::default();
+            assert!(app.begin_context_jump_to_folder(request()).is_none());
+            let ready = take_context_jump_ready(
+                &mut app,
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "test denied",
+                )),
+            );
+            assert!(app.resolve_main_folder_open_ready(&ctx, ready).is_none());
+            assert_eq!(app.top_level_grid_view.surface(), &surface, "{listing}");
+            assert_eq!(app.current_folder.as_ref(), Some(&path));
+            assert!(app.top_level_grid_view.return_to().is_some());
+            assert!(app.context_menu_is_mixed_folder_listing());
+            assert_eq!(app.selected, Some(0));
+            match listing {
+                "rating" => assert!(app.rating_view_return_to.is_some()),
+                "smart" => assert_eq!(app.smart_folder_saved_folder.as_ref(), Some(&origin)),
+                "expansion" => {
+                    assert_eq!(app.subfolder_expansion_saved_folder.as_ref(), Some(&origin))
+                }
+                "bookmarks" => assert!(app.bookmark_view_state.is_some()),
+                _ => {}
+            }
+            assert!(app.begin_context_jump_to_folder(request()).is_none());
+            let ready = take_context_jump_ready(&mut app, Ok(scan_directory(&destination)));
+            assert!(app.resolve_main_folder_open_ready(&ctx, ready).is_none());
+            finish_context_jump_hydration(&mut app);
+            assert_eq!(app.current_folder.as_ref(), Some(&destination), "{listing}");
+            assert_eq!(app.top_level_grid_view.surface(), &Surface::Folder);
+            assert!(app.top_level_grid_view.return_to().is_none());
+            assert!(!app.context_menu_is_mixed_folder_listing());
+            assert!(
+                !app.items_are_rating_view
+                    && !app.items_are_smart_folder_view
+                    && !app.items_are_subfolder_expansion_view
+                    && !app.items_are_reading_history_view
+                    && !app.items_are_bookmark_view
+            );
+            assert!(app.rating_view_nav_stack.is_empty() && app.rating_view_return_to.is_none());
+            assert!(
+                app.current_smart_folder_id.is_none() && app.smart_folder_saved_folder.is_none()
+            );
+            assert!(
+                app.subfolder_expansion_root.is_none()
+                    && app.subfolder_expansion_saved_folder.is_none()
+            );
+            assert!(app.reading_history_return_from.is_none() && app.bookmark_view_state.is_none());
+            assert_eq!(
+                app.items[app.selected.expect("exact target selected")].drag_source_path(),
+                Some(exact.as_path()),
+                "{listing}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn context_jump_consumes_canonical_return_and_selects_exact_tag_target() {
         use crate::app::top_level_grid_view::{TopLevelGridSurface, TopLevelSearchView};
         use crate::ui_dialogs::context_menu::{
@@ -36430,7 +36590,7 @@ mod phase_c_drill_nav_tests {
 
         assert_eq!(
             app.fullscreen_page_number_label(2).as_deref(),
-            Some("2 / 3")
+            Some("3 / 4")
         );
         assert_eq!(app.fullscreen_page_number_label(1), None);
     }
