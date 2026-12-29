@@ -202,11 +202,12 @@ fn section1373_shared_media_write_entrances_gate_every_bookmark_and_pin_operatio
                             db.add(&path, 8.0, None, &[]).unwrap();
                         }
                         "dedup" => {
-                            db.add_if_no_duplicate(&path, 8.0, None, 1.0).unwrap();
+                            db.add_if_no_duplicate(&path, 8.0, None).unwrap();
                         }
                         "bulk" => {
-                            db.bulk_add_if_no_duplicate(&path, &[(8.0, None)], 1.0)
-                                .unwrap();
+                            let (entries, _) =
+                                crate::video_bookmarks_parser::parse_chapter_text("0:08");
+                            db.bulk_add_if_no_duplicate(&path, &entries).unwrap();
                         }
                         "title" => {
                             db.update_title(id, Some("after")).unwrap();

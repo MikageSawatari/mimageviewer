@@ -1448,9 +1448,9 @@ pub enum NativeVideoOutputEvent {
     },
     DeletePin,
     /// 一括ブックマーク登録 (YouTube コメント形式のチャプター列)。
-    /// `(pts_secs, title)` の Vec。タイトルが空文字なら NULL 保存。
+    /// 時刻の表記精度を含む解析結果。タイトルが空文字なら NULL 保存。
     BulkAddBookmarks {
-        entries: Vec<(f64, String)>,
+        entries: Vec<crate::video_bookmarks_parser::ParsedEntry>,
     },
     /// 現在再生中の動画のブックマーク一覧をクリップボードへコピー。
     /// `seconds_only` が true なら整数秒へ floor、false なら小数 3 桁 (ms 精度) で出力。

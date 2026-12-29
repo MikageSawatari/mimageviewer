@@ -1,11 +1,11 @@
 //! YouTube コメント等のチャプター行 (`hh:mm:ss タイトル` / `mm:ss タイトル`) を
-//! `(pts_secs, title)` のリストにパースする純関数モジュール。
+//! 時刻・表記精度・タイトルのリストにパースする純関数モジュール。
 //!
 //! 一括ブックマーク登録ダイアログから呼ばれる。1 行 1 件、空行は skip。
 //! YouTube からのコピペで時刻部分が `[0:13](https://...)` のように markdown
 //! リンクになっていても拾えるようにする。
 
-/// 1 行から `(pts_secs, title)` を抽出。
+/// 1 行から時刻・表記精度・タイトルを抽出。
 ///
 /// - 行頭の空白・装飾 (markdown link の `[` や箇条書きの `-` `*` `・`) を許容。
 /// - 時刻は `H:MM:SS` (1 桁 hour も可) / `M:SS` / `MM:SS` を受け付ける。
@@ -14,7 +14,7 @@
 /// - 時刻の後の空白を消費してから、残りをタイトルとして trim する。
 ///   タイトルは空でも OK (時刻だけ並べた場合に対応)。
 /// - `]` `)` などの markdown link 末尾装飾はタイトル先頭から取り除く。
-pub fn parse_chapter_line(line: &str) -> Option<(f64, String)> {
+pub fn parse_chapter_line(line: &str) -> Option<ParsedEntry> {
     let trimmed = line.trim_start();
     if trimmed.is_empty() {
         return None;
@@ -47,12 +47,16 @@ pub fn parse_chapter_line(line: &str) -> Option<(f64, String)> {
         return None;
     }
     let time_str = &after_lead[time_start..time_end];
-    let pts_secs = parse_time_token(time_str)?;
+    let (pts_secs, precision) = parse_time_token(time_str)?;
 
     // 時刻直後の閉じ装飾 (markdown link の `](url)` 部分) を skip してタイトルへ。
     let rest = &after_lead[time_end..];
     let title = extract_title_from_rest(rest);
-    Some((pts_secs, title))
+    Some(ParsedEntry {
+        pts_secs,
+        precision,
+        title,
+    })
 }
 
 /// 行頭の markdown link 開始 (`[`) や箇条書き記号 (`-`, `*`, `・`, `•`, タブ, 全角空白)
@@ -160,7 +164,7 @@ fn find_url_close_paren(s: &str) -> Option<usize> {
 /// 小数点は **最終 (秒) セグメントだけ** 許す:
 /// - OK: `0:13.245` / `1:00:08.500` / `0:13` (小数なし)
 /// - NG: `1.5:30` (分に小数) / `0:13.245.5` (二重小数) / `0:.5` (秒の整数部欠落)
-fn parse_time_token(s: &str) -> Option<f64> {
+fn parse_time_token(s: &str) -> Option<(f64, TimePrecision)> {
     let parts: Vec<&str> = s.split(':').collect();
     if !(2..=3).contains(&parts.len()) {
         return None;
@@ -182,7 +186,7 @@ fn parse_time_token(s: &str) -> Option<f64> {
     if sec_part.is_empty() {
         return None;
     }
-    let (sec_int_str, frac_secs) = match sec_part.split_once('.') {
+    let (sec_int_str, frac_secs, precision) = match sec_part.split_once('.') {
         Some((int_str, frac_str)) => {
             if int_str.is_empty() || frac_str.is_empty() || frac_str.contains('.') {
                 return None;
@@ -193,9 +197,9 @@ fn parse_time_token(s: &str) -> Option<f64> {
                 return None;
             }
             let frac: f64 = format!("0.{frac_str}").parse().ok()?;
-            (int_str, frac)
+            (int_str, frac, TimePrecision::Fractional)
         }
-        None => (sec_part, 0.0),
+        None => (sec_part, 0.0, TimePrecision::WholeSecond),
     };
     let s_int: u64 = parse_u64(sec_int_str)?;
     // 分・秒は 60 未満であるべきだが、表記揺れを許容するため緩く check。
@@ -203,13 +207,24 @@ fn parse_time_token(s: &str) -> Option<f64> {
     if m >= 1000 || s_int >= 1000 {
         return None;
     }
-    Some(h as f64 * 3600.0 + m as f64 * 60.0 + s_int as f64 + frac_secs)
+    Some((
+        h as f64 * 3600.0 + m as f64 * 60.0 + s_int as f64 + frac_secs,
+        precision,
+    ))
+}
+
+/// 時刻トークンに小数点があったかを保持する (.000 も Fractional)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimePrecision {
+    WholeSecond,
+    Fractional,
 }
 
 /// 1 件分のパース結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedEntry {
     pub pts_secs: f64,
+    pub precision: TimePrecision,
     pub title: String,
 }
 
@@ -224,7 +239,7 @@ pub fn parse_chapter_text(text: &str) -> (Vec<ParsedEntry>, Vec<usize>) {
             continue;
         }
         match parse_chapter_line(line) {
-            Some((pts_secs, title)) => entries.push(ParsedEntry { pts_secs, title }),
+            Some(entry) => entries.push(entry),
             None => error_lines.push(i + 1),
         }
     }
@@ -304,36 +319,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bulk_1413_preserves_time_token_precision() {
+        let (entries, errors) = parse_chapter_text("0:10\n0:10.000\n1:00:08.5");
+        assert!(errors.is_empty());
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.pts_secs, entry.precision))
+                .collect::<Vec<_>>(),
+            vec![
+                (10.0, TimePrecision::WholeSecond),
+                (10.0, TimePrecision::Fractional),
+                (3608.5, TimePrecision::Fractional),
+            ]
+        );
+    }
+
+    #[test]
     fn parses_mm_ss() {
-        let (pts, title) = parse_chapter_line("0:13 メインテーマ").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("0:13 メインテーマ").unwrap();
         assert!((pts - 13.0).abs() < 1e-9);
         assert_eq!(title, "メインテーマ");
     }
 
     #[test]
     fn parses_h_mm_ss() {
-        let (pts, title) = parse_chapter_line("1:00:08 魏々たる丹砂").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("1:00:08 魏々たる丹砂").unwrap();
         assert!((pts - 3608.0).abs() < 1e-9);
         assert_eq!(title, "魏々たる丹砂");
     }
 
     #[test]
     fn parses_hh_mm_ss() {
-        let (pts, _) = parse_chapter_line("12:34:56 something").unwrap();
+        let ParsedEntry { pts_secs: pts, .. } = parse_chapter_line("12:34:56 something").unwrap();
         assert!((pts - (12.0 * 3600.0 + 34.0 * 60.0 + 56.0)).abs() < 1e-9);
     }
 
     #[test]
     fn double_space_between_time_and_title_ok() {
-        let (pts, title) = parse_chapter_line("12:45  希望の航路").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("12:45  希望の航路").unwrap();
         assert!((pts - 765.0).abs() < 1e-9);
         assert_eq!(title, "希望の航路");
     }
 
     #[test]
     fn handles_markdown_link_time() {
-        let (pts, title) =
-            parse_chapter_line("[0:13](https://example.com/?t=13) メインテーマ").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[0:13](https://example.com/?t=13) メインテーマ").unwrap();
         assert!((pts - 13.0).abs() < 1e-9);
         assert_eq!(title, "メインテーマ");
     }
@@ -341,14 +388,22 @@ mod tests {
     #[test]
     fn handles_bracket_only_time() {
         // Codex C12: `[mm:ss] Title` (markdown link ではなく単純な bracket)
-        let (pts, title) = parse_chapter_line("[12:34] チャプター名").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[12:34] チャプター名").unwrap();
         assert!((pts - 754.0).abs() < 1e-9);
         assert_eq!(title, "チャプター名");
     }
 
     #[test]
     fn handles_bracket_only_time_h_mm_ss() {
-        let (pts, title) = parse_chapter_line("[1:00:08] 魏々たる丹砂").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[1:00:08] 魏々たる丹砂").unwrap();
         assert!((pts - 3608.0).abs() < 1e-9);
         assert_eq!(title, "魏々たる丹砂");
     }
@@ -356,16 +411,22 @@ mod tests {
     #[test]
     fn handles_markdown_link_with_paren_in_url() {
         // Codex C11: URL に括弧が含まれていても title が削れない。
-        let (pts, title) =
-            parse_chapter_line("[0:13](https://example.com/foo(bar)) メインテーマ").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[0:13](https://example.com/foo(bar)) メインテーマ").unwrap();
         assert!((pts - 13.0).abs() < 1e-9);
         assert_eq!(title, "メインテーマ");
     }
 
     #[test]
     fn handles_markdown_link_with_query_paren() {
-        let (pts, title) =
-            parse_chapter_line("[2:13](https://example.com/?t=133&s=(a)b) Track").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[2:13](https://example.com/?t=133&s=(a)b) Track").unwrap();
         assert!((pts - 133.0).abs() < 1e-9);
         assert_eq!(title, "Track");
     }
@@ -374,8 +435,11 @@ mod tests {
     fn preserves_parens_in_title_text() {
         // Codex P2 2026-05-24: URL の `)` とタイトルの `)` を区別するため
         // 「空白前の `)`」を URL 終端と判定する。タイトル末尾の (Live) が壊れない。
-        let (pts, title) =
-            parse_chapter_line("[0:13](https://example.com/?t=13) Track (Live)").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[0:13](https://example.com/?t=13) Track (Live)").unwrap();
         assert!((pts - 13.0).abs() < 1e-9);
         assert_eq!(title, "Track (Live)");
     }
@@ -383,8 +447,11 @@ mod tests {
     #[test]
     fn preserves_parens_in_title_with_url_paren() {
         // URL とタイトル両方に括弧があるケース
-        let (pts, title) =
-            parse_chapter_line("[5:00](https://example.com/path(v2)) Acoustic (Live Mix)").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[5:00](https://example.com/path(v2)) Acoustic (Live Mix)").unwrap();
         assert!((pts - 300.0).abs() < 1e-9);
         assert_eq!(title, "Acoustic (Live Mix)");
     }
@@ -392,7 +459,11 @@ mod tests {
     #[test]
     fn markdown_link_no_title_no_trailing_space() {
         // URL の `)` の直後に文字列末尾が来る場合 (タイトル無し)
-        let (pts, title) = parse_chapter_line("[0:13](https://example.com/foo)").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[0:13](https://example.com/foo)").unwrap();
         assert!((pts - 13.0).abs() < 1e-9);
         assert_eq!(title, "");
     }
@@ -401,8 +472,11 @@ mod tests {
     fn markdown_link_immediately_followed_by_japanese_title() {
         // Codex P3 2026-05-24: `)` 直後にスペースなしで日本語タイトルが続く形 (実例として
         // 日本語コメント由来でよく見る)。「) 直後が空白」判定だと壊れる。
-        let (pts, title) =
-            parse_chapter_line("[0:13](https://example.com/?t=13)メインテーマ").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[0:13](https://example.com/?t=13)メインテーマ").unwrap();
         assert!((pts - 13.0).abs() < 1e-9);
         assert_eq!(title, "メインテーマ");
     }
@@ -410,8 +484,11 @@ mod tests {
     #[test]
     fn markdown_link_japanese_title_with_url_inner_paren() {
         // URL 内括弧 + 直後に日本語タイトル
-        let (pts, title) =
-            parse_chapter_line("[12:34](https://example.com/foo(bar))チャプター").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[12:34](https://example.com/foo(bar))チャプター").unwrap();
         assert!((pts - 754.0).abs() < 1e-9);
         assert_eq!(title, "チャプター");
     }
@@ -419,21 +496,33 @@ mod tests {
     #[test]
     fn preserves_fullwidth_colon_in_title() {
         // Codex C12 / レビューでの懸念: 全角コロンは内容マーカーとして残す。
-        let (pts, title) = parse_chapter_line("0:00 ：序章「目覚め」").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("0:00 ：序章「目覚め」").unwrap();
         assert!((pts - 0.0).abs() < 1e-9);
         assert_eq!(title, "：序章「目覚め」");
     }
 
     #[test]
     fn handles_bullet_prefix() {
-        let (pts, title) = parse_chapter_line("- 5:00 Track 5").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("- 5:00 Track 5").unwrap();
         assert!((pts - 300.0).abs() < 1e-9);
         assert_eq!(title, "Track 5");
     }
 
     #[test]
     fn handles_separator_after_time() {
-        let (pts, title) = parse_chapter_line("0:00 - Intro").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("0:00 - Intro").unwrap();
         assert!((pts - 0.0).abs() < 1e-9);
         assert_eq!(title, "Intro");
     }
@@ -451,7 +540,11 @@ mod tests {
 
     #[test]
     fn title_can_be_empty() {
-        let (pts, title) = parse_chapter_line("0:00").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("0:00").unwrap();
         assert!((pts - 0.0).abs() < 1e-9);
         assert_eq!(title, "");
     }
@@ -647,29 +740,44 @@ mod tests {
 
     #[test]
     fn parses_mm_ss_with_milliseconds() {
-        let (pts, title) = parse_chapter_line("0:13.245 a").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("0:13.245 a").unwrap();
         assert!((pts - 13.245).abs() < 1e-9);
         assert_eq!(title, "a");
     }
 
     #[test]
     fn parses_h_mm_ss_with_milliseconds() {
-        let (pts, title) = parse_chapter_line("1:00:08.500 タイトル").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("1:00:08.500 タイトル").unwrap();
         assert!((pts - 3608.5).abs() < 1e-9);
         assert_eq!(title, "タイトル");
     }
 
     #[test]
     fn parses_mm_ss_with_milliseconds_no_title() {
-        let (pts, title) = parse_chapter_line("0:13.245").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("0:13.245").unwrap();
         assert!((pts - 13.245).abs() < 1e-9);
         assert_eq!(title, "");
     }
 
     #[test]
     fn parses_markdown_link_with_fractional_seconds() {
-        let (pts, title) =
-            parse_chapter_line("[0:13.245](https://example.com/?t=13) メインテーマ").unwrap();
+        let ParsedEntry {
+            pts_secs: pts,
+            title,
+            ..
+        } = parse_chapter_line("[0:13.245](https://example.com/?t=13) メインテーマ").unwrap();
         assert!((pts - 13.245).abs() < 1e-9);
         assert_eq!(title, "メインテーマ");
     }
