@@ -759,11 +759,13 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                         )),
                         focused: true,
                         events: if fixed && choosing.get() {
-                            vec![egui::Event::Key {
-                                key: egui::Key::F24,
-                                physical_key: None,
-                                pressed: true,
-                                repeat: false,
+                            // The open menu owns keys, so a wheel is the input the
+                            // frame tail can still see.
+                            vec![egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::Vec2::ZERO,
+                                phase: egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Wheel,
                                 modifiers: egui::Modifiers::NONE,
                             }]
                         } else {
