@@ -67,6 +67,112 @@ fn stale_context_edit_1321_composition_carries_documents_selection_and_unsaved_t
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn trim1375_09_projection_reply_comparison_does_not_publish_again() {
+    use crate::book_composition::BookCompositionService;
+    use crate::view_trim::{ViewTrimMargins, ViewTrimPageOverride};
+    use crate::view_trim_db::ViewTrimDb;
+
+    let mut app = crate::app::setup_app_for_test();
+    let root = app.tmp.path().join("trim1375-projection.pdf");
+    let scope = BookScopeKey::document(&root).unwrap();
+    let record = replacement_record(&[]);
+    let (service, process) =
+        BookCompositionService::spawn_at(app.tmp.path().to_owned(), None).unwrap();
+    app.install_book_composition_runtime(service.clone());
+    service
+        .save(scope.clone(), PageDomain::Document, record.composition.clone())
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|error| panic!("trim1375 projection fixture composition write did not complete: {error}; scope={scope:?}"))
+        .status
+        .unwrap();
+    let ctx = egui::Context::default();
+    app.poll_book_composition_service_for_test(&ctx);
+    let (_, previous) = seed_document(&mut app, &root);
+    let (_, origin) = refresh_origin(&app, previous);
+    let existing = app.build_window_context_for_test(137519, |owner| {
+        seed_document(owner, &root);
+        owner.apply_view_trim_for_key(&root);
+        owner.hydrate_view_trim_page_overrides_for_current_items();
+    });
+    let saved = ViewTrimPageOverride::from_margins(ViewTrimMargins {
+        left: 0.20,
+        ..Default::default()
+    });
+    let page_key = app.page_path_key(1).unwrap();
+    app.view_trim_page_overrides.insert(1, saved);
+    app.view_trim_dirty_page_overrides.insert(1);
+    app.view_trim_save_pending = true;
+    let (entered, release) = service.hold_worker_for_test();
+    entered
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|error| {
+            panic!(
+                "trim1375 projection writer did not enter hold: {error}; pending={}, dirty={:?}",
+                app.view_trim_save_pending, app.view_trim_dirty_page_overrides
+            )
+        });
+    app.begin_book_projection(
+        scope.clone(),
+        service.snapshot().token_for(&scope),
+        Some(record),
+        origin,
+        &ctx,
+    );
+    app.with_viewer_context_state(existing, |owner| {
+        assert_eq!(owner.view_trim_page_overrides.get(&1), Some(&saved));
+    })
+    .unwrap();
+    // A freshly opened viewer can still see the DB before the queued write.
+    // Its unrelated draft distinguishes the send boundary from the later
+    // reply comparison, which must never publish the same value again.
+    let draft = ViewTrimPageOverride::from_margins(ViewTrimMargins {
+        top: 0.10,
+        ..Default::default()
+    });
+    let b = app.build_window_context_for_test(137509, |owner| {
+        seed_document(owner, &root);
+        owner.apply_view_trim_for_key(&root);
+        owner.hydrate_view_trim_page_overrides_for_current_items();
+        assert!(!owner.view_trim_page_overrides.contains_key(&1));
+        owner.view_trim_page_overrides.insert(0, draft);
+        owner.view_trim_dirty_page_overrides.insert(0);
+        owner.view_trim_save_pending = true;
+    });
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while app.book_composition.is_pending() {
+        app.poll_book_composition_service_for_test(&ctx);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "trim1375 projection did not settle: {:?}; trim pending={}, dirty={:?}",
+            app.book_composition,
+            app.view_trim_save_pending,
+            app.view_trim_dirty_page_overrides
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        matches!(&app.book_composition, ViewerBookComposition::Accepted { scope: accepted, .. } if accepted == &scope)
+    );
+    assert_eq!(page_numbers(&app), vec![2, 0, 1, 3]);
+    assert!(!app.view_trim_save_pending);
+    app.with_viewer_context_state(b, |owner| {
+        assert!(owner.view_trim_save_pending);
+        assert_eq!(
+            owner.view_trim_dirty_page_overrides,
+            std::collections::HashSet::from([0])
+        );
+        assert_eq!(owner.view_trim_page_overrides[&0], draft);
+        assert!(!owner.view_trim_page_overrides.contains_key(&1));
+    })
+    .unwrap();
+    let db = ViewTrimDb::open_at(&app.tmp.path().join("view_trim.db")).unwrap();
+    assert_eq!(db.get_page_override(&page_key), Some(saved));
+    process.shutdown_and_join();
+}
+
 fn seed_document(app: &mut App, root: &Path) -> (BookScopeKey, Arc<AcceptedCompositionProjection>) {
     app.current_folder = Some(root.to_path_buf());
     app.items = (0..4)

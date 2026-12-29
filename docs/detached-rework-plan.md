@@ -10769,3 +10769,19 @@ keydown (Alt+F4)・`WM_SYSCHAR` (Alt+Space)・IME・他の key-up・HUD は今�
 A2b の `take_unchanged_row_page_edits` は、唯一の呼び出し元 `replace_item_rows` が、同じ context の行ごとの編集を取り出し、行を入れ替え、同じ context へ戻す。1 回の同期呼び出しの中で終わり、別の context・窓・worker は持たない。
 A4 の `publish_accepted_local_page_edits` は crate 直下の `edit_bundle_app` が呼ぶため `pub(crate)` が要り、狭められない。`publish_accepted_crop_page_edits` も同じ。どちらも registry の中で、受け付けた 1 つの値を各 context 自身の行へ `page_key` で反映するだけで、所有は移らない。
 製品のコードは変えず、許可の一覧と理由だけを更新した。設計担当 ClaudeCode の判断で、独立レビューは受けていない。
+
+### 2026-12-29: §1.1375 表示トリムの保存を、開いているほかの窓へ配る
+
+同じ本を 2 つの窓で開くと、片方の表示トリムの保存が、もう片方の古い値で書き戻されていた (サブ PC2 の Claude が v6.7.0 で、ページの値・本全体の値とも 2/2 を観測)。
+壊れていた前提は「窓ごとの手元の値は、保存されている値と同じ」。保存へ渡す所 (通常の保存、個別設定の解除、引き渡し、構成の読み直しの提出、Remote の完了) から、1 つの関数 `publish_saved_view_trim` で各 context 自身の値を置き換える。
+設計は [view-trim-multi-window-1375-plan.md](view-trim-multi-window-1375-plan.md)。
+
+触れた範囲は、`other_viewer_context_ids` と `with_viewer_context_state` で各 context を順に回り、その context の表示トリムの値と準備済みの一覧の値だけを変えること。所有は移らない。
+受け取る側の保存待ちの値と印には触らない。表示は、見えているページに関係がある時だけ、既存の `reanchor_continuous_reading_after_view_trim_change` を呼ぶ。
+detached の述語・viewport・配置・前面化・窓の寿命には触れていない。待ち・再試行・追加の再描画・新しい状態も足していない。組み立て中・退役中の context は既存の mount の決まりで飛ばす。
+
+割り切った点 (統括の判断、2026-12-29): (1) 連結読みの「指定サイズ」で、倍率の基準のページがほかの窓で変わると、読んでいるページの中で見えている位置が少しずれる。
+(2) 本の構成を読み直している短い間に、別の窓が保存した本全体の設定は、読み直し中の窓へ届かない。
+
+症状パッチではなく構造的修正であることに、ClaudeCode Opus 5.6 と Codex GPT-6.3 Astra / high (独立レビュー、2026-12-29)、agy (第 3 の意見) が合意した。
+設計の判定は CHANGES で、残った 1 件が上の (1)。実装の最初の版 (`533ad6fac`) の判定は、Astra・agy とも ACCEPT (P3 だけ)。P3 を直した後の版は、再確認を受けていない。実機確認は未実施。
