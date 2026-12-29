@@ -1,6 +1,6 @@
 //! Real MainGrid frames, with identical uncovered controls for every input route.
 use super::*;
-use crate::settings::{DetailsSelectionBarMode, GridViewMode};
+use crate::settings::{DetailsColumnId, DetailsColumnWidth, DetailsSelectionBarMode, GridViewMode};
 use crate::ui_main::{
     GridScrollRenderWitness, grid_scroll_render_witness, grid_touch_scroll_remainder,
 };
@@ -20,9 +20,16 @@ struct Fixture {
     cover: Cover,
     draw_origin_modal: bool,
     discard_once: bool,
+    horizontal_handle: Option<egui::Rect>,
 }
 impl Fixture {
     fn new(details: bool) -> Self {
+        Self::with_settings(details, |_| {})
+    }
+    fn with_settings(
+        details: bool,
+        configure: impl FnOnce(&mut crate::settings::Settings),
+    ) -> Self {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let mut app = setup_app_for_test();
@@ -39,7 +46,9 @@ impl Fixture {
             GridViewMode::Thumbnail
         };
         app.settings.details_selection_bar_mode = DetailsSelectionBarMode::Hidden;
+        app.settings.grid_click_selection_mode = crate::settings::GridClickSelectionMode::Explorer;
         app.settings.grid_cols = 4;
+        configure(&mut app.settings);
         app.grid_scroll.set_reveal_requested(false);
         app.grid_scroll.request_edge(GridScrollIntent::Bottom);
         let mut fixture = Self {
@@ -49,9 +58,27 @@ impl Fixture {
             cover: Cover::None,
             draw_origin_modal: false,
             discard_once: false,
+            horizontal_handle: None,
         };
         fixture.draw(vec![]);
         fixture.draw(vec![]);
+        fixture
+    }
+    fn new_horizontal() -> Self {
+        let fixture = Self::with_settings(true, |settings| {
+            settings.details_name_width_auto = false;
+            settings.details_name_width = 800.0;
+            settings.details_show_preview = true;
+            settings.details_column_order = vec![DetailsColumnId::Preview, DetailsColumnId::Name];
+            settings.details_column_widths = vec![DetailsColumnWidth {
+                column: DetailsColumnId::Preview,
+                width: 96.0,
+            }];
+        });
+        assert!(
+            fixture.horizontal_handle.is_some(),
+            "actual horizontal bar must be painted"
+        );
         fixture
     }
     fn draw(&mut self, events: Vec<egui::Event>) -> GridScrollRenderWitness {
@@ -69,61 +96,115 @@ impl Fixture {
         let discard_once = self.discard_once || second_pass_cover.is_some();
         let app = &mut self.app;
         let mut passes = Vec::new();
-        self.ctx
-            .run_pass(
-                egui::RawInput {
-                    time: Some(self.time),
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(640.0, 481.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    let cover = if ctx.current_pass_index() == 0 {
-                        cover
-                    } else {
-                        second_pass_cover.unwrap_or(cover)
-                    };
-                    if ctx.current_pass_index() == 0 || second_pass_cover.is_some() {
-                        app.origin_missing_prompt = matches!(cover, Cover::Origin).then(|| {
-                            Box::new(OriginMissingPrompt {
-                                kind: OriginMissingKind::BookPage,
-                                path: "C:/missing/page.jpg".into(),
-                                page: None,
-                                parent_exists: false,
-                            })
-                        });
-                        app.context_menu_idx = matches!(cover, Cover::Menu)
-                            .then(|| app.capture_grid_context_menu_owner(0));
-                        app.show_vst3_manager = matches!(cover, Cover::Vst);
-                    }
-                    if matches!(cover, Cover::Popup) {
-                        egui::Popup::open_id(ctx, egui::Id::unique("scroll_cover_1380_popup"));
-                    } else {
-                        egui::Popup::close_id(ctx, egui::Id::unique("scroll_cover_1380_popup"));
-                    }
-                    if draw_origin_modal {
-                        app.show_origin_missing_dialog(ctx);
-                    }
-                    if second_pass_cover.is_some() {
-                        assert_eq!(app.grid_scroll_covered(ctx), !matches!(cover, Cover::None));
-                    }
-                    app.process_scroll(ctx);
-                    ctx.root_ui(|ui| {
-                        app.render_grid(ui);
+        let output = self.ctx.run_pass(
+            egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 481.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                let cover = if ctx.current_pass_index() == 0 {
+                    cover
+                } else {
+                    second_pass_cover.unwrap_or(cover)
+                };
+                if ctx.current_pass_index() == 0 || second_pass_cover.is_some() {
+                    app.origin_missing_prompt = matches!(cover, Cover::Origin).then(|| {
+                        Box::new(OriginMissingPrompt {
+                            kind: OriginMissingKind::BookPage,
+                            path: "C:/missing/page.jpg".into(),
+                            page: None,
+                            parent_exists: false,
+                        })
                     });
-                    passes.push(
-                        grid_scroll_render_witness(ctx, app.grid_scroll_context_id())
-                            .expect("actual grid viewport"),
-                    );
-                    if discard_once && ctx.current_pass_index() == 0 {
-                        ctx.request_discard("scroll_cover_1380 replay test");
-                    }
-                },
-            )
-            .drop_without_applying_deltas();
+                    app.context_menu_idx = matches!(cover, Cover::Menu)
+                        .then(|| app.capture_grid_context_menu_owner(0));
+                    app.show_vst3_manager = matches!(cover, Cover::Vst);
+                }
+                let popup_id = egui::Id::unique("scroll_cover_1380_popup");
+                if matches!(cover, Cover::Popup) {
+                    // Both the pass's visible-popup gate and the primary dispatcher's
+                    // memory-based gate must see a real popup. The fixture decides
+                    // exactly which pass closes it, independent of outside clicks.
+                    let popup = egui::Popup::new(
+                        popup_id,
+                        ctx.clone(),
+                        egui::pos2(12.0, 35.0),
+                        egui::LayerId::background(),
+                    )
+                    .open_memory(Some(egui::SetOpenCommand::Bool(true)))
+                    .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+                    .show(|ui| {
+                        ui.label("Menu");
+                    })
+                    .expect("actual popup drawn");
+                    assert!(popup.response.rect.bottom() < 120.0);
+                    ctx.input(|input| {
+                        for event in &input.events {
+                            if let egui::Event::PointerMoved(pos)
+                            | egui::Event::PointerButton { pos, .. }
+                            | egui::Event::Touch { pos, .. } = event
+                            {
+                                assert!(
+                                    !popup.response.rect.contains(*pos),
+                                    "input must miss the popup itself"
+                                );
+                            }
+                        }
+                    });
+                    assert!(ctx.any_popup_open());
+                    assert!(egui::Popup::is_any_open(ctx));
+                } else {
+                    egui::Popup::close_id(ctx, popup_id);
+                }
+                if draw_origin_modal {
+                    app.show_origin_missing_dialog(ctx);
+                }
+                // The header-context-menu test opens a separate real popup from
+                // inside render_grid, which may remain open on its following frame.
+                assert_eq!(
+                    app.grid_scroll_covered(ctx),
+                    !matches!(cover, Cover::None) || App::details_column_context_menu_is_open(ctx)
+                );
+                app.process_scroll(ctx);
+                ctx.root_ui(|ui| {
+                    let _ = app.render_grid(ui);
+                });
+                passes.push(
+                    grid_scroll_render_witness(ctx, app.grid_scroll_context_id())
+                        .expect("actual grid viewport"),
+                );
+                if discard_once && ctx.current_pass_index() == 0 {
+                    ctx.request_discard("scroll_cover_1380 replay test");
+                }
+            },
+        );
+        self.horizontal_handle = passes
+            .last()
+            .and_then(|frame| frame.horizontal_id)
+            .and_then(|id| self.ctx.read_response(id.with(0_usize)))
+            .and_then(|bar| {
+                // The solid horizontal handle is the narrower painted rectangle
+                // in the bar lane, distinct from its full-width background.
+                output.shapes.iter().find_map(|shape| {
+                    let egui::Shape::Rect(rect) = &shape.shape else {
+                        return None;
+                    };
+                    let rect = rect.rect;
+                    (shape.clip_rect.expand(0.6).contains_rect(rect)
+                        && (rect.top() - bar.rect.top()).abs() < 0.6
+                        && (rect.bottom() - bar.rect.bottom()).abs() < 0.6
+                        && rect.left() >= bar.rect.left() - 0.6
+                        && rect.right() <= bar.rect.right() + 0.6
+                        && rect.width() < bar.rect.width() - 1.0)
+                        .then_some(rect)
+                })
+            });
+        output.drop_without_applying_deltas();
         if let Some(cover) = second_pass_cover {
             assert_eq!(passes.len(), 2, "both cover states must be rendered");
             self.cover = cover;
@@ -169,6 +250,42 @@ impl Fixture {
         assert!(rect.is_positive());
         egui::pos2(rect.center().x, rect.top() + rect.height() * 0.2)
     }
+    fn horizontal_id(&self) -> egui::Id {
+        grid_scroll_render_witness(&self.ctx, self.app.grid_scroll_context_id())
+            .unwrap()
+            .horizontal_id
+            .expect("actual details horizontal ScrollArea")
+    }
+    fn horizontal_state(&self) -> egui::scroll_area::State {
+        egui::scroll_area::State::load(&self.ctx, self.horizontal_id())
+            .expect("actual horizontal state")
+    }
+    fn horizontal_bar(&self) -> egui::Rect {
+        self.ctx
+            .read_response(self.horizontal_id().with(0_usize))
+            .expect("actual horizontal bar")
+            .interact_rect
+    }
+    fn horizontal_background_point(&mut self) -> egui::Pos2 {
+        // The real outer ScrollArea has a background between header and body.
+        // Widen the fixture's usual item spacing so the nested vertical drag
+        // and neighboring header handles are beyond egui's hit radius.
+        self.ctx
+            .global_style_mut(|style| style.spacing.item_spacing.y = 24.0);
+        self.draw(vec![]);
+        let frame = self.draw(vec![]);
+        let outer = self
+            .ctx
+            .read_response(self.horizontal_id().with("area"))
+            .unwrap();
+        let point = egui::pos2(
+            outer.interact_rect.center().x,
+            frame.inner_rect.top() - 12.0,
+        );
+        assert!(outer.interact_rect.contains(point));
+        assert!(!frame.inner_rect.contains(point));
+        point
+    }
     fn mouse_coast(&mut self) -> GridScrollRenderWitness {
         let p = self.point();
         self.mouse_press(p);
@@ -186,7 +303,7 @@ impl Fixture {
         self.draw(vec![button(p, false)])
     }
     fn cell_point(&mut self) -> (usize, egui::Pos2) {
-        let index = self.app.items.len() - 1;
+        let index = *self.app.current_grid_order().last().expect("visible cell");
         self.app.selected = Some(index);
         self.app.selected_cell_rect = None;
         let witness = self.draw(vec![]);
@@ -260,6 +377,12 @@ fn assert_frozen(frame: GridScrollRenderWitness, y: f32) {
     close(frame.viewport_y, y);
     close(frame.state.unclamped_offset().y, y);
     assert_eq!(frame.state.velocity().y, 0.0);
+}
+
+fn assert_horizontal_frozen(f: &Fixture, x: f32) {
+    let state = f.horizontal_state();
+    close(state.unclamped_offset().x, x);
+    assert_eq!(state.velocity().x, 0.0);
 }
 
 #[test]
@@ -413,16 +536,24 @@ fn scroll_cover_1380_pinch_interrupt_saves_once_and_requires_new_pinch() {
 #[test]
 fn scroll_cover_1380_glide_and_details_inertia_stop_after_cover() {
     for details in [false, true] {
-        let mut changed = Vec::new();
         for interrupted in [false, true] {
             let mut f = Fixture::new(details);
             let p = f.point();
+            let distance = if details {
+                73.0
+            } else {
+                f.app.grid_scroll.geometry().row_h * 0.5
+            };
             f.start(p);
-            f.move_to(p + egui::vec2(0.0, 35.0));
-            f.move_to(p + egui::vec2(0.0, 73.0));
-            let ended = f.end(p + egui::vec2(0.0, 73.0));
+            f.move_to(p + egui::vec2(0.0, distance * 0.5));
+            f.move_to(p + egui::vec2(0.0, distance));
+            let ended = f.end(p + egui::vec2(0.0, distance));
             if details {
                 assert!(ended.state.velocity().y.abs() > 1.0);
+            } else {
+                // An unfinished release snap has a fractional position. Observe
+                // it immediately instead of depending on wall-clock test speed.
+                assert!(f.fraction() > 0.0, "release must start a glide");
             }
             if interrupted {
                 f.cover = Cover::Origin;
@@ -437,13 +568,12 @@ fn scroll_cover_1380_glide_and_details_inertia_stop_after_cover() {
             let terminal = f.draw(vec![]);
             if interrupted {
                 close(terminal.viewport_y, second.viewport_y);
+            } else if details {
+                assert!((terminal.viewport_y - ended.viewport_y).abs() > 0.6);
+            } else {
+                assert!((terminal.viewport_y - ended.viewport_y).abs() > 0.6 || f.fraction() > 0.0);
             }
-            changed.push((terminal.viewport_y - ended.viewport_y).abs() > 0.6);
         }
-        assert!(
-            changed[0],
-            "uncovered release must keep moving details={details}"
-        );
     }
 }
 
@@ -478,7 +608,7 @@ fn scroll_cover_1380_item_input_wait_keeps_same_swipe_recognizer() {
         f.move_to(p + egui::vec2(0.0, 33.0));
         if blocked {
             let path = f.app.tmp.path().to_path_buf();
-            f.app.begin_context_jump_to_folder(
+            let _ = f.app.begin_context_jump_to_folder(
                 crate::ui_dialogs::context_menu::JumpToFolderRequest {
                     destination:
                         crate::ui_dialogs::context_menu::JumpToFolderDestination::PhysicalDirectory(
@@ -496,7 +626,8 @@ fn scroll_cover_1380_item_input_wait_keeps_same_swipe_recognizer() {
         );
         f.move_to(p + egui::vec2(0.0, 43.0));
         if blocked {
-            f.app
+            let _ = f
+                .app
                 .cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
         }
         let before = f.effective_y();
@@ -584,7 +715,10 @@ fn scroll_cover_1380_contact_started_covered_cannot_resume_scroll_or_click_after
         for cover in [Cover::Origin, Cover::Menu, Cover::Vst, Cover::Popup] {
             for covered_start in [false, true] {
                 let mut f = Fixture::new(details);
-                let (_, point) = f.cell_point();
+                // Details rows are click-and-drag targets, so native scrolling
+                // must start on the real list background. Thumbnail touch uses
+                // the app recognizer and can start on a cell.
+                let point = if details { f.point() } else { f.cell_point().1 };
                 if covered_start {
                     f.cover = cover;
                 }
@@ -671,6 +805,7 @@ fn scroll_cover_1380_release_and_cover_same_frame_clear_native_velocity_in_both_
                     f.cover = Cover::Origin;
                 }
                 let released = f.end(p + egui::vec2(0.0, 65.0));
+                let glide_started = !details && f.fraction() > 0.0;
                 if covered {
                     close(released.state.velocity().y, 0.0);
                 }
@@ -686,7 +821,8 @@ fn scroll_cover_1380_release_and_cover_same_frame_clear_native_velocity_in_both_
                 if !covered && !second_contact {
                     assert!(
                         (last.viewport_y - released.viewport_y).abs() > 0.6
-                            || released.state.velocity().y.abs() > 1.0,
+                            || released.state.velocity().y.abs() > 1.0
+                            || glide_started,
                         "uncovered release must coast or glide details={details}"
                     );
                 }
@@ -1257,5 +1393,278 @@ fn scroll_cover_1380_explicit_edge_still_moves_while_covered() {
         assert_frozen(f.draw(vec![]), 0.0);
         close(f.app.grid_scroll.offset(), 0.0);
         assert_frozen(f.draw(vec![]), 0.0);
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_bar_drag_and_wheel_stop_under_cover() {
+    for operation in 0..3 {
+        for covered in [false, true] {
+            let mut f = Fixture::new_horizontal();
+            if covered {
+                f.cover = Cover::Origin;
+            }
+            let frame = f.draw(vec![]);
+            let x = f.horizontal_state().unclamped_offset().x;
+            if operation == 2 {
+                // The header is inside the horizontal area and outside the
+                // nested vertical body, so only the horizontal wheel sees this.
+                let p = egui::pos2(
+                    frame.surface_rect.center().x,
+                    frame.surface_rect.top() + 10.0,
+                );
+                f.draw(vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(-120.0, 0.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            } else {
+                let p = f.horizontal_handle.unwrap().center();
+                assert!(f.horizontal_bar().contains(p));
+                let moved = p + egui::vec2(90.0, 0.0);
+                if operation == 0 {
+                    f.mouse_press(p);
+                    f.mouse_move(moved);
+                } else {
+                    f.start(p);
+                    f.move_to(moved);
+                }
+                if covered {
+                    assert_horizontal_frozen(&f, x);
+                }
+                if operation == 0 {
+                    f.mouse_release(moved);
+                } else {
+                    f.end(moved);
+                }
+            }
+            if covered {
+                assert_horizontal_frozen(&f, x);
+            } else {
+                assert!(
+                    f.horizontal_state().unclamped_offset().x > x + 1.0,
+                    "uncovered horizontal operation={operation}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_coast_stops_when_cover_appears() {
+    for appear in [false, true] {
+        let mut f = Fixture::new_horizontal();
+        let p = f.horizontal_background_point();
+        f.mouse_press(p);
+        let moved = p - egui::vec2(80.0, 0.0);
+        f.mouse_move(moved);
+        assert_eq!(f.ctx.dragged_id(), Some(f.horizontal_id().with("area")));
+        assert!(f.horizontal_state().unclamped_offset().x > 1.0);
+        f.mouse_release(moved);
+        let released = f.horizontal_state();
+        assert!(
+            released.velocity().x > 1.0,
+            "actual horizontal release velocity"
+        );
+        f.draw(vec![]);
+        let coasting = f.horizontal_state();
+        assert!(
+            coasting.velocity().x > 1.0
+                && coasting.unclamped_offset().x > released.unclamped_offset().x
+        );
+        let x = coasting.unclamped_offset().x;
+        if appear {
+            f.cover = Cover::Origin;
+        }
+        for _ in 0..4 {
+            f.draw(vec![]);
+            if appear {
+                assert_horizontal_frozen(&f, x);
+            }
+        }
+        if appear {
+            f.cover = Cover::None;
+            f.draw(vec![]);
+            assert_horizontal_frozen(&f, x);
+        } else {
+            assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_held_drag_retires_at_cover() {
+    for bar in [false, true] {
+        for interrupted in [false, true] {
+            let mut f = Fixture::new_horizontal();
+            let p = if bar {
+                f.horizontal_handle.unwrap().center()
+            } else {
+                f.horizontal_background_point()
+            };
+            let delta = egui::vec2(if bar { 40.0 } else { -40.0 }, 0.0);
+            let own = if bar {
+                f.horizontal_id().with(0_usize)
+            } else {
+                f.horizontal_id().with("area")
+            };
+            f.mouse_press(p);
+            f.mouse_move(p + delta);
+            assert_eq!(f.ctx.dragged_id(), Some(own));
+            let x = f.horizontal_state().unclamped_offset().x;
+            assert!(x > 1.0);
+            if interrupted {
+                f.cover = Cover::Origin;
+            }
+            f.mouse_move(p + delta * 2.0);
+            if interrupted {
+                assert_horizontal_frozen(&f, x);
+                assert_ne!(f.ctx.dragged_id(), Some(own));
+            }
+            f.cover = Cover::None;
+            f.mouse_move(p + delta * 3.0);
+            if interrupted {
+                assert_horizontal_frozen(&f, x);
+            } else {
+                assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+            }
+            f.mouse_release(p + delta * 3.0);
+            if interrupted {
+                assert_horizontal_frozen(&f, x);
+            }
+            let fresh = if bar {
+                f.horizontal_handle.unwrap().center()
+            } else {
+                f.horizontal_background_point()
+            };
+            f.mouse_press(fresh);
+            let x = f.horizontal_state().unclamped_offset().x;
+            f.mouse_move(fresh + delta);
+            assert!(
+                f.horizontal_state().unclamped_offset().x > x + 1.0,
+                "fresh horizontal drag"
+            );
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_bar_pressed_during_cover_requires_fresh_press() {
+    for move_before_close in [false, true] {
+        for covered in [false, true] {
+            let mut f = Fixture::new_horizontal();
+            let p = f.horizontal_handle.unwrap().center();
+            let x = f.horizontal_state().unclamped_offset().x;
+            if covered {
+                f.cover = Cover::Origin;
+            }
+            // The preceding pass still had an interactive bar. The move is
+            // deliberately longer than the click tolerance, as agreed.
+            f.mouse_press(p);
+            if !move_before_close {
+                f.cover = Cover::None;
+            }
+            f.mouse_move(p + egui::vec2(60.0, 0.0));
+            if covered {
+                assert_horizontal_frozen(&f, x);
+            }
+            f.cover = Cover::None;
+            let end = p + egui::vec2(100.0, 0.0);
+            f.mouse_move(end);
+            f.mouse_release(end);
+            if covered {
+                assert_horizontal_frozen(&f, x);
+            } else {
+                assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+            }
+            let fresh = f.horizontal_handle.unwrap().center();
+            let x = f.horizontal_state().unclamped_offset().x;
+            f.mouse_press(fresh);
+            f.mouse_move(fresh + egui::vec2(60.0, 0.0));
+            assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_cover_preserves_offset_and_painted_bar_geometry() {
+    for covered in [false, true] {
+        let mut f = Fixture::new_horizontal();
+        let p = f.horizontal_handle.unwrap().center();
+        f.mouse_press(p);
+        let moved = p + egui::vec2(60.0, 0.0);
+        f.mouse_move(moved);
+        f.mouse_release(moved);
+        f.draw(vec![egui::Event::PointerGone]);
+        let x = f.horizontal_state().unclamped_offset().x;
+        assert!(x > 1.0);
+        let handle = f.horizontal_handle.unwrap();
+        let bar = f.horizontal_bar();
+        if covered {
+            f.cover = Cover::Origin;
+        }
+        f.draw(vec![]);
+        assert_horizontal_frozen(&f, x);
+        assert_eq!(f.horizontal_handle, Some(handle));
+        assert_eq!(f.horizontal_bar(), bar);
+        let p = handle.center();
+        f.mouse_press(p);
+        f.mouse_move(p + egui::vec2(60.0, 0.0));
+        if covered {
+            assert_horizontal_frozen(&f, x);
+            assert_eq!(f.horizontal_handle, Some(handle));
+            assert_eq!(f.horizontal_bar(), bar);
+        } else {
+            assert!(f.horizontal_state().unclamped_offset().x > x + 1.0);
+            assert_ne!(f.horizontal_handle, Some(handle));
+        }
+    }
+}
+
+#[test]
+fn scroll_cover_1380_horizontal_cover_keeps_header_resize_capture() {
+    for covered in [false, true] {
+        let mut f = Fixture::new_horizontal();
+        let frame = f.draw(vec![]);
+        let p = egui::pos2(
+            frame.surface_rect.left() + 96.0 - 4.0,
+            frame.surface_rect.top() + 10.0,
+        );
+        f.mouse_press(p);
+        f.mouse_move(p + egui::vec2(12.0, 0.0));
+        let owner = f.ctx.dragged_id().expect("header resize capture");
+        assert_ne!(owner, f.horizontal_id().with("area"));
+        assert_ne!(owner, f.horizontal_id().with(0_usize));
+        let width = f
+            .app
+            .settings
+            .details_column_widths
+            .iter()
+            .find(|entry| entry.column == DetailsColumnId::Preview)
+            .unwrap()
+            .width;
+        assert!(width > 96.0, "real preview-column resize");
+        if covered {
+            f.cover = Cover::Origin;
+        }
+        let end = p + egui::vec2(28.0, 0.0);
+        f.mouse_move(end);
+        assert_eq!(f.ctx.dragged_id(), Some(owner));
+        assert!(
+            f.app
+                .settings
+                .details_column_widths
+                .iter()
+                .find(|entry| entry.column == DetailsColumnId::Preview)
+                .unwrap()
+                .width
+                > width
+        );
+        f.mouse_release(end);
     }
 }

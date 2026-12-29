@@ -1955,6 +1955,7 @@ pub(crate) struct GridScrollRenderWitness {
     pub(crate) pinch_owns_scroll: bool,
     pub(crate) touch_owns_native_y: bool,
     pub(crate) surface_rect: egui::Rect,
+    pub(crate) horizontal_id: Option<egui::Id>,
 }
 
 #[cfg(test)]
@@ -6405,6 +6406,7 @@ fn details_horizontal_scroll_policy(
 
 fn configured_details_horizontal_scroll_area(
     policy: DetailsHorizontalScrollPolicy,
+    covered: bool,
 ) -> egui::ScrollArea {
     use egui::containers::scroll_area::{ScrollBarVisibility, ScrollSource};
 
@@ -6419,7 +6421,7 @@ fn configured_details_horizontal_scroll_area(
         } else {
             ScrollBarVisibility::AlwaysHidden
         })
-        .scroll_source(if policy.overflow {
+        .scroll_source(if policy.overflow && !covered {
             ScrollSource::ALL
         } else {
             ScrollSource::NONE
@@ -23173,8 +23175,31 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let mut primary_click_hit_cell = false;
         let previous_scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = details_scroll_style;
-        let horizontal_output = configured_details_horizontal_scroll_area(horizontal_policy)
-            .id_salt("details_list_horizontal")
+        let covered = self.grid_scroll_covered(ctx);
+        let horizontal_salt = "details_list_horizontal";
+        let horizontal_id = ui.make_persistent_id(egui::IdSalt::new(horizontal_salt));
+        if covered {
+            let kinetic = &mut ui.spacing_mut().scroll.kinetic;
+            kinetic.decay_time = 0.0;
+            kinetic.rubber_band = false;
+            if [horizontal_id.with("area"), horizontal_id.with(0_usize)]
+                .into_iter()
+                .any(|own| {
+                    ctx.dragged_id() == Some(own)
+                        || ctx
+                            .read_response(own)
+                            .is_some_and(|response| response.is_pointer_button_down_on())
+                })
+            {
+                // Native egui can retain a click candidate until movement exceeds
+                // its click tolerance. Retire just the horizontal drag capture.
+                ctx.stop_dragging();
+            }
+        }
+        let configured_horizontal_scroll_area =
+            configured_details_horizontal_scroll_area(horizontal_policy, covered);
+        let horizontal_output = configured_horizontal_scroll_area
+            .id_salt(horizontal_salt)
             .show(ui, |ui| {
                 // 外側コンテンツ幅 = pane + gutter。pane より広くしておくことで内側縦スクロールの
                 // gutter が pane の右外に収まり、ヘッダ・行の列が揃う。
@@ -23353,6 +23378,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 pinch_owns_scroll: false,
                                 touch_owns_native_y: false,
                                 surface_rect: horizontal_source_rect,
+                                horizontal_id: Some(horizontal_id),
                             },
                         )
                     });
@@ -26226,6 +26252,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             pinch_owns_scroll,
                             touch_owns_native_y,
                             surface_rect: grid_surface_rect,
+                            horizontal_id: None,
                         },
                     ));
                 }
@@ -26636,7 +26663,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
                 let previous_scroll_style = ui.spacing().scroll;
                 ui.spacing_mut().scroll = scroll_style;
-                let output = configured_details_horizontal_scroll_area(horizontal_policy)
+                let output = configured_details_horizontal_scroll_area(horizontal_policy, false)
                     .id_salt("selection_info_bottom_bar_horizontal")
                     .show(ui, |ui| {
                         let old_spacing_y = ui.spacing().item_spacing.y;
@@ -31630,7 +31657,7 @@ mod compute_cell_size_tests {
                                 layout.columns_w,
                                 effective_ppp,
                             );
-                            let output = configured_details_horizontal_scroll_area(policy)
+                            let output = configured_details_horizontal_scroll_area(policy, false)
                                 .id_salt(("fractional_baseline", pixels_per_point.to_bits()))
                                 .show(ui, |ui| {
                                     // egui の入れ子 ScrollArea が作った「実描画ではない 1pt 超過」を
