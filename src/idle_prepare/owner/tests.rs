@@ -1,0 +1,593 @@
+use super::*;
+use crate::idle_prepare::db::Counts;
+use crate::idle_prepare::decision::{AppReason, CONDITION_INTERVAL, Power};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+// These limits are failure bounds on handshakes, not delays used to advance time.
+const LIMIT: Duration = Duration::from_secs(10);
+
+struct FakeClock {
+    now: Mutex<Instant>,
+    automatic_deadlines: bool,
+    deadlines: Sender<Instant>,
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Instant {
+        *self.now.lock().unwrap()
+    }
+
+    fn wait_duration(&self, now: Instant, until: Instant) -> Duration {
+        self.deadlines.send(until).unwrap();
+        if self.automatic_deadlines {
+            *self.now.lock().unwrap() = until;
+            Duration::ZERO
+        } else {
+            until.saturating_duration_since(now)
+        }
+    }
+}
+
+type SearchReply = Sender<Result<Search<usize>, Failure>>;
+type CreateReply = Sender<Result<CreateOutcome, Failure>>;
+
+#[derive(Debug)]
+enum Event {
+    Reset,
+    Recheck,
+    Search(usize, SearchReply),
+    Create(usize, CreateReply),
+    Exited,
+}
+
+struct FakeWork {
+    events: Sender<Event>,
+    cursor: usize,
+    idle_until: Instant,
+    battery_until: Instant,
+    observe_gate: Option<(Sender<()>, Receiver<()>)>,
+    fail_db: bool,
+}
+
+impl Work for FakeWork {
+    type Candidate = usize;
+
+    fn observe(&mut self, _: &Policy, now: Instant) -> Observation {
+        if let Some((arrived, resume)) = self.observe_gate.take() {
+            arrived.send(()).unwrap();
+            resume.recv_timeout(LIMIT).unwrap();
+        }
+        Observation {
+            idle_until: self.idle_until,
+            power: if now < self.battery_until {
+                Power::Battery
+            } else {
+                Power::Ac
+            },
+            drive_problem: None,
+        }
+    }
+
+    fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.cursor = 0;
+        self.events.send(Event::Reset).unwrap();
+        if self.fail_db {
+            // An actual SQLite write rejected by the schema constraint.
+            db.save_counts(
+                uuid::Uuid::from_u128(1),
+                Kind::Thumbnail,
+                Counts {
+                    target: 1,
+                    completed: 2,
+                    counted_at_ms: 0,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn discard_checks(&mut self) {
+        self.events.send(Event::Recheck).unwrap();
+    }
+
+    fn find_step(&mut self, _: Kind, _: &mut IdlePrepareDb) -> Result<Search<usize>, Failure> {
+        let (reply, result) = channel();
+        self.events.send(Event::Search(self.cursor, reply)).unwrap();
+        let result = result.recv_timeout(LIMIT).unwrap()?;
+        if matches!(result, Search::More) {
+            self.cursor += 1;
+        }
+        Ok(result)
+    }
+
+    fn create(
+        &mut self,
+        kind: Kind,
+        item: usize,
+        db: &mut IdlePrepareDb,
+    ) -> Result<CreateOutcome, Failure> {
+        assert_eq!(item, self.cursor);
+        let stamp = ItemStamp {
+            item_key: format!("q:/fiction/{item}.jpg"),
+            body_mtime_ms: 1,
+            body_size: 2,
+        };
+        let (reply, result) = channel();
+        let result = db.with_read_marker(kind, &stamp, || {
+            self.events.send(Event::Create(item, reply)).unwrap();
+            result.recv_timeout(LIMIT).unwrap()
+        })??;
+        if !matches!(result, CreateOutcome::Cancelled) {
+            self.cursor += 1;
+        }
+        Ok(result)
+    }
+}
+
+impl Drop for FakeWork {
+    fn drop(&mut self) {
+        let _ = self.events.send(Event::Exited);
+    }
+}
+
+struct Harness {
+    owner: IdlePrepareOwner,
+    clock: Arc<FakeClock>,
+    deadlines: Receiver<Instant>,
+    events: Receiver<Event>,
+    work: Option<FakeWork>,
+    dir: tempfile::TempDir,
+}
+
+fn policy() -> Policy {
+    Policy {
+        enabled: true,
+        ..Policy::default()
+    }
+}
+
+impl Harness {
+    fn new(automatic_deadlines: bool) -> Self {
+        let now = Instant::now();
+        let (deadline_tx, deadlines) = channel();
+        let clock = Arc::new(FakeClock {
+            now: Mutex::new(now),
+            automatic_deadlines,
+            deadlines: deadline_tx,
+        });
+        let (events_tx, events) = channel();
+        Self {
+            owner: IdlePrepareOwner::with_clock(policy(), true, clock.clone()),
+            clock,
+            deadlines,
+            events,
+            work: Some(FakeWork {
+                events: events_tx,
+                cursor: 0,
+                idle_until: now,
+                battery_until: now,
+                observe_gate: None,
+                fail_db: false,
+            }),
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn start(&mut self) {
+        self.owner
+            .start(self.work.take().unwrap(), self.dir.path().to_path_buf())
+            .unwrap();
+    }
+
+    fn event(&self) -> Event {
+        self.events.recv_timeout(LIMIT).expect("worker event")
+    }
+
+    fn reset(&self) {
+        assert!(matches!(self.event(), Event::Reset));
+    }
+
+    fn recheck(&self) {
+        assert!(matches!(self.event(), Event::Recheck));
+    }
+
+    fn search(&self, expected: usize) -> SearchReply {
+        let Event::Search(cursor, reply) = self.event() else {
+            panic!("expected search")
+        };
+        assert_eq!(cursor, expected);
+        reply
+    }
+
+    fn create(&self, expected: usize) -> CreateReply {
+        self.search(expected)
+            .send(Ok(Search::Found(expected)))
+            .unwrap();
+        let Event::Create(item, reply) = self.event() else {
+            panic!("expected create")
+        };
+        assert_eq!(item, expected);
+        reply
+    }
+
+    fn waiting(&self, predicate: impl Fn(&WaitReason) -> bool) -> Option<Instant> {
+        let shared = &self.owner.shared;
+        let state = shared.state.lock().unwrap();
+        let (state, _) = shared.changed.wait_timeout_while(state, LIMIT, |state| {
+            !matches!(&state.status, Status::Waiting { reason, .. } if predicate(reason))
+        }).unwrap();
+        match &state.status {
+            Status::Waiting { reason, until } if predicate(reason) => *until,
+            status => panic!("expected waiting status, got {status:?}"),
+        }
+    }
+
+    fn finish(&self) {
+        self.owner.stop();
+        assert!(matches!(self.event(), Event::Exited));
+        assert_eq!(self.owner.status(), Status::Stopped);
+    }
+}
+
+#[test]
+fn hold_before_admission_prevents_even_the_first_search() {
+    let mut h = Harness::new(false);
+    let (observing, arrived) = channel();
+    let (resume, gate) = channel();
+    h.work.as_mut().unwrap().observe_gate = Some((observing, gate));
+    h.start();
+    arrived.recv_timeout(LIMIT).unwrap();
+    let hold = h.owner.hold();
+    assert!(hold.is_quiet());
+    resume.send(()).unwrap();
+    assert_eq!(h.waiting(|r| *r == WaitReason::Held), None);
+    assert!(h.events.try_recv().is_err());
+    drop(hold);
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn hold_between_search_and_create_discards_the_unconsumed_candidate() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let search = h.search(0);
+    let hold = h.owner.hold();
+    assert!(!hold.is_quiet());
+    search.send(Ok(Search::Found(0))).unwrap();
+    assert_eq!(h.waiting(|r| *r == WaitReason::Held), None);
+    assert!(hold.is_quiet());
+    assert!(h.events.try_recv().is_err());
+    drop(hold);
+    h.recheck();
+    // Manual creation could have made this candidate unnecessary.
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn create_finishes_before_quiet_and_two_holds_resume_only_after_both_drop() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let create = h.create(0);
+    let a = h.owner.hold();
+    let b = h.owner.hold();
+    assert!(!a.is_quiet());
+    assert!(!b.is_quiet());
+    let (wake, notified) = channel();
+    let shared = h.owner.shared.clone();
+    a.notify_when_quiet(move || {
+        // Re-enter the state: notification must run outside the mutex.
+        assert!(shared.state.lock().unwrap().status.is_quiet());
+        wake.send(()).unwrap();
+    });
+    assert!(notified.try_recv().is_err());
+    create.send(Ok(CreateOutcome::Created)).unwrap();
+    notified.recv_timeout(LIMIT).unwrap();
+    assert!(a.is_quiet());
+    assert!(b.is_quiet());
+    assert_eq!(h.waiting(|r| *r == WaitReason::Held), None);
+    assert!(notified.try_recv().is_err());
+    drop(a);
+    assert!(h.events.try_recv().is_err());
+    drop(b);
+    h.recheck();
+    h.create(1).send(Ok(CreateOutcome::AlreadyExists)).unwrap();
+    h.search(2).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    assert!(notified.try_recv().is_err());
+    h.finish();
+}
+
+#[test]
+fn search_pauses_at_chunk_boundary_and_resumes_at_saved_position() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let search = h.search(0);
+    let hold = h.owner.hold();
+    search.send(Ok(Search::More)).unwrap();
+    h.waiting(|r| *r == WaitReason::Held);
+    assert!(hold.is_quiet());
+    // Register after the transition; no lost wake.
+    let (wake, notified) = channel();
+    hold.notify_when_quiet(move || wake.send(()).unwrap());
+    notified.recv_timeout(LIMIT).unwrap();
+    assert!(h.events.try_recv().is_err());
+    drop(hold);
+    h.recheck();
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn returned_hold_even_during_a_search_invalidates_its_negative_checks() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let search = h.search(0);
+    let hold = h.owner.hold();
+    let (wake, notified) = channel();
+    hold.notify_when_quiet(move || wake.send(()).unwrap());
+    // The waiting operation was cancelled before the search quieted.
+    drop(hold);
+    search.send(Ok(Search::Found(0))).unwrap();
+    h.recheck();
+    assert!(notified.try_recv().is_err());
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn holds_are_safe_before_start_and_after_shutdown() {
+    let mut h = Harness::new(false);
+    let hold = h.owner.hold();
+    assert!(hold.is_quiet());
+    let (wake, notified) = channel();
+    hold.notify_when_quiet(move || wake.send(()).unwrap());
+    notified.recv_timeout(LIMIT).unwrap();
+    h.start();
+    h.waiting(|r| *r == WaitReason::Held);
+    h.finish();
+    let after = h.owner.hold();
+    assert!(after.is_quiet());
+    drop(h);
+    assert!(hold.is_quiet());
+    drop(hold);
+    drop(after);
+}
+
+#[test]
+fn exhausted_sleeps_without_deadline_until_full_review_is_requested() {
+    let mut h = Harness::new(true);
+    h.start();
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    assert_eq!(h.waiting(|r| *r == WaitReason::NoRemaining), None);
+    // Even an auto-advancing clock has no deadline to advance to.
+    assert!(h.deadlines.try_recv().is_err());
+    let hold = h.owner.hold();
+    drop(hold);
+    let mut blocked = policy();
+    blocked.app_reasons.insert(AppReason::VisibleLoading);
+    h.owner.set_policy(blocked, true);
+    h.owner.set_policy(policy(), true);
+    assert!(h.events.try_recv().is_err());
+    h.owner.invalidate_plan();
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn idle_and_non_notifying_conditions_wake_at_their_deadlines() {
+    let mut h = Harness::new(true);
+    let start = h.clock.now();
+    let idle_until = start + Duration::from_secs(12);
+    let battery_until = idle_until + CONDITION_INTERVAL;
+    h.work.as_mut().unwrap().idle_until = idle_until;
+    h.work.as_mut().unwrap().battery_until = battery_until;
+    h.start();
+    assert_eq!(h.deadlines.recv_timeout(LIMIT).unwrap(), idle_until);
+    assert_eq!(h.deadlines.recv_timeout(LIMIT).unwrap(), battery_until);
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    assert_eq!(h.clock.now(), battery_until);
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn missing_source_is_rechecked_at_deadline_without_restarting_whole_plan() {
+    let mut h = Harness::new(true);
+    let start = h.clock.now();
+    h.start();
+    h.reset();
+    h.search(0).send(Ok(Search::More)).unwrap();
+    h.search(1)
+        .send(Ok(Search::MissingDrive(PathBuf::from("Q:/"))))
+        .unwrap();
+    assert_eq!(
+        h.deadlines.recv_timeout(LIMIT).unwrap(),
+        start + CONDITION_INTERVAL
+    );
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn app_reason_stops_after_one_item_and_notification_resumes() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let create = h.create(0);
+    let mut blocked = policy();
+    blocked.app_reasons.insert(AppReason::Playback);
+    h.owner.set_policy(blocked, true);
+    create.send(Ok(CreateOutcome::Created)).unwrap();
+    assert_eq!(
+        h.waiting(|r| *r == WaitReason::App(AppReason::Playback)),
+        None
+    );
+    assert!(h.events.try_recv().is_err());
+    h.owner.set_policy(policy(), true);
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn settings_change_during_create_takes_precedence_over_hold_recheck() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let create = h.create(0);
+    let hold = h.owner.hold();
+    h.owner.invalidate_plan();
+    create.send(Ok(CreateOutcome::Created)).unwrap();
+    h.waiting(|r| *r == WaitReason::Held);
+    drop(hold);
+    h.reset();
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn plan_change_during_search_does_not_publish_old_exhaustion_or_candidate() {
+    for found in [true, false] {
+        let mut h = Harness::new(false);
+        h.start();
+        h.reset();
+        let search = h.search(0);
+        h.owner.invalidate_plan();
+        let result = if found {
+            Search::Found(0)
+        } else {
+            Search::Exhausted
+        };
+        search.send(Ok(result)).unwrap();
+        h.reset();
+        h.search(0).send(Ok(Search::Exhausted)).unwrap();
+        h.waiting(|r| *r == WaitReason::NoRemaining);
+        h.finish();
+    }
+}
+
+#[test]
+fn stop_returns_while_create_is_running_and_never_admits_another_item() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let create = h.create(0);
+    h.owner.stop();
+    assert_eq!(h.owner.status(), Status::Stopping(Kind::Thumbnail));
+    let hold = h.owner.hold();
+    assert!(!hold.is_quiet());
+    let (wake, notified) = channel();
+    hold.notify_when_quiet(move || wake.send(()).unwrap());
+    create.send(Ok(CreateOutcome::Cancelled)).unwrap();
+    notified.recv_timeout(LIMIT).unwrap();
+    assert!(hold.is_quiet());
+    assert!(matches!(h.event(), Event::Exited));
+    assert_eq!(h.owner.status(), Status::Stopped);
+}
+
+#[test]
+fn fatal_failure_latches_across_full_review_requests() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let failure = Failure::Work("fictional save failure".into());
+    h.create(0).send(Err(failure.clone())).unwrap();
+    let reason = WaitReason::Failed {
+        kind: Kind::Thumbnail,
+        failure,
+    };
+    assert_eq!(h.waiting(|r| *r == reason), None);
+    h.owner.invalidate_plan();
+    assert!(matches!(
+        h.owner.shared.state.lock().unwrap().kind.remaining,
+        Remaining::Failed(_)
+    ));
+    assert_eq!(h.waiting(|r| *r == reason), None);
+    assert!(h.events.try_recv().is_err());
+    h.finish();
+}
+
+#[test]
+fn sqlite_write_failure_stops_kind() {
+    let mut h = Harness::new(false);
+    h.work.as_mut().unwrap().fail_db = true;
+    h.start();
+    h.reset();
+    assert_eq!(
+        h.waiting(|r| matches!(
+            r,
+            WaitReason::Failed {
+                failure: Failure::Database(_),
+                ..
+            }
+        )),
+        None
+    );
+    assert!(h.events.try_recv().is_err());
+    h.finish();
+}
+
+#[test]
+fn panic_in_a_unit_stops_the_kind_and_releases_waiting_holders() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let create = h.create(0);
+    let hold = h.owner.hold();
+    let (wake, notified) = channel();
+    hold.notify_when_quiet(move || wake.send(()).unwrap());
+    // FakeWork unwraps the reply, so a dropped sender panics inside the unit.
+    drop(create);
+    notified.recv_timeout(LIMIT).unwrap();
+    assert!(hold.is_quiet());
+    let failed = |r: &WaitReason| {
+        matches!(
+            r,
+            WaitReason::Failed {
+                failure: Failure::Work(_),
+                ..
+            }
+        )
+    };
+    assert_eq!(h.waiting(failed), None);
+    drop(hold);
+    assert!(h.events.try_recv().is_err());
+    h.finish();
+}
+
+#[test]
+fn unreadable_image_is_recorded_and_worker_continues() {
+    let mut h = Harness::new(false);
+    let stamp = ItemStamp {
+        item_key: "q:/fiction/0.jpg".into(),
+        body_mtime_ms: 1,
+        body_size: 2,
+    };
+    h.start();
+    h.reset();
+    h.create(0)
+        .send(Ok(CreateOutcome::Unreadable(stamp.clone())))
+        .unwrap();
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+    let db = IdlePrepareDb::open(h.dir.path()).unwrap();
+    assert!(db.is_skipped(Kind::Thumbnail, &stamp).unwrap());
+}
