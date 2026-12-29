@@ -1506,13 +1506,20 @@ impl App {
             .extend(pending.dirty_page_indices);
         self.view_trim_save_pending = match pending.batch.book {
             Some((exact, fallback, state)) => {
-                if !self.view_trim_uses_source_books() {
-                    self.view_trim_book_preference = state.preference;
-                    self.view_trim_book_settings = state.book_settings;
-                }
-                PendingViewTrimSave::SourceBook {
-                    key: crate::spread_db::SpreadContainerKey { exact, fallback },
-                    state,
+                if !self.view_trim_uses_source_books()
+                    && self
+                        .spread_container_key_with_fallback()
+                        .is_some_and(|current| {
+                            crate::path_key::normalize(&current.exact)
+                                == crate::path_key::normalize(&exact)
+                        })
+                {
+                    PendingViewTrimSave::CurrentBook
+                } else {
+                    PendingViewTrimSave::source_book(
+                        crate::spread_db::SpreadContainerKey { exact, fallback },
+                        state,
+                    )
                 }
             }
             None => PendingViewTrimSave::CurrentBook,

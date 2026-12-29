@@ -712,6 +712,87 @@ fn trim1396_03_source_keys_match_normal_container_keys() {
 }
 
 #[test]
+fn trim1396_03_plain_path_cache_preserves_book_keys_and_live_values() {
+    let mut f = Fixture::new();
+    let pdf_a = f.a.join("book.pdf");
+    let pdf_b = f.a.join("other.pdf");
+    {
+        let _write = VIEW_TRIM_BOOK_WRITES.begin();
+        f.seed(&pdf_a, None, manual(0.12));
+        f.seed(&pdf_b, None, manual(0.13));
+    }
+    f.read_table();
+    let images = [
+        GridItem::Image(f.a.join("01.png")),
+        GridItem::Image(f.a.join("02.png")),
+        GridItem::Image(f.a.with_file_name("TRIM1396-A").join("01.png")),
+        GridItem::Image(f.b.join("01.png")),
+    ];
+    let pdf_page = |pdf_path, page_num| GridItem::PdfPage {
+        pdf_path,
+        page_num,
+        content_type: None,
+    };
+    let documents = [
+        pdf_page(pdf_a.clone(), 0),
+        pdf_page(pdf_a.clone(), 1),
+        pdf_page(pdf_a.with_file_name("BOOK.PDF"), 0),
+        pdf_page(pdf_b, 0),
+    ];
+    let table = &mut f.app.view_trim_books;
+    let no_draft = PendingViewTrimSave::None;
+    for (item, state) in images.iter().zip([
+        manual(0.20),
+        manual(0.20),
+        manual(0.20),
+        preference(ViewTrimBookPreference::None),
+    ]) {
+        assert_eq!(table.state_for_item(Some(item), &no_draft), state);
+    }
+    for (item, state) in
+        documents
+            .iter()
+            .zip([manual(0.12), manual(0.12), manual(0.12), manual(0.13)])
+    {
+        assert_eq!(table.state_for_item(Some(item), &no_draft), state);
+    }
+    assert_eq!(table.normalized_paths.borrow().len(), 6);
+    let draft =
+        PendingViewTrimSave::source_book(source_book_key(&images[0]).unwrap(), manual(0.15));
+    assert_eq!(table.state_for_item(Some(&images[2]), &draft), manual(0.15));
+    assert_eq!(
+        table.state_for_item(Some(&images[3]), &draft),
+        preference(ViewTrimBookPreference::None)
+    );
+    assert_eq!(
+        table.state_for_item(Some(&documents[0]), &draft),
+        manual(0.12)
+    );
+    assert_eq!(
+        table.publish(&crate::path_key::normalize(&f.a), false, manual(0.14)),
+        Some(manual(0.20))
+    );
+    assert_eq!(
+        table.state_for_item(Some(&images[2]), &no_draft),
+        manual(0.14)
+    );
+    assert_eq!(table.normalized_paths.borrow().len(), 6);
+    {
+        let _write = VIEW_TRIM_BOOK_WRITES.begin();
+        f.seed(&f.a, None, manual(0.16));
+    }
+    f.read_table();
+    assert!(f.app.view_trim_books.normalized_paths.borrow().is_empty());
+    assert_eq!(
+        f.app
+            .view_trim_books
+            .state_for_item(Some(&images[2]), &no_draft),
+        manual(0.16)
+    );
+    f.finish();
+}
+
+#[test]
 fn trim1396_04_panel_saves_source_book_and_page_then_normal_open() {
     let mut f = Fixture::new();
     let rows = f.rows();
@@ -1180,6 +1261,50 @@ fn trim1396_08_detached_batch_keeps_table_stale_until_write_and_purge() {
         f.app.view_trim_book_state_for_idx(0),
         ViewTrimBookState::default()
     );
+    f.finish();
+}
+
+#[test]
+fn trim1396_08_restore_transfer_preserves_current_book_state() {
+    let mut f = Fixture::new();
+    install_normal(&mut f.app, &f.a);
+    f.app.set_view_trim_editor_state(0, manual(0.14), true);
+    let pending = f.app.take_pending_view_trim_transfer().unwrap();
+    // A newer in-memory value in the same ordinary book must survive restoration.
+    f.app.set_view_trim_editor_state(0, manual(0.16), false);
+    f.app.restore_pending_view_trim_transfer(pending);
+    assert_eq!(
+        f.app.view_trim_save_pending,
+        PendingViewTrimSave::CurrentBook
+    );
+    assert_eq!(f.app.view_trim_current_book_state(), manual(0.16));
+    let pending = f.app.take_pending_view_trim_transfer().unwrap();
+
+    // A failed transfer may return after another book has been opened.
+    install_normal(&mut f.app, &f.b);
+    let current = preference(ViewTrimBookPreference::None);
+    assert_eq!(f.app.view_trim_current_book_state(), current);
+    f.app.restore_pending_view_trim_transfer(pending);
+    assert_eq!(f.app.view_trim_current_book_state(), current);
+    assert_eq!(f.app.view_trim_book_state_for_idx(0), current);
+    assert_eq!(
+        f.app.pending_view_trim_book(),
+        Some((
+            SpreadContainerKey {
+                exact: f.a.clone(),
+                fallback: None
+            },
+            manual(0.16)
+        ))
+    );
+    assert!(matches!(
+        &f.app.view_trim_save_pending,
+        PendingViewTrimSave::SourceBook { .. }
+    ));
+    f.app.persist_pending_view_trim_state();
+    assert_eq!(f.reopen(&f.a, None), manual(0.16));
+    assert_eq!(f.reopen(&f.b, None), current);
+    assert_eq!(f.app.view_trim_current_book_state(), current);
     f.finish();
 }
 

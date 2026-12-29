@@ -32482,9 +32482,7 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
-        let book = self.pending_view_trim_book();
-        #[cfg(test)]
-        let book = book.or_else(|| {
+        let book = self.pending_view_trim_book().or_else(|| {
             if self.view_trim_save_pending.is_pending() || self.view_trim_uses_source_books() {
                 return None;
             }

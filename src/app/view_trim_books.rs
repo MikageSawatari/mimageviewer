@@ -5,7 +5,10 @@ use crate::grid_item::GridItem;
 use crate::page_edit_write_epoch::{VIEW_TRIM_BOOK_WRITES, WriteStamp};
 use crate::spread_db::SpreadContainerKey;
 use crate::view_trim::{ViewTrimBookPreference, ViewTrimBookState};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::Path;
 use std::sync::mpsc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -15,12 +18,22 @@ pub(crate) enum PendingViewTrimSave {
     CurrentBook,
     SourceBook {
         key: SpreadContainerKey,
+        normalized_exact: String,
         state: ViewTrimBookState,
     },
 }
 impl PendingViewTrimSave {
     pub(crate) fn is_pending(&self) -> bool {
         !matches!(self, Self::None)
+    }
+
+    pub(crate) fn source_book(key: SpreadContainerKey, state: ViewTrimBookState) -> Self {
+        let normalized_exact = crate::path_key::normalize(&key.exact);
+        Self::SourceBook {
+            key,
+            normalized_exact,
+            state,
+        }
     }
 }
 
@@ -33,6 +46,8 @@ struct PendingBookRead {
 #[derive(Default)]
 pub(crate) struct ViewTrimBookTable {
     rows: ViewTrimBookRows,
+    // Only the pure path-to-key conversion is cached, never the book settings.
+    normalized_paths: RefCell<HashMap<OsString, String>>,
     stamp: Option<WriteStamp>,
     pending: Option<PendingBookRead>,
     // A failed read stays unavailable until the next actual bulk mutation.
@@ -48,10 +63,36 @@ impl ViewTrimBookTable {
         if self.rows.is_empty() && !pending.is_pending() {
             return ViewTrimBookState::default();
         }
-        item.and_then(source_book_key)
-            .map_or_else(ViewTrimBookState::default, |key| {
-                state_from_rows(&key, pending, |key| self.rows.get(key).copied())
-            })
+        self.state_for_item_from_rows(item, pending, |key| self.rows.get(key).copied())
+    }
+
+    fn state_for_item_from_rows(
+        &self,
+        item: Option<&GridItem>,
+        pending: &PendingViewTrimSave,
+        get: impl FnMut(&str) -> Option<ViewTrimBookState>,
+    ) -> ViewTrimBookState {
+        let Some(item) = item else {
+            return ViewTrimBookState::default();
+        };
+        if let Some(path) = plain_source_book_path(item) {
+            let mut paths = self.normalized_paths.borrow_mut();
+            if let Some(key) = paths.get(path.as_os_str()) {
+                return state_from_rows(key, None, pending, get);
+            }
+            let key = paths
+                .entry(path.as_os_str().to_owned())
+                .or_insert_with(|| crate::path_key::normalize(path));
+            return state_from_rows(key, None, pending, get);
+        }
+        source_book_key(item).map_or_else(ViewTrimBookState::default, |key| {
+            state_from_rows(
+                &crate::path_key::normalize(&key.exact),
+                key.fallback.as_deref(),
+                pending,
+                get,
+            )
+        })
     }
     fn current(&self) -> bool {
         self.pending.is_none()
@@ -76,10 +117,16 @@ impl ViewTrimBookTable {
     }
 }
 
+fn plain_source_book_path(item: &GridItem) -> Option<&Path> {
+    match item {
+        GridItem::Image(path) => path.parent(),
+        GridItem::PdfPage { pdf_path, .. } => Some(pdf_path),
+        _ => None,
+    }
+}
+
 pub(super) fn source_book_key(item: &GridItem) -> Option<SpreadContainerKey> {
     let exact = match item {
-        GridItem::Image(path) => path.parent()?.to_owned(),
-        GridItem::PdfPage { pdf_path, .. } => pdf_path.clone(),
         GridItem::ZipImage {
             zip_path,
             entry_name,
@@ -93,7 +140,7 @@ pub(super) fn source_book_key(item: &GridItem) -> Option<SpreadContainerKey> {
                 zip_path, &segments,
             ));
         }
-        _ => return None,
+        _ => plain_source_book_path(item)?.to_owned(),
     };
     Some(SpreadContainerKey {
         exact,
@@ -102,24 +149,22 @@ pub(super) fn source_book_key(item: &GridItem) -> Option<SpreadContainerKey> {
 }
 
 fn state_from_rows(
-    key: &SpreadContainerKey,
+    exact: &str,
+    fallback: Option<&Path>,
     pending: &PendingViewTrimSave,
     mut get: impl FnMut(&str) -> Option<ViewTrimBookState>,
 ) -> ViewTrimBookState {
     if let PendingViewTrimSave::SourceBook {
-        key: draft_key,
+        normalized_exact,
         state,
+        ..
     } = pending
-        && crate::path_key::normalize(&draft_key.exact) == crate::path_key::normalize(&key.exact)
+        && normalized_exact == exact
     {
         return *state;
     }
-    get(&crate::path_key::normalize(&key.exact))
-        .or_else(|| {
-            key.fallback
-                .as_ref()
-                .and_then(|path| get(&crate::path_key::normalize(path)))
-        })
+    get(exact)
+        .or_else(|| fallback.and_then(|path| get(&crate::path_key::normalize(path))))
         .unwrap_or_default()
 }
 
@@ -173,9 +218,11 @@ impl App {
         }
     }
     pub(crate) fn view_trim_prepare_draft(&mut self, idx: usize) -> bool {
-        if let PendingViewTrimSave::SourceBook { key, .. } = &self.view_trim_save_pending
+        if let PendingViewTrimSave::SourceBook {
+            normalized_exact, ..
+        } = &self.view_trim_save_pending
             && self.view_trim_editor_book_key(idx).is_none_or(|current| {
-                crate::path_key::normalize(&key.exact) != crate::path_key::normalize(&current.exact)
+                *normalized_exact != crate::path_key::normalize(&current.exact)
             })
         {
             self.persist_pending_view_trim_state();
@@ -191,7 +238,7 @@ impl App {
     ) {
         if self.view_trim_uses_source_books() {
             if changed && let Some(key) = self.view_trim_source_book(idx) {
-                self.view_trim_save_pending = PendingViewTrimSave::SourceBook { key, state };
+                self.view_trim_save_pending = PendingViewTrimSave::source_book(key, state);
             }
         } else {
             self.view_trim_book_preference = state.preference;
@@ -208,7 +255,7 @@ impl App {
                 self.spread_container_key_with_fallback()?,
                 self.view_trim_current_book_state(),
             )),
-            PendingViewTrimSave::SourceBook { key, state } => Some((key.clone(), *state)),
+            PendingViewTrimSave::SourceBook { key, state, .. } => Some((key.clone(), *state)),
         }
     }
     pub(super) fn record_view_trim_source_book_identity(&self, path: &std::path::Path) {
@@ -250,28 +297,28 @@ impl App {
     ) -> bool {
         self.view_trim_uses_source_books()
             && self.view_trim_visible_pages().any(|idx| {
-                let Some(key) = self.view_trim_source_book(idx) else {
-                    return false;
-                };
-                let old = state_from_rows(&key, &self.view_trim_save_pending, |key| {
-                    if key == changed_key {
-                        previous
-                    } else {
-                        self.view_trim_books.rows.get(key).copied()
-                    }
-                });
+                let old = self.view_trim_books.state_for_item_from_rows(
+                    self.items.get(idx),
+                    &self.view_trim_save_pending,
+                    |key| {
+                        if key == changed_key {
+                            previous
+                        } else {
+                            self.view_trim_books.rows.get(key).copied()
+                        }
+                    },
+                );
                 old != self.view_trim_book_state_for_idx(idx)
             })
     }
     fn view_trim_source_display_changed_by_table(&self, previous: &ViewTrimBookRows) -> bool {
         self.view_trim_uses_source_books()
             && self.view_trim_visible_pages().any(|idx| {
-                let Some(key) = self.view_trim_source_book(idx) else {
-                    return false;
-                };
-                let old = state_from_rows(&key, &self.view_trim_save_pending, |key| {
-                    previous.get(key).copied()
-                });
+                let old = self.view_trim_books.state_for_item_from_rows(
+                    self.items.get(idx),
+                    &self.view_trim_save_pending,
+                    |key| previous.get(key).copied(),
+                );
                 old != self.view_trim_book_state_for_idx(idx)
             })
     }
@@ -298,6 +345,7 @@ impl App {
                                 }
                                 let previous =
                                     std::mem::replace(&mut self.view_trim_books.rows, rows);
+                                self.view_trim_books.normalized_paths.get_mut().clear();
                                 self.view_trim_books.stamp = Some(read.stamp);
                                 self.view_trim_books.failed_stamp = None;
                                 let reanchor = |app: &mut App| {
@@ -353,9 +401,12 @@ impl App {
             return;
         };
         if self.view_trim_books.current() {
-            let state = state_from_rows(&key, &PendingViewTrimSave::None, |key| {
-                self.view_trim_books.rows.get(key).copied()
-            });
+            let state = state_from_rows(
+                &crate::path_key::normalize(&key.exact),
+                key.fallback.as_deref(),
+                &PendingViewTrimSave::None,
+                |key| self.view_trim_books.rows.get(key).copied(),
+            );
             self.view_trim_book_preference = state.preference;
             self.view_trim_book_settings = state.book_settings;
             self.view_trim_page_spread_separate = state.book_settings.spread_separate;
