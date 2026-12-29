@@ -92,6 +92,13 @@ def as_player(notes):
     return np.column_stack((notes[:, :3], 40 * np.log10(v / 127)))
 
 
+def audible(notes, x):
+    """Leaves out notes found in the faint remains between the sung parts: 35 dB or more below the usual voice."""
+    x = np.asarray(x)
+    level = np.sqrt([np.mean(x[int(a * RATE) : max(int(b * RATE), int(a * RATE) + 441)] ** 2) + 1e-12 for a, b in notes[:, :2]])
+    return notes[level > loudness(x) * 10 ** (-35 / 20)]
+
+
 def places(raw, lead, second, line, seconds):
     """Where to listen: 10 s windows with the most slides, harmony, and voice without a melody."""
     f, _, level = line
@@ -104,7 +111,8 @@ def places(raw, lead, second, line, seconds):
         p = note[i : i + 22] - midi
         if np.nansum(np.abs(p[:15]) > 0.9) >= 4 and end - start > 0.2:
             slides.append(start)
-    window = np.arange(0, seconds - 5, 2.0)
+    sung = np.array([loud[(at >= w) & (at < w + 8)].mean() for w in np.arange(0, seconds - 5, 2.0)])
+    window = np.arange(0, seconds - 5, 2.0)[sung > 0.15]
     inside = lambda a, w: ((a >= w) & (a < w + 8))
     extra = lambda w: inside(raw[:, 0], w).sum() - inside(lead[:, 0], w).sum() - inside(second[:, 0], w).sum()
     values = {
@@ -132,6 +140,8 @@ for song in args.songs:
     back = mix - vocal
     mono = vocal.mean(0)
     raw, frames = data.find(resample(mono, rate, data.RATE).numpy(), song)
+    raw = {**raw, "event": audible(raw["event"], mono.numpy())}
+    assert rate == RATE
     tune = tidy.tuning(back.mean(0).numpy(), rate)
     x22 = resample(mono, rate, vocal_pitch.RATE).numpy().astype(np.float64)
     lead, second = tidy.convert(x22, frames, tune)
