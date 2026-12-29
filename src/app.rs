@@ -71730,6 +71730,8 @@ impl App {
         self.viewer_session_blocks_main_window()
             || self.fs_nav_deferred_reopen_wait_active()
             || self.any_dialog_open()
+            // 描画順に依存せず、同じ pass で閉じた popup も覆いに含める。
+            || egui::Popup::is_any_open(ctx)
             || ctx.any_popup_open()
             || Self::details_column_context_menu_is_open(ctx)
             || Self::grid_context_menu_shown_this_frame(ctx)
