@@ -2864,7 +2864,7 @@ pub(in crate::app) struct ViewerContextBundle {
     view_trim_page_overrides:
         std::collections::HashMap<usize, crate::view_trim::ViewTrimPageOverride>,
     view_trim_dirty_page_overrides: std::collections::HashSet<usize>,
-    view_trim_save_pending: bool,
+    view_trim_save_pending: super::view_trim_books::PendingViewTrimSave,
     fs_cache: ItemsGenerationMap<FsCacheEntry>,
     fs_lanczos_cache: crate::gpu_lanczos::GpuLanczosCache,
     fullscreen_navigator_interaction: crate::ui_fullscreen::FullscreenNavigatorInteractionOwner,
@@ -4375,7 +4375,7 @@ impl ViewerContextBundle {
             view_trim_book_settings: crate::view_trim::ViewTrimBookSettings::default(),
             view_trim_page_overrides: std::collections::HashMap::new(),
             view_trim_dirty_page_overrides: std::collections::HashSet::new(),
-            view_trim_save_pending: false,
+            view_trim_save_pending: Default::default(),
             fs_cache: ItemsGenerationMap::new("fs_cache"),
             fs_lanczos_cache: crate::gpu_lanczos::GpuLanczosCache::default(),
             fullscreen_navigator_interaction:
@@ -6767,13 +6767,30 @@ impl App {
     /// Trim changes affect display geometry, not source pixels or detection results.
     /// Parked contexts keep their pan/rotation and reanchor through the normal renderer.
     pub(crate) fn invalidate_auto_view_trim_display_in_parked_contexts(&mut self) {
+        let trim_books = &self.view_trim_books;
         for id in self.viewer_contexts.table.other_ids() {
             let Some(bundle) = self.viewer_contexts.table.at_rest_mut(id) else {
                 continue;
             };
-            if bundle.view_trim_book_preference
-                != crate::view_trim::ViewTrimBookPreference::FollowGlobal
-            {
+            let uses_source = bundle.projection_recipe.extracted_surface().is_some()
+                || bundle.items_are_bookmark_view
+                || bundle.items_are_reading_history_view;
+            let follows_global = if uses_source {
+                bundle
+                    .fullscreen_idx
+                    .into_iter()
+                    .chain(bundle.fullscreen_page_layout.page_indices())
+                    .any(|idx| {
+                        trim_books
+                            .state_for_item(bundle.items.get(idx), &bundle.view_trim_save_pending)
+                            .preference
+                            == crate::view_trim::ViewTrimBookPreference::FollowGlobal
+                    })
+            } else {
+                bundle.view_trim_book_preference
+                    == crate::view_trim::ViewTrimBookPreference::FollowGlobal
+            };
+            if !follows_global {
                 continue;
             }
             bundle.fullscreen_page_layout.clear();
@@ -10841,6 +10858,10 @@ mod tests {
             .split_once("\n}\n")
             .unwrap()
             .0;
+        assert!(
+            bundle.contains("view_trim_save_pending: super::view_trim_books::PendingViewTrimSave")
+        );
+        assert!(!bundle.contains("view_trim_books: "));
         let mut fields = bundle
             .lines()
             .filter_map(|line| line.trim().split_once(':').map(|(name, _)| name))

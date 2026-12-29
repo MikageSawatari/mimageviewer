@@ -1065,6 +1065,10 @@ where
     ensure_database_schemas(data_dir)?;
     // Declared before the connection so unwind drops SQLite first and only then
     // publishes completion for any still-open batch.
+    let _trim_book_write = manifest
+        .sections
+        .container_state
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let mut page_edit_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>> = None;
     let mut rating_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>> = None;
     let mut tag_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>> = None;

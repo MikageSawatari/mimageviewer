@@ -327,7 +327,7 @@ fn run(
     for batch in &input.trims {
         crate::view_trim_db::ViewTrimDb::open_at(&input.data_dir.join("view_trim.db"))
             .map_err(|e| e.to_string())?
-            .apply_write_batch(batch)
+            .apply_detached_write_batch(batch)
             .map_err(|e| e.to_string())?;
         resources.saved_trims += 1;
     }

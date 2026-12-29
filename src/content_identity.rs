@@ -346,11 +346,14 @@ pub(crate) fn stage0_target(
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct RecordRequest {
     source: ContentIdentitySource,
     trigger: ContentIdentityTrigger,
     recorded_at: i64,
+    // A trim saved from an extracted list may name the converted backing ZIP.
+    // Resolve the physical original on the recorder worker, before coalescing.
+    archive_cache: Option<Arc<crate::archive_cache::ArchiveCacheDb>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -930,12 +933,32 @@ impl ContentIdentityProducer {
     }
 
     pub(crate) fn record(&self, source: ContentIdentitySource, trigger: ContentIdentityTrigger) {
+        self.enqueue(source, trigger, None);
+    }
+
+    pub(crate) fn record_view_trim_book(
+        &self,
+        path: &Path,
+        archive_cache: Option<Arc<crate::archive_cache::ArchiveCacheDb>>,
+    ) {
+        if let Some(source) = ContentIdentitySource::from_path(path) {
+            self.enqueue(source, ContentIdentityTrigger::Edit, archive_cache);
+        }
+    }
+
+    fn enqueue(
+        &self,
+        source: ContentIdentitySource,
+        trigger: ContentIdentityTrigger,
+        archive_cache: Option<Arc<crate::archive_cache::ArchiveCacheDb>>,
+    ) {
         RECORD_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let display = source.path.display().to_string();
         let request = RecordRequest {
             source,
             trigger,
             recorded_at: unix_time_millis(),
+            archive_cache,
         };
         self.pending.fetch_add(1, Ordering::AcqRel);
         if self.tx.as_ref().is_none_or(|tx| tx.send(request).is_err()) {
@@ -1939,6 +1962,24 @@ fn run_worker(
             queued.push(request);
         }
         let completed_count = queued.len();
+        queued.retain_mut(|request| {
+            let Some(cache) = request.archive_cache.take() else {
+                return true;
+            };
+            if let Some(original) = cache.snapshot_for_cached_zip(&request.source.path)
+                && original.is_current()
+                && let Some(source) = ContentIdentitySource::from_path(&original.source_path)
+            {
+                request.source = source;
+                true
+            } else {
+                crate::logger::log(format!(
+                    "content_identity: source archive unavailable for view trim: {}",
+                    request.source.path.display()
+                ));
+                false
+            }
+        });
         let coalesced = coalesce_record_requests(queued);
         process_coalesced_requests(&coalesced, &shutdown, |request| {
             match record_source(&db, request, &shutdown) {
@@ -4383,6 +4424,7 @@ mod tests {
             source: ContentIdentitySource::new("C:/images/a.png", ContentKind::Image),
             trigger,
             recorded_at,
+            archive_cache: None,
         };
         let requests = vec![
             duplicate(ContentIdentityTrigger::ViewingState, 10),
@@ -4392,6 +4434,7 @@ mod tests {
                 source: ContentIdentitySource::new("C:/images/b.png", ContentKind::Image),
                 trigger: ContentIdentityTrigger::ViewingState,
                 recorded_at: 40,
+                archive_cache: None,
             },
         ];
 
@@ -4409,11 +4452,13 @@ mod tests {
                 source: ContentIdentitySource::new("C:/images/a.png", ContentKind::Image),
                 trigger: ContentIdentityTrigger::Edit,
                 recorded_at: 10,
+                archive_cache: None,
             },
             RecordRequest {
                 source: ContentIdentitySource::new("C:/images/b.png", ContentKind::Image),
                 trigger: ContentIdentityTrigger::Edit,
                 recorded_at: 20,
+                archive_cache: None,
             },
         ]);
         let shutdown = AtomicBool::new(false);

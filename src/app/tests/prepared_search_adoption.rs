@@ -1899,7 +1899,7 @@ fn tag_view_1367_view_trim_waits_for_the_value_saved_after_the_search_was_read()
     set_view_trim_top_1367(&mut app, idx, 5.0);
     assert!(refused(&app));
     assert!(app.view_trim_dirty_page_overrides.is_empty());
-    assert!(!app.view_trim_save_pending);
+    assert!(!app.view_trim_save_pending.is_pending());
     assert_eq!(saved(&app), Some(trim(0.20, 0.0)));
     // 4. After the read, changing only the top keeps the left margin 20 %.
     finish_tag_edits_1367(&mut app);

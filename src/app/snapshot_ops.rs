@@ -1429,6 +1429,9 @@ impl App {
         if self.main_folder_history_available() {
             self.cancel_unresolved_open_for_navigation(true);
         }
+        // The departing ordinary book still owns its key here. Row replacement
+        // also flushes, but the extracted recipe would no longer expose that key.
+        self.persist_pending_view_trim_state();
         let saved_projection_recipe = std::mem::replace(
             &mut self.projection_recipe,
             super::book_materialization::ProjectionRecipe::ExtractedResult(
@@ -1904,6 +1907,7 @@ impl App {
             // DirectMedia is an ordinary reader, so retain its existing return behavior.
             if !matches!(snap.source_label, SnapshotSourceLabel::DirectMedia { .. }) {
                 self.restore_snapshot_viewing_state(snap.saved_viewing_state);
+                self.restore_view_trim_after_snapshot();
             }
             self.clear_tags_cache();
             // items を saved (元フォルダ) に戻したので、ページ編集状態も元 idx で hydrate

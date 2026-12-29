@@ -524,9 +524,15 @@ fn spawn_delete_thread(
     tx: mpsc::Sender<WorkerResult>,
     fallback_tx: mpsc::Sender<WorkerResult>,
 ) {
+    #[cfg(test)]
+    let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     let result = std::thread::Builder::new()
         .name("metadata-cleanup-delete".into())
-        .spawn(move || delete_worker(data_dir, books_root, scan, cancel, progress, tx));
+        .spawn(move || {
+            #[cfg(test)]
+            let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
+            delete_worker(data_dir, books_root, scan, cancel, progress, tx)
+        });
     if let Err(error) = result {
         let _ = fallback_tx.send(WorkerResult::Delete(DeleteReport {
             errors: vec![format!("worker spawn failed: {error}")],
@@ -939,6 +945,11 @@ where
             )
         })
         .then(|| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin());
+    let trim_book_write = scan
+        .selected_candidates()
+        .filter_map(|candidate| STORES.get(candidate.descriptor_index))
+        .any(|descriptor| descriptor.table == "view_trim_books")
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let rating_write = scan
         .selected_candidates()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
@@ -1016,6 +1027,7 @@ where
     drop(tag_write);
     drop(auto_tag_write);
     drop(page_edit_write);
+    drop(trim_book_write);
     report
 }
 
@@ -1077,6 +1089,8 @@ fn delete_descriptor<F>(
     let _rating_write =
         (descriptor.file == "rating.db").then(|| crate::rating_db::RATING_WRITES.begin());
     let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
+    let _trim_book_write = (descriptor.table == "view_trim_books")
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let _page_edit_write = matches!(
         descriptor.file,
         "adjustment.db"

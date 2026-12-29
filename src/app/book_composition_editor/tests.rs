@@ -1348,7 +1348,7 @@ fn corrupt_saved_record_blocks_save_remove_and_ignore_is_this_open_only() {
         });
     f.app.view_trim_page_overrides.insert(1, trim);
     f.app.view_trim_dirty_page_overrides.insert(1);
-    f.app.view_trim_save_pending = true;
+    f.app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
     let old_order: Vec<_> = f
         .app
         .items
@@ -1393,7 +1393,7 @@ fn corrupt_saved_record_blocks_save_remove_and_ignore_is_this_open_only() {
             .get_page_override(&page_key),
         Some(trim)
     );
-    assert!(!f.app.view_trim_save_pending);
+    assert!(!f.app.view_trim_save_pending.is_pending());
     assert!(f.app.view_trim_dirty_page_overrides.is_empty());
     assert!(
         matches!(&f.app.book_composition, ViewerBookComposition::Ignored { scope, generation, .. }

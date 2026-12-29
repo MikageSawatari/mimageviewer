@@ -55548,29 +55548,29 @@ impl App {
             let left_idx = unit.presentation[0].idx;
             let right_idx = unit.presentation[1].idx;
             if self.get_rotation(left_idx).is_none() && self.get_rotation(right_idx).is_none() {
-                Some(
-                    if let Some(sources) = sources
-                        && self.effective_view_trim_apply_mode_for_idx(left_idx)
-                            == crate::view_trim::ViewTrimApplyMode::Auto
-                        && self.effective_view_trim_apply_mode_for_idx(right_idx)
+                Some(if let Some(sources) = sources {
+                    let left = self.continuous_reference_content_bbox(
+                        left_idx,
+                        Some(crate::view_trim::ViewTrimSpreadSide::Left),
+                        &sources[0],
+                    );
+                    let right = self.continuous_reference_content_bbox(
+                        right_idx,
+                        Some(crate::view_trim::ViewTrimSpreadSide::Right),
+                        &sources[1],
+                    );
+                    if self.resolved_view_trim_base_mode_for_idx(left_idx)
+                        == crate::view_trim::ViewTrimApplyMode::Auto
+                        && self.resolved_view_trim_base_mode_for_idx(right_idx)
                             == crate::view_trim::ViewTrimApplyMode::Auto
                     {
-                        crate::view_trim::harmonize_spread_auto_bboxes(
-                            self.continuous_reference_content_bbox(
-                                left_idx,
-                                Some(crate::view_trim::ViewTrimSpreadSide::Left),
-                                &sources[0],
-                            ),
-                            self.continuous_reference_content_bbox(
-                                right_idx,
-                                Some(crate::view_trim::ViewTrimSpreadSide::Right),
-                                &sources[1],
-                            ),
-                        )
+                        crate::view_trim::harmonize_spread_auto_bboxes(left, right)
                     } else {
-                        self.view_trim_spread_content_bboxes(left_idx, right_idx)
-                    },
-                )
+                        (left, right)
+                    }
+                } else {
+                    self.view_trim_spread_content_bboxes(left_idx, right_idx)
+                })
             } else {
                 None
             }
@@ -114414,7 +114414,7 @@ mod specified_scale_consumer_tests {
             crate::view_trim::ViewTrimBookPreference::FollowGlobal
         );
         assert_eq!(
-            app.resolved_view_trim_base_mode(),
+            app.resolved_view_trim_base_mode_for_idx(0),
             crate::view_trim::ViewTrimApplyMode::None
         );
     }

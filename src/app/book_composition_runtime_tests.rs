@@ -1063,7 +1063,7 @@ fn g3_projection_keeps_hidden_pending_trim_in_existing_page_store() {
         });
     env.view_trim_page_overrides.insert(1, trim);
     env.view_trim_dirty_page_overrides.insert(1);
-    env.view_trim_save_pending = true;
+    env.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
     let mut composition = four_page_book(ReadingDirection::Ltr);
     composition
         .hidden_pages
@@ -1083,7 +1083,7 @@ fn g3_projection_keeps_hidden_pending_trim_in_existing_page_store() {
             .get_page_override(&page_key),
         Some(trim)
     );
-    assert!(!env.view_trim_save_pending);
+    assert!(!env.view_trim_save_pending.is_pending());
     assert!(env.view_trim_dirty_page_overrides.is_empty());
     let bookmark = crate::book_bookmarks::BookBookmark {
         id: 1,
@@ -2064,7 +2064,7 @@ fn g3_completed_projection_reprepares_after_newer_persisted_app_trim_edit() {
     let page_key = env.page_path_key(1).unwrap();
     env.persist_view_trim_page_override(1, latest);
     barrier(&service, &scope);
-    assert!(!env.view_trim_save_pending);
+    assert!(!env.view_trim_save_pending.is_pending());
     assert!(
         env.view_trim_dirty_page_overrides.is_empty(),
         "the newer edit is already persisted, so no pending trim batch can reveal this race"
@@ -2105,7 +2105,7 @@ fn g3_completed_projection_reprepares_after_newer_persisted_app_trim_edit() {
         Some(&latest),
         "the replacement projection installs the newly persisted override"
     );
-    assert!(!env.view_trim_save_pending);
+    assert!(!env.view_trim_save_pending.is_pending());
     owner.shutdown_and_join();
 }
 

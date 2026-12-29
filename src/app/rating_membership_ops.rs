@@ -133,6 +133,9 @@ impl App {
         self.video_thumb_overrides = prepared.video_thumb_overrides;
         self.folder_pin_map = prepared.pin_map;
         self.items_are_rating_view = true;
+        self.projection_recipe = super::book_materialization::ProjectionRecipe::ExtractedResult(
+            super::book_materialization::ExtractedSurface::Rating,
+        );
         self.rating_view_rows_stars = Some(self.rating_view_stars);
         self.install_prepared_page_edits(prepared.page_edits);
         self.prepare_current_listing_page_identity_index(

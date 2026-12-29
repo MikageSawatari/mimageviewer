@@ -1474,9 +1474,13 @@ fn start_export_worker(
     let (tx, rx) = mpsc::sync_channel(WORKER_CHANNEL_CAPACITY);
     state.rx = Some(rx);
     state.stage = Stage::Running;
+    #[cfg(test)]
+    let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     let spawn = std::thread::Builder::new()
         .name("metadata-export".to_string())
         .spawn(move || {
+            #[cfg(test)]
+            let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
             let mut progress_relay = ProgressRelay::new(tx.clone());
             let lease = crate::spread_shift::maintenance_at(&data_dir);
             let composition_lease = crate::book_composition::maintenance_at(&data_dir);
@@ -1546,9 +1550,13 @@ fn start_import_worker_with_progress(
     state.stage = Stage::Running;
     let resources = Arc::new(Mutex::new(resources));
     state.import_resources = Some(Arc::clone(&resources));
+    #[cfg(test)]
+    let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     let spawn = std::thread::Builder::new()
         .name("metadata-import".to_string())
         .spawn(move || {
+            #[cfg(test)]
+            let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
             let worker_started = std::time::Instant::now();
             // tags.db is normally held open in WAL mode by App.  Drop that idle
             // connection on this worker before metadata_transfer switches it to
@@ -1757,7 +1765,7 @@ fn flush_view_trim_batch(
     let mut db = crate::view_trim_db::ViewTrimDb::open_at(&data_dir.join("view_trim.db")).map_err(
         |error| format!("表示トリムDBを開けないため、{operation}を開始しませんでした: {error}"),
     )?;
-    db.apply_write_batch(batch).map_err(|error| {
+    db.apply_detached_write_batch(batch).map_err(|error| {
         format!("未保存の表示トリムを保存できないため、{operation}を開始しませんでした: {error}")
     })
 }

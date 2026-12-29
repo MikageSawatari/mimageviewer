@@ -1004,6 +1004,7 @@ pub(crate) mod rating_membership_tests;
 mod tag_view_list_order_tests;
 #[cfg(test)]
 mod tag_view_open_supersession_tests;
+pub(crate) mod view_trim_books;
 mod viewer_context_registry;
 pub(crate) use list_order_navigation::{
     AfterLoadSelection, FavsearchNavAdmission, ListOrderScope, ListOrderSnapshot,
@@ -18793,7 +18794,8 @@ pub struct App {
     pub(crate) view_trim_page_overrides:
         std::collections::HashMap<usize, crate::view_trim::ViewTrimPageOverride>,
     pub(crate) view_trim_dirty_page_overrides: std::collections::HashSet<usize>,
-    pub(crate) view_trim_save_pending: bool,
+    pub(crate) view_trim_save_pending: view_trim_books::PendingViewTrimSave,
+    pub(crate) view_trim_books: view_trim_books::ViewTrimBookTable,
     /// 表示トリム DB ハンドル。本ごとの適用モード / 本全体設定とページ個別設定を保存する。
     pub(crate) view_trim_db: Option<crate::view_trim_db::ViewTrimDb>,
     /// 編集・表示状態・★・タグの commit 後に、対象の物理ファイルを ledger worker へ渡す。
@@ -23246,7 +23248,8 @@ impl App {
             view_trim_book_settings: crate::view_trim::ViewTrimBookSettings::default(),
             view_trim_page_overrides: std::collections::HashMap::new(),
             view_trim_dirty_page_overrides: std::collections::HashSet::new(),
-            view_trim_save_pending: false,
+            view_trim_save_pending: Default::default(),
+            view_trim_books: Default::default(),
             view_trim_db,
             content_identity_recorder,
             spread_shift_settings_generation: 0,
@@ -32368,6 +32371,11 @@ impl App {
                         ));
                     }
                 }
+                self.publish_saved_view_trim(
+                    Some((key, fallback, migrated)),
+                    std::iter::empty(),
+                    false,
+                );
             }
         }
     }
@@ -32393,16 +32401,26 @@ impl App {
     /// no originating viewer, so their publication includes the mounted one.
     pub(crate) fn publish_saved_view_trim<'a>(
         &mut self,
-        book: Option<(&Path, crate::view_trim::ViewTrimBookState)>,
+        book: Option<(&Path, Option<&Path>, crate::view_trim::ViewTrimBookState)>,
         pages: impl IntoIterator<Item = (&'a str, Option<crate::view_trim::ViewTrimPageOverride>)>,
         include_mounted: bool,
     ) {
-        let book = book.map(|(key, state)| (crate::path_key::normalize(key), state));
+        let book = book.map(|(key, fallback, state)| {
+            let key = crate::path_key::normalize(key);
+            let previous = self
+                .view_trim_books
+                .publish(&key, fallback.is_some(), state);
+            (key, state, previous)
+        });
         let pages: HashMap<_, _> = pages.into_iter().collect();
         let apply = |app: &mut Self| {
             let mut affects_display = false;
-            if let Some((key, state)) = &book
-                && !app.view_trim_save_pending
+            if let Some((key, _, previous)) = &book {
+                affects_display = app.view_trim_source_display_changed_by_row(key, *previous);
+            }
+            if let Some((key, state, _)) = &book
+                && !app.view_trim_uses_source_books()
+                && !app.view_trim_save_pending.is_pending()
                 && app
                     .spread_container_key_with_fallback()
                     .is_some_and(|container| crate::path_key::normalize(&container.exact) == *key)
@@ -32458,22 +32476,34 @@ impl App {
     }
 
     pub(crate) fn persist_current_view_trim_book_state(&mut self) {
-        if self.view_trim_db.is_none() || self.spread_container_key().is_none() {
+        if self.view_trim_db.is_none() {
             return;
         }
         if !self.admit_book_append_followup_mutation() {
             return;
         }
-        let (Some(db), Some(key)) = (
-            &self.view_trim_db,
-            self.spread_container_key_with_fallback(),
-        ) else {
+        let book = self.pending_view_trim_book();
+        #[cfg(test)]
+        let book = book.or_else(|| {
+            if self.view_trim_save_pending.is_pending() || self.view_trim_uses_source_books() {
+                return None;
+            }
+            Some((
+                self.spread_container_key_with_fallback()?,
+                self.view_trim_current_book_state(),
+            ))
+        });
+        let Some((key, state)) = book else {
             return;
         };
-        let state = crate::view_trim::ViewTrimBookState {
-            preference: self.view_trim_book_preference,
-            book_settings: self.view_trim_book_settings,
+        let Some(db) = &self.view_trim_db else {
+            return;
         };
+        let source_book = matches!(
+            &self.view_trim_save_pending,
+            view_trim_books::PendingViewTrimSave::SourceBook { .. }
+        );
+        let identity_path = key.fallback.as_ref().unwrap_or(&key.exact).clone();
         if let Some(service) = &self.book_composition_service {
             let receipt = service.save_view_trim(crate::view_trim_db::ViewTrimWriteBatch {
                 book: Some((key.exact, key.fallback, state)),
@@ -32482,18 +32512,26 @@ impl App {
             if let Ok(Err(error)) = receipt.try_recv() {
                 crate::logger::log(format!("view_trim: failed to enqueue book state: {error}"));
             } else {
-                self.record_current_container_content_identity(
-                    crate::content_identity::ContentIdentityTrigger::Edit,
-                );
+                if source_book {
+                    self.record_view_trim_source_book_identity(&identity_path);
+                } else {
+                    self.record_current_container_content_identity(
+                        crate::content_identity::ContentIdentityTrigger::Edit,
+                    );
+                }
             }
             return;
         }
         if let Err(err) = db.set_book_state(&key.exact, key.fallback.as_deref(), state) {
             crate::logger::log(format!("view_trim: failed to save book state: {err}"));
         } else {
-            self.record_current_container_content_identity(
-                crate::content_identity::ContentIdentityTrigger::Edit,
-            );
+            if source_book {
+                self.record_view_trim_source_book_identity(&identity_path);
+            } else {
+                self.record_current_container_content_identity(
+                    crate::content_identity::ContentIdentityTrigger::Edit,
+                );
+            }
         }
     }
 
@@ -52200,7 +52238,7 @@ impl App {
         // 呼び出し側が旧 key を保存して新世代へ明示的に再マップする。
         self.grid_click_selection_anchor = None;
         self.view_trim_mode = false;
-        self.view_trim_save_pending = false;
+        self.view_trim_save_pending = Default::default();
         if let Some(pending) = self.details_meta_pending.take() {
             pending.cancel.store(true, Ordering::Relaxed);
         }
@@ -76786,6 +76824,29 @@ impl App {
                     image_metas,
                     Arc::clone(&plan.page_identity_index),
                 );
+                let snapshot = plan
+                    .presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.page_edit_snapshot.as_ref())
+                    .map(|snapshot| snapshot.as_ref().clone());
+                if let Some(snapshot) = snapshot {
+                    if let Some(stamp) = snapshot.stamp.filter(|stamp| {
+                        crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(*stamp)
+                    }) {
+                        let projection = snapshot.project_order();
+                        app.install_prepared_page_edits(
+                            page_edit_snapshot::StablePageEditProjection {
+                                snapshot,
+                                projection,
+                                stamp,
+                            },
+                        );
+                    } else {
+                        app.schedule_row_page_edit_prepare(0, Some(snapshot));
+                    }
+                } else {
+                    app.schedule_row_page_edit_prepare(0, None);
+                }
                 app.rebuild_visible_indices();
                 let idx = plan
                     .prepared

@@ -149,6 +149,7 @@
 | [ai-colorize-1020-plan.md](ai-colorize-1020-plan.md) / [ai-colorize-v6-plan.md](ai-colorize-v6-plan.md) | AI 着色の正本。Sana の基礎設計と、LUT・Sana・V6 色差・V6 RGB の 4 方式、モデル別サービス・受付・出力 lease・共有取得画面。A・B は独立レビュー受入済み、C は文言・文書の実装完了（コンパイル・snapshot 検証は統括待ち） |
 | [spread-adjust-shortcut-959-plan.md](spread-adjust-shortcut-959-plan.md) | §1.959。見開きで補正のショートカット (U・N・T・スロット・Q など) を表示中の 2 ページに同じ変更で適用する規則。対象のページと書き先の層の決め方、トースト、Undo 1 件、パネル・リングピッカー・本のページの例外 |
 | [adjustment-scope-selector-plan.md](adjustment-scope-selector-plan.md) | **設計合意済み・未実装**。補正スコープを「このページの個別設定 > その場所の標準」の 2 段へ再設計する計画。お気に入りごとの `□ お気に入り用標準設定を使う` (既定 OFF、ON/OFF の実体は `favorite_params` 行の有無)、標準（共通）/ 標準（お気に入り「xxx」）の名称、`Ctrl+Alt+数字` の書き込み先統一と `Ctrl+Alt+-` 追加、表示トリムとの語彙・見た目統一。永続データ変更なし・移行不要 |
+| [view-trim-source-book-1396-plan.md](view-trim-source-book-1396-plan.md) | §1.1396 検索・コレクション等の表示トリム。元の本の鍵、App 共通の本別設定表、保存・配布と世代、★固定解除。変換済み外側 ZIP のブックマークの本キーは設計確認待ち。実機確認は未実施 |
 | [ai-processing-size-threshold-plan.md](ai-processing-size-threshold-plan.md) | AI 処理の入力サイズ閾値、縮小規則、テスト要件を触るとき |
 | [ai-failure-notice-1201-plan.md](ai-failure-notice-1201-plan.md) | §1.1201 AI 補正の明らかな失敗の通知。厳しい出力判定・起動中に 1 回の報告生成・一覧での表示と明示コピー |
 | [web-remote-plan.md](web-remote-plan.md) | **v3.0.0 で出荷**。リモート閲覧の正本。本体 / remote service / Web UI の 3 プロセス構成、IPC protocol と版管理、Tailscale + PIN の認証境界、表示所有権の cutover、閲覧できる範囲と操作できない範囲。リモートを触るときは最初にここを読む |

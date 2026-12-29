@@ -29,7 +29,7 @@ impl TrimFixture {
         install_folder(&mut app, &book);
         app.view_trim_book_preference = ViewTrimBookPreference::Manual;
         app.view_trim_book_settings.enabled = enabled;
-        app.view_trim_save_pending = true;
+        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         app.persist_pending_view_trim_state();
         let mut fixture = Self {
             app,
@@ -57,7 +57,8 @@ impl TrimFixture {
             .unwrap_or_else(|error| {
                 panic!(
                     "trim FIFO did not complete: {error}; pending={}, dirty={:?}",
-                    self.app.view_trim_save_pending, self.app.view_trim_dirty_page_overrides
+                    self.app.view_trim_save_pending.is_pending(),
+                    self.app.view_trim_dirty_page_overrides
                 )
             });
         assert!(
@@ -125,7 +126,7 @@ fn draft_page(app: &mut App, idx: usize, edit: impl FnOnce(&mut ViewTrimMargins)
         .insert(idx, ViewTrimPageOverride::from_margins(margins));
     app.view_trim_dirty_page_overrides.insert(idx);
     app.sync_prepared_page_edit_key_for_idx(idx);
-    app.view_trim_save_pending = true;
+    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
 }
 
 fn edit_page(app: &mut App, idx: usize, edit: impl FnOnce(&mut ViewTrimMargins)) {
@@ -135,7 +136,7 @@ fn edit_page(app: &mut App, idx: usize, edit: impl FnOnce(&mut ViewTrimMargins))
 
 fn edit_book(app: &mut App, edit: impl FnOnce(&mut ViewTrimMargins)) {
     edit(&mut app.view_trim_book_settings.single);
-    app.view_trim_save_pending = true;
+    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
     app.persist_pending_view_trim_state();
 }
 
@@ -599,7 +600,7 @@ fn trim1375_08_receiver_pending_page_and_book_win_when_saved() {
             assert_eq!(app.view_trim_book_settings.single.left, 0.0);
             assert_eq!(app.view_trim_page_overrides[&0].margins.top, 0.18);
             assert_eq!(app.view_trim_page_overrides[&0].margins.left, 0.0);
-            assert!(app.view_trim_save_pending);
+            assert!(app.view_trim_save_pending.is_pending());
             assert_eq!(
                 app.view_trim_dirty_page_overrides,
                 std::collections::HashSet::from([0])
@@ -642,7 +643,7 @@ fn trim1375_transfer_peek_is_read_only_and_take_publishes() {
     );
     assert_eq!(inspected.batch.pages, vec![(a_page.clone(), expected_page)]);
     assert_eq!(inspected.dirty_page_indices, vec![0]);
-    assert!(f.app.view_trim_save_pending);
+    assert!(f.app.view_trim_save_pending.is_pending());
     assert_eq!(
         f.app.view_trim_dirty_page_overrides,
         std::collections::HashSet::from([0])
@@ -653,7 +654,7 @@ fn trim1375_transfer_peek_is_read_only_and_take_publishes() {
         .with_viewer_context_state(b, |app| {
             assert_eq!(book_state(app), before);
             assert!(app.view_trim_page_overrides.is_empty());
-            assert!(!app.view_trim_save_pending);
+            assert!(!app.view_trim_save_pending.is_pending());
             assert!(app.view_trim_dirty_page_overrides.is_empty());
         })
         .unwrap();
@@ -661,7 +662,7 @@ fn trim1375_transfer_peek_is_read_only_and_take_publishes() {
     let taken = f.app.take_pending_view_trim_transfer().unwrap();
     assert_eq!(taken.batch, inspected.batch);
     assert_eq!(taken.dirty_page_indices, inspected.dirty_page_indices);
-    assert!(!f.app.view_trim_save_pending);
+    assert!(!f.app.view_trim_save_pending.is_pending());
     assert!(f.app.view_trim_dirty_page_overrides.is_empty());
     f.app
         .with_viewer_context_state(b, |app| {
@@ -675,7 +676,7 @@ fn trim1375_transfer_peek_is_read_only_and_take_publishes() {
                     .get(&a_page),
                 Some(&expected_page)
             );
-            assert!(!app.view_trim_save_pending);
+            assert!(!app.view_trim_save_pending.is_pending());
             assert!(app.view_trim_dirty_page_overrides.is_empty());
         })
         .unwrap();
@@ -686,7 +687,8 @@ fn trim1375_transfer_peek_is_read_only_and_take_publishes() {
         .unwrap_or_else(|error| {
             panic!(
                 "trim1375 transfer save did not complete: {error}; pending={}, dirty={:?}",
-                f.app.view_trim_save_pending, f.app.view_trim_dirty_page_overrides
+                f.app.view_trim_save_pending.is_pending(),
+                f.app.view_trim_dirty_page_overrides
             )
         })
         .unwrap();
@@ -725,7 +727,7 @@ fn trim1375_11_manual_disabled_panel_open_close_does_not_save() {
         harness.run();
     }
     assert!(f.app.view_trim_book_settings.enabled);
-    assert!(!f.app.view_trim_save_pending);
+    assert!(!f.app.view_trim_save_pending.is_pending());
     f.app.apply_view_trim_mode_toggle(false);
     f.app.persist_pending_view_trim_state();
     f.app

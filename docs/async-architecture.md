@@ -204,6 +204,15 @@ None または古い stamp は既存 `schedule_row_page_edit_prepare` へ渡し�
 待ちの間に一覧をスナップショットへ固定した時も、固定した行を正確なキーで読み直す。
 テストは `prepared_search_adoption` の `tag_view_1367`。
 
+§1.1396 の本別表示トリムは `App` の `ViewTrimBookTable` が所有する。起動時と、共通の DB
+一括書き込みで `VIEW_TRIM_BOOK_WRITES` の世代が変わった時に、構成 service の保存と同じ FIFO へ読み取りを送る。
+読み取りの前後で世代と書き込み中の件数を照合し、読み取り予約後に通常保存・配布されたキーは、削除も含めて
+手元の行を残して採用する。読み取り中は従来の表で表示し、抜き出した一覧の編集は新しい表の採用を待つ。
+改名・移動・削除・内容復元・取り込み・掃除・ZIP 化の共通書き込み、Remote の service 書き込み、
+別 worker へ引き渡す保存待ちを専用世代で囲む。引き渡しは配布の時点から worker の書き込み完了または
+保存待ちの復元まで guard を保持する。表の受信口は窓間で交換せず、同期 DB の読み取りは★固定解除時に
+古い表を持っている場合の従来と同じ 1 本分の読み取りだけ。実機確認は未実施。
+
 worker は同じ data dir の `TagsDb::open_at` 接続1本と `AutoTagIndexCache` を持つ。
 明示読み取り transaction 内で main の実表を読んで snapshot を固定し、
 `PRAGMA main.data_version`、policy・settings_version の一致を確認して索引を再利用する。

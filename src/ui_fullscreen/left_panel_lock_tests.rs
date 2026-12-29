@@ -782,7 +782,7 @@ fn still_left_lock_resize_or_f11_suppression_finishes_pending_edits_at_render_bo
             true,
             false,
         );
-        app.view_trim_save_pending = true;
+        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         assert!(app.adjustment_drag_session.is_some());
         assert!(app.adjustment_dragging);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
@@ -807,7 +807,7 @@ fn still_left_lock_resize_or_f11_suppression_finishes_pending_edits_at_render_bo
             "suppressed={suppressed}"
         );
         assert!(!app.adjustment_dragging);
-        assert!(!app.view_trim_save_pending);
+        assert!(!app.view_trim_save_pending.is_pending());
         assert_eq!(*app.effective_params(0), latest);
         assert!(app.fs_info_panel.left_locked);
     }

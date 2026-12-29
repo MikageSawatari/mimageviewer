@@ -430,12 +430,12 @@ mod spread_shift_d3 {
                 });
                 owner.view_trim_page_overrides.insert(0, page);
                 owner.view_trim_dirty_page_overrides.insert(0);
-                owner.view_trim_save_pending = true;
+                owner.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
                 owner.persist_pending_view_trim_state();
             });
             let barrier = service.prepare(BookScopeKey::document(&root).unwrap(), PageDomain::Document)
                 .recv_timeout(Duration::from_secs(30))
-                .unwrap_or_else(|error| panic!("trim1375 remote local save did not complete: {error}; via_service={via_service}, pending={}", app.view_trim_save_pending));
+                .unwrap_or_else(|error| panic!("trim1375 remote local save did not complete: {error}; via_service={via_service}, pending={}", app.view_trim_save_pending.is_pending()));
             assert!(
                 barrier.status.is_ok(),
                 "trim1375 remote local save barrier: {:?}",

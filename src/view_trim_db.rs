@@ -131,6 +131,38 @@ impl ViewTrimDb {
         }
     }
 
+    pub(crate) fn load_all_book_states(
+        &self,
+    ) -> Result<HashMap<String, ViewTrimBookState>, rusqlite::Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT book_key, state_json FROM view_trim_books")?;
+        let mut rows = stmt.query([])?;
+        let mut states = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            let state = match row
+                .get::<_, String>(1)
+                .map_err(|error| error.to_string())
+                .and_then(|json| {
+                    decode_view_trim_book_state(&json)
+                        .map(|(state, _)| state)
+                        .map_err(|error| error.to_string())
+                }) {
+                Ok(state) => state,
+                Err(error) => {
+                    crate::logger::log(format!("view trim state invalid: {key}: {error}"));
+                    ViewTrimBookState {
+                        preference: ViewTrimBookPreference::None,
+                        ..Default::default()
+                    }
+                }
+            };
+            states.insert(key, state);
+        }
+        Ok(states)
+    }
+
     pub fn set_book_state(
         &self,
         book_path: &Path,
@@ -203,6 +235,18 @@ impl ViewTrimDb {
             )?;
         }
         tx.commit()
+    }
+
+    /// Detached batches have already been published before the separate worker writes them.
+    pub(crate) fn apply_detached_write_batch(
+        &mut self,
+        batch: &ViewTrimWriteBatch,
+    ) -> Result<(), rusqlite::Error> {
+        let _book_write = batch
+            .book
+            .is_some()
+            .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
+        self.apply_write_batch(batch)
     }
 
     pub fn load_page_overrides_by_prefix(

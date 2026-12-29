@@ -43543,7 +43543,7 @@ mod favorite_adjustment_defaults_tests {
             )
             .unwrap();
         app.view_trim_book_preference = P::FollowGlobal;
-        app.view_trim_save_pending = true;
+        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         let pending = app.take_pending_view_trim_transfer().unwrap();
         assert_eq!(
             pending
@@ -112989,7 +112989,7 @@ fn continuous_reanchor_preserves_pointer_panels_and_page_trim_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(first, page_override);
-    app.view_trim_save_pending = true;
+    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
     app.fs_vertical_scroll = 125.0;
 
     app.reanchor_continuous_reading_viewer(
@@ -113014,7 +113014,7 @@ fn continuous_reanchor_preserves_pointer_panels_and_page_trim_override() {
         app.view_trim_page_overrides.get(&first),
         Some(&page_override)
     );
-    assert!(!app.view_trim_save_pending);
+    assert!(!app.view_trim_save_pending.is_pending());
 
     app.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
     app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
@@ -113051,11 +113051,11 @@ fn file_change_persists_trim_when_panel_is_hidden_and_keeps_page_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(idx, page_override);
-    app.view_trim_save_pending = true;
+    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
 
     app.reset_fs_side_panel_runtime_for_file_change();
 
-    assert!(!app.view_trim_save_pending);
+    assert!(!app.view_trim_save_pending.is_pending());
     assert_eq!(app.view_trim_page_overrides.get(&idx), Some(&page_override));
     assert!(!app.adjustment_mode.is_open());
 }
