@@ -1,8 +1,9 @@
 """Writes the inputs and the CPU references that kit_bench.py needs, so that the other PC needs no PyTorch.
 
-    python prepare_kit_data.py <folder> [--references small kim]
+    python prepare_kit_data.py <folder> [--references small kim] [--mix <wav>]
 
-Only the self-made song is used. The references are the published code (small) and the PyTorch model (kim), fp32, CPU.
+The self-made song is the default and the only one that may go to another PC.
+The references are the published code (small) and the PyTorch model (kim), fp32, CPU.
 """
 import argparse
 import json
@@ -21,10 +22,11 @@ CHECKED = (3, 13)  # the chunks whose output is compared; both have the voice
 parser = argparse.ArgumentParser()
 parser.add_argument("folder", type=Path)
 parser.add_argument("--references", nargs="*", default=["small", "kim"])
+parser.add_argument("--mix", type=Path, default=AUDIO / "synthetic-3min" / "mix.wav")
 args = parser.parse_args()
 torch.set_num_threads(4)
 args.folder.mkdir(parents=True, exist_ok=True)
-mix, rate = load_audio(AUDIO / "synthetic-3min" / "mix.wav")
+mix, rate = load_audio(args.mix)
 count = -(-(mix.shape[-1] + LENGTH - HOP) // HOP)
 padded = torch.nn.functional.pad(mix, (LENGTH - HOP, LENGTH), mode="reflect")[:, : (count - 1) * HOP + LENGTH]
 chunks = [padded[None, :, i * HOP : i * HOP + LENGTH] for i in range(count)]
