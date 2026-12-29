@@ -151,13 +151,14 @@ pub fn spawn_transcript_worker(
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
 ) -> io::Result<TranscriptWorker> {
-    spawn_transcript_worker_with_activity(config, cancel, repaint, None)
+    spawn_transcript_worker_with_activity(config, cancel, repaint, None, None)
 }
 pub(crate) fn spawn_transcript_worker_with_activity(
     config: TranscriptWorkerConfig,
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
     activity: Option<crate::idle_prepare::owner::IdleActivitySource>,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
 ) -> io::Result<TranscriptWorker> {
     #[cfg(test)]
     if let Some(worker) = TEST_SPAWN.with_borrow_mut(|slot| {
@@ -177,7 +178,14 @@ pub(crate) fn spawn_transcript_worker_with_activity(
     std::thread::Builder::new()
         .name("transcript-job".into())
         .spawn(move || {
-            let result = run(&config, &worker_control, rx, &tx, &repaint, activity);
+            let result = if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| worker_control.cancel.load(Ordering::Acquire))
+            }) {
+                Ok(())
+            } else {
+                run(&config, &worker_control, rx, &tx, &repaint, activity)
+            };
+            drop(hold);
             // 取消によるpipeの終了は正常な中止。commit済みのItemDoneは既に送ってある。
             let result = if worker_control.cancel.load(Ordering::Acquire) {
                 Ok(())

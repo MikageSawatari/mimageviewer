@@ -131,13 +131,14 @@ fn caption_open(app: &mut App, ctx: &egui::Context) {
     // src/ui_dialogs/caption_delete.rs:100 request_delete_ai_captions starts DB work; bypass it.
     let (tx, rx) = std::sync::mpsc::channel();
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("dialog_stability_caption_count"), tx));
-    app.caption_delete = Some(CaptionDeleteState::Counting { rx });
+    app.caption_delete = Some(CaptionDeleteState::Counting { rx, hold: None });
     // src/ui_dialogs/caption_delete.rs:190,281: Delete starts a real write; no action button is clicked.
 }
 
 fn caption_confirm(app: &mut App, _: &egui::Context) {
     app.caption_delete = Some(
         crate::ui_dialogs::caption_delete::CaptionDeleteState::Confirm {
+            hold: None,
             keys: vec!["dialog-stability-key".into()],
             ok: 1,
             failed: 0,

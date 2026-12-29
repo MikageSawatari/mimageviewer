@@ -18,7 +18,10 @@ impl App {
         {
             return;
         }
-        if let Some(configure) = self.vlm_setup.help_configuration() {
+        if let Some(mut configure) = self.vlm_setup.help_configuration() {
+            if let crate::help_ask::Configure::Chat { hold, .. } = &mut configure {
+                *hold = Some(std::sync::Arc::new(self.idle_prepare.owner.hold()));
+            }
             let window = self.help_ask.as_mut().unwrap();
             window.preparation = HelpPreparation::Decided(configure);
             window.configure_if_decided();

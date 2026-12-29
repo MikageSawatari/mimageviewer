@@ -1041,6 +1041,11 @@ impl Work for PrepareWork {
         self.auto_tags.reset(&self.context, latest, db)
     }
 
+    fn reset_auto_tags(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.auto_tags
+            .reset(&self.context, self.context.shared_settings.latest(), db)
+    }
+
     fn discard_checks(&mut self) {
         self.review.discard_checks();
         self.auto_tags.discard_checks();

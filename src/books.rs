@@ -879,6 +879,14 @@ pub struct BakedEditSnapshot {
     pub ai_colorize: Option<BookAiColorizeSnapshot>,
 }
 
+impl BakedEditSnapshot {
+    /// Material capture has already selected the possible model-backed stages.
+    /// Admission can protect these without reading edits again on the UI thread.
+    pub(crate) fn has_ai_materials(&self) -> bool {
+        self.ai.is_some() || self.ai_colorize.is_some() || self.erase.is_some()
+    }
+}
+
 #[derive(Clone)]
 pub struct BookAiColorizeSnapshot {
     inner: BookAiColorizeState,

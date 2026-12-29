@@ -81,6 +81,7 @@ pub struct MissingFolderCount {
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanReport {
+    pub(crate) idle_hold: Option<Arc<crate::idle_prepare::owner::IdleHold>>,
     pub orphan_by_store: Vec<StoreCount>,
     pub missing_folder_by_store: Vec<StoreCount>,
     /// Sorted by descending row count, then path for stable presentation.
@@ -200,6 +201,7 @@ impl CleanupProgress {
 }
 
 pub struct CleanupPending {
+    pub(crate) idle_hold: Option<Arc<crate::idle_prepare::owner::IdleHold>>,
     pub task: CleanupTask,
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<CleanupProgress>,
@@ -412,17 +414,29 @@ fn save_delete_purge_journal_unlocked(
 }
 
 pub fn spawn_scan(data_dir: PathBuf, books_root: PathBuf) -> CleanupPending {
-    spawn_scan_impl(data_dir, books_root)
+    spawn_scan_with_idle_hold(data_dir, books_root, None)
 }
 
-fn spawn_scan_impl(data_dir: PathBuf, books_root: PathBuf) -> CleanupPending {
+pub(crate) fn spawn_scan_with_idle_hold(
+    data_dir: PathBuf,
+    books_root: PathBuf,
+    idle_hold: Option<Arc<crate::idle_prepare::owner::IdleHold>>,
+) -> CleanupPending {
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(CleanupProgress::new(PHASE_SCANNING));
     let (tx, rx) = mpsc::channel();
     let worker_cancel = Arc::clone(&cancel);
     let worker_progress = Arc::clone(&progress);
-    spawn_scan_thread(data_dir, books_root, worker_cancel, worker_progress, tx);
+    let started = spawn_scan_thread(
+        data_dir,
+        books_root,
+        worker_cancel,
+        worker_progress,
+        tx,
+        idle_hold.clone(),
+    );
     CleanupPending {
+        idle_hold: if started { idle_hold } else { None },
         task: CleanupTask::Scan,
         cancel,
         progress,
@@ -435,12 +449,15 @@ fn spawn_scan_thread(
     cancel: Arc<AtomicBool>,
     progress: Arc<CleanupProgress>,
     tx: mpsc::Sender<WorkerResult>,
-) {
+    idle_hold: Option<Arc<crate::idle_prepare::owner::IdleHold>>,
+) -> bool {
     let fallback_tx = tx.clone();
     let result = std::thread::Builder::new()
         .name("metadata-cleanup-scan".into())
-        .spawn(move || scan_worker(data_dir, books_root, cancel, progress, tx));
+        .spawn(move || scan_worker(data_dir, books_root, cancel, progress, tx, idle_hold));
+    let started = result.is_ok();
     finish_scan_spawn(result, fallback_tx);
+    started
 }
 
 fn finish_scan_spawn(
@@ -465,11 +482,23 @@ fn scan_worker(
     cancel: Arc<AtomicBool>,
     progress: Arc<CleanupProgress>,
     tx: mpsc::Sender<WorkerResult>,
+    idle_hold: Option<Arc<crate::idle_prepare::owner::IdleHold>>,
 ) {
+    if idle_hold
+        .as_ref()
+        .is_some_and(|hold| !hold.wait_until_quiet(|| cancel.load(Ordering::Acquire)))
+    {
+        let _ = tx.send(WorkerResult::ScanCanceled);
+        return;
+    }
     let started = std::time::Instant::now();
     let result = run_scan_at(&data_dir, &books_root, &cancel, &progress);
     crate::perf::emit_ms("metadata_cleanup", "scan", 0, started);
-    let message = result.map_or(WorkerResult::ScanCanceled, WorkerResult::Scan);
+    let message = if cancel.load(Ordering::Acquire) {
+        WorkerResult::ScanCanceled
+    } else {
+        result.map_or(WorkerResult::ScanCanceled, WorkerResult::Scan)
+    };
     let _ = tx.send(message);
 }
 
@@ -508,6 +537,7 @@ fn spawn_delete_impl(
         fallback_tx,
     );
     CleanupPending {
+        idle_hold: None,
         task: CleanupTask::Delete,
         cancel,
         progress,
@@ -546,6 +576,14 @@ fn delete_worker(
     let started = std::time::Instant::now();
     let report = run_delete_at(&data_dir, &books_root, &scan, &cancel, &progress);
     crate::perf::emit_ms("metadata_cleanup", "delete", 0, started);
+    if report.store_mutations.auto_tag_display_stale()
+        || !report.store_mutations.rotation_keys().is_empty()
+    {
+        if let Some(hold) = &scan.idle_hold {
+            hold.invalidate_auto_tags();
+        }
+    }
+    drop(scan);
     let _ = tx.send(WorkerResult::Delete(report));
 }
 
@@ -1893,6 +1931,64 @@ mod tests {
             .iter()
             .position(|descriptor| descriptor.file == file && descriptor.table == table)
             .unwrap()
+    }
+
+    #[test]
+    fn idle_prepare_cleanup_deletion_invalidates_only_committed_auto_tag_rows() {
+        for changed in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("fiction.png");
+            let key = crate::tags_db::item_key_for_path(&missing);
+            let db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+            if changed {
+                db.connection()
+                    .execute(
+                        "INSERT INTO auto_tag_hidden VALUES (?1, 'fiction', 1)",
+                        [&key],
+                    )
+                    .unwrap();
+            }
+            drop(db);
+            let hold = Arc::new(app.idle_prepare.owner.hold());
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            let scan = ScanReport {
+                idle_hold: Some(hold),
+                candidates: vec![CleanupCandidate {
+                    descriptor_index: descriptor_index("tags.db", "auto_tag_hidden"),
+                    key,
+                    physical_path: missing,
+                    rows: 1,
+                    store: "tags".into(),
+                    classification: PathClassification::Orphan,
+                }],
+                ..Default::default()
+            };
+            let pending = spawn_delete(
+                dir.path().to_path_buf(),
+                dir.path().join("fictional-books"),
+                scan,
+            );
+            let WorkerResult::Delete(report) = pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+            else {
+                panic!("expected delete report");
+            };
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            assert_eq!(report.store_mutations.auto_tag_display_stale(), changed);
+            assert_eq!(
+                app.idle_prepare.owner.auto_tag_reset_pending_for_test(),
+                changed
+            );
+            assert!(!app.idle_prepare.owner.reset_pending_for_test());
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        }
     }
 
     #[test]

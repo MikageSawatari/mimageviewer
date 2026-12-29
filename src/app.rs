@@ -87087,6 +87087,7 @@ impl App {
         if changed.is_empty() {
             return;
         }
+        self.idle_prepare.owner.invalidate_auto_tags();
         #[cfg(windows)]
         self.sync_video_source_rotations_for_keys(&changed);
         self.caption_display

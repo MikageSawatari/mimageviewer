@@ -1089,6 +1089,16 @@ impl ExportComposite {
         }
     }
 
+    pub(crate) fn has_ai_materials(&self) -> bool {
+        match self {
+            Self::PlaneView(_) => false,
+            Self::Single(page) => page.edits.has_ai_materials(),
+            Self::Spread { left, right } => {
+                left.edits.has_ai_materials() || right.edits.has_ai_materials()
+            }
+        }
+    }
+
     pub(crate) fn includes_ai_stage(&self) -> bool {
         match self {
             Self::PlaneView(_) => false,
@@ -1301,11 +1311,12 @@ pub struct ExportPending {
 }
 
 pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, String> {
-    spawn_export_worker_with_activity(request, None)
+    spawn_export_worker_with_activity(request, None, None)
 }
 pub(crate) fn spawn_export_worker_with_activity(
     request: ExportRequest,
     activity: Option<crate::idle_prepare::owner::IdleActivity>,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
 ) -> Result<ExportPending, String> {
     let total = request.entries.len();
     if total == 0 {
@@ -1318,6 +1329,14 @@ pub(crate) fn spawn_export_worker_with_activity(
         .name("ctrl-e-export".into())
         .spawn(move || {
             let _activity = activity;
+            if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| worker_cancel.load(Ordering::Acquire))
+            }) {
+                drop(hold);
+                let _ = tx.send(ExportEvent::Cancelled);
+                return;
+            }
+            let _hold = hold;
             run_export(request, worker_cancel, tx)
         })
         .map_err(|e| format!("エクスポート worker を開始できません: {e}"))?;

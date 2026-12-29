@@ -1158,15 +1158,12 @@ impl App {
         match std::thread::Builder::new()
             .name("cache-creator".into())
             .spawn(move || {
-                let (quiet_tx, quiet_rx) = std::sync::mpsc::channel();
-                completion
+                if !completion
                     .hold
                     .as_ref()
                     .unwrap()
-                    .notify_when_quiet(move || {
-                        let _ = quiet_tx.send(());
-                    });
-                if quiet_rx.recv().is_err() || cancel.load(Ordering::Acquire) {
+                    .wait_until_quiet(|| cancel.load(Ordering::Acquire))
+                {
                     return;
                 }
                 completion.preparing.store(false, Ordering::Release);

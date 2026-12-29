@@ -378,7 +378,11 @@ impl App {
             self.tagger_setup.addon.root(),
         );
         match action {
-            Action::Download => match self.tagger_setup.addon.start_install() {
+            Action::Download => match self
+                .tagger_setup
+                .addon
+                .start_install_with_idle_hold(Some(self.idle_prepare.owner.hold()))
+            {
                 Ok(()) => dialog = Dialog::Running,
                 Err(error) => {
                     self.fail_tagger_setup(error);
@@ -386,7 +390,11 @@ impl App {
                 }
             },
             Action::Remove if !self.tagger_activity_busy() => {
-                match self.tagger_setup.addon.start_remove() {
+                match self
+                    .tagger_setup
+                    .addon
+                    .start_remove_with_idle_hold(Some(self.idle_prepare.owner.hold()))
+                {
                     Ok(()) => dialog = Dialog::Running,
                     Err(error) => {
                         self.fail_tagger_setup(error);

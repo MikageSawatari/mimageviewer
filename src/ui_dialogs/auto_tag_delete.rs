@@ -100,11 +100,19 @@ impl App {
         }
         let targets = self.auto_tag_targets(background);
         let path = TagsDb::db_path();
+        let hold = std::sync::Arc::new(self.idle_prepare.owner.hold());
+        // The counting state and this worker are the only owners. Closing the
+        // dialog drops the state owner, so the worker can skip the count.
+        let worker_hold = hold.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         match std::thread::Builder::new()
             .name("auto-tag-delete-count".into())
             .spawn(move || {
+                if !worker_hold.wait_until_quiet(|| std::sync::Arc::strong_count(&worker_hold) == 1)
+                {
+                    return;
+                }
                 let started = std::time::Instant::now();
                 let keys = targets
                     .paths
@@ -122,7 +130,9 @@ impl App {
                         _ => None,
                     })
                     .collect();
-                let _ = tx.send(count_folders_at(&path, keys, folders));
+                let result = count_folders_at(&path, keys, folders);
+                drop(worker_hold);
+                let _ = tx.send(result);
                 crate::perf::event(
                     "auto_tag",
                     "delete_count",
@@ -137,6 +147,7 @@ impl App {
             }) {
             Ok(_) => {
                 self.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+                    hold: Some(hold),
                     phase: AutoTagRemovalPhase::Counting { rx },
                 }))
             }
@@ -146,6 +157,7 @@ impl App {
 
     pub(crate) fn poll_auto_tag_removal(&mut self) {
         let Some(AutoTagActivity::Removing {
+            hold,
             phase: AutoTagRemovalPhase::Counting { rx },
         }) = self.auto_tag.as_deref()
         else {
@@ -161,6 +173,7 @@ impl App {
             }
             Ok(Ok(AutoTagRemovalCandidates { keys, count })) => {
                 self.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+                    hold: hold.clone(),
                     phase: AutoTagRemovalPhase::Confirm { keys, count },
                 }));
             }
@@ -182,7 +195,8 @@ impl App {
         if !matches!(
             self.auto_tag.as_deref(),
             Some(AutoTagActivity::Removing {
-                phase: AutoTagRemovalPhase::Deleting
+                phase: AutoTagRemovalPhase::Deleting,
+                ..
             })
         ) {
             return;
@@ -208,7 +222,8 @@ impl App {
         if !matches!(
             self.auto_tag.as_deref(),
             Some(AutoTagActivity::Removing {
-                phase: AutoTagRemovalPhase::Confirm { .. }
+                phase: AutoTagRemovalPhase::Confirm { .. },
+                ..
             })
         ) {
             return;
@@ -217,6 +232,7 @@ impl App {
             return;
         };
         let AutoTagActivity::Removing {
+            hold,
             phase: AutoTagRemovalPhase::Confirm { keys, .. },
         } = *activity
         else {
@@ -227,8 +243,9 @@ impl App {
             self.show_feedback_result(reason.into(), FeedbackKind::Info);
             return;
         }
-        if self.submit_auto_tag_removal(keys) {
+        if self.submit_auto_tag_removal(keys, hold) {
             self.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+                hold: None,
                 phase: AutoTagRemovalPhase::Deleting,
             }));
         }
@@ -238,12 +255,13 @@ impl App {
         let deleting = matches!(
             self.auto_tag.as_deref(),
             Some(AutoTagActivity::Removing {
-                phase: AutoTagRemovalPhase::Deleting
+                phase: AutoTagRemovalPhase::Deleting,
+                ..
             })
         );
         let escape =
             !deleting && self.auto_tag_removal_dialog_visible() && self.dialog_escape_pressed(ctx);
-        let Some(AutoTagActivity::Removing { phase }) = self.auto_tag.as_deref() else {
+        let Some(AutoTagActivity::Removing { phase, .. }) = self.auto_tag.as_deref() else {
             return;
         };
         if escape {
@@ -318,6 +336,49 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn idle_prepare_auto_tag_delete_count_waits_and_cancel_returns_hold() {
+        for cancelled in [false, true] {
+            let mut app = setup_app_for_test();
+            let folder = app.tmp.path().to_path_buf();
+            app.current_folder = Some(folder.clone());
+            app.items = vec![crate::grid_item::GridItem::Image(
+                folder.join("fiction.png"),
+            )];
+            app.selected = Some(0);
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            app.request_remove_auto_tags(&egui::Context::default(), false);
+            app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+            let Some(activity) = app.auto_tag.take() else {
+                panic!("expected counting");
+            };
+            let AutoTagActivity::Removing {
+                phase: AutoTagRemovalPhase::Counting { rx },
+                hold,
+            } = *activity
+            else {
+                panic!("expected counting");
+            };
+            assert!(rx.try_recv().is_err());
+            let mut hold = hold;
+            if cancelled {
+                hold.take();
+            }
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            let result = rx.recv_timeout(std::time::Duration::from_secs(10));
+            if cancelled {
+                assert!(matches!(result, Err(mpsc::RecvTimeoutError::Disconnected)));
+            } else {
+                assert!(result.unwrap().is_ok());
+            }
+            drop(hold);
+            app.idle_prepare.owner.wait_for_hold_count_for_test(0);
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn auto_tag_removal_folder_count_returns_actual_child_keys_for_fifo() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("tags.db");
@@ -375,6 +436,7 @@ mod tests {
     fn confirmation_env() -> AppTestEnvForTest {
         let mut env = setup_app_for_test();
         env.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+            hold: None,
             phase: AutoTagRemovalPhase::Confirm {
                 keys: vec!["one.png".into()],
                 count: 1,
@@ -388,6 +450,7 @@ mod tests {
         let mut env = setup_app_for_test();
         let (counted, rx) = mpsc::channel();
         env.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+            hold: None,
             phase: AutoTagRemovalPhase::Counting { rx },
         }));
         let mut harness = crate::test_ui::builder()
@@ -417,7 +480,8 @@ mod tests {
         assert!(matches!(
             harness.state().auto_tag.as_deref(),
             Some(AutoTagActivity::Removing {
-                phase: AutoTagRemovalPhase::Confirm { .. }
+                phase: AutoTagRemovalPhase::Confirm { .. },
+                ..
             })
         ));
         assert!(harness.state().tag_write_handle.is_none());
@@ -431,6 +495,7 @@ mod tests {
     fn auto_tag_removal_deleting_is_modal_and_not_cancellable() {
         let mut env = setup_app_for_test();
         env.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+            hold: None,
             phase: AutoTagRemovalPhase::Deleting,
         }));
         let mut harness = crate::test_ui::builder()
@@ -464,6 +529,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             tx.send(result).unwrap();
             app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+                hold: None,
                 phase: AutoTagRemovalPhase::Counting { rx },
             }));
             app.poll_auto_tag_removal();
@@ -473,6 +539,7 @@ mod tests {
         }
         let (tx, rx) = mpsc::channel();
         app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+            hold: None,
             phase: AutoTagRemovalPhase::Counting { rx },
         }));
         app.auto_tag = None; // Window/Escape cancellation retires the sole receiver.
@@ -486,6 +553,7 @@ mod tests {
         app.poll_auto_tag_removal();
         assert!(app.auto_tag.is_none());
         app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+            hold: None,
             phase: AutoTagRemovalPhase::Deleting,
         }));
         assert!(
@@ -534,12 +602,13 @@ mod tests {
         assert!(matches!(
             app.auto_tag.as_deref(),
             Some(AutoTagActivity::Removing {
-                phase: AutoTagRemovalPhase::Deleting
+                phase: AutoTagRemovalPhase::Deleting,
+                ..
             })
         ));
         let job = driver.recv_job();
         assert!(
-            matches!(job.kind, crate::tag_write_worker::TagJobKind::RemoveAutoRange { keys } if keys == ["one.png"])
+            matches!(job.kind, crate::tag_write_worker::TagJobKind::RemoveAutoRange { keys, .. } if keys == ["one.png"])
         );
         assert_eq!(job.tx_id, 0);
         driver.publish_auto_result(crate::tag_write_worker::AutoTagWriteResult {

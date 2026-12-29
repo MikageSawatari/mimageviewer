@@ -216,6 +216,115 @@ fn save_stamp(catalog: &CatalogDb, name: &str, time: i64, size: i64, bytes: &[u8
 }
 
 #[test]
+fn auto_tag_reset_preserves_thumbnail_counts_and_build_position() {
+    let mut f = Fixture::new();
+    let a = f.root.join("a");
+    let b = f.root.join("b");
+    f.put(&a.join("fiction-a.png"), NOW, 21, true);
+    f.put(&b.join("fiction-b.png"), NOW, 22, true);
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &a).unwrap();
+    save_stamp(&catalog, "fiction-a.png", NOW, 21, b"fixture");
+    drop(catalog);
+    let mut settings = (*f.work.context.shared_settings.latest()).clone();
+    settings.auto_tag_targets = settings.targets.clone();
+    settings.auto_tag_model = Some((
+        f.dir.path().join("fictional.onnx"),
+        f.dir.path().join("fictional.json"),
+    ));
+    f.work.context.shared_settings.replace(settings);
+    f.reset();
+    assert!(matches!(
+        f.work.find_step(Kind::AutoTag, &mut f.db).unwrap(),
+        Search::More
+    ));
+    assert!(matches!(
+        f.work.find_step(Kind::AutoTag, &mut f.db).unwrap(),
+        Search::More
+    ));
+    assert!(matches!(&f.work.auto_tags.stage, Stage::Counting(plan) if plan.cursor > 0));
+    let candidate = f.candidate();
+    assert_eq!(candidate.row.key, root_key(&b.join("fiction-b.png")));
+    let count = f.counts().unwrap();
+    assert_eq!((count.target, count.completed), (2, 1));
+    let Stage::Building(plan) = &f.work.review.stage else {
+        panic!("building expected");
+    };
+    let cursor = plan.cursor;
+    let rows: Vec<_> = plan.page.iter().map(|row| row.row.key.clone()).collect();
+    assert!(plan.page.iter().any(|row| row.check.is_some()));
+    let opens = f.work.review.backend.catalog_opens;
+    f.work.discard_checks();
+    f.work.reset_auto_tags(&mut f.db).unwrap();
+    let Stage::Building(plan) = &f.work.review.stage else {
+        panic!("thumbnail build position lost");
+    };
+    assert_eq!(plan.cursor, cursor);
+    assert_eq!(
+        plan.page
+            .iter()
+            .map(|row| row.row.key.clone())
+            .collect::<Vec<_>>(),
+        rows
+    );
+    assert!(plan.page.iter().all(|row| row.check.is_none()));
+    assert_eq!(f.counts(), Some(count));
+    assert_eq!(
+        f.work.progress().snapshot(Kind::Thumbnail).unwrap().counts[&Uuid::from_u128(1)],
+        count
+    );
+    assert_eq!(f.work.review.backend.catalog_opens, opens);
+    assert!(
+        matches!(&f.work.auto_tags.stage, Stage::Counting(plan) if plan.cursor == 0 && plan.pending.is_empty() && !plan.end)
+    );
+    assert_eq!(f.candidate().row.key, candidate.row.key);
+}
+
+#[test]
+fn auto_tag_reset_preserves_thumbnail_counting_cursor_and_finished_snapshot() {
+    let mut f = Fixture::new();
+    for folder in ["a", "b"] {
+        let dir = f.root.join(folder);
+        f.put(&dir.join("fiction.png"), NOW, 21, true);
+        let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &dir).unwrap();
+        save_stamp(&catalog, "fiction.png", NOW, 21, b"fixture");
+    }
+    f.reset();
+    assert!(matches!(f.step(), Search::More)); // folder page
+    assert!(matches!(f.step(), Search::More)); // first catalog
+    let Stage::Counting(plan) = &f.work.review.stage else {
+        panic!("counting expected");
+    };
+    let cursor = plan.cursor;
+    let pending = plan.pending.clone();
+    let counts = plan.counts.clone();
+    let opens = f.work.review.backend.catalog_opens;
+    assert_eq!(opens, 1);
+    f.work.discard_checks();
+    f.work.reset_auto_tags(&mut f.db).unwrap();
+    let Stage::Counting(plan) = &f.work.review.stage else {
+        panic!("counting position lost");
+    };
+    assert_eq!(plan.cursor, cursor);
+    assert_eq!(plan.pending, pending);
+    assert_eq!(plan.counts, counts);
+    assert_eq!(f.work.review.backend.catalog_opens, opens);
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.work.review.backend.catalog_opens, 2);
+    let saved = f.counts().unwrap();
+    assert_eq!((saved.target, saved.completed), (2, 2));
+    f.work.discard_checks();
+    f.work.reset_auto_tags(&mut f.db).unwrap();
+    assert!(matches!(f.work.review.stage, Stage::Done));
+    assert_eq!(f.counts(), Some(saved));
+    assert_eq!(
+        f.work.progress().snapshot(Kind::Thumbnail).unwrap().counts[&Uuid::from_u128(1)],
+        saved
+    );
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.work.review.backend.catalog_opens, 2);
+}
+
+#[test]
 fn counts_catalogs_without_source_io_and_only_publishes_complete_count() {
     let mut f = Fixture::new();
     let a = f.root.join("a");

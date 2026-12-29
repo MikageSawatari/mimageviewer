@@ -253,6 +253,15 @@ impl App {
 }
 
 #[cfg(test)]
+impl App {
+    pub(crate) fn start_blocked_idle_prepare_for_test(
+        &mut self,
+    ) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        tests::running(self)
+    }
+}
+
+#[cfg(test)]
 pub(in crate::app) mod tests {
     use super::*;
     use crate::idle_prepare::{
@@ -287,6 +296,9 @@ pub(in crate::app) mod tests {
             }
         }
         fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
             Ok(())
         }
         fn discard_checks(&mut self) {}
@@ -341,7 +353,7 @@ pub(in crate::app) mod tests {
             exit,
         )
     }
-    fn running(app: &mut App) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    pub(super) fn running(app: &mut App) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
         let (work, path, entry, release, exit) = fake();
         app.idle_prepare.owner = IdlePrepareOwner::with_clock(
             Policy {
@@ -356,6 +368,23 @@ pub(in crate::app) mod tests {
         assert!(app.idle_prepare.start_work(true, work, path));
         entry.recv_timeout(LIMIT).unwrap();
         (release, exit)
+    }
+
+    #[test]
+    fn idle_prepare_rotation_reset_is_requested_only_for_changed_keys() {
+        let mut app = crate::app::setup_app_for_test();
+        let (release, exit) = running(&mut app);
+        assert!(!app.idle_prepare.owner.auto_tag_reset_pending_for_test());
+        app.rotation_page_owner_changed(Vec::new());
+        assert!(!app.idle_prepare.owner.auto_tag_reset_pending_for_test());
+        app.rotation_page_owner_changed(vec!["fiction.png".into()]);
+        assert!(app.idle_prepare.owner.auto_tag_reset_pending_for_test());
+        app.rotation_page_owner_changed(vec!["another-fiction.png".into()]);
+        assert!(app.idle_prepare.owner.auto_tag_reset_pending_for_test());
+        assert!(!app.idle_prepare.owner.reset_pending_for_test());
+        app.idle_prepare.stop();
+        release.send(()).unwrap();
+        exit.recv_timeout(LIMIT).unwrap();
     }
 
     #[test]

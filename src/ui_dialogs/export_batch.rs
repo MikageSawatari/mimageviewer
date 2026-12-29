@@ -980,6 +980,10 @@ impl App {
         self.settings.export_batch_options = Some(state.options.clone());
         self.settings.save();
         let items = std::mem::take(&mut state.items);
+        let hold = items
+            .iter()
+            .any(|item| item.edits.has_ai_materials())
+            .then(|| self.idle_prepare.owner.hold());
         let request = crate::export_batch::BatchExportRequest {
             ai_runtime_init: self.ai_runtime_init.clone(),
             options: state.options.clone(),
@@ -992,7 +996,7 @@ impl App {
             // 見せる (v3.5.0 レビュー F09)。
             local_ai_activity: self.local_ai_activity_lease(),
         };
-        match crate::export_batch::spawn_batch_export_worker(request) {
+        match crate::export_batch::spawn_batch_export_worker_with_idle_hold(request, hold) {
             Ok(pending) => {
                 self.export_pending = Some(pending);
                 self.export_batch_dialog = None;

@@ -421,11 +421,23 @@ impl App {
         self.show_feedback_result(message, FeedbackKind::Info);
     }
 
+    #[cfg(test)]
     pub(crate) fn start_caption_job(
         &mut self,
         ctx: &egui::Context,
         targets: CaptionTargets,
         config: CaptionWorkerConfig,
+    ) {
+        let hold = self.idle_prepare.owner.hold();
+        self.start_caption_job_with_hold(ctx, targets, config, Some(hold));
+    }
+
+    pub(crate) fn start_caption_job_with_hold(
+        &mut self,
+        ctx: &egui::Context,
+        targets: CaptionTargets,
+        config: CaptionWorkerConfig,
+        hold: Option<crate::idle_prepare::owner::IdleHold>,
     ) {
         if self.remote_session_blocks_local_control() {
             self.show_feedback_result(
@@ -466,6 +478,7 @@ impl App {
             cancel.clone(),
             ctx.clone(),
             Some(activity),
+            hold,
         ) {
             Ok(worker) => worker,
             Err(error) => {
@@ -1108,6 +1121,7 @@ mod tests {
     fn caption_job_tools_menu_is_disabled_during_caption_deletion() {
         let mut app = tools_menu_fixture(false, true);
         app.caption_delete = Some(super::super::caption_delete::CaptionDeleteState::Counting {
+            hold: None,
             rx: mpsc::channel().1,
         });
         assert_eq!(

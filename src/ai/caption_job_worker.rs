@@ -128,7 +128,7 @@ pub fn spawn_caption_worker(
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
 ) -> io::Result<CaptionWorker> {
-    spawn_caption_worker_with_activity(config, cancel, repaint, None)
+    spawn_caption_worker_with_activity(config, cancel, repaint, None, None)
 }
 
 pub(crate) fn spawn_caption_worker_with_activity(
@@ -136,6 +136,7 @@ pub(crate) fn spawn_caption_worker_with_activity(
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
     activity: Option<crate::idle_prepare::owner::IdleActivity>,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
 ) -> io::Result<CaptionWorker> {
     #[cfg(test)]
     if let Some(worker) = TEST_SPAWN.with_borrow_mut(|slot| {
@@ -155,16 +156,23 @@ pub(crate) fn spawn_caption_worker_with_activity(
         .spawn(move || {
             // UI capture keeps only the setting. Resolve the default on this worker,
             // once, before any image/book rotation consumer uses the environment.
-            let mut config = config;
-            resolve_caption_books_root(&mut config, crate::books::default_books_root);
-            let result = run_worker(
-                &config,
-                &worker_cancel,
-                &worker_lifetime,
-                command_rx,
-                &event_tx,
-                &repaint,
-            );
+            let result = if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| stopped(&worker_cancel, &worker_lifetime))
+            }) {
+                Ok(())
+            } else {
+                let mut config = config;
+                resolve_caption_books_root(&mut config, crate::books::default_books_root);
+                run_worker(
+                    &config,
+                    &worker_cancel,
+                    &worker_lifetime,
+                    command_rx,
+                    &event_tx,
+                    &repaint,
+                )
+            };
+            drop(hold);
             if let Err(error) = &result {
                 crate::logger::log(format!("caption_job: {error}"));
             }
@@ -732,6 +740,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn idle_prepare_caption_worker_waits_before_child_launch_and_returns_hold() {
+        for cancelled in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let mut config = config(app.tmp.path());
+            config.book_cover_env.books_root = Some(app.tmp.path().join("fictional-books"));
+            config.worker_executable = Some(app.tmp.path().join("missing-fictional-worker.exe"));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker = spawn_caption_worker_with_activity(
+                config,
+                cancel.clone(),
+                egui::Context::default(),
+                None,
+                Some(app.idle_prepare.owner.hold()),
+            )
+            .unwrap();
+            app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+            assert!(worker.events.try_recv().is_err());
+            cancel.store(cancelled, Ordering::Release);
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            let CaptionWorkerEvent::Finished(result) = next(&worker) else {
+                panic!("expected terminal result");
+            };
+            assert_eq!(result.is_ok(), cancelled);
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+            exit.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
     fn image(root: &Path) -> PathBuf {
         let path = root.join("synthetic.png");
         image::RgbImage::from_raw(2, 1, vec![13, 10, 0, 26, 255, 128])
@@ -791,6 +830,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             egui::Context::default(),
             Some(owner.activity(AppReason::LocalAi)),
+            None,
         )
         .unwrap();
         worker

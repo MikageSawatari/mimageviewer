@@ -89,6 +89,9 @@ pub(crate) trait Work: Send + 'static {
     /// Bounded bookkeeping only; inventory traversal belongs to find_step.
     fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure>;
 
+    /// Reset only the AI tag review; the thumbnail cursor and counts survive.
+    fn reset_auto_tags(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure>;
+
     /// Drop any cached "not created" checks and unconsumed candidate while
     /// retaining the review position. Re-read the current chunk on resumption.
     fn discard_checks(&mut self);
@@ -144,6 +147,8 @@ enum PlanChange {
     None,
     Arrived,
     Recheck,
+    // Also discards checks for all kinds, so it subsumes Recheck.
+    AutoTagReset,
     Reset,
     Settings,
     RetrySkipped,
@@ -244,6 +249,14 @@ impl State {
     fn request_reset(&mut self) {
         self.pending = self.pending.max(PlanChange::Reset);
         self.mark_remaining();
+    }
+
+    fn request_auto_tag_reset(&mut self) {
+        self.pending = self.pending.max(PlanChange::AutoTagReset);
+        let remaining = self.remaining(Kind::AutoTag);
+        if !matches!(remaining, Remaining::Failed(_)) {
+            *remaining = Remaining::Yes;
+        }
     }
 
     fn mark_remaining(&mut self) {
@@ -452,11 +465,17 @@ impl IdlePrepareOwner {
         self.activity_source().begin(reason).expect("owner exists")
     }
 
-    /// Full review requested by a settings/target change. A fatal error remains
-    /// latched until the next application startup.
+    /// Full review requested by tests. A fatal error remains latched.
+    #[cfg(test)]
     pub(crate) fn invalidate_plan(&self) {
         let mut state = self.shared.state.lock().unwrap();
         state.request_reset();
+        self.shared.changed.notify_all();
+    }
+
+    pub(crate) fn invalidate_auto_tags(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.request_auto_tag_reset();
         self.shared.changed.notify_all();
     }
 
@@ -500,6 +519,37 @@ impl IdlePrepareOwner {
     pub(crate) fn hold_count_for_test(&self) -> usize {
         self.shared.state.lock().unwrap().holds.len()
     }
+    #[cfg(test)]
+    pub(crate) fn wait_for_hold_waiter_for_test(&self) {
+        let state = self.shared.state.lock().unwrap();
+        let (state, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(10), |state| {
+                !state.holds.values().any(Option::is_some)
+            })
+            .unwrap();
+        assert!(state.holds.values().any(Option::is_some));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_hold_count_for_test(&self, count: usize) {
+        let state = self.shared.state.lock().unwrap();
+        let (state, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(10), |state| {
+                state.holds.len() != count
+            })
+            .unwrap();
+        assert_eq!(state.holds.len(), count);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn auto_tag_reset_pending_for_test(&self) -> bool {
+        self.shared.state.lock().unwrap().pending == PlanChange::AutoTagReset
+    }
+
     #[cfg(test)]
     pub(crate) fn reset_pending_for_test(&self) -> bool {
         self.shared.state.lock().unwrap().pending >= PlanChange::Reset
@@ -597,15 +647,54 @@ impl Drop for IdlePrepareOwner {
     }
 }
 
-pub(crate) struct IdleHold {
+pub struct IdleHold {
     shared: Arc<Shared>,
     id: u64,
 }
 
+impl std::fmt::Debug for IdleHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdleHold").field("id", &self.id).finish()
+    }
+}
+
 impl IdleHold {
+    /// Worker-only wait. Cancellation is checked before and after the running unit.
+    pub(crate) fn wait_until_quiet(&self, cancelled: impl Fn() -> bool) -> bool {
+        self.wait_until_quiet_or_cancel(cancelled, &crossbeam_channel::never())
+    }
+
+    /// The import owner joins its worker on exit. It can cancel the wait by
+    /// disconnecting this channel before joining, without waiting for idle work.
+    pub(crate) fn wait_until_quiet_or_cancel(
+        &self,
+        cancelled: impl Fn() -> bool,
+        cancel_wake: &crossbeam_channel::Receiver<()>,
+    ) -> bool {
+        if cancelled() {
+            return false;
+        }
+        if !self.is_quiet() {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            self.notify_when_quiet(move || {
+                let _ = tx.send(());
+            });
+            crossbeam_channel::select! {
+                recv(rx) -> result => if result.is_err() { return false; },
+                recv(cancel_wake) -> _ => return false,
+            }
+        }
+        !cancelled()
+    }
+
     pub(crate) fn invalidate_plan(&self) {
         let mut state = self.shared.state.lock().unwrap();
         state.request_reset();
+        self.shared.changed.notify_all();
+    }
+    pub(crate) fn invalidate_auto_tags(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.request_auto_tag_reset();
         self.shared.changed.notify_all();
     }
     pub(crate) fn is_quiet(&self) -> bool {
@@ -625,6 +714,8 @@ impl IdleHold {
                 .get_mut(&self.id)
                 .unwrap()
                 .replace(Box::new(wake));
+            #[cfg(test)]
+            self.shared.changed.notify_all();
             drop(state);
             drop(old);
         }
@@ -643,6 +734,8 @@ impl Drop for IdleHold {
                 self.shared.changed.notify_all();
             }
         }
+        #[cfg(test)]
+        self.shared.changed.notify_all();
         // A callback can capture a resource whose destructor re-enters us.
         drop(state);
         drop(waiter);
@@ -898,6 +991,10 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                             work.reset_plan(db)?;
                         }
                         PlanChange::Reset | PlanChange::Settings => work.reset_plan(db)?,
+                        PlanChange::AutoTagReset => {
+                            work.discard_checks();
+                            work.reset_auto_tags(db)?;
+                        }
                         PlanChange::Recheck => work.discard_checks(),
                         PlanChange::Arrived | PlanChange::None => {}
                     }

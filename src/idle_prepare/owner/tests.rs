@@ -86,6 +86,9 @@ impl Work for FakeWork {
         Ok(())
     }
 
+    fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        Ok(())
+    }
     fn discard_checks(&mut self) {
         self.events.send(Event::Recheck).unwrap();
     }
@@ -744,6 +747,7 @@ enum MultiEvent {
 
 struct MultiWork {
     events: Sender<MultiEvent>,
+    plan_log: Arc<Mutex<Vec<PlanChange>>>,
     retained: bool,
     bookkeeping_failure: Option<(bool, Failure)>,
     gpu: Option<super::super::gpu::GpuGate>,
@@ -776,13 +780,20 @@ impl Work for MultiWork {
     }
     fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         assert!(!self.retained);
+        self.plan_log.lock().unwrap().push(PlanChange::Reset);
         if let Some((false, failure)) = &self.bookkeeping_failure {
             return Err(failure.clone());
         }
         Ok(())
     }
+    fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        assert!(!self.retained);
+        self.plan_log.lock().unwrap().push(PlanChange::AutoTagReset);
+        Ok(())
+    }
     fn discard_checks(&mut self) {
         assert!(!self.retained);
+        self.plan_log.lock().unwrap().push(PlanChange::Recheck);
     }
     fn find_step(&mut self, kind: Kind, _: &mut IdlePrepareDb) -> Result<Search<()>, Failure> {
         let (tx, rx) = channel();
@@ -822,6 +833,7 @@ struct MultiHarness {
     owner: IdlePrepareOwner,
     clock: Arc<FakeClock>,
     events: Receiver<MultiEvent>,
+    plan_log: Arc<Mutex<Vec<PlanChange>>>,
     deadlines: Receiver<Instant>,
     _dir: tempfile::TempDir,
 }
@@ -860,10 +872,12 @@ impl MultiHarness {
         let owner = IdlePrepareOwner::with_clock(initial_policy, targets, clock.clone());
         let dir = tempfile::tempdir().unwrap();
         let (tx, events) = channel();
+        let plan_log = Arc::new(Mutex::new(Vec::new()));
         owner
             .start(
                 MultiWork {
                     events: tx,
+                    plan_log: plan_log.clone(),
                     retained: false,
                     bookkeeping_failure,
                     gpu,
@@ -875,6 +889,7 @@ impl MultiHarness {
             owner,
             clock,
             events,
+            plan_log,
             deadlines,
             _dir: dir,
         }
@@ -915,6 +930,115 @@ impl MultiHarness {
         self.owner
             .wait_for_status_for_test(|status| *status == Status::Stopped);
     }
+}
+
+#[test]
+fn auto_tag_reset_preserves_exhausted_thumbnail_and_consumes_prior_recheck() {
+    let h = MultiHarness::new(Kind::PRIORITY, false);
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.wait(|r| *r == WaitReason::NoRemaining);
+    drop(h.owner.hold());
+    assert_eq!(
+        h.owner.shared.state.lock().unwrap().pending,
+        PlanChange::Recheck
+    );
+
+    h.owner.invalidate_auto_tags();
+    let search = h.search(Kind::AutoTag);
+    {
+        let state = h.owner.shared.state.lock().unwrap();
+        assert_eq!(state.kinds[0].remaining, Remaining::None);
+        assert_eq!(state.kinds[1].remaining, Remaining::Yes);
+    }
+    assert_eq!(
+        *h.plan_log.lock().unwrap(),
+        [
+            PlanChange::Reset,
+            PlanChange::Recheck,
+            PlanChange::AutoTagReset
+        ]
+    );
+    search.send(Ok(Search::Exhausted)).unwrap();
+    h.wait(|r| *r == WaitReason::NoRemaining);
+    assert!(h.events.try_recv().is_err());
+    h.finish();
+}
+
+#[test]
+fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
+    for stronger in [
+        PlanChange::Reset,
+        PlanChange::Settings,
+        PlanChange::RetrySkipped,
+    ] {
+        for auto_first in [false, true] {
+            let h = MultiHarness::new(Kind::PRIORITY, false);
+            h.search(Kind::Thumbnail)
+                .send(Ok(Search::Exhausted))
+                .unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+            h.wait(|r| *r == WaitReason::NoRemaining);
+            let hold = h.owner.hold();
+            let full = || match stronger {
+                PlanChange::Reset => h.owner.invalidate_plan(),
+                PlanChange::Settings => {
+                    h.owner
+                        .update_settings(policy(), Kind::PRIORITY, true, || {})
+                }
+                PlanChange::RetrySkipped => h.owner.retry_skipped(),
+                _ => unreachable!(),
+            };
+            if auto_first {
+                hold.invalidate_auto_tags();
+                full();
+            } else {
+                full();
+                hold.invalidate_auto_tags();
+            }
+            assert_eq!(h.owner.shared.state.lock().unwrap().pending, stronger);
+            drop(hold);
+            h.search(Kind::Thumbnail)
+                .send(Ok(Search::Exhausted))
+                .unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+            h.wait(|r| *r == WaitReason::NoRemaining);
+            assert_eq!(
+                *h.plan_log.lock().unwrap(),
+                [PlanChange::Reset, PlanChange::Reset]
+            );
+            h.finish();
+        }
+    }
+}
+
+#[test]
+fn auto_tag_reset_does_not_revive_failed_kind() {
+    let h = MultiHarness::new(Kind::PRIORITY, false);
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    let failure = Failure::Work("fictional tag failure".into());
+    h.search(Kind::AutoTag).send(Err(failure.clone())).unwrap();
+    h.wait(|r| {
+        matches!(
+            r,
+            WaitReason::Failed {
+                kind: Kind::AutoTag,
+                ..
+            }
+        )
+    });
+    h.owner.invalidate_auto_tags();
+    {
+        let state = h.owner.shared.state.lock().unwrap();
+        assert_eq!(state.kinds[0].remaining, Remaining::None);
+        assert_eq!(state.kinds[1].remaining, Remaining::Failed(failure));
+    }
+    assert!(h.events.try_recv().is_err());
+    h.finish();
 }
 
 #[test]

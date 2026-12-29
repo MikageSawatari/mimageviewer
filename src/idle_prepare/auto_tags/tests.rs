@@ -384,6 +384,9 @@ impl Work for OneTag {
     fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         Ok(())
     }
+    fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        Ok(())
+    }
     fn discard_checks(&mut self) {}
     fn find_step(
         &mut self,

@@ -68275,6 +68275,10 @@ impl App {
         let state = *state_slot
             .take()
             .expect("validated export dialog state must still exist");
+        let hold = state
+            .composite
+            .has_ai_materials()
+            .then(|| self.idle_prepare.owner.hold());
         let request = crate::export_dialog::ExportRequest {
             ai_runtime_init: self.ai_runtime_init.clone(),
             source: state.source,
@@ -68295,6 +68299,7 @@ impl App {
         let pending = crate::export_dialog::spawn_export_worker_with_activity(
             request,
             Some(self.idle_file_activity()),
+            hold,
         )?;
         self.export_pending = Some(pending);
         self.export_dialog = None;

@@ -88,29 +88,37 @@ pub(crate) fn spawn(
     activity: crate::LocalAiActivityLease,
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
 ) -> std::io::Result<AutoTagWorker> {
     let (commands, requests) = mpsc::channel();
     let (events_tx, events) = mpsc::channel();
     let worker_cancel = cancel.clone();
     let wake = repaint.clone();
-    runtime.start(move || wake.request_repaint());
     std::thread::Builder::new()
         .name("auto-tag-job".into())
         .spawn(move || {
             // Held even when the App drops its receiver during an ORT call.
             let _activity = activity;
-            let mut config = config;
-            if config.book_cover_env.books_root.is_none() {
-                config.book_cover_env.books_root = Some(crate::books::default_books_root());
-            }
-            let result = run(
-                &config,
-                &runtime,
-                &worker_cancel,
-                requests,
-                &events_tx,
-                &repaint,
-            );
+            let result = if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| worker_cancel.load(Ordering::Acquire))
+            }) {
+                Ok(())
+            } else {
+                runtime.start(move || wake.request_repaint());
+                let mut config = config;
+                if config.book_cover_env.books_root.is_none() {
+                    config.book_cover_env.books_root = Some(crate::books::default_books_root());
+                }
+                run(
+                    &config,
+                    &runtime,
+                    &worker_cancel,
+                    requests,
+                    &events_tx,
+                    &repaint,
+                )
+            };
+            drop(hold);
             if let Err(error) = &result {
                 crate::logger::log(format!("auto_tag_job: {error}"));
             }
@@ -528,6 +536,58 @@ mod tests {
             signature: signature(&path).unwrap(),
             cover_ref: String::new(),
             rotation: Rotation::default(),
+        }
+    }
+
+    #[test]
+    fn idle_prepare_auto_tag_worker_waits_before_runtime_and_returns_hold() {
+        for cancelled in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let runtime = AiRuntimeInitOwner::failed_for_test("fictional initialization failure");
+            let path = app.tmp.path();
+            let config = AutoTagWorkerConfig {
+                model_path: path.join("fiction.onnx"),
+                metadata_path: path.join("fiction.json"),
+                tags_db_path: path.join("unused-tags.db"),
+                rotation_db_path: path.join("unused-rotation.db"),
+                raw: crate::raw::RawDecodeContext::new(
+                    Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+                    Default::default(),
+                ),
+                book_cover_env: BookCoverEnv {
+                    books_root: Some(path.join("fictional-books")),
+                    ..Default::default()
+                },
+                input_seq: 0,
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker = spawn(
+                config,
+                runtime,
+                app.local_ai_activity_lease(),
+                cancel.clone(),
+                egui::Context::default(),
+                Some(app.idle_prepare.owner.hold()),
+            )
+            .unwrap();
+            app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+            assert!(worker.events.try_recv().is_err());
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+            cancel.store(cancelled, Ordering::Release);
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            let AutoTagEvent::Finished(result) = worker
+                .events
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+            else {
+                panic!("expected terminal result");
+            };
+            assert_eq!(result.is_ok(), cancelled);
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
         }
     }
 

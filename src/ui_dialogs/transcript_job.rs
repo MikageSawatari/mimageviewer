@@ -344,6 +344,7 @@ impl App {
             cancel.clone(),
             ctx.clone(),
             Some(self.idle_prepare.owner.activity_source()),
+            Some(self.idle_prepare.owner.hold()),
         ) {
             Ok(worker) => {
                 let mut job = TranscriptJob::new(worker, cancel);

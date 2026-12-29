@@ -86,11 +86,13 @@ fn auto_tag_count(app: &mut App, ctx: &egui::Context) {
     let (tx, rx) = std::sync::mpsc::channel();
     hold(ctx, "ds_tag_count", tx);
     app.auto_tag = Some(Box::new(crate::auto_tag_job::AutoTagActivity::Removing {
+        hold: None,
         phase: crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase::Counting { rx },
     }));
 }
 fn auto_tag_confirm(app: &mut App, _: &egui::Context) {
     app.auto_tag = Some(Box::new(crate::auto_tag_job::AutoTagActivity::Removing {
+        hold: None,
         phase: crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase::Confirm {
             keys: vec!["inert".into()],
             count: 2,
@@ -99,6 +101,7 @@ fn auto_tag_confirm(app: &mut App, _: &egui::Context) {
 }
 fn auto_tag_deleting(app: &mut App, _: &egui::Context) {
     app.auto_tag = Some(Box::new(crate::auto_tag_job::AutoTagActivity::Removing {
+        hold: None,
         phase: crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase::Deleting,
     }));
 }

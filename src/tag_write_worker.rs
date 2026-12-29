@@ -122,6 +122,7 @@ pub enum TagJobKind {
     },
     /// One FIFO job owns the complete confirmed range.
     RemoveAutoRange {
+        hold: Option<std::sync::Arc<crate::idle_prepare::owner::IdleHold>>,
         keys: Vec<String>,
     },
 }
@@ -533,6 +534,7 @@ fn run_worker(
                     result: Err("tags.db を開けませんでした".into()),
                 },
             };
+            drop(job);
             publish_auto_completion(auto_result_tx, done, result);
             continue;
         }
@@ -722,7 +724,15 @@ fn process_auto_job(job: &TagWriteJob, db: &mut crate::tags_db::TagsDb) -> AutoT
             )
             .map(|changed| if changed { vec![item_key] } else { Vec::new() })
         }
-        TagJobKind::RemoveAutoRange { keys } => db.remove_auto_tag_keys(keys),
+        TagJobKind::RemoveAutoRange { keys, hold } => {
+            let result = db.remove_auto_tag_keys(keys);
+            if result.as_ref().is_ok_and(|keys| !keys.is_empty()) {
+                if let Some(hold) = hold {
+                    hold.invalidate_auto_tags();
+                }
+            }
+            result
+        }
         _ => unreachable!("hand-tag jobs use the hand-tag result type"),
     };
     match result {
@@ -745,6 +755,40 @@ fn process_auto_job(job: &TagWriteJob, db: &mut crate::tags_db::TagsDb) -> AutoT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_prepare_auto_tag_removal_invalidates_only_committed_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        seed_auto_tags(&db, "fiction.png");
+        for (key, changed) in [("missing.png", false), ("fiction.png", true)] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let owner = &app.idle_prepare.owner;
+            let job = auto_job(
+                std::path::Path::new(key),
+                TagJobKind::RemoveAutoRange {
+                    keys: vec![key.into()],
+                    hold: Some(std::sync::Arc::new(owner.hold())),
+                },
+            );
+            assert!(!owner.auto_tag_reset_pending_for_test());
+            assert!(!owner.reset_pending_for_test());
+            // The count phase already waited before the FIFO job was submitted.
+            owner.stop();
+            release.send(()).unwrap();
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            assert_eq!(
+                process_auto_job(&job, &mut db).result.unwrap(),
+                if changed { 1 } else { 0 }
+            );
+            assert_eq!(owner.auto_tag_reset_pending_for_test(), changed);
+            assert!(!owner.reset_pending_for_test());
+            drop(job);
+            assert_eq!(owner.hold_count_for_test(), 0);
+        }
+    }
 
     fn seed_auto_tags(db: &crate::tags_db::TagsDb, key: &str) {
         db.connection().execute(
@@ -841,6 +885,7 @@ mod tests {
             &auto_job(
                 &image,
                 TagJobKind::RemoveAutoRange {
+                    hold: None,
                     keys: vec![image_key.clone()],
                 },
             ),
@@ -992,6 +1037,7 @@ mod tests {
             let remove = auto_job(
                 &path,
                 TagJobKind::RemoveAutoRange {
+                    hold: None,
                     keys: vec![key.clone()],
                 },
             );

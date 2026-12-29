@@ -10,9 +10,11 @@ use crate::feedback::FeedbackKind;
 
 pub(crate) enum CaptionDeleteState {
     Counting {
+        hold: Option<std::sync::Arc<crate::idle_prepare::owner::IdleHold>>,
         rx: Receiver<Result<CaptionDeletionCandidates, String>>,
     },
     Confirm {
+        hold: Option<std::sync::Arc<crate::idle_prepare::owner::IdleHold>>,
         keys: Vec<String>,
         ok: usize,
         failed: usize,
@@ -104,7 +106,14 @@ impl App {
         }
         let targets = self.caption_targets(background);
         let path = CaptionDb::db_path();
+        let hold = std::sync::Arc::new(self.idle_prepare.owner.hold());
+        // The counting state and this worker are the only owners. Closing the
+        // dialog drops the state owner, so the worker can skip the count.
+        let worker_hold = hold.clone();
         match spawn(ctx, move || {
+            if !worker_hold.wait_until_quiet(|| std::sync::Arc::strong_count(&worker_hold) == 1) {
+                return Ok(CaptionDeletionCandidates::default());
+            }
             let keys = targets
                 .paths
                 .iter()
@@ -123,7 +132,12 @@ impl App {
                 .collect::<Vec<_>>();
             count_folders_at(&path, &keys, &folders)
         }) {
-            Ok(rx) => self.caption_delete = Some(CaptionDeleteState::Counting { rx }),
+            Ok(rx) => {
+                self.caption_delete = Some(CaptionDeleteState::Counting {
+                    rx,
+                    hold: Some(hold),
+                })
+            }
             Err(error) => self.caption_deletion_failed(error),
         }
     }
@@ -133,7 +147,7 @@ impl App {
             return;
         };
         match state {
-            CaptionDeleteState::Counting { rx } => match rx.try_recv() {
+            CaptionDeleteState::Counting { rx, hold } => match rx.try_recv() {
                 Ok(Ok(candidates)) if candidates.keys.is_empty() => {
                     self.show_feedback_result(
                         "選んだ項目に AI 説明文はありません".into(),
@@ -141,11 +155,16 @@ impl App {
                     );
                 }
                 Ok(Ok(CaptionDeletionCandidates { keys, ok, failed })) => {
-                    self.caption_delete = Some(CaptionDeleteState::Confirm { keys, ok, failed });
+                    self.caption_delete = Some(CaptionDeleteState::Confirm {
+                        keys,
+                        ok,
+                        failed,
+                        hold,
+                    });
                 }
                 Ok(Err(error)) => self.caption_deletion_failed(error),
                 Err(TryRecvError::Empty) => {
-                    self.caption_delete = Some(CaptionDeleteState::Counting { rx })
+                    self.caption_delete = Some(CaptionDeleteState::Counting { rx, hold })
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.caption_deletion_failed("count worker disconnected".into())
@@ -194,7 +213,8 @@ impl App {
         ) {
             return;
         }
-        let Some(CaptionDeleteState::Confirm { keys, .. }) = self.caption_delete.take() else {
+        let Some(CaptionDeleteState::Confirm { keys, hold, .. }) = self.caption_delete.take()
+        else {
             unreachable!()
         };
         // Remove our own modal before rechecking the remaining operation gates.
@@ -208,6 +228,7 @@ impl App {
         }
         let path = CaptionDb::db_path();
         match spawn(ctx, move || {
+            let _hold = hold;
             CaptionDb::open_existing_for_write(path)?.delete_keys(&keys)
         }) {
             Ok(rx) => self.caption_delete = Some(CaptionDeleteState::Deleting { rx }),
@@ -355,6 +376,35 @@ mod tests {
     }
 
     #[test]
+    fn idle_prepare_caption_delete_count_waits_and_cancel_returns_hold() {
+        for cancelled in [false, true] {
+            let mut app = fixture();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            app.request_delete_ai_captions(&egui::Context::default(), false);
+            app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+            let Some(CaptionDeleteState::Counting { rx, mut hold }) = app.caption_delete.take()
+            else {
+                panic!("expected counting");
+            };
+            assert!(rx.try_recv().is_err());
+            if cancelled {
+                hold.take();
+            }
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.keys.is_empty(), cancelled);
+            drop(hold);
+            app.idle_prepare.owner.wait_for_hold_count_for_test(0);
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn caption_delete_count_confirm_delete_clears_display_and_notifies_epoch() {
         let mut app = fixture();
         let ctx = egui::Context::default();
@@ -371,7 +421,10 @@ mod tests {
         assert!(app.common_modal_dialog_open());
         assert!(!app.grid_open_from_click_allowed());
         wait(&mut app, true);
-        let Some(CaptionDeleteState::Confirm { keys, ok, failed }) = &app.caption_delete else {
+        let Some(CaptionDeleteState::Confirm {
+            keys, ok, failed, ..
+        }) = &app.caption_delete
+        else {
             panic!("missing confirmation")
         };
         assert_eq!((*ok, *failed, keys.len()), (1, 1, 2));
@@ -428,7 +481,10 @@ mod tests {
         let ctx = egui::Context::default();
         app.request_delete_ai_captions(&ctx, false);
         wait(&mut app, true);
-        let Some(CaptionDeleteState::Confirm { keys, ok, failed }) = &app.caption_delete else {
+        let Some(CaptionDeleteState::Confirm {
+            keys, ok, failed, ..
+        }) = &app.caption_delete
+        else {
             panic!()
         };
         assert_eq!((keys.len(), *ok, *failed), (2, 1, 1));
@@ -501,9 +557,11 @@ mod tests {
         app.caption_job = None;
         for state in [
             CaptionDeleteState::Counting {
+                hold: None,
                 rx: mpsc::channel().1,
             },
             CaptionDeleteState::Confirm {
+                hold: None,
                 keys: vec!["key".into()],
                 ok: 1,
                 failed: 0,
@@ -686,7 +744,7 @@ mod tests {
                 assert_eq!(result.as_ref().unwrap().keys.len(), 2);
                 reported.send(tx.send(result).is_err()).unwrap();
             });
-            app.caption_delete = Some(CaptionDeleteState::Counting { rx });
+            app.caption_delete = Some(CaptionDeleteState::Counting { rx, hold: None });
             assert!(app.common_modal_dialog_open());
             assert!(!app.grid_open_from_click_allowed());
             let mut harness = crate::test_ui::builder()
@@ -739,7 +797,7 @@ mod tests {
             .map(|target| CaptionDb::normalize_path(target.path()))
             .collect::<Vec<_>>();
         let (counted, rx) = mpsc::channel();
-        app.caption_delete = Some(CaptionDeleteState::Counting { rx });
+        app.caption_delete = Some(CaptionDeleteState::Counting { rx, hold: None });
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1093.0, 614.0))
@@ -822,6 +880,7 @@ mod tests {
         for counting in [false, true] {
             if counting {
                 app.caption_delete = Some(CaptionDeleteState::Counting {
+                    hold: None,
                     rx: mpsc::channel().1,
                 });
             } else {
@@ -864,6 +923,7 @@ mod tests {
                 draw_caption_delete_dialog(
                     ui.ctx(),
                     &CaptionDeleteState::Confirm {
+                        hold: None,
                         keys: Vec::new(),
                         ok: 12,
                         failed: 3,

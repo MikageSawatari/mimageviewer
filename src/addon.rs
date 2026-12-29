@@ -837,6 +837,136 @@ impl WorkerState {
     }
 }
 
+fn invalidate_idle_after_addon(
+    hold: Option<&crate::idle_prepare::owner::IdleHold>,
+    event: &AddonEvent,
+) {
+    if matches!(event, AddonEvent::Installed { .. } | AddonEvent::Removed) {
+        if let Some(hold) = hold {
+            hold.invalidate_auto_tags();
+        }
+    }
+}
+
+#[cfg(test)]
+mod idle_prepare_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn tagger_terminal_installed_requests_review_even_after_cancel_was_requested() {
+        for event in [
+            AddonEvent::Installed {
+                model_id: "fiction".into(),
+            },
+            AddonEvent::Cancelled,
+            AddonEvent::Error {
+                message: "fiction".into(),
+            },
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let hold = app.idle_prepare.owner.hold();
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            exit.recv_timeout(Duration::from_secs(10)).unwrap();
+            invalidate_idle_after_addon(Some(&hold), &event);
+            assert_eq!(
+                app.idle_prepare.owner.auto_tag_reset_pending_for_test(),
+                matches!(event, AddonEvent::Installed { .. })
+            );
+            assert!(!app.idle_prepare.owner.reset_pending_for_test());
+            drop(hold);
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn tagger_remove_waits_and_invalidates_before_completion() {
+        let mut app = crate::app::setup_app_for_test();
+        let (release, exit) = app.start_blocked_idle_prepare_for_test();
+        let root = app.tmp.path().join("fictional-tagger");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("active.json"), b"fiction").unwrap();
+        let mut addon = ModelAddon::new_for_kind(AddonKind::Tagger, root.clone());
+        addon
+            .start_remove_with_idle_hold(Some(app.idle_prepare.owner.hold()))
+            .unwrap();
+        app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+        assert!(root.join("active.json").exists());
+        assert!(addon.state.running().unwrap().rx.try_recv().is_err());
+        app.idle_prepare.stop();
+        release.send(()).unwrap();
+        assert!(matches!(
+            addon
+                .state
+                .running()
+                .unwrap()
+                .rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
+            WorkerMessage::Complete {
+                event: AddonEvent::Removed,
+                ..
+            }
+        ));
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        assert!(app.idle_prepare.owner.auto_tag_reset_pending_for_test());
+        assert!(!app.idle_prepare.owner.reset_pending_for_test());
+        assert!(!root.exists());
+        exit.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn tagger_install_cancel_while_waiting_never_fetches_and_other_addon_has_no_hold() {
+        let mut app = crate::app::setup_app_for_test();
+        let (release, exit) = app.start_blocked_idle_prepare_for_test();
+        let root = app.tmp.path().join("fictional-tagger");
+        let mut addon = ModelAddon::new_for_kind(AddonKind::Tagger, root.clone());
+        addon
+            .start_install_with_idle_hold(Some(app.idle_prepare.owner.hold()))
+            .unwrap();
+        app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+        addon.cancel();
+        let other_root = app.tmp.path().join("fictional-vlm");
+        std::fs::create_dir(&other_root).unwrap();
+        let mut other = ModelAddon::new_for_kind(AddonKind::Vlm, other_root);
+        other.start_remove().unwrap();
+        assert!(matches!(
+            other
+                .state
+                .running()
+                .unwrap()
+                .rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
+            WorkerMessage::Complete {
+                event: AddonEvent::Removed,
+                ..
+            }
+        ));
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+        app.idle_prepare.stop();
+        release.send(()).unwrap();
+        assert!(matches!(
+            addon
+                .state
+                .running()
+                .unwrap()
+                .rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
+            WorkerMessage::Complete {
+                event: AddonEvent::Cancelled,
+                ..
+            }
+        ));
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        assert!(!root.exists());
+        exit.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}
+
 /// One UI-owned model lifecycle. No join, disk reads or HTTP on its caller.
 pub type VlmAddon = ModelAddon;
 
@@ -970,6 +1100,13 @@ impl ModelAddon {
     }
 
     pub fn start_install(&mut self) -> Result<(), String> {
+        self.start_install_with_idle_hold(None)
+    }
+
+    pub(crate) fn start_install_with_idle_hold(
+        &mut self,
+        hold: Option<crate::idle_prepare::owner::IdleHold>,
+    ) -> Result<(), String> {
         self.ensure_idle()?;
         if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
@@ -981,7 +1118,14 @@ impl ModelAddon {
             return Err(format!("Use the GUI {} addon owner", self.kind.label()));
         }
         let kind = self.kind;
+        let previous_status = self.status.clone();
         let running = self.spawn(kind.install_thread_name(), move |root, cancel, tx| {
+            if hold
+                .as_ref()
+                .is_some_and(|hold| !hold.wait_until_quiet(|| cancel.load(Ordering::Acquire)))
+            {
+                return (previous_status, AddonEvent::Cancelled);
+            }
             let result = install_for_kind(kind, &root, &kind.base_url(), &cancel, tx);
             let status = scan_for_kind(kind, &root, &AtomicBool::new(false));
             let event = match result {
@@ -989,6 +1133,7 @@ impl ModelAddon {
                 Err(error) if error == kind.cancelled() => AddonEvent::Cancelled,
                 Err(message) => AddonEvent::Error { message },
             };
+            invalidate_idle_after_addon(hold.as_ref(), &event);
             (status, event)
         })?;
         self.state = WorkerState::Installing(running);
@@ -1007,6 +1152,13 @@ impl ModelAddon {
     }
 
     pub fn start_remove(&mut self) -> Result<(), String> {
+        self.start_remove_with_idle_hold(None)
+    }
+
+    pub(crate) fn start_remove_with_idle_hold(
+        &mut self,
+        hold: Option<crate::idle_prepare::owner::IdleHold>,
+    ) -> Result<(), String> {
         self.ensure_idle()?;
         if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
@@ -1018,12 +1170,21 @@ impl ModelAddon {
             return Err(format!("Use the GUI {} addon owner", self.kind.label()));
         }
         let kind = self.kind;
-        let running = self.spawn(kind.remove_thread_name(), move |root, _, _| {
+        let previous_status = self.status.clone();
+        let running = self.spawn(kind.remove_thread_name(), move |root, cancel, _| {
+            if hold
+                .as_ref()
+                .is_some_and(|hold| !hold.wait_until_quiet(|| cancel.load(Ordering::Acquire)))
+            {
+                return (previous_status, AddonEvent::Cancelled);
+            }
             let event = match remove_for_kind(kind, &root) {
                 Ok(()) => AddonEvent::Removed,
                 Err(message) => AddonEvent::Error { message },
             };
-            (scan_for_kind(kind, &root, &AtomicBool::new(false)), event)
+            let status = scan_for_kind(kind, &root, &AtomicBool::new(false));
+            invalidate_idle_after_addon(hold.as_ref(), &event);
+            (status, event)
         })?;
         self.state = WorkerState::Removing(running);
         Ok(())

@@ -1105,6 +1105,7 @@ fn ui66_early_dialog_keys_do_not_apply_or_close_preferences() {
                     }
                     1 => {
                         app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+                            hold: None,
                             phase: AutoTagRemovalPhase::Confirm {
                                 keys: vec!["fixture".into()],
                                 count: 1,
@@ -1113,6 +1114,7 @@ fn ui66_early_dialog_keys_do_not_apply_or_close_preferences() {
                     }
                     2 => {
                         app.caption_delete = Some(CaptionDeleteState::Confirm {
+                            hold: None,
                             keys: vec!["fixture".into()],
                             ok: 1,
                             failed: 0,
@@ -1170,6 +1172,7 @@ fn ui66_deleting_handlers_leave_unaccepted_escape_for_its_owner() {
 
     let mut app = crate::app::setup_app_for_test();
     app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+        hold: None,
         phase: AutoTagRemovalPhase::Deleting,
     }));
     app.caption_delete = Some(CaptionDeleteState::Deleting {
