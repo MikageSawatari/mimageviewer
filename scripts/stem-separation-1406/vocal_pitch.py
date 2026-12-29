@@ -11,11 +11,12 @@ import sys
 
 import numpy as np
 
-RATE, HOP, WINDOW = 22050, 220, 1024  # 10 ms steps, 46 ms windows
+RATE, HOP, WINDOW = 22050, 220, 1024  # 9.977 ms steps, 46 ms windows
 LOW, HIGH = 70.0, 1200.0
 CANDIDATES = 18      # as many multiples as fit between LOW and HIGH: a high note has them all
 UNVOICED = 0.45      # what a frame without pitch costs, against 1 - clarity of the best maximum
 SWITCH = 0.35        # starting or ending a note
+UNHEARD = 0.35       # for a pitch the note network does not hear, if one is given
 JUMP = 0.12          # per semitone between neighbouring frames, beyond the first
 MULTIPLE = 0.25      # a period when a shorter one fits nearly as well: any multiple of the true period does
 NEARLY = 0.94        # what "nearly as well" means, as a share of the clarity
@@ -61,14 +62,21 @@ def candidates(x):
     return frequency, clarity, level
 
 
-def follow(x, floor_db=-35.0):
-    """Maps mono audio at RATE to (frequency, 0 = no pitch; clarity; level in dB), one value per 10 ms."""
+def follow(x, floor_db=-35.0, heard=None):
+    """Maps mono audio at RATE to (frequency, 0 = no pitch; clarity; level in dB), one value per HOP.
+
+    heard: how sure a note network is of each key, [frames, 128]. Two voices together have a common period far below
+    both; it is no key the network hears."""
     frequency, clarity, level = candidates(x)
     loud = np.percentile(level[level > -70], 90) if (level > -70).any() else 0.0
     note = 12 * np.log2(np.maximum(frequency, 1) / 440)
     shorter = (frequency[:, None, :] > 1.3 * frequency[:, :, None]) & (clarity[:, None, :] > NEARLY * clarity[:, :, None])
     local = np.where(frequency > 0, 1 - clarity + MULTIPLE * shorter.any(2), 9.0)
     local[level < loud + floor_db] = 9.0  # what is left of the band between the lines
+    if heard is not None:
+        key = np.clip(np.round(note + 69), 0, 127).astype(int)
+        row = np.minimum(np.arange(len(local)), len(heard) - 1)[:, None]
+        local += UNHEARD * (1 - np.where(frequency > 0, heard[row, key], 0))
     local = np.concatenate((local, np.full((len(local), 1), UNVOICED)), 1)
     cost, back = local[0].copy(), np.zeros(local.shape, int)
     for t in range(1, len(local)):

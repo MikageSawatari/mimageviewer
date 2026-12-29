@@ -98,6 +98,3 @@ note map,https://raw.githubusercontent.com/sgossner/VSCO-2-CE/6dd651d55dde97fd40
 note map,https://raw.githubusercontent.com/sgossner/VSCO-2-CE/6dd651d55dde97fd4028699be9d4481f26917891/OrganQuiet.sfz,OrganQuiet.sfz,2504,4f4dece58649f5e85fe4506dfae6d74ab6c9c4f9,CC0-1.0
 note map,https://raw.githubusercontent.com/sgossner/VSCO-2-CE/6dd651d55dde97fd4028699be9d4481f26917891/Harp.sfz,Harp.sfz,2475,31ff8d88f5e13e930d22dc1c4c95b6cfc42268a8,CC0-1.0
 licence,https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/LICENSE,LICENSE,6555,670154e3538863b2d9891fd5483160fbdfc89164,CC0-1.0
-pitch model,https://raw.githubusercontent.com/lars76/swift-f0/9495fd31a532c28aa799fb24b93df77dd8bd7d31/swift_f0/model.onnx,model.onnx,135090,3619f9ab7ad7c852b995550c74d971be236225d7,MIT
-pitch model,https://raw.githubusercontent.com/lars76/swift-f0/9495fd31a532c28aa799fb24b93df77dd8bd7d31/swift_f0/core.py,core.py,14954,07a52f4d7dd2852c3782d1c1b5cc1145d1c13275,MIT
-pitch model,https://raw.githubusercontent.com/lars76/swift-f0/9495fd31a532c28aa799fb24b93df77dd8bd7d31/LICENSE,LICENSE,1076,7a6d12554a3065d1e19b75fa677718b8579388ac,MIT

@@ -18,4 +18,8 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | `prepare_kit_data.py` / `kit_bench.py` / `kit-*.ps1` | 別の PC で測る一式。PyTorch もインストールも要らない。`kit-build.ps1` が組み立て、`kit-run-all.ps1` が順に測る |
 | `make_page.py` / `page_template.html` | 聴き比べページ |
 | `vocal_pitch.py` | 分けたボーカルの高さを曲全体で追う (§1.1412)。学習したモデルは使わない |
+| `vocal_to_notes.py` | 分けたボーカルを、整えた音符に直す (§1.1412)。整え方の値は先頭にまとめてある |
+| `vocal_notes_data.py` | 正解の音符が分かる自作の歌と、音符を見つける 3 つの方法の比較 |
+| `make_notes_page.py` / `notes_page_template.html` | ボーカルを楽器に置き換える聴き比べページ。楽器の音は計算で作る |
+| `note-probe/` | EffeTune の検出部 (Classic / Event) と mIV の HarmNet から音符と確率を書き出す道具。`ROOT/notes/cpp` と `ROOT/notes/harmnet` に置いてビルドする。EffeTune のコードはコミットせず、`prepare.py` が手元の写しから作る |
 | `instrument-downloads.csv` | 楽器の音の候補の一覧 (§1.1412、URL・大きさ・ハッシュ・許諾) |
