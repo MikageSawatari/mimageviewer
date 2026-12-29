@@ -626,6 +626,71 @@ fn trim1396_02_mixed_spreads_and_clear_only_editor_book() {
     f.finish();
 }
 
+#[test]
+fn trim1396_02_auto_to_page_seeds_the_previously_visible_spread() {
+    use crate::view_trim::ViewTrimSpreadSide;
+    for partner in [manual(0.13), preference(ViewTrimBookPreference::Auto)] {
+        let mut f = Fixture::new();
+        {
+            let _write = VIEW_TRIM_BOOK_WRITES.begin();
+            f.seed(&f.a, None, preference(ViewTrimBookPreference::Auto));
+            f.seed(&f.b, None, partner);
+        }
+        f.read_table();
+        let mut rows = f.rows();
+        rows.remove(1);
+        adopt_rows(&mut f.app, ExtractedSurface::Collection, rows);
+        f.app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        f.app.spread_mode = crate::settings::SpreadMode::Ltr;
+        f.app.viewer_navigation_caches.invalidate();
+        let pair = SpreadPair::Double { left: 0, right: 1 };
+        assert_eq!(f.app.resolve_visible_spread_pair(0), pair);
+        let ctx = egui::Context::default();
+        put_auto_pixels(&mut f.app, &ctx, 0, 8);
+        put_auto_pixels(&mut f.app, &ctx, 1, 19);
+        let before = f.app.view_trim_spread_content_bboxes(0, 1);
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(460.0, 680.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(|ui| {
+                let ctx = ui.ctx().clone();
+                f.app
+                    .draw_view_trim_controls(ui, &ctx, 0, pair, 420.0, 640.0);
+            });
+        harness.run();
+        harness.get_by_label("手動設定").click();
+        harness.run();
+        harness.get_by_label("このページ").click();
+        harness.run();
+        drop(harness);
+        f.fence();
+        for (idx, side, expected) in [
+            (0, ViewTrimSpreadSide::Left, before.0),
+            (1, ViewTrimSpreadSide::Right, before.1),
+        ] {
+            let saved = f.app.view_trim_page_overrides[&idx].for_spread_side(side);
+            let margins = ViewTrimMargins::from_bbox(expected.unwrap());
+            for (actual, expected) in [
+                (saved.margins.left, margins.left),
+                (saved.margins.top, margins.top),
+                (saved.margins.right, margins.right),
+                (saved.margins.bottom, margins.bottom),
+            ] {
+                assert!(
+                    (actual - expected).abs() < 0.0001,
+                    "{saved:?} vs {margins:?}"
+                );
+            }
+            let key = f.app.page_path_key(idx).unwrap();
+            assert_eq!(
+                f.app.view_trim_db.as_ref().unwrap().get_page_override(&key),
+                Some(f.app.view_trim_page_overrides[&idx])
+            );
+        }
+        f.finish();
+    }
+}
+
 fn zip_nav(path: &Path, entries: &[&str], prefix: &str) -> crate::zip_tree::ZipNavState {
     let tree = Arc::new(crate::zip_tree::ZipTree::build(
         path.to_owned(),
@@ -769,7 +834,7 @@ fn trim1396_03_plain_path_cache_preserves_book_keys_and_live_values() {
         manual(0.12)
     );
     assert_eq!(
-        table.publish(&crate::path_key::normalize(&f.a), false, manual(0.14)),
+        table.publish(&crate::path_key::normalize(&f.a), manual(0.14)),
         Some(manual(0.20))
     );
     assert_eq!(
@@ -789,6 +854,55 @@ fn trim1396_03_plain_path_cache_preserves_book_keys_and_live_values() {
             .state_for_item(Some(&images[2]), &no_draft),
         manual(0.16)
     );
+    f.finish();
+}
+
+#[test]
+fn trim1396_03_zip_path_cache_preserves_exact_fallback_and_live_values() {
+    let mut f = Fixture::new();
+    let archive = f.a.join("book.zip");
+    let rows = [
+        "wrapper/01.png",
+        "wrapper/02.png",
+        "wrapper/inner.zip/01.png",
+        "wrapper/inner.zip/02.png",
+    ]
+    .map(|entry_name| GridItem::ZipImage {
+        zip_path: archive.clone(),
+        entry_name: entry_name.into(),
+    });
+    let nested = source_book_key(&rows[2]).unwrap();
+    {
+        let _write = VIEW_TRIM_BOOK_WRITES.begin();
+        f.seed(&archive, None, manual(0.12));
+        f.seed(&nested.exact, nested.fallback.as_deref(), manual(0.17));
+    }
+    f.read_table();
+    adopt_rows(&mut f.app, ExtractedSurface::Collection, rows.to_vec());
+    for _ in 0..2 {
+        for (idx, expected) in [0.12, 0.12, 0.17, 0.17].into_iter().enumerate() {
+            assert_single(&f.app, idx, expected);
+        }
+    }
+    assert_eq!(
+        f.app.view_trim_books.normalized_zip_paths.borrow()[archive.as_os_str()].len(),
+        2
+    );
+    f.app.set_view_trim_editor_state(2, manual(0.15), true);
+    f.app.persist_pending_view_trim_state();
+    assert_single(&f.app, 3, 0.15);
+    f.fence();
+    {
+        let _write = VIEW_TRIM_BOOK_WRITES.begin();
+        f.seed(&archive, None, manual(0.11));
+        f.seed(&nested.exact, nested.fallback.as_deref(), manual(0.16));
+    }
+    f.read_table();
+    for _ in 0..2 {
+        for (idx, expected) in [0.11, 0.11, 0.16, 0.16].into_iter().enumerate() {
+            assert_single(&f.app, idx, expected);
+        }
+    }
     f.finish();
 }
 
@@ -1021,11 +1135,11 @@ fn trim1396_06_snapshot_restore_reads_saved_archive_level() {
             }),
         );
         f.app.view_trim_dirty_page_overrides.insert(1);
-        f.app.set_view_trim_editor_state(1, manual(0.17), true);
+        let restored = f.app.view_trim_current_book_state();
+        f.app.set_view_trim_editor_state(1, restored, true);
         f.app.persist_pending_view_trim_state();
         assert_eq!(f.reopen(&key.exact, key.fallback.as_deref()), manual(0.17));
-        // A bulk writer completed before the next table read. Restore must use
-        // the ordinary book DB lookup instead of the previous table value.
+        // The known row is used until the bulk writer's new table arrives.
         f.app.activate_snapshot(SnapshotSourceLabel::Mixed);
         {
             let _write = VIEW_TRIM_BOOK_WRITES.begin();
@@ -1038,9 +1152,154 @@ fn trim1396_06_snapshot_restore_reads_saved_archive_level() {
         }
         assert!(!f.app.view_trim_source_controls_ready(0));
         f.app.deactivate_snapshot();
-        assert_eq!(f.app.view_trim_current_book_state(), manual(0.19));
+        assert_eq!(f.app.view_trim_current_book_state(), manual(0.17));
         f.read_table();
+        assert_eq!(f.app.view_trim_current_book_state(), manual(0.19));
     }
+    f.finish();
+}
+
+#[test]
+fn trim1396_06_snapshot_restore_preserves_queued_save_and_reset() {
+    use crate::snapshot::SnapshotSourceLabel;
+    for saved in [manual(0.17), ViewTrimBookState::default()] {
+        let mut f = Fixture::new();
+        install_normal(&mut f.app, &f.a);
+        let a = f.a.clone();
+        let normal = f
+            .app
+            .build_window_context_for_test(139606, |app| install_normal(app, &a));
+        f.app.fullscreen_idx = None;
+        f.app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        {
+            let _write = VIEW_TRIM_BOOK_WRITES.begin();
+        }
+        let ctx = egui::Context::default();
+        let (entered, release) = f.service.hold_worker_for_test();
+        entered.recv_timeout(Duration::from_secs(30)).unwrap();
+        f.app.poll_view_trim_books(&ctx);
+        assert!(!f.app.view_trim_source_controls_ready(0));
+        f.app
+            .with_viewer_context_state(normal, |app| {
+                app.set_view_trim_editor_state(0, saved, true);
+                app.persist_pending_view_trim_state();
+            })
+            .unwrap();
+        f.app.deactivate_snapshot();
+        let restored = f.app.view_trim_current_book_state();
+        let page = ViewTrimPageOverride::from_margins(ViewTrimMargins {
+            top: 0.11,
+            ..Default::default()
+        });
+        let page_key = f.app.page_path_key(1).unwrap();
+        f.app.view_trim_page_overrides.insert(1, page);
+        f.app.view_trim_dirty_page_overrides.insert(1);
+        f.app.set_view_trim_editor_state(1, restored, true);
+        f.app.persist_pending_view_trim_state();
+        release.send(()).unwrap();
+        assert_eq!(f.reopen(&f.a, None), saved);
+        assert_eq!(restored, saved);
+        assert_eq!(
+            f.app
+                .view_trim_db
+                .as_ref()
+                .unwrap()
+                .get_page_override(&page_key),
+            Some(page)
+        );
+        f.app.poll_view_trim_books(&ctx);
+        assert_eq!(f.app.view_trim_current_book_state(), saved);
+        assert_eq!(
+            f.app.view_trim_books.known_book_state(&SpreadContainerKey {
+                exact: a,
+                fallback: None
+            }),
+            Some(saved)
+        );
+        f.finish();
+    }
+}
+
+#[test]
+fn trim1396_06_bulk_reload_updates_clean_windows_only() {
+    use crate::snapshot::SnapshotSourceLabel;
+    let mut f = Fixture::new();
+    install_normal(&mut f.app, &f.a);
+    let a = f.a.clone();
+    let clean = f
+        .app
+        .build_window_context_for_test(139607, |app| install_normal(app, &a));
+    let draft = f.app.build_window_context_for_test(139608, |app| {
+        install_normal(app, &a);
+        app.set_view_trim_editor_state(0, manual(0.12), true);
+    });
+    f.app.fullscreen_idx = None;
+    f.app.activate_snapshot(SnapshotSourceLabel::Mixed);
+    {
+        let _write = VIEW_TRIM_BOOK_WRITES.begin();
+        f.seed(&a, None, manual(0.18));
+    }
+    f.app.deactivate_snapshot();
+    assert_eq!(f.app.view_trim_current_book_state(), manual(0.20));
+    f.read_table();
+    assert_eq!(f.app.view_trim_current_book_state(), manual(0.18));
+    f.app
+        .with_viewer_context_state(clean, |app| {
+            assert_eq!(app.view_trim_current_book_state(), manual(0.18));
+        })
+        .unwrap();
+    f.app
+        .with_viewer_context_state(draft, |app| {
+            assert_eq!(app.view_trim_current_book_state(), manual(0.12));
+            assert!(app.view_trim_save_pending.is_pending());
+        })
+        .unwrap();
+    f.finish();
+}
+
+#[test]
+fn trim1396_06_rename_keeps_old_context_and_unknown_book_reads_db() {
+    use crate::rename_key_migration::{acquire_store_maintenance, migrate_book_paths_at};
+    use crate::snapshot::SnapshotSourceLabel;
+    let mut f = Fixture::new();
+    let a = f.a.clone();
+    let old = f
+        .app
+        .build_window_context_for_test(139609, |app| install_normal(app, &a));
+    let renamed = f.app.tmp.path().join("trim1396-renamed");
+    std::fs::rename(&a, &renamed).unwrap();
+    let data = f.app.tmp.path().to_owned();
+    {
+        let guard = acquire_store_maintenance(&data, &[]).unwrap();
+        let report = migrate_book_paths_at(&data, &[(a, renamed.clone())], &[], &guard);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+    install_normal(&mut f.app, &renamed);
+    f.app.set_view_trim_editor_state(0, manual(0.07), false);
+    f.app.fullscreen_idx = None;
+    f.app.activate_snapshot(SnapshotSourceLabel::Mixed);
+    assert!(!f.app.view_trim_source_controls_ready(0));
+    f.app.deactivate_snapshot();
+    assert_eq!(f.app.view_trim_current_book_state(), manual(0.20));
+    f.read_table();
+    assert!(
+        !f.app
+            .view_trim_books
+            .rows
+            .contains_key(&crate::path_key::normalize(&f.a))
+    );
+    assert_eq!(
+        f.app
+            .view_trim_books
+            .rows
+            .get(&crate::path_key::normalize(&renamed)),
+        Some(&manual(0.20))
+    );
+    f.app
+        .with_viewer_context_state(old, |app| {
+            assert_eq!(app.view_trim_current_book_state(), manual(0.20));
+        })
+        .unwrap();
     f.finish();
 }
 

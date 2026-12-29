@@ -1252,15 +1252,25 @@ impl App {
                 page_changed = true;
             }
             (OriginalViewTrimAction::SeedPage, SpreadPair::Double { .. }) => {
-                let (auto_left, auto_right) =
-                    page_overrides_from_auto_spread_bboxes(left_bbox, right_bbox);
+                let partner = if anchor == left { right } else { left };
+                let (auto_left, auto_right) = if self.view_trim_same_editor_book(anchor, partner)
+                    || self.resolved_view_trim_base_mode_for_idx(partner) == ViewTrimApplyMode::Auto
+                {
+                    let (left, right) =
+                        page_overrides_from_auto_spread_bboxes(left_bbox, right_bbox);
+                    (Some(left), Some(right))
+                } else if anchor == left {
+                    (Some(page_override_from_display_bbox(left_bbox)), None)
+                } else {
+                    (None, Some(page_override_from_display_bbox(right_bbox)))
+                };
                 left_page = resolve_page_override_for_scope(
                     enabled_page_override(self.view_trim_page_overrides.get(&left).copied()),
                     book_spread_margins(
                         self.view_trim_book_state_for_idx(left).book_settings,
                         ViewTrimSpreadSide::Left,
                     ),
-                    Some(auto_left),
+                    auto_left,
                     Some(ViewTrimSpreadSide::Left),
                 );
                 right_page = resolve_page_override_for_scope(
@@ -1269,7 +1279,7 @@ impl App {
                         self.view_trim_book_state_for_idx(right).book_settings,
                         ViewTrimSpreadSide::Right,
                     ),
-                    Some(auto_right),
+                    auto_right,
                     Some(ViewTrimSpreadSide::Right),
                 );
                 changed = true;

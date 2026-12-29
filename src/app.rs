@@ -32405,11 +32405,9 @@ impl App {
         pages: impl IntoIterator<Item = (&'a str, Option<crate::view_trim::ViewTrimPageOverride>)>,
         include_mounted: bool,
     ) {
-        let book = book.map(|(key, fallback, state)| {
+        let book = book.map(|(key, _, state)| {
             let key = crate::path_key::normalize(key);
-            let previous = self
-                .view_trim_books
-                .publish(&key, fallback.is_some(), state);
+            let previous = self.view_trim_books.publish(&key, state);
             (key, state, previous)
         });
         let pages: HashMap<_, _> = pages.into_iter().collect();
@@ -32425,11 +32423,7 @@ impl App {
                     .spread_container_key_with_fallback()
                     .is_some_and(|container| crate::path_key::normalize(&container.exact) == *key)
             {
-                affects_display = app.view_trim_book_preference != state.preference
-                    || app.view_trim_book_settings != state.book_settings;
-                app.view_trim_book_preference = state.preference;
-                app.view_trim_book_settings = state.book_settings;
-                app.view_trim_page_spread_separate = state.book_settings.spread_separate;
+                affects_display = app.apply_shared_view_trim_book_state(*state);
             }
             if !pages.is_empty() {
                 for idx in 0..app.items.len() {
