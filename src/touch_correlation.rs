@@ -1471,8 +1471,9 @@ pub(crate) fn block_egui_grid_scroll_and_pinch(
     frame: &mut TouchFrame,
 ) {
     let (_, now_ms) = input_events_and_time(ctx);
+    // Resolve the viewport first: `ctx` must not be locked again inside `data_mut`.
+    let id = state_id(ctx.viewport_id(), TouchSurface::MainGrid);
     ctx.data_mut(|data| {
-        let id = state_id(ctx.viewport_id(), TouchSurface::MainGrid);
         let Some(mut state) = data.get_temp::<TouchCorrelationState>(id) else {
             return;
         };
