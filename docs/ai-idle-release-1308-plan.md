@@ -33,7 +33,7 @@ agy の第三者の意見: 2026-12-26、ACCEPT-WITH-CHANGES (P2 2 件、P3 2 件
 
 ## 3. 時刻と使用中の持ち主: `AiUseTracker`
 
-`src/ai/idle_release.rs` に置く。App に 1 つ。`TrtWorkerLifecycleOwner` が `Arc` を持ち、
+`src/idle_release.rs` の `UseTracker` (§1.1311 で動画と共通にした。`AiUseTracker` はその別名)。AI の分は App に 1 つ。`TrtWorkerLifecycleOwner` が `Arc` を持ち、
 `AiRuntime` は同じものを受け取る (`upscale_resident_limit` と同じ渡し方)。
 
 ```rust
