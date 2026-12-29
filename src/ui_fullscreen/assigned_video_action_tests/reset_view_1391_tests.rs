@@ -510,20 +510,25 @@ fn reset_view_1391_egui_video_middle_short_click_resets_after_release() {
 }
 
 #[test]
-fn reset_view_1391_egui_video_ring_and_gesture_release_reset() {
+fn reset_view_1391_egui_video_right_drag_belongs_to_the_native_owner() {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(1, 1, true);
-    let ctx = egui::Context::default();
-    let mut app = public_fixture(&ctx, KeyAction::FsResetView, 0);
-    for route in [6, 7] {
-        app.fs_zoom = 2.;
-        app.fs_pan = egui::vec2(30., 20.);
-        public_entry(&mut app, &ctx, route);
-        assert_eq!(
-            (app.fs_zoom, app.fs_pan),
-            (1., egui::Vec2::ZERO),
-            "route {route}"
-        );
+    // The egui video surface takes no ring or gesture for any action. The native
+    // surface runs them; its own test covers the reset by ring and by gesture.
+    for action in [KeyAction::FsZoomIn, KeyAction::FsResetView] {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, action, 0);
+        for route in [6, 7] {
+            app.fs_zoom = 2.;
+            app.fs_pan = egui::vec2(30., 20.);
+            public_entry(&mut app, &ctx, route);
+            assert!(app.mouse_ring_flick.is_none() && app.mouse_gesture.is_none());
+            assert_eq!(
+                (app.fs_zoom, app.fs_pan),
+                (2., egui::vec2(30., 20.)),
+                "{action:?} route {route}"
+            );
+        }
     }
 }
 
