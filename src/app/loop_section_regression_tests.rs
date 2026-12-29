@@ -315,8 +315,8 @@ fn loop_end_1389_marker_and_ab_end_pictures_even_with_late_ui_for_two_cycles() {
                     );
                     assert!(shown.iter().all(|pts| *pts <= expected));
                     land(&app, idx, 10.0);
-                    // The return tick must have published the old serial. Until the next
-                    // boundary tick, the new serial has no picture limit.
+                    // The return tick's old serial cannot install a limit for the new serial.
+                    // Until the next boundary tick, the new serial has no picture limit.
                     let player = app.fs_video_player(idx).unwrap();
                     player.set_frozen_position_for_test(20.1);
                     assert_eq!(player.select_picture_for_test(&[20.05]), (1, Some(20.05)));

@@ -6461,16 +6461,16 @@ fn select_native_frame_candidate(
             },
         }
     } else {
-        let (is_seeking, serial) = source.clock.frame_selection_seek_state(|| {});
+        let snapshot = source.clock.frame_selection_snapshot();
         frame_selection::select_frame_for_present(
             &candidates,
             now,
-            serial,
+            snapshot.serial,
             source.last_seen_serial,
             waiting_for_first_frame,
-            is_seeking,
+            snapshot.is_seeking,
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
-            source.clock.loop_picture_end(serial),
+            snapshot.loop_picture_end,
         )
     };
     drop(candidates);
@@ -6823,7 +6823,7 @@ mod native_initial_startup_tests {
         let (mut source, tx, _events) = source_fixture();
         source.clock.set_playing(true);
         source.clock.set_paused_position(20.2);
-        source.clock.set_loop_picture_end(Some((0, 19.999)));
+        source.clock.set_loop_picture_end(0, Some(19.999));
         source.first_frame_event_last_epoch = Some(0);
         for pts in [19.95, 19.98, 20.0] {
             tx.send(frame(0, pts)).unwrap();
@@ -6859,7 +6859,7 @@ mod native_initial_startup_tests {
             state.clock.set_paused_position(21.0);
             state.queue.push_back(frame(0, 20.0));
         }
-        source.clock.set_loop_picture_end(Some((0, 19.999)));
+        source.clock.set_loop_picture_end(0, Some(19.999));
         let (shown, _, _) = select_native_frame_candidate(&mut source, false, false, &mut timeline);
         assert!(shown.is_none());
         let (shown, _, _) = select_native_frame_candidate(&mut other, false, false, &mut timeline);
@@ -6889,7 +6889,7 @@ mod native_initial_startup_tests {
                 source.clock.request_seek(19.99);
                 sync_native_source_seek_serial(&mut source);
                 let serial = source.clock.current_seek_serial();
-                source.clock.set_loop_picture_end(Some((serial, 19.999)));
+                source.clock.set_loop_picture_end(serial, Some(19.999));
                 tx.send(frame(serial, 20.1)).unwrap();
                 tx.send(frame(serial, 20.14)).unwrap();
                 let mut timeline =
@@ -12708,7 +12708,8 @@ impl VideoPlayer {
     /// How many frames of `queued` the presenter takes on this pass, and the one it shows.
     #[cfg(test)]
     pub(crate) fn select_picture_for_test(&self, queued: &[f64]) -> (usize, Option<f64>) {
-        let (is_seeking, serial) = self.clock.frame_selection_seek_state(|| {});
+        let snapshot = self.clock.frame_selection_snapshot();
+        let serial = snapshot.serial;
         let candidates: Vec<_> = queued
             .iter()
             .map(|pts_secs| frame_selection::FrameCandidate {
@@ -12722,9 +12723,9 @@ impl VideoPlayer {
             serial,
             serial,
             false,
-            is_seeking,
+            snapshot.is_seeking,
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
-            self.clock.loop_picture_end(serial),
+            snapshot.loop_picture_end,
         )
         .actions;
         let shown = actions
@@ -17443,8 +17444,8 @@ impl VideoPlayer {
         self.clock.current_seek_serial()
     }
 
-    pub(crate) fn set_loop_picture_end(&self, end: Option<(u64, f64)>) {
-        self.clock.set_loop_picture_end(end);
+    pub(crate) fn set_loop_picture_end(&self, serial: u64, end: Option<f64>) {
+        self.clock.set_loop_picture_end(serial, end);
     }
 
     pub fn video_rx_len(&self) -> usize {
@@ -19484,7 +19485,8 @@ mod tests {
                 // Substitute only the display/device side of native presentation. Real decoded
                 // frames retain their serial, pacing and FirstFrameReady engine event, without
                 // creating an HWND, D3D device, CPAL device, or interacting with the desktop.
-                let (is_seeking, clock_serial) = player.clock.frame_selection_seek_state(|| {});
+                let snapshot = player.clock.frame_selection_snapshot();
+                let clock_serial = snapshot.serial;
                 if clock_serial != presenter_last_seen_serial {
                     super::native_drain_unpresented_queue(&mut presenter_frames);
                     presenter_last_seen_serial = clock_serial;
@@ -19513,9 +19515,9 @@ mod tests {
                     clock_serial,
                     presenter_last_seen_serial,
                     presenter_waiting_for_first,
-                    is_seeking,
+                    snapshot.is_seeking,
                     super::clock::DISPLAY_LEAD_TOLERANCE_SECS,
-                    player.clock.loop_picture_end(clock_serial),
+                    snapshot.loop_picture_end,
                 );
                 for action in selection.actions {
                     let frame = presenter_frames.pop_front().unwrap();

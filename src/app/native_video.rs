@@ -8156,7 +8156,7 @@ impl App {
         // Publish once, even on early returns. Clearing before computing the new limit
         // would let the presenter select a frame from the next section in between.
         if let Some(player) = self.fs_video_player(fs_idx) {
-            player.set_loop_picture_end(picture_end.map(|end| (serial, end)));
+            player.set_loop_picture_end(serial, picture_end);
         }
         deadline
     }

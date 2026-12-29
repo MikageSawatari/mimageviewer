@@ -113157,7 +113157,7 @@ impl App {
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
         if let Some(player) = self.fs_video_player(fs_idx) {
-            player.set_loop_picture_end(None);
+            player.set_loop_picture_end(player.current_seek_serial(), None);
         }
         if self.video_continuous_mode.is_enabled() {
             return None;
@@ -114054,7 +114054,7 @@ impl App {
             for idx in &active_video_indices {
                 self.last_loop_pos.remove(idx);
                 if let Some(player) = self.fs_video_player(*idx) {
-                    player.set_loop_picture_end(None);
+                    player.set_loop_picture_end(player.current_seek_serial(), None);
                 }
             }
         }
