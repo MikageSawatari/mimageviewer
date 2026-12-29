@@ -1,6 +1,6 @@
 # 音声の出力を、閉じた後も 3 秒だけ無音で動かし、次へ使い回す (§1.1408)
 
-状態: 設計 r3 (2026-12-30)、実装待ち。独立設計レビュー (Astra) 1 回目の P1 2 件・P2 7 件・P3 2 件と、再確認の P2 3 件・P3 1 件を反映した。再確認では P1 の解消と、構造を変えなくてよいことを確かめてもらっている。r3 の直しは再レビューしていない。
+状態: 実装済み (2026-12-30、枝 `claude/audio-standby-1408`)、master へは未取り込み、実機は未確認。設計は r3。独立設計レビュー (Astra) 1 回目の P1 2 件・P2 7 件・P3 2 件と、再確認の P2 3 件・P3 1 件を反映した。再確認では P1 の解消と、構造を変えなくてよいことを確かめてもらっている。r3 の直しは実装レビューで合わせて見た。独立実装レビュー (Astra) は P1 なし。1 回目の P2 4 件・P3 3 件と agy の指摘 (採用分) を直し、再確認で残った P2 1 件 (開く瞬間に機器が失われた時に `output_source_end` が抜け得る。ログだけなので既定の割り切り方針による) と P3 2 件 (文書) は、文書に反映して閉じた。
 関係する設計: [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md)、[audio-output-1114-plan.md](audio-output-1114-plan.md) D5・D9・§7.2・§9。
 
 ## 1. 決まっていること
@@ -186,6 +186,7 @@ endpoint を解決した後、この順で決める。
 | --- | --- |
 | `output_revoke` | `drain_outcome` を `standby` (待機へ) か `lost` にする。流し切りの ms は無くなる |
 | `output_standby_end` (新) | 待機の終わり: `reused` / `expired` / `other_mode` (§3.5) / `ended`、待機した ms、前と次の要求 ID |
+| `output_source_end` (新) | player が出力から外れた時に 1 回、player ごとの集計。`callback_count`・`written_frames` は、共有へ戻る前に失敗した排他の分も含む累計。開く瞬間に機器が失われた時は、出ないことがある (`device_lost`・`output_ready` の失敗で分かる) |
 | `device_format`・`output_ready` | 使い回しでも出す。物理の stream の ID と、使い回しかどうかを足す |
 | `stream_open`・`stream_end`・`exclusive_stop` | 物理の stream を始めた・止めた時だけ。使い回しでは出ない。`Start` に成功した後、`Ready` の前に失敗した時も、始めと終わりを 1 回ずつ出す |
 | `exclusive_started` (新) | `Start` から最初の引き取りまでの ms と、動き出しの完了までの ms |
