@@ -31,10 +31,152 @@ use crate::ui_helpers::{
     natural_sort_key, truncate_name,
 };
 
+const IDLE_RECREATE_WARNING: &str = "空き時間の用意がオンのお気に入りのサムネイルは、あとで自動的に作り直されます。作り直したくないときは、先に「お気に入り」で「サムネイル」をオフにしてください。";
+
+#[derive(Default)]
+pub(crate) struct CacheIdleWarnings {
+    manager: Option<WarningQuery>,
+    confirm: Option<WarningQuery>,
+}
+
+#[derive(Default)]
+struct WarningQuery {
+    /// Decided once on opening: where the notice may appear, so its space is
+    /// kept while the list is read. No space is taken where it cannot appear.
+    reserve: crate::idle_prepare::ui_query::DeleteMatches,
+    result: crate::idle_prepare::ui_query::DeleteMatches,
+    receiver: Option<mpsc::Receiver<crate::idle_prepare::ui_query::DeleteMatches>>,
+}
+
+impl WarningQuery {
+    fn start(settings: &crate::settings::Settings, folder: Option<PathBuf>) -> Self {
+        use crate::idle_prepare::{thumbnails::SettingsSnapshot, ui_query};
+        if !settings.idle_prepare_enabled {
+            return Self::default();
+        }
+        let snapshot = SettingsSnapshot::from_settings(settings, std::path::Path::new(""));
+        if snapshot.targets.is_empty() {
+            return Self::default();
+        }
+        let folder = folder.filter(|folder| snapshot.covers(folder));
+        let reserve = ui_query::DeleteMatches {
+            any: true,
+            folder: folder.is_some(),
+        };
+        let data = crate::data_dir::get();
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("idle-delete-notice".into())
+            .spawn(move || {
+                let result =
+                    ui_query::deletion_matches(&data, &snapshot, folder).unwrap_or_else(|error| {
+                        crate::logger::log(format!("idle deletion notice: {error:?}"));
+                        Default::default()
+                    });
+                let _ = tx.send(result);
+            }) {
+            Ok(_) => Self {
+                reserve,
+                receiver: Some(rx),
+                ..Default::default()
+            },
+            Err(error) => {
+                crate::logger::log(format!("idle deletion notice: {error}"));
+                Self::default()
+            }
+        }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.receiver {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.result = result;
+                    self.receiver = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.receiver = None,
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_secs(1))
+                }
+            }
+        }
+    }
+
+    fn draw_any(&self, ui: &mut egui::Ui) {
+        draw_idle_warning(ui, self.reserve.any, self.result.any);
+    }
+
+    fn draw_folder(&self, ui: &mut egui::Ui) {
+        draw_idle_warning(ui, self.reserve.folder, self.result.folder);
+    }
+}
+
+fn draw_idle_warning(ui: &mut egui::Ui, reserve: bool, show: bool) {
+    if reserve {
+        ui.add_visible(
+            show,
+            egui::Label::new(egui::RichText::new(IDLE_RECREATE_WARNING).small()).wrap(),
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn idle_cache_warning_takes_space_only_where_it_can_appear() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("fiction");
+    let mut favorite = crate::settings::FavoriteEntry::new("fiction".into(), root.clone());
+    favorite.auto_index_thumbs = true;
+    let mut settings = crate::settings::Settings {
+        favorites: vec![favorite],
+        ..Default::default()
+    };
+    let reserve = |settings: &crate::settings::Settings, folder: &std::path::Path| {
+        let query = WarningQuery::start(settings, Some(folder.to_path_buf()));
+        (query.reserve.any, query.reserve.folder)
+    };
+    assert_eq!(reserve(&settings, &root.join("inner")), (true, true));
+    assert_eq!(reserve(&settings, &tmp.path().join("other")), (true, false));
+    settings.favorites[0].auto_index_thumbs = false;
+    assert_eq!(reserve(&settings, &root), (false, false));
+    settings.favorites[0].auto_index_thumbs = true;
+    settings.idle_prepare_enabled = false;
+    assert_eq!(reserve(&settings, &root), (false, false));
+}
+
+#[cfg(test)]
+#[test]
+fn idle_cache_warning_reserves_same_geometry_before_result() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = crate::test_ui::builder()
+        .with_size(egui::vec2(420.0, 240.0))
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            |ui, show: &mut bool| {
+                ui.set_width(380.0);
+                draw_idle_warning(ui, true, *show);
+                let _ = ui.button("削除する");
+            },
+            false,
+        );
+    h.run_steps(3);
+    let before = h.get_by_label("削除する").rect();
+    *h.state_mut() = true;
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("削除する").rect(), before);
+}
+
 impl App {
     pub(crate) fn show_cache_manager_dialog(&mut self, ctx: &egui::Context) {
         // ── キャッシュ管理ポップアップ ───────────────────────────────
         if self.show_cache_manager {
+            if self.cache_idle_warnings.manager.is_none() {
+                self.cache_idle_warnings.manager = Some(WarningQuery::start(
+                    &self.settings,
+                    self.current_folder.clone(),
+                ));
+            }
+            self.cache_idle_warnings.manager.as_mut().unwrap().poll(ctx);
             let mut open = true;
             let escape_pressed = self.dialog_escape_pressed(ctx);
             let cache_dir = crate::catalog::default_cache_dir();
@@ -93,6 +235,9 @@ impl App {
                             cache_dir.clone(),
                         ));
                     }
+                    if let Some(notice) = &self.cache_idle_warnings.manager {
+                        notice.draw_any(ui);
+                    }
 
                     ui.add_space(8.0);
                     ui.separator();
@@ -112,6 +257,9 @@ impl App {
                                 cache_dir.clone(),
                             ));
                         }
+                    }
+                    if let Some(notice) = &self.cache_idle_warnings.manager {
+                        notice.draw_folder(ui);
                     }
 
                     ui.add_space(8.0);
@@ -156,6 +304,10 @@ impl App {
 
         // ── 「すべて削除」確認ダイアログ（別ウィンドウ）────────────
         if self.cache_manager_confirm_delete_all {
+            if self.cache_idle_warnings.confirm.is_none() {
+                self.cache_idle_warnings.confirm = Some(WarningQuery::start(&self.settings, None));
+            }
+            self.cache_idle_warnings.confirm.as_mut().unwrap().poll(ctx);
             let mut confirm_open = true;
             let escape_pressed = self.dialog_escape_pressed(ctx);
             egui::Window::new("キャッシュの全削除")
@@ -169,6 +321,9 @@ impl App {
                     ui.label("(動画のサムネイル・波形のキャッシュも一緒に削除されます)");
                     ui.label("(比率自動判定キャッシュも一緒に削除されます)");
                     ui.label("この操作は元に戻せません。");
+                    if let Some(notice) = &self.cache_idle_warnings.confirm {
+                        notice.draw_any(ui);
+                    }
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
@@ -195,6 +350,12 @@ impl App {
             if !confirm_open {
                 self.cache_manager_confirm_delete_all = false;
             }
+        }
+        if !self.show_cache_manager {
+            self.cache_idle_warnings.manager = None;
+        }
+        if !self.cache_manager_confirm_delete_all {
+            self.cache_idle_warnings.confirm = None;
         }
     }
 }

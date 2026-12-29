@@ -91,6 +91,16 @@ impl IdlePrepareApp {
 }
 
 impl App {
+    pub(crate) fn idle_list_state(
+        &self,
+        path: &std::path::Path,
+    ) -> crate::idle_prepare::inventory::ListState {
+        self.indexer_init.as_ref().map_or(
+            crate::idle_prepare::inventory::ListState::Missing,
+            |manager| manager.idle_prepare_router().list_state(path),
+        )
+    }
+
     fn idle_prepare_policy(&self) -> Policy {
         Policy {
             enabled: self.settings.idle_prepare_enabled,
@@ -153,12 +163,14 @@ impl App {
         let settings = SharedSettings::new(snapshot);
         let router = manager.idle_prepare_router();
         let inventory = router.inventory_changes();
+        let list_router = router.clone();
         let mut work = ThumbnailWork::new(
             crate::data_dir::get(),
             crate::catalog::default_cache_dir(),
             settings.clone(),
             inventory.clone(),
             Arc::new(move |p| router.request_body_recheck(p)),
+            Arc::new(move |p| list_router.list_state(p)),
             Box::new(SystemConditions::new(self.activity_gate.clone())),
             manager.io_sem(),
             self.raw_develop_executor.clone(),
@@ -358,6 +370,59 @@ pub(in crate::app) mod tests {
         release.send(()).unwrap();
         exit.recv_timeout(LIMIT).unwrap();
         assert_eq!(app.idle_prepare.status(), Status::Stopped);
+    }
+
+    #[test]
+    fn idle_prepare_favorite_ui_saves_and_starts_waiting_work() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("fictional-books");
+        app.settings.book_root = Some(root.clone());
+        let favorite = crate::settings::FavoriteEntry::new(
+            "fictional".into(),
+            app.tmp.path().join("fictional-images"),
+        );
+        app.settings.favorites.push(favorite);
+        app.settings.idle_prepare_enabled = true;
+        app.settings.idle_prepare_while_minimized = true;
+        let settings = (*app.settings).clone();
+        app.idle_prepare.seed_settings_for_test(&settings, root);
+        app.sync_idle_prepare_settings();
+        let (work, path, entry, release, exit) = fake();
+        assert!(app.idle_prepare.start_work(true, work, path));
+        app.idle_prepare.owner.wait_for_status_for_test(|s| {
+            matches!(
+                s,
+                Status::Waiting {
+                    reason: crate::idle_prepare::decision::WaitReason::NoTarget,
+                    ..
+                }
+            )
+        });
+        app.show_favorites_editor = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    app.show_favorites_editor_dialog(&ui.ctx().clone())
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_label("サムネイルをオン").scroll_to_me();
+        h.run_steps(3);
+        let saved = crate::settings::save_generation();
+        h.get_by_label("サムネイルをオン").click();
+        h.run_steps(3);
+        entry.recv_timeout(LIMIT).unwrap();
+        assert_eq!(crate::settings::save_generation(), saved + 1);
+        assert!(h.state().settings.favorites[0].auto_index_thumbs);
+        let saved_db = crate::settings_db::SettingsDb::open(h.state().tmp.path()).unwrap();
+        assert!(saved_db.load_into_settings().unwrap().favorites[0].auto_index_thumbs);
+        h.state_mut().idle_prepare.stop();
+        release.send(()).unwrap();
+        exit.recv_timeout(LIMIT).unwrap();
     }
 
     #[test]

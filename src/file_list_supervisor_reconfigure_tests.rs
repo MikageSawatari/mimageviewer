@@ -345,7 +345,6 @@ fn adding_inner_origin_rewalks_outer_alias_target_with_unchanged_common_exclusio
                 .collect(),
             common_excluded: excluded.clone(),
             startup: Startup::Check,
-            review_after_initial: false,
         }
     };
     let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();

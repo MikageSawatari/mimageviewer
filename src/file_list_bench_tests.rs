@@ -252,7 +252,6 @@ impl PlaceRunner {
             }],
             common_excluded: vec![],
             startup: Startup::SkipMatching,
-            review_after_initial: false,
         };
         let (notifications, rx) = crossbeam_channel::unbounded();
         let (tx, events) = crossbeam_channel::unbounded();

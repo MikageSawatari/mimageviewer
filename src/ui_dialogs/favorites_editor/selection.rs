@@ -6,11 +6,13 @@ pub(crate) enum Tab {
     #[default]
     Favorites,
     Index,
+    Idle,
 }
 
 #[derive(Default, Debug)]
 pub(crate) struct FavoritesEditorState {
     pub(crate) tab: Tab,
+    pub(super) estimate: super::idle_tab::Estimate,
     selected: HashSet<Uuid>,
     last: Option<Uuid>,
     anchor: Option<Uuid>,

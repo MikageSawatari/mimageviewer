@@ -269,7 +269,6 @@ impl IdlePrepareDb {
         ).optional()
     }
 
-    #[cfg(test)]
     pub(crate) fn clear_counts(&self, favorite_id: Uuid, kind: Kind) -> rusqlite::Result<()> {
         self.conn.execute(
             "DELETE FROM counts WHERE favorite_id=?1 AND kind=?2",

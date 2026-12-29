@@ -445,6 +445,47 @@ pub(super) fn cases() -> Vec<Case> {
                 Role::CheckBox,
                 crate::ui_helpers::OFFLINE_CHANGE_SCAN_SETTING_LABEL,
             ),
+            Choice::click(Role::Button, "空き時間の用意"),
+            Choice::skip(
+                Role::Button,
+                "空き時間に用意するをオン",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "空き時間に用意するをオフ",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "常駐中も用意するをオン",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(
+                Role::Button,
+                "常駐中も用意するをオフ",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(
+                Role::Button,
+                "バッテリーでも用意するをオン",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(
+                Role::Button,
+                "バッテリーでも用意するをオフ",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(Role::Button, "1 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "3 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "10 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "30 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "5 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "10 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "20 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "50 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "100 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "もう一度試す", "No skipped images in fixture"),
         ],
     );
 
@@ -458,6 +499,11 @@ pub(super) fn cases() -> Vec<Case> {
             Choice::skip(
                 Role::Button,
                 "索引と常駐",
+                "Covered by the empty-favorites case",
+            ),
+            Choice::skip(
+                Role::Button,
+                "空き時間の用意",
                 "Covered by the empty-favorites case",
             ),
             Choice::skip(
@@ -523,6 +569,17 @@ pub(super) fn cases() -> Vec<Case> {
                 "表紙の自動切り出し",
                 "Dedicated A2 harness exercises the combo and reload",
             ),
+            Choice::skip(
+                Role::Button,
+                "サムネイルをオン",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "サムネイルをオフ",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(Role::ComboBox, "用意する範囲", "Dedicated B4 range test"),
         ],
     );
     // Same dialog as the empty case, so the modal block reason is shared.

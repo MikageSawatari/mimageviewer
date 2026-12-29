@@ -23,6 +23,7 @@ use crate::cover_auto_crop::CoverAutoCropScope;
 use crate::indexer_supervisor::{FullScanOutcome, SupervisorStats};
 use crate::settings::FavoriteCoverAutoCropPreference;
 use crate::ui_helpers::{format_bytes, format_count};
+mod idle_tab;
 mod index_tab;
 mod list;
 mod right;
@@ -413,6 +414,7 @@ fn similar_index_is_running(progress: &crate::similar_index::IndexProgress) -> b
 
 struct EditorData {
     rows: Vec<[Option<IndexPresentation>; 3]>,
+    idle: idle_tab::IdleView,
     startup_diag: Option<crate::indexer_manager::StartupDiag>,
     sizes: IndexDiskSizes,
     name_total: u64,
@@ -688,6 +690,7 @@ impl App {
             .collect();
         let data = EditorData {
             rows,
+            idle: idle_tab::IdleView::read(self),
             startup_diag,
             sizes: self.favorites_index_size_cache.unwrap_or_default(),
             name_total,
@@ -882,6 +885,7 @@ impl App {
             for (tab, label) in [
                 (Tab::Favorites, "お気に入りごとの設定"),
                 (Tab::Index, "索引と常駐"),
+                (Tab::Idle, "空き時間の用意"),
             ] {
                 let response = ui.add(
                     egui::Button::selectable(self.favorites_editor_state.tab == tab, label)
@@ -947,6 +951,7 @@ impl App {
                 );
             }
             Tab::Index => index_tab::draw_index_tab(&mut body_ui, self, data, dirty),
+            Tab::Idle => idle_tab::draw_global(&mut body_ui, self, &data.idle, changes),
         }
         *close |= draw_editor_footer(ui, footer, data);
     }

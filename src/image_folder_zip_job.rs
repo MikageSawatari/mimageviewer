@@ -56,6 +56,7 @@ pub(crate) struct Worker {
     pub resources: Arc<Mutex<Resources>>,
 }
 
+#[cfg(test)]
 pub(crate) fn spawn(
     input: Inputs,
     resources: Arc<Mutex<Resources>>,

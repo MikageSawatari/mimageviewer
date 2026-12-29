@@ -457,7 +457,6 @@ fn supervisor_loop(
             } else {
                 Startup::Check
             },
-            review_after_initial: false,
         },
         crate::file_list_runtime::single_test_sink(&config, feed_tx.clone()),
         io_sem.clone(),
@@ -790,7 +789,6 @@ fn run_initial_scan_inner(
             lists,
             common_excluded: excluded_roots.to_vec(),
             startup: Startup::Check,
-            review_after_initial: false,
         },
         sink,
         Arc::new(GlobalIoSemaphore::new(1)),

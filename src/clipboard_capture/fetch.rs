@@ -280,6 +280,7 @@ impl CaptureFetchService {
         }
         Ok(service)
     }
+    #[cfg(test)]
     pub fn start(
         &self,
         page_url: String,

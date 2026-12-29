@@ -66,12 +66,20 @@ pub(crate) enum PlaceEvent {
 }
 pub(crate) trait PlaceSink: Send {
     fn event(&mut self, event: PlaceEvent);
+    fn list_initial(&mut self, _key: &str, _building: bool) {}
+    fn list_finished(&mut self, _key: &str) {}
     fn inventory_changed(&mut self, _changes: crate::idle_prepare::inventory::Changes) {}
     fn stopped(&mut self) {}
 }
 impl<T: PlaceSink + ?Sized> PlaceSink for Box<T> {
     fn event(&mut self, event: PlaceEvent) {
         (**self).event(event);
+    }
+    fn list_initial(&mut self, key: &str, building: bool) {
+        (**self).list_initial(key, building);
+    }
+    fn list_finished(&mut self, key: &str) {
+        (**self).list_finished(key);
     }
     fn inventory_changed(&mut self, changes: crate::idle_prepare::inventory::Changes) {
         (**self).inventory_changed(changes);
@@ -177,7 +185,6 @@ pub(crate) struct PlaceConfig {
     pub lists: Vec<ListPlan>,
     pub common_excluded: Vec<PathBuf>,
     pub startup: Startup,
-    pub review_after_initial: bool,
 }
 fn unavailable_lists(config: &mut PlaceConfig) -> Vec<OwnedRange> {
     std::mem::take(&mut config.lists)
@@ -285,11 +292,6 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         events_tx: Sender<DebouncedChange>,
         control: (Arc<GlobalIoSemaphore>, Arc<AtomicBool>),
     ) -> Self {
-        let review_after_walk = if config.review_after_initial {
-            config.lists.iter().map(|p| p.place.root.clone()).collect()
-        } else {
-            HashSet::new()
-        };
         let db = db.into();
         let mut sink = guarded_sink(sink, control.1.clone());
         let watch = match factory.start(&config.watch.path, events_tx.clone()) {
@@ -331,7 +333,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             last_progress: Duration::ZERO,
             failed: HashSet::new(),
             marks: HashMap::new(),
-            review_after_walk,
+            review_after_walk: HashSet::new(),
             events_tx,
             casing: ExistingPathCasingCache::default(),
             sem: control.0,
@@ -422,6 +424,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                     self.failure(&plan.place, e);
                 }
             }
+            self.sink.list_finished(&plan.place.root);
             if self.review_after_walk.remove(&plan.place.root) {
                 self.sink
                     .inventory_changed(crate::idle_prepare::inventory::Changes::Full);
@@ -687,11 +690,13 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             match db.walked(&plan.place.path) {
                 Ok(mark) => {
                     let mark = self.marks.get(&plan.place.root).cloned().or(mark);
+                    let building = mark.as_deref() != Some(plan.fingerprint.as_str());
+                    self.sink.list_initial(&plan.place.root, building);
                     let all = self.work.iter().any(|w| {
                         w.place == plan.place.root && matches!(w.kind, WorkKind::Full { all: true })
                     }) || !matches!(self.watch, WatchState::Active(_))
                         || matches!(self.config.startup, Startup::Check)
-                        || mark.as_deref() != Some(plan.fingerprint.as_str());
+                        || building;
                     self.sink.event(PlaceEvent::Initial {
                         range: OwnedRange {
                             root: plan.place.root.clone(),
@@ -705,6 +710,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                     }
                 }
                 Err(e) => {
+                    self.sink.list_initial(&plan.place.root, false);
                     self.sink.event(PlaceEvent::Initial {
                         range: OwnedRange {
                             root: plan.place.root.clone(),
@@ -1211,6 +1217,12 @@ impl<S: PlaceSink> PlaceSink for CancelSink<S> {
     fn stopped(&mut self) {
         self.sink.stopped();
     }
+    fn list_initial(&mut self, key: &str, building: bool) {
+        self.sink.list_initial(key, building);
+    }
+    fn list_finished(&mut self, key: &str) {
+        self.sink.list_finished(key);
+    }
     fn inventory_changed(&mut self, changes: crate::idle_prepare::inventory::Changes) {
         self.sink.inventory_changed(changes);
     }
@@ -1480,7 +1492,6 @@ pub(crate) mod tests {
                 .collect(),
             common_excluded: vec![],
             startup: Startup::Check,
-            review_after_initial: false,
         }
     }
     fn drain<F: WatchFactory, C: Clock, I: WalkerIo>(r: &mut Runtime<'_, F, C, I>) {
@@ -1493,6 +1504,87 @@ pub(crate) mod tests {
             r.step(&sem, &stop);
         }
         panic!("walk did not finish");
+    }
+
+    #[test]
+    fn idle_list_state_initial_walk_restart_failure_and_matching_mark() {
+        use crate::idle_prepare::inventory::{Changes, InventoryChanges, ListState};
+        for (matching, stop_midway, fail) in [
+            (false, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("fiction");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("photo.jpg"), b"fiction").unwrap();
+            let child = root.join("child");
+            std::fs::create_dir(&child).unwrap();
+            std::fs::write(child.join("photo.jpg"), b"fiction").unwrap();
+            let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+            if matching {
+                db.mark_walked(&root, "f").unwrap();
+            }
+            if fail {
+                db.write(|tx| tx.execute_batch("CREATE TRIGGER reject_file BEFORE INSERT ON list_files BEGIN SELECT RAISE(FAIL,'fiction'); END;")).unwrap();
+            }
+            let mut favorite = crate::settings::FavoriteEntry::new("fiction".into(), root.clone());
+            favorite.auto_index_thumbs = true;
+            let cfg = crate::metadata_reconfiguration::Configuration::new(&[favorite], vec![]);
+            let inbox = InventoryChanges::default();
+            let key = root_key(&root);
+            let make = || {
+                let (feed, _rx) = crossbeam_channel::unbounded();
+                let sink = crate::file_list_runtime::single_test_sink_with_inventory(
+                    &cfg,
+                    feed,
+                    inbox.clone(),
+                );
+                let (tx, _) = crossbeam_channel::unbounded();
+                Runtime::new(
+                    &db,
+                    config(&root, true),
+                    sink,
+                    Factory::default(),
+                    TestClock::default(),
+                    CountingIo::default(),
+                    tx,
+                    (
+                        Arc::new(GlobalIoSemaphore::new(1)),
+                        Arc::new(AtomicBool::new(false)),
+                    ),
+                )
+            };
+            let mut runtime = make();
+            assert_eq!(inbox.list_state(&key), ListState::Missing);
+            runtime.command(Command::Start(vec![]));
+            assert_eq!(
+                inbox.list_state(&key),
+                if matching {
+                    ListState::Ready
+                } else {
+                    ListState::Building
+                }
+            );
+            if stop_midway {
+                runtime.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+                assert!(!runtime.work.is_empty());
+                assert!(db.walked(&root).unwrap().is_none());
+                runtime.command(Command::Stop);
+                drop(runtime);
+                assert_eq!(inbox.list_state(&key), ListState::Missing);
+                runtime = make();
+                runtime.command(Command::Start(vec![]));
+                assert_eq!(inbox.list_state(&key), ListState::Building);
+            }
+            drain(&mut runtime);
+            assert_eq!(inbox.list_state(&key), ListState::Ready);
+            assert_eq!(inbox.take().0, Changes::Full);
+            assert_eq!(db.walked(&root).unwrap().is_some(), !fail);
+            runtime.command(Command::Stop);
+            assert_eq!(inbox.list_state(&key), ListState::Missing);
+        }
     }
 
     #[test]
@@ -2017,7 +2109,6 @@ pub(crate) mod tests {
                 .collect(),
             common_excluded: vec![],
             startup: Startup::Check,
-            review_after_initial: false,
         };
         let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
         let (tx, _) = crossbeam_channel::unbounded();
@@ -2096,7 +2187,6 @@ pub(crate) mod tests {
                 }],
                 common_excluded: vec![],
                 startup: Startup::Check,
-                review_after_initial: false,
             };
             let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
             let sink = Sink::default();

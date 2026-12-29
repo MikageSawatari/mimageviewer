@@ -54,6 +54,14 @@ impl Changes {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ListState {
+    #[default]
+    Missing,
+    Building,
+    Ready,
+}
+
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +90,7 @@ enum RecheckSlot {
 #[derive(Default)]
 struct State {
     changes: Changes,
+    lists: BTreeMap<String, ListState>,
     recheck: RecheckSlot,
     wake: Option<Wake>,
 }
@@ -90,6 +99,33 @@ struct State {
 pub(crate) struct InventoryChanges(Arc<Mutex<State>>);
 
 impl InventoryChanges {
+    pub(crate) fn list_state(&self, key: &str) -> ListState {
+        self.0
+            .lock()
+            .unwrap()
+            .lists
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_list_state(&self, key: &str, state: ListState) {
+        {
+            let mut shared = self.0.lock().unwrap();
+            match state {
+                ListState::Missing => {
+                    shared.lists.remove(key);
+                }
+                ListState::Building | ListState::Ready => {
+                    shared.lists.insert(key.to_owned(), state);
+                }
+            }
+        }
+        if state == ListState::Ready {
+            self.full_review();
+        }
+    }
+
     pub(crate) fn publish(&self, changes: Changes) {
         if changes.is_empty() {
             return;
@@ -156,6 +192,23 @@ impl InventoryChanges {
             outcome: RecheckOutcome::Cancelled,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ready_is_visible_before_full_wakes_consumer() {
+    let inbox = InventoryChanges::default();
+    let reader = inbox.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    inbox.set_waker(Some(Arc::new(move || {
+        tx.send((reader.list_state("q:/fiction"), reader.take().0))
+            .unwrap();
+    })));
+    inbox.set_list_state("q:/fiction", ListState::Building);
+    assert!(rx.try_recv().is_err());
+    inbox.set_list_state("q:/fiction", ListState::Ready);
+    assert_eq!(rx.try_recv().unwrap(), (ListState::Ready, Changes::Full));
+    inbox.set_waker(None);
 }
 
 pub(crate) struct BodyRecheck {

@@ -5,7 +5,7 @@ use crate::{
     file_list_supervisor::{
         self, Command, ListPlan, PlaceConfig, PlaceControl, PlaceEvent, PlaceSink, Startup,
     },
-    idle_prepare::inventory::{Changes, InventoryChanges, Scope},
+    idle_prepare::inventory::{Changes, InventoryChanges, ListState, Scope},
     index_list_feed::Event,
     metadata_ownership::{MetadataOwnership, contains, root_key},
     metadata_reconfiguration::{Configuration, Stores},
@@ -31,11 +31,30 @@ struct Route {
     notifier: Option<SimilarIndexNotifier>,
     registrations: Vec<Registration>,
 }
+impl Route {
+    fn list_place(&self, key: &str) -> Option<&Place> {
+        if self.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        self.list_places
+            .iter()
+            .find(|p| contains(&p.root, key) && !p.excluded_roots.iter().any(|e| contains(e, key)))
+    }
+}
 #[derive(Clone, Default)]
 pub(crate) struct Router(Arc<Mutex<Vec<Route>>>, InventoryChanges);
 impl Router {
     pub(crate) fn inventory_changes(&self) -> InventoryChanges {
         self.1.clone()
+    }
+
+    pub(crate) fn list_state(&self, path: &Path) -> ListState {
+        let key = root_key(path);
+        let routes = self.0.lock().unwrap();
+        routes
+            .iter()
+            .find_map(|r| r.list_place(&key))
+            .map_or(ListState::Missing, |p| self.1.list_state(&p.root))
     }
 
     /// B2b requests a single observation of an existing row from its writer.
@@ -47,13 +66,7 @@ impl Router {
             .lock()
             .unwrap()
             .iter()
-            .find(|r| {
-                !r.cancel.load(std::sync::atomic::Ordering::SeqCst)
-                    && r.list_places.iter().any(|p| {
-                        contains(&p.root, &key)
-                            && !p.excluded_roots.iter().any(|e| contains(e, &key))
-                    })
-            })
+            .find(|r| r.list_place(&key).is_some())
             .map(|r| r.commands.clone());
         let Some(commands) = commands else {
             return false;
@@ -563,7 +576,6 @@ impl Owner {
                     } else {
                         Startup::Check
                     },
-                    review_after_initial: migration.is_none(),
                 },
                 sink,
                 stores.io.clone(),
@@ -819,7 +831,26 @@ struct RoutingSink {
     registrations: Vec<Registration>,
     notifier: Option<SimilarIndexNotifier>,
 }
+impl Drop for RoutingSink {
+    fn drop(&mut self) {
+        self.clear_list_states();
+    }
+}
 impl RoutingSink {
+    fn clear_list_states(&self) {
+        for place in &self.places.list {
+            if contains(&self.watch.root, &place.root)
+                && !self
+                    .watch
+                    .excluded_roots
+                    .iter()
+                    .any(|e| contains(e, &place.root))
+            {
+                self.inventory
+                    .set_list_state(&place.root, ListState::Missing);
+            }
+        }
+    }
     fn broadcast(&self, range: &crate::metadata_ownership::OwnedRange, event: impl Fn() -> Event) {
         for o in self.ownership.favorites.values().filter(|o| {
             o.effective_metadata
@@ -834,6 +865,21 @@ impl RoutingSink {
     }
 }
 impl PlaceSink for RoutingSink {
+    fn list_initial(&mut self, key: &str, building: bool) {
+        self.inventory.set_list_state(
+            key,
+            if building {
+                ListState::Building
+            } else {
+                ListState::Ready
+            },
+        );
+    }
+    fn list_finished(&mut self, key: &str) {
+        if self.inventory.list_state(key) == ListState::Building {
+            self.inventory.set_list_state(key, ListState::Ready);
+        }
+    }
     fn inventory_changed(&mut self, changes: Changes) {
         let mut changes = changes;
         if let Changes::Paths(paths) = &mut changes {
@@ -844,6 +890,7 @@ impl PlaceSink for RoutingSink {
         self.inventory.publish(changes);
     }
     fn stopped(&mut self) {
+        self.clear_list_states();
         let range = crate::metadata_ownership::OwnedRange {
             root: self.watch.root.clone(),
             exclusions: self.watch.excluded_roots.clone(),
@@ -1153,9 +1200,17 @@ pub(crate) fn single_test_sink(
     config: &Configuration,
     feed: Sender<Event>,
 ) -> impl PlaceSink + 'static + use<> {
+    single_test_sink_with_inventory(config, feed, InventoryChanges::default())
+}
+#[cfg(test)]
+pub(crate) fn single_test_sink_with_inventory(
+    config: &Configuration,
+    feed: Sender<Event>,
+    inventory: InventoryChanges,
+) -> impl PlaceSink + 'static + use<> {
     let places = plan(config);
     RoutingSink {
-        inventory: InventoryChanges::default(),
+        inventory,
         reporter: test_failure_reporter(),
         watch: places.watches[0].clone(),
         places,
@@ -1305,6 +1360,65 @@ mod tests {
         assert!(!router.request_body_recheck(PathBuf::from("Q:/outside/one.jpg")));
         assert!(router.request_body_recheck(path));
         assert!(matches!(rx_a.try_recv(), Ok(Command::RecheckBody(_))));
+    }
+    #[test]
+    fn idle_list_state_follows_list_writer_not_watch_and_clears_on_stop() {
+        let router = Router::default();
+        let (commands, _rx) = crossbeam_channel::unbounded();
+        let outer = Place {
+            path: "Q:/fiction".into(),
+            root: "q:/fiction".into(),
+            excluded_roots: vec!["q:/fiction/separate".into()],
+        };
+        let inner = Place {
+            path: "Q:/fiction/inner".into(),
+            root: "q:/fiction/inner".into(),
+            excluded_roots: vec![],
+        };
+        let separate = Place {
+            path: "Q:/fiction/separate".into(),
+            root: "q:/fiction/separate".into(),
+            excluded_roots: vec![],
+        };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        router.0.lock().unwrap().extend([
+            Route {
+                place: outer.clone(),
+                list_places: vec![outer.clone()].into(),
+                cancel: cancel.clone(),
+                commands: commands.clone(),
+                notifier: None,
+                registrations: vec![],
+            },
+            Route {
+                place: inner,
+                list_places: Arc::from([]),
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                commands: commands.clone(),
+                notifier: None,
+                registrations: vec![],
+            },
+            Route {
+                place: separate.clone(),
+                list_places: vec![separate.clone()].into(),
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                commands,
+                notifier: None,
+                registrations: vec![],
+            },
+        ]);
+        let path = Path::new("Q:/fiction/inner/photo.jpg");
+        assert_eq!(router.list_state(path), ListState::Missing);
+        router.1.set_list_state(&outer.root, ListState::Building);
+        router.1.set_list_state(&separate.root, ListState::Ready);
+        assert_eq!(router.list_state(path), ListState::Building);
+        assert_eq!(router.list_state(&separate.path), ListState::Ready);
+        router.1.set_list_state(&outer.root, ListState::Ready);
+        assert_eq!(router.list_state(path), ListState::Ready);
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(router.list_state(path), ListState::Missing);
+        router.1.set_list_state(&outer.root, ListState::Missing);
+        assert_eq!(router.1.list_state(&outer.root), ListState::Missing);
     }
     #[test]
     fn place_initial_and_walk_events_do_not_reach_an_independent_inner_place() {

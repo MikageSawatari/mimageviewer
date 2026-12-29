@@ -14,6 +14,9 @@ pub(super) enum FavoriteChange {
     ContainerIndex(bool),
     ItemIndex(bool),
     SimilarIndex(bool),
+    IdleThumbnail(bool),
+    IdleRange(crate::settings::IdlePrepareRange),
+    IdleSettingsChanged,
     CoverAutoCrop(FavoriteCoverAutoCropPreference),
     SeparateStandard(bool),
     ResetViewState,
@@ -32,6 +35,7 @@ enum IndexSync {
 pub(super) struct FavoriteChangeEffects {
     settings_dirty: bool,
     index_sync: IndexSync,
+    idle_sync: bool,
     view_reload: bool,
 }
 
@@ -50,6 +54,10 @@ impl App {
         };
         for FavoriteChangeRequest { targets, change } in requests {
             match change {
+                FavoriteChange::IdleSettingsChanged => {
+                    effects.settings_dirty = true;
+                    effects.idle_sync = true;
+                }
                 FavoriteChange::SeparateStandard(enabled) => {
                     // This editor has no current page. Both the seed and fallback are global.
                     let global = self.settings.global_preset.clone();
@@ -108,6 +116,19 @@ impl App {
                                 favorite.auto_index_similar = value;
                                 IndexSync::Shared
                             }
+                            FavoriteChange::IdleThumbnail(value)
+                                if favorite.auto_index_thumbs != value =>
+                            {
+                                favorite.auto_index_thumbs = value;
+                                IndexSync::Shared
+                            }
+                            FavoriteChange::IdleRange(value)
+                                if favorite.idle_prepare_range != value =>
+                            {
+                                favorite.idle_prepare_range = value;
+                                effects.idle_sync = true;
+                                IndexSync::None
+                            }
                             FavoriteChange::CoverAutoCrop(value)
                                 if favorite.cover_auto_crop != value =>
                             {
@@ -126,6 +147,9 @@ impl App {
             IndexSync::None => {}
             IndexSync::Container => self.sync_name_index_supervisors(),
             IndexSync::Shared => self.sync_shared_favorite_indexers(),
+        }
+        if effects.idle_sync && effects.index_sync != IndexSync::Shared {
+            self.sync_idle_prepare_settings();
         }
         if effects.settings_dirty {
             self.settings.save();
@@ -235,6 +259,51 @@ mod tests {
             assert_eq!(effects.index_sync, IndexSync::None);
             assert_eq!(save_generation(), saved + 1);
         }
+    }
+
+    #[test]
+    fn idle_range_batches_with_container_without_rewalking_shared_list() {
+        let (mut app, ids) = fixture();
+        app.settings.favorites[0].auto_index_thumbs = true;
+        let old =
+            crate::metadata_reconfiguration::Configuration::new(&app.settings.favorites, vec![]);
+        let saved = save_generation();
+        let before = CoverAutoCropScope::from_settings(&app.settings);
+        let effects = app.apply_favorite_editor_changes(
+            &egui::Context::default(),
+            vec![
+                FavoriteChangeRequest {
+                    targets: ids[..2].to_vec(),
+                    change: FavoriteChange::IdleRange(crate::settings::IdlePrepareRange::Days7),
+                },
+                FavoriteChangeRequest {
+                    targets: ids[..2].to_vec(),
+                    change: FavoriteChange::ContainerIndex(true),
+                },
+            ],
+            false,
+            before,
+        );
+        assert_eq!(effects.index_sync, IndexSync::Container);
+        assert!(effects.idle_sync);
+        assert_eq!(save_generation(), saved + 1);
+        let next =
+            crate::metadata_reconfiguration::Configuration::new(&app.settings.favorites, vec![]);
+        assert!(!crate::file_list_runtime::relevant_changed(&old, &next));
+        let effects = apply(
+            &mut app,
+            ids[..2].to_vec(),
+            FavoriteChange::IdleRange(crate::settings::IdlePrepareRange::Days7),
+        );
+        assert!(!effects.settings_dirty);
+        assert_eq!(save_generation(), saved + 1);
+        let effects = apply(
+            &mut app,
+            ids[..2].to_vec(),
+            FavoriteChange::IdleThumbnail(false),
+        );
+        assert_eq!(effects.index_sync, IndexSync::Shared);
+        assert_eq!(save_generation(), saved + 2);
     }
 
     #[test]

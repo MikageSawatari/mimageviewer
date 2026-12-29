@@ -2,7 +2,7 @@
 //! worker, one page, one catalog, or one image at a time.
 use super::db::{Counts, IdlePrepareDb, ItemStamp};
 use super::decision::{Failure, Kind, Observation, Policy};
-use super::inventory::{Changes, InventoryChanges};
+use super::inventory::{Changes, InventoryChanges, ListState};
 use super::list::{PAGE, Reader, Row};
 use super::observations::{Conditions, observe};
 use super::owner::{CreateOutcome, Search, Work};
@@ -40,10 +40,18 @@ impl SettingsSnapshot {
     /// The caller supplies the resolved default books root, since resolving the
     /// Windows Pictures location is not a pure settings operation.
     pub(crate) fn from_settings(settings: &Settings, default_books_root: &Path) -> Self {
+        Self::with_enabled(settings, default_books_root, &[])
+    }
+
+    pub(crate) fn with_enabled(
+        settings: &Settings,
+        default_books_root: &Path,
+        enabled: &[Uuid],
+    ) -> Self {
         let mut targets = settings
             .favorites
             .iter()
-            .filter(|f| f.auto_index_thumbs)
+            .filter(|f| f.auto_index_thumbs || enabled.contains(&f.id))
             .map(|f| Target {
                 id: f.id,
                 root: f.path.clone(),
@@ -76,7 +84,12 @@ impl SettingsSnapshot {
         .expect("target keys and day counts are serializable")
     }
 
-    fn target(&self, row: &Row, at_ms: i64) -> Option<&Target> {
+    pub(crate) fn covers(&self, folder: &Path) -> bool {
+        let folder = root_key(folder);
+        self.targets.iter().any(|t| contains(&t.key, &folder))
+    }
+
+    pub(super) fn target(&self, row: &Row, at_ms: i64) -> Option<&Target> {
         // A narrower enabled favorite owns its images even when they are too
         // old for its range. Do not fall back to the outer favorite's range.
         let target = self.targets.iter().find(|t| contains(&t.key, &row.key))?;
@@ -84,7 +97,7 @@ impl SettingsSnapshot {
     }
 }
 
-fn cutoff(at_ms: i64, range: IdlePrepareRange) -> i64 {
+pub(super) fn cutoff(at_ms: i64, range: IdlePrepareRange) -> i64 {
     if range == IdlePrepareRange::All {
         i64::MIN
     } else {
@@ -168,6 +181,7 @@ struct Missing {
     retry_at: Option<Instant>,
 }
 
+pub(crate) type ReadListState = Arc<dyn Fn(&Path) -> ListState + Send + Sync>;
 pub(crate) type RequestRecheck = Arc<dyn Fn(PathBuf) -> bool + Send + Sync>;
 
 #[cfg(test)]
@@ -181,6 +195,7 @@ pub(crate) struct ThumbnailWork {
     settings: Arc<SettingsSnapshot>,
     inventory: InventoryChanges,
     request_recheck: RequestRecheck,
+    list_state: ReadListState,
     conditions: Box<dyn Conditions>,
     reader: Reader,
     cache_dir: PathBuf,
@@ -217,6 +232,7 @@ impl ThumbnailWork {
         settings: SharedSettings,
         inventory: InventoryChanges,
         request_recheck: RequestRecheck,
+        list_state: ReadListState,
         conditions: Box<dyn Conditions>,
         io: Arc<GlobalIoSemaphore>,
         raw: Arc<crate::raw::RawDevelopExecutor>,
@@ -227,6 +243,7 @@ impl ThumbnailWork {
             settings: snapshot,
             inventory,
             request_recheck,
+            list_state,
             conditions,
             reader: Reader::new(&data_dir),
             cache_dir,
@@ -310,6 +327,29 @@ impl ThumbnailWork {
         self.bad_catalogs_reported = false;
         self.counts_dirty = false;
         self.start_count(None);
+        Ok(())
+    }
+
+    fn favorite_list_state(&self, id: Uuid) -> ListState {
+        self.settings
+            .targets
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(ListState::Missing, |t| (self.list_state)(&t.root))
+    }
+
+    fn publish_counts(&self, db: &IdlePrepareDb, id: Uuid, count: Counts) -> Result<(), Failure> {
+        match self.favorite_list_state(id) {
+            ListState::Ready => {
+                db.save_counts(id, Kind::Thumbnail, count)?;
+                self.progress.lock().unwrap().counts.insert(id, count);
+            }
+            ListState::Building => {
+                db.clear_counts(id, Kind::Thumbnail)?;
+                self.progress.lock().unwrap().counts.remove(&id);
+            }
+            ListState::Missing => {}
+        }
         Ok(())
     }
 
@@ -492,13 +532,8 @@ impl ThumbnailWork {
             let at = self.conditions.wall_ms();
             for (&id, count) in &mut plan.counts {
                 count.counted_at_ms = at;
-                db.save_counts(id, Kind::Thumbnail, *count)?;
+                self.publish_counts(db, id, *count)?;
             }
-            self.progress
-                .lock()
-                .unwrap()
-                .counts
-                .extend(plan.counts.clone());
             self.stage = if plan.has_candidate {
                 let counts = plan
                     .counts
@@ -728,14 +763,21 @@ impl ThumbnailWork {
             // Use the completed build traversal's counts. This also includes
             // items the manual creator finished while a hold was in effect.
             let now = self.conditions.wall_ms();
-            let mut progress = self.progress.lock().unwrap();
+            if self.counts_dirty {
+                let counts = self.progress.lock().unwrap().counts.clone();
+                for (id, count) in counts {
+                    if !plan.counts.contains_key(&id) || self.missing.contains_key(&id) {
+                        self.publish_counts(db, id, count)?;
+                    }
+                }
+            }
             for (id, mut count) in plan.counts {
                 if !self.missing.contains_key(&id) {
                     count.counted_at_ms = now;
-                    progress.counts.insert(id, count);
+                    self.publish_counts(db, id, count)?;
                 }
             }
-            self.counts_dirty = true;
+            self.counts_dirty = false;
             self.stage = Stage::Done;
             return Ok(Search::More);
         }
@@ -747,7 +789,7 @@ impl ThumbnailWork {
         if self.counts_dirty {
             let counts = self.progress.lock().unwrap().counts.clone();
             for (id, count) in counts {
-                db.save_counts(id, Kind::Thumbnail, count)?;
+                self.publish_counts(db, id, count)?;
             }
             self.counts_dirty = false;
         }
@@ -799,6 +841,7 @@ impl ThumbnailWork {
     }
 
     fn record_completed(&mut self, id: Uuid, created: bool, elapsed: Duration) {
+        let ready = self.favorite_list_state(id) == ListState::Ready;
         let mut progress = self.progress.lock().unwrap();
         if created {
             self.recent.push_back(elapsed);
@@ -813,7 +856,7 @@ impl ThumbnailWork {
                     / self.recent.len() as f64,
             );
         }
-        if let Some(count) = progress.counts.get_mut(&id) {
+        if ready && let Some(count) = progress.counts.get_mut(&id) {
             // Counts are the last review's target snapshot; changes during a
             // review cannot make the displayed completed exceed that snapshot.
             count.completed = (count.completed + 1).min(count.target);
@@ -1047,7 +1090,9 @@ impl Work for ThumbnailWork {
         db.ensure_counts_scope(Kind::Thumbnail, &self.settings.counts_signature())?;
         let mut counts = BTreeMap::new();
         for target in &self.settings.targets {
-            if let Some(count) = db.counts(target.id, Kind::Thumbnail)? {
+            if (self.list_state)(&target.root) == ListState::Building {
+                db.clear_counts(target.id, Kind::Thumbnail)?;
+            } else if let Some(count) = db.counts(target.id, Kind::Thumbnail)? {
                 counts.insert(target.id, count);
             }
         }

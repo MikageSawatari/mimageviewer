@@ -109,6 +109,7 @@ impl Drop for WorkerExit {
     }
 }
 impl GridPreviewPlayer {
+    #[cfg(test)]
     pub(crate) fn spawn(
         path: PathBuf,
         out_size: [u32; 2],

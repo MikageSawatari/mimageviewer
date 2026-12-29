@@ -10,3 +10,4 @@ mod list;
 pub(crate) mod observations;
 pub(crate) mod owner;
 pub(crate) mod thumbnails;
+pub(crate) mod ui_query;

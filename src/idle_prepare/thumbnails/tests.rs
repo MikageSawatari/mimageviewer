@@ -51,6 +51,7 @@ fn make_work(
         SharedSettings::new(snapshot),
         inventory,
         request,
+        Arc::new(|_| ListState::Ready),
         Box::new(FakeConditions),
         Arc::new(GlobalIoSemaphore::new(1)),
         Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
@@ -217,6 +218,130 @@ fn counts_catalogs_without_source_io_and_only_publishes_complete_count() {
     assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((3, 2)));
     assert_eq!(f.candidate().row.key, root_key(&b.join("c.png")));
     assert_eq!(f.work.source_reads, 0);
+}
+
+#[test]
+fn incomplete_inventory_counts_are_not_published_and_ready_recounts() {
+    let mut f = Fixture::new();
+    let other = f.dir.path().join("fictional-other");
+    let one = Uuid::from_u128(1);
+    let two = Uuid::from_u128(2);
+    let settings = Settings {
+        favorites: vec![
+            favorite(&f.root, 1, IdlePrepareRange::All),
+            favorite(&other, 2, IdlePrepareRange::All),
+        ],
+        ..Default::default()
+    };
+    f.work
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(&settings, &f.root));
+    let inventory = f.work.inventory.clone();
+    let state = inventory.clone();
+    f.work.list_state = Arc::new(move |path| state.list_state(&root_key(path)));
+    inventory.set_list_state(&root_key(&f.root), ListState::Building);
+    inventory.set_list_state(&root_key(&other), ListState::Ready);
+    for root in [&f.root, &other] {
+        f.put(&root.join("a.png"), NOW, 23, true);
+        let catalog = CatalogDb::open(&f.work.cache_dir, root).unwrap();
+        save_stamp(&catalog, "a.png", NOW, 23, b"fixture");
+    }
+    f.reset();
+    let old = Counts {
+        target: 99,
+        completed: 99,
+        counted_at_ms: 0,
+    };
+    f.db.save_counts(one, KIND, old).unwrap();
+    f.db.save_counts(two, KIND, old).unwrap();
+    f.work.load_bookkeeping(&mut f.db).unwrap();
+    assert_eq!(f.db.counts(one, KIND).unwrap(), None);
+    assert_eq!(f.work.progress.lock().unwrap().counts.get(&two), Some(&old));
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert!(f.counts().is_none());
+    assert!(!f.work.progress.lock().unwrap().counts.contains_key(&one));
+    assert_eq!(f.db.counts(two, KIND).unwrap().unwrap().target, 1);
+    f.put(&f.root.join("b.png"), NOW, 24, true);
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    save_stamp(&catalog, "b.png", NOW, 24, b"fixture");
+    drop(catalog);
+    inventory.set_list_state(&root_key(&f.root), ListState::Ready);
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts().unwrap().target, 2);
+    assert_eq!(f.work.progress.lock().unwrap().counts[&one].completed, 2);
+}
+
+#[test]
+fn unclassified_inventory_and_ready_notification_preserve_saved_counts() {
+    let mut f = Fixture::new();
+    let inventory = f.work.inventory.clone();
+    let state = inventory.clone();
+    f.work.list_state = Arc::new(move |path| state.list_state(&root_key(path)));
+    f.reset();
+    let old = Counts {
+        target: 99,
+        completed: 99,
+        counted_at_ms: 0,
+    };
+    f.db.save_counts(Uuid::from_u128(1), KIND, old).unwrap();
+    f.work.load_bookkeeping(&mut f.db).unwrap();
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts(), Some(old));
+    inventory.set_list_state(&root_key(&f.root), ListState::Ready);
+    assert!(matches!(f.step(), Search::More));
+    assert_eq!(f.counts(), Some(old));
+    assert_eq!(
+        f.work.progress.lock().unwrap().counts[&Uuid::from_u128(1)],
+        old
+    );
+}
+
+#[test]
+fn idle_build_creates_available_image_without_publishing_incomplete_count() {
+    let mut f = Fixture::new();
+    f.image("fiction.png", true);
+    let inventory = f.work.inventory.clone();
+    let state = inventory.clone();
+    f.work.list_state = Arc::new(move |path| state.list_state(&root_key(path)));
+    inventory.set_list_state(&root_key(&f.root), ListState::Building);
+    f.reset();
+    let candidate = f.candidate();
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert!(f.counts().is_none());
+    assert!(f.work.progress.lock().unwrap().counts.is_empty());
+    inventory.set_list_state(&root_key(&f.root), ListState::Ready);
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(
+        f.counts().map(|count| (count.target, count.completed)),
+        Some((1, 1))
+    );
+}
+
+#[test]
+fn idle_ready_during_count_publication_leaves_full_review_pending() {
+    let mut f = Fixture::new();
+    let inventory = f.work.inventory.clone();
+    let state = inventory.clone();
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    f.work.list_state = Arc::new(move |path| {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            // The writer finishes after the count's decision, before the
+            // worker has published the result. Full must survive Exhausted.
+            state.set_list_state(&root_key(path), ListState::Ready);
+            ListState::Building
+        } else {
+            ListState::Ready
+        }
+    });
+    f.reset();
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert!(f.counts().is_none());
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts().unwrap().target, 0);
 }
 
 #[test]

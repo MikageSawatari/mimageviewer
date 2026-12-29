@@ -8,7 +8,10 @@ const ROW: f32 = 27.0;
 // A heading (23) with space above it, so it reads with the rows below.
 const SECTION: f32 = 31.0;
 const RESET_WIDTH: f32 = 76.0;
-const CACHE_HELP: &str = "サムネイル一括作成ダイアログを開きます。お気に入り配下\n全画像のサムネを先回り生成してキャッシュに保存します\n(I/O 量が大きいため手動実行のみ)。";
+const CACHE_WIDTH: f32 = 134.0;
+// The range's label and combo. The estimate takes the rest of the row.
+const RANGE_WIDTH: f32 = 290.0;
+const CACHE_HELP: &str = "サムネイル一括作成ダイアログを開きます。お気に入り配下\n全画像のサムネを先回り生成してキャッシュに保存します\n今すぐまとめて作成したいときに使います。";
 
 /// All rows are laid out before rendering any value-dependent content.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,12 +20,13 @@ pub(super) struct RightRows {
     sub: egui::Rect,
     search: egui::Rect,
     indexes: [(egui::Rect, egui::Rect); 3],
-    cache_heading: egui::Rect,
-    cache: egui::Rect,
     view_heading: egui::Rect,
     standard: egui::Rect,
     view: egui::Rect,
-    cover: egui::Rect,
+    pub(super) cover: egui::Rect,
+    idle_heading: egui::Rect,
+    cache: egui::Rect,
+    idle: super::idle_tab::IdleRows,
 }
 
 impl RightRows {
@@ -47,8 +51,35 @@ impl RightRows {
             };
             (rect, details)
         });
-        let cache_heading = row(SECTION);
-        let cache = row(ROW);
+        let idle_heading = row(SECTION);
+        let cache = egui::Rect::from_min_max(
+            egui::pos2(
+                (idle_heading.right() - CACHE_WIDTH).max(idle_heading.left()),
+                idle_heading.bottom() - ROW,
+            ),
+            idle_heading.max,
+        );
+        let switch = row(ROW);
+        let count = if compact {
+            row(19.0)
+        } else {
+            slot(switch, SWITCH_WIDTH, width - SWITCH_WIDTH)
+        };
+        let range = row(ROW);
+        let (range, estimate) = if compact {
+            (range, row(19.0))
+        } else {
+            (
+                slot(range, 0.0, RANGE_WIDTH),
+                slot(range, RANGE_WIDTH, width - RANGE_WIDTH),
+            )
+        };
+        let idle = super::idle_tab::IdleRows {
+            switch,
+            count,
+            range,
+            estimate,
+        };
         let view_heading = row(SECTION);
         let standard = row(ROW);
         let view = if compact {
@@ -62,12 +93,13 @@ impl RightRows {
             sub,
             search,
             indexes,
-            cache_heading,
-            cache,
             view_heading,
             standard,
             view,
             cover,
+            idle_heading,
+            cache,
+            idle,
         }
     }
 }
@@ -100,6 +132,7 @@ pub(super) fn draw_right(
                 data.insert_temp(egui::Id::unique("favorite_right_rows"), rows.clone())
             });
             if targets.is_empty() {
+                app.favorites_editor_state.estimate = Default::default();
                 fixed_row(ui, ROW);
                 text(ui, rows.head, "お気に入りがありません");
                 return;
@@ -112,15 +145,16 @@ pub(super) fn draw_right(
             };
             draw_name(ui, app, targets, single, &rows, dirty);
             draw_indexes(ui, app, data, targets, single, &rows, changes);
-            heading_at(ui, section(rows.cache_heading), "サムネイル");
-            let mut cache = child(ui, rows.cache, "cache_creator");
-            if cache
-                .button("サムネを一括作成…")
+            let mut idle_heading = section(rows.idle_heading);
+            idle_heading.max.x = (rows.cache.left() - 8.0).max(idle_heading.left());
+            heading_at(ui, idle_heading, "空き時間に用意");
+            if button_at(ui, rows.cache, "cache_creator", true, "サムネを一括作成…")
                 .on_hover_text(CACHE_HELP)
                 .clicked()
             {
                 *open_cache = true;
             }
+            super::idle_tab::draw_favorite(ui, app, &data.idle, targets, rows.idle, changes);
             draw_display(ui, app, targets, &rows, changes);
         });
 }

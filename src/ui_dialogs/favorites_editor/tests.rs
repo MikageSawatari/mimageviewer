@@ -300,6 +300,9 @@ fn favorite_editor_reaches_all_selection_actions_and_close_at_150_percent() {
         "標準設定を分けるをオフ",
         "表紙の自動切り出し",
         "リセット",
+        "サムネイルをオン",
+        "サムネイルをオフ",
+        "用意する範囲",
         "↑",
         "↓",
         "すべて選ぶ",
@@ -1085,6 +1088,7 @@ fn fixed_editor_data(app: &App, warning: bool, working: bool) -> EditorData {
         .collect();
     EditorData {
         rows,
+        idle: idle_tab::IdleView::read(app),
         startup_diag: Some(crate::indexer_manager::StartupDiag {
             reconciliation_ms: 840,
             io_permits: 2,
@@ -1142,6 +1146,47 @@ fn fixed_harness(
                 let order: Vec<_> = state.app.settings.favorites.iter().map(|f| f.id).collect();
                 state.app.favorites_editor_state.reconcile(&order);
                 let mut data = fixed_editor_data(&state.app, state.warning, state.working);
+                if state
+                    .app
+                    .settings
+                    .favorites
+                    .iter()
+                    .any(|f| f.auto_index_thumbs)
+                {
+                    use crate::idle_prepare::{
+                        db::Counts, decision::Kind, inventory::ListState, owner::Status,
+                        thumbnails::SettingsSnapshot,
+                    };
+                    data.idle.status = Status::Running(Kind::Thumbnail);
+                    data.idle.progress.mean_ms = Some(150.0);
+                    data.idle.progress.skipped = 4;
+                    for f in &state.app.settings.favorites {
+                        data.idle.lists.insert(f.id, ListState::Ready);
+                        if f.auto_index_thumbs {
+                            data.idle.progress.counts.insert(
+                                f.id,
+                                Counts {
+                                    target: 15310,
+                                    completed: 12300,
+                                    counted_at_ms: 0,
+                                },
+                            );
+                        }
+                    }
+                    let selected = state.app.favorites_editor_state.targets(&order);
+                    let snapshot = SettingsSnapshot::with_enabled(
+                        &state.app.settings,
+                        std::path::Path::new(""),
+                        &selected,
+                    );
+                    let states = selected.iter().map(|id| (*id, ListState::Ready)).collect();
+                    let counts = selected.iter().map(|id| (*id, 15310)).collect();
+                    state
+                        .app
+                        .favorites_editor_state
+                        .estimate
+                        .seed(snapshot, states, counts);
+                }
                 if state.paused {
                     data.similar_progress = None;
                     data.similar_summary = None;
@@ -1216,12 +1261,27 @@ fn favorite_editor_geometry_stable_across_selection_flags_warning_and_empty() {
         })
     };
     let baseline_rows = right_layout(&h);
+    assert!(
+        h.get_by_role_and_label(egui::Role::ComboBox, "用意する範囲")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.state_mut().app.settings.favorites[0].auto_index_thumbs = true;
+    h.run_steps(3);
+    assert!(
+        !h.get_by_role_and_label(egui::Role::ComboBox, "用意する範囲")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(right_layout(&h), baseline_rows);
     let window = h
         .get_by_role_and_label(egui::Role::Window, "お気に入り")
         .rect();
     for rect in &baseline {
         assert!(h.ctx.content_rect().contains_rect(*rect));
     }
+    // At the smallest supported window, every setting is visible without scrolling.
+    assert!(baseline_rows.cover.bottom() < baseline.last().unwrap().top());
     h.get_by_label("すべて選ぶ").click();
     h.run_steps(3);
     assert_eq!(bounds(&h), baseline);
@@ -1328,6 +1388,15 @@ fn snapshot_a2(scene: &str, theme: crate::os_theme::ResolvedTheme) {
         app.favorites_editor_state.tab = Tab::Index;
         app.settings.minimize_to_tray_on_close = true;
     }
+    if scene.starts_with("idle_") {
+        app.settings.favorites[0].auto_index_thumbs = true;
+        if scene == "idle_global" {
+            app.favorites_editor_state.tab = Tab::Idle;
+        } else {
+            app.favorites_editor_state.click(&ids, ids[1], true, false);
+            app.settings.favorites[1].idle_prepare_range = crate::settings::IdlePrepareRange::Days7;
+        }
+    }
     let mut h = fixed_harness(
         RenderFixture {
             app,
@@ -1339,7 +1408,12 @@ fn snapshot_a2(scene: &str, theme: crate::os_theme::ResolvedTheme) {
     );
     h.run_steps(3);
     h.snapshot(format!(
-        "favorites_editor_a2_{scene}_{}",
+        "favorites_editor_{}_{scene}_{}",
+        if scene.starts_with("idle_") {
+            "b4"
+        } else {
+            "a2"
+        },
         if matches!(theme, crate::os_theme::ResolvedTheme::Dark) {
             "dark"
         } else {
@@ -1357,7 +1431,36 @@ snapshot_cases!(
     favorites_editor_a2_index_off_light,"index_off",Light;
     favorites_editor_a2_index_tray_dark,"index_tray",Dark;
     favorites_editor_a2_index_tray_light,"index_tray",Light;
+    favorites_editor_b4_idle_global_dark,"idle_global",Dark;
+    favorites_editor_b4_idle_global_light,"idle_global",Light;
+    favorites_editor_b4_idle_mixed_dark,"idle_mixed",Dark;
+    favorites_editor_b4_idle_mixed_light,"idle_mixed",Light;
 );
+
+#[test]
+fn idle_global_tab_saves_without_changing_favorites_and_keeps_footer() {
+    let mut h = editor_harness(three_favorites());
+    h.run_steps(3);
+    let footer = h.get_by_label("閉じる").rect();
+    let ids: Vec<_> = h.state().settings.favorites.iter().map(|f| f.id).collect();
+    h.get_by_label("空き時間の用意").click();
+    h.run_steps(3);
+    let saved = crate::settings::save_generation();
+    h.get_by_label("空き時間に用意するをオフ").click();
+    h.run_steps(3);
+    assert!(!h.state().settings.idle_prepare_enabled);
+    assert_eq!(crate::settings::save_generation(), saved + 1);
+    assert_eq!(
+        h.state()
+            .settings
+            .favorites
+            .iter()
+            .map(|f| f.id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(h.get_by_label("閉じる").rect(), footer);
+}
 
 #[test]
 fn status_line_follows_a_waiting_row_without_progress_text() {

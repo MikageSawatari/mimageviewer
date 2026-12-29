@@ -11,9 +11,9 @@ const HEADER: f32 = 46.0;
 
 fn columns(rect: egui::Rect) -> Vec<egui::Rect> {
     let mark_width = (rect.width() / 6.0).min(46.0);
-    let name_width = (rect.width() - 30.0 - INDEX_NAMES.len() as f32 * mark_width).max(1.0);
+    let name_width = (rect.width() - 30.0 - (INDEX_NAMES.len() + 1) as f32 * mark_width).max(1.0);
     let mut cells = vec![slot(rect, 0.0, 30.0), slot(rect, 30.0, name_width)];
-    for column in 0..INDEX_NAMES.len() {
+    for column in 0..=INDEX_NAMES.len() {
         cells.push(slot(
             rect,
             30.0 + name_width + column as f32 * mark_width,
@@ -44,31 +44,50 @@ pub(super) fn draw_list(
     let cells = columns(header);
     let group = egui::Rect::from_min_max(
         cells[2].min,
-        egui::pos2(cells.last().unwrap().right(), header.top() + 18.0),
+        egui::pos2(cells[4].right(), header.top() + 18.0),
     );
     paint_text(ui, group, "検索の索引", false, true);
     ui.painter().line_segment(
         [group.left_bottom(), group.right_bottom()],
         ui.visuals().widgets.noninteractive.bg_stroke,
     );
-    for (i, label) in ["番号", "名前", "コンテナ", "アイテム", "別バージョン"]
-        .into_iter()
-        .enumerate()
+    for (i, label) in [
+        "番号",
+        "名前",
+        "コンテナ",
+        "アイテム",
+        "別バージョン",
+        "サムネイル",
+    ]
+    .into_iter()
+    .enumerate()
     {
         if i == 4 && !data.similar_enabled() {
             continue;
         }
         let rect = egui::Rect::from_min_max(cells[i].min + egui::vec2(0.0, 21.0), cells[i].max);
-        if i == 4 {
+        if i == 4 || i == 5 {
             let (top, bottom) = (
                 egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)),
                 egui::Rect::from_min_max(egui::pos2(rect.left(), rect.center().y), rect.max),
             );
             let mut top_ui = child(ui, top, ("header_top", i));
-            top_ui.centered_and_justified(|ui| ui.label(egui::RichText::new("別").small()));
+            top_ui.centered_and_justified(|ui| {
+                ui.label(egui::RichText::new(if i == 4 { "別" } else { "サム" }).small())
+            });
             let mut bottom_ui = child(ui, bottom, ("header_bottom", i));
             bottom_ui.centered_and_justified(|ui| {
-                ui.add(egui::Label::new(egui::RichText::new("バージョン").small()).truncate())
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(if i == 4 {
+                            "バージョン"
+                        } else {
+                            "ネイル"
+                        })
+                        .small(),
+                    )
+                    .truncate(),
+                )
             });
         } else {
             let label = egui::RichText::new(label).small();
@@ -83,6 +102,7 @@ pub(super) fn draw_list(
         let help = match i {
             0 => "操作カスタマイズの「お気に入り1を開く」などで使う順番です。",
             1 => "名前",
+            5 => "空き時間にサムネイルを用意",
             _ => INDEX_HELP[i - 2],
         };
         ui.interact(
@@ -132,6 +152,16 @@ pub(super) fn draw_list(
                         accessible.push_str(&format!(" / {name}: {}", p.mark.text()));
                     }
                 }
+                let thumb = data.idle.presentation(id, favorite.auto_index_thumbs);
+                description.push_str(&format!(
+                    "\nサムネイル: {}",
+                    if thumb.text.is_empty() {
+                        thumb.mark.text()
+                    } else {
+                        &thumb.text
+                    }
+                ));
+                accessible.push_str(&format!(" / サムネイル: {}", thumb.mark.text()));
                 let response = ui.interact(rect, ui.scope_id().with(id), egui::Sense::click());
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, selected, &accessible)
@@ -164,6 +194,7 @@ pub(super) fn draw_list(
                         p.mark.paint(ui, cell.center());
                     }
                 }
+                thumb.mark.paint(ui, cells[5].center());
                 if response.clicked() {
                     let (ctrl, shift) = ui.input(|input| {
                         (

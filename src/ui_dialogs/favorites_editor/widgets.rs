@@ -290,7 +290,19 @@ pub(super) fn draw_switch(
     total: usize,
     help: &str,
 ) -> Option<bool> {
-    text(ui, slot(rect, 0.0, 122.0), title).on_hover_text(help);
+    draw_switch_with_extra(ui, rect, title, on, total, help, 0.0)
+}
+
+pub(super) fn draw_switch_with_extra(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    title: &str,
+    on: usize,
+    total: usize,
+    help: &str,
+    extra: f32,
+) -> Option<bool> {
+    text(ui, slot(rect, 0.0, 122.0 + extra), title).on_hover_text(help);
     let (mark, label) = if on == 0 {
         (Mark::Off, "オフ".to_owned())
     } else if on == total {
@@ -300,13 +312,19 @@ pub(super) fn draw_switch(
     };
     mark.paint(
         ui,
-        slot(rect, 122.0, 14.0).center() - egui::vec2(0.0, TEXT_RISE),
+        slot(rect, 122.0 + extra, 14.0).center() - egui::vec2(0.0, TEXT_RISE),
     );
-    text(ui, slot(rect, 138.0, 88.0), &label).on_hover_text(&label);
+    text(ui, slot(rect, 138.0 + extra, 88.0), &label).on_hover_text(&label);
     let mut result = None;
     for (value, x, caption) in [(true, 228.0, "オン"), (false, 273.0, "オフ")] {
         let enabled = total > 0 && if value { on != total } else { on != 0 };
-        let response = button_at(ui, slot(rect, x, 42.0), (title, value), enabled, caption);
+        let response = button_at(
+            ui,
+            slot(rect, x + extra, 42.0),
+            (title, value),
+            enabled,
+            caption,
+        );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{title}を{caption}"))
         });

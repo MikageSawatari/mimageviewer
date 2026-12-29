@@ -19265,6 +19265,7 @@ pub struct App {
     pub(crate) cache_manager_result: Option<String>,
     /// 「すべてのキャッシュを削除」の確認ステップ
     pub(crate) cache_manager_confirm_delete_all: bool,
+    pub(crate) cache_idle_warnings: crate::ui_dialogs::cache_manager::CacheIdleWarnings,
     /// 集計 / 削除のバックグラウンド実行ハンドル。保持中はダイアログのボタンを無効化する。
     pub(crate) cache_maint_pending: Option<crate::cache_maintenance::CacheMaintPending>,
     pub(crate) idle_prepare: idle_prepare_connection::IdlePrepareApp,
@@ -23391,6 +23392,7 @@ impl App {
             cache_manager_auto_aspect_entries: None,
             cache_manager_result: None,
             cache_manager_confirm_delete_all: false,
+            cache_idle_warnings: Default::default(),
             cache_maint_pending: None,
             idle_prepare: Default::default(),
             archive_cache_maint_pending: None,
