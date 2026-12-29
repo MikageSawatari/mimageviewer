@@ -229,6 +229,7 @@ mod spread_shift_d3 {
             ));
             let PendingRemoteReadingWrite::ViewTrim {
                 pending,
+                key: pending_key,
                 receiver: actual_worker,
             } = app
                 .remote_session_ui
@@ -239,9 +240,13 @@ mod spread_shift_d3 {
                 panic!("Remote trim continuation");
             };
             let (deliver, receiver) = std::sync::mpsc::channel();
-            app.remote_session_ui
-                .pending_reading_writes
-                .push(PendingRemoteReadingWrite::ViewTrim { pending, receiver });
+            app.remote_session_ui.pending_reading_writes.push(
+                PendingRemoteReadingWrite::ViewTrim {
+                    pending,
+                    key: pending_key,
+                    receiver,
+                },
+            );
             let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
                 app.poll_remote_session(ctx)
             });
@@ -321,6 +326,129 @@ mod spread_shift_d3 {
             let after = service.snapshot();
             assert_eq!(before.rows, after.rows);
             assert_eq!(before.token_for(&scope), after.token_for(&scope));
+            process.shutdown_and_join();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trim1375_10_remote_book_save_reaches_both_local_contexts() {
+        use crate::book_composition::{BookCompositionService, PageDomain};
+        use crate::grid_item::{GridItem, ThumbnailState};
+        use crate::view_trim::{
+            ViewTrimBookPreference, ViewTrimBookSettings, ViewTrimBookState, ViewTrimMargins,
+            ViewTrimPageOverride,
+        };
+        use crate::view_trim_db::ViewTrimDb;
+
+        for via_service in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let root = app.tmp.path().join("trim1375-remote.pdf");
+            std::fs::write(&root, b"remote trim does not decode pages").unwrap();
+            let (service, process) =
+                BookCompositionService::spawn_at(app.tmp.path().to_owned(), None).unwrap();
+            if via_service {
+                app.install_book_composition_runtime(service.clone());
+            }
+            let install = |owner: &mut crate::app::App| {
+                owner.current_folder = Some(root.clone());
+                owner.items = vec![GridItem::PdfPage {
+                    pdf_path: root.clone(),
+                    page_num: 0,
+                    content_type: None,
+                }];
+                owner.image_metas = vec![None];
+                owner.thumbnails = vec![ThumbnailState::Pending];
+                owner.visible_indices = vec![0];
+                owner.fullscreen_idx = Some(0);
+                owner.apply_view_trim_for_key(&root);
+                owner.hydrate_view_trim_page_overrides_for_current_items();
+            };
+            install(&mut app);
+            let b = app.build_window_context_for_test(137510, install);
+            let key = app.page_path_key(0).unwrap();
+            let (handle, owner, _) = active_session();
+            app.set_remote_session_handle(handle.clone());
+            let address =
+                mimageviewer_ipc::RemoteAddress::file(root.to_string_lossy().into_owned());
+            let state = ViewTrimBookState {
+                preference: ViewTrimBookPreference::Manual,
+                book_settings: ViewTrimBookSettings {
+                    enabled: true,
+                    single: ViewTrimMargins {
+                        left: 0.20,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            };
+            let (pending, reply) = ClaimedRemoteWrite::for_test(
+                handle
+                    .begin_operation(&owner, "trim1375 remote".into())
+                    .unwrap(),
+                RemoteWriteRequest::SetViewTrim {
+                    address: address.clone(),
+                    context_address: address,
+                    state: crate::remote_ipc::remote_view_trim_wire_state(state, false, false),
+                },
+            );
+            let ctx = egui::Context::default();
+            app.apply_pending_remote_write(pending, &ctx);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let result = loop {
+                app.poll_remote_reading_writes();
+                match reply.try_recv() {
+                    Ok(result) => break result,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(error) => panic!(
+                        "trim1375 remote completion disconnected: {error}; via_service={via_service}"
+                    ),
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "trim1375 remote completion timed out: via_service={via_service}, pending={}",
+                    app.remote_session_ui.pending_reading_writes.len()
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!(matches!(
+                result,
+                UiWriteOutcome::Write(RemoteWriteResponse::Success(_))
+            ));
+            assert_eq!(app.view_trim_book_preference, state.preference);
+            assert_eq!(app.view_trim_book_settings, state.book_settings);
+            handle.local_disconnect();
+            if !via_service {
+                app.install_book_composition_runtime(service.clone());
+            }
+            app.with_window_context_for_test(b, |owner| {
+                assert_eq!(owner.view_trim_book_preference, state.preference);
+                assert_eq!(owner.view_trim_book_settings, state.book_settings);
+                let page = ViewTrimPageOverride::from_margins(ViewTrimMargins {
+                    top: 0.10,
+                    ..owner.view_trim_book_settings.single
+                });
+                owner.view_trim_page_overrides.insert(0, page);
+                owner.view_trim_dirty_page_overrides.insert(0);
+                owner.view_trim_save_pending = true;
+                owner.persist_pending_view_trim_state();
+            });
+            let barrier = service.prepare(BookScopeKey::document(&root).unwrap(), PageDomain::Document)
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|error| panic!("trim1375 remote local save did not complete: {error}; via_service={via_service}, pending={}", app.view_trim_save_pending));
+            assert!(
+                barrier.status.is_ok(),
+                "trim1375 remote local save barrier: {:?}",
+                barrier.status
+            );
+            app.poll_book_composition_service_for_test(&ctx);
+            let db = ViewTrimDb::open_at(&app.tmp.path().join("view_trim.db")).unwrap();
+            assert_eq!(
+                db.load_book_preference_with_fallback(&root, None)
+                    .state_or_default(),
+                state
+            );
+            assert_eq!(db.get_page_override(&key).unwrap().margins.top, 0.10);
             process.shutdown_and_join();
         }
     }

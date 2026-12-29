@@ -511,16 +511,11 @@ impl App {
         }
     }
 
-    fn pending_composition_trim_batch(
-        &mut self,
-    ) -> Option<crate::view_trim_db::ViewTrimWriteBatch> {
+    fn pending_composition_trim_batch(&self) -> Option<crate::view_trim_db::ViewTrimWriteBatch> {
         if self.view_trim_db.is_none() {
             return None;
         }
-        let pending = self.take_pending_view_trim_transfer()?;
-        let batch = pending.batch.clone();
-        self.restore_pending_view_trim_transfer(pending);
-        Some(batch)
+        Some(self.pending_view_trim_transfer(true)?.batch)
     }
     pub(crate) fn install_book_composition_runtime(
         &mut self,
@@ -1154,6 +1149,21 @@ impl App {
                     .as_ref()
                     .map(|service| service.save_view_trim(batch.clone()))
             });
+        if trim_receipt.is_some()
+            && let Some(batch) = &pending_trim
+        {
+            self.publish_saved_view_trim(
+                batch
+                    .book
+                    .as_ref()
+                    .map(|(key, _, state)| (key.as_path(), *state)),
+                batch
+                    .pages
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), Some(*value))),
+                false,
+            );
+        }
         #[cfg(test)]
         let epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
         let (sender, receiver) = mpsc::channel();
@@ -1888,3 +1898,6 @@ mod page_edit_composition_tests;
 #[cfg(test)]
 #[path = "spread_step_projection_tests.rs"]
 mod spread_step_projection_tests;
+#[cfg(all(test, windows))]
+#[path = "view_trim_multi_window_tests.rs"]
+mod view_trim_multi_window_tests;

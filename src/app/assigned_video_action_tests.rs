@@ -1576,55 +1576,71 @@ fn timeline_range_all_native_peers_and_untrapped_order() {
         );
         assert!(dispatch.find(&format!("KeyAction::{action:?}")).unwrap() < range_pos);
     }
+    let fresh = |action| {
+        let mut app = public_ready(action, false);
+        let path = app.fs_video_player(0).unwrap().path().clone();
+        let worker = crate::video::seek_strip_wave::SeekStripWaveWorker::spawn(
+            path.clone(),
+            Some(1),
+            Some(1),
+            None,
+        );
+        app.settings.video_seek_strip_state = crate::settings::VideoSeekStripState::Waveform;
+        app.settings.video_seek_strip_waveform_span_secs = 30.0;
+        app.seed_video_seek_strip_context_for_test(path, worker, 1, 9, 2);
+        app
+    };
+    let press = |app: &mut App, keys: &[KeyAction]| {
+        let ini: String = keys
+            .iter()
+            .map(|k| format!("[{}]\n{} = F16\n", k.context().ini_name(), k.ini_name()))
+            .collect();
+        app.keymap = crate::keymap::Keymap::from_ini_str(&ini);
+        let ctx = egui::Context::default();
+        let (outcome, _) = probe::capture_admissions(|| {
+            app.dispatch_native_video_key_event(&ctx, 0, native_key(false))
+        });
+        assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
+        assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
+        outcome
+    };
+    // Rows share one App; see assert_peers_keep_shared_press for the two checks against
+    // state left by an earlier row.
     let mut accepted = std::collections::BTreeSet::new();
+    let mut rejected = Vec::new();
+    let mut shared = fresh(ranges[0]);
     for old in probe::press_peers(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, &ranges) {
         if UNTRAPPED.iter().any(|(key, _)| *key == old) {
             continue;
         }
-        let mut baseline = false;
-        for (trial, range) in [None, Some(ranges[0]), Some(ranges[1])]
-            .into_iter()
-            .enumerate()
-        {
-            if trial > 0 && !baseline {
-                break;
-            }
-            let ctx = egui::Context::default();
-            let mut app = public_ready(old, false);
-            let path = app.fs_video_player(0).unwrap().path().clone();
-            let worker = crate::video::seek_strip_wave::SeekStripWaveWorker::spawn(
-                path.clone(),
-                Some(1),
-                Some(1),
-                None,
-            );
-            app.settings.video_seek_strip_state = crate::settings::VideoSeekStripState::Waveform;
-            app.settings.video_seek_strip_waveform_span_secs = 30.0;
-            app.seed_video_seek_strip_context_for_test(path, worker, 1, 9, 2);
-            if let Some(range) = range {
-                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
-                    "[{}]\n{} = F16\n[FsVideo]\n{} = F16\n",
-                    old.context().ini_name(),
-                    old.ini_name(),
-                    range.ini_name()
-                ));
-            }
-            let (outcome, _) = probe::capture_admissions(|| {
-                app.dispatch_native_video_key_event(&ctx, 0, native_key(false))
-            });
-            let received = outcome == NativeVideoKeyOutcome::Action(old);
-            if trial == 0 {
-                baseline = received;
-                if received {
-                    accepted.insert(old.ini_name());
-                }
-            }
-            if baseline {
-                assert!(received, "{old:?} lost to {range:?}: {outcome:?}");
-                assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
-                assert_eq!(app.settings.music_timeline_row_secs(), 30.0);
-            }
+        if press(&mut shared, &[old]) != NativeVideoKeyOutcome::Action(old) {
+            rejected.push(old);
+            continue;
         }
+        accepted.insert(old.ini_name());
+        for range in ranges {
+            let both = press(&mut shared, &[old, range]);
+            assert_eq!(
+                both,
+                NativeVideoKeyOutcome::Action(old),
+                "{old:?} lost to {range:?}"
+            );
+            let alone = press(&mut shared, &[range]);
+            assert_eq!(
+                alone,
+                NativeVideoKeyOutcome::Action(range),
+                "state left by {old:?} blocks {range:?}"
+            );
+        }
+    }
+    // The App owns the process-wide test locks: drop it before building a fresh one.
+    drop(shared);
+    for old in rejected {
+        assert_ne!(
+            press(&mut fresh(old), &[old]),
+            NativeVideoKeyOutcome::Action(old),
+            "state left by an earlier row hid {old:?}"
+        );
     }
     assert!(!accepted.is_empty());
     for required in [
