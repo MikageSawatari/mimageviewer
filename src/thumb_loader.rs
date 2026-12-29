@@ -15987,6 +15987,39 @@ pub fn build_and_save_one(
     raw_executor: &crate::raw::RawDevelopExecutor,
     books_root: Option<&Path>,
 ) -> Option<usize> {
+    let decoded = decode_cache_thumbnail(path, thumb_px, raw_executor)?;
+    save_cache_thumbnail(
+        path,
+        decoded,
+        catalog,
+        mtime,
+        file_size,
+        thumb_px,
+        thumb_quality,
+        books_root,
+    )
+    .ok()
+}
+
+pub(crate) struct DecodedCacheThumbnail {
+    image: image::DynamicImage,
+    source_dims: Option<(u32, u32)>,
+}
+
+#[derive(Debug)]
+pub(crate) enum CacheThumbnailError {
+    Unreadable,
+    Save(rusqlite::Error),
+    Cancelled,
+}
+
+/// The same raster/EXIF path used by manual cache creation. Idle preparation
+/// wraps just this decode in its panic/reading-marker boundary.
+pub(crate) fn decode_cache_thumbnail(
+    path: &Path,
+    thumb_px: u32,
+    raw_executor: &crate::raw::RawDevelopExecutor,
+) -> Option<DecodedCacheThumbnail> {
     if crate::raw_format::is_raw_path(path) {
         let raster = decode_raw_thumbnail_on_worker(
             crate::raw::RawOwnedSource::Path(path.to_owned()),
@@ -15994,18 +16027,10 @@ pub fn build_and_save_one(
             raw_executor,
         )
         .ok()?;
-        let name = path.file_name()?.to_str()?;
-        return encode_and_save_with_source_dims(
-            &raster.image,
-            Some(raster.developed_dims),
-            name,
-            catalog,
-            mtime,
-            file_size,
-            thumb_px,
-            thumb_quality,
-            &cover_identity_for_location(&ReadLocation::File(path.to_owned()), books_root),
-        );
+        return Some(DecodedCacheThumbnail {
+            image: raster.image,
+            source_dims: Some(raster.developed_dims),
+        });
     }
     // JPEG なら TurboJPEG DCT scale を先に試す (load_one_cached と同じ方針)。
     // cache creator は UI セルサイズに依存しない bulk worker なので target は thumb_px。
@@ -16058,10 +16083,30 @@ pub fn build_and_save_one(
     let img = apply_orientation(decoded.image, orientation);
     let source_dims = dct_stats.map(|s| s.source_dims_after_exif(orientation));
 
-    let name = path.file_name()?.to_str()?;
-    encode_and_save_with_source_dims(
-        &img,
+    Some(DecodedCacheThumbnail {
+        image: img,
         source_dims,
+    })
+}
+
+pub(crate) fn save_cache_thumbnail(
+    path: &Path,
+    raster: DecodedCacheThumbnail,
+    catalog: &crate::catalog::CatalogDb,
+    mtime: i64,
+    file_size: i64,
+    thumb_px: u32,
+    thumb_quality: u8,
+    books_root: Option<&Path>,
+) -> Result<usize, CacheThumbnailError> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(CacheThumbnailError::Unreadable)?;
+    encode_and_save_with_geometry_result(
+        &raster.image,
+        raster.source_dims,
+        None,
         name,
         catalog,
         mtime,
@@ -16148,6 +16193,34 @@ fn encode_and_save_with_geometry(
     thumb_quality: u8,
     cover: &CoverIdentity,
 ) -> Option<usize> {
+    encode_and_save_with_geometry_result(
+        img,
+        source_dims_override,
+        layout_dims,
+        key,
+        catalog,
+        mtime,
+        file_size,
+        thumb_px,
+        thumb_quality,
+        cover,
+    )
+    .ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_and_save_with_geometry_result(
+    img: &image::DynamicImage,
+    source_dims_override: Option<(u32, u32)>,
+    layout_dims: Option<(u32, u32)>,
+    key: &str,
+    catalog: &crate::catalog::CatalogDb,
+    mtime: i64,
+    file_size: i64,
+    thumb_px: u32,
+    thumb_quality: u8,
+    cover: &CoverIdentity,
+) -> Result<usize, CacheThumbnailError> {
     let source_dims = source_dims_override.or(Some((img.width(), img.height())));
     let (webp_data, w, h) = crate::catalog::encode_thumb_webp_with_aspect_dims(
         img,
@@ -16156,7 +16229,8 @@ fn encode_and_save_with_geometry(
         layout_dims
             .or(source_dims)
             .unwrap_or((img.width(), img.height())),
-    )?;
+    )
+    .ok_or(CacheThumbnailError::Unreadable)?;
     catalog
         .save_with_layout_dims(
             key,
@@ -16170,8 +16244,14 @@ fn encode_and_save_with_geometry(
             cover,
             crate::cover_auto_material::AutoMaterial::NotAutomatic,
         )
-        .ok()?;
-    Some(webp_data.len())
+        .map_err(|error| {
+            if catalog.is_retired() {
+                CacheThumbnailError::Cancelled
+            } else {
+                CacheThumbnailError::Save(error)
+            }
+        })?;
+    Ok(webp_data.len())
 }
 
 /// ZIP 内の画像エントリ1つをデコードしてキャッシュに保存する。

@@ -250,6 +250,58 @@ fn hold_before_admission_prevents_even_the_first_search() {
 }
 
 #[test]
+fn inventory_arrival_during_search_overrides_exhaustion_without_reset() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    h.search(0).send(Ok(Search::More)).unwrap();
+    let searching = h.search(1);
+    let wake = h.owner.inventory_waker();
+    wake();
+    searching.send(Ok(Search::Exhausted)).unwrap();
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    assert_eq!(h.waiting(|r| *r == WaitReason::NoRemaining), None);
+    assert!(h.deadlines.try_recv().is_err());
+    wake();
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    assert_eq!(h.waiting(|r| *r == WaitReason::NoRemaining), None);
+    h.finish();
+}
+
+#[test]
+fn retry_skipped_clears_db_on_worker_then_resets_plan() {
+    let mut h = Harness::new(false);
+    h.start();
+    h.reset();
+    let stamp = ItemStamp {
+        item_key: "q:/fiction/0.jpg".into(),
+        body_mtime_ms: 1,
+        body_size: 2,
+    };
+    h.create(0)
+        .send(Ok(CreateOutcome::Unreadable(stamp)))
+        .unwrap();
+    h.search(1).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    let conn = rusqlite::Connection::open_with_flags(
+        h.dir.path().join("idle_prepare.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let skipped = || {
+        conn.query_row("SELECT count(*) FROM skipped", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(skipped(), 1);
+    h.owner.retry_skipped();
+    h.reset();
+    assert_eq!(skipped(), 0);
+    h.search(0).send(Ok(Search::Exhausted)).unwrap();
+    h.waiting(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
 fn hold_between_search_and_create_discards_the_unconsumed_candidate() {
     let mut h = Harness::new(false);
     h.start();

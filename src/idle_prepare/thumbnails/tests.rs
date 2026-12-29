@@ -1,0 +1,811 @@
+use super::*;
+use crate::catalog::{CatalogDb, db_path_for};
+use crate::cover_auto_material::AutoMaterial;
+use crate::cover_identity::CoverIdentity;
+use crate::file_list_db::{FileListDb, ListFile, put_file};
+use crate::fts_index::IndexKind;
+use crate::idle_prepare::{db::SkipReason, decision::Power, inventory::Scope};
+use crate::settings::FavoriteEntry;
+
+const NOW: i64 = 1_800_000_000;
+const KIND: Kind = Kind::Thumbnail;
+
+struct FakeConditions;
+impl Conditions for FakeConditions {
+    fn last_input_elapsed(&self) -> Option<Duration> {
+        None
+    }
+    fn power(&self) -> Power {
+        Power::Ac
+    }
+    fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+        Ok(u64::MAX)
+    }
+    fn wall_ms(&self) -> i64 {
+        NOW * 1000
+    }
+}
+
+fn favorite(path: &Path, id: u128, range: IdlePrepareRange) -> FavoriteEntry {
+    let mut f = FavoriteEntry::new("fictional favorite".into(), path.to_owned());
+    f.id = Uuid::from_u128(id);
+    f.auto_index_thumbs = true;
+    f.idle_prepare_range = range;
+    f
+}
+
+fn make_work(
+    data: &Path,
+    favorites: Vec<FavoriteEntry>,
+    inventory: InventoryChanges,
+    request: RequestRecheck,
+) -> ThumbnailWork {
+    let settings = Settings {
+        favorites,
+        ..Settings::default()
+    };
+    let snapshot = SettingsSnapshot::from_settings(&settings, &data.join("books"));
+    ThumbnailWork::new(
+        data.to_owned(),
+        data.join("cache"),
+        SharedSettings::new(snapshot),
+        inventory,
+        request,
+        Box::new(FakeConditions),
+        Arc::new(GlobalIoSemaphore::new(1)),
+        Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+    )
+}
+
+struct Fixture {
+    root: PathBuf,
+    list: FileListDb,
+    db: IdlePrepareDb,
+    work: ThumbnailWork,
+    requests: Arc<Mutex<Vec<PathBuf>>>,
+    dir: tempfile::TempDir,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("fictional-source");
+        let list = FileListDb::open_at(&dir.path().join("file_list.db")).unwrap();
+        let db = IdlePrepareDb::open(dir.path()).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let work = make_work(
+            dir.path(),
+            vec![favorite(&root, 1, IdlePrepareRange::All)],
+            InventoryChanges::default(),
+            Arc::new(move |path| {
+                log.lock().unwrap().push(path);
+                true
+            }),
+        );
+        Self {
+            dir,
+            root,
+            list,
+            db,
+            work,
+            requests,
+        }
+    }
+
+    fn put(&self, path: &Path, time: i64, size: i64, known: bool) {
+        self.list
+            .upsert_file(&list_file(path, time, size, known))
+            .unwrap();
+    }
+
+    fn image(&self, name: &str, valid: bool) -> PathBuf {
+        std::fs::create_dir_all(&self.root).unwrap();
+        let path = self.root.join(name);
+        if valid {
+            image::RgbImage::from_pixel(16, 12, image::Rgb([80, 100, 170]))
+                .save(&path)
+                .unwrap();
+        } else {
+            std::fs::write(&path, b"fictional broken raster").unwrap();
+        }
+        let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+        let mut row = list_file(&path, mtime, stamp.body_size, true);
+        row.body_mtime_ms = Some(stamp.body_mtime_ms);
+        self.list.upsert_file(&row).unwrap();
+        path
+    }
+
+    fn reset(&mut self) {
+        self.work.reset_plan(&mut self.db).unwrap();
+    }
+    fn step(&mut self) -> Search<Candidate> {
+        self.work.find_step(KIND, &mut self.db).unwrap()
+    }
+    fn next(&mut self) -> Search<Candidate> {
+        for _ in 0..100 {
+            let result = self.step();
+            if !matches!(result, Search::More) {
+                return result;
+            }
+        }
+        panic!("review did not reach a candidate or exhaustion")
+    }
+    fn candidate(&mut self) -> Candidate {
+        match self.next() {
+            Search::Found(c) => c,
+            other => panic!("expected candidate: {other:?}"),
+        }
+    }
+    fn create(&mut self, candidate: Candidate) -> Result<CreateOutcome, Failure> {
+        let result = self.work.create(KIND, candidate, &mut self.db)?;
+        if let CreateOutcome::Unreadable(stamp) = &result {
+            self.db.skip(KIND, stamp, SkipReason::UnreadableImage)?;
+        }
+        Ok(result)
+    }
+    fn notice(&self, path: &Path, scope: Scope) {
+        let mut changes = Changes::default();
+        changes.record(root_key(path), scope);
+        self.work.inventory.publish(changes);
+    }
+    fn counts(&self) -> Option<Counts> {
+        self.db.counts(Uuid::from_u128(1), KIND).unwrap()
+    }
+    fn assert_marker_empty(&self) {
+        let c = rusqlite::Connection::open_with_flags(
+            self.dir.path().join("idle_prepare.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM reading", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
+fn list_file(path: &Path, time: i64, size: i64, known: bool) -> ListFile {
+    ListFile {
+        path: root_key(path),
+        real_path: known.then(|| path.to_string_lossy().into_owned()),
+        kind: IndexKind::Image,
+        sig_mtime: time,
+        sig_size: size,
+        body_mtime_ms: known.then_some(time * 1000 + 17),
+        body_size: known.then_some(size),
+    }
+}
+
+fn save_stamp(catalog: &CatalogDb, name: &str, time: i64, size: i64, bytes: &[u8]) {
+    catalog
+        .save_with_layout_dims(
+            name,
+            time,
+            size,
+            16,
+            12,
+            Some((16, 12)),
+            None,
+            bytes,
+            &CoverIdentity::Unrotatable,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+}
+
+#[test]
+fn counts_catalogs_without_source_io_and_only_publishes_complete_count() {
+    let mut f = Fixture::new();
+    let a = f.root.join("a");
+    let b = f.root.join("b");
+    f.put(&a.join("A.png"), NOW, 23, true);
+    f.put(&a.join("b.png"), NOW, 24, true);
+    f.put(&b.join("c.png"), NOW, 25, true);
+    let catalog = CatalogDb::open(&f.work.cache_dir, &a).unwrap();
+    save_stamp(&catalog, "A.png", NOW, 23, b"fixture");
+    save_stamp(&catalog, "b.png", NOW, 24, b"fixture");
+    drop(catalog);
+    assert!(!f.root.exists());
+    f.reset();
+    while matches!(f.work.stage, Stage::Counting(_)) {
+        assert!(f.counts().is_none());
+        assert!(matches!(f.step(), Search::More));
+    }
+    assert_eq!(f.work.catalog_opens, 2);
+    assert_eq!(f.work.source_reads, 0);
+    assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((3, 2)));
+    assert_eq!(f.candidate().row.key, root_key(&b.join("c.png")));
+    assert_eq!(f.work.source_reads, 0);
+}
+
+#[test]
+fn newest_pages_ranges_nested_and_duplicate_roots() {
+    let mut f = Fixture::new();
+    let nested = f.root.join("inner");
+    let settings = Settings {
+        favorites: vec![
+            favorite(&f.root, 5, IdlePrepareRange::All),
+            favorite(&nested, 9, IdlePrepareRange::Year),
+            favorite(&nested, 3, IdlePrepareRange::Days7),
+        ],
+        ..Settings::default()
+    };
+    f.work
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(&settings, &f.root));
+    for i in 0..513 {
+        f.put(&f.root.join(format!("outer-{i:04}.png")), NOW, 1, true);
+    }
+    f.put(&nested.join("accept.png"), NOW - 7 * 86400, 1, true);
+    f.put(&nested.join("old.png"), NOW - 7 * 86400 - 1, 1, true);
+    f.put(&f.dir.path().join("off.png"), NOW, 1, true);
+    let mut video = list_file(&f.root.join("video.mp4"), NOW, 1, true);
+    video.kind = IndexKind::Video;
+    f.list.upsert_file(&video).unwrap();
+    let first = f.work.reader.newest_page(None, i64::MIN).unwrap().unwrap();
+    let second = f
+        .work
+        .reader
+        .newest_page(Some(first.last().unwrap().newest_cursor()), i64::MIN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.len(), 512);
+    assert_eq!(second.len(), 4);
+    assert!(
+        first
+            .windows(2)
+            .all(|p| p[0].newest_cursor() > p[1].newest_cursor())
+    );
+    assert!(first.last().unwrap().newest_cursor() > second[0].newest_cursor());
+    f.reset();
+    let c = f.candidate();
+    assert!(c.row.key.ends_with("outer-0512.png"));
+    assert_eq!(c.favorite, Uuid::from_u128(5));
+    let accept = f
+        .work
+        .reader
+        .by_key(&root_key(&nested.join("accept.png")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.work.target_id(&accept), Some(Uuid::from_u128(3)));
+    let old = f
+        .work
+        .reader
+        .by_key(&root_key(&nested.join("old.png")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.work.target_id(&old), None);
+    assert_eq!(
+        f.db.counts(Uuid::from_u128(3), KIND)
+            .unwrap()
+            .unwrap()
+            .target,
+        1
+    );
+    assert_eq!(
+        f.db.counts(Uuid::from_u128(5), KIND)
+            .unwrap()
+            .unwrap()
+            .target,
+        513
+    );
+}
+
+#[test]
+fn finite_ranges_stop_at_oldest_and_changed_scope_invalidates_counts() {
+    let mut f = Fixture::new();
+    let path = f.root.join("fiction.png");
+    f.put(&path, NOW - 8 * 86400, 20, true);
+    f.reset();
+    let c = f.candidate();
+    assert_eq!(f.counts().unwrap().target, 1);
+    assert_eq!(c.row.key, root_key(&path));
+    let settings = Settings {
+        favorites: vec![favorite(&f.root, 1, IdlePrepareRange::Days7)],
+        ..Settings::default()
+    };
+    f.work
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(&settings, &f.root));
+    f.reset();
+    assert!(f.counts().is_none());
+    assert!(f.work.progress.lock().unwrap().counts.is_empty());
+    assert!(
+        f.work
+            .reader
+            .newest_page(None, f.work.review_cutoff())
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts().unwrap().target, 0);
+}
+
+#[test]
+fn signatures_exact_spelling_only_unknown_spelling_folds_and_legacy_catalog() {
+    let f = Fixture::new();
+    let path = f.root.join("a.png");
+    f.put(&path, NOW, 41, true);
+    let mut row = f.work.reader.by_key(&root_key(&path)).unwrap().unwrap();
+    let stamps = Stamps::new(HashMap::from([("A.png".into(), (NOW, 41))]), true);
+    assert!(!stamps.matches(&row));
+    row.real_name = Some("A.png".into());
+    assert!(stamps.matches(&row));
+    row.sig_mtime += 1; // sidecar newer, but known body matches
+    assert!(stamps.matches(&row));
+    row.body_mtime_ms = None;
+    row.body_size = None;
+    row.real_name = None;
+    assert!(!stamps.matches(&row));
+    row.sig_mtime = NOW;
+    assert!(stamps.matches(&row));
+    row.sig_size += 1;
+    assert!(!stamps.matches(&row));
+    let path = db_path_for(&f.work.cache_dir, &f.root);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let legacy = rusqlite::Connection::open(&path).unwrap();
+    legacy.execute_batch("CREATE TABLE thumbnails(filename TEXT PRIMARY KEY,mtime INTEGER,file_size INTEGER,width INTEGER,height INTEGER,thumb_data BLOB); INSERT INTO thumbnails VALUES('A.png',1800000000,41,1,1,X'01');").unwrap();
+    drop(legacy);
+    let db = CatalogDb::open_existing_read_only(&f.work.cache_dir, &f.root)
+        .unwrap()
+        .unwrap();
+    assert_eq!(db.thumbnail_stamp("A.png").unwrap(), Some((NOW, 41)));
+    assert_eq!(db.thumbnail_stamp("a.png").unwrap(), None);
+    assert_eq!(db.thumbnail_stamps(&[], true).unwrap().len(), 1);
+}
+
+#[test]
+fn creates_ordinary_catalog_entry_and_counts_then_sleeps() {
+    let mut f = Fixture::new();
+    let path = f.image("FiCtIoN.png", true);
+    f.reset();
+    let c = f.candidate();
+    assert_eq!(f.counts().unwrap().completed, 0);
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::Created));
+    assert_eq!(f.counts().unwrap().completed, 0);
+    assert_eq!(
+        f.work.progress.lock().unwrap().counts[&Uuid::from_u128(1)].completed,
+        1
+    );
+    assert!(f.work.progress.lock().unwrap().mean_ms.is_some());
+    let catalog = CatalogDb::open_existing_read_only(&f.work.cache_dir, &f.root)
+        .unwrap()
+        .unwrap();
+    let entry = catalog.load_one("FiCtIoN.png").unwrap().unwrap();
+    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+    assert_eq!((entry.mtime, entry.file_size), (mtime, stamp.body_size));
+    assert!(image::load_from_memory(&entry.jpeg_data).is_ok());
+    drop(catalog);
+    // A body-recheck notification or our own observed update cannot cause a
+    // second creation. Folder scope must also check an exact image key.
+    f.notice(&path, Scope::Folder);
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts().unwrap().completed, 1);
+    assert_eq!(f.work.recent.len(), 1);
+    f.assert_marker_empty();
+}
+
+#[test]
+fn hold_discards_checks_and_last_signature_check_avoids_manual_duplicate() {
+    let mut f = Fixture::new();
+    let path = f.image("manual.png", true);
+    f.reset();
+    let c = f.candidate();
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+    crate::thumb_loader::build_and_save_one(
+        &path,
+        &catalog,
+        mtime,
+        stamp.body_size,
+        128,
+        80,
+        &f.work.raw,
+        None,
+    )
+    .unwrap();
+    drop(catalog);
+    f.work.discard_checks();
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_eq!(f.counts().unwrap().completed, 1);
+    assert!(f.work.recent.is_empty());
+    assert!(matches!(
+        f.work.create_one(&c, &mut f.db).unwrap(),
+        CreateOutcome::AlreadyExists
+    ));
+}
+
+#[test]
+fn unreadable_and_decoder_panic_are_skipped_without_leaving_marker() {
+    for panic_in_decode in [false, true] {
+        let mut f = Fixture::new();
+        let path = f.image("broken.png", panic_in_decode);
+        f.reset();
+        let c = f.candidate();
+        if panic_in_decode {
+            f.work.decode_hook = Some(Box::new(|_| panic!("fictional decoder failure")));
+        }
+        let (stamp, _) = ThumbnailWork::metadata_stamp(&path).unwrap();
+        assert!(matches!(f.create(c).unwrap(),CreateOutcome::Unreadable(s) if s==stamp));
+        assert!(f.db.is_skipped(KIND, &stamp).unwrap());
+        f.assert_marker_empty();
+        f.reset();
+        assert!(matches!(f.next(), Search::Exhausted));
+    }
+}
+
+#[test]
+fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
+    let mut f = Fixture::new();
+    let path = f.image("Migrated.png", true);
+    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+    // Simulate migration from an item-index signature with a newer sidecar.
+    f.put(&path, mtime + 10, stamp.body_size + 5, false);
+    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    save_stamp(
+        &catalog,
+        "Migrated.png",
+        mtime,
+        stamp.body_size,
+        b"fictional cached image",
+    );
+    drop(catalog);
+    let inbox = f.work.inventory.clone();
+    let pending = Arc::new(Mutex::new(None));
+    let request = pending.clone();
+    f.work.request_recheck = Arc::new(move |path| {
+        if let Some(token) = inbox.begin_recheck(path) {
+            *request.lock().unwrap() = Some(token);
+            true
+        } else {
+            false
+        }
+    });
+    f.reset();
+    let c = f.candidate();
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::AlreadyExists));
+    assert!(f.work.recent.is_empty());
+    let mut corrected = list_file(&path, mtime + 10, stamp.body_size + 5, true);
+    corrected.body_mtime_ms = Some(stamp.body_mtime_ms);
+    corrected.body_size = Some(stamp.body_size);
+    f.list.upsert_file(&corrected).unwrap();
+    pending
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .finish(crate::idle_prepare::inventory::RecheckOutcome::Checked);
+    f.notice(&path, Scope::File);
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert!(f.work.recent.is_empty());
+    assert!(f.work.inventory.begin_recheck(path).is_some());
+    assert_eq!(f.counts().unwrap().completed, 1);
+}
+
+#[test]
+fn decode_change_does_not_skip_and_save_failure_stops_but_clear_cancels() {
+    let mut f = Fixture::new();
+    let path = f.image("changing.png", true);
+    f.reset();
+    let c = f.candidate();
+    let (stamp, _) = ThumbnailWork::metadata_stamp(&path).unwrap();
+    f.work.decode_hook = Some(Box::new(|path| {
+        std::fs::write(path, b"changed during fictional decode").unwrap();
+        panic!("decoder interrupted")
+    }));
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::Cancelled));
+    assert!(!f.db.is_skipped(KIND, &stamp).unwrap());
+    assert_eq!(f.requests.lock().unwrap().len(), 1);
+    f.assert_marker_empty();
+    for clear in [false, true] {
+        let mut f = Fixture::new();
+        f.image("save.png", true);
+        f.reset();
+        let c = f.candidate();
+        let cache = f.work.cache_dir.clone();
+        f.work.save_hook = Some(Box::new(move |_, _| {
+            if clear {
+                crate::catalog::delete_all_cache(&cache);
+            }
+            Err(CacheThumbnailError::Save(rusqlite::Error::InvalidQuery))
+        }));
+        let result = f.create(c);
+        if clear {
+            assert!(matches!(result, Ok(CreateOutcome::Cancelled)));
+        } else {
+            assert!(matches!(result, Err(Failure::Database(_))));
+        }
+        f.assert_marker_empty();
+    }
+}
+
+#[test]
+fn changed_missing_and_disconnected_source_request_recheck_and_advance() {
+    let mut f = Fixture::new();
+    let path = f.image("changed.png", true);
+    f.reset();
+    let c = f.candidate();
+    image::RgbImage::new(32, 32).save(&path).unwrap();
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::Created));
+    assert_eq!(f.requests.lock().unwrap().len(), 1);
+    let path = f.image("gone.png", true);
+    f.notice(&path, Scope::File);
+    let c = f.candidate();
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::Cancelled));
+    assert_eq!(f.requests.lock().unwrap().len(), 2);
+    let path = f.image("disconnected.png", true);
+    f.notice(&path, Scope::File);
+    let c = f.candidate();
+    std::fs::remove_dir_all(&f.root).unwrap();
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::Cancelled));
+    assert!(matches!(f.next(), Search::MissingDrive(_)));
+    std::fs::create_dir(&f.root).unwrap();
+    f.work.now += super::super::decision::CONDITION_INTERVAL;
+    assert!(matches!(f.step(), Search::More));
+    assert!(matches!(f.work.stage, Stage::Counting(_)));
+}
+
+#[test]
+fn missing_or_unpublished_inventory_waits_without_writing_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut db = IdlePrepareDb::open(dir.path()).unwrap();
+    let mut work = make_work(
+        dir.path(),
+        vec![favorite(&root, 1, IdlePrepareRange::All)],
+        InventoryChanges::default(),
+        Arc::new(|_| false),
+    );
+    work.reset_plan(&mut db).unwrap();
+    assert!(matches!(
+        work.find_step(KIND, &mut db).unwrap(),
+        Search::Exhausted
+    ));
+    assert!(!dir.path().join("file_list.db").exists());
+    assert!(db.counts(Uuid::from_u128(1), KIND).unwrap().is_none());
+    let unpublished = rusqlite::Connection::open(dir.path().join("file_list.db")).unwrap();
+    drop(unpublished);
+    work.inventory.full_review();
+    assert!(matches!(
+        work.find_step(KIND, &mut db).unwrap(),
+        Search::Exhausted
+    ));
+    assert!(db.counts(Uuid::from_u128(1), KIND).unwrap().is_none());
+    let list = FileListDb::open_at(&dir.path().join("file_list.db")).unwrap();
+    list.upsert_file(&list_file(&root.join("new.png"), NOW, 1, true))
+        .unwrap();
+    work.inventory.full_review();
+    assert!(matches!(
+        work.find_step(KIND, &mut db).unwrap(),
+        Search::More
+    ));
+}
+
+#[test]
+fn incremental_precedes_review_and_overflow_restarts() {
+    let mut f = Fixture::new();
+    f.image("old.png", true);
+    f.reset();
+    let review = f.candidate();
+    let path = f.image("new.png", true);
+    f.notice(&path, Scope::Folder);
+    let new = f.candidate();
+    assert_eq!(new.row.key, root_key(&path));
+    assert_eq!(new.source, Source::Incremental);
+    assert!(matches!(f.create(new).unwrap(), CreateOutcome::Created));
+    assert_eq!(f.candidate().row.key, review.row.key);
+    let mut changes = Changes::default();
+    for i in 0..5001 {
+        changes.record(format!("q:/fiction/{i}.png"), Scope::File);
+    }
+    f.work.inventory.publish(changes);
+    assert!(matches!(f.step(), Search::More));
+    assert!(matches!(f.work.stage, Stage::Counting(_)));
+}
+
+const BENCH_MARKER: &str = "idle-prepare-fixture-v1.txt";
+
+fn benchmark_folder(root: &Path, index: usize) -> PathBuf {
+    root.join(format!("folder-{index:05}"))
+}
+
+fn benchmark_rows(index: usize) -> usize {
+    match index % 100 {
+        0..=69 => 20,
+        70..=94 => 100,
+        95..=98 => 300,
+        _ => 1000,
+    }
+}
+
+fn regular(path: &Path, directory: bool) {
+    let meta = std::fs::symlink_metadata(path).unwrap();
+    assert!(
+        !meta.file_type().is_symlink(),
+        "fixture path is a link: {path:?}"
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        assert_eq!(
+            meta.file_attributes() & 0x400,
+            0,
+            "fixture path is a reparse point: {path:?}"
+        );
+    }
+    assert!(
+        if directory {
+            meta.is_dir()
+        } else {
+            meta.is_file()
+        },
+        "unexpected fixture path type: {path:?}"
+    );
+}
+
+/// Validate every existing entry before opening any database. Only generated
+/// catalogs, the explicit marker and SQLite's own sidecars are permitted.
+fn validate_fixture(data: &Path, source: &Path, folders: usize) {
+    let cache = data.join("cache");
+    let mut expected = BTreeSet::new();
+    for i in 0..folders {
+        expected.insert(db_path_for(&cache, &benchmark_folder(source, i)));
+    }
+    let buckets = expected
+        .iter()
+        .map(|p| p.parent().unwrap().to_owned())
+        .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
+    for item in std::fs::read_dir(data).unwrap() {
+        let path = item.unwrap().path();
+        if path == cache {
+            regular(&path, true);
+            for bucket in std::fs::read_dir(&cache).unwrap() {
+                let bucket = bucket.unwrap().path();
+                assert!(
+                    buckets.contains(&bucket),
+                    "unexpected fixture directory {bucket:?}"
+                );
+                regular(&bucket, true);
+                for item in std::fs::read_dir(&bucket).unwrap() {
+                    let path = item.unwrap().path();
+                    regular(&path, false);
+                    if expected.contains(&path) {
+                        seen.insert(path);
+                    } else {
+                        let name = path.to_string_lossy();
+                        assert!(
+                            ["-wal", "-shm", "-journal"].iter().any(|&suffix| name
+                                .strip_suffix(suffix)
+                                .is_some_and(|base| expected.contains(Path::new(base)))),
+                            "unexpected fixture file {path:?}"
+                        );
+                    }
+                }
+            }
+        } else {
+            regular(&path, false);
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(
+                [
+                    BENCH_MARKER,
+                    "file_list.db",
+                    "file_list.db-wal",
+                    "file_list.db-shm",
+                    "file_list.db-journal"
+                ]
+                .contains(&name),
+                "unexpected fixture file {path:?}"
+            );
+        }
+    }
+    assert_eq!(seen, expected, "fixture catalog set incomplete");
+    regular(&data.join(BENCH_MARKER), false);
+    regular(&data.join("file_list.db"), false);
+    assert_eq!(
+        std::fs::read_to_string(data.join(BENCH_MARKER)).unwrap(),
+        format!("{folders}\n")
+    );
+}
+
+#[test]
+#[ignore = "explicit synthetic disk benchmark; create and measure in separate processes"]
+fn idle_prepare_count_benchmark() {
+    let input = PathBuf::from(
+        std::env::var_os("MIV_IDLE_PREPARE_BENCH_DIR")
+            .expect("explicit existing fixture directory required"),
+    );
+    let mode = std::env::var("MIV_IDLE_PREPARE_BENCH_MODE").expect("create or measure required");
+    let folders = std::env::var("MIV_IDLE_PREPARE_BENCH_FOLDERS")
+        .map_or(6900, |v| v.parse::<usize>().unwrap());
+    assert!(folders > 0);
+    let data = std::path::absolute(input).unwrap();
+    regular(&data, true);
+    let source = data.join("fictional-source"); // keys only; never create image files
+    if mode == "create" {
+        assert!(
+            std::fs::read_dir(&data).unwrap().next().is_none(),
+            "fixture directory must be empty"
+        );
+        let list = FileListDb::open_at(&data.join("file_list.db")).unwrap();
+        let mut random = 0x1234_5678_9abc_def1_u64;
+        let mut next_random = || {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random
+        };
+        for i in 0..folders {
+            let folder = benchmark_folder(&source, i);
+            let count = benchmark_rows(i);
+            list.write(|tx| {
+                for n in 0..count {
+                    let path = folder.join(format!("image-{n:04}.png"));
+                    put_file(tx, &list_file(&path, NOW, 12_345, true))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            let catalog = CatalogDb::open(&data.join("cache"), &folder).unwrap();
+            for n in 0..count {
+                let length = 14 * 1024 + (next_random() as usize % (28 * 1024 + 1));
+                let mut bytes = vec![0; length];
+                for chunk in bytes.chunks_mut(8) {
+                    chunk.copy_from_slice(&next_random().to_le_bytes()[..chunk.len()]);
+                }
+                save_stamp(&catalog, &format!("image-{n:04}.png"), NOW, 12_345, &bytes);
+            }
+        }
+        drop(list);
+        std::fs::write(data.join(BENCH_MARKER), format!("{folders}\n")).unwrap();
+        return;
+    }
+    assert_eq!(mode, "measure");
+    validate_fixture(&data, &source, folders);
+    let mut work = make_work(
+        &data,
+        vec![favorite(&source, 1, IdlePrepareRange::All)],
+        InventoryChanges::default(),
+        Arc::new(|_| false),
+    );
+    // The generated dataset is read-only during measurement. Count writes
+    // go to a disposable DB on the same drive, within the validated fixture.
+    let bookkeeping = tempfile::tempdir_in(&data).unwrap();
+    let mut db = IdlePrepareDb::open(bookkeeping.path()).unwrap();
+    work.reset_plan(&mut db).unwrap();
+    let started = Instant::now();
+    let mut units = Vec::new();
+    while matches!(work.stage, Stage::Counting(_)) {
+        let unit = Instant::now();
+        let result = work.find_step(KIND, &mut db).unwrap();
+        assert!(matches!(result, Search::More | Search::Exhausted));
+        units.push(unit.elapsed());
+    }
+    let elapsed = started.elapsed();
+    units.sort_unstable();
+    let middle = units.len() / 2;
+    let median = if units.len() % 2 == 0 {
+        units[middle - 1] + (units[middle] - units[middle - 1]) / 2
+    } else {
+        units[middle]
+    };
+    assert!(matches!(work.stage, Stage::Done));
+    assert_eq!(work.catalog_opens, folders);
+    assert_eq!(work.source_reads, 0);
+    let count = db.counts(Uuid::from_u128(1), KIND).unwrap().unwrap();
+    assert_eq!(count.completed, count.target);
+    assert_eq!(
+        count.target,
+        (0..folders).map(benchmark_rows).sum::<usize>() as i64
+    );
+    println!(
+        "count={elapsed:?}, catalog_opens={}, units={}, median={:?}, max={:?}",
+        work.catalog_opens,
+        units.len(),
+        median,
+        units.last().unwrap()
+    );
+}

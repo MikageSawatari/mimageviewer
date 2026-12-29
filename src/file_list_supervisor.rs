@@ -544,12 +544,12 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             return;
         };
         let Some(db) = self.db else { return };
-        match db.needs_body_recheck(&key) {
+        match db.contains_file(&key) {
             Ok(true) => {
                 self.casing = ExistingPathCasingCache::default();
                 // Re-read on the sole place writer. An observation provided by
                 // another thread could overwrite a more recent watcher update.
-                self.change(path, ChangeKind::Upsert, false, false);
+                self.change_observed(path, None, false, true);
                 self.casing = ExistingPathCasingCache::default();
             }
             Ok(false) => {
@@ -745,6 +745,18 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         }
     }
     fn change(&mut self, path: PathBuf, kind: ChangeKind, added: bool, from_watch: bool) {
+        self.change_observed(path, Some(kind), added, from_watch);
+    }
+
+    /// Recheck has no watcher event kind. Synthesize one under the same I/O
+    /// permit as the observation, then use exactly the watcher delivery path.
+    fn change_observed(
+        &mut self,
+        path: PathBuf,
+        notified_kind: Option<ChangeKind>,
+        added: bool,
+        from_watch: bool,
+    ) {
         use crate::idle_prepare::inventory::Changes;
         #[cfg(test)]
         crate::file_list_test_probe::before_change(&path);
@@ -753,13 +765,14 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
                     self.sink.event(PlaceEvent::Overflow);
                 } else {
-                    self.unlisted_change(path, kind, added);
+                    self.unlisted_change(
+                        path,
+                        notified_kind.expect("unlisted watcher event"),
+                        added,
+                    );
                 }
             }
             return;
-        }
-        if added || kind == ChangeKind::Remove {
-            self.casing = ExistingPathCasingCache::default();
         }
         let sem = self.sem.clone();
         let cancel = self.cancel.clone();
@@ -767,6 +780,16 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         else {
             return;
         };
+        let kind = notified_kind.unwrap_or_else(|| {
+            if matches!(self.io.try_exists(&path), Ok(false)) {
+                ChangeKind::Remove
+            } else {
+                ChangeKind::Upsert
+            }
+        });
+        if added || kind == ChangeKind::Remove {
+            self.casing = ExistingPathCasingCache::default();
+        }
 
         if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
             self.sink.event(PlaceEvent::Overflow);
@@ -1561,18 +1584,35 @@ pub(crate) mod tests {
         assert!(known.body_size.is_some());
         assert_eq!(r.io.reads.borrow().len(), reads_before);
 
-        // Already known rows are not re-observed, even if the file subsequently
-        // changes. The ordinary watcher is responsible for that change.
+        // §5.2 requires refreshing the inventory if preparation observes a
+        // different signature. B2a limited this to unknown bodies; known
+        // rows must also be re-observed by the place writer.
         std::fs::write(&image, b"new fictional image with different size").unwrap();
+        r.command(Command::RecheckBody(
+            inbox.begin_recheck(image.clone()).unwrap(),
+        ));
+        let (changes, completed) = inbox.take();
+        assert!(matches!(changes, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File)));
+        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert_ne!(db.directory_images(&root).unwrap(), vec![known]);
+        let updated = db.directory_images(&root).unwrap();
+        let expected_events = events.0.lock().unwrap().len();
         r.command(Command::RecheckBody(
             inbox.begin_recheck(image.clone()).unwrap(),
         ));
         let (changes, completed) = inbox.take();
         assert!(changes.is_empty());
         assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
-        assert_eq!(db.directory_images(&root).unwrap(), vec![known]);
+        assert_eq!(db.directory_images(&root).unwrap(), updated);
+        let recheck_events = events.0.lock().unwrap()[expected_events..].to_vec();
+        let expected_events = events.0.lock().unwrap().len();
+        r.change(image.clone(), ChangeKind::Upsert, false, true);
+        assert_eq!(events.0.lock().unwrap()[expected_events..], recheck_events);
+        assert_eq!(recheck_events.len(), 1);
+        assert!(inbox.take().0.is_empty());
 
         // A full walk discovers the changed signature even without a watcher.
+        std::fs::write(&image, b"another fictional image modification").unwrap();
         r.command(Command::Full);
         drain(&mut r);
         assert!(
@@ -1604,9 +1644,9 @@ pub(crate) mod tests {
         assert_eq!(db.directory_images(&root).unwrap(), newer);
         assert_eq!(inbox.take().1.unwrap().outcome, RecheckOutcome::Checked);
 
-        // A migrated row whose image disappeared is removed and completes too.
-        unknown(&db);
+        // A known row whose image disappeared is removed and completes too.
         *expected.lock().unwrap() = Some((key.clone(), false));
+        let previous_events = events.0.lock().unwrap().len();
         std::fs::remove_file(&image).unwrap();
         r.command(Command::RecheckBody(
             inbox.begin_recheck(image.clone()).unwrap(),
@@ -1615,6 +1655,21 @@ pub(crate) mod tests {
         assert!(matches!(changes, Changes::Paths(paths) if paths.contains_key(&key)));
         assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
         assert!(!db.contains_file(&key).unwrap());
+        assert!(
+            matches!(&events.0.lock().unwrap()[previous_events..], [PlaceEvent::FolderChange { path, kind: ChangeKind::Remove, from_watch: true, .. }] if path == &image)
+        );
+        let previous_events = events.0.lock().unwrap().len();
+        // An unlisted file must not be introduced by a body recheck.
+        std::fs::write(&image, b"fictional unlisted image").unwrap();
+        r.command(Command::RecheckBody(
+            inbox.begin_recheck(image.clone()).unwrap(),
+        ));
+        let (changes, completed) = inbox.take();
+        assert!(changes.is_empty());
+        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(!db.contains_file(&key).unwrap());
+        assert_eq!(events.0.lock().unwrap().len(), previous_events);
+        std::fs::remove_file(&image).unwrap();
 
         r.change(
             PathBuf::from(OVERFLOW_MARKER_PATH),

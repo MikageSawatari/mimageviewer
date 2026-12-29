@@ -66,6 +66,11 @@ pub(crate) fn set_wait_checkpoint(hook: impl FnOnce() + 'static) {
 }
 
 impl ActivityGate {
+    /// Elapsed time since the last mIV operation, independent of index pauses.
+    pub(crate) fn elapsed_since_activity(&self) -> Option<Duration> {
+        let last = self.last_activity_ms.load(Ordering::Relaxed);
+        (last != u64::MAX).then(|| Duration::from_millis(now_ms().saturating_sub(last)))
+    }
     /// `quiet_threshold_ms` ミリ秒操作がないときだけ通過するゲートを作る。
     ///
     /// 起動直後は「最後の操作が遠い過去」として扱う (= ワーカーは起動直後から動ける)。

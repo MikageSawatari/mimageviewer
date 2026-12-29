@@ -116,8 +116,10 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PlanChange {
     None,
+    Arrived,
     Recheck,
     Reset,
+    RetrySkipped,
 }
 
 type Wake = Box<dyn FnOnce() + Send + 'static>;
@@ -142,7 +144,7 @@ impl State {
     }
 
     fn request_reset(&mut self) {
-        self.pending = PlanChange::Reset;
+        self.pending = self.pending.max(PlanChange::Reset);
         if !matches!(self.kind.remaining, Remaining::Failed(_)) {
             self.kind.remaining = Remaining::Yes;
         }
@@ -243,6 +245,30 @@ impl IdlePrepareOwner {
     pub(crate) fn invalidate_plan(&self) {
         let mut state = self.shared.state.lock().unwrap();
         state.request_reset();
+        self.shared.changed.notify_all();
+    }
+
+    /// B3 connects this one wake to InventoryChanges. Weak ownership avoids
+    /// keeping a stopped owner alive through the inventory subscription.
+    pub(crate) fn inventory_waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move || {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let mut state = shared.state.lock().unwrap();
+            state.pending = state.pending.max(PlanChange::Arrived);
+            if !matches!(state.kind.remaining, Remaining::Failed(_)) {
+                state.kind.remaining = Remaining::Yes;
+                shared.changed.notify_all();
+            }
+        })
+    }
+
+    pub(crate) fn retry_skipped(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.request_reset();
+        state.pending = PlanChange::RetrySkipped;
         self.shared.changed.notify_all();
     }
 
@@ -414,9 +440,13 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                     // Drop stale local candidates outside the mutex.
                     candidate = None;
                     match change {
+                        PlanChange::RetrySkipped => {
+                            db.retry_skipped()?;
+                            work.reset_plan(db)?;
+                        }
                         PlanChange::Reset => work.reset_plan(db)?,
                         PlanChange::Recheck => work.discard_checks(),
-                        PlanChange::None => {}
+                        PlanChange::Arrived | PlanChange::None => {}
                     }
                     work.find_step(kind, db).map(Some)
                 }

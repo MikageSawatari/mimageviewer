@@ -196,7 +196,7 @@ fn idle_prepare_nested_and_duplicate_changes_walk_overlapping_places_once() {
 
 #[test]
 fn idle_prepare_only_startup_and_watch_deliver_committed_rows_without_index() {
-    use crate::idle_prepare::inventory::{Changes, Scope};
+    use crate::idle_prepare::inventory::Changes;
     let t = tempfile::tempdir().unwrap();
     let mut f = favorite(2201, t.path().join("fiction"), false);
     f.auto_index_thumbs = true;
@@ -213,10 +213,7 @@ fn idle_prepare_only_startup_and_watch_deliver_committed_rows_without_index() {
     assert!(data.meta.get(&root_key(&image)).unwrap().is_none());
     assert_eq!(data.fts.searcher().num_docs(), 0);
     let inbox = runtime.place_router().inventory_changes();
-    let (Changes::Paths(initial), _) = inbox.take() else {
-        panic!("initial walk should report changes")
-    };
-    assert_eq!(initial.get(&root_key(&image)), Some(&Scope::File));
+    assert_eq!(inbox.take().0, Changes::Full);
     let (wake, notified) = mpsc::channel();
     inbox.set_waker(Some(Arc::new(move || {
         let _ = wake.send(());

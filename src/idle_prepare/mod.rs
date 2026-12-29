@@ -1,10 +1,12 @@
-//! §1.1268 B1: application-wide idle preparation core.
+//! §1.1268: application-wide idle preparation core and thumbnail backend.
 //!
-//! The application and concrete thumbnail backend are connected in later stages.
-// All entry points are exercised by the B1 tests before the App is connected.
+//! The App connects these entry points in B3.
 #![allow(dead_code)]
 
 pub(crate) mod db;
 pub(crate) mod decision;
 pub(crate) mod inventory;
+mod list;
+pub(crate) mod observations;
 pub(crate) mod owner;
+pub(crate) mod thumbnails;

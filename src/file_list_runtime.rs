@@ -38,7 +38,7 @@ impl Router {
         self.1.clone()
     }
 
-    /// B2b requests a single unknown-body observation from the owning place.
+    /// B2b requests a single observation of an existing row from its writer.
     /// The request is admitted only while the bounded result slot is free.
     pub(crate) fn request_body_recheck(&self, path: PathBuf) -> bool {
         let key = root_key(&path);

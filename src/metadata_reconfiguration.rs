@@ -821,6 +821,10 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
     let mut applied = crate::file_list_runtime::plan(&initial);
     let mut old = initial;
     start_initial(&stores, &shared, &old, &applied, &mut handles, &mut places);
+    // Migration can publish rows without an enumeration (matching startup
+    // marks). Notify the consumer even when it saw an empty/unpublished DB.
+    let router = shared.state.lock().unwrap().place_router.clone();
+    router.inventory_changes().full_review();
     publish_applied(&shared, &old);
     let mut interrupted = None;
     'configuration: loop {
@@ -1436,6 +1440,10 @@ pub(crate) mod tests {
             runtime.shared.state.lock().unwrap().controls[&f.id]
                 .snapshot_stats()
                 .initial_scan_skipped
+        );
+        assert_eq!(
+            runtime.place_router().inventory_changes().take().0,
+            crate::idle_prepare::inventory::Changes::Full
         );
         runtime.shutdown();
     }

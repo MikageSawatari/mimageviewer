@@ -1,0 +1,1072 @@
+//! Thumbnail preparation. All inventory and catalog IO happens on the owner
+//! worker, one page, one catalog, or one image at a time.
+use super::db::{Counts, IdlePrepareDb, ItemStamp};
+use super::decision::{Failure, Kind, Observation, Policy};
+use super::inventory::{Changes, InventoryChanges};
+use super::list::{PAGE, Reader, Row};
+use super::observations::{Conditions, observe};
+use super::owner::{CreateOutcome, Search, Work};
+use crate::catalog::CatalogWork;
+use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
+use crate::metadata_ownership::{contains, root_key};
+use crate::path_key::ExistingPathCasingCache;
+use crate::settings::{IdlePrepareRange, Settings};
+use crate::thumb_loader::{CacheThumbnailError, decode_cache_thumbnail, save_cache_thumbnail};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub id: Uuid,
+    pub root: PathBuf,
+    key: String,
+    pub range: IdlePrepareRange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettingsSnapshot {
+    pub targets: Vec<Target>,
+    pub thumb_px: u32,
+    pub thumb_quality: u8,
+    pub books_root: PathBuf,
+    pub quiet: Duration,
+    pub min_free_bytes: u64,
+}
+
+impl SettingsSnapshot {
+    /// The caller supplies the resolved default books root, since resolving the
+    /// Windows Pictures location is not a pure settings operation.
+    pub(crate) fn from_settings(settings: &Settings, default_books_root: &Path) -> Self {
+        let mut targets = settings
+            .favorites
+            .iter()
+            .filter(|f| f.auto_index_thumbs)
+            .map(|f| Target {
+                id: f.id,
+                root: f.path.clone(),
+                key: root_key(&f.path),
+                range: f.idle_prepare_range,
+            })
+            .collect::<Vec<_>>();
+        targets.sort_by(|a, b| b.key.len().cmp(&a.key.len()).then(a.id.cmp(&b.id)));
+        Self {
+            targets,
+            thumb_px: settings.thumb_px,
+            thumb_quality: settings.thumb_quality,
+            books_root: settings
+                .book_root
+                .clone()
+                .unwrap_or_else(|| default_books_root.to_path_buf()),
+            quiet: Duration::from_secs(u64::from(settings.idle_prepare_quiet_minutes) * 60),
+            min_free_bytes: u64::from(settings.idle_prepare_min_free_gb) * 1024 * 1024 * 1024,
+        }
+    }
+
+    fn target(&self, row: &Row, at_ms: i64) -> Option<&Target> {
+        // A narrower enabled favorite owns its images even when they are too
+        // old for its range. Do not fall back to the outer favorite's range.
+        let target = self.targets.iter().find(|t| contains(&t.key, &row.key))?;
+        (row.sig_mtime >= cutoff(at_ms, target.range)).then_some(target)
+    }
+}
+
+fn cutoff(at_ms: i64, range: IdlePrepareRange) -> i64 {
+    if range == IdlePrepareRange::All {
+        i64::MIN
+    } else {
+        at_ms / 1000 - range.days() * 86_400
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SharedSettings(Arc<Mutex<Arc<SettingsSnapshot>>>);
+impl SharedSettings {
+    pub(crate) fn new(snapshot: SettingsSnapshot) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(snapshot))))
+    }
+    pub(crate) fn replace(&self, snapshot: SettingsSnapshot) {
+        *self.0.lock().unwrap() = Arc::new(snapshot);
+    }
+    fn latest(&self) -> Arc<SettingsSnapshot> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Progress {
+    pub counts: BTreeMap<Uuid, Counts>,
+    pub mean_ms: Option<f64>,
+}
+
+#[derive(Clone)]
+struct CheckedRow {
+    row: Row,
+    check: Option<Check>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Needed,
+    Complete,
+    Skipped,
+}
+
+struct CountPlan {
+    cursor: i64,
+    pending: VecDeque<i64>,
+    end: bool,
+    counts: BTreeMap<Uuid, Counts>,
+    has_candidate: bool,
+}
+
+struct BuildPlan {
+    cursor: Option<(i64, i64)>,
+    page: VecDeque<CheckedRow>,
+    end: bool,
+    counts: BTreeMap<Uuid, Counts>,
+}
+
+enum Stage {
+    Counting(CountPlan),
+    Building(BuildPlan),
+    Done,
+    NotReady,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Review,
+    Incremental,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate {
+    row: Row,
+    favorite: Uuid,
+    source: Source,
+}
+
+struct Missing {
+    root: PathBuf,
+    retry_at: Option<Instant>,
+}
+
+pub(crate) type RequestRecheck = Arc<dyn Fn(PathBuf) -> bool + Send + Sync>;
+
+#[cfg(test)]
+type DecodeHook = Box<dyn FnMut(&Path) + Send>;
+#[cfg(test)]
+type SaveHook =
+    Box<dyn FnMut(&Path, &crate::catalog::CatalogDb) -> Result<(), CacheThumbnailError> + Send>;
+
+pub(crate) struct ThumbnailWork {
+    shared_settings: SharedSettings,
+    settings: Arc<SettingsSnapshot>,
+    inventory: InventoryChanges,
+    request_recheck: RequestRecheck,
+    conditions: Box<dyn Conditions>,
+    reader: Reader,
+    cache_dir: PathBuf,
+    data_dir: PathBuf,
+    io: Arc<GlobalIoSemaphore>,
+    raw: Arc<crate::raw::RawDevelopExecutor>,
+    stage: Stage,
+    review_at: i64,
+    review_only: Option<Uuid>,
+    increases: BTreeSet<String>,
+    incremental: Option<CheckedRow>,
+    missing: BTreeMap<Uuid, Missing>,
+    now: Instant,
+    progress: Arc<Mutex<Progress>>,
+    recent: VecDeque<Duration>,
+    counts_dirty: bool,
+    #[cfg(test)]
+    decode_hook: Option<DecodeHook>,
+    #[cfg(test)]
+    save_hook: Option<SaveHook>,
+    #[cfg(test)]
+    catalog_opens: usize,
+    #[cfg(test)]
+    source_reads: usize,
+}
+
+impl ThumbnailWork {
+    pub(crate) fn new(
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        settings: SharedSettings,
+        inventory: InventoryChanges,
+        request_recheck: RequestRecheck,
+        conditions: Box<dyn Conditions>,
+        io: Arc<GlobalIoSemaphore>,
+        raw: Arc<crate::raw::RawDevelopExecutor>,
+    ) -> Self {
+        let snapshot = settings.latest();
+        Self {
+            shared_settings: settings,
+            settings: snapshot,
+            inventory,
+            request_recheck,
+            conditions,
+            reader: Reader::new(&data_dir),
+            cache_dir,
+            data_dir,
+            io,
+            raw,
+            stage: Stage::NotReady,
+            review_at: 0,
+            review_only: None,
+            increases: BTreeSet::new(),
+            incremental: None,
+            missing: BTreeMap::new(),
+            now: Instant::now(),
+            progress: Arc::new(Mutex::new(Progress::default())),
+            recent: VecDeque::new(),
+            counts_dirty: false,
+            #[cfg(test)]
+            decode_hook: None,
+            #[cfg(test)]
+            save_hook: None,
+            #[cfg(test)]
+            catalog_opens: 0,
+            #[cfg(test)]
+            source_reads: 0,
+        }
+    }
+
+    pub(crate) fn progress(&self) -> Arc<Mutex<Progress>> {
+        self.progress.clone()
+    }
+
+    fn start_count(&mut self, only: Option<Uuid>) {
+        self.review_at = self.conditions.wall_ms();
+        self.review_only = only;
+        let counts = self
+            .settings
+            .targets
+            .iter()
+            .filter(|t| only.is_none_or(|id| id == t.id))
+            .map(|t| {
+                (
+                    t.id,
+                    Counts {
+                        target: 0,
+                        completed: 0,
+                        counted_at_ms: self.review_at,
+                    },
+                )
+            })
+            .collect();
+        self.stage = Stage::Counting(CountPlan {
+            cursor: 0,
+            pending: VecDeque::new(),
+            end: false,
+            counts,
+            has_candidate: false,
+        });
+    }
+
+    fn reset(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
+        let latest = self.shared_settings.latest();
+        if latest.targets != self.settings.targets {
+            for id in self
+                .settings
+                .targets
+                .iter()
+                .chain(&latest.targets)
+                .map(|t| t.id)
+                .collect::<BTreeSet<_>>()
+            {
+                db.clear_counts(id, Kind::Thumbnail)?;
+            }
+            self.progress.lock().unwrap().counts.clear();
+        }
+        self.settings = latest;
+        self.increases.clear();
+        self.incremental = None;
+        self.missing.clear();
+        self.counts_dirty = false;
+        self.start_count(None);
+        Ok(())
+    }
+
+    fn target_id(&self, row: &Row) -> Option<Uuid> {
+        self.settings.target(row, self.review_at).map(|t| t.id)
+    }
+
+    fn eligible(&self, row: &Row, only: Option<Uuid>) -> bool {
+        self.target_id(row)
+            .is_some_and(|id| only.is_none_or(|only| only == id) && !self.missing.contains_key(&id))
+    }
+
+    fn stamp(row: &Row) -> Option<ItemStamp> {
+        let (body_mtime_ms, body_size) = row.body_stamp()?;
+        Some(ItemStamp {
+            item_key: row.key.clone(),
+            body_mtime_ms,
+            body_size,
+        })
+    }
+
+    fn skipped(db: &IdlePrepareDb, row: &Row) -> Result<bool, Failure> {
+        match Self::stamp(row) {
+            Some(stamp) => Ok(db.is_skipped(Kind::Thumbnail, &stamp)?),
+            None => Ok(false),
+        }
+    }
+
+    /// No source-path stat/read/casing restoration in a review. An old catalog
+    /// is opened read-only and only signatures (not image blobs) are selected.
+    fn catalog_stamps(&mut self, rows: &[Row]) -> Result<Option<Stamps>, Failure> {
+        let work = CatalogWork::capture(&self.cache_dir);
+        let all_names = rows.iter().any(|row| row.real_name.is_none());
+        let names = rows
+            .iter()
+            .filter_map(|row| row.real_name.as_deref())
+            .collect::<Vec<_>>();
+        #[cfg(test)]
+        {
+            self.catalog_opens += 1;
+        }
+        let result = work
+            .open_existing(rows[0].folder())
+            .and_then(|db| match db {
+                Some(db) => db.thumbnail_stamps(&names, all_names),
+                None => Ok(HashMap::new()),
+            });
+        match result {
+            Ok(stamps) => Ok(Some(Stamps::new(stamps, all_names))),
+            Err(_) if !work.is_admitted() => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn count_step(
+        &mut self,
+        mut plan: CountPlan,
+        db: &IdlePrepareDb,
+    ) -> Result<Search<Candidate>, Failure> {
+        let oldest = self.review_cutoff();
+        if let Some(&folder) = plan.pending.front() {
+            let reader = self.reader.clone();
+            let work = CatalogWork::capture(&self.cache_dir);
+            let mut catalog = None;
+            let mut counts = BTreeMap::<Uuid, (i64, i64)>::new();
+            let mut has_candidate = false;
+            let result = reader.visit_folder(folder, oldest, |row, unknown| {
+                if !self.eligible(&row, self.review_only) {
+                    return Ok(true);
+                }
+                if catalog.is_none() {
+                    #[cfg(test)]
+                    {
+                        self.catalog_opens += 1;
+                    }
+                    let opened = work
+                        .open_existing(row.folder())
+                        .and_then(|opened| match opened {
+                            None => Ok(CountCatalog::Missing),
+                            Some(db) if unknown => db
+                                .thumbnail_stamps(&[], true)
+                                .map(|stamps| CountCatalog::Folded(Stamps::new(stamps, true))),
+                            Some(db) => Ok(CountCatalog::Exact(db)),
+                        });
+                    match opened {
+                        Ok(opened) => catalog = Some(opened),
+                        Err(_) if !work.is_admitted() => return Ok(false),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                let done = match catalog.as_ref().unwrap().matches(&row) {
+                    Ok(done) => done,
+                    Err(_) if !work.is_admitted() => return Ok(false),
+                    Err(error) => return Err(error.into()),
+                };
+                let count = counts.entry(self.target_id(&row).unwrap()).or_default();
+                count.0 += 1;
+                if done {
+                    count.1 += 1;
+                } else if !Self::skipped(db, &row)? {
+                    has_candidate = true;
+                }
+                Ok(true)
+            })?;
+            match result {
+                None => {
+                    self.stage = Stage::NotReady;
+                    return Ok(Search::Exhausted);
+                }
+                Some(false) => {} // invalidated catalog: retry the same unit after the hold
+                Some(true) => {
+                    plan.pending.pop_front();
+                    for (id, (target, completed)) in counts {
+                        let count = plan.counts.get_mut(&id).unwrap();
+                        count.target += target;
+                        count.completed += completed;
+                    }
+                    plan.has_candidate |= has_candidate;
+                }
+            }
+        } else if !plan.end {
+            let Some(rows) = self.reader.folder_page(plan.cursor)? else {
+                self.stage = Stage::NotReady;
+                return Ok(Search::Exhausted);
+            };
+            plan.end = rows.len() < PAGE;
+            if let Some(&last) = rows.last() {
+                plan.cursor = last;
+            }
+            plan.pending.extend(rows);
+        } else {
+            let at = self.conditions.wall_ms();
+            for (&id, count) in &mut plan.counts {
+                count.counted_at_ms = at;
+                db.save_counts(id, Kind::Thumbnail, *count)?;
+            }
+            self.progress
+                .lock()
+                .unwrap()
+                .counts
+                .extend(plan.counts.clone());
+            self.stage = if plan.has_candidate {
+                let counts = plan
+                    .counts
+                    .into_iter()
+                    .map(|(id, c)| {
+                        (
+                            id,
+                            Counts {
+                                target: 0,
+                                completed: 0,
+                                counted_at_ms: c.counted_at_ms,
+                            },
+                        )
+                    })
+                    .collect();
+                Stage::Building(BuildPlan {
+                    cursor: None,
+                    page: VecDeque::new(),
+                    end: false,
+                    counts,
+                })
+            } else {
+                Stage::Done
+            };
+            if matches!(self.stage, Stage::Done)
+                && self.increases.is_empty()
+                && self.missing.is_empty()
+            {
+                return Ok(Search::Exhausted);
+            }
+            return Ok(Search::More);
+        }
+        self.stage = Stage::Counting(plan);
+        Ok(Search::More)
+    }
+
+    fn review_cutoff(&self) -> i64 {
+        self.settings
+            .targets
+            .iter()
+            .filter(|t| self.review_only.is_none_or(|id| id == t.id))
+            .map(|t| cutoff(self.review_at, t.range))
+            .min()
+            .unwrap_or(i64::MIN)
+    }
+
+    fn merge_increases(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
+        let (changes, _finished) = self.inventory.take();
+        // Taking the explicit completion frees the single recheck slot. Any
+        // actual row mutation is delivered separately in changes.
+        match changes {
+            Changes::Full => self.reset(db)?,
+            Changes::Paths(paths) => {
+                for (key, _) in paths {
+                    if self
+                        .incremental
+                        .as_ref()
+                        .is_some_and(|item| item.row.key == key)
+                    {
+                        self.incremental = None;
+                    }
+                    self.increases.insert(key);
+                    if self.increases.len() > 5_000 {
+                        self.reset(db)?;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn incremental_step(
+        &mut self,
+        db: &IdlePrepareDb,
+    ) -> Result<Option<Search<Candidate>>, Failure> {
+        if let Some(mut item) = self.incremental.take() {
+            if self.eligible(&item.row, None) {
+                match item.check {
+                    Some(Check::Needed) => {
+                        let candidate = Candidate {
+                            row: item.row.clone(),
+                            favorite: self.target_id(&item.row).unwrap(),
+                            source: Source::Incremental,
+                        };
+                        self.incremental = Some(item);
+                        return Ok(Some(Search::Found(candidate)));
+                    }
+                    Some(check @ (Check::Complete | Check::Skipped)) => {
+                        self.update_review_row(&item.row.key, Some(&item.row), Some(check));
+                    }
+                    None => {
+                        if let Some(stamps) =
+                            self.catalog_stamps(std::slice::from_ref(&item.row))?
+                        {
+                            item.check = Some(Self::check(&stamps, &item.row, db)?);
+                        }
+                        self.incremental = Some(item);
+                        return Ok(Some(Search::More));
+                    }
+                }
+            }
+        }
+        if let Some(key) = self.increases.pop_first() {
+            if matches!(self.stage, Stage::Done) {
+                // An arrival can wake a review that finished days ago. Use
+                // the start of this incremental review for its date range.
+                self.review_at = self.conditions.wall_ms();
+            }
+            // An actual image can arrive as a Folder scope when it replaced a
+            // directory. Look up every exact key, never descend the folder.
+            let row = self.reader.by_key(&key)?;
+            self.update_review_row(&key, row.as_ref(), None);
+            if let Some(row) = row {
+                if self.eligible(&row, None) {
+                    self.incremental = Some(CheckedRow { row, check: None });
+                }
+            }
+            return Ok(Some(Search::More));
+        }
+        Ok(None)
+    }
+
+    fn update_review_row(&mut self, key: &str, row: Option<&Row>, check: Option<Check>) {
+        if let Stage::Building(plan) = &mut self.stage {
+            if let Some(row) = row {
+                for item in plan.page.iter_mut().filter(|item| item.row.key == key) {
+                    item.row = row.clone();
+                    item.check = check;
+                }
+            } else {
+                plan.page.retain(|item| item.row.key != key);
+            }
+        }
+    }
+
+    fn check(stamps: &Stamps, row: &Row, db: &IdlePrepareDb) -> Result<Check, Failure> {
+        if stamps.matches(row) {
+            Ok(Check::Complete)
+        } else if Self::skipped(db, row)? {
+            Ok(Check::Skipped)
+        } else {
+            Ok(Check::Needed)
+        }
+    }
+
+    fn count_build(plan: &mut BuildPlan, id: Uuid, complete: bool) {
+        if let Some(count) = plan.counts.get_mut(&id) {
+            count.target += 1;
+            if complete {
+                count.completed += 1;
+            }
+        }
+    }
+
+    fn build_step(
+        &mut self,
+        mut plan: BuildPlan,
+        db: &IdlePrepareDb,
+    ) -> Result<Search<Candidate>, Failure> {
+        while plan.page.front().is_some_and(|r| {
+            matches!(r.check, Some(Check::Complete | Check::Skipped))
+                || !self.eligible(&r.row, self.review_only)
+        }) {
+            let row = plan.page.pop_front().unwrap();
+            if self.eligible(&row.row, self.review_only) {
+                Self::count_build(
+                    &mut plan,
+                    self.target_id(&row.row).unwrap(),
+                    row.check == Some(Check::Complete),
+                );
+            }
+        }
+        if let Some(first) = plan.page.front() {
+            if first.check == Some(Check::Needed) {
+                let item = Candidate {
+                    row: first.row.clone(),
+                    favorite: self.target_id(&first.row).unwrap(),
+                    source: Source::Review,
+                };
+                self.stage = Stage::Building(plan);
+                return Ok(Search::Found(item));
+            }
+            let folder = first.row.folder_id;
+            let rows = plan
+                .page
+                .iter()
+                .filter(|r| r.row.folder_id == folder && r.check.is_none())
+                .map(|r| r.row.clone())
+                .collect::<Vec<_>>();
+            if let Some(stamps) = self.catalog_stamps(&rows)? {
+                for item in plan
+                    .page
+                    .iter_mut()
+                    .filter(|r| r.row.folder_id == folder && r.check.is_none())
+                {
+                    item.check = Some(Self::check(&stamps, &item.row, db)?);
+                }
+            }
+        } else if !plan.end {
+            let oldest = self.review_cutoff();
+            let Some(rows) = self.reader.newest_page(plan.cursor, oldest)? else {
+                self.stage = Stage::NotReady;
+                return Ok(Search::Exhausted);
+            };
+            plan.end = rows.len() < PAGE;
+            if let Some(last) = rows.last() {
+                plan.cursor = Some(last.newest_cursor());
+            }
+            plan.page.extend(
+                rows.into_iter()
+                    .filter(|row| self.eligible(row, self.review_only))
+                    .map(|row| CheckedRow { row, check: None }),
+            );
+        } else {
+            // Use the completed build traversal's counts. This also includes
+            // items the manual creator finished while a hold was in effect.
+            let now = self.conditions.wall_ms();
+            let mut progress = self.progress.lock().unwrap();
+            for (id, mut count) in plan.counts {
+                if !self.missing.contains_key(&id) {
+                    count.counted_at_ms = now;
+                    progress.counts.insert(id, count);
+                }
+            }
+            self.counts_dirty = true;
+            self.stage = Stage::Done;
+            return Ok(Search::More);
+        }
+        self.stage = Stage::Building(plan);
+        Ok(Search::More)
+    }
+
+    fn save_progress(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
+        if self.counts_dirty {
+            let counts = self.progress.lock().unwrap().counts.clone();
+            for (id, count) in counts {
+                db.save_counts(id, Kind::Thumbnail, count)?;
+            }
+            self.counts_dirty = false;
+        }
+        Ok(())
+    }
+
+    fn done_step(&mut self, db: &IdlePrepareDb) -> Result<Search<Candidate>, Failure> {
+        self.save_progress(db)?;
+        let next = self.now + super::decision::CONDITION_INTERVAL;
+        for item in self.missing.values_mut() {
+            item.retry_at.get_or_insert(next);
+        }
+        if let Some((&id, item)) = self
+            .missing
+            .iter_mut()
+            .find(|(_, m)| m.retry_at.is_some_and(|t| t <= self.now))
+        {
+            #[cfg(test)]
+            {
+                self.source_reads += 1;
+            }
+            if item.root.try_exists().unwrap_or(false) {
+                self.missing.remove(&id);
+                self.start_count(Some(id));
+            } else {
+                item.retry_at = Some(next);
+            }
+            return Ok(Search::More);
+        }
+        Ok(self
+            .missing
+            .values()
+            .next()
+            .map_or(Search::Exhausted, |m| Search::MissingDrive(m.root.clone())))
+    }
+
+    fn consume(&mut self, candidate: &Candidate) {
+        match candidate.source {
+            Source::Incremental => {
+                self.incremental.take();
+            }
+            Source::Review => {
+                if let Stage::Building(plan) = &mut self.stage {
+                    plan.page.pop_front();
+                }
+            }
+        }
+    }
+
+    fn record_completed(&mut self, id: Uuid, created: bool, elapsed: Duration) {
+        let mut progress = self.progress.lock().unwrap();
+        if created {
+            self.recent.push_back(elapsed);
+            if self.recent.len() > 100 {
+                self.recent.pop_front();
+            }
+            progress.mean_ms = Some(
+                self.recent
+                    .iter()
+                    .map(|d| d.as_secs_f64() * 1000.0)
+                    .sum::<f64>()
+                    / self.recent.len() as f64,
+            );
+        }
+        if let Some(count) = progress.counts.get_mut(&id) {
+            // Counts are the last review's target snapshot; changes during a
+            // review cannot make the displayed completed exceed that snapshot.
+            count.completed = (count.completed + 1).min(count.target);
+            self.counts_dirty = true;
+        }
+    }
+
+    fn metadata_stamp(path: &Path) -> std::io::Result<(ItemStamp, i64)> {
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not an image file",
+            ));
+        }
+        let time = metadata.modified()?;
+        let body_mtime_ms = match time.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_millis() as i64,
+            Err(e) => -(e.duration().as_millis() as i64),
+        };
+        let size = i64::try_from(metadata.len()).map_err(std::io::Error::other)?;
+        Ok((
+            ItemStamp {
+                item_key: root_key(path),
+                body_mtime_ms,
+                body_size: size,
+            },
+            crate::ui_helpers::mtime_secs(&metadata),
+        ))
+    }
+
+    fn missing_path(error: &std::io::Error) -> bool {
+        error.kind() == std::io::ErrorKind::NotFound
+            // Windows reports disconnected devices / shares with these
+            // errors instead of ERROR_PATH_NOT_FOUND.
+            || matches!(error.raw_os_error(), Some(15 | 21 | 53 | 55 | 67 | 1167 | 1231))
+    }
+
+    fn create_one(
+        &mut self,
+        candidate: &Candidate,
+        db: &mut IdlePrepareDb,
+    ) -> Result<CreateOutcome, Failure> {
+        let path = PathBuf::from(&candidate.row.key);
+        let io = self.io.clone();
+        let _permit = io.acquire(IoPriority::Low);
+        #[cfg(test)]
+        {
+            self.source_reads += 1;
+        }
+        let (stamp, mtime) = match Self::metadata_stamp(&path) {
+            Ok(stamp) => stamp,
+            Err(error) => {
+                if Self::missing_path(&error) {
+                    (self.request_recheck)(path.clone());
+                    if let Some(target) = self
+                        .settings
+                        .targets
+                        .iter()
+                        .find(|t| t.id == candidate.favorite)
+                    {
+                        #[cfg(test)]
+                        {
+                            self.source_reads += 1;
+                        }
+                        let missing = match target.root.try_exists() {
+                            Ok(exists) => !exists,
+                            Err(error) if Self::missing_path(&error) => true,
+                            Err(error) => {
+                                crate::logger::log(format!(
+                                    "idle_prepare: source root {:?}: {error}",
+                                    target.root
+                                ));
+                                false
+                            }
+                        };
+                        if missing {
+                            self.missing.insert(
+                                target.id,
+                                Missing {
+                                    root: target.root.clone(),
+                                    retry_at: None,
+                                },
+                            );
+                        }
+                    }
+                } else {
+                    crate::logger::log(format!("idle_prepare: image metadata {path:?}: {error}"));
+                }
+                return Ok(CreateOutcome::Cancelled);
+            }
+        };
+        if candidate.row.body_stamp() != Some((stamp.body_mtime_ms, stamp.body_size)) {
+            (self.request_recheck)(path.clone());
+        }
+        let work = CatalogWork::capture(&self.cache_dir);
+        let result = work
+            .open_existing(candidate.row.folder())
+            .and_then(|db| match db {
+                None => Ok(HashMap::new()),
+                Some(db) => db.thumbnail_stamps(
+                    &[candidate
+                        .row
+                        .real_name
+                        .as_deref()
+                        .unwrap_or(candidate.row.name())],
+                    candidate.row.real_name.is_none(),
+                ),
+            });
+        let stamps = match result {
+            Ok(stamps) => Stamps::new(stamps, candidate.row.real_name.is_none()),
+            Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
+            Err(e) => return Err(e.into()),
+        };
+        if stamps.matches_signature(&candidate.row, mtime, stamp.body_size) {
+            return Ok(CreateOutcome::AlreadyExists);
+        }
+        if db.is_skipped(Kind::Thumbnail, &stamp)? {
+            return Ok(CreateOutcome::Cancelled);
+        }
+        #[cfg(test)]
+        {
+            self.source_reads += 1;
+        }
+        let actual = ExistingPathCasingCache::default()
+            .restore(&path)
+            .unwrap_or(path.clone());
+        let Some(folder) = actual.parent() else {
+            return Ok(CreateOutcome::Cancelled);
+        };
+        let catalog = match work.open(folder) {
+            Ok(catalog) => catalog,
+            Err(_) if !work.is_admitted() => return Ok(CreateOutcome::Cancelled),
+            Err(error) => return Err(error.into()),
+        };
+        let current = self.shared_settings.latest();
+        let result = db.with_read_marker(Kind::Thumbnail, &stamp, || {
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                {
+                    self.source_reads += 1;
+                }
+                #[cfg(test)]
+                if let Some(hook) = &mut self.decode_hook {
+                    hook(&actual);
+                }
+                decode_cache_thumbnail(&actual, current.thumb_px, &self.raw)
+            }))
+            .ok()
+            .flatten()
+            .ok_or(CacheThumbnailError::Unreadable)?;
+            #[cfg(test)]
+            if let Some(hook) = &mut self.save_hook {
+                hook(&actual, &catalog)?;
+            }
+            save_cache_thumbnail(
+                &actual,
+                decoded,
+                &catalog,
+                mtime,
+                stamp.body_size,
+                current.thumb_px,
+                current.thumb_quality,
+                Some(&current.books_root),
+            )
+        })?;
+        match result {
+            Ok(_) => Ok(CreateOutcome::Created),
+            Err(_) if !work.is_admitted() || catalog.is_retired() => Ok(CreateOutcome::Cancelled),
+            Err(CacheThumbnailError::Cancelled) => Ok(CreateOutcome::Cancelled),
+            Err(CacheThumbnailError::Save(error)) => Err(error.into()),
+            Err(CacheThumbnailError::Unreadable) => {
+                #[cfg(test)]
+                {
+                    self.source_reads += 1;
+                }
+                match Self::metadata_stamp(&path) {
+                    Ok((after, _)) if after == stamp => Ok(CreateOutcome::Unreadable(stamp)),
+                    _ => {
+                        (self.request_recheck)(path);
+                        Ok(CreateOutcome::Cancelled)
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Work for ThumbnailWork {
+    type Candidate = Candidate;
+    fn observe(&mut self, _: &Policy, now: Instant) -> Observation {
+        self.now = now;
+        let latest = self.shared_settings.latest();
+        observe(
+            self.conditions.as_ref(),
+            now,
+            latest.quiet,
+            latest.min_free_bytes,
+            &self.cache_dir,
+            &self.data_dir,
+        )
+    }
+    fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.reset(db)
+    }
+    fn discard_checks(&mut self) {
+        if let Stage::Building(plan) = &mut self.stage {
+            for item in &mut plan.page {
+                item.check = None;
+            }
+        }
+        if let Some(item) = &mut self.incremental {
+            item.check = None;
+        }
+    }
+    fn find_step(&mut self, _: Kind, db: &mut IdlePrepareDb) -> Result<Search<Candidate>, Failure> {
+        self.merge_increases(db)?;
+        if matches!(self.stage, Stage::NotReady) && !self.increases.is_empty() {
+            self.start_count(None);
+        }
+        // Finish the counting snapshot before creating anything. Notifications
+        // accumulated meanwhile take precedence when we enter the build stage.
+        if !matches!(self.stage, Stage::Counting(_) | Stage::NotReady) {
+            if let Some(search) = self.incremental_step(db)? {
+                return Ok(search);
+            }
+        }
+        match std::mem::replace(&mut self.stage, Stage::NotReady) {
+            Stage::Counting(plan) => self.count_step(plan, db),
+            Stage::Building(plan) => self.build_step(plan, db),
+            Stage::Done => {
+                self.stage = Stage::Done;
+                self.done_step(db)
+            }
+            Stage::NotReady => Ok(Search::Exhausted),
+        }
+    }
+    fn create(
+        &mut self,
+        _: Kind,
+        candidate: Candidate,
+        db: &mut IdlePrepareDb,
+    ) -> Result<CreateOutcome, Failure> {
+        self.consume(&candidate);
+        let started = Instant::now();
+        let result = self.create_one(&candidate, db)?;
+        if candidate.source == Source::Review && !self.missing.contains_key(&candidate.favorite) {
+            if let Stage::Building(plan) = &mut self.stage {
+                Self::count_build(
+                    plan,
+                    candidate.favorite,
+                    matches!(
+                        result,
+                        CreateOutcome::Created | CreateOutcome::AlreadyExists
+                    ),
+                );
+            }
+        }
+        if matches!(
+            result,
+            CreateOutcome::Created | CreateOutcome::AlreadyExists
+        ) {
+            if candidate.source == Source::Incremental {
+                self.update_review_row(
+                    &candidate.row.key,
+                    Some(&candidate.row),
+                    Some(Check::Complete),
+                );
+            }
+            self.record_completed(
+                candidate.favorite,
+                matches!(result, CreateOutcome::Created),
+                started.elapsed(),
+            );
+        }
+        Ok(result)
+    }
+}
+
+struct Stamps {
+    exact: HashMap<String, (i64, i64)>,
+    folded: HashMap<String, Vec<(i64, i64)>>,
+}
+
+enum CountCatalog {
+    Missing,
+    Exact(crate::catalog::CatalogDb),
+    Folded(Stamps),
+}
+
+impl CountCatalog {
+    fn matches(&self, row: &Row) -> rusqlite::Result<bool> {
+        match self {
+            Self::Missing => Ok(false),
+            Self::Folded(stamps) => Ok(stamps.matches(row)),
+            Self::Exact(db) => Ok(db
+                .thumbnail_stamp(row.real_name.as_deref().unwrap_or(row.name()))?
+                == Some(signature(row))),
+        }
+    }
+}
+
+fn signature(row: &Row) -> (i64, i64) {
+    row.body_stamp()
+        .map_or((row.sig_mtime, row.sig_size), |(ms, size)| {
+            (ms.max(0) / 1000, size)
+        })
+}
+impl Stamps {
+    fn new(exact: HashMap<String, (i64, i64)>, all_names: bool) -> Self {
+        let mut folded: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+        if all_names {
+            for (name, stamp) in &exact {
+                folded.entry(name.to_lowercase()).or_default().push(*stamp);
+            }
+        }
+        Self { exact, folded }
+    }
+    fn matches(&self, row: &Row) -> bool {
+        let (mtime, size) = signature(row);
+        self.matches_signature(row, mtime, size)
+    }
+    fn matches_signature(&self, row: &Row, mtime: i64, size: i64) -> bool {
+        let stamp = (mtime, size);
+        if let Some(name) = &row.real_name {
+            self.exact.get(name) == Some(&stamp)
+        } else {
+            self.folded
+                .get(&row.name().to_lowercase())
+                .is_some_and(|stamps| stamps.contains(&stamp))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
