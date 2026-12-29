@@ -51,11 +51,21 @@ pub(crate) enum CreateOutcome {
 
 /// Owned by the worker. The implementation keeps its review cursor in memory.
 /// All methods run outside the admission mutex.
-/// Between units, retain only the cursor and inert bookkeeping. In particular,
-/// catalog handles/leases that conflict with manual work must be released
-/// before returning: the owner can become quiet as soon as the unit returns.
+/// Catalog handles/leases are bounded to a unit. An execution resource may
+/// survive units only while has_resources reports it; the owner releases it
+/// before going quiet or switching kinds.
 pub(crate) trait Work: Send + 'static {
     type Candidate;
+
+    /// A retained execution resource prevents quiet until release returns.
+    fn has_resources(&self) -> bool {
+        false
+    }
+
+    /// Relinquish ownership before any operation that can fail or panic.
+    fn release_resources(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
 
     fn load_bookkeeping(&mut self, _db: &IdlePrepareDb) -> Result<(), Failure> {
         Ok(())
@@ -159,7 +169,7 @@ impl PlaybackSource {
 
 struct State {
     policy: Policy,
-    kind: KindState,
+    kinds: Vec<KindState>,
     status: Status,
     pending: PlanChange,
     holds: BTreeMap<u64, Option<Wake>>,
@@ -173,23 +183,34 @@ struct State {
 impl State {
     fn needs_conditions(&self) -> bool {
         self.policy.enabled
-            && self.kind.has_target
-            && matches!(
-                self.kind.remaining,
-                Remaining::Yes | Remaining::MissingDrive(_)
-            )
+            && self.kinds.iter().any(|kind| {
+                kind.has_target
+                    && matches!(kind.remaining, Remaining::Yes | Remaining::MissingDrive(_))
+            })
     }
 
-    fn apply_policy(&mut self, policy: Policy, has_target: bool) -> bool {
-        if self.kind.has_target == has_target && self.policy == policy {
+    fn targets_changed(&self, targets: &[Kind]) -> bool {
+        self.kinds
+            .iter()
+            .any(|kind| kind.has_target != targets.contains(&kind.kind))
+    }
+
+    fn set_targets(&mut self, targets: &[Kind]) {
+        for kind in &mut self.kinds {
+            kind.has_target = targets.contains(&kind.kind);
+        }
+    }
+
+    fn apply_policy(&mut self, policy: Policy, targets: &[Kind]) -> bool {
+        let reset = self.targets_changed(targets);
+        if !reset && self.policy == policy {
             return false;
         }
-        let reset = self.kind.has_target != has_target;
         let enabled_changed = self.policy.enabled != policy.enabled;
         if reset {
             self.request_reset();
         }
-        self.kind.has_target = has_target;
+        self.set_targets(targets);
         self.policy = policy;
         self.revision += 1;
         reset || enabled_changed || self.needs_conditions()
@@ -197,9 +218,36 @@ impl State {
 
     fn request_reset(&mut self) {
         self.pending = self.pending.max(PlanChange::Reset);
-        if !matches!(self.kind.remaining, Remaining::Failed(_)) {
-            self.kind.remaining = Remaining::Yes;
+        self.mark_remaining();
+    }
+
+    fn mark_remaining(&mut self) {
+        for kind in &mut self.kinds {
+            if !matches!(kind.remaining, Remaining::Failed(_)) {
+                kind.remaining = Remaining::Yes;
+            }
         }
+    }
+
+    fn can_bookkeep(&self) -> bool {
+        self.kinds
+            .iter()
+            .any(|kind| !matches!(kind.remaining, Remaining::Failed(_)))
+    }
+
+    fn fail_all(&mut self, failure: Failure) {
+        for item in &mut self.kinds {
+            item.remaining = Remaining::Failed(failure.clone());
+        }
+    }
+
+    fn remaining(&mut self, kind: Kind) -> &mut Remaining {
+        &mut self
+            .kinds
+            .iter_mut()
+            .find(|item| item.kind == kind)
+            .unwrap()
+            .remaining
     }
 
     fn take_quiet_waiters(&mut self) -> Vec<Wake> {
@@ -232,20 +280,23 @@ pub(crate) struct IdlePrepareOwner {
 }
 
 impl IdlePrepareOwner {
-    pub(crate) fn new(policy: Policy, has_target: bool) -> Self {
-        Self::with_clock(policy, has_target, Arc::new(SystemClock))
+    pub(crate) fn new(policy: Policy, targets: &[Kind]) -> Self {
+        Self::with_clock(policy, targets, Arc::new(SystemClock))
     }
 
-    pub(crate) fn with_clock(policy: Policy, has_target: bool, clock: Arc<dyn Clock>) -> Self {
+    pub(crate) fn with_clock(policy: Policy, targets: &[Kind], clock: Arc<dyn Clock>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     policy,
-                    kind: KindState {
-                        kind: Kind::Thumbnail,
-                        has_target,
-                        remaining: Remaining::Yes,
-                    },
+                    kinds: Kind::PRIORITY
+                        .iter()
+                        .map(|&kind| KindState {
+                            kind,
+                            has_target: targets.contains(&kind),
+                            remaining: Remaining::Yes,
+                        })
+                        .collect(),
                     status: Status::NotStarted,
                     pending: PlanChange::Reset,
                     holds: BTreeMap::new(),
@@ -291,9 +342,9 @@ impl IdlePrepareOwner {
     }
 
     /// Publish App-side blockers. A changed target set requires a full review.
-    pub(crate) fn set_policy(&self, policy: Policy, has_target: bool) {
+    pub(crate) fn set_policy(&self, policy: Policy, targets: &[Kind]) {
         let mut state = self.shared.state.lock().unwrap();
-        if state.apply_policy(policy, has_target) {
+        if state.apply_policy(policy, targets) {
             self.shared.changed.notify_all();
         }
     }
@@ -307,17 +358,17 @@ impl IdlePrepareOwner {
     pub(crate) fn update_settings(
         &self,
         policy: Policy,
-        has_target: bool,
+        targets: &[Kind],
         reset: bool,
         publish: impl FnOnce(),
     ) {
         let mut state = self.shared.state.lock().unwrap();
         publish();
-        if reset || state.kind.has_target != has_target {
+        if reset || state.targets_changed(targets) {
             state.request_reset();
             state.pending = state.pending.max(PlanChange::Settings);
         }
-        state.kind.has_target = has_target;
+        state.set_targets(targets);
         state.policy = policy;
         state.revision += 1;
         self.shared.changed.notify_all();
@@ -328,7 +379,7 @@ impl IdlePrepareOwner {
     pub(crate) fn publish_app_conditions(
         &self,
         policy: Policy,
-        has_target: bool,
+        targets: &[Kind],
         clocks: Vec<PlaybackSource>,
     ) {
         let mut state = self.shared.state.lock().unwrap();
@@ -346,7 +397,7 @@ impl IdlePrepareOwner {
             state.playback = clocks;
             state.revision += 1;
         }
-        let wake = state.apply_policy(policy, has_target);
+        let wake = state.apply_policy(policy, targets);
         if wake || (playback_changed && state.needs_conditions()) {
             self.shared.changed.notify_all();
         }
@@ -394,8 +445,8 @@ impl IdlePrepareOwner {
             };
             let mut state = shared.state.lock().unwrap();
             state.pending = state.pending.max(PlanChange::Arrived);
-            if !matches!(state.kind.remaining, Remaining::Failed(_)) {
-                state.kind.remaining = Remaining::Yes;
+            state.mark_remaining();
+            if state.can_bookkeep() {
                 shared.changed.notify_all();
             }
         })
@@ -562,8 +613,7 @@ impl Drop for IdleHold {
         if state.holds.is_empty() {
             state.pending = state.pending.max(PlanChange::Recheck);
             if state.needs_conditions()
-                || (state.pending >= PlanChange::Settings
-                    && !matches!(state.kind.remaining, Remaining::Failed(_)))
+                || (state.pending >= PlanChange::Settings && state.can_bookkeep())
             {
                 self.shared.changed.notify_all();
             }
@@ -578,6 +628,7 @@ enum Step<C> {
     Bookkeeping(PlanChange),
     Search(PlanChange),
     Create(C),
+    Release,
 }
 
 fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
@@ -599,25 +650,28 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         Ok(db) => Some(db),
         Err(error) => {
             crate::logger::log(format!("idle_prepare: bookkeeping unavailable: {error:?}"));
-            shared.state.lock().unwrap().kind.remaining = Remaining::Failed(error);
+            shared.state.lock().unwrap().fail_all(error);
             None
         }
     };
-    let mut candidate = None;
+    let mut candidate: Option<(Kind, W::Candidate)> = None;
+    let mut current = None;
+    let mut created = 0;
+    let mut retained = None;
     let mut last_reason = None;
     loop {
         let (policy, revision) = {
             let state = shared.state.lock().unwrap();
-            if state.status == Status::Stopped {
-                return;
+            if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
+                break;
             }
             (state.policy.clone(), state.revision)
         };
         let observed = work.observe(&policy, shared.clock.now());
         let now = shared.clock.now();
         let mut state = shared.state.lock().unwrap();
-        if state.status == Status::Stopped {
-            return;
+        if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
+            break;
         }
         // A policy update during the observation cannot publish stale settings.
         if state.revision != revision {
@@ -635,9 +689,10 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         let decision = decide(
             now,
             &policy,
-            std::slice::from_ref(&state.kind),
+            &state.kinds,
             !state.holds.is_empty(),
             &observed,
+            current.filter(|_| created < 512),
         );
         // A committed settings change invalidates persisted counts even while
         // the feature is disabled or waiting for conditions. Explicit Retry
@@ -645,10 +700,21 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         let bookkeeping = matches!(decision, Decision::Wait { .. })
             && state.pending >= PlanChange::Settings
             && state.holds.is_empty()
-            && !matches!(state.kind.remaining, Remaining::Failed(_));
+            && state.can_bookkeep();
+        if matches!(decision, Decision::Wait { .. })
+            || matches!(decision, Decision::Run(next) if current != Some(next) || created >= 512)
+        {
+            current = None;
+            created = 0;
+        }
+        let release = retained.is_some_and(|kind| {
+            !matches!(decision, Decision::Run(next) if next == kind)
+                || state.pending >= PlanChange::Recheck
+        });
         let kind = match decision {
+            _ if release => retained.unwrap(),
             Decision::Run(kind) => kind,
-            Decision::Wait { .. } if bookkeeping => state.kind.kind,
+            Decision::Wait { .. } if bookkeeping => Kind::PRIORITY[0],
             Decision::Wait { reason, until } => {
                 if last_reason.as_ref() != Some(&reason) {
                     last_reason = Some(reason.clone());
@@ -672,10 +738,13 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                     // Only a due source-drive deadline makes its review cursor
                     // eligible again. Other conditions are freshly observed.
                     if timeout.timed_out()
-                        && let WaitReason::SourceDriveMissing { drive, .. } = reason
-                        && state.kind.remaining == Remaining::MissingDrive(drive)
+                        && matches!(reason, WaitReason::SourceDriveMissing { .. })
                     {
-                        state.kind.remaining = Remaining::Yes;
+                        for kind in &mut state.kinds {
+                            if matches!(kind.remaining, Remaining::MissingDrive(_)) {
+                                kind.remaining = Remaining::Yes;
+                            }
+                        }
                     }
                 } else {
                     drop(shared.changed.wait(state).unwrap());
@@ -687,16 +756,26 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         // The same critical section owns both the decision and the permit.
         // Searching and creating are distinct permits, so a hold between them
         // prevents the create even if the search found an unconsumed candidate.
-        let change = std::mem::replace(&mut state.pending, PlanChange::None);
-        let step = if bookkeeping {
-            Step::Bookkeeping(change)
-        } else if change == PlanChange::None
-            && let Some(item) = candidate.take()
-        {
-            Step::Create(item)
+        let step = if release {
+            Step::Release
         } else {
-            Step::Search(change)
+            if current != Some(kind) || created >= 512 {
+                current = Some(kind);
+                created = 0;
+            }
+            let change = std::mem::replace(&mut state.pending, PlanChange::None);
+            if bookkeeping {
+                Step::Bookkeeping(change)
+            } else if change == PlanChange::None
+                && candidate.as_ref().is_some_and(|(owner, _)| *owner == kind)
+            {
+                Step::Create(candidate.take().unwrap().1)
+            } else {
+                Step::Search(change)
+            }
         };
+        let releasing = matches!(step, Step::Release);
+        let creating = matches!(step, Step::Create(_));
         state.status = Status::Running(kind);
         drop(state);
         if resumed {
@@ -704,13 +783,16 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         }
 
         // A panic must not leave Running behind: holders would never see quiet.
+        let mut shared_failure = false;
         let unit = std::panic::AssertUnwindSafe(|| {
-            if db.is_none() {
-                db = Some(IdlePrepareDb::open(&data_dir)?);
+            if releasing {
+                return work.release_resources().map(|_| None);
             }
-            let db = db.as_mut().unwrap();
+            let db = db.as_mut().expect("admission requires bookkeeping");
             match step {
+                Step::Release => unreachable!(),
                 Step::Bookkeeping(change) => {
+                    shared_failure = true;
                     candidate = None;
                     if change == PlanChange::RetrySkipped {
                         db.retry_skipped()?;
@@ -722,6 +804,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 Step::Search(change) => {
                     // Drop stale local candidates outside the mutex.
                     candidate = None;
+                    shared_failure = change >= PlanChange::Recheck;
                     match change {
                         PlanChange::RetrySkipped => {
                             db.retry_skipped()?;
@@ -732,12 +815,14 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                         PlanChange::Recheck => work.discard_checks(),
                         PlanChange::Arrived | PlanChange::None => {}
                     }
+                    shared_failure = false;
                     work.find_step(kind, db).map(Some)
                 }
                 Step::Create(item) => {
                     match work.create(kind, item, db)? {
                         CreateOutcome::Unreadable(item) => {
                             if !shared.stopping.load(Ordering::Acquire) {
+                                shared_failure = true;
                                 db.skip(kind, &item, SkipReason::UnreadableImage)?;
                                 work.update_skipped_count(db)?;
                             }
@@ -750,34 +835,74 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 }
             }
         });
-        let result = std::panic::catch_unwind(unit)
+        let mut result = std::panic::catch_unwind(unit)
             .unwrap_or_else(|_| Err(Failure::Work("worker unit panicked".into())));
 
+        if creating {
+            created += 1;
+        }
+        // Resource inspection is also outside the lock. Release is terminal
+        // even on failure/panic; the backend's release must relinquish ownership.
+        retained = if releasing {
+            None
+        } else {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.has_resources())) {
+                Ok(true) => Some(kind),
+                Ok(false) => None,
+                Err(_) => {
+                    result = Err(Failure::Work("resource inspection panicked".into()));
+                    Some(kind)
+                }
+            }
+        };
         if let Err(failure) = &result {
             crate::logger::log(format!("idle_prepare: {kind:?} stopped: {failure:?}"));
         }
         let mut state = shared.state.lock().unwrap();
         match result {
-            Err(failure) => state.kind.remaining = Remaining::Failed(failure),
-            Ok(Some(Search::Found(item))) => candidate = Some(item),
+            Err(failure) => {
+                let all = shared_failure || matches!(failure, Failure::Database(_));
+                if all {
+                    state.fail_all(failure);
+                } else {
+                    *state.remaining(kind) = Remaining::Failed(failure);
+                }
+            }
+            Ok(Some(Search::Found(item))) => candidate = Some((kind, item)),
             Ok(Some(Search::Exhausted)) if state.pending == PlanChange::None => {
-                state.kind.remaining = Remaining::None
+                *state.remaining(kind) = Remaining::None
             }
             Ok(Some(Search::MissingDrive(drive))) if state.pending == PlanChange::None => {
-                state.kind.remaining = Remaining::MissingDrive(drive)
+                *state.remaining(kind) = Remaining::MissingDrive(drive)
             }
             _ => {}
         }
-        state.status = if matches!(state.status, Status::Stopping(_)) {
-            Status::Stopped
-        } else {
-            Status::Ready
-        };
-        let waiters = state.take_quiet_waiters();
-        drop(state);
-        for wake in waiters {
-            wake();
+        if retained.is_none() {
+            publish_quiet(state);
         }
+    }
+    // On stop, dropping Work is the release. The App never joins the worker.
+    // If it still owns a resource, remain Stopping until the destructor ends.
+    if retained.is_some() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(work))).is_err() {
+            crate::logger::log("idle_prepare: worker cleanup panicked");
+        }
+        publish_quiet(shared.state.lock().unwrap());
+        #[cfg(test)]
+        shared.changed.notify_all();
+    }
+}
+
+fn publish_quiet(mut state: std::sync::MutexGuard<'_, State>) {
+    state.status = if matches!(state.status, Status::Stopping(_)) {
+        Status::Stopped
+    } else {
+        Status::Ready
+    };
+    let waiters = state.take_quiet_waiters();
+    drop(state);
+    for wake in waiters {
+        wake();
     }
 }
 

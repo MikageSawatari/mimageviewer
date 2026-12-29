@@ -785,7 +785,7 @@ mod tests {
             decision::{AppReason, Policy},
             owner::IdlePrepareOwner,
         };
-        let owner = IdlePrepareOwner::new(Policy::default(), false);
+        let owner = IdlePrepareOwner::new(Policy::default(), &[]);
         let worker = spawn_caption_worker_with_activity(
             config,
             Arc::new(AtomicBool::new(false)),

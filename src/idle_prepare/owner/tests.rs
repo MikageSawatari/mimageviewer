@@ -157,7 +157,7 @@ impl Harness {
         });
         let (events_tx, events) = channel();
         Self {
-            owner: IdlePrepareOwner::with_clock(policy(), true, clock.clone()),
+            owner: IdlePrepareOwner::with_clock(policy(), &[Kind::Thumbnail], clock.clone()),
             clock,
             deadlines,
             events,
@@ -429,8 +429,8 @@ fn exhausted_sleeps_without_deadline_until_full_review_is_requested() {
     drop(hold);
     let mut blocked = policy();
     blocked.app_reasons.insert(AppReason::VisibleLoading);
-    h.owner.set_policy(blocked, true);
-    h.owner.set_policy(policy(), true);
+    h.owner.set_policy(blocked, &[Kind::Thumbnail]);
+    h.owner.set_policy(policy(), &[Kind::Thumbnail]);
     assert!(h.events.try_recv().is_err());
     h.owner.invalidate_plan();
     h.reset();
@@ -484,14 +484,14 @@ fn app_reason_stops_after_one_item_and_notification_resumes() {
     let create = h.create(0);
     let mut blocked = policy();
     blocked.app_reasons.insert(AppReason::Playback);
-    h.owner.set_policy(blocked, true);
+    h.owner.set_policy(blocked, &[Kind::Thumbnail]);
     create.send(Ok(CreateOutcome::Created)).unwrap();
     assert_eq!(
         h.waiting(|r| *r == WaitReason::App(AppReason::Playback)),
         None
     );
     assert!(h.events.try_recv().is_err());
-    h.owner.set_policy(policy(), true);
+    h.owner.set_policy(policy(), &[Kind::Thumbnail]);
     h.search(1).send(Ok(Search::Exhausted)).unwrap();
     h.waiting(|r| *r == WaitReason::NoRemaining);
     h.finish();
@@ -568,7 +568,7 @@ fn fatal_failure_latches_across_full_review_requests() {
     assert_eq!(h.waiting(|r| *r == reason), None);
     h.owner.invalidate_plan();
     assert!(matches!(
-        h.owner.shared.state.lock().unwrap().kind.remaining,
+        h.owner.shared.state.lock().unwrap().kinds[0].remaining,
         Remaining::Failed(_)
     ));
     assert_eq!(h.waiting(|r| *r == reason), None);
@@ -680,7 +680,7 @@ fn worker_playback_sources_wake_without_a_frame_and_keep_sibling_playback() {
     let cancel_b = Arc::new(AtomicBool::new(false));
     h.owner.publish_app_conditions(
         policy(),
-        true,
+        &[Kind::Thumbnail],
         vec![
             PlaybackSource::new(&clock_a, &cancel_a),
             PlaybackSource::new(&clock_b, &cancel_b),
@@ -704,10 +704,12 @@ fn worker_settings_update_keeps_cursor_unless_target_changed() {
     h.start();
     h.reset();
     let create = h.create(0);
-    h.owner.update_settings(policy(), true, false, || {});
+    h.owner
+        .update_settings(policy(), &[Kind::Thumbnail], false, || {});
     create.send(Ok(CreateOutcome::Created)).unwrap();
     let search = h.search(1);
-    h.owner.update_settings(policy(), true, true, || {});
+    h.owner
+        .update_settings(policy(), &[Kind::Thumbnail], true, || {});
     search.send(Ok(Search::Exhausted)).unwrap();
     h.reset();
     h.search(0).send(Ok(Search::Exhausted)).unwrap();
@@ -724,9 +726,394 @@ fn disabled_settings_change_runs_only_bookkeeping_and_keeps_waiting() {
     h.waiting(|r| *r == WaitReason::NoRemaining);
     let mut disabled = policy();
     disabled.enabled = false;
-    h.owner.update_settings(disabled, true, true, || {});
+    h.owner
+        .update_settings(disabled, &[Kind::Thumbnail], true, || {});
     h.reset();
     h.waiting(|r| *r == WaitReason::Disabled);
     assert!(h.events.try_recv().is_err());
     h.finish();
+}
+
+#[derive(Debug)]
+enum MultiEvent {
+    Search(Kind, Sender<Result<Search<()>, Failure>>),
+    Create(Kind, Sender<Result<CreateOutcome, Failure>>),
+    Release(Sender<Result<(), Failure>>),
+    Exited,
+}
+
+struct MultiWork {
+    events: Sender<MultiEvent>,
+    retained: bool,
+    bookkeeping_failure: Option<(bool, Failure)>,
+}
+
+impl Work for MultiWork {
+    type Candidate = ();
+    fn observe(&mut self, _: &Policy, now: Instant) -> Observation {
+        Observation {
+            idle_until: now,
+            power: Power::Ac,
+            drive_problem: None,
+        }
+    }
+    fn load_bookkeeping(&mut self, _: &IdlePrepareDb) -> Result<(), Failure> {
+        if let Some((true, failure)) = &self.bookkeeping_failure {
+            return Err(failure.clone());
+        }
+        Ok(())
+    }
+    fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        assert!(!self.retained);
+        if let Some((false, failure)) = &self.bookkeeping_failure {
+            return Err(failure.clone());
+        }
+        Ok(())
+    }
+    fn discard_checks(&mut self) {
+        assert!(!self.retained);
+    }
+    fn find_step(&mut self, kind: Kind, _: &mut IdlePrepareDb) -> Result<Search<()>, Failure> {
+        let (tx, rx) = channel();
+        self.events.send(MultiEvent::Search(kind, tx)).unwrap();
+        rx.recv_timeout(LIMIT).unwrap()
+    }
+    fn create(
+        &mut self,
+        kind: Kind,
+        _: (),
+        _: &mut IdlePrepareDb,
+    ) -> Result<CreateOutcome, Failure> {
+        let (tx, rx) = channel();
+        self.retained = kind == Kind::Second;
+        self.events.send(MultiEvent::Create(kind, tx)).unwrap();
+        rx.recv_timeout(LIMIT).unwrap()
+    }
+    fn has_resources(&self) -> bool {
+        self.retained
+    }
+    fn release_resources(&mut self) -> Result<(), Failure> {
+        // Take ownership out before a possible failure or panic.
+        assert!(std::mem::take(&mut self.retained));
+        let (tx, rx) = channel();
+        self.events.send(MultiEvent::Release(tx)).unwrap();
+        rx.recv_timeout(LIMIT).unwrap()
+    }
+}
+
+impl Drop for MultiWork {
+    fn drop(&mut self) {
+        let _ = self.events.send(MultiEvent::Exited);
+    }
+}
+
+struct MultiHarness {
+    owner: IdlePrepareOwner,
+    events: Receiver<MultiEvent>,
+    deadlines: Receiver<Instant>,
+    _dir: tempfile::TempDir,
+}
+
+impl MultiHarness {
+    fn new(targets: &[Kind], automatic_deadlines: bool) -> Self {
+        Self::with_bookkeeping_failure(targets, automatic_deadlines, None)
+    }
+    fn with_bookkeeping_failure(
+        targets: &[Kind],
+        automatic_deadlines: bool,
+        bookkeeping_failure: Option<(bool, Failure)>,
+    ) -> Self {
+        let now = Instant::now();
+        let (deadline_tx, deadlines) = channel();
+        let clock = Arc::new(FakeClock {
+            now: Mutex::new(now),
+            automatic_deadlines,
+            deadlines: deadline_tx,
+        });
+        let owner = IdlePrepareOwner::with_clock(policy(), targets, clock);
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, events) = channel();
+        owner
+            .start(
+                MultiWork {
+                    events: tx,
+                    retained: false,
+                    bookkeeping_failure,
+                },
+                dir.path().to_path_buf(),
+            )
+            .unwrap();
+        Self {
+            owner,
+            events,
+            deadlines,
+            _dir: dir,
+        }
+    }
+
+    fn event(&self) -> MultiEvent {
+        self.events.recv_timeout(LIMIT).expect("worker event")
+    }
+    fn search(&self, expected: Kind) -> Sender<Result<Search<()>, Failure>> {
+        let MultiEvent::Search(kind, reply) = self.event() else {
+            panic!("expected search")
+        };
+        assert_eq!(kind, expected);
+        reply
+    }
+    fn create(&self, expected: Kind) -> Sender<Result<CreateOutcome, Failure>> {
+        self.search(expected).send(Ok(Search::Found(()))).unwrap();
+        let MultiEvent::Create(kind, reply) = self.event() else {
+            panic!("expected create")
+        };
+        assert_eq!(kind, expected);
+        reply
+    }
+    fn release(&self) -> Sender<Result<(), Failure>> {
+        let MultiEvent::Release(reply) = self.event() else {
+            panic!("expected release")
+        };
+        reply
+    }
+    fn wait(&self, reason: impl Fn(&WaitReason) -> bool) {
+        self.owner.wait_for_status_for_test(
+            |status| matches!(status, Status::Waiting { reason: r, .. } if reason(r)),
+        );
+    }
+    fn finish(&self) {
+        self.owner.stop();
+        assert!(matches!(self.event(), MultiEvent::Exited));
+        self.owner
+            .wait_for_status_for_test(|status| *status == Status::Stopped);
+    }
+}
+
+#[test]
+fn kind_priority_is_reselected_after_512_creates_without_releasing_between_items() {
+    // Target input order does not determine scheduling priority.
+    let h = MultiHarness::new(&[Kind::Second, Kind::Thumbnail], false);
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    let first = h.create(Kind::Second);
+    // Higher priority work becomes available while the lower kind is active.
+    h.owner.inventory_waker()();
+    first.send(Ok(CreateOutcome::Created)).unwrap();
+    for _ in 1..512 {
+        h.create(Kind::Second)
+            .send(Ok(CreateOutcome::Created))
+            .unwrap();
+    }
+    h.release().send(Ok(())).unwrap();
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+    h.wait(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn kind_work_failure_is_local_but_shared_database_failure_stops_both() {
+    for shared in [false, true] {
+        let h = MultiHarness::new(Kind::PRIORITY, false);
+        let failure = if shared {
+            Failure::Database("fictional DB".into())
+        } else {
+            Failure::Work("fictional creation".into())
+        };
+        h.create(Kind::Thumbnail)
+            .send(Err(failure.clone()))
+            .unwrap();
+        if !shared {
+            h.create(Kind::Second)
+                .send(Ok(CreateOutcome::Created))
+                .unwrap();
+            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.release().send(Ok(())).unwrap();
+        }
+        h.wait(|r| {
+            matches!(
+                r,
+                WaitReason::Failed {
+                    kind: Kind::Thumbnail,
+                    ..
+                }
+            )
+        });
+        let state = h.owner.shared.state.lock().unwrap();
+        assert_eq!(state.kinds[0].remaining, Remaining::Failed(failure.clone()));
+        assert_eq!(
+            state.kinds[1].remaining,
+            if shared {
+                Remaining::Failed(failure)
+            } else {
+                Remaining::None
+            }
+        );
+        drop(state);
+        if !shared {
+            h.owner.inventory_waker()();
+            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.wait(|r| {
+                matches!(
+                    r,
+                    WaitReason::Failed {
+                        kind: Kind::Thumbnail,
+                        ..
+                    }
+                )
+            });
+            h.owner.invalidate_plan();
+            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.wait(|r| {
+                matches!(
+                    r,
+                    WaitReason::Failed {
+                        kind: Kind::Thumbnail,
+                        ..
+                    }
+                )
+            });
+        }
+        h.finish();
+    }
+}
+
+#[test]
+fn missing_source_drive_is_local_and_deadline_reenables_all_missing_kinds() {
+    let h = MultiHarness::new(Kind::PRIORITY, true);
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::MissingDrive("Q:/".into())))
+        .unwrap();
+    h.create(Kind::Second)
+        .send(Ok(CreateOutcome::Created))
+        .unwrap();
+    h.search(Kind::Second)
+        .send(Ok(Search::MissingDrive("R:/".into())))
+        .unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.deadlines.recv_timeout(LIMIT).unwrap();
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+    h.wait(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn hold_waits_for_resource_release_and_notifies_once_even_on_failure_or_panic() {
+    for mode in ["ok", "error", "panic"] {
+        let h = MultiHarness::new(&[Kind::Second], false);
+        let create = h.create(Kind::Second);
+        let hold = h.owner.hold();
+        let (tx, rx) = channel();
+        hold.notify_when_quiet(move || tx.send(()).unwrap());
+        create.send(Ok(CreateOutcome::Created)).unwrap();
+        let release = h.release();
+        assert!(!hold.is_quiet());
+        assert!(rx.try_recv().is_err());
+        match mode {
+            "ok" => release.send(Ok(())).unwrap(),
+            "error" => release
+                .send(Err(Failure::Work("fictional release failure".into())))
+                .unwrap(),
+            // Disconnection makes the fake release panic after relinquishing ownership.
+            "panic" => drop(release),
+            _ => unreachable!(),
+        }
+        rx.recv_timeout(LIMIT).unwrap();
+        assert!(hold.is_quiet());
+        assert!(rx.try_recv().is_err());
+        if mode != "ok" {
+            h.wait(|r| {
+                matches!(
+                    r,
+                    WaitReason::Failed {
+                        kind: Kind::Second,
+                        ..
+                    }
+                )
+            });
+            drop(hold);
+        } else {
+            h.wait(|r| *r == WaitReason::Held);
+            drop(hold);
+            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.wait(|r| *r == WaitReason::NoRemaining);
+        }
+        h.finish();
+    }
+}
+
+#[test]
+fn retained_resources_are_released_before_waiting_or_bookkeeping() {
+    for mode in ["condition", "exhausted", "settings"] {
+        let h = MultiHarness::new(&[Kind::Second], false);
+        let create = h.create(Kind::Second);
+        if mode != "exhausted" {
+            let mut blocked = policy();
+            blocked.app_reasons.insert(AppReason::Playback);
+            if mode == "settings" {
+                h.owner
+                    .update_settings(blocked, &[Kind::Second], true, || {});
+            } else {
+                h.owner.set_policy(blocked, &[Kind::Second]);
+            }
+        }
+        create.send(Ok(CreateOutcome::Created)).unwrap();
+        if mode == "exhausted" {
+            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+        }
+        h.release().send(Ok(())).unwrap();
+        if mode == "exhausted" {
+            h.wait(|r| *r == WaitReason::NoRemaining);
+        } else {
+            h.wait(|r| *r == WaitReason::App(AppReason::Playback));
+        }
+        h.finish();
+    }
+}
+
+#[test]
+fn stop_does_not_wait_for_retained_resource_or_start_release_unit() {
+    let h = MultiHarness::new(&[Kind::Second], false);
+    let create = h.create(Kind::Second);
+    h.owner.stop();
+    assert_eq!(h.owner.status(), Status::Stopping(Kind::Second));
+    create.send(Ok(CreateOutcome::Created)).unwrap();
+    assert!(matches!(h.event(), MultiEvent::Exited));
+    h.owner
+        .wait_for_status_for_test(|status| *status == Status::Stopped);
+}
+
+#[test]
+fn all_kinds_stop_on_initial_or_reset_bookkeeping_failure() {
+    for initialization in [true, false] {
+        let failure = Failure::Work("fictional bookkeeping failure".into());
+        let h = MultiHarness::with_bookkeeping_failure(
+            Kind::PRIORITY,
+            false,
+            Some((initialization, failure.clone())),
+        );
+        h.wait(|r| {
+            matches!(
+                r,
+                WaitReason::Failed {
+                    kind: Kind::Thumbnail,
+                    ..
+                }
+            )
+        });
+        let state = h.owner.shared.state.lock().unwrap();
+        assert!(
+            state
+                .kinds
+                .iter()
+                .all(|kind| kind.remaining == Remaining::Failed(failure.clone()))
+        );
+        drop(state);
+        h.finish();
+    }
 }

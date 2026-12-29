@@ -5,10 +5,20 @@ use std::time::{Duration, Instant};
 
 pub(crate) const CONDITION_INTERVAL: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i64)]
 pub(crate) enum Kind {
     Thumbnail = 1,
+    #[cfg(test)]
+    Second = 2,
+}
+
+impl Kind {
+    pub(crate) const PRIORITY: &'static [Self] = &[
+        Self::Thumbnail,
+        #[cfg(test)]
+        Self::Second,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,6 +124,7 @@ pub(crate) fn decide(
     kinds: &[KindState],
     held: bool,
     observed: &Observation,
+    preferred: Option<Kind>,
 ) -> Decision {
     let wait = |reason| Decision::Wait {
         reason,
@@ -136,7 +147,11 @@ pub(crate) fn decide(
     for target in targets {
         match &target.remaining {
             Remaining::Yes => {
-                runnable.get_or_insert(target.kind);
+                if preferred == Some(target.kind) {
+                    runnable = Some(target.kind);
+                } else {
+                    runnable.get_or_insert(target.kind);
+                }
             }
             Remaining::None => {}
             Remaining::MissingDrive(drive) => {
@@ -358,7 +373,7 @@ mod tests {
         cases.push(c);
         for c in cases {
             assert_eq!(
-                decide(now, &c.policy, &[c.kind], c.held, &c.observation),
+                decide(now, &c.policy, &[c.kind], c.held, &c.observation, None),
                 c.expected,
                 "{}",
                 c.name

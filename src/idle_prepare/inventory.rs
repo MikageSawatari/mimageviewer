@@ -12,7 +12,7 @@ pub(crate) enum Scope {
     Folder,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Changes {
     Paths(BTreeMap<String, Scope>),
     Full,
@@ -42,7 +42,7 @@ impl Changes {
         }
     }
 
-    fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, other: Self) {
         match other {
             Self::Full => *self = Self::Full,
             Self::Paths(paths) => {

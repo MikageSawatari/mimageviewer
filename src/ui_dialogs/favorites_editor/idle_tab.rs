@@ -4,7 +4,8 @@ use crate::idle_prepare::{
     decision::{AppReason, Kind, WaitReason},
     inventory::ListState,
     owner::Status,
-    thumbnails::{Progress, SettingsSnapshot},
+    review::Progress,
+    thumbnails::SettingsSnapshot,
     ui_query,
 };
 use crate::settings::{IDLE_PREPARE_MIN_FREE_GB, IDLE_PREPARE_QUIET_MINUTES, IdlePrepareRange};
@@ -116,6 +117,10 @@ pub(super) fn status_text(status: &Status) -> String {
         Status::Ready => "準備しています".into(),
         Status::Running(Kind::Thumbnail) => "サムネイルを用意しています".into(),
         Status::Stopping(Kind::Thumbnail) => "現在の画像が終わるまで待っています".into(),
+        #[cfg(test)]
+        Status::Running(Kind::Second) | Status::Stopping(Kind::Second) => {
+            unreachable!("test-only kind")
+        }
         Status::Stopped => "終了しました".into(),
         Status::Waiting {
             reason,
@@ -144,6 +149,13 @@ pub(super) fn status_text(status: &Status) -> String {
                 kind: Kind::Thumbnail,
                 drive,
             } => format!("ドライブが見つかるまで待っています ({})", drive.display()),
+            #[cfg(test)]
+            WaitReason::SourceDriveMissing {
+                kind: Kind::Second, ..
+            }
+            | WaitReason::Failed {
+                kind: Kind::Second, ..
+            } => unreachable!("test-only kind"),
             WaitReason::NoRemaining => "用意する画像はありません".into(),
             WaitReason::Failed {
                 kind: Kind::Thumbnail,

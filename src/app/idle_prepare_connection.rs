@@ -1,30 +1,31 @@
 //! App-global connection to the idle worker. No display/viewport ownership.
 use super::App;
 use crate::idle_prepare::{
-    decision::{AppReason, Policy},
+    decision::{AppReason, Kind, Policy},
     inventory::InventoryChanges,
     observations::SystemConditions,
     owner::{IdleHold, IdlePrepareOwner, Status},
-    thumbnails::{Progress, SettingsSnapshot, SharedSettings, ThumbnailWork},
+    review::{PrepareWork, Progress, ProgressReader},
+    thumbnails::{SettingsSnapshot, SharedSettings},
 };
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+
+fn thumbnail_targets(has_target: bool) -> &'static [Kind] {
+    if has_target { &[Kind::Thumbnail] } else { &[] }
+}
 
 pub(crate) struct IdlePrepareApp {
     pub(crate) owner: IdlePrepareOwner,
     settings: Option<SharedSettings>,
     inventory: Option<InventoryChanges>,
-    progress: Option<Arc<Mutex<Progress>>>,
+    progress: Option<ProgressReader>,
     resolved_books_root: Option<PathBuf>,
     pub(crate) remote_hold: Option<IdleHold>,
 }
 impl Default for IdlePrepareApp {
     fn default() -> Self {
         Self {
-            owner: IdlePrepareOwner::new(Policy::default(), false),
+            owner: IdlePrepareOwner::new(Policy::default(), &[]),
             settings: None,
             inventory: None,
             progress: None,
@@ -49,7 +50,7 @@ impl IdlePrepareApp {
         self.owner.status()
     }
     pub(crate) fn progress(&self) -> Option<Progress> {
-        let mut progress = self.progress.as_ref()?.lock().unwrap().clone();
+        let mut progress = self.progress.as_ref()?.snapshot(Kind::Thumbnail)?;
         if self
             .settings
             .as_ref()
@@ -125,12 +126,12 @@ impl App {
         if *old == snapshot {
             self.idle_prepare
                 .owner
-                .set_policy(policy, !snapshot.targets.is_empty());
+                .set_policy(policy, thumbnail_targets(!snapshot.targets.is_empty()));
         } else {
             let reset = old.targets != snapshot.targets;
             self.idle_prepare.owner.update_settings(
                 policy,
-                !snapshot.targets.is_empty(),
+                thumbnail_targets(!snapshot.targets.is_empty()),
                 reset,
                 || shared.replace(snapshot),
             );
@@ -164,7 +165,7 @@ impl App {
         let router = manager.idle_prepare_router();
         let inventory = router.inventory_changes();
         let list_router = router.clone();
-        let mut work = ThumbnailWork::new(
+        let mut work = PrepareWork::new(
             crate::data_dir::get(),
             crate::catalog::default_cache_dir(),
             settings.clone(),
@@ -180,7 +181,7 @@ impl App {
         self.idle_prepare.settings = Some(settings);
         self.idle_prepare
             .owner
-            .set_policy(self.idle_prepare_policy(), has_target);
+            .set_policy(self.idle_prepare_policy(), thumbnail_targets(has_target));
         self.sync_idle_prepare_reasons();
         inventory.set_waker(Some(self.idle_prepare.owner.inventory_waker()));
         self.idle_prepare.inventory = Some(inventory);
@@ -236,9 +237,11 @@ impl App {
             .settings
             .as_ref()
             .is_some_and(|s| !s.latest().targets.is_empty());
-        self.idle_prepare
-            .owner
-            .publish_app_conditions(policy, has_target, clocks);
+        self.idle_prepare.owner.publish_app_conditions(
+            policy,
+            thumbnail_targets(has_target),
+            clocks,
+        );
         if let Some(started) =
             started.filter(|started| started.elapsed() >= std::time::Duration::from_millis(1))
         {
@@ -252,7 +255,7 @@ pub(in crate::app) mod tests {
     use super::*;
     use crate::idle_prepare::{
         db::IdlePrepareDb,
-        decision::{Failure, Kind, Observation, Power},
+        decision::{Failure, Observation, Power},
         owner::{CreateOutcome, Search, Work},
     };
     use std::sync::mpsc;
@@ -345,7 +348,7 @@ pub(in crate::app) mod tests {
                 allow_battery: true,
                 ..Policy::default()
             },
-            true,
+            &[Kind::Thumbnail],
             Arc::new(FixedClock(Instant::now())),
         );
         assert!(app.idle_prepare.start_work(true, work, path));

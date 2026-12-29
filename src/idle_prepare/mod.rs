@@ -9,5 +9,6 @@ pub(crate) mod inventory;
 mod list;
 pub(crate) mod observations;
 pub(crate) mod owner;
+pub(crate) mod review;
 pub(crate) mod thumbnails;
 pub(crate) mod ui_query;

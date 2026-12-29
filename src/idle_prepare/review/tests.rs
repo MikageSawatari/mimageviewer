@@ -4,8 +4,15 @@ use crate::cover_auto_material::AutoMaterial;
 use crate::cover_identity::CoverIdentity;
 use crate::file_list_db::{FileListDb, ListFile, put_file};
 use crate::fts_index::IndexKind;
+use crate::idle_prepare::thumbnails::Stamps;
 use crate::idle_prepare::{db::SkipReason, decision::Power, inventory::Scope};
-use crate::settings::FavoriteEntry;
+use crate::metadata_ownership::root_key;
+use crate::path_key::ExistingPathCasingCache;
+use crate::settings::{FavoriteEntry, IdlePrepareRange, Settings};
+use crate::thumb_loader::CacheThumbnailError;
+use std::collections::{BTreeSet, HashMap};
+
+type ThumbCandidate = Candidate<crate::catalog::CatalogAdmission>;
 
 const NOW: i64 = 1_800_000_000;
 const KIND: Kind = Kind::Thumbnail;
@@ -39,14 +46,14 @@ fn make_work(
     favorites: Vec<FavoriteEntry>,
     inventory: InventoryChanges,
     request: RequestRecheck,
-) -> ThumbnailWork {
+) -> PrepareWork {
     let settings = Settings {
         favorites,
         ..Settings::default()
     };
     let snapshot = SettingsSnapshot::from_settings(&settings, &data.join("books"));
     let changes = inventory.clone();
-    ThumbnailWork::new(
+    PrepareWork::new(
         data.to_owned(),
         data.join("cache"),
         SharedSettings::new(snapshot),
@@ -67,7 +74,7 @@ struct Fixture {
     root: PathBuf,
     list: FileListDb,
     db: IdlePrepareDb,
-    work: ThumbnailWork,
+    work: PrepareWork,
     requests: Arc<Mutex<Vec<PathBuf>>>,
     dir: tempfile::TempDir,
 }
@@ -114,7 +121,7 @@ impl Fixture {
         } else {
             std::fs::write(&path, b"fictional broken raster").unwrap();
         }
-        let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+        let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
         let mut row = list_file(&path, mtime, stamp.body_size, true);
         row.body_mtime_ms = Some(stamp.body_mtime_ms);
         self.list.upsert_file(&row).unwrap();
@@ -124,10 +131,10 @@ impl Fixture {
     fn reset(&mut self) {
         self.work.reset_plan(&mut self.db).unwrap();
     }
-    fn step(&mut self) -> Search<Candidate> {
+    fn step(&mut self) -> Search<ThumbCandidate> {
         self.work.find_step(KIND, &mut self.db).unwrap()
     }
-    fn next(&mut self) -> Search<Candidate> {
+    fn next(&mut self) -> Search<ThumbCandidate> {
         for _ in 0..100 {
             let result = self.step();
             if !matches!(result, Search::More) {
@@ -136,13 +143,13 @@ impl Fixture {
         }
         panic!("review did not reach a candidate or exhaustion")
     }
-    fn candidate(&mut self) -> Candidate {
+    fn candidate(&mut self) -> ThumbCandidate {
         match self.next() {
             Search::Found(c) => c,
             other => panic!("expected candidate: {other:?}"),
         }
     }
-    fn create(&mut self, candidate: Candidate) -> Result<CreateOutcome, Failure> {
+    fn create(&mut self, candidate: ThumbCandidate) -> Result<CreateOutcome, Failure> {
         let result = self.work.create(KIND, candidate, &mut self.db)?;
         if let CreateOutcome::Unreadable(stamp) = &result {
             self.db.skip(KIND, stamp, SkipReason::UnreadableImage)?;
@@ -152,7 +159,7 @@ impl Fixture {
     fn notice(&self, path: &Path, scope: Scope) {
         let mut changes = Changes::default();
         changes.record(root_key(path), scope);
-        self.work.inventory.publish(changes);
+        self.work.context.inventory.publish(changes);
     }
     fn counts(&self) -> Option<Counts> {
         self.db.counts(Uuid::from_u128(1), KIND).unwrap()
@@ -208,21 +215,21 @@ fn counts_catalogs_without_source_io_and_only_publishes_complete_count() {
     f.put(&a.join("A.png"), NOW, 23, true);
     f.put(&a.join("b.png"), NOW, 24, true);
     f.put(&b.join("c.png"), NOW, 25, true);
-    let catalog = CatalogDb::open(&f.work.cache_dir, &a).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &a).unwrap();
     save_stamp(&catalog, "A.png", NOW, 23, b"fixture");
     save_stamp(&catalog, "b.png", NOW, 24, b"fixture");
     drop(catalog);
     assert!(!f.root.exists());
     f.reset();
-    while matches!(f.work.stage, Stage::Counting(_)) {
+    while matches!(f.work.review.stage, Stage::Counting(_)) {
         assert!(f.counts().is_none());
         assert!(matches!(f.step(), Search::More));
     }
-    assert_eq!(f.work.catalog_opens, 2);
-    assert_eq!(f.work.source_reads, 0);
+    assert_eq!(f.work.review.backend.catalog_opens, 2);
+    assert_eq!(f.work.source_reads(), 0);
     assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((3, 2)));
     assert_eq!(f.candidate().row.key, root_key(&b.join("c.png")));
-    assert_eq!(f.work.source_reads, 0);
+    assert_eq!(f.work.source_reads(), 0);
 }
 
 #[test]
@@ -239,17 +246,18 @@ fn incomplete_inventory_counts_are_not_published_and_ready_recounts() {
         ..Default::default()
     };
     f.work
+        .context
         .shared_settings
         .replace(SettingsSnapshot::from_settings(&settings, &f.root));
-    let inventory = f.work.inventory.clone();
+    let inventory = f.work.context.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state =
+    f.work.context.list_state =
         Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
     inventory.set_list_state(&root_key(&other), ListState::Ready);
     for root in [&f.root, &other] {
         f.put(&root.join("a.png"), NOW, 23, true);
-        let catalog = CatalogDb::open(&f.work.cache_dir, root).unwrap();
+        let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, root).unwrap();
         save_stamp(&catalog, "a.png", NOW, 23, b"fixture");
     }
     f.reset();
@@ -262,27 +270,41 @@ fn incomplete_inventory_counts_are_not_published_and_ready_recounts() {
     f.db.save_counts(two, KIND, old).unwrap();
     f.work.load_bookkeeping(&mut f.db).unwrap();
     assert_eq!(f.db.counts(one, KIND).unwrap(), None);
-    assert_eq!(f.work.progress.lock().unwrap().counts.get(&two), Some(&old));
+    assert_eq!(
+        f.work.review.progress.lock().unwrap().counts.get(&two),
+        Some(&old)
+    );
     assert!(matches!(f.next(), Search::Exhausted));
     assert!(f.counts().is_none());
-    assert!(!f.work.progress.lock().unwrap().counts.contains_key(&one));
+    assert!(
+        !f.work
+            .review
+            .progress
+            .lock()
+            .unwrap()
+            .counts
+            .contains_key(&one)
+    );
     assert_eq!(f.db.counts(two, KIND).unwrap().unwrap().target, 1);
     f.put(&f.root.join("b.png"), NOW, 24, true);
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(&catalog, "b.png", NOW, 24, b"fixture");
     drop(catalog);
     inventory.set_list_state(&root_key(&f.root), ListState::Ready);
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().unwrap().target, 2);
-    assert_eq!(f.work.progress.lock().unwrap().counts[&one].completed, 2);
+    assert_eq!(
+        f.work.review.progress.lock().unwrap().counts[&one].completed,
+        2
+    );
 }
 
 #[test]
 fn unclassified_inventory_and_ready_notification_preserve_saved_counts() {
     let mut f = Fixture::new();
-    let inventory = f.work.inventory.clone();
+    let inventory = f.work.context.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state =
+    f.work.context.list_state =
         Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     f.reset();
     let old = Counts {
@@ -298,7 +320,7 @@ fn unclassified_inventory_and_ready_notification_preserve_saved_counts() {
     assert!(matches!(f.step(), Search::More));
     assert_eq!(f.counts(), Some(old));
     assert_eq!(
-        f.work.progress.lock().unwrap().counts[&Uuid::from_u128(1)],
+        f.work.review.progress.lock().unwrap().counts[&Uuid::from_u128(1)],
         old
     );
 }
@@ -307,9 +329,9 @@ fn unclassified_inventory_and_ready_notification_preserve_saved_counts() {
 fn idle_build_creates_available_image_without_publishing_incomplete_count() {
     let mut f = Fixture::new();
     f.image("fiction.png", true);
-    let inventory = f.work.inventory.clone();
+    let inventory = f.work.context.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state =
+    f.work.context.list_state =
         Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
     f.reset();
@@ -320,7 +342,7 @@ fn idle_build_creates_available_image_without_publishing_incomplete_count() {
     ));
     assert!(matches!(f.next(), Search::Exhausted));
     assert!(f.counts().is_none());
-    assert!(f.work.progress.lock().unwrap().counts.is_empty());
+    assert!(f.work.review.progress.lock().unwrap().counts.is_empty());
     inventory.set_list_state(&root_key(&f.root), ListState::Ready);
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(
@@ -332,10 +354,10 @@ fn idle_build_creates_available_image_without_publishing_incomplete_count() {
 #[test]
 fn idle_ready_during_count_publication_leaves_full_review_pending() {
     let mut f = Fixture::new();
-    let inventory = f.work.inventory.clone();
+    let inventory = f.work.context.inventory.clone();
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
     f.put(&f.root.join("old.png"), NOW, 23, true);
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(&catalog, "old.png", NOW, 23, b"fixture");
     drop(catalog);
     f.reset();
@@ -343,14 +365,16 @@ fn idle_ready_during_count_publication_leaves_full_review_pending() {
     // commits the additional row.
     assert!(matches!(f.step(), Search::More));
     assert!(matches!(f.step(), Search::More));
-    assert!(matches!(&f.work.stage, Stage::Counting(plan) if plan.end && plan.pending.is_empty()));
+    assert!(
+        matches!(&f.work.review.stage, Stage::Counting(plan) if plan.end && plan.pending.is_empty())
+    );
     f.put(&f.root.join("new.png"), NOW, 24, true);
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(&catalog, "new.png", NOW, 24, b"fixture");
     drop(catalog);
     let state = inventory.clone();
     let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    f.work.list_state = Arc::new(move |path| {
+    f.work.context.list_state = Arc::new(move |path| {
         if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
             // The writer finishes after merge_increases, before the count's
             // publication decision. Ready and Full must be seen together.
@@ -360,19 +384,19 @@ fn idle_ready_during_count_publication_leaves_full_review_pending() {
     });
     assert!(matches!(f.step(), Search::Exhausted));
     assert!(f.counts().is_none());
-    assert!(f.work.progress.lock().unwrap().counts.is_empty());
+    assert!(f.work.review.progress.lock().unwrap().counts.is_empty());
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 2)));
-    let progress = f.work.progress.lock().unwrap();
+    let progress = f.work.review.progress.lock().unwrap();
     assert_eq!(progress.counts[&Uuid::from_u128(1)].target, 2);
 }
 
 #[test]
 fn idle_ready_during_build_publication_leaves_full_review_pending() {
     let mut f = Fixture::new();
-    let inventory = f.work.inventory.clone();
+    let inventory = f.work.context.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state =
+    f.work.context.list_state =
         Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
     f.image("old.png", true);
@@ -382,16 +406,18 @@ fn idle_ready_during_build_publication_leaves_full_review_pending() {
         f.create(candidate).unwrap(),
         CreateOutcome::Created
     ));
-    assert!(matches!(&f.work.stage, Stage::Building(plan) if plan.end && plan.page.is_empty()));
+    assert!(
+        matches!(&f.work.review.stage, Stage::Building(plan) if plan.end && plan.page.is_empty())
+    );
     assert!(f.counts().is_none());
     let added = f.image("new.png", true);
-    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&added).unwrap();
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let (stamp, mtime) = Thumbnails::metadata_stamp(&added).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(&catalog, "new.png", mtime, stamp.body_size, b"fixture");
     drop(catalog);
     let state = inventory.clone();
     let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    f.work.list_state = Arc::new(move |path| {
+    f.work.context.list_state = Arc::new(move |path| {
         if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
             state.set_list_state(&root_key(path), ListState::Ready);
         }
@@ -399,11 +425,11 @@ fn idle_ready_during_build_publication_leaves_full_review_pending() {
     });
     assert!(matches!(f.step(), Search::More));
     assert!(f.counts().is_none());
-    assert!(f.work.progress.lock().unwrap().counts.is_empty());
+    assert!(f.work.review.progress.lock().unwrap().counts.is_empty());
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 2)));
     assert_eq!(
-        f.work.progress.lock().unwrap().counts[&Uuid::from_u128(1)].target,
+        f.work.review.progress.lock().unwrap().counts[&Uuid::from_u128(1)].target,
         2
     );
 }
@@ -411,9 +437,9 @@ fn idle_ready_during_build_publication_leaves_full_review_pending() {
 #[test]
 fn pending_full_preserves_counts_in_record_completed_and_save_progress() {
     let mut f = Fixture::new();
-    let inventory = f.work.inventory.clone();
+    let inventory = f.work.context.inventory.clone();
     let state = inventory.clone();
-    f.work.list_state =
+    f.work.context.list_state =
         Arc::new(move |path| state.list_state_and_full(Some(&root_key(path)), std::iter::empty()));
     f.reset();
     let id = Uuid::from_u128(1);
@@ -423,17 +449,28 @@ fn pending_full_preserves_counts_in_record_completed_and_save_progress() {
         counted_at_ms: 0,
     };
     f.db.save_counts(id, KIND, previous).unwrap();
-    f.work.progress.lock().unwrap().counts.insert(id, previous);
-    inventory.set_list_state(&root_key(&f.root), ListState::Ready);
     f.work
-        .record_completed(id, Source::Review, true, Duration::from_millis(10));
-    assert_eq!(f.work.progress.lock().unwrap().counts[&id], previous);
-    assert!(f.work.progress.lock().unwrap().mean_ms.is_some());
+        .review
+        .progress
+        .lock()
+        .unwrap()
+        .counts
+        .insert(id, previous);
+    inventory.set_list_state(&root_key(&f.root), ListState::Ready);
+    f.work.review.record_completed(
+        &f.work.context,
+        id,
+        Source::Review,
+        true,
+        Duration::from_millis(10),
+    );
+    assert_eq!(f.work.review.progress.lock().unwrap().counts[&id], previous);
+    assert!(f.work.review.progress.lock().unwrap().mean_ms.is_some());
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
-    f.work.counts_dirty = true;
-    f.work.save_progress(&f.db).unwrap();
+    f.work.review.counts_dirty = true;
+    f.work.review.save_progress(&f.work.context, &f.db).unwrap();
     assert_eq!(f.counts(), Some(previous));
-    assert_eq!(f.work.progress.lock().unwrap().counts[&id], previous);
+    assert_eq!(f.work.review.progress.lock().unwrap().counts[&id], previous);
 }
 
 #[test]
@@ -449,6 +486,7 @@ fn newest_pages_ranges_nested_and_duplicate_roots() {
         ..Settings::default()
     };
     f.work
+        .context
         .shared_settings
         .replace(SettingsSnapshot::from_settings(&settings, &f.root));
     for i in 0..513 {
@@ -460,9 +498,16 @@ fn newest_pages_ranges_nested_and_duplicate_roots() {
     let mut video = list_file(&f.root.join("video.mp4"), NOW, 1, true);
     video.kind = IndexKind::Video;
     f.list.upsert_file(&video).unwrap();
-    let first = f.work.reader.newest_page(None, i64::MIN).unwrap().unwrap();
+    let first = f
+        .work
+        .context
+        .reader
+        .newest_page(None, i64::MIN)
+        .unwrap()
+        .unwrap();
     let second = f
         .work
+        .context
         .reader
         .newest_page(Some(first.last().unwrap().newest_cursor()), i64::MIN)
         .unwrap()
@@ -481,18 +526,20 @@ fn newest_pages_ranges_nested_and_duplicate_roots() {
     assert_eq!(c.favorite, Uuid::from_u128(5));
     let accept = f
         .work
+        .context
         .reader
         .by_key(&root_key(&nested.join("accept.png")))
         .unwrap()
         .unwrap();
-    assert_eq!(f.work.target_id(&accept), Some(Uuid::from_u128(3)));
+    assert_eq!(f.work.review.target_id(&accept), Some(Uuid::from_u128(3)));
     let old = f
         .work
+        .context
         .reader
         .by_key(&root_key(&nested.join("old.png")))
         .unwrap()
         .unwrap();
-    assert_eq!(f.work.target_id(&old), None);
+    assert_eq!(f.work.review.target_id(&old), None);
     assert_eq!(
         f.db.counts(Uuid::from_u128(3), KIND)
             .unwrap()
@@ -523,15 +570,17 @@ fn finite_ranges_stop_at_oldest_and_changed_scope_invalidates_counts() {
         ..Settings::default()
     };
     f.work
+        .context
         .shared_settings
         .replace(SettingsSnapshot::from_settings(&settings, &f.root));
     f.reset();
     assert!(f.counts().is_none());
-    assert!(f.work.progress.lock().unwrap().counts.is_empty());
+    assert!(f.work.review.progress.lock().unwrap().counts.is_empty());
     assert!(
         f.work
+            .context
             .reader
-            .newest_page(None, f.work.review_cutoff())
+            .newest_page(None, f.work.review.review_cutoff())
             .unwrap()
             .unwrap()
             .is_empty()
@@ -548,19 +597,20 @@ fn review_range_starts_when_counting_first_begins_after_condition_wait() {
         ..Default::default()
     };
     f.work
+        .context
         .shared_settings
         .replace(SettingsSnapshot::from_settings(&settings, &f.root));
     f.put(&f.root.join("old.png"), NOW - 6 * 86400, 23, true);
     f.put(&f.root.join("recent.png"), NOW - 86400, 24, true);
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(&catalog, "recent.png", NOW - 86400, 24, b"fixture");
     drop(catalog);
     f.reset();
-    f.work.conditions = Box::new(FakeConditions(NOW + 2 * 86400));
+    f.work.context.conditions = Box::new(FakeConditions(NOW + 2 * 86400));
     assert!(matches!(f.step(), Search::More));
-    assert_eq!(f.work.review_at, (NOW + 2 * 86400) * 1000);
+    assert_eq!(f.work.review.review_at, (NOW + 2 * 86400) * 1000);
     // Further elapsed time within the same count must not move the cutoff.
-    f.work.conditions = Box::new(FakeConditions(NOW + 9 * 86400));
+    f.work.context.conditions = Box::new(FakeConditions(NOW + 9 * 86400));
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((1, 1)));
 }
@@ -570,7 +620,13 @@ fn signatures_exact_spelling_only_unknown_spelling_folds_and_legacy_catalog() {
     let f = Fixture::new();
     let path = f.root.join("a.png");
     f.put(&path, NOW, 41, true);
-    let mut row = f.work.reader.by_key(&root_key(&path)).unwrap().unwrap();
+    let mut row = f
+        .work
+        .context
+        .reader
+        .by_key(&root_key(&path))
+        .unwrap()
+        .unwrap();
     let stamps = Stamps::new(HashMap::from([("A.png".into(), (NOW, 41))]), true);
     assert!(!stamps.matches(&row));
     row.real_name = Some("A.png".into());
@@ -585,12 +641,12 @@ fn signatures_exact_spelling_only_unknown_spelling_folds_and_legacy_catalog() {
     assert!(stamps.matches(&row));
     row.sig_size += 1;
     assert!(!stamps.matches(&row));
-    let path = db_path_for(&f.work.cache_dir, &f.root);
+    let path = db_path_for(&f.work.review.backend.cache_dir, &f.root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let legacy = rusqlite::Connection::open(&path).unwrap();
     legacy.execute_batch("CREATE TABLE thumbnails(filename TEXT PRIMARY KEY,mtime INTEGER,file_size INTEGER,width INTEGER,height INTEGER,thumb_data BLOB); INSERT INTO thumbnails VALUES('A.png',1800000000,41,1,1,X'01');").unwrap();
     drop(legacy);
-    let db = CatalogDb::open_existing_read_only(&f.work.cache_dir, &f.root)
+    let db = CatalogDb::open_existing_read_only(&f.work.review.backend.cache_dir, &f.root)
         .unwrap()
         .unwrap();
     assert_eq!(db.thumbnail_stamp("A.png").unwrap(), Some((NOW, 41)));
@@ -608,15 +664,15 @@ fn creates_ordinary_catalog_entry_and_counts_then_sleeps() {
     assert!(matches!(f.create(c).unwrap(), CreateOutcome::Created));
     assert_eq!(f.counts().unwrap().completed, 0);
     assert_eq!(
-        f.work.progress.lock().unwrap().counts[&Uuid::from_u128(1)].completed,
+        f.work.review.progress.lock().unwrap().counts[&Uuid::from_u128(1)].completed,
         1
     );
-    assert!(f.work.progress.lock().unwrap().mean_ms.is_some());
-    let catalog = CatalogDb::open_existing_read_only(&f.work.cache_dir, &f.root)
+    assert!(f.work.review.progress.lock().unwrap().mean_ms.is_some());
+    let catalog = CatalogDb::open_existing_read_only(&f.work.review.backend.cache_dir, &f.root)
         .unwrap()
         .unwrap();
     let entry = catalog.load_one("FiCtIoN.png").unwrap().unwrap();
-    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+    let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
     assert_eq!((entry.mtime, entry.file_size), (mtime, stamp.body_size));
     assert!(image::load_from_memory(&entry.jpeg_data).is_ok());
     drop(catalog);
@@ -625,7 +681,7 @@ fn creates_ordinary_catalog_entry_and_counts_then_sleeps() {
     f.notice(&path, Scope::Folder);
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().unwrap().completed, 1);
-    assert_eq!(f.work.recent.len(), 1);
+    assert_eq!(f.work.review.recent.len(), 1);
     f.assert_marker_empty();
 }
 
@@ -635,8 +691,8 @@ fn hold_discards_checks_and_last_signature_check_avoids_manual_duplicate() {
     let path = f.image("manual.png", true);
     f.reset();
     let c = f.candidate();
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
-    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
     crate::thumb_loader::build_and_save_one(
         &path,
         &catalog,
@@ -644,7 +700,7 @@ fn hold_discards_checks_and_last_signature_check_avoids_manual_duplicate() {
         stamp.body_size,
         128,
         80,
-        &f.work.raw,
+        &f.work.review.backend.raw,
         None,
     )
     .unwrap();
@@ -652,9 +708,12 @@ fn hold_discards_checks_and_last_signature_check_avoids_manual_duplicate() {
     f.work.discard_checks();
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().unwrap().completed, 1);
-    assert!(f.work.recent.is_empty());
+    assert!(f.work.review.recent.is_empty());
     assert!(matches!(
-        f.work.create_one(&c, &mut f.db).unwrap(),
+        f.work
+            .review
+            .create_one(&f.work.context, &c, &mut f.db)
+            .unwrap(),
         CreateOutcome::AlreadyExists
     ));
 }
@@ -667,9 +726,10 @@ fn unreadable_and_decoder_panic_are_skipped_without_leaving_marker() {
         f.reset();
         let c = f.candidate();
         if panic_in_decode {
-            f.work.decode_hook = Some(Box::new(|_| panic!("fictional decoder failure")));
+            f.work.review.backend.decode_hook =
+                Some(Box::new(|_| panic!("fictional decoder failure")));
         }
-        let (stamp, _) = ThumbnailWork::metadata_stamp(&path).unwrap();
+        let (stamp, _) = Thumbnails::metadata_stamp(&path).unwrap();
         assert!(matches!(f.create(c).unwrap(),CreateOutcome::Unreadable(s) if s==stamp));
         assert!(f.db.is_skipped(KIND, &stamp).unwrap());
         f.assert_marker_empty();
@@ -682,10 +742,10 @@ fn unreadable_and_decoder_panic_are_skipped_without_leaving_marker() {
 fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
     let mut f = Fixture::new();
     let path = f.image("Migrated.png", true);
-    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&path).unwrap();
+    let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
     // Simulate migration from an item-index signature with a newer sidecar.
     f.put(&path, mtime + 10, stamp.body_size + 5, false);
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(
         &catalog,
         "Migrated.png",
@@ -694,10 +754,10 @@ fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
         b"fictional cached image",
     );
     drop(catalog);
-    let inbox = f.work.inventory.clone();
+    let inbox = f.work.context.inventory.clone();
     let pending = Arc::new(Mutex::new(None));
     let request = pending.clone();
-    f.work.request_recheck = Arc::new(move |path| {
+    f.work.review.backend.request_recheck = Arc::new(move |path| {
         if let Some(token) = inbox.begin_recheck(path) {
             *request.lock().unwrap() = Some(token);
             true
@@ -708,7 +768,7 @@ fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
     f.reset();
     let c = f.candidate();
     assert!(matches!(f.create(c).unwrap(), CreateOutcome::AlreadyExists));
-    assert!(f.work.recent.is_empty());
+    assert!(f.work.review.recent.is_empty());
     let mut corrected = list_file(&path, mtime + 10, stamp.body_size + 5, true);
     corrected.body_mtime_ms = Some(stamp.body_mtime_ms);
     corrected.body_size = Some(stamp.body_size);
@@ -721,8 +781,8 @@ fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
         .finish(crate::idle_prepare::inventory::RecheckOutcome::Checked);
     f.notice(&path, Scope::File);
     assert!(matches!(f.next(), Search::Exhausted));
-    assert!(f.work.recent.is_empty());
-    assert!(f.work.inventory.begin_recheck(path).is_some());
+    assert!(f.work.review.recent.is_empty());
+    assert!(f.work.context.inventory.begin_recheck(path).is_some());
     assert_eq!(f.counts().unwrap().completed, 1);
 }
 
@@ -732,8 +792,8 @@ fn decode_change_does_not_skip_and_save_failure_stops_but_clear_cancels() {
     let path = f.image("changing.png", true);
     f.reset();
     let c = f.candidate();
-    let (stamp, _) = ThumbnailWork::metadata_stamp(&path).unwrap();
-    f.work.decode_hook = Some(Box::new(|path| {
+    let (stamp, _) = Thumbnails::metadata_stamp(&path).unwrap();
+    f.work.review.backend.decode_hook = Some(Box::new(|path| {
         std::fs::write(path, b"changed during fictional decode").unwrap();
         panic!("decoder interrupted")
     }));
@@ -746,8 +806,8 @@ fn decode_change_does_not_skip_and_save_failure_stops_but_clear_cancels() {
         f.image("save.png", true);
         f.reset();
         let c = f.candidate();
-        let cache = f.work.cache_dir.clone();
-        f.work.save_hook = Some(Box::new(move |_, _| {
+        let cache = f.work.review.backend.cache_dir.clone();
+        f.work.review.backend.save_hook = Some(Box::new(move |_, _| {
             if clear {
                 crate::catalog::delete_all_cache(&cache);
             }
@@ -757,7 +817,7 @@ fn decode_change_does_not_skip_and_save_failure_stops_but_clear_cancels() {
         if clear {
             assert!(matches!(result, Ok(CreateOutcome::Cancelled)));
         } else {
-            assert!(matches!(result, Err(Failure::Database(_))));
+            assert!(matches!(result, Err(Failure::Work(_))));
         }
         f.assert_marker_empty();
     }
@@ -785,9 +845,9 @@ fn changed_missing_and_disconnected_source_request_recheck_and_advance() {
     assert!(matches!(f.create(c).unwrap(), CreateOutcome::Cancelled));
     assert!(matches!(f.next(), Search::MissingDrive(_)));
     std::fs::create_dir(&f.root).unwrap();
-    f.work.now += super::super::decision::CONDITION_INTERVAL;
+    f.work.context.now += super::super::decision::CONDITION_INTERVAL;
     assert!(matches!(f.step(), Search::More));
-    assert!(matches!(f.work.stage, Stage::Counting(_)));
+    assert!(matches!(f.work.review.stage, Stage::Counting(_)));
 }
 
 #[test]
@@ -810,7 +870,7 @@ fn missing_or_unpublished_inventory_waits_without_writing_counts() {
     assert!(db.counts(Uuid::from_u128(1), KIND).unwrap().is_none());
     let unpublished = rusqlite::Connection::open(dir.path().join("file_list.db")).unwrap();
     drop(unpublished);
-    work.inventory.full_review();
+    work.context.inventory.full_review();
     assert!(matches!(
         work.find_step(KIND, &mut db).unwrap(),
         Search::Exhausted
@@ -819,7 +879,7 @@ fn missing_or_unpublished_inventory_waits_without_writing_counts() {
     let list = FileListDb::open_at(&dir.path().join("file_list.db")).unwrap();
     list.upsert_file(&list_file(&root.join("new.png"), NOW, 1, true))
         .unwrap();
-    work.inventory.full_review();
+    work.context.inventory.full_review();
     assert!(matches!(
         work.find_step(KIND, &mut db).unwrap(),
         Search::More
@@ -843,9 +903,9 @@ fn incremental_precedes_review_and_overflow_restarts() {
     for i in 0..5001 {
         changes.record(format!("q:/fiction/{i}.png"), Scope::File);
     }
-    f.work.inventory.publish(changes);
+    f.work.context.inventory.publish(changes);
     assert!(matches!(f.step(), Search::More));
-    assert!(matches!(f.work.stage, Stage::Counting(_)));
+    assert!(matches!(f.work.review.stage, Stage::Counting(_)));
 }
 
 #[test]
@@ -871,7 +931,7 @@ fn incremental_creation_does_not_increment_previous_review_counts() {
     ));
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts(), Some(before));
-    let progress = f.work.progress.lock().unwrap();
+    let progress = f.work.review.progress.lock().unwrap();
     assert_eq!(progress.counts[&Uuid::from_u128(1)], before);
     assert!(progress.mean_ms.is_some());
 }
@@ -883,8 +943,8 @@ fn renamed_image_uses_current_catalog_spelling_and_requests_one_recheck() {
     let before = f.image("MixedPhoto.png", true);
     let after = f.root.join("MIXEDPHOTO.png");
     std::fs::rename(&before, &after).unwrap();
-    let (stamp, mtime) = ThumbnailWork::metadata_stamp(&after).unwrap();
-    let catalog = CatalogDb::open(&f.work.cache_dir, &f.root).unwrap();
+    let (stamp, mtime) = Thumbnails::metadata_stamp(&after).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(
         &catalog,
         "MIXEDPHOTO.png",
@@ -896,10 +956,10 @@ fn renamed_image_uses_current_catalog_spelling_and_requests_one_recheck() {
     f.reset();
     let candidate = f.candidate();
     assert_eq!(candidate.row.real_name.as_deref(), Some("MixedPhoto.png"));
-    f.work.decode_hook = Some(Box::new(|_| {
+    f.work.review.backend.decode_hook = Some(Box::new(|_| {
         panic!("already cached under current spelling")
     }));
-    f.work.save_hook = Some(Box::new(|_, _| {
+    f.work.review.backend.save_hook = Some(Box::new(|_, _| {
         panic!("must not overwrite current spelling")
     }));
     assert!(matches!(
@@ -910,7 +970,7 @@ fn renamed_image_uses_current_catalog_spelling_and_requests_one_recheck() {
         f.requests.lock().unwrap().as_slice(),
         &[ExistingPathCasingCache::default().restore(&after).unwrap()]
     );
-    assert!(f.work.recent.is_empty());
+    assert!(f.work.review.recent.is_empty());
     f.assert_marker_empty();
 }
 
@@ -961,7 +1021,7 @@ fn inventory_real_folder_and_filename_are_used_for_metadata() {
     let expected = ExistingPathCasingCache::default()
         .restore(&path)
         .unwrap_or(path);
-    f.work.metadata_hook = Some(Box::new(move |observed| {
+    f.work.review.backend.metadata_hook = Some(Box::new(move |observed| {
         assert_eq!(observed, expected.as_path())
     }));
     assert!(matches!(
@@ -980,18 +1040,18 @@ fn unreadable_catalog_is_local_to_its_folder_at_each_review_stage() {
             assert!(matches!(f.next(), Search::Exhausted));
         }
         let good = f.image("good.png", true);
-        let (good_stamp, _) = ThumbnailWork::metadata_stamp(&good).unwrap();
+        let (good_stamp, _) = Thumbnails::metadata_stamp(&good).unwrap();
         let mut good_row = list_file(&good, NOW - 1, good_stamp.body_size, true);
         good_row.body_mtime_ms = Some(good_stamp.body_mtime_ms);
         f.list.upsert_file(&good_row).unwrap();
         let folder = f.root.join("fictional-bad-folder");
         std::fs::create_dir_all(&folder).unwrap();
         let bad = f.image("fictional-bad-folder/bad.png", true);
-        let (stamp, _) = ThumbnailWork::metadata_stamp(&bad).unwrap();
+        let (stamp, _) = Thumbnails::metadata_stamp(&bad).unwrap();
         let mut row = list_file(&bad, NOW, stamp.body_size, true);
         row.body_mtime_ms = Some(stamp.body_mtime_ms);
         f.list.upsert_file(&row).unwrap();
-        let corrupt = db_path_for(&f.work.cache_dir, &folder);
+        let corrupt = db_path_for(&f.work.review.backend.cache_dir, &folder);
         let damage = || {
             std::fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
             std::fs::write(&corrupt, b"fictional invalid SQLite catalog").unwrap();
@@ -1003,7 +1063,7 @@ fn unreadable_catalog_is_local_to_its_folder_at_each_review_stage() {
             }
             "build" => {
                 f.reset();
-                while matches!(f.work.stage, Stage::Counting(_)) {
+                while matches!(f.work.review.stage, Stage::Counting(_)) {
                     assert!(matches!(f.step(), Search::More));
                 }
                 damage();
@@ -1026,13 +1086,13 @@ fn unreadable_catalog_is_local_to_its_folder_at_each_review_stage() {
         assert_eq!(c.row.key, root_key(&good), "{mode}");
         assert!(matches!(f.create(c).unwrap(), CreateOutcome::Created));
         assert!(matches!(f.next(), Search::Exhausted), "{mode}");
-        assert_eq!(f.work.bad_catalogs.len(), 1);
-        assert!(f.work.bad_catalogs_reported);
+        assert_eq!(f.work.review.backend.bad_catalogs.len(), 1);
+        assert!(f.work.review.backend.bad_catalogs_reported);
         assert_eq!(
             std::fs::read(&corrupt).unwrap(),
             b"fictional invalid SQLite catalog"
         );
-        assert_eq!(f.work.recent.len(), 1);
+        assert_eq!(f.work.review.recent.len(), 1);
         if mode != "incremental" {
             assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 1)));
         }
@@ -1051,7 +1111,7 @@ fn corrupt_catalog_save_error_skips_folder_but_other_save_errors_still_stop() {
         f.image("fictional-save.png", true);
         f.reset();
         let c = f.candidate();
-        f.work.save_hook = Some(Box::new(move |_, _| {
+        f.work.review.backend.save_hook = Some(Box::new(move |_, _| {
             Err(CacheThumbnailError::Save(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(code),
                 None,
@@ -1059,7 +1119,7 @@ fn corrupt_catalog_save_error_skips_folder_but_other_save_errors_still_stop() {
         }));
         let result = f.create(c);
         if code == rusqlite::ffi::SQLITE_IOERR {
-            assert!(matches!(result, Err(Failure::Database(_))));
+            assert!(matches!(result, Err(Failure::Work(_))));
         } else {
             assert!(matches!(result, Ok(CreateOutcome::Cancelled)));
             assert!(matches!(f.next(), Search::Exhausted));
@@ -1240,7 +1300,7 @@ fn idle_prepare_count_benchmark() {
     work.reset_plan(&mut db).unwrap();
     let started = Instant::now();
     let mut units = Vec::new();
-    while matches!(work.stage, Stage::Counting(_)) {
+    while matches!(work.review.stage, Stage::Counting(_)) {
         let unit = Instant::now();
         let result = work.find_step(KIND, &mut db).unwrap();
         assert!(matches!(result, Search::More | Search::Exhausted));
@@ -1254,9 +1314,9 @@ fn idle_prepare_count_benchmark() {
     } else {
         units[middle]
     };
-    assert!(matches!(work.stage, Stage::Done));
-    assert_eq!(work.catalog_opens, folders);
-    assert_eq!(work.source_reads, 0);
+    assert!(matches!(work.review.stage, Stage::Done));
+    assert_eq!(work.review.backend.catalog_opens, folders);
+    assert_eq!(work.source_reads(), 0);
     let count = db.counts(Uuid::from_u128(1), KIND).unwrap().unwrap();
     assert_eq!(count.completed, count.target);
     assert_eq!(
@@ -1265,7 +1325,7 @@ fn idle_prepare_count_benchmark() {
     );
     println!(
         "count={elapsed:?}, catalog_opens={}, units={}, median={:?}, max={:?}",
-        work.catalog_opens,
+        work.review.backend.catalog_opens,
         units.len(),
         median,
         units.last().unwrap()
@@ -1279,14 +1339,14 @@ fn deletion_admission_wins_over_decode_panic_and_corrupt_save() {
         let path = f.image("fictional.png", true);
         f.reset();
         let candidate = f.candidate();
-        let cache = f.work.cache_dir.clone();
+        let cache = f.work.review.backend.cache_dir.clone();
         if decode_panic {
-            f.work.decode_hook = Some(Box::new(move |_| {
+            f.work.review.backend.decode_hook = Some(Box::new(move |_| {
                 crate::catalog::delete_all_cache(&cache);
                 panic!("fictional decode panic during clear");
             }));
         } else {
-            f.work.save_hook = Some(Box::new(move |_, _| {
+            f.work.review.backend.save_hook = Some(Box::new(move |_, _| {
                 crate::catalog::delete_all_cache(&cache);
                 Err(CacheThumbnailError::Save(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
@@ -1294,10 +1354,10 @@ fn deletion_admission_wins_over_decode_panic_and_corrupt_save() {
                 )))
             }));
         }
-        let (stamp, _) = ThumbnailWork::metadata_stamp(&path).unwrap();
+        let (stamp, _) = Thumbnails::metadata_stamp(&path).unwrap();
         assert!(matches!(f.create(candidate), Ok(CreateOutcome::Cancelled)));
         assert!(!f.db.is_skipped(KIND, &stamp).unwrap());
-        assert!(f.work.bad_catalogs.is_empty());
+        assert!(f.work.review.backend.bad_catalogs.is_empty());
         f.assert_marker_empty();
     }
 }
@@ -1308,7 +1368,142 @@ fn candidate_captured_before_completed_delete_cannot_adopt_new_epoch() {
     f.image("fictional.png", true);
     f.reset();
     let candidate = f.candidate();
-    crate::catalog::delete_all_cache(&f.work.cache_dir);
+    crate::catalog::delete_all_cache(&f.work.review.backend.cache_dir);
     assert!(matches!(f.create(candidate), Ok(CreateOutcome::Cancelled)));
     f.assert_marker_empty();
+}
+
+struct SecondBackend;
+impl Backend for SecondBackend {
+    type Admission = ();
+    type Folder = ();
+    fn targets<'a>(&self, settings: &'a SettingsSnapshot) -> &'a [Target] {
+        &settings.targets
+    }
+    fn admission(&self) {}
+    fn reset_review(&mut self) {}
+    fn finish_review(&mut self) {}
+    fn folder_failed(&self, _: &Path) -> bool {
+        false
+    }
+    fn open_folder(&mut self, _: &Row, _: bool) -> Result<Read<()>, Failure> {
+        Ok(Read::Ready(()))
+    }
+    fn row_complete(&mut self, _: &mut (), _: &Row) -> Result<Read<bool>, Failure> {
+        Ok(Read::Ready(true))
+    }
+    fn check_rows(&mut self, rows: &[Row]) -> Result<Read<Vec<bool>>, Failure> {
+        Ok(Read::Ready(vec![true; rows.len()]))
+    }
+    fn create(
+        &mut self,
+        _: &Candidate<()>,
+        _: Option<&Target>,
+        _: &SharedSettings,
+        _: &mut IdlePrepareDb,
+    ) -> Result<Creation, Failure> {
+        Ok(Creation::Outcome(CreateOutcome::Created))
+    }
+}
+
+#[test]
+fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
+    let mut f = Fixture::new();
+    let path = f.image("fictional.png", true);
+    f.reset();
+    let context = &mut f.work.context;
+    let first = &mut f.work.review;
+    let mut second = Review::new(
+        Kind::Second,
+        SecondBackend,
+        context.shared_settings.latest(),
+    );
+    second
+        .reset(context, context.shared_settings.latest(), &f.db)
+        .unwrap();
+
+    let key = root_key(&path);
+    let mut changes = Changes::default();
+    changes.record(key.clone(), Scope::File);
+    context.inventory.publish(changes);
+    distribute(
+        &context.inventory,
+        [&mut first.pending, &mut second.pending],
+    );
+    first.apply_changes(context, &f.db).unwrap();
+    assert!(matches!(
+        first.incremental_step(context, &f.db).unwrap(),
+        Some(Search::More)
+    ));
+    assert_eq!(first.incremental.as_ref().unwrap().row.key, key);
+    assert!(context.inventory.take().0.is_empty());
+    second.apply_changes(context, &f.db).unwrap();
+    assert!(matches!(
+        second.incremental_step(context, &f.db).unwrap(),
+        Some(Search::More)
+    ));
+    assert_eq!(second.incremental.as_ref().unwrap().row.key, key);
+
+    let id = Uuid::from_u128(1);
+    let old = Counts {
+        target: 99,
+        completed: 98,
+        counted_at_ms: 0,
+    };
+    f.db.save_counts(id, Kind::Second, old).unwrap();
+    second.progress.lock().unwrap().counts.insert(id, old);
+    context.inventory.full_review();
+    distribute(
+        &context.inventory,
+        [&mut first.pending, &mut second.pending],
+    );
+    first.apply_changes(context, &f.db).unwrap();
+    assert!(context.inventory.take().0.is_empty());
+    assert!(matches!(second.pending, Changes::Full));
+    let partial = Counts {
+        target: 3,
+        completed: 2,
+        counted_at_ms: 1,
+    };
+    for state in [ListState::Ready, ListState::Building] {
+        context.list_state = Arc::new(move |_| (state, false));
+        second.publish_counts(context, &f.db, id, partial).unwrap();
+        second.record_completed(context, id, Source::Review, true, Duration::from_millis(1));
+        second.counts_dirty = true;
+        second.save_progress(context, &f.db).unwrap();
+        assert_eq!(f.db.counts(id, Kind::Second).unwrap(), Some(old));
+        assert_eq!(second.progress.lock().unwrap().counts[&id], old);
+    }
+    context.list_state = Arc::new(|_| (ListState::Ready, false));
+    let mut exhausted = false;
+    for _ in 0..10 {
+        if matches!(
+            second.find_step(context, &mut f.db).unwrap(),
+            Search::Exhausted
+        ) {
+            exhausted = true;
+            break;
+        }
+    }
+    assert!(exhausted);
+    let new = f.db.counts(id, Kind::Second).unwrap().unwrap();
+    assert_eq!((new.target, new.completed), (1, 1));
+    assert_eq!(second.progress.lock().unwrap().counts[&id], new);
+}
+
+#[test]
+fn inventory_delivery_overflows_only_the_kind_that_has_not_consumed_paths() {
+    let inventory = InventoryChanges::default();
+    let mut first = Changes::default();
+    let mut second = Changes::default();
+    for batch in 0..2 {
+        let mut changes = Changes::default();
+        for i in 0..3000 {
+            changes.record(format!("q:/fiction/{batch}/{i}.png"), Scope::File);
+        }
+        inventory.publish(changes);
+        distribute(&inventory, [&mut first, &mut second]);
+        assert!(matches!(std::mem::take(&mut first), Changes::Paths(paths) if paths.len() == 3000));
+    }
+    assert_eq!(second, Changes::Full);
 }
