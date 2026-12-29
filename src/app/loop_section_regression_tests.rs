@@ -492,7 +492,8 @@ fn loop_end_1389_disabled_boundary_paths_release_picture_limit() {
             let ctx = egui::Context::default();
             ctx.run_ui(Default::default(), |_| {
                 app.poll_video(&ctx);
-            });
+            })
+            .drop_without_applying_deltas();
         } else {
             tick(&mut app, idx, Route::VideoBookmark);
         }
