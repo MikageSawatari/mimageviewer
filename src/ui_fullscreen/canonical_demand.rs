@@ -452,8 +452,8 @@ impl App {
                 .fs_seek_info
                 .as_ref()
                 .filter(|(cached_anchor, _)| *cached_anchor == anchor)
-                .map(|(_, info)| info.has_page_strip_content())
-                .ok_or(Missing::Chrome)?
+                .ok_or(Missing::Chrome)?;
+            true
         } else {
             false
         };

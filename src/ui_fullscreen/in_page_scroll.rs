@@ -604,9 +604,8 @@ impl App {
             navigation
                 .fs_seek_info
                 .as_ref()
-                .filter(|(anchor, _)| *anchor == idx)?
-                .1
-                .has_page_strip_content()
+                .filter(|(anchor, _)| *anchor == idx)?;
+            true
         } else {
             false
         };

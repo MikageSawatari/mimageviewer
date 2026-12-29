@@ -6775,6 +6775,10 @@ test("compiled_book_page_numbers_are_adopted_per_container_and_mixed_ordinary_fo
     assert.equal(viewerPagePresentationForTest().seekState.visible, false);
     assert.equal(viewerPagePresentationForTest().seekState.label, "3 / 5");
     const { book_page_numbers, ...ordinary } = data;
+    applyContainerData(address, { ...ordinary, book_page_numbers }, false);
+    assert.equal(openViewerPagePositionForTest(viewer, 1), true);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "3 / 5");
+    assert.equal(viewerPagePresentationForTest().seekState.visible, true);
     applyContainerData(address, ordinary, false);
     assert.equal(viewerPagePresentationForTest().seekState.label, "\u753b\u50cf 3 \u30d5\u30a1\u30a4\u30eb\u3001\u52d5\u753b 2 \u30d5\u30a1\u30a4\u30eb");
     assert.equal(viewerPagePresentationForTest().seekState.visible, false);

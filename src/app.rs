@@ -52021,17 +52021,12 @@ impl App {
             );
             let projection = &session.view().projection;
             projection.reader_order().as_slice() != images.as_slice()
-                || if self.current_context_is_compiled_book() {
-                    projection.counted_order().as_slice()
-                        != crate::ui_helpers::counted_page_display_indices(
-                            &self.items,
-                            self.viewer_sequence_order(),
-                            true,
-                        )
-                        .as_slice()
-                } else {
-                    projection.counted_order().as_slice() != images.as_slice()
-                }
+                || projection.counted_order().as_slice()
+                    != crate::ui_helpers::counted_page_display_indices(
+                        &self.items,
+                        self.viewer_sequence_order(),
+                    )
+                    .as_slice()
         });
         if changed {
             self.close_page_overview();
@@ -60151,7 +60146,6 @@ impl App {
                 &crate::ui_helpers::counted_page_display_indices(
                     &self.items,
                     self.current_reader_order(),
-                    self.current_context_is_compiled_book(),
                 ),
                 idx,
             )? - 1,
@@ -72571,10 +72565,9 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
-        // A shuffled playback keeps the saved position in the listing order. Compiled books are
-        // never shuffled, so the listing order here always counts still images only.
+        // A shuffled playback keeps the saved position in the original listing order.
         let indices = if self.slideshow_shuffle_active() {
-            Arc::new(crate::ui_helpers::still_image_display_indices(
+            Arc::new(crate::ui_helpers::counted_page_display_indices(
                 &self.items,
                 self.current_reader_order(),
             ))
@@ -72747,7 +72740,8 @@ impl App {
         let mut total = 0_i64;
         let mut position = None;
         for &candidate in self.current_reader_order() {
-            if !crate::ui_helpers::is_counted_page(self.items.get(candidate)?, compiled) {
+            let item = self.items.get(candidate)?;
+            if !(item.has_page_data() || (compiled && matches!(item, GridItem::Video(_)))) {
                 return None;
             }
             total += 1;

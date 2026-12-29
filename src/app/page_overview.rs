@@ -255,9 +255,7 @@ impl App {
         }
         let idx = self.fullscreen_idx?;
         if !self.fullscreen_seek_overlay_allowed(idx, false)
-            || !self
-                .fullscreen_seek_info_cached(idx)
-                .is_some_and(|info| info.has_page_strip_content())
+            || self.fullscreen_seek_info_cached(idx).is_none()
         {
             return Some("現在の閲覧列にはページ一覧を表示できません");
         }

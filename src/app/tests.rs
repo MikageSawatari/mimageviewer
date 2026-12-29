@@ -36590,7 +36590,7 @@ mod phase_c_drill_nav_tests {
 
         assert_eq!(
             app.fullscreen_page_number_label(2).as_deref(),
-            Some("2 / 3")
+            Some("3 / 4")
         );
         assert_eq!(app.fullscreen_page_number_label(1), None);
     }
