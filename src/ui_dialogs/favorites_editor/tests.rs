@@ -1411,3 +1411,240 @@ fn favorite_scan_marks_cover_all_states() {
         Mark::Failed
     );
 }
+
+#[test]
+fn favorite_standard_off_enter_opens_confirmation_then_enter_clears() {
+    let mut app = three_favorites();
+    let id = app.settings.favorites[0].id;
+    let custom = crate::adjustment::AdjustParams {
+        brightness: 23.0,
+        ..Default::default()
+    };
+    app.set_favorite_default(id, custom.clone());
+    let mut h = editor_harness(app);
+    h.run_steps(3);
+    h.get_by_label("標準設定を分けるをオフ").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().favorite_default_clear_confirm.is_some());
+    assert_eq!(h.state().adjustment_favorite_params.get(&id), Some(&custom));
+    assert_eq!(h.state().meta_undo.undo_len(), 0);
+    // The dialog, rather than the harness, moves focus to OK.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().favorite_default_clear_confirm.is_none());
+    assert!(!h.state().adjustment_favorite_params.contains_key(&id));
+    assert_eq!(h.state().meta_undo.undo_len(), 1);
+    assert!(h.state().show_favorites_editor);
+}
+
+#[test]
+fn favorite_standard_confirmation_cancel_focused_enter_keeps_defaults() {
+    let mut app = three_favorites();
+    let id = app.settings.favorites[0].id;
+    let custom = crate::adjustment::AdjustParams {
+        brightness: 23.0,
+        ..Default::default()
+    };
+    app.set_favorite_default(id, custom.clone());
+    let mut h = editor_harness(app);
+    h.run_steps(3);
+    h.get_by_label("標準設定を分けるをオフ").click();
+    h.run_steps(3);
+    assert!(h.state().favorite_default_clear_confirm.is_some());
+    h.get_by_label("キャンセル").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().favorite_default_clear_confirm.is_none());
+    assert_eq!(h.state().adjustment_favorite_params.get(&id), Some(&custom));
+    assert_eq!(h.state().meta_undo.undo_len(), 0);
+    assert!(h.state().show_favorites_editor);
+}
+
+#[test]
+fn favorite_standard_confirmation_blocks_background_selection_and_lists_fixed_targets() {
+    let mut app = three_favorites();
+    let ids: Vec<_> = app.settings.favorites.iter().map(|f| f.id).collect();
+    let custom = crate::adjustment::AdjustParams {
+        brightness: 23.0,
+        ..Default::default()
+    };
+    for id in &ids[..2] {
+        app.set_favorite_default(*id, custom.clone());
+    }
+    let paths: Vec<_> = app
+        .settings
+        .favorites
+        .iter()
+        .take(2)
+        .map(|f| f.path.to_string_lossy().into_owned())
+        .collect();
+    let mut h = editor_harness(app);
+    h.run_steps(3);
+    h.get_by_label("すべて選ぶ").click();
+    h.run_steps(3);
+    let background_row = h.get_by_label_contains("gamma / コンテナ索引").rect();
+    h.get_by_label("標準設定を分けるをオフ").click();
+    h.run_steps(3);
+    h.get_by_label("alpha");
+    h.get_by_label("beta");
+    for path in paths {
+        h.get_by_label(&path);
+    }
+    let pos = egui::pos2(background_row.left() + 12.0, background_row.center().y);
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert_eq!(selected(&h), ids);
+    assert!(h.state().favorite_default_clear_confirm.is_some());
+    assert_eq!(h.state().adjustment_favorite_params.len(), 2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().favorite_default_clear_confirm.is_none());
+    assert!(h.state().show_favorites_editor);
+}
+
+#[test]
+fn favorite_standard_confirmation_many_targets_keeps_actions_visible() {
+    let mut app = crate::app::setup_app_for_test();
+    let root = app.tmp.path().join("favorite-confirm-fixture");
+    let custom = crate::adjustment::AdjustParams {
+        brightness: 23.0,
+        ..Default::default()
+    };
+    for i in 0..24 {
+        let favorite = crate::settings::FavoriteEntry::new(
+            "共有写真".into(),
+            root.join(format!("collection-{i:02}/fictional-long-path")),
+        );
+        app.adjustment_favorite_params
+            .insert(favorite.id, custom.clone());
+        app.settings.favorites.push(favorite);
+    }
+    let ids: Vec<_> = app.settings.favorites.iter().map(|f| f.id).collect();
+    let fallback = app.settings.global_preset.clone();
+    app.request_favorite_specific_default_clear(&ids, fallback);
+    let mut h = editor_harness(app);
+    h.run_steps(3);
+    h.get_by_label("選んだ 24 件のお気に入りの標準設定を解除します。");
+    assert!(h.get_all_by_label("共有写真").count() >= 2);
+    let first = root
+        .join("collection-00/fictional-long-path")
+        .to_string_lossy()
+        .into_owned();
+    let last = root
+        .join("collection-23/fictional-long-path")
+        .to_string_lossy()
+        .into_owned();
+    h.get_by_label(&first);
+    for label in ["OK", "キャンセル"] {
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label(label).rect())
+        );
+    }
+    h.get_by_label(&last).scroll_to_me();
+    h.run_steps(3);
+    for label in ["OK", "キャンセル"] {
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label(label).rect())
+        );
+    }
+    h.get_by_label("キャンセル").click();
+    h.run_steps(3);
+    assert!(h.state().favorite_default_clear_confirm.is_none());
+    assert_eq!(h.state().adjustment_favorite_params.len(), 24);
+}
+
+#[test]
+fn favorites_editor_mouse_drag_scrolls_without_selecting_but_click_selects() {
+    let mut app = crate::app::setup_app_for_test();
+    let root = app.tmp.path().join("drag-fixture");
+    for i in 0..24 {
+        app.settings
+            .favorites
+            .push(crate::settings::FavoriteEntry::new(
+                format!("fictional library {i:02}"),
+                root.join(format!("row-{i:02}")),
+            ));
+    }
+    let ids: Vec<_> = app.settings.favorites.iter().map(|f| f.id).collect();
+    app.show_favorites_editor = true;
+    let mut h = editor_harness(app);
+    h.run_steps(3);
+    let row = "fictional library 05 / コンテナ索引";
+    let before = h.get_by_label_contains(row).rect();
+    let start = before.center();
+    let end = start - egui::vec2(0.0, 85.0);
+    h.event(egui::Event::PointerMoved(start));
+    h.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(end));
+    h.run_steps(3);
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert!(h.get_by_label_contains(row).rect().top() < before.top() - 20.0);
+    assert_eq!(selected(&h), [ids[0]]);
+    h.get_by_label_contains("fictional library 08 / コンテナ索引")
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label_contains("fictional library 08 / コンテナ索引")
+        .click();
+    h.run_steps(3);
+    assert_eq!(selected(&h), [ids[8]]);
+
+    // Dragging inside the text editor still selects characters, not the enclosing ScrollArea.
+    let input = h
+        .get_by_role_and_label(egui::Role::TextInput, "名前")
+        .rect();
+    let start = egui::pos2(input.left() + 100.0, input.center().y);
+    let end = egui::pos2(input.left() + 8.0, input.center().y);
+    h.event(egui::Event::PointerMoved(start));
+    h.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(end));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let state =
+        egui::text_edit::TextEditState::load(&h.ctx, egui::Id::unique(("favorite_name", ids[8])))
+            .unwrap();
+    assert!(!state.cursor.char_range().unwrap().is_empty());
+    h.get_by_label("標準設定を分けるをオン").click();
+    h.run_steps(3);
+    assert!(h.state().adjustment_favorite_params.contains_key(&ids[8]));
+    assert_eq!(selected(&h), [ids[8]]);
+}

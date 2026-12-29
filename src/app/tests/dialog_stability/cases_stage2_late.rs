@@ -275,14 +275,30 @@ pub(super) fn cases() -> Vec<Case> {
         case(
             "favorite_default_clear_confirm",
             "このお気に入りの標準設定が削除されます",
-            || window("このお気に入りの標準設定が削除されます"),
+            || egui::Id::unique("favorite_default_clear_confirm_modal"),
             |app, _| {
                 app.favorite_default_clear_confirm = Some(FavoriteDefaultClearConfirm {
-                    targets: vec![(uuid::Uuid::nil(), "検証用".into())],
+                    targets: vec![crate::app::FavoriteDefaultClearTarget {
+                        id: uuid::Uuid::nil(),
+                        name: "検証用".into(),
+                        path: display_path("favorite"),
+                    }],
                     disappearing_count: 1,
+                    focus_transferred: false,
                 })
             },
-            vec![],
+            vec![
+                Choice::skip(
+                    Role::Button,
+                    "OK",
+                    "Would apply standard removal; keyboard activation is tested in the dedicated harness",
+                ),
+                Choice::skip(
+                    Role::Button,
+                    "キャンセル",
+                    "Would close the confirmation; keyboard cancellation is tested in the dedicated harness",
+                ),
+            ],
         ),
         case(
             "edit_bundle_paste_pending",

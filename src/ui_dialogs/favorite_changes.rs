@@ -394,7 +394,7 @@ mod tests {
             pending
                 .targets
                 .iter()
-                .map(|(id, _)| *id)
+                .map(|target| target.id)
                 .collect::<Vec<_>>(),
             ids[..2]
         );

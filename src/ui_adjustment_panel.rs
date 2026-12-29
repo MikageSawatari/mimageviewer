@@ -27,10 +27,10 @@ use rayon::prelude::*;
 use crate::adjustment::{AdjustParams, AutoMode, PostFilter, PresetSlot};
 use crate::app::{
     AdjustScopeSelection, AdjustSpreadTarget, AdjustmentStandard, AdjustmentStandardDragSession,
-    AdjustmentStandardScope, App, FavoriteDefaultClearConfirm, LocalAdjustEdgePreviewCache,
-    LocalAdjustEdgePreviewKey, LocalAdjustGeneratedMask, LocalAdjustMaskColorPreset,
-    LocalAdjustMaskEditTarget, LocalAdjustMaskShapeDrag, LocalAdjustMaskTool,
-    LocalAdjustRegionSegmentationScope, PageEditTool,
+    AdjustmentStandardScope, App, FavoriteDefaultClearConfirm, FavoriteDefaultClearTarget,
+    LocalAdjustEdgePreviewCache, LocalAdjustEdgePreviewKey, LocalAdjustGeneratedMask,
+    LocalAdjustMaskColorPreset, LocalAdjustMaskEditTarget, LocalAdjustMaskShapeDrag,
+    LocalAdjustMaskTool, LocalAdjustRegionSegmentationScope, PageEditTool,
 };
 use crate::displayed_image_transform::DisplayedImageTransform;
 use crate::keymap::KeyAction;
@@ -16799,48 +16799,60 @@ impl App {
                 disappearing_count += usize::from(favorite_default_clear_needs_confirmation(
                     current, &fallback,
                 ));
-                Some((favorite.id, favorite.name.clone()))
+                Some(FavoriteDefaultClearTarget {
+                    id: favorite.id,
+                    name: favorite.name.clone(),
+                    path: favorite.path.clone(),
+                })
             })
             .collect();
         if disappearing_count != 0 {
             self.favorite_default_clear_confirm = Some(FavoriteDefaultClearConfirm {
                 targets,
                 disappearing_count,
+                focus_transferred: false,
             });
         } else {
-            self.clear_favorite_specific_default(targets);
+            self.clear_favorite_specific_default(
+                targets
+                    .into_iter()
+                    .map(|target| (target.id, target.name))
+                    .collect(),
+            );
         }
     }
 
     pub(crate) fn draw_favorite_default_clear_confirm_dialog(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.favorite_default_clear_confirm.clone() else {
+        if self.favorite_default_clear_confirm.is_none() {
             return;
-        };
-
-        // IME 判定は Window closure の前に確定する (共通ダイアログ規約)。
-        let enter_pressed = self.dialog_enter_pressed(ctx);
+        }
         let escape_pressed = self.dialog_escape_pressed(ctx);
-        let mut confirmed = false;
-        let mut canceled = false;
+        let pending = self
+            .favorite_default_clear_confirm
+            .as_mut()
+            .expect("pending confirmation");
+        let id = egui::Id::unique("favorite_default_clear_confirm_modal");
         let title = if pending.targets.len() == 1 {
             "このお気に入りの標準設定が削除されます"
         } else {
             "お気に入りの標準設定が削除されます"
         };
-        crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Window::new(title)
-                .drag_area(egui::WindowDrag::Anywhere)
-                .order(egui::Order::Debug)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .collapsible(false)
-                .resizable(false)
+        let response = crate::os_theme::with_dark_context_style(ctx, || {
+            egui::Modal::new(id)
+                .area(egui::Modal::default_area(id).order(egui::Order::Debug))
                 .show(ctx, |ui| {
                     crate::os_theme::apply_dark_ui(ui);
                     ui.set_min_width(420.0);
-                    if let [(_, name)] = pending.targets.as_slice() {
-                        ui.label(format!("お気に入り「{name}」の標準設定を解除します。"));
+                    ui.heading(title);
+                    ui.add_space(8.0);
+                    if let [target] = pending.targets.as_slice() {
+                        ui.label(format!(
+                            "お気に入り「{}」の標準設定を解除します。",
+                            target.name
+                        ));
                         ui.label("このお気に入りの標準設定が削除されます");
                     } else {
+                        ui.set_max_width(500.0);
                         ui.label(format!(
                             "選んだ {} 件のお気に入りの標準設定を解除します。",
                             pending.targets.len()
@@ -16849,28 +16861,72 @@ impl App {
                             "{} 件の専用の標準設定が消えます",
                             pending.disappearing_count
                         ));
+                        ui.spacing_mut().scroll =
+                            crate::ui_dialogs::non_overlapping_dialog_scroll_style(
+                                ui.spacing().scroll,
+                            );
+                        egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for target in &pending.targets {
+                                    ui.add(egui::Label::new(&target.name).wrap());
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(target.path.to_string_lossy())
+                                                .monospace()
+                                                .weak(),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            });
                     }
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
-                            confirmed = true;
+                        let ok = ui.button("OK");
+                        let cancel = ui.button("キャンセル");
+                        // Evaluate both buttons with the focus that existed on entry. Only then
+                        // transfer focus, so the key that opened this modal cannot activate OK.
+                        if !pending.focus_transferred
+                            && ctx.memory(|memory| memory.allows_interaction(ok.layer_id))
+                        {
+                            ok.request_focus();
+                            pending.focus_transferred = true;
                         }
-                        if ui.button("キャンセル").clicked() {
-                            canceled = true;
-                        }
-                    });
-                });
+                        (ok.clicked(), cancel.clicked())
+                    })
+                    .inner
+                })
         });
-
-        confirmed |= enter_pressed;
-        canceled |= escape_pressed;
-        if confirmed {
-            self.favorite_default_clear_confirm = None;
-            self.clear_favorite_specific_default(pending.targets);
-        } else if canceled {
-            self.favorite_default_clear_confirm = None;
+        let (confirmed, canceled) = response.inner;
+        let canceled =
+            canceled || (response.is_top_modal && !response.any_popup_open && escape_pressed);
+        // Buttons have already received their keyboard activation. Own these presses in
+        // the closing pass too, before any later grid/viewer shortcut consumer runs.
+        if ctx.memory(|memory| memory.allows_interaction(response.response.layer_id)) {
+            Self::consume_dialog_key(ctx, egui::Key::Enter);
+            Self::consume_dialog_key(ctx, egui::Key::Space);
+        }
+        if canceled && escape_pressed {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
+        if confirmed || canceled {
+            let pending = self
+                .favorite_default_clear_confirm
+                .take()
+                .expect("pending confirmation");
+            if confirmed && !canceled {
+                self.clear_favorite_specific_default(
+                    pending
+                        .targets
+                        .into_iter()
+                        .map(|target| (target.id, target.name))
+                        .collect(),
+                );
+            }
         }
     }
 

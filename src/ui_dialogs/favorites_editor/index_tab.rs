@@ -19,6 +19,10 @@ pub(super) fn draw_index_tab(
     dirty: &mut bool,
 ) {
     egui::ScrollArea::vertical()
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Always,
+            ..Default::default()
+        })
         .id_salt("index_and_tray")
         .auto_shrink([false, false])
         .show(ui, |ui| {

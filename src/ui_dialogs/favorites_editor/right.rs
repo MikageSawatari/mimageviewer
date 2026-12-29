@@ -84,6 +84,10 @@ pub(super) fn draw_right(
     let width = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(1.0);
     let height = ui.available_height();
     egui::ScrollArea::vertical()
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Always,
+            ..Default::default()
+        })
         .id_salt("favorite_settings")
         .auto_shrink([false, false])
         .max_height(height)

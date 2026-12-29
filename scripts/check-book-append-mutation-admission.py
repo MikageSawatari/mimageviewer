@@ -95,8 +95,8 @@ DIRECT_WRITERS = {
         "apply_disable_choice_to_settings(",
     ("src/ui_dialogs/settings_restore.rs", "execute_pending_settings_restore"):
         "self.settings_restore_state.pending = None",
-    ("src/ui_dialogs/favorites_editor.rs", "show_favorites_editor_dialog"):
-        "self.settings.favorites.remove(",
+    ("src/ui_dialogs/favorite_changes.rs", "apply_favorite_editor_changes"):
+        "self.settings.favorites.retain(",
 }
 
 # Service-specific methods: enumerate every production caller, including the

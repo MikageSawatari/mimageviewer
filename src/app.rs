@@ -14600,8 +14600,16 @@ pub(crate) struct AdjustmentStandardDragSession {
 /// お気に入り専用の標準を解除する前の確認対象。
 #[derive(Debug, Clone)]
 pub(crate) struct FavoriteDefaultClearConfirm {
-    pub targets: Vec<(uuid::Uuid, String)>,
+    pub targets: Vec<FavoriteDefaultClearTarget>,
     pub disappearing_count: usize,
+    pub focus_transferred: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FavoriteDefaultClearTarget {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub path: std::path::PathBuf,
 }
 
 /// 編集内容を正本 (中央 DB) へ書いた結果。

@@ -125,7 +125,7 @@ mod whats_new;
 /// 長文ダイアログの縦スクロールバーが本文へ重ならないよう、floating bar の最大幅を
 /// viewport の右側へ予約する。アプリ共通 style は一覧の表示面積を優先して floating の
 /// 予約幅を 0 にしているため、折り返し本文を持つダイアログだけで局所適用する。
-fn non_overlapping_dialog_scroll_style(
+pub(crate) fn non_overlapping_dialog_scroll_style(
     mut scroll: eframe::egui::style::ScrollStyle,
 ) -> eframe::egui::style::ScrollStyle {
     if scroll.floating {

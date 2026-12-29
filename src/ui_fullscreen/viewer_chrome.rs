@@ -609,3 +609,77 @@ fn viewer_passive_overlay_ui(
         )
     })
 }
+
+#[cfg(test)]
+mod favorite_default_confirm_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn viewer_shared_favorite_confirmation_owns_enter_before_fullscreen_close() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("viewer-standard-fixture");
+        app.items = vec![crate::grid_item::GridItem::Image(root.join("page.png"))];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.fullscreen_idx = Some(0);
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsClose = Enter\n");
+        let favorite = crate::settings::FavoriteEntry::new("viewer fixture".into(), root);
+        let id = favorite.id;
+        app.settings.favorites.push(favorite);
+        app.set_favorite_default(
+            id,
+            crate::adjustment::AdjustParams {
+                brightness: 23.0,
+                ..Default::default()
+            },
+        );
+        let fallback = app.settings.global_preset.clone();
+        app.request_favorite_specific_default_clear(&[id], fallback);
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    let ctx = ui.ctx().clone();
+                    if app.favorite_default_clear_confirm.is_some() {
+                        let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+                        // Same order as the viewer: shortcut dispatch precedes shared dialogs.
+                        assert!(app.handle_fullscreen_root_key_input(&ctx));
+                        if enter {
+                            assert!(matches!(
+                                app.resolve_fs_key_prefix_route(&ctx, 0).disposition,
+                                FsKeyDisposition::Terminal(FsKeyPrefixOwner::Modal)
+                            ));
+                        }
+                        let action = app.handle_fs_key_input(&ctx, 0, false);
+                        assert!(matches!(
+                            action.page_transition,
+                            FsKeyPageTransition::Unchanged
+                        ));
+                        assert!(!action.close && !action.close_to_page_list);
+                        assert!(action.page_nav.is_none());
+                        assert!(
+                            action.ctrl_nav.is_none()
+                                && action.book_nav.is_none()
+                                && action.jump_to.is_none()
+                        );
+                        if enter {
+                            assert!(ctx.input(|input| input.key_pressed(egui::Key::Enter)));
+                        }
+                        app.draw_viewer_shared_dialogs(&ctx);
+                        if enter {
+                            assert!(!ctx.input(|input| input.key_pressed(egui::Key::Enter)));
+                        }
+                    }
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_label("OK");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().favorite_default_clear_confirm.is_none());
+        assert!(!h.state().adjustment_favorite_params.contains_key(&id));
+        assert_eq!(h.state().fullscreen_idx, Some(0));
+    }
+}

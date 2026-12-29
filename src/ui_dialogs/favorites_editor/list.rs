@@ -99,6 +99,10 @@ pub(super) fn draw_list(
     let list_rect = fixed_row(ui, list_height);
     let mut list = child(ui, list_rect, "favorite_list");
     egui::ScrollArea::vertical()
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Always,
+            ..Default::default()
+        })
         .id_salt("favorite_rows")
         .auto_shrink([false, false])
         .max_height(list_height)
