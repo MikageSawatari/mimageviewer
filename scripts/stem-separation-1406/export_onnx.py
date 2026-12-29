@@ -35,8 +35,8 @@ def kim(dtype, device, norm, slices, is_tiny):
     return model.prepare(dtype, device)
 
 
-def file_for(family, args_tiny, precision, norm, slices):
-    folder = ROOT / "onnx" / f"{family}{'tiny' if args_tiny else ''}-{precision}-{norm}-s{slices}"
+def file_for(family, args_tiny, precision, norm, slices, folder="onnx"):
+    folder = ROOT / folder / f"{family}{'tiny' if args_tiny else ''}-{precision}-{norm}-s{slices}"
     return folder / "model.onnx"
 
 
@@ -49,6 +49,7 @@ if __name__ == "__main__":
     parser.add_argument("--slices", type=int, default=1)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--opset", type=int, default=18)
+    parser.add_argument("--folder", default="onnx", help="the folder below the work folder to write to")
     args = parser.parse_args()
     if args.device == "cpu":
         torch.set_num_threads(4)
@@ -63,7 +64,7 @@ if __name__ == "__main__":
         model.encoder_table = move(model.encoder_table)
         model.tables = {k: move(v) for k, v in model.tables.items()}
         model.left, model.right, model.weight = (x.to(args.device) for x in (model.left, model.right, model.weight))
-    path = file_for(args.family, args.tiny, args.precision, args.norm, args.slices)
+    path = file_for(args.family, args.tiny, args.precision, args.norm, args.slices, args.folder)
     path.parent.mkdir(parents=True, exist_ok=True)
     inputs = (torch.randn(1, 800, 128, dtype=dtype, device=args.device),
               torch.randn(1, 4, 801, 1025, dtype=dtype, device=args.device))
