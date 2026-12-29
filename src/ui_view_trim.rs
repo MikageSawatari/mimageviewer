@@ -40,6 +40,16 @@ pub(crate) struct PendingViewTrimTransfer {
     // From publication until the worker writes (or the draft is restored). The
     // FIFO read must not adopt a DB snapshot in the handoff gap.
     book_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>>,
+    book_save: Option<crate::book_composition::PendingViewTrimBookSave>,
+}
+
+impl PendingViewTrimTransfer {
+    pub(crate) fn detached_write(&self) -> crate::view_trim_db::DetachedViewTrimWrite {
+        crate::view_trim_db::DetachedViewTrimWrite {
+            batch: self.batch.clone(),
+            ticket: self.book_save.clone(),
+        }
+    }
 }
 
 fn panel_outer_height(full_rect: egui::Rect, panel_pos: egui::Pos2) -> f32 {
@@ -1456,6 +1466,10 @@ impl App {
             .book
             .is_some()
             .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
+        pending.book_save = self
+            .book_composition_service
+            .as_ref()
+            .and_then(|service| service.register_pending_view_trim_book(&pending.batch));
         self.view_trim_dirty_page_overrides.clear();
         self.view_trim_save_pending = PendingViewTrimSave::None;
         self.publish_saved_view_trim(
@@ -1508,10 +1522,14 @@ impl App {
             batch: crate::view_trim_db::ViewTrimWriteBatch { book, pages },
             dirty_page_indices,
             book_write: None,
+            book_save: None,
         })
     }
 
     pub(crate) fn restore_pending_view_trim_transfer(&mut self, pending: PendingViewTrimTransfer) {
+        if let Some(ticket) = pending.book_save {
+            ticket.complete();
+        }
         self.view_trim_dirty_page_overrides
             .extend(pending.dirty_page_indices);
         self.view_trim_save_pending = match pending.batch.book {

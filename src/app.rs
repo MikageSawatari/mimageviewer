@@ -32319,6 +32319,15 @@ impl App {
         key: &std::path::Path,
         fallback: Option<&std::path::Path>,
     ) {
+        self.apply_view_trim_for_key_with_pending(key, fallback, false);
+    }
+
+    fn apply_view_trim_for_key_with_pending(
+        &mut self,
+        key: &Path,
+        fallback: Option<&Path>,
+        include_pending: bool,
+    ) {
         let loaded = self.view_trim_db.as_ref().map_or_else(
             || {
                 crate::view_trim_db::ViewTrimBookLoad::Error(rusqlite::Error::SqliteFailure(
@@ -32326,7 +32335,17 @@ impl App {
                     Some("view_trim.db を利用できません".to_string()),
                 ))
             },
-            |db| db.load_book_preference_with_fallback(key, fallback),
+            |db| {
+                db.load_book_preference_with_pending(key, fallback, |path| {
+                    if include_pending {
+                        self.book_composition_service
+                            .as_ref()
+                            .and_then(|service| service.pending_view_trim_book_state(path))
+                    } else {
+                        None
+                    }
+                })
+            },
         );
         self.notify_view_trim_load_failure(&loaded);
         let state = loaded.state_or_default();
@@ -32405,9 +32424,11 @@ impl App {
         pages: impl IntoIterator<Item = (&'a str, Option<crate::view_trim::ViewTrimPageOverride>)>,
         include_mounted: bool,
     ) {
-        let book = book.map(|(key, _, state)| {
+        let book = book.map(|(key, fallback, state)| {
             let key = crate::path_key::normalize(key);
-            let previous = self.view_trim_books.publish(&key, state);
+            let previous = self
+                .view_trim_books
+                .publish(&key, fallback.is_some(), state);
             (key, state, previous)
         });
         let pages: HashMap<_, _> = pages.into_iter().collect();

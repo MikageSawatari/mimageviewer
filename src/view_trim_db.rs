@@ -49,6 +49,27 @@ pub struct ViewTrimWriteBatch {
     pub pages: Vec<(String, ViewTrimPageOverride)>,
 }
 
+/// Worker copy of a detached draft. The UI retains the original batch for restoration.
+pub(crate) struct DetachedViewTrimWrite {
+    pub(crate) batch: ViewTrimWriteBatch,
+    pub(crate) ticket: Option<crate::book_composition::PendingViewTrimBookSave>,
+}
+
+impl DetachedViewTrimWrite {
+    pub(crate) fn complete(&self) {
+        if let Some(ticket) = &self.ticket {
+            ticket.complete();
+        }
+    }
+
+    pub(crate) fn write_at(&self, data_dir: &Path) -> Result<(), rusqlite::Error> {
+        let result = ViewTrimDb::open_at(&data_dir.join("view_trim.db"))
+            .and_then(|mut db| db.apply_detached_write_batch(&self.batch));
+        self.complete();
+        result
+    }
+}
+
 pub struct ViewTrimDb {
     conn: rusqlite::Connection,
 }
@@ -123,10 +144,21 @@ impl ViewTrimDb {
         exact: &Path,
         fallback: Option<&Path>,
     ) -> ViewTrimBookLoad {
-        match self.load_book_preference(exact) {
-            ViewTrimBookLoad::Missing => fallback
-                .map(|path| self.load_book_preference(path))
-                .unwrap_or(ViewTrimBookLoad::Missing),
+        self.load_book_preference_with_pending(exact, fallback, |_| None)
+    }
+
+    pub(crate) fn load_book_preference_with_pending(
+        &self,
+        exact: &Path,
+        fallback: Option<&Path>,
+        mut pending: impl FnMut(&Path) -> Option<ViewTrimBookState>,
+    ) -> ViewTrimBookLoad {
+        let mut load = |path: &Path| match pending(path) {
+            Some(state) => ViewTrimBookLoad::Stored(state, ViewTrimBookProvenance::Current),
+            None => self.load_book_preference(path),
+        };
+        match load(exact) {
+            ViewTrimBookLoad::Missing => fallback.map(load).unwrap_or(ViewTrimBookLoad::Missing),
             loaded => loaded,
         }
     }

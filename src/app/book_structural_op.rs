@@ -408,13 +408,10 @@ impl App {
                                 let mut unsaved =
                                     worker_trims.lock().unwrap_or_else(|e| e.into_inner());
                                 for (_, pending) in unsaved.iter() {
-                                    crate::view_trim_db::ViewTrimDb::open_at(
-                                        &data_dir.join("view_trim.db"),
-                                    )
-                                    .and_then(|mut db| {
-                                        db.apply_detached_write_batch(&pending.batch)
-                                    })
-                                    .map_err(|e| e.to_string())?;
+                                    pending
+                                        .detached_write()
+                                        .write_at(&data_dir)
+                                        .map_err(|e| e.to_string())?;
                                 }
                                 unsaved.clear();
                             }

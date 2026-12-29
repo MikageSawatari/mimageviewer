@@ -137,13 +137,17 @@ impl ViewTrimBookTable {
     pub(crate) fn publish(
         &mut self,
         key: &str,
+        has_fallback: bool,
         state: ViewTrimBookState,
     ) -> Option<ViewTrimBookState> {
         if let Some(read) = &mut self.pending {
             read.saved.insert(key.to_owned());
         }
-        // Even a reset is a known value until the next authoritative read.
-        self.rows.insert(key.to_owned(), state)
+        if !has_fallback && state == ViewTrimBookState::default() {
+            self.rows.remove(key)
+        } else {
+            self.rows.insert(key.to_owned(), state)
+        }
     }
 }
 
@@ -372,8 +376,11 @@ impl App {
                         match result {
                             Ok(Ok(mut rows)) => {
                                 for key in read.saved {
-                                    let state = self.view_trim_books.rows[&key];
-                                    rows.insert(key, state);
+                                    if let Some(state) = self.view_trim_books.rows.get(&key) {
+                                        rows.insert(key, *state);
+                                    } else {
+                                        rows.remove(&key);
+                                    }
                                 }
                                 let previous =
                                     std::mem::replace(&mut self.view_trim_books.rows, rows);
@@ -442,11 +449,14 @@ impl App {
         let Some(key) = self.spread_container_key_with_fallback() else {
             return;
         };
-        let known = self.view_trim_books.known_book_state(&key);
-        if self.view_trim_books.current() || known.is_some() {
-            self.apply_shared_view_trim_book_state(known.unwrap_or_default());
+        if self.view_trim_books.current() {
+            let state = self
+                .view_trim_books
+                .known_book_state(&key)
+                .unwrap_or_default();
+            self.apply_shared_view_trim_book_state(state);
         } else {
-            self.apply_view_trim_for_key_with_fallback(&key.exact, key.fallback.as_deref());
+            self.apply_view_trim_for_key_with_pending(&key.exact, key.fallback.as_deref(), true);
         }
     }
 
