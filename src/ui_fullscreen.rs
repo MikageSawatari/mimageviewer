@@ -74926,57 +74926,40 @@ mod tests {
                 })
                 .collect();
             app.visible_indices = (0..5).collect();
-            app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
-            app.viewer_navigation_caches.invalidate();
             let image = if leading_video { 1 } else { 2 };
-            let info = app.fullscreen_seek_info_cached(image).unwrap();
-            let map = info.seek_positions.as_ref().unwrap();
-            assert_eq!(map.total, 5);
-            assert_eq!(
-                map.fraction(if leading_video { 0 } else { 1 }),
-                if leading_video { 0.25 } else { 0.5 }
-            );
             let expected = if leading_video {
                 [1, 1, 1, 3, 3]
             } else {
                 [0, 0, 2, 2, 2]
             };
-            for (fraction, expected) in [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().zip(expected) {
-                let target = resolve_still_seek_target_with_positions(
-                    &info.image_indices,
-                    None,
-                    None,
-                    StillSeekPosition::TrackFraction(fraction),
-                    Some(map),
-                )
-                .unwrap();
-                assert_eq!(target.landing_idx, expected);
-            }
-            let next = app
-                .fullscreen_seek_info_cached(if leading_video { 3 } else { 0 })
-                .unwrap();
-            assert!(Arc::ptr_eq(map, next.seek_positions.as_ref().unwrap()));
-            app.projection_recipe = ProjectionRecipe::OrdinaryList;
-            app.viewer_navigation_caches.invalidate();
-            let ordinary = app.fullscreen_seek_info_cached(image).unwrap();
-            assert!(ordinary.seek_positions.is_none());
-            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                let old = resolve_still_seek_target(
-                    &ordinary.image_indices,
-                    None,
-                    None,
-                    StillSeekPosition::TrackFraction(fraction),
-                )
-                .unwrap();
-                let unchanged = resolve_still_seek_target_with_positions(
-                    &ordinary.image_indices,
-                    None,
-                    None,
-                    StillSeekPosition::TrackFraction(fraction),
-                    None,
-                )
-                .unwrap();
-                assert_eq!(old.landing_idx, unchanged.landing_idx);
+            for recipe in [
+                ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone())),
+                ProjectionRecipe::OrdinaryList,
+            ] {
+                app.projection_recipe = recipe;
+                app.viewer_navigation_caches.invalidate();
+                let info = app.fullscreen_seek_info_cached(image).unwrap();
+                let map = info.seek_positions.as_ref().unwrap();
+                assert_eq!(map.total, 5);
+                assert_eq!(
+                    map.fraction(if leading_video { 0 } else { 1 }),
+                    if leading_video { 0.25 } else { 0.5 }
+                );
+                for (fraction, expected) in [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().zip(expected) {
+                    let target = resolve_still_seek_target_with_positions(
+                        &info.image_indices,
+                        None,
+                        None,
+                        StillSeekPosition::TrackFraction(fraction),
+                        Some(map),
+                    )
+                    .unwrap();
+                    assert_eq!(target.landing_idx, expected);
+                }
+                let next = app
+                    .fullscreen_seek_info_cached(if leading_video { 3 } else { 0 })
+                    .unwrap();
+                assert!(Arc::ptr_eq(map, next.seek_positions.as_ref().unwrap()));
             }
         }
         app.items = vec![

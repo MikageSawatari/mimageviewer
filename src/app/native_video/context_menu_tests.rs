@@ -737,21 +737,20 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                 app.fullscreen_idx = Some(0);
                 if kind == "image" {
                     ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
-                    // Keep the hint unexpired so only the frame tail can clear it.
-                    app.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::SearchEnd {
-                        forward: true,
-                        at: std::time::Instant::now() + std::time::Duration::from_secs(60),
-                    });
                 }
             }
             let child_passes = std::rc::Rc::new(Cell::new(0));
+            let menu_frame = std::rc::Rc::new(Cell::new(false));
             if kind != "video" {
                 assert!(!app.fullscreen_embedded_still_active());
                 ctx.set_embed_viewports(false);
                 let observed = child_passes.clone();
+                let choosing = menu_frame.clone();
                 egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
                     assert_ne!(viewport.ids.this, egui::ViewportId::ROOT);
-                    observed.set(observed.get() + 1);
+                    if choosing.get() {
+                        observed.set(observed.get() + 1);
+                    }
                     let raw = egui::RawInput {
                         viewport_id: viewport.ids.this,
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -759,7 +758,7 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                             egui::vec2(900.0, 700.0),
                         )),
                         focused: true,
-                        events: if fixed {
+                        events: if fixed && choosing.get() {
                             vec![egui::Event::Key {
                                 key: egui::Key::F24,
                                 physical_key: None,
@@ -797,8 +796,21 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                 }),
                 ..Default::default()
             });
+            // Let the viewport's initial visibility and focus commands finish before selection.
+            render(&mut app, &ctx);
+            assert!(menu.calls().is_empty(), "{kind}");
+            assert_eq!(app.fullscreen_idx, Some(0), "{kind}");
+            if fixed && kind == "image" {
+                // Keep the hint unexpired so only the frame tail can clear it.
+                app.fs_boundary_hint = Some(crate::ui_fullscreen::FsBoundaryHint::SearchEnd {
+                    forward: true,
+                    at: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                });
+            }
+            menu_frame.set(true);
             app.fs_context_menu_idx = Some(0);
             let focus = render(&mut app, &ctx);
+            menu_frame.set(false);
             assert_eq!(menu.calls().len(), 1, "{kind}");
             if kind != "video" {
                 assert!(child_passes.get() > 0, "{kind}");
@@ -881,6 +893,8 @@ fn section1415_fullscreen_folder_jump_survives_discarded_child_pass() {
         ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
         let child_passes = std::rc::Rc::new(Cell::new(0));
         let observed = child_passes.clone();
+        let menu_frame = std::rc::Rc::new(Cell::new(false));
+        let choosing = menu_frame.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
             assert_ne!(viewport.ids.this, egui::ViewportId::ROOT);
             let input = egui::RawInput {
@@ -908,19 +922,23 @@ fn section1415_fullscreen_folder_jump_survives_discarded_child_pass() {
             let mut passes = 0;
             ctx.run_ui(input, |ui| {
                 passes += 1;
-                observed.set(observed.get() + 1);
                 (viewport.viewport_ui_cb)(ui);
-                assert_eq!(
-                    MENU_CAPTURE.with(|capture| capture.borrow().as_ref().unwrap().calls.len()),
-                    1
-                );
-                if passes == 1 {
-                    ui.ctx()
-                        .request_discard("repeat the child pass after menu selection");
+                if choosing.get() {
+                    observed.set(observed.get() + 1);
+                    assert_eq!(
+                        MENU_CAPTURE.with(|capture| capture.borrow().as_ref().unwrap().calls.len()),
+                        1
+                    );
+                    if passes == 1 {
+                        ui.ctx()
+                            .request_discard("repeat the child pass after menu selection");
+                    }
                 }
             })
             .drop_without_applying_deltas();
-            assert_eq!(passes, 2);
+            if choosing.get() {
+                assert_eq!(passes, 2);
+            }
         });
         let menu = MenuCapture::with_result(FsContextMenuResult {
             folder_jump: Some(JumpToFolderRequest {
@@ -930,8 +948,14 @@ fn section1415_fullscreen_folder_jump_survives_discarded_child_pass() {
             }),
             ..Default::default()
         });
+        // Finish the initial visibility release before testing the discarded menu pass.
+        render(&mut app, &ctx);
+        assert!(menu.calls().is_empty());
+        assert_eq!(app.fullscreen_idx, Some(0));
+        menu_frame.set(true);
         app.fs_context_menu_idx = Some(0);
         let focus = render(&mut app, &ctx);
+        menu_frame.set(false);
         assert_eq!(child_passes.get(), 2);
         assert_eq!(menu.calls().len(), 1);
         assert!(app.fullscreen_idx.is_none());
@@ -948,7 +972,6 @@ fn section1415_fullscreen_folder_jump_survives_discarded_child_pass() {
         ));
         let cancel = pending.cancel.clone();
         assert_eq!(render(&mut app, &ctx), (0, 0));
-        assert_eq!(child_passes.get(), 2);
         assert_eq!(menu.calls().len(), 1);
         assert!(std::sync::Arc::ptr_eq(
             &cancel,
