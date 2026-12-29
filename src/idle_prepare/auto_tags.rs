@@ -161,6 +161,12 @@ struct Resources {
     _hold: AiJobHold,
 }
 
+enum Model {
+    Unchecked,
+    Missing,
+    Verified(PathBuf),
+}
+
 pub(super) struct AutoTags {
     data: PathBuf,
     request: RequestRecheck,
@@ -169,6 +175,9 @@ pub(super) struct AutoTags {
     runtime: Box<dyn RuntimeAccess>,
     pub(super) stopping: Arc<AtomicBool>,
     resources: Option<Resources>,
+    model: Model,
+    #[cfg(test)]
+    model_probe: Option<Box<dyn FnMut(&AtomicBool) -> Option<PathBuf> + Send>>,
     #[cfg(test)]
     source_reads: usize,
 }
@@ -189,6 +198,9 @@ impl AutoTags {
             runtime: Box::new(RealRuntime(runtime)),
             stopping: Arc::new(AtomicBool::new(false)),
             resources: None,
+            model: Model::Unchecked,
+            #[cfg(test)]
+            model_probe: None,
             #[cfg(test)]
             source_reads: 0,
         }
@@ -208,6 +220,24 @@ impl AutoTags {
         }
         Ok(())
     }
+    fn verify_model(&mut self) {
+        if !matches!(self.model, Model::Unchecked) || self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let path = self.probe_model();
+        if !self.stopping.load(Ordering::Acquire) {
+            self.model = path.map_or(Model::Missing, Model::Verified);
+        }
+    }
+
+    fn probe_model(&mut self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(probe) = &mut self.model_probe {
+            return probe(&self.stopping);
+        }
+        crate::tagger_addon::model_path_at(&self.data.join("addons").join("tagger"), &self.stopping)
+    }
+
     fn prepare(&mut self, model: &Path, metadata: &Path) -> Result<bool, Failure> {
         if self.resources.is_some() {
             return Ok(true);
@@ -264,14 +294,12 @@ impl Backend for AutoTags {
     type Folder = Folder;
 
     fn targets<'a>(&self, settings: &'a SettingsSnapshot) -> &'a [Target] {
-        if settings.auto_tag_model.is_some() {
-            &settings.auto_tag_targets
-        } else {
-            &[]
-        }
+        &settings.auto_tag_targets
     }
     fn admission(&self) {}
-    fn reset_review(&mut self) {}
+    fn reset_review(&mut self) {
+        self.model = Model::Unchecked;
+    }
     fn finish_review(&mut self) {}
     fn folder_failed(&self, _: &Path) -> bool {
         false
@@ -311,9 +339,7 @@ impl Backend for AutoTags {
             return Ok(cancelled());
         }
         let current = settings.latest();
-        let Some((model, metadata)) = current.auto_tag_model.as_ref() else {
-            return Ok(cancelled());
-        };
+
         let source = {
             let _permit = self.io.acquire(IoPriority::Low);
             if self.stopping.load(Ordering::Acquire) {
@@ -348,7 +374,16 @@ impl Backend for AutoTags {
         if db.is_skipped(Kind::AutoTag, &stamp)? || self.stopping.load(Ordering::Acquire) {
             return Ok(cancelled());
         }
-        let prepared = self.prepare(model, metadata);
+        self.verify_model();
+        if self.stopping.load(Ordering::Acquire) {
+            return Ok(cancelled());
+        }
+        let Model::Verified(model) = &self.model else {
+            return Ok(Creation::Outcome(CreateOutcome::ModelMissing));
+        };
+        let model = model.clone();
+        let metadata = crate::tagger_addon::metadata_path(&model);
+        let prepared = self.prepare(&model, &metadata);
         if self.stopping.load(Ordering::Acquire) || !prepared? {
             return Ok(cancelled());
         }
@@ -383,7 +418,7 @@ impl Backend for AutoTags {
                     prepared.run_id,
                     false,
                     Some(expected),
-                    &mut |image| session.infer(image, model),
+                    &mut |image| session.infer(image, &model),
                 )
             }))
             .unwrap_or_else(|_| Err("auto tag processing panicked".into()))

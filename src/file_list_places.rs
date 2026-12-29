@@ -553,6 +553,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
         }
     }

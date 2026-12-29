@@ -154,7 +154,9 @@ fn effective_metadata(config: &Configuration, id: Uuid) -> bool {
 }
 
 fn wants_list(config: &Configuration, favorite: &crate::settings::FavoriteEntry) -> bool {
-    effective_metadata(config, favorite.id) || favorite.auto_index_thumbs
+    effective_metadata(config, favorite.id)
+        || favorite.auto_index_thumbs
+        || favorite.idle_prepare_auto_tags
 }
 
 fn signature(config: &Configuration, id: Uuid) -> Option<(String, bool, bool, Option<String>)> {
@@ -1511,6 +1513,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
         };
         let config = Configuration::new(
@@ -1574,6 +1577,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
         };
         let config = Configuration::new(
@@ -1632,6 +1636,7 @@ mod tests {
             auto_index_structure: false,
             auto_index_similar: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
         };
         let config = Configuration::new(&[f], vec![]);

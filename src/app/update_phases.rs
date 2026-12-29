@@ -2163,6 +2163,7 @@ impl App {
         crate::rating_db::RATING_WRITES.register_repaint_context(ctx);
         crate::tags_db::TAG_WRITES.register_repaint_context(ctx);
         crate::auto_tags::AUTO_TAG_WRITES.register_repaint_context(ctx);
+        self.sync_auto_tag_display_generation();
         self.poll_page_edit_reconciliation(ctx);
     }
 

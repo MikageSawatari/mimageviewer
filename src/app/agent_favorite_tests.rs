@@ -71,6 +71,11 @@ fn assert_favorite_eq(actual: &FavoriteEntry, expected: &FavoriteEntry) {
     assert_eq!(actual.auto_index_metadata, expected.auto_index_metadata);
     assert_eq!(actual.auto_index_structure, expected.auto_index_structure);
     assert_eq!(actual.auto_index_thumbs, expected.auto_index_thumbs);
+    assert_eq!(
+        actual.idle_prepare_auto_tags,
+        expected.idle_prepare_auto_tags
+    );
+    assert_eq!(actual.idle_prepare_range, expected.idle_prepare_range);
     assert_eq!(actual.auto_index_similar, expected.auto_index_similar);
 }
 
@@ -167,6 +172,8 @@ fn agent_favorite_existing_updates_only_supplied_flags_and_keeps_identity_and_ot
         original.auto_index_metadata = !item_flag;
         original.auto_index_structure = item_flag;
         original.auto_index_thumbs = true;
+        original.idle_prepare_auto_tags = true;
+        original.idle_prepare_range = crate::settings::IdlePrepareRange::Days30;
         original.auto_index_similar = true;
         app.settings.favorites.push(original.clone());
         assert!(app.settings.save_checked());
@@ -278,6 +285,8 @@ fn agent_favorite_missing_folder_uses_live_registration_to_allow_off_or_refuse_n
         original.auto_index_metadata = true;
         original.auto_index_structure = true;
         original.auto_index_thumbs = true;
+        original.idle_prepare_auto_tags = true;
+        original.idle_prepare_range = crate::settings::IdlePrepareRange::Days30;
         original.auto_index_similar = true;
         // Deliberately change registration after queuing, in both directions.
         if !registered_at_commit {

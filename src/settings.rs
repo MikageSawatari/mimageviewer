@@ -445,6 +445,8 @@ pub struct FavoriteEntry {
     pub auto_index_metadata: bool,
     /// サムネイル事前キャッシュを自動生成するか。
     pub auto_index_thumbs: bool,
+    /// 空き時間に AI タグを作るか。
+    pub idle_prepare_auto_tags: bool,
     /// 空き時間に用意する画像の更新日時の範囲 (種類共通)。
     pub idle_prepare_range: IdlePrepareRange,
     /// 現在の画像の別バージョンを探す索引の対象にするか。
@@ -694,6 +696,8 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 #[serde(default)]
                 auto_index_thumbs: bool,
                 #[serde(default)]
+                idle_prepare_auto_tags: bool,
+                #[serde(default)]
                 idle_prepare_range: IdlePrepareRange,
                 #[serde(default)]
                 auto_index_similar: bool,
@@ -716,6 +720,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                     auto_index_structure: false,
                     auto_index_metadata: false,
                     auto_index_thumbs: false,
+                    idle_prepare_auto_tags: false,
                     idle_prepare_range: IdlePrepareRange::All,
                     auto_index_similar: false,
                     cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
@@ -728,6 +733,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_structure,
                 auto_index_metadata,
                 auto_index_thumbs,
+                idle_prepare_auto_tags,
                 idle_prepare_range,
                 auto_index_similar,
                 cover_auto_crop,
@@ -738,6 +744,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_structure,
                 auto_index_metadata,
                 auto_index_thumbs,
+                idle_prepare_auto_tags,
                 idle_prepare_range,
                 auto_index_similar,
                 cover_auto_crop,
@@ -752,13 +759,14 @@ impl serde::Serialize for FavoriteEntry {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("FavoriteEntry", 9)?;
+        let mut s = serializer.serialize_struct("FavoriteEntry", 10)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("path", &self.path)?;
         s.serialize_field("auto_index_structure", &self.auto_index_structure)?;
         s.serialize_field("auto_index_metadata", &self.auto_index_metadata)?;
         s.serialize_field("auto_index_thumbs", &self.auto_index_thumbs)?;
+        s.serialize_field("idle_prepare_auto_tags", &self.idle_prepare_auto_tags)?;
         s.serialize_field("idle_prepare_range", &self.idle_prepare_range)?;
         s.serialize_field("auto_index_similar", &self.auto_index_similar)?;
         s.serialize_field("cover_auto_crop", &self.cover_auto_crop)?;
@@ -776,6 +784,7 @@ impl FavoriteEntry {
             auto_index_structure: false,
             auto_index_metadata: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
             idle_prepare_range: IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
@@ -7310,6 +7319,8 @@ pub struct Settings {
 
     #[serde(default = "default_true")]
     pub idle_prepare_enabled: bool,
+    #[serde(default = "default_true")]
+    pub idle_prepare_wait_for_gpu: bool,
     #[serde(default = "default_idle_prepare_quiet_minutes")]
     pub idle_prepare_quiet_minutes: u32,
     #[serde(default = "default_true")]
@@ -9755,6 +9766,7 @@ impl Default for Settings {
             minimize_to_tray_on_close: false,
             skip_offline_change_scan: false,
             idle_prepare_enabled: true,
+            idle_prepare_wait_for_gpu: true,
             idle_prepare_quiet_minutes: default_idle_prepare_quiet_minutes(),
             idle_prepare_while_minimized: true,
             idle_prepare_on_battery: false,
@@ -21538,6 +21550,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({"name":"fiction", "path":"Q:/fiction"}))
                 .unwrap();
         assert_eq!(old.idle_prepare_range, IdlePrepareRange::All);
+        assert!(!old.idle_prepare_auto_tags);
         for (days, range) in [
             (0, IdlePrepareRange::All),
             (365, IdlePrepareRange::Year),
@@ -21549,12 +21562,16 @@ mod tests {
             let mut favorite = old.clone();
             favorite.idle_prepare_range = range;
             favorite.auto_index_thumbs = true;
+            favorite.idle_prepare_auto_tags = true;
+            source.idle_prepare_wait_for_gpu = false;
             source.favorites.push(favorite);
             let json = serde_json::to_value(&source).unwrap();
             assert_eq!(json["favorites"][0]["idle_prepare_range"], days);
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.favorites[0].idle_prepare_range, range);
             assert!(restored.favorites[0].auto_index_thumbs);
+            assert!(restored.favorites[0].idle_prepare_auto_tags);
+            assert!(!restored.idle_prepare_wait_for_gpu);
         }
         for days in [-1, 1, 31, 999] {
             let favorite: FavoriteEntry = serde_json::from_value(serde_json::json!({"name":"fiction", "path":"Q:/fiction", "idle_prepare_range": days})).unwrap();
@@ -21568,6 +21585,7 @@ mod tests {
     fn idle_prepare_global_defaults_and_sanitize() {
         let mut settings: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(settings.idle_prepare_enabled);
+        assert!(settings.idle_prepare_wait_for_gpu);
         assert_eq!(settings.idle_prepare_quiet_minutes, 3);
         assert!(settings.idle_prepare_while_minimized);
         assert!(!settings.idle_prepare_on_battery);

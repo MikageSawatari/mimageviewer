@@ -43,6 +43,7 @@ pub(crate) enum Remaining {
     Yes,
     None,
     MissingDrive(PathBuf),
+    ModelMissing,
     Failed(Failure),
 }
 
@@ -118,6 +119,7 @@ pub(crate) enum WaitReason {
     GpuBusy,
     GpuMemory,
     GpuUnavailable,
+    ModelMissing,
     NoRemaining,
     Failed { kind: Kind, failure: Failure },
 }
@@ -157,6 +159,7 @@ pub(crate) fn decide(
     let mut runnable = None;
     let mut missing = None;
     let mut failed = None;
+    let mut model_missing = false;
     for target in targets {
         match &target.remaining {
             Remaining::Yes => {
@@ -173,6 +176,7 @@ pub(crate) fn decide(
                     drive: drive.clone(),
                 });
             }
+            Remaining::ModelMissing => model_missing = true,
             Remaining::Failed(failure) => {
                 failed.get_or_insert_with(|| WaitReason::Failed {
                     kind: target.kind,
@@ -182,7 +186,11 @@ pub(crate) fn decide(
         }
     }
     if runnable.is_none() && missing.is_none() {
-        return wait(failed.unwrap_or(WaitReason::NoRemaining));
+        return wait(failed.unwrap_or(if model_missing {
+            WaitReason::ModelMissing
+        } else {
+            WaitReason::NoRemaining
+        }));
     }
     // Notification-only blockers take precedence over deadlines. In particular,
     // never arm a periodic timer while disabled, held, or out of work.

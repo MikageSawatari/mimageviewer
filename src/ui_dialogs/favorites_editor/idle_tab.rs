@@ -151,6 +151,7 @@ pub(super) fn status_text(status: &Status) -> String {
             WaitReason::GpuMeasuring => "GPU の状態を確認しています".into(),
             WaitReason::GpuBusy => "ほかのアプリの GPU 使用が終わるまで待っています".into(),
             WaitReason::GpuMemory => "GPU メモリが空くまで待っています".into(),
+            WaitReason::ModelMissing => "AI タグのモデルがありません".into(),
             WaitReason::GpuUnavailable => "GPU の状態を確認できません".into(),
             WaitReason::NoRemaining => "用意する画像はありません".into(),
             WaitReason::Failed {
@@ -577,6 +578,7 @@ mod tests {
                 WaitReason::SourceDriveMissing { kind, drive },
                 "ドライブが見つかるまで待っています",
             ),
+            (WaitReason::ModelMissing, "AI タグのモデルがありません"),
             (WaitReason::NoRemaining, "用意する画像はありません"),
             (
                 WaitReason::Failed {

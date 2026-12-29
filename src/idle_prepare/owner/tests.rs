@@ -86,6 +86,10 @@ impl Work for FakeWork {
         Ok(())
     }
 
+    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.reset_plan(db)
+    }
+
     fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         Ok(())
     }
@@ -708,11 +712,11 @@ fn worker_settings_update_keeps_cursor_unless_target_changed() {
     h.reset();
     let create = h.create(0);
     h.owner
-        .update_settings(policy(), &[Kind::Thumbnail], false, || {});
+        .update_settings(policy(), &[Kind::Thumbnail], &[], || {});
     create.send(Ok(CreateOutcome::Created)).unwrap();
     let search = h.search(1);
     h.owner
-        .update_settings(policy(), &[Kind::Thumbnail], true, || {});
+        .update_settings(policy(), &[Kind::Thumbnail], Kind::PRIORITY, || {});
     search.send(Ok(Search::Exhausted)).unwrap();
     h.reset();
     h.search(0).send(Ok(Search::Exhausted)).unwrap();
@@ -730,7 +734,7 @@ fn disabled_settings_change_runs_only_bookkeeping_and_keeps_waiting() {
     let mut disabled = policy();
     disabled.enabled = false;
     h.owner
-        .update_settings(disabled, &[Kind::Thumbnail], true, || {});
+        .update_settings(disabled, &[Kind::Thumbnail], Kind::PRIORITY, || {});
     h.reset();
     h.waiting(|r| *r == WaitReason::Disabled);
     assert!(h.events.try_recv().is_err());
@@ -786,6 +790,14 @@ impl Work for MultiWork {
         }
         Ok(())
     }
+    fn reset_thumbnails(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        assert!(!self.retained);
+        self.plan_log
+            .lock()
+            .unwrap()
+            .push(PlanChange::ThumbnailSettings);
+        Ok(())
+    }
     fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         assert!(!self.retained);
         self.plan_log.lock().unwrap().push(PlanChange::AutoTagReset);
@@ -809,7 +821,11 @@ impl Work for MultiWork {
         let (tx, rx) = channel();
         self.retained = kind == Kind::AutoTag;
         self.events.send(MultiEvent::Create(kind, tx)).unwrap();
-        rx.recv_timeout(LIMIT).unwrap()
+        let result = rx.recv_timeout(LIMIT).unwrap();
+        if matches!(result, Ok(CreateOutcome::ModelMissing)) {
+            self.retained = false;
+        }
+        result
     }
     fn has_resources(&self) -> bool {
         self.retained
@@ -986,7 +1002,7 @@ fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
                 PlanChange::Reset => h.owner.invalidate_plan(),
                 PlanChange::Settings => {
                     h.owner
-                        .update_settings(policy(), Kind::PRIORITY, true, || {})
+                        .update_settings(policy(), Kind::PRIORITY, Kind::PRIORITY, || {})
                 }
                 PlanChange::RetrySkipped => h.owner.retry_skipped(),
                 _ => unreachable!(),
@@ -1038,6 +1054,124 @@ fn auto_tag_reset_does_not_revive_failed_kind() {
         assert_eq!(state.kinds[1].remaining, Remaining::Failed(failure));
     }
     assert!(h.events.try_recv().is_err());
+    h.finish();
+}
+
+#[test]
+fn model_missing_waits_without_retry_and_thumbnail_inventory_still_runs() {
+    let h = MultiHarness::new(Kind::PRIORITY, false);
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.create(Kind::AutoTag)
+        .send(Ok(CreateOutcome::ModelMissing))
+        .unwrap();
+    h.wait(|reason| *reason == WaitReason::ModelMissing);
+    h.owner.inventory_waker()();
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.wait(|reason| *reason == WaitReason::ModelMissing);
+    assert!(h.events.try_recv().is_err());
+    h.owner.invalidate_auto_tags();
+    h.create(Kind::AutoTag)
+        .send(Ok(CreateOutcome::Created))
+        .unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.wait(|reason| *reason == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn settings_reset_only_changed_kind_and_merge_both_orders() {
+    for kinds in [&[Kind::Thumbnail][..], &[Kind::AutoTag][..], Kind::PRIORITY] {
+        let h = MultiHarness::new(Kind::PRIORITY, false);
+        h.search(Kind::Thumbnail)
+            .send(Ok(Search::Exhausted))
+            .unwrap();
+        h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+        h.wait(|reason| *reason == WaitReason::NoRemaining);
+        h.owner
+            .update_settings(policy(), Kind::PRIORITY, kinds, || {});
+        for &kind in kinds {
+            h.search(kind).send(Ok(Search::Exhausted)).unwrap();
+        }
+        h.wait(|reason| *reason == WaitReason::NoRemaining);
+        let expected = match kinds {
+            [Kind::Thumbnail] => vec![
+                PlanChange::Reset,
+                PlanChange::Recheck,
+                PlanChange::ThumbnailSettings,
+            ],
+            [Kind::AutoTag] => vec![
+                PlanChange::Reset,
+                PlanChange::Recheck,
+                PlanChange::AutoTagReset,
+            ],
+            _ => vec![PlanChange::Reset, PlanChange::Reset],
+        };
+        assert_eq!(*h.plan_log.lock().unwrap(), expected);
+        h.finish();
+    }
+    for (first, second) in [
+        (PlanChange::ThumbnailSettings, PlanChange::AutoTagSettings),
+        (PlanChange::AutoTagSettings, PlanChange::ThumbnailSettings),
+        (PlanChange::AutoTagReset, PlanChange::ThumbnailSettings),
+        (PlanChange::ThumbnailSettings, PlanChange::AutoTagReset),
+    ] {
+        assert_eq!(first.merge(second), PlanChange::Settings);
+    }
+}
+
+#[test]
+fn disabling_auto_tag_drops_candidate_without_creating() {
+    let h = MultiHarness::new(Kind::PRIORITY, false);
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    let search = h.search(Kind::AutoTag);
+    h.owner
+        .update_settings(policy(), &[Kind::Thumbnail], &[Kind::AutoTag], || {});
+    search.send(Ok(Search::Found(()))).unwrap();
+    h.wait(|reason| *reason == WaitReason::NoRemaining);
+    assert!(h.events.try_recv().is_err());
+    assert_eq!(
+        *h.plan_log.lock().unwrap(),
+        [
+            PlanChange::Reset,
+            PlanChange::Recheck,
+            PlanChange::AutoTagReset
+        ]
+    );
+    h.finish();
+}
+
+#[test]
+fn gpu_policy_disabled_never_reads_counters() {
+    use super::super::gpu::{Counters, GpuGate, Sample};
+    struct Forbidden;
+    impl Counters for Forbidden {
+        fn sample(&mut self) -> Sample {
+            panic!("GPU counter must remain unused")
+        }
+    }
+    let h = MultiHarness::with_options(
+        Policy {
+            wait_for_gpu: false,
+            ..policy()
+        },
+        &[Kind::AutoTag],
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Forbidden))),
+    );
+    h.create(Kind::AutoTag)
+        .send(Ok(CreateOutcome::Created))
+        .unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.wait(|reason| *reason == WaitReason::NoRemaining);
     h.finish();
 }
 
@@ -1210,7 +1344,7 @@ fn retained_resources_are_released_before_waiting_or_bookkeeping() {
             blocked.app_reasons.insert(AppReason::Playback);
             if mode == "settings" {
                 h.owner
-                    .update_settings(blocked, &[Kind::AutoTag], true, || {});
+                    .update_settings(blocked, &[Kind::AutoTag], Kind::PRIORITY, || {});
             } else {
                 h.owner.set_policy(blocked, &[Kind::AutoTag]);
             }
@@ -1280,6 +1414,7 @@ fn gpu_checks_wait_for_other_conditions_and_new_thumbnail_preempts_gpu_wait() {
         fn sample(&mut self) -> Sample {
             self.0.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
+                video_decode_busy: false,
                 utilization: 99.0,
                 free_bytes: u64::MAX,
             }
@@ -1331,6 +1466,7 @@ fn gpu_candidate_survives_warmup_and_running_model_releases_before_next_search()
         fn sample(&mut self) -> Sample {
             self.1.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
+                video_decode_busy: false,
                 utilization: self.0.pop_front().expect("unexpected GPU sample"),
                 free_bytes: u64::MAX,
             }

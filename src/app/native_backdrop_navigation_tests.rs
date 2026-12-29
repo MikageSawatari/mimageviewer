@@ -520,6 +520,7 @@ fn confirm_favorite(app: &mut App, ctx: &egui::Context, target: &Path) -> Addres
         auto_index_structure: false,
         auto_index_metadata: false,
         auto_index_thumbs: false,
+        idle_prepare_auto_tags: false,
         idle_prepare_range: crate::settings::IdlePrepareRange::All,
         auto_index_similar: false,
     }];

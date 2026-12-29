@@ -49,6 +49,20 @@ impl RuntimeAccess for FakeRuntime {
         true
     }
 }
+impl AutoTags {
+    pub(in crate::idle_prepare) fn install_fake_model_for_test(
+        &mut self,
+        probe: impl FnMut(&AtomicBool) -> Option<PathBuf> + Send + 'static,
+    ) {
+        self.model_probe = Some(Box::new(probe));
+        self.runtime = Box::new(FakeRuntime {
+            tracker: Arc::new(AiUseTracker::default()),
+            infer: Arc::new(|_| Ok(output())),
+            release: Arc::new(|| Ok(())),
+        });
+    }
+}
+
 fn output() -> TaggerOutput {
     TaggerOutput {
         ratings: [0.1, 0.2, 0.3, 0.4],
@@ -99,15 +113,16 @@ impl Fixture {
             key: crate::metadata_ownership::root_key(&root),
             range: IdlePrepareRange::All,
         };
-        let mut snapshot =
-            SettingsSnapshot::from_settings(&Settings::default(), &dir.path().join("books"));
-        assert!(snapshot.auto_tag_targets.is_empty());
-        snapshot.auto_tag_targets.push(target.clone());
-        snapshot.auto_tag_model = Some((
-            dir.path().join("fictional.onnx"),
-            dir.path().join("fictional.json"),
+        let mut favorite = crate::settings::FavoriteEntry::new("fictional".into(), root.clone());
+        favorite.id = id;
+        favorite.idle_prepare_auto_tags = true;
+        let settings = SharedSettings::new(SettingsSnapshot::from_settings(
+            &Settings {
+                favorites: vec![favorite],
+                ..Default::default()
+            },
+            &dir.path().join("books"),
         ));
-        let settings = SharedSettings::new(snapshot);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let entries = requests.clone();
         let mut backend = AutoTags::new(
@@ -120,6 +135,8 @@ impl Fixture {
             Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
             AiRuntimeInitOwner::new(),
         );
+        let model = dir.path().join("fictional.onnx");
+        backend.model_probe = Some(Box::new(move |_| Some(model.clone())));
         let tracker = Arc::new(AiUseTracker::default());
         backend.runtime = Box::new(FakeRuntime {
             tracker: tracker.clone(),
@@ -384,6 +401,9 @@ impl Work for OneTag {
     fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         Ok(())
     }
+    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.reset_plan(db)
+    }
     fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         Ok(())
     }
@@ -505,21 +525,104 @@ fn idle_prepare_quiet_runtime_initialization_allows_later_foreground_callback() 
 }
 
 #[test]
-fn auto_tag_targets_are_empty_in_product_snapshot_and_without_model() {
+fn auto_tag_targets_follow_product_settings_without_model() {
     let f = Fixture::new(true);
-    let mut favorite =
-        crate::settings::FavoriteEntry::new("fictional".into(), f.target.root.clone());
-    favorite.auto_index_thumbs = true;
-    let settings = Settings {
-        favorites: vec![favorite],
+    let mut outer = crate::settings::FavoriteEntry::new("outer".into(), f.target.root.clone());
+    outer.idle_prepare_auto_tags = true;
+    let mut child =
+        crate::settings::FavoriteEntry::new("inner".into(), f.target.root.join("nested"));
+    child.idle_prepare_auto_tags = true;
+    let child_id = child.id;
+    let mut settings = Settings {
+        favorites: vec![outer, child],
         ..Default::default()
     };
-    let mut snapshot = SettingsSnapshot::from_settings(&settings, &f.dir.path().join("books"));
-    assert_eq!(snapshot.targets.len(), 1);
-    assert!(snapshot.auto_tag_targets.is_empty());
-    assert!(snapshot.auto_tag_model.is_none());
-    snapshot.auto_tag_targets.push(f.target.clone());
+    let snapshot = SettingsSnapshot::from_settings(&settings, &f.dir.path().join("books"));
+    assert!(snapshot.targets.is_empty());
+    assert_eq!(snapshot.enabled_kinds(), &[Kind::AutoTag]);
+    assert_eq!(snapshot.auto_tag_targets[0].id, child_id);
+    let mut nested = f.candidate.row.clone();
+    nested.key =
+        crate::metadata_ownership::root_key(&f.target.root.join("nested").join("fiction.png"));
+    assert_eq!(
+        super::super::review::target_for(
+            f.backend.targets(&snapshot),
+            &nested,
+            nested.sig_mtime * 1000
+        )
+        .unwrap()
+        .id,
+        child_id
+    );
+    settings
+        .favorites
+        .iter_mut()
+        .for_each(|favorite| favorite.idle_prepare_auto_tags = false);
+    let snapshot = SettingsSnapshot::from_settings(&settings, &f.dir.path().join("books"));
     assert!(f.backend.targets(&snapshot).is_empty());
+    assert!(snapshot.enabled_kinds().is_empty());
+}
+
+#[test]
+fn auto_tag_model_probe_missing_is_cached_and_reset_allows_creation() {
+    let _scope = TestEpochScope::fresh();
+    let mut f = Fixture::new(true);
+    let mut db = IdlePrepareDb::open(f.dir.path()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let installed = Arc::new(AtomicBool::new(false));
+    let path = f.dir.path().join("fictional.onnx");
+    let (counter, available) = (calls.clone(), installed.clone());
+    f.backend.model_probe = Some(Box::new(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        available.load(Ordering::Acquire).then(|| path.clone())
+    }));
+    for _ in 0..2 {
+        assert!(matches!(
+            f.create(&mut db).unwrap(),
+            Creation::Outcome(CreateOutcome::ModelMissing)
+        ));
+        assert!(!f.backend.has_resources());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(db.skipped_count().unwrap(), 0);
+    f.marker_empty();
+    installed.store(true, Ordering::Release);
+    f.backend.reset_review();
+    assert!(matches!(
+        f.create(&mut db).unwrap(),
+        Creation::Outcome(CreateOutcome::Created)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(db.skipped_count().unwrap(), 0);
+}
+
+#[test]
+fn auto_tag_model_probe_interrupted_is_cancelled_and_leaves_no_skip() {
+    let mut f = Fixture::new(true);
+    let db = IdlePrepareDb::open(f.dir.path()).unwrap();
+    let stop = f.backend.stopping.clone();
+    let (entered, entry) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    f.backend.model_probe = Some(Box::new(move |cancel| {
+        entered.send(()).unwrap();
+        gate.recv_timeout(LIMIT).unwrap();
+        assert!(cancel.load(Ordering::Acquire));
+        None
+    }));
+    let worker = std::thread::spawn(move || {
+        let mut db = db;
+        assert!(matches!(
+            f.create(&mut db).unwrap(),
+            Creation::Outcome(CreateOutcome::Cancelled)
+        ));
+        assert!(matches!(f.backend.model, Model::Unchecked));
+        assert_eq!(db.skipped_count().unwrap(), 0);
+        f.marker_empty();
+    });
+    entry.recv_timeout(LIMIT).unwrap();
+    stop.store(true, Ordering::Release);
+    resume.send(()).unwrap();
+    worker.join().unwrap();
 }
 
 #[test]

@@ -48,6 +48,7 @@ pub(crate) enum CreateOutcome {
     AlreadyExists,
     Unreadable(ItemStamp),
     Cancelled,
+    ModelMissing,
 }
 
 /// Owned by the worker. The implementation keeps its review cursor in memory.
@@ -91,6 +92,7 @@ pub(crate) trait Work: Send + 'static {
 
     /// Reset only the AI tag review; the thumbnail cursor and counts survive.
     fn reset_auto_tags(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure>;
+    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure>;
 
     /// Drop any cached "not created" checks and unconsumed candidate while
     /// retaining the review position. Re-read the current chunk on resumption.
@@ -150,8 +152,34 @@ enum PlanChange {
     // Also discards checks for all kinds, so it subsumes Recheck.
     AutoTagReset,
     Reset,
+    ThumbnailSettings,
+    AutoTagSettings,
     Settings,
     RetrySkipped,
+}
+
+impl PlanChange {
+    fn merge(self, other: Self) -> Self {
+        use PlanChange::*;
+        match (self, other) {
+            (ThumbnailSettings, AutoTagReset | AutoTagSettings | Reset)
+            | (AutoTagReset | AutoTagSettings | Reset, ThumbnailSettings)
+            | (Reset, AutoTagSettings)
+            | (AutoTagSettings, Reset) => Settings,
+            _ => self.max(other),
+        }
+    }
+
+    fn resets_auto_tags(self) -> bool {
+        matches!(
+            self,
+            Self::AutoTagReset
+                | Self::Reset
+                | Self::AutoTagSettings
+                | Self::Settings
+                | Self::RetrySkipped
+        )
+    }
 }
 
 type Wake = Box<dyn FnOnce() + Send + 'static>;
@@ -238,7 +266,7 @@ impl State {
         }
         let enabled_changed = self.policy.enabled != policy.enabled;
         if reset {
-            self.request_reset();
+            self.request_settings(targets, &[]);
         }
         self.set_targets(targets);
         self.policy = policy;
@@ -247,15 +275,30 @@ impl State {
     }
 
     fn request_reset(&mut self) {
-        self.pending = self.pending.max(PlanChange::Reset);
+        self.pending = self.pending.merge(PlanChange::Reset);
         self.mark_remaining();
     }
 
     fn request_auto_tag_reset(&mut self) {
-        self.pending = self.pending.max(PlanChange::AutoTagReset);
+        self.pending = self.pending.merge(PlanChange::AutoTagReset);
         let remaining = self.remaining(Kind::AutoTag);
         if !matches!(remaining, Remaining::Failed(_)) {
             *remaining = Remaining::Yes;
+        }
+    }
+
+    fn request_settings(&mut self, targets: &[Kind], changed: &[Kind]) {
+        for kind in &mut self.kinds {
+            if changed.contains(&kind.kind) || kind.has_target != targets.contains(&kind.kind) {
+                let change = match kind.kind {
+                    Kind::Thumbnail => PlanChange::ThumbnailSettings,
+                    Kind::AutoTag => PlanChange::AutoTagSettings,
+                };
+                self.pending = self.pending.merge(change);
+                if !matches!(kind.remaining, Remaining::Failed(_)) {
+                    kind.remaining = Remaining::Yes;
+                }
+            }
         }
     }
 
@@ -379,7 +422,7 @@ impl IdlePrepareOwner {
         Ok(())
     }
 
-    /// Publish App-side blockers. A changed target set requires a full review.
+    /// Publish App-side blockers and reset the review of each changed kind.
     pub(crate) fn set_policy(&self, policy: Policy, targets: &[Kind]) {
         let mut state = self.shared.state.lock().unwrap();
         if state.apply_policy(policy, targets) {
@@ -397,15 +440,12 @@ impl IdlePrepareOwner {
         &self,
         policy: Policy,
         targets: &[Kind],
-        reset: bool,
+        changed: &[Kind],
         publish: impl FnOnce(),
     ) {
         let mut state = self.shared.state.lock().unwrap();
         publish();
-        if reset || state.targets_changed(targets) {
-            state.request_reset();
-            state.pending = state.pending.max(PlanChange::Settings);
-        }
+        state.request_settings(targets, changed);
         state.set_targets(targets);
         state.policy = policy;
         state.revision += 1;
@@ -488,8 +528,15 @@ impl IdlePrepareOwner {
                 return;
             };
             let mut state = shared.state.lock().unwrap();
-            state.pending = state.pending.max(PlanChange::Arrived);
-            state.mark_remaining();
+            state.pending = state.pending.merge(PlanChange::Arrived);
+            for kind in &mut state.kinds {
+                if !matches!(
+                    kind.remaining,
+                    Remaining::Failed(_) | Remaining::ModelMissing
+                ) {
+                    kind.remaining = Remaining::Yes;
+                }
+            }
             if state.can_bookkeep() {
                 shared.changed.notify_all();
             }
@@ -552,7 +599,10 @@ impl IdlePrepareOwner {
 
     #[cfg(test)]
     pub(crate) fn reset_pending_for_test(&self) -> bool {
-        self.shared.state.lock().unwrap().pending >= PlanChange::Reset
+        matches!(
+            self.shared.state.lock().unwrap().pending,
+            PlanChange::Reset | PlanChange::Settings | PlanChange::RetrySkipped
+        )
     }
 
     #[cfg(test)]
@@ -727,9 +777,9 @@ impl Drop for IdleHold {
         let mut state = self.shared.state.lock().unwrap();
         let waiter = state.holds.remove(&self.id);
         if state.holds.is_empty() {
-            state.pending = state.pending.max(PlanChange::Recheck);
+            state.pending = state.pending.merge(PlanChange::Recheck);
             if state.needs_conditions()
-                || (state.pending >= PlanChange::Settings && state.can_bookkeep())
+                || (state.pending >= PlanChange::ThumbnailSettings && state.can_bookkeep())
             {
                 self.shared.changed.notify_all();
             }
@@ -747,6 +797,32 @@ enum Step<C> {
     Search(PlanChange),
     Create(C),
     Release,
+}
+
+fn apply_plan_change(
+    work: &mut impl Work,
+    db: &mut IdlePrepareDb,
+    change: PlanChange,
+) -> Result<(), Failure> {
+    match change {
+        PlanChange::RetrySkipped => {
+            db.retry_skipped()?;
+            work.update_skipped_count(db)?;
+            work.reset_plan(db)?;
+        }
+        PlanChange::Reset | PlanChange::Settings => work.reset_plan(db)?,
+        PlanChange::AutoTagReset | PlanChange::AutoTagSettings => {
+            work.discard_checks();
+            work.reset_auto_tags(db)?;
+        }
+        PlanChange::ThumbnailSettings => {
+            work.discard_checks();
+            work.reset_thumbnails(db)?;
+        }
+        PlanChange::Recheck => work.discard_checks(),
+        PlanChange::Arrived | PlanChange::None => {}
+    }
+    Ok(())
 }
 
 fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
@@ -866,7 +942,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         // the feature is disabled or waiting for conditions. Explicit Retry
         // also edits only idle_prepare.db. Neither operation inspects images.
         let bookkeeping = matches!(decision, Decision::Wait { .. })
-            && state.pending >= PlanChange::Settings
+            && state.pending >= PlanChange::ThumbnailSettings
             && state.holds.is_empty()
             && state.can_bookkeep();
         if matches!(decision, Decision::Wait { .. })
@@ -963,6 +1039,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
 
         // A panic must not leave Running behind: holders would never see quiet.
         let mut shared_failure = false;
+        let mut model_missing = false;
         let unit = std::panic::AssertUnwindSafe(|| {
             if releasing {
                 return work.release_resources().map(|_| None);
@@ -973,31 +1050,14 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 Step::Bookkeeping(change) => {
                     shared_failure = true;
                     candidate = None;
-                    if change == PlanChange::RetrySkipped {
-                        db.retry_skipped()?;
-                        work.update_skipped_count(db)?;
-                    }
-                    work.reset_plan(db)?;
+                    apply_plan_change(&mut work, db, change)?;
                     Ok(None)
                 }
                 Step::Search(change) => {
                     // Drop stale local candidates outside the mutex.
                     candidate = None;
                     shared_failure = change >= PlanChange::Recheck;
-                    match change {
-                        PlanChange::RetrySkipped => {
-                            db.retry_skipped()?;
-                            work.update_skipped_count(db)?;
-                            work.reset_plan(db)?;
-                        }
-                        PlanChange::Reset | PlanChange::Settings => work.reset_plan(db)?,
-                        PlanChange::AutoTagReset => {
-                            work.discard_checks();
-                            work.reset_auto_tags(db)?;
-                        }
-                        PlanChange::Recheck => work.discard_checks(),
-                        PlanChange::Arrived | PlanChange::None => {}
-                    }
+                    apply_plan_change(&mut work, db, change)?;
                     shared_failure = false;
                     work.find_step(kind, db).map(Some)
                 }
@@ -1010,6 +1070,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                                 work.update_skipped_count(db)?;
                             }
                         }
+                        CreateOutcome::ModelMissing => model_missing = true,
                         CreateOutcome::Created
                         | CreateOutcome::AlreadyExists
                         | CreateOutcome::Cancelled => {}
@@ -1050,6 +1111,9 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 } else {
                     *state.remaining(kind) = Remaining::Failed(failure);
                 }
+            }
+            Ok(None) if model_missing && !state.pending.resets_auto_tags() => {
+                *state.remaining(kind) = Remaining::ModelMissing;
             }
             Ok(Some(Search::Found(item))) => candidate = Some((kind, item)),
             Ok(Some(Search::Exhausted)) if state.pending == PlanChange::None => {

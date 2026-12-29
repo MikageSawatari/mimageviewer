@@ -227,10 +227,6 @@ fn auto_tag_reset_preserves_thumbnail_counts_and_build_position() {
     drop(catalog);
     let mut settings = (*f.work.context.shared_settings.latest()).clone();
     settings.auto_tag_targets = settings.targets.clone();
-    settings.auto_tag_model = Some((
-        f.dir.path().join("fictional.onnx"),
-        f.dir.path().join("fictional.json"),
-    ));
     f.work.context.shared_settings.replace(settings);
     f.reset();
     assert!(matches!(
@@ -277,6 +273,63 @@ fn auto_tag_reset_preserves_thumbnail_counts_and_build_position() {
         matches!(&f.work.auto_tags.stage, Stage::Counting(plan) if plan.cursor == 0 && plan.pending.is_empty() && !plan.end)
     );
     assert_eq!(f.candidate().row.key, candidate.row.key);
+}
+
+#[test]
+fn thumbnail_settings_reset_preserves_auto_tag_counts_and_build_position() {
+    let mut f = Fixture::new();
+    for folder in ["a", "b"] {
+        f.put(&f.root.join(folder).join("fiction.png"), NOW, 21, true);
+    }
+    let mut settings = (*f.work.context.shared_settings.latest()).clone();
+    settings.auto_tag_targets = settings.targets.clone();
+    f.work.context.shared_settings.replace(settings);
+    f.reset();
+    let mut found = false;
+    for _ in 0..20 {
+        match f.work.find_step(Kind::AutoTag, &mut f.db).unwrap() {
+            Search::Found(_) => {
+                found = true;
+                break;
+            }
+            Search::More => {}
+            other => panic!("expected candidate: {other:?}"),
+        }
+    }
+    assert!(found);
+    let id = Uuid::from_u128(1);
+    let count = f.work.progress().snapshot(Kind::AutoTag).unwrap().counts[&id];
+    assert_eq!((count.target, count.completed), (2, 0));
+    let Stage::Building(plan) = &f.work.auto_tags.stage else {
+        panic!("building expected")
+    };
+    let cursor = plan.cursor;
+    let rows: Vec<_> = plan.page.iter().map(|row| row.row.key.clone()).collect();
+    let mut settings = (*f.work.context.shared_settings.latest()).clone();
+    settings.targets[0].range = IdlePrepareRange::Days7;
+    f.work.context.shared_settings.replace(settings);
+    f.work.discard_checks();
+    f.work.reset_thumbnails(&mut f.db).unwrap();
+    assert!(
+        matches!(&f.work.review.stage, Stage::Counting(plan) if plan.cursor == 0 && plan.pending.is_empty())
+    );
+    let Stage::Building(plan) = &f.work.auto_tags.stage else {
+        panic!("AI build position lost")
+    };
+    assert_eq!(plan.cursor, cursor);
+    assert_eq!(
+        plan.page
+            .iter()
+            .map(|row| row.row.key.clone())
+            .collect::<Vec<_>>(),
+        rows
+    );
+    assert!(plan.page.iter().all(|row| row.check.is_none()));
+    assert_eq!(
+        f.work.progress().snapshot(Kind::AutoTag).unwrap().counts[&id],
+        count
+    );
+    assert_eq!(f.db.counts(id, Kind::AutoTag).unwrap(), Some(count));
 }
 
 #[test]
@@ -1641,10 +1694,6 @@ fn unreadable_auto_tag_store_stops_only_auto_tag_and_thumbnail_notifications_con
     drop(catalog);
     let mut settings = (*f.work.context.shared_settings.latest()).clone();
     settings.auto_tag_targets = settings.targets.clone();
-    settings.auto_tag_model = Some((
-        f.dir.path().join("unused.onnx"),
-        f.dir.path().join("unused.json"),
-    ));
     f.work.context.shared_settings.replace(settings);
     std::fs::write(f.dir.path().join("tags.db"), b"fictional corrupted sqlite").unwrap();
 
@@ -1698,6 +1747,72 @@ fn unreadable_auto_tag_store_stops_only_auto_tag_and_thumbnail_notifications_con
 }
 
 #[test]
+fn product_auto_tag_snapshot_counts_without_model_and_creates_after_reset() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut f = Fixture::new();
+    f.image("fiction.png", true);
+    let mut favorite = favorite(&f.root, 1, IdlePrepareRange::All);
+    favorite.auto_index_thumbs = false;
+    favorite.idle_prepare_auto_tags = true;
+    let settings = Settings {
+        favorites: vec![favorite],
+        ..Default::default()
+    };
+    let snapshot = SettingsSnapshot::from_settings(&settings, &f.dir.path().join("books"));
+    assert_eq!(snapshot.enabled_kinds(), &[Kind::AutoTag]);
+    f.work.context.shared_settings.replace(snapshot);
+    let available = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (ready, probes) = (available.clone(), calls.clone());
+    let model = f.dir.path().join("fictional.onnx");
+    f.work
+        .auto_tags
+        .backend
+        .install_fake_model_for_test(move |_| {
+            probes.fetch_add(1, Ordering::SeqCst);
+            ready.load(Ordering::Acquire).then(|| model.clone())
+        });
+    f.reset();
+    let next = |f: &mut Fixture| {
+        for _ in 0..20 {
+            match f.work.find_step(Kind::AutoTag, &mut f.db).unwrap() {
+                Search::Found(candidate) => return candidate,
+                Search::More => {}
+                other => panic!("expected AI candidate: {other:?}"),
+            }
+        }
+        panic!("candidate expected");
+    };
+    let candidate = next(&mut f);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let id = Uuid::from_u128(1);
+    let count = f.work.progress().snapshot(Kind::AutoTag).unwrap().counts[&id];
+    assert_eq!((count.target, count.completed), (1, 0));
+    assert!(matches!(
+        f.work.create(Kind::AutoTag, candidate, &mut f.db).unwrap(),
+        CreateOutcome::ModelMissing
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.db.skipped_count().unwrap(), 0);
+
+    available.store(true, Ordering::Release);
+    f.work.discard_checks();
+    f.work.reset_auto_tags(&mut f.db).unwrap();
+    let candidate = next(&mut f);
+    assert!(matches!(
+        f.work.create(Kind::AutoTag, candidate, &mut f.db).unwrap(),
+        CreateOutcome::Created
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        f.work.progress().snapshot(Kind::AutoTag).unwrap().counts[&id].completed,
+        1
+    );
+    f.work.release_resources().unwrap();
+}
+
+#[test]
 fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
     use crate::idle_prepare::gpu::{Counters, GpuGate, Sample};
     use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
@@ -1708,6 +1823,7 @@ fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
         fn sample(&mut self) -> Sample {
             self.0.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
+                video_decode_busy: false,
                 utilization: 99.0,
                 free_bytes: u64::MAX,
             }
@@ -1721,10 +1837,6 @@ fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
         }
         let mut settings = (*f.work.context.shared_settings.latest()).clone();
         settings.auto_tag_targets = settings.targets.clone();
-        settings.auto_tag_model = Some((
-            f.dir.path().join("unused.onnx"),
-            f.dir.path().join("unused.json"),
-        ));
         f.work.context.shared_settings.replace(settings);
         let reads = Arc::new(AtomicUsize::new(0));
         f.work.gpu = GpuGate::new(Box::new(BusyGpu(reads.clone())));

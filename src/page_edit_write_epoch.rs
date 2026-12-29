@@ -329,6 +329,13 @@ impl EditWriteEpoch {
     }
 
     #[track_caller]
+    pub(crate) fn completed_generation(&self) -> u64 {
+        self.owner_for_read()
+            .completed_writes
+            .load(Ordering::SeqCst)
+    }
+
+    #[track_caller]
     pub fn sample(&self) -> WriteStamp {
         let owner = self.owner_for_read();
         // Bracket the completion load so a writer that starts or finishes during

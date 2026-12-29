@@ -1387,11 +1387,12 @@ fn idle_prepare_agent_settings_commit_publishes_policy_and_snapshot() {
     app.sync_idle_prepare_settings();
     assert!(app.idle_prepare.owner.policy().enabled);
     app.agent_set_settings(
-        &changes(json!({"idle_prepare_enabled": false, "idle_prepare_quiet_minutes": 10, "idle_prepare_min_free_gb": 50})),
+        &changes(json!({"idle_prepare_enabled": false, "idle_prepare_wait_for_gpu": false, "idle_prepare_quiet_minutes": 10, "idle_prepare_min_free_gb": 50})),
         "fictional-client",
         &ctx,
     ).unwrap();
     assert!(!app.idle_prepare.owner.policy().enabled);
+    assert!(!app.idle_prepare.owner.policy().wait_for_gpu);
     let snapshot = app.idle_prepare.latest_settings_for_test();
     assert_eq!(snapshot.quiet, std::time::Duration::from_secs(600));
     assert_eq!(snapshot.min_free_bytes, 50 * 1024 * 1024 * 1024);

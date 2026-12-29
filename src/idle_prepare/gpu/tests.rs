@@ -17,6 +17,7 @@ impl Counters for FakeCounters {
 }
 fn valid(utilization: f64, free_bytes: u64) -> Sample {
     Sample::Valid {
+        video_decode_busy: false,
         utilization,
         free_bytes,
     }
@@ -64,9 +65,9 @@ fn gpu_engine_sums_physical_engines_and_excludes_process_descendants() {
     ]
     .map(|(name, value)| (name.to_owned(), Some(value)));
     rows[1].1 = None; // An invalid sample from our own descendant is irrelevant.
-    assert_eq!(utilization_rows(&rows, &excluded), Some(14.0));
+    assert_eq!(utilization_rows(&rows, &excluded), Some((14.0, false)));
     rows[3].1 = None;
-    assert_eq!(utilization_rows(&rows, &excluded), Some(13.0));
+    assert_eq!(utilization_rows(&rows, &excluded), Some((13.0, false)));
     let memory = [
         ("luid_0x00000000_0x00000001_phys_0", 200),
         ("luid_0x00000000_0x00000001_phys_1", 300),
@@ -89,25 +90,25 @@ fn gpu_engine_ignores_invalid_values_and_names_but_requires_a_valid_row() {
     ]
     .map(|(name, value)| (name.to_owned(), value));
     assert_eq!(utilization_rows(&invalid, &excluded), None);
-    assert_eq!(utilization_rows(&[], &excluded), Some(0.0));
+    assert_eq!(utilization_rows(&[], &excluded), Some((0.0, false)));
     let mut mixed = invalid.to_vec();
     mixed.push(("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), Some(99.0)));
     assert_eq!(utilization_rows(&mixed, &excluded), None);
     mixed.push(("pid_54_luid_0x0_0x1_phys_0_eng_0".into(), Some(7.0)));
-    assert_eq!(utilization_rows(&mixed, &excluded), Some(7.0));
+    assert_eq!(utilization_rows(&mixed, &excluded), Some((7.0, false)));
     assert_eq!(
         utilization_rows(
             &[("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), Some(99.0))],
             &excluded
         ),
-        Some(0.0)
+        Some((0.0, false))
     );
     assert_eq!(
         utilization_rows(
             &[("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), None)],
             &excluded
         ),
-        Some(0.0)
+        Some((0.0, false))
     );
 
     // Invalid data for the selected GPU must still block the memory check.
@@ -181,4 +182,101 @@ fn gpu_gate_cpu_skips_pdh_entirely() {
     let (mut gate, reads) = gate([]);
     assert_eq!(gate.check(Instant::now(), false, true), None);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn gpu_video_decode_blocks_start_and_running_at_half_percent() {
+    let own = descendants(10, &[(11, 10)]);
+    let big = MODEL_BYTES + RESERVE_BYTES;
+    let build = |pid, kind: &str, value| {
+        (
+            format!("pid_{pid}_luid_0x0_0x1_phys_0_eng_0_engtype_{kind}"),
+            Some(value),
+        )
+    };
+    for (name, busy) in [
+        ("VideoDecode", true),
+        ("Video Decode", true),
+        ("VIDEO CODEC 1", true),
+        ("VideoEncode", false),
+        ("VideoProcessing", false),
+    ] {
+        assert_eq!(
+            utilization_rows(&[build(12, name, 2.0)], &own),
+            Some((2.0, busy))
+        );
+    }
+    assert_eq!(
+        utilization_rows(&[build(12, "VideoDecode", 0.4)], &own),
+        Some((0.4, false))
+    );
+    assert_eq!(
+        utilization_rows(
+            &[
+                build(10, "VideoDecode", 90.0),
+                build(11, "Video Codec", 90.0),
+                build(12, "VideoEncode", 5.0)
+            ],
+            &own
+        ),
+        Some((5.0, false))
+    );
+    assert_eq!(
+        utilization_rows(
+            &[
+                build(12, "VideoDecode", 0.3),
+                build(13, "Video Decode", 0.2)
+            ],
+            &own
+        ),
+        Some((0.5, true))
+    );
+    let sample = |utilization, video_decode_busy| Sample::Valid {
+        utilization,
+        video_decode_busy,
+        free_bytes: big,
+    };
+    let now = Instant::now();
+    let (mut blocked, _) = gate([sample(22.9, true)]);
+    assert_eq!(
+        blocked.check(now, false, false),
+        Some((WaitReason::GpuBusy, now + CONDITION_INTERVAL))
+    );
+    let (mut running, _) = gate([sample(0.4, false), sample(5.0, false), sample(2.0, true)]);
+    assert_eq!(running.check(now, true, false), None);
+    assert_eq!(running.check(now + SAMPLE_INTERVAL, true, false), None);
+    assert_eq!(
+        running.check(now + SAMPLE_INTERVAL * 2, true, false),
+        Some((
+            WaitReason::GpuBusy,
+            now + SAMPLE_INTERVAL * 2 + CONDITION_INTERVAL
+        ))
+    );
+}
+
+#[test]
+fn gpu_start_threshold_is_twenty_percent() {
+    let now = Instant::now();
+    let big = MODEL_BYTES + RESERVE_BYTES;
+    let (mut gate, _) = gate([
+        valid(19.9, big),
+        valid(20.0, big),
+        valid(19.9, big),
+        valid(19.9, big),
+    ]);
+    assert_eq!(
+        gate.check(now, false, false),
+        Some((WaitReason::GpuMeasuring, now + SAMPLE_INTERVAL))
+    );
+    let at = now + SAMPLE_INTERVAL;
+    assert_eq!(
+        gate.check(at, false, false),
+        Some((WaitReason::GpuBusy, at + CONDITION_INTERVAL))
+    );
+    let at = at + CONDITION_INTERVAL;
+    assert_eq!(
+        gate.check(at, false, false),
+        Some((WaitReason::GpuMeasuring, at + SAMPLE_INTERVAL))
+    );
+    assert_eq!(gate.check(at + SAMPLE_INTERVAL, false, false), None);
 }

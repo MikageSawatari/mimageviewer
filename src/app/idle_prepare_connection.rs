@@ -10,10 +10,6 @@ use crate::idle_prepare::{
 };
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
-fn thumbnail_targets(has_target: bool) -> &'static [Kind] {
-    if has_target { &[Kind::Thumbnail] } else { &[] }
-}
-
 pub(crate) struct IdlePrepareApp {
     pub(crate) owner: IdlePrepareOwner,
     settings: Option<SharedSettings>,
@@ -50,11 +46,14 @@ impl IdlePrepareApp {
         self.owner.status()
     }
     pub(crate) fn progress(&self) -> Option<Progress> {
-        let mut progress = self.progress.as_ref()?.snapshot(Kind::Thumbnail)?;
+        self.progress_for(Kind::Thumbnail)
+    }
+    pub(crate) fn progress_for(&self, kind: Kind) -> Option<Progress> {
+        let mut progress = self.progress.as_ref()?.snapshot(kind)?;
         if self
             .settings
             .as_ref()
-            .is_some_and(|s| s.latest().targets != progress.targets)
+            .is_some_and(|s| s.latest().targets_for(kind) != progress.targets.as_slice())
         {
             progress.counts.clear();
         }
@@ -108,7 +107,7 @@ impl App {
             in_tray: !self.window_visible,
             allow_in_tray: self.settings.idle_prepare_while_minimized,
             allow_battery: self.settings.idle_prepare_on_battery,
-            wait_for_gpu: true,
+            wait_for_gpu: self.settings.idle_prepare_wait_for_gpu,
             app_reasons: self.idle_prepare.owner.policy().app_reasons,
         }
     }
@@ -127,13 +126,17 @@ impl App {
         if *old == snapshot {
             self.idle_prepare
                 .owner
-                .set_policy(policy, thumbnail_targets(!snapshot.targets.is_empty()));
+                .set_policy(policy, snapshot.enabled_kinds());
         } else {
-            let reset = old.targets != snapshot.targets;
+            let changed = Kind::PRIORITY
+                .iter()
+                .copied()
+                .filter(|kind| old.targets_for(*kind) != snapshot.targets_for(*kind))
+                .collect::<Vec<_>>();
             self.idle_prepare.owner.update_settings(
                 policy,
-                thumbnail_targets(!snapshot.targets.is_empty()),
-                reset,
+                snapshot.enabled_kinds(),
+                &changed,
                 || shared.replace(snapshot),
             );
         }
@@ -161,7 +164,7 @@ impl App {
             return;
         };
         let snapshot = SettingsSnapshot::from_settings(&self.settings, root);
-        let has_target = !snapshot.targets.is_empty();
+        let targets = snapshot.enabled_kinds();
         let settings = SharedSettings::new(snapshot);
         let router = manager.idle_prepare_router();
         let inventory = router.inventory_changes();
@@ -183,7 +186,7 @@ impl App {
         self.idle_prepare.settings = Some(settings);
         self.idle_prepare
             .owner
-            .set_policy(self.idle_prepare_policy(), thumbnail_targets(has_target));
+            .set_policy(self.idle_prepare_policy(), targets);
         self.sync_idle_prepare_reasons();
         inventory.set_waker(Some(self.idle_prepare.owner.inventory_waker()));
         self.idle_prepare.inventory = Some(inventory);
@@ -234,16 +237,14 @@ impl App {
 
         let mut policy = self.idle_prepare_policy();
         policy.app_reasons = reasons;
-        let has_target = self
+        let targets = self
             .idle_prepare
             .settings
             .as_ref()
-            .is_some_and(|s| !s.latest().targets.is_empty());
-        self.idle_prepare.owner.publish_app_conditions(
-            policy,
-            thumbnail_targets(has_target),
-            clocks,
-        );
+            .map_or(&[][..], |s| s.latest().enabled_kinds());
+        self.idle_prepare
+            .owner
+            .publish_app_conditions(policy, targets, clocks);
         if let Some(started) =
             started.filter(|started| started.elapsed() >= std::time::Duration::from_millis(1))
         {
@@ -297,6 +298,9 @@ pub(in crate::app) mod tests {
         }
         fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
             Ok(())
+        }
+        fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+            self.reset_plan(db)
         }
         fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
             Ok(())
@@ -557,6 +561,43 @@ pub(in crate::app) mod tests {
             crate::settings::IdlePrepareRange::Days7
         );
     }
+    #[test]
+    fn idle_prepare_app_settings_snapshot_enables_each_kind_and_shares_range() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("fictional-books");
+        let folder = app.tmp.path().join("images");
+        let mut favorite = crate::settings::FavoriteEntry::new("Example".into(), folder);
+        favorite.idle_prepare_auto_tags = true;
+        app.settings.favorites = vec![favorite];
+        app.settings.idle_prepare_wait_for_gpu = false;
+        app.idle_prepare.remember_books_root(root.clone());
+        app.idle_prepare.settings = Some(SharedSettings::new(SettingsSnapshot::from_settings(
+            &app.settings,
+            &root,
+        )));
+        app.sync_idle_prepare_settings();
+        assert!(!app.idle_prepare.owner.policy().wait_for_gpu);
+        let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
+        assert_eq!(snapshot.enabled_kinds(), &[Kind::AutoTag]);
+        app.settings.favorites[0].auto_index_thumbs = true;
+        app.sync_idle_prepare_settings();
+        let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
+        assert_eq!(snapshot.enabled_kinds(), Kind::PRIORITY);
+        app.settings.favorites[0].idle_prepare_range = crate::settings::IdlePrepareRange::Days7;
+        app.sync_idle_prepare_settings();
+        let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
+        for &kind in Kind::PRIORITY {
+            assert_eq!(
+                snapshot.targets_for(kind)[0].range,
+                crate::settings::IdlePrepareRange::Days7
+            );
+        }
+        app.settings.favorites[0].idle_prepare_auto_tags = false;
+        app.sync_idle_prepare_settings();
+        let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
+        assert_eq!(snapshot.enabled_kinds(), &[Kind::Thumbnail]);
+    }
+
     #[test]
     fn idle_prepare_app_delete_admits_immediately_and_resets_at_worker_end() {
         use crate::cache_maintenance::CacheMaintTask;

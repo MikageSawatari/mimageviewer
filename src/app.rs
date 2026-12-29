@@ -19377,6 +19377,7 @@ pub struct App {
     /// All viewer contexts read this one cache; never move it into ViewerContextBundle.
     pub(crate) caption_display: crate::caption_display_cache::CaptionDisplayCache,
     pub(crate) auto_tag_display: Box<crate::auto_tag_display_cache::AutoTagDisplayCache>,
+    auto_tag_display_generation: u64,
     /// Main owns this table even while a sibling viewer payload is mounted.
     pub(crate) main_auto_tag_listing: Box<auto_tag_listing::MainAutoTagListing>,
     /// 表示値だけを共有し、panel session の scroll/follow はここへ入れない。
@@ -23447,6 +23448,7 @@ impl App {
             sidecar_display_cache: std::collections::HashMap::new(),
             caption_display: crate::caption_display_cache::CaptionDisplayCache::default(),
             auto_tag_display: Default::default(),
+            auto_tag_display_generation: 0,
             main_auto_tag_listing: Box::default(),
             transcript_display: Box::default(),
             music_transcript_panel: Box::default(),

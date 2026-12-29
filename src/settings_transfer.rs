@@ -511,6 +511,7 @@ preferences_policy! {
         clipboard_capture_html_enabled: bool => ("コピーしたページの画像を選んで保存", |_, _| true, plain, plain);
         clipboard_capture_min_short_side_px: u32 => ("クリップボード取り込みの最小サイズ (短辺 px)", |v, _| *v <= CLIPBOARD_CAPTURE_MIN_SHORT_SIDE_MAX_PX, plain, plain);
         pause_indexer_while_minimized: bool => ("最小化中は索引を停止", |_, _| true, plain, plain);
+        idle_prepare_wait_for_gpu: bool => ("ほかのアプリが GPU を使っている間は待つ", |_, _| true, plain, plain);
         idle_prepare_enabled: bool => ("空き時間に用意する", |_, _| true, plain, plain);
         idle_prepare_quiet_minutes: u32 => ("空き時間の用意までの無操作時間", |v, _| crate::settings::IDLE_PREPARE_QUIET_MINUTES.contains(v), plain, plain);
         idle_prepare_while_minimized: bool => ("常駐中も用意する", |_, _| true, plain, plain);
@@ -1401,6 +1402,7 @@ mod tests {
     fn idle_prepare_preferences_roundtrip_and_invalid_choices() {
         let mut source = Settings::default();
         source.idle_prepare_enabled = false;
+        source.idle_prepare_wait_for_gpu = false;
         source.idle_prepare_quiet_minutes = 10;
         source.idle_prepare_while_minimized = false;
         source.idle_prepare_on_battery = true;
@@ -1412,6 +1414,7 @@ mod tests {
             .apply_to(&mut destination);
         assert!(report.issues.is_empty());
         assert!(!destination.idle_prepare_enabled);
+        assert!(!destination.idle_prepare_wait_for_gpu);
         assert_eq!(destination.idle_prepare_quiet_minutes, 10);
         assert!(!destination.idle_prepare_while_minimized);
         assert!(destination.idle_prepare_on_battery);
@@ -4915,6 +4918,7 @@ mod tests {
             auto_index_structure: true,
             auto_index_metadata: true,
             auto_index_thumbs: true,
+            idle_prepare_auto_tags: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: true,
         }];

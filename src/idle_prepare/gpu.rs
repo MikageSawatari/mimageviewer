@@ -8,7 +8,8 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 // Provisional until the tagger's actual peak is measured.
 const MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
-const START_BELOW: f64 = 10.0;
+const START_BELOW: f64 = 20.0;
+const VIDEO_DECODE_BUSY: f64 = 0.5;
 const STOP_AT: f64 = 30.0;
 
 type Luid = (u32, i32);
@@ -17,7 +18,11 @@ type Engine = (Luid, u32, u32);
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Sample {
     Warming,
-    Valid { utilization: f64, free_bytes: u64 },
+    Valid {
+        utilization: f64,
+        video_decode_busy: bool,
+        free_bytes: u64,
+    },
     Unavailable,
 }
 
@@ -47,9 +52,10 @@ impl GpuGate {
             Sample::Unavailable => Some(WaitReason::GpuUnavailable),
             Sample::Valid {
                 utilization,
+                video_decode_busy,
                 free_bytes,
             } => {
-                if utilization >= if running { STOP_AT } else { START_BELOW } {
+                if video_decode_busy || utilization >= if running { STOP_AT } else { START_BELOW } {
                     Some(WaitReason::GpuBusy)
                 } else if !running && free_bytes < MODEL_BYTES + RESERVE_BYTES {
                     Some(WaitReason::GpuMemory)
@@ -79,7 +85,7 @@ impl GpuGate {
         }
         let sample = self.counters.sample();
         self.last = Some((now, sample));
-        if matches!(sample, Sample::Valid { utilization, free_bytes } if utilization < START_BELOW && free_bytes >= MODEL_BYTES + RESERVE_BYTES)
+        if matches!(sample, Sample::Valid { utilization, video_decode_busy: false, free_bytes } if utilization < START_BELOW && free_bytes >= MODEL_BYTES + RESERVE_BYTES)
         {
             self.low = (self.low + 1).min(2);
         } else {
@@ -138,8 +144,34 @@ fn adapter(parts: &[&str]) -> Option<Luid> {
         hex(parts.get(index + 1)?)? as i32,
     ))
 }
-fn utilization_rows(rows: &[(String, Option<f64>)], excluded: &HashSet<u32>) -> Option<f64> {
+fn video_decode_engine(parts: &[&str]) -> bool {
+    let Some(index) = parts
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case("engtype"))
+    else {
+        return false;
+    };
+    let kind: String = parts[index + 1..]
+        .iter()
+        .flat_map(|part| part.chars())
+        .filter(|ch| !ch.is_whitespace())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    kind == "videodecode"
+        || kind.strip_prefix("videocodec").is_some_and(|suffix| {
+            suffix
+                .trim_start_matches('#')
+                .chars()
+                .all(|ch| ch.is_ascii_digit())
+        })
+}
+
+fn utilization_rows(
+    rows: &[(String, Option<f64>)],
+    excluded: &HashSet<u32>,
+) -> Option<(f64, bool)> {
     let mut engines = HashMap::<Engine, f64>::new();
+    let mut decode_engines = HashMap::<Engine, f64>::new();
     let mut saw_external = false;
     let mut valid = false;
     for (name, value) in rows {
@@ -168,9 +200,20 @@ fn utilization_rows(rows: &[(String, Option<f64>)], excluded: &HashSet<u32>) -> 
             continue;
         }
         valid = true;
-        *engines.entry((luid, phys, eng)).or_default() += value;
+        let engine = (luid, phys, eng);
+        *engines.entry(engine).or_default() += value;
+        if video_decode_engine(&parts) {
+            *decode_engines.entry(engine).or_default() += value;
+        }
     }
-    (valid || !saw_external).then(|| engines.values().copied().fold(0.0, f64::max))
+    (valid || !saw_external).then(|| {
+        (
+            engines.values().copied().fold(0.0, f64::max),
+            decode_engines
+                .values()
+                .any(|value| *value >= VIDEO_DECODE_BUSY),
+        )
+    })
 }
 fn memory_rows(rows: &[(String, Option<u64>)], selected: Luid, total: u64) -> Option<u64> {
     let mut used = 0u64;
@@ -219,8 +262,9 @@ impl Counters for NativeCounters {
                 utilization_rows(&util, &excluded),
                 memory_rows(&mem, selected, total),
             ) {
-                (Some(utilization), Some(free_bytes)) => Sample::Valid {
+                (Some((utilization, video_decode_busy)), Some(free_bytes)) => Sample::Valid {
                     utilization,
+                    video_decode_busy,
                     free_bytes,
                 },
                 _ => Sample::Unavailable,

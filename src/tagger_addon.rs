@@ -75,7 +75,15 @@ pub fn addon_root() -> PathBuf {
 
 /// Verify every indexed asset before returning an installed model to a worker.
 pub fn model_path() -> Option<PathBuf> {
-    match crate::addon::scan_for_kind(AddonKind::Tagger, &addon_root(), &AtomicBool::new(false)) {
+    model_path_at(&addon_root(), &AtomicBool::new(false))
+}
+
+pub(crate) fn model_path_at(root: &Path, cancel: &AtomicBool) -> Option<PathBuf> {
+    let status = crate::addon::scan_for_kind(AddonKind::Tagger, root, cancel);
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    match status {
         AddonStatus::Valid { model_path, .. } => Some(model_path),
         AddonStatus::Corrupt(error) => {
             crate::logger::log(format!("[Tagger addon] {error}"));

@@ -854,6 +854,9 @@ impl<B: Backend> Review<B> {
         self.consume(&candidate);
         let started = Instant::now();
         let result = self.create_one(context, &candidate, db)?;
+        if matches!(result, CreateOutcome::ModelMissing) {
+            return Ok(result);
+        }
         if candidate.source == Source::Review && !self.missing.contains_key(&candidate.favorite) {
             if let Stage::Building(plan) = &mut self.stage {
                 Self::count_build(
@@ -1039,6 +1042,11 @@ impl Work for PrepareWork {
         let latest = self.context.shared_settings.latest();
         self.review.reset(&self.context, latest.clone(), db)?;
         self.auto_tags.reset(&self.context, latest, db)
+    }
+
+    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.review
+            .reset(&self.context, self.context.shared_settings.latest(), db)
     }
 
     fn reset_auto_tags(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {

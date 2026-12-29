@@ -27,7 +27,6 @@ pub(crate) struct Target {
 pub(crate) struct SettingsSnapshot {
     pub targets: Vec<Target>,
     pub auto_tag_targets: Vec<Target>,
-    pub auto_tag_model: Option<(PathBuf, PathBuf)>,
     pub raw_brightness: crate::raw::RawBrightness,
     pub thumb_px: u32,
     pub thumb_quality: u8,
@@ -48,22 +47,24 @@ impl SettingsSnapshot {
         default_books_root: &Path,
         enabled: &[Uuid],
     ) -> Self {
-        let mut targets = settings
-            .favorites
-            .iter()
-            .filter(|f| f.auto_index_thumbs || enabled.contains(&f.id))
-            .map(|f| Target {
-                id: f.id,
-                root: f.path.clone(),
-                key: root_key(&f.path),
-                range: f.idle_prepare_range,
-            })
-            .collect::<Vec<_>>();
-        targets.sort_by(|a, b| b.key.len().cmp(&a.key.len()).then(a.id.cmp(&b.id)));
+        let collect = |enabled: &dyn Fn(&crate::settings::FavoriteEntry) -> bool| {
+            let mut targets = settings
+                .favorites
+                .iter()
+                .filter(|f| enabled(f))
+                .map(|f| Target {
+                    id: f.id,
+                    root: f.path.clone(),
+                    key: root_key(&f.path),
+                    range: f.idle_prepare_range,
+                })
+                .collect::<Vec<_>>();
+            targets.sort_by(|a, b| b.key.len().cmp(&a.key.len()).then(a.id.cmp(&b.id)));
+            targets
+        };
         Self {
-            targets,
-            auto_tag_targets: Vec::new(),
-            auto_tag_model: None,
+            targets: collect(&|f| f.auto_index_thumbs || enabled.contains(&f.id)),
+            auto_tag_targets: collect(&|f| f.idle_prepare_auto_tags),
             raw_brightness: settings.raw_brightness,
             thumb_px: settings.thumb_px,
             thumb_quality: settings.thumb_quality,
@@ -73,6 +74,22 @@ impl SettingsSnapshot {
                 .unwrap_or_else(|| default_books_root.to_path_buf()),
             quiet: Duration::from_secs(u64::from(settings.idle_prepare_quiet_minutes) * 60),
             min_free_bytes: u64::from(settings.idle_prepare_min_free_gb) * 1024 * 1024 * 1024,
+        }
+    }
+
+    pub(crate) fn targets_for(&self, kind: Kind) -> &[Target] {
+        match kind {
+            Kind::Thumbnail => &self.targets,
+            Kind::AutoTag => &self.auto_tag_targets,
+        }
+    }
+
+    pub(crate) fn enabled_kinds(&self) -> &'static [Kind] {
+        match (!self.targets.is_empty(), !self.auto_tag_targets.is_empty()) {
+            (false, false) => &[],
+            (true, false) => &[Kind::Thumbnail],
+            (false, true) => &[Kind::AutoTag],
+            (true, true) => Kind::PRIORITY,
         }
     }
 

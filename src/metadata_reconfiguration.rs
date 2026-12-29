@@ -31,14 +31,6 @@ impl Configuration {
     fn exclusions(&self) -> HashSet<String> {
         self.excluded.iter().map(|p| root_key(p)).collect()
     }
-
-    fn idle_prepare_settings(&self) -> HashMap<Uuid, (String, crate::settings::IdlePrepareRange)> {
-        self.favorites
-            .iter()
-            .filter(|f| f.auto_index_thumbs)
-            .map(|f| (f.id, (root_key(&f.path), f.idle_prepare_range)))
-            .collect()
-    }
 }
 
 #[derive(Default)]
@@ -848,13 +840,10 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
             view.pending.take().unwrap()
         };
         if !crate::file_list_runtime::relevant_changed(&old, &next) {
-            let idle_changed = old.idle_prepare_settings() != next.idle_prepare_settings();
             configure_similar(&stores, &next);
             old = next;
-            if idle_changed {
-                let router = shared.state.lock().unwrap().place_router.clone();
-                router.inventory_changes().full_review();
-            }
+            // The App publishes per-kind target/range changes to idle preparation.
+            // With the same list topology there is no inventory change to report.
             publish_applied(&shared, &old);
             continue;
         }
@@ -995,6 +984,7 @@ pub(crate) mod tests {
             auto_index_similar: false,
             auto_index_structure: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
         }
     }
