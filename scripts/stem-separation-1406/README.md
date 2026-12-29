@@ -17,12 +17,15 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | `check_real.py` | 本物の重みでの、書き直したモデルと配布元との一致の確認 (CPU)。乱数の重みの確認だけでは間違いを見逃した |
 | `prepare_kit_data.py` / `kit_bench.py` / `kit-*.ps1` | 別の PC で測る一式。PyTorch もインストールも要らない。`kit-build.ps1` が組み立て、`kit-run-all.ps1` が順に測る |
 | `make_page.py` / `page_template.html` | 聴き比べページ |
-| `vocal_pitch.py` | 分けたボーカルの高さを曲全体で追う (§1.1412)。学習したモデルは使わない |
-| `vocal_to_notes.py` | 分けたボーカルを、整えた音符に直す (§1.1412)。整え方の値は先頭にまとめてある |
+| `vocal_pitch.py` | (最初の試作) 分けたボーカルの高さを曲全体で追う (§1.1412)。学習したモデルは使わない |
+| `vocal_to_notes.py` | (最初の試作) 分けたボーカルを、整えた音符に直す (§1.1412)。整え方の値は先頭にまとめてある |
 | `vocal_notes_data.py` | 正解の音符が分かる自作の歌と、音符を見つける 3 つの方法の比較 |
 | `make_notes_page.py` / `notes_page_template.html` | ボーカルを楽器に置き換える聴き比べページ。4 つの楽器は録音、オルゴールは計算で作る |
 | `sampled_instruments.py` | 取得した録音で音符を鳴らす。そのまま動かすと、録音ごとの高さと鳴り始めを一覧にする |
 | `fetch_instruments.py` | `instrument-downloads.csv` の 99 ファイルだけを取り、大きさとハッシュを照合する |
 | `instrument-sha256.csv` / `VSCO-2-CE-LICENSE.txt` | 取得した楽器の録音の SHA-256 と、許諾 (CC0) の写し |
+| `melody_line.py` / `melody_notes.py` | 作り直した検出。左右の中央から主旋律の線を追い、つながった音符と、上限つきのハモリにする |
+| `make_melody_page.py` / `melody_page_template.html` | 旋律がどこで崩れるかを聴き比べるページと、その図 |
+| `pitch-note-models.csv` | 比べる候補の学習済みモデルの一覧 (URL・大きさ・コードと重みの許諾)。まだ取得していない |
 | `note-probe/` | EffeTune の検出部 (Classic / Event) と mIV の HarmNet から音符と確率を書き出す道具。`ROOT/notes/cpp` と `ROOT/notes/harmnet` に置いてビルドする。EffeTune のコードはコミットせず、`prepare.py` が手元の写しから作る |
 | `instrument-downloads.csv` | 取得の了承を受けた楽器の音の一覧 (§1.1412、URL・大きさ・ハッシュ・許諾) |

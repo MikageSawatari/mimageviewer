@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>旋律がどこで崩れるかの聴き比べ (1.1412)</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1c2230;--sub:#5a6375;--line:#d5dae3;--on:#1f6feb;--onink:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1e232c;--ink:#e8ebf1;--sub:#a4adbd;--line:#363d4a;--on:#4c8dff;--onink:#0b1220}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI","Yu Gothic UI",sans-serif}
+main{max-width:1040px;margin:0 auto;padding:24px 16px 60px}h1{font-size:22px;margin:0 0 4px}p{margin:6px 0}.sub{color:var(--sub);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-top:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.row+.row{margin-top:12px}.name{min-width:92px;font-weight:600}figure{margin:12px 0 0}figure img{display:block;width:100%;border-radius:6px}figcaption{font-size:14px;color:var(--sub);margin:4px 0}.key b{font-weight:600}
+button,select{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:6px 14px;min-height:38px;cursor:pointer}
+select{background:var(--card);max-width:100%}button:hover{border-color:var(--on)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+button[aria-pressed=true]{background:var(--on);border-color:var(--on);color:var(--onink)}
+input[type=range]{accent-color:var(--on);flex:1 1 260px}output{font-variant-numeric:tabular-nums}#play{min-width:96px}#state{min-height:1.6em}
+</style></head><body><main>
+<h1>旋律がどこで崩れるかの聴き比べ</h1>
+<p class="sub">左から順に、声を音符へ近づけています。旋律に聞こえなくなった所が、崩れた所です。楽器の版は全部同じオルガンの音色なので、違いは検出だけです。</p>
+<div class="card">
+ <div class="row"><label class="name" for="song">曲</label><select id="song"></select></div>
+ <div class="row"><button id="play" aria-pressed="false">再生</button><input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="再生位置"><output id="time"></output></div>
+ <p id="state" class="sub" role="status"></p>
+</div>
+<div class="card">
+ <div class="row"><span class="name">聴く音</span><button data-view="voice">分けたボーカル</button><button data-view="line">高さの線のまま</button><button data-view="calm">ならした線</button><button data-view="one">上限 1</button><button data-view="two">上限 2</button><button data-view="three">上限 3</button><button data-view="old">前回のしっかり</button></div>
+ <div class="row"><span class="name">伴奏</span><button id="band">伴奏も鳴らす</button></div>
+ <div class="row"><label class="name" for="vol">声・楽器の音量</label><input id="vol" type="range" min="0" max="150" step="1"><output id="vout"></output></div>
+ <p class="sub" id="about"></p>
+ <p class="sub">キー: Space 再生、1〜7 聴く音、B 伴奏</p>
+</div>
+<div class="card" id="spots"></div>
+</main>
+<script>window.PCM={};window.SONGS=/*SONGS*/[];</script>
+<script>
+const VIEWS=["voice","line","calm","one","two","three","old"];
+const $=s=>document.querySelector(s),state={song:0,view:"voice",band:true,vol:1};
+const ABOUT={voice:"曲から分けたボーカルです。伴奏と合わせると元の曲になります。",line:"見つけた高さをそのまま鳴らします。音符には直していません。",calm:"しゃくり、語尾の下がり、ビブラートだけをならした線です。音符には直していません。",one:"主旋律だけの音符です。高さだけが動く所は、鳴らし直さずにつなぎます。",two:"主旋律と、ハモリを 1 音までです。",three:"主旋律と、ハモリを 2 音までです。",old:"前回の「しっかり整えた」の音符です。"};
+let ctx,buffers={},nodes={},playing=false,offset=0,startedAt=0,token=0,seeking=false;
+const song=()=>SONGS[state.song],len=()=>song().seconds;
+const pos=()=>playing?Math.min(len(),Math.max(0,offset+ctx.currentTime-startedAt)):offset;
+const fmt=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
+function gains(){return{back:state.band?1:0,[state.view]:state.vol}}
+function apply(){const g=gains();for(const k in nodes)nodes[k].gain.gain.setTargetAtTime(g[k]||0,ctx.currentTime,.008)}
+function script(file){return new Promise((ok,no)=>{const s=document.createElement("script");s.src=file;s.onload=()=>{s.remove();ok()};s.onerror=()=>no(new Error(file+" を読めません"));document.head.append(s)})}
+async function load(file){if(buffers[file])return;await script(file);const b=PCM[file];delete PCM[file];buffers[file]=await ctx.decodeAudioData(Uint8Array.from(atob(b),c=>c.charCodeAt(0)).buffer)}
+function start(k,at,from){const src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=buffers[song().files[k]];gain.gain.value=0;gain.gain.setTargetAtTime(gains()[k]||0,at,.005);src.connect(gain).connect(ctx.destination);src.start(at,from);nodes[k]={src,gain}}
+function stopNodes(){for(const k in nodes){try{nodes[k].src.stop()}catch{}nodes[k].gain.disconnect()}nodes={}}
+function stop(){if(playing)offset=pos();playing=false;stopNodes();paint()}
+async function ready(){const my=++token;ctx??=new AudioContext({sampleRate:44100});await ctx.resume();$("#state").textContent="音を読み込んでいます…";
+ try{for(const k in gains()){await load(song().files[k]);if(my!=token)return false}}catch(e){$("#state").textContent=e.message;return false}$("#state").textContent="";return true}
+async function play(){if(!await ready())return;if(playing)offset=pos();stopNodes();if(offset>=len()-.05)offset=0;const at=ctx.currentTime+.06;startedAt=at;playing=true;for(const k in gains())start(k,at,offset);paint()}
+async function change(){paint();if(!playing)return;if(Object.keys(gains()).every(k=>nodes[k])){apply();return}if(!await ready()||!playing)return;
+ const at=ctx.currentTime+.05;for(const k in gains())if(!nodes[k])start(k,at,offset+at-startedAt);apply()}
+function toggle(){if(playing){token++;stop()}else play()}
+function show(v){state.view=v;change()}
+function press(q,v){document.querySelectorAll(`[data-${q}]`).forEach(b=>b.setAttribute("aria-pressed",b.dataset[q]==v))}
+function paint(){const p=$("#play");p.textContent=playing?"一時停止":"再生";p.setAttribute("aria-pressed",playing);press("view",state.view);$("#band").setAttribute("aria-pressed",state.band);$("#vol").value=state.vol*100;$("#vout").textContent=Math.round(state.vol*100)+"%";
+ const c=song().counts[state.view];$("#about").textContent=ABOUT[state.view]+(c?` 鳴り始めは 1 秒に ${c.strokes.toFixed(1)} 回、2 音以上が重なる時間は ${Math.round((1-c.share[0])*100)}% です。`:"");if(ctx&&playing)apply()}
+function seek(t){const was=playing;token++;stop();offset=t;if(was)play()}
+function pick(){$("#seek").max=len();const box=$("#spots");box.innerHTML='<p class="name">図で見る</p><p class="sub key">10 秒ずつ。白い筋が声で、一番下の濃い筋が歌の高さです。黄: 主旋律の音符、緑: ハモリの音符、青: 高さの線、赤: ならした線 (前回の図では高さの線)。</p>';
+ for(const p of song().pictures){const f=document.createElement("figure"),b=document.createElement("button");b.textContent=fmt(p.at)+" から再生";b.onclick=()=>{token++;stop();offset=p.at;play()};f.append(b);
+ for(const [k,n] of [["old","前回"],["new","今回 (上限 3)"]]){const c=document.createElement("figcaption"),i=document.createElement("img");c.textContent=n;i.src=p[k];i.loading="lazy";i.alt=fmt(p.at)+" からの 10 秒、"+n;f.append(c,i)}box.append(f)}paint()}
+function tick(){const t=pos();if(playing&&t>=len()){token++;playing=false;offset=0;stopNodes();paint()}if(!seeking)$("#seek").value=t;$("#time").textContent=fmt(t)+" / "+fmt(len());requestAnimationFrame(tick)}
+$("#song").replaceChildren(...SONGS.map((s,i)=>new Option(s.label,i)));
+$("#song").onchange=e=>{const was=playing;token++;stop();offset=0;buffers={};state.song=+e.target.value;pick();if(was)play()};
+$("#play").onclick=toggle;$("#seek").oninput=()=>{seeking=true};$("#seek").onchange=e=>{seeking=false;seek(+e.target.value)};
+document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>show(b.dataset.view));$("#band").onclick=()=>{state.band=!state.band;change()};$("#vol").oninput=e=>{state.vol=e.target.value/100;change()};
+addEventListener("keydown",e=>{if(e.target.tagName=="SELECT"||e.ctrlKey||e.altKey||e.metaKey)return;if(e.code=="Space"){e.preventDefault();toggle()}else if(e.key=="b"||e.key=="B")$("#band").click();else if("1234567".includes(e.key))show(VIEWS[e.key-1])});
+addEventListener("keyup",e=>{if(e.code=="Space"&&e.target.tagName=="BUTTON")e.preventDefault()});
+pick();tick();
+</script></body></html>
