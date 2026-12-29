@@ -111,6 +111,25 @@ impl TouchFrame {
         self.single_contact_completion_event_indices.clear();
     }
 
+    /// A covered grid must also reject the release of a gesture that already
+    /// ended during this drive. Retire only its exact correlated release.
+    fn retire_grid_motion_releases(&mut self) {
+        for primary in &mut self.primary_events {
+            if primary.phase == PrimaryPhase::Button(false)
+                && matches!(
+                    primary.ownership,
+                    PrimaryOwnership::Current(CommandScope::MainGrid(_))
+                )
+                && self.gesture_events.iter().any(|event| {
+                    event.kind == TouchGestureEventKind::GridMotionRelease(primary.release_ordinal)
+                })
+            {
+                primary.ownership = PrimaryOwnership::Retired;
+                primary.accepted_grid_tap = false;
+            }
+        }
+    }
+
     /// A callback may still own an ordinary completed click while the optional
     /// touch command layer is disabled. Keep that input fact and its provenance.
     fn suppress_commands(&mut self) {
@@ -396,6 +415,20 @@ impl TouchCorrelationState {
                 if !primary_button_matches(event, touch.pos, false) {
                     return false;
                 }
+                if matches!(
+                    touch.ownership,
+                    PrimaryOwnership::Current(CommandScope::MainGrid(_))
+                ) && matches!(
+                    self.recognizer().owner(),
+                    TouchOwner::GridScroll | TouchOwner::Pinch
+                ) {
+                    // Preserve this input fact even if command execution and
+                    // ordinary pointer suppression are subsequently disabled.
+                    frame.gesture_events.push(CorrelatedTouchGestureEvent {
+                        index: event_index,
+                        kind: TouchGestureEventKind::GridMotionRelease(release_ordinal),
+                    });
+                }
                 frame.primary_events.push(CorrelatedPrimary {
                     pos: Some(touch.pos),
                     release_ordinal,
@@ -466,6 +499,7 @@ enum TouchGestureEventKind {
     ActiveAfter,
     Ended(TouchOwner),
     SingleContactEnd,
+    GridMotionRelease(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1463,6 +1497,59 @@ pub(crate) fn drive_egui_grid_touch_input(
     )
 }
 
+/// Block covered-grid scroll/pinch, retaining taps and the backend pointer mirror.
+pub(crate) fn block_egui_grid_scroll_and_pinch(
+    ctx: &egui::Context,
+    geometry: &TapZoneGeometry,
+    scope: egui::Id,
+    frame: &mut TouchFrame,
+) {
+    let (_, now_ms) = input_events_and_time(ctx);
+    // Resolve the viewport first: `ctx` must not be locked again inside `data_mut`.
+    let id = state_id(ctx.viewport_id(), TouchSurface::MainGrid);
+    ctx.data_mut(|data| {
+        let Some(mut state) = data.get_temp::<TouchCorrelationState>(id) else {
+            return;
+        };
+        if state.recognition.scope() != CommandScope::MainGrid(scope) {
+            return;
+        }
+        frame.retire_grid_motion_releases();
+        state.repeatable_frame.retire_grid_motion_releases();
+        let pending_commands = match state.transport.pending.as_ref() {
+            Some(
+                PendingSignature::StartMoved(touch)
+                | PendingSignature::StartButton(touch)
+                | PendingSignature::MoveMoved(touch)
+                | PendingSignature::EndButton(touch)
+                | PendingSignature::EndGone(touch),
+            ) => !touch.commands.is_empty(),
+            _ => false,
+        };
+        if (state.recognizer().is_active()
+            && matches!(
+                state.recognizer().owner(),
+                TouchOwner::GridScroll | TouchOwner::Pinch
+            ))
+            || pending_commands
+        {
+            state.cancel_recognition(geometry, now_ms);
+            state.repeatable_frame.retire();
+            frame.retire();
+        } else if state.recognizer().is_active() {
+            state
+                .recognition
+                .recognizer_mut()
+                .keep_contacts_for_widget_taps();
+            // Both the first drive and repeated egui passes observe the handoff.
+            let owner = state.recognizer().owner();
+            frame.owner = owner;
+            state.repeatable_frame.owner = owner;
+        }
+        data.insert_temp(id, state);
+    });
+}
+
 /// Register inside the existing context-input installation boundary. The callback
 /// runs in the actual viewport, including passes that never draw MainGrid.
 pub(crate) fn install_main_grid_touch_transport_observer(ctx: &egui::Context) {
@@ -1904,6 +1991,49 @@ mod tests {
     use super::*;
     use crate::touch_input::TouchOwner;
     use egui::{Modifiers, Rect, TouchDeviceId, pos2};
+
+    #[test]
+    fn scroll_cover_1380_widget_handoff_replays_without_retiring_tap_edges() {
+        let ctx = egui::Context::default();
+        let scope = egui::Id::unique("scroll_cover_1380_replay");
+        let pos = pos2(200.0, 300.0);
+        ctx.run_pass(
+            egui::RawInput {
+                events: grid_start(1, pos),
+                ..Default::default()
+            },
+            |ctx| {
+                let mut first = drive_egui_grid_touch_input(ctx, grid_geometry(), scope, false);
+                block_egui_grid_scroll_and_pinch(ctx, &grid_geometry(), scope, &mut first);
+                assert_eq!(first.owner(), TouchOwner::WidgetPassthrough);
+                assert!(!first.grid_primary_edge(0, true).suppressed);
+                let replay = drive_egui_grid_touch_input(ctx, grid_geometry(), scope, false);
+                assert_eq!(replay.owner(), first.owner());
+                assert_eq!(
+                    replay.grid_primary_edge(0, true).suppressed,
+                    first.grid_primary_edge(0, true).suppressed
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+        ctx.run_pass(
+            egui::RawInput {
+                events: vec![
+                    touch(1, egui::TouchPhase::End, pos),
+                    primary(pos, false),
+                    Event::PointerGone,
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                let mut end = drive_egui_grid_touch_input(ctx, grid_geometry(), scope, false);
+                block_egui_grid_scroll_and_pinch(ctx, &grid_geometry(), scope, &mut end);
+                assert!(end.grid_primary_edge(0, false).accepted_tap);
+                assert!(!end.grid_primary_edge(0, false).suppressed);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
 
     #[test]
     fn observed_still_touch_frame_reuses_driver_without_commands_or_stale_release() {

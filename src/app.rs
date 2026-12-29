@@ -713,7 +713,9 @@ pub(crate) use gamepad_input::{
 };
 #[cfg(test)]
 use grid_scroll::GridAspectLayout;
-pub(crate) use grid_scroll::{GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState};
+pub(crate) use grid_scroll::{
+    GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState, ResolvedGridScroll,
+};
 pub(crate) use quick_folder_missing::QuickFolderMissingPrompt;
 mod container_type_icon_fixture;
 mod folder_background_fixture;
@@ -976,6 +978,8 @@ mod book_origin_jump;
 #[cfg(all(test, windows))]
 mod book_origin_jump_tests;
 mod drive_jump;
+#[cfg(all(test, windows))]
+mod grid_scroll_cover_1380_tests;
 mod list_order_navigation;
 #[cfg(test)]
 mod list_order_tests;
@@ -32383,6 +32387,74 @@ impl App {
         self.show_feedback_toast(
             "表示トリムの設定を読み込めないため、トリムなしで表示しています".to_string(),
         );
+    }
+
+    /// Publish the values handed to view-trim persistence. Remote writes have
+    /// no originating viewer, so their publication includes the mounted one.
+    pub(crate) fn publish_saved_view_trim<'a>(
+        &mut self,
+        book: Option<(&Path, crate::view_trim::ViewTrimBookState)>,
+        pages: impl IntoIterator<Item = (&'a str, Option<crate::view_trim::ViewTrimPageOverride>)>,
+        include_mounted: bool,
+    ) {
+        let book = book.map(|(key, state)| (crate::path_key::normalize(key), state));
+        let pages: HashMap<_, _> = pages.into_iter().collect();
+        let apply = |app: &mut Self| {
+            let mut affects_display = false;
+            if let Some((key, state)) = &book
+                && !app.view_trim_save_pending
+                && app
+                    .spread_container_key_with_fallback()
+                    .is_some_and(|container| crate::path_key::normalize(&container.exact) == *key)
+            {
+                affects_display = app.view_trim_book_preference != state.preference
+                    || app.view_trim_book_settings != state.book_settings;
+                app.view_trim_book_preference = state.preference;
+                app.view_trim_book_settings = state.book_settings;
+                app.view_trim_page_spread_separate = state.book_settings.spread_separate;
+            }
+            if !pages.is_empty() {
+                for idx in 0..app.items.len() {
+                    if app.view_trim_dirty_page_overrides.contains(&idx) {
+                        continue;
+                    }
+                    let value = if let Some(snapshot) = &app.page_edit_snapshot {
+                        snapshot.order.key_at(idx).and_then(|key| pages.get(key))
+                    } else {
+                        app.page_path_key(idx)
+                            .as_deref()
+                            .and_then(|key| pages.get(key))
+                    };
+                    let Some(&value) = value else {
+                        continue;
+                    };
+                    if app.view_trim_page_overrides.get(&idx).copied() == value {
+                        continue;
+                    }
+                    if let Some(value) = value {
+                        app.view_trim_page_overrides.insert(idx, value);
+                    } else {
+                        app.view_trim_page_overrides.remove(&idx);
+                    }
+                    app.sync_prepared_page_edit_key_for_idx(idx);
+                    affects_display |= app.fullscreen_idx == Some(idx)
+                        || app
+                            .fullscreen_page_layout
+                            .page_indices()
+                            .any(|page| page == idx);
+                }
+            }
+            if affects_display && let Some(idx) = app.fullscreen_idx {
+                app.reanchor_continuous_reading_after_view_trim_change(idx);
+            }
+        };
+        if include_mounted {
+            apply(self);
+        }
+        #[cfg(windows)]
+        for id in self.other_viewer_context_ids() {
+            let _ = self.with_viewer_context_state(id, |app| apply(app));
+        }
     }
 
     pub(crate) fn persist_current_view_trim_book_state(&mut self) {
@@ -71650,22 +71722,28 @@ impl App {
         true
     }
 
-    fn process_scroll(&mut self, ctx: &egui::Context) {
-        // ダイアログ / popup / フルスクリーン表示中はスクロールを消費しない
-        // (ダイアログや ComboBox popup 内の ScrollArea が正しく動くようにする)。
-        // PDF/ZIP enumerate や確認なしアーカイブ変換の deferred reopen 待ち中も
-        // 「フルスクリーン継続中」と同じ扱いにする: 静止画 in-window モードでは
-        // holdover が main ctx を覆っているのに、その背後で grid がホイールスクロール /
-        // Ctrl+ホイール列数変更を受け付けてしまうのを防ぐ。
-        if self.viewer_session_blocks_main_window()
+    pub(crate) fn grid_scroll_covered(&self, ctx: &egui::Context) -> bool {
+        // ダイアログや popup 内の ScrollArea へ入力を残し、背面の一覧を動かさない。
+        // 入力機器ごとの例外は設けない。開いたまま一覧を操作する modeless な窓は判定に含めない。
+        // PDF/ZIP 列挙・確認なし変換の deferred reopen 待ちも全画面の続きとして扱う。
+        // 静止画 in-window の holdover の背後で一覧のスクロールや列数変更を受けないため。
+        self.viewer_session_blocks_main_window()
             || self.fs_nav_deferred_reopen_wait_active()
             || self.any_dialog_open()
             || ctx.any_popup_open()
-            // 新しい egui::Window / Modal を共通状態述語へ追加し忘れても、ポインタ直下が
-            // floating layer なら背面グリッドへ wheel を渡さない最終安全網。Tooltip は
-            // hover 中の通常グリッドスクロールを妨げるため対象外にする。
-            || Self::floating_ui_blocks_background_scroll(ctx)
-        {
+            || Self::details_column_context_menu_is_open(ctx)
+            || Self::grid_context_menu_shown_this_frame(ctx)
+    }
+
+    pub(crate) fn grid_scroll_input_allowed(&self, ctx: &egui::Context) -> bool {
+        // ホイールとタッチの唯一の共通の判定。片方だけに条件を足さない。
+        self.grid_item_input_allowed() && !self.grid_scroll_covered(ctx)
+    }
+
+    fn process_scroll(&mut self, ctx: &egui::Context) {
+        // 共通述語への登録漏れがあっても、ポインタ直下が floating layer なら背面へ
+        // wheel を渡さない最終安全網。Tooltip は通常の hover スクロールを妨げるので除く。
+        if !self.grid_scroll_input_allowed(ctx) || Self::floating_ui_blocks_background_scroll(ctx) {
             return;
         }
 
@@ -114866,10 +114944,7 @@ impl App {
         // Close the stack transition before any grid wheel or cell input sees the flat order.
         self.stack_reconcile_after_fullscreen_close(ctx);
         mark_pre_grid_perf(&mut pre_grid_perf, PreGridPerfStage::StackReconcile);
-        if self.grid_item_input_allowed()
-            && !folder_pane_blocks_grid_scroll
-            && !details_column_menu_open
-        {
+        if !folder_pane_blocks_grid_scroll {
             self.process_scroll(ctx);
         }
         mark_pre_grid_perf(&mut pre_grid_perf, PreGridPerfStage::ProcessScroll);

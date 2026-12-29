@@ -1271,11 +1271,22 @@ impl App {
         {
             return;
         }
+        let removed_keys = indices
+            .iter()
+            .filter_map(|&idx| self.page_path_key(idx))
+            .collect::<Vec<_>>();
         for idx in indices {
             self.remove_view_trim_page_override(idx);
             self.view_trim_page_overrides.remove(&idx);
             self.sync_prepared_page_edit_key_for_idx(idx);
             self.view_trim_dirty_page_overrides.remove(&idx);
+        }
+        if self.view_trim_db.is_some() {
+            self.publish_saved_view_trim(
+                None,
+                removed_keys.iter().map(|key| (key.as_str(), None)),
+                false,
+            );
         }
     }
 
@@ -1286,6 +1297,7 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
+        let pending = self.pending_view_trim_transfer(false);
         self.persist_current_view_trim_book_state();
         let dirty_pages = std::mem::take(&mut self.view_trim_dirty_page_overrides);
         for idx in dirty_pages {
@@ -1294,12 +1306,52 @@ impl App {
             }
         }
         self.view_trim_save_pending = false;
+        if self.view_trim_db.is_some()
+            && let Some(pending) = pending
+        {
+            self.publish_saved_view_trim(
+                pending
+                    .batch
+                    .book
+                    .as_ref()
+                    .map(|(key, _, state)| (key.as_path(), *state)),
+                pending
+                    .batch
+                    .pages
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), Some(*value))),
+                false,
+            );
+        }
     }
 
     /// 明示メタ情報転送用に未保存値をメモリだけで切り離す。SQLite への書き込みは
     /// transfer worker が行う。spawn / worker preparation が失敗した場合は
     /// [`Self::restore_pending_view_trim_transfer`] で dirty 状態を戻す。
     pub(crate) fn take_pending_view_trim_transfer(&mut self) -> Option<PendingViewTrimTransfer> {
+        let pending = self.pending_view_trim_transfer(true)?;
+        self.view_trim_dirty_page_overrides.clear();
+        self.view_trim_save_pending = false;
+        self.publish_saved_view_trim(
+            pending
+                .batch
+                .book
+                .as_ref()
+                .map(|(key, _, state)| (key.as_path(), *state)),
+            pending
+                .batch
+                .pages
+                .iter()
+                .map(|(key, value)| (key.as_str(), Some(*value))),
+            false,
+        );
+        Some(pending)
+    }
+
+    pub(crate) fn pending_view_trim_transfer(
+        &self,
+        sort_indices: bool,
+    ) -> Option<PendingViewTrimTransfer> {
         if !self.view_trim_save_pending {
             return None;
         }
@@ -1315,7 +1367,11 @@ impl App {
             .iter()
             .copied()
             .collect::<Vec<_>>();
-        dirty_page_indices.sort_unstable();
+        // Transfers have always used sorted indices. Ordinary saves iterate
+        // the dirty set directly; publish those values in that same order.
+        if sort_indices {
+            dirty_page_indices.sort_unstable();
+        }
         let pages = dirty_page_indices
             .iter()
             .filter_map(|&idx| {
@@ -1326,8 +1382,6 @@ impl App {
             })
             .collect();
 
-        self.view_trim_dirty_page_overrides.clear();
-        self.view_trim_save_pending = false;
         Some(PendingViewTrimTransfer {
             batch: crate::view_trim_db::ViewTrimWriteBatch { book, pages },
             dirty_page_indices,
