@@ -2714,6 +2714,127 @@ mod tests {
     }
 
     #[test]
+    fn converted_zip_previews_survive_regeneration_until_source_mtime_changes() {
+        use crate::archive_converter::{ArchiveFormat, convert_to_zip};
+        use crate::zip_loader::{enumerate_image_entries, retire_archive_directory_for_mutation};
+
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let source = data.path().join("book.7z");
+        let cached = crate::archive_cache::cache_zip_path_for_data_dir(data.path(), &source);
+        let image = crate::zip_loader::test_support::png(8, 4);
+        {
+            let mut writer = sevenz_rust2::ArchiveWriter::create(&source).unwrap();
+            for name in ["page.png", "cover.png"] {
+                writer
+                    .push_archive_entry(
+                        sevenz_rust2::ArchiveEntry::new_file(name),
+                        Some(std::io::Cursor::new(image.clone())),
+                    )
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        let source_time = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let convert = || {
+            convert_to_zip(
+                &source,
+                &cached,
+                ArchiveFormat::SevenZ,
+                &AtomicBool::new(false),
+                None,
+            )
+            .unwrap();
+        };
+        convert();
+        // Simulate a first conversion in the past. With the old converter, a rebuild gets
+        // today's mtime even if the two conversions execute in the same second.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cached)
+            .unwrap()
+            .set_modified(source_time)
+            .unwrap();
+
+        let db = EditPreviewCacheDb::open().unwrap();
+        let webp = encode_preview(&egui::ColorImage::filled(
+            [8, 4],
+            egui::Color32::from_rgb(20, 80, 140),
+        ))
+        .unwrap();
+        let entries = enumerate_image_entries(&cached).unwrap();
+        assert_eq!(entries.len(), 2);
+        let container_size = std::fs::metadata(&cached).unwrap().len() as i64;
+        for entry in &entries {
+            let key = crate::adjustment_db::zip_entry_key(&cached, &entry.entry_name);
+            db.save_encoded(
+                &key,
+                entry.mtime,
+                entry.uncompressed_size as i64,
+                Some(container_size),
+                full_geometry((8, 4)),
+                None,
+                &webp,
+                &[],
+            )
+            .unwrap();
+        }
+
+        retire_archive_directory_for_mutation(&cached);
+        std::fs::remove_file(&cached).unwrap();
+        convert();
+        let rebuilt = enumerate_image_entries(&cached).unwrap();
+        assert_eq!(rebuilt.len(), entries.len());
+        let rebuilt_size = std::fs::metadata(&cached).unwrap().len() as i64;
+        for entry in &rebuilt {
+            let key = crate::adjustment_db::zip_entry_key(&cached, &entry.entry_name);
+            assert!(
+                db.load(&key, entry.mtime, entry.uncompressed_size as i64, 2048)
+                    .is_some()
+            );
+            assert!(
+                db.load_for_container(&key, entry.mtime, rebuilt_size, 2048)
+                    .is_some()
+            );
+        }
+
+        // Only the original archive's mtime changes, so the size checks alone would still pass.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(source_time + std::time::Duration::from_secs(60))
+            .unwrap();
+        retire_archive_directory_for_mutation(&cached);
+        std::fs::remove_file(&cached).unwrap();
+        convert();
+        let changed = enumerate_image_entries(&cached).unwrap();
+        assert_eq!(changed.len(), 2);
+        let changed_size = std::fs::metadata(&cached).unwrap().len() as i64;
+        assert_eq!(changed_size, container_size);
+        let page = &changed[0];
+        let cover = &changed[1];
+        let page_key = crate::adjustment_db::zip_entry_key(&cached, &page.entry_name);
+        let cover_key = crate::adjustment_db::zip_entry_key(&cached, &cover.entry_name);
+        // A rejected load deletes its row, so use two distinct previews to test both rejections.
+        assert!(
+            db.load(&page_key, page.mtime, page.uncompressed_size as i64, 2048)
+                .is_none()
+        );
+        assert!(
+            db.load_for_container(&cover_key, cover.mtime, changed_size, 2048)
+                .is_none()
+        );
+        retire_archive_directory_for_mutation(&cached);
+    }
+
+    #[test]
     fn epub_preview_save_and_load_use_generation_in_existing_integer_columns() {
         let (_temp, db) = test_db();
         let webp = encode_preview(&egui::ColorImage::filled(
