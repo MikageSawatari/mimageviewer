@@ -32,7 +32,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::video_bookmarks_parser::{ParsedEntry, format_chapter_lines, parse_chapter_text};
+use crate::video_bookmarks_parser::{
+    ParsedEntry, TimePrecision, format_chapter_lines, parse_chapter_text,
+};
 
 /// 手動追加・一括登録・マーカー移動で「同じ位置」とみなす秒幅。
 pub(crate) const SAME_POSITION_SECS: f64 = 0.001;
@@ -386,7 +388,7 @@ impl VideoBookmarkDb {
     /// 消えるため、数百件オーダーの貼り付けでも UI スレッドを長時間ブロックしにくい。
     ///
     /// - 同じ位置にある印は skip する (同一バッチ内の前の INSERT も見える)。
-    /// - 秒単位の書き出しを貼り戻す場合に備え、追加前の印の書き出しと同じ行も skip する。
+    /// - 小数の無い行は、追加前の印の秒単位の書き出しと同じ行も skip する。
     /// - **個別行の SELECT / INSERT が失敗しても他の行は進める** (try-each-row 戦略)。
     ///   失敗した行は `summary.errors` で件数を返し、ログを残す。
     /// - 追加前の一覧取得やトランザクション全体の準備・commit が失敗した場合は `Err` を返す。
@@ -427,7 +429,9 @@ impl VideoBookmarkDb {
                         continue;
                     }
                 };
-                if exists || exported.contains(entry) {
+                if exists
+                    || (entry.precision == TimePrecision::WholeSecond && exported.contains(entry))
+                {
                     skipped += 1;
                     continue;
                 }
@@ -629,11 +633,25 @@ pub(crate) mod bulk_1413_cases {
                 skipped: 0,
             },
             Case {
+                name: "fractional line inside an existing title",
+                original: &[(10.3, Some("A\n0:20.500 B"))],
+                input: Input::Paste("0:20.500 B"),
+                added: &[(20.5, Some("B"))],
+                skipped: 0,
+            },
+            Case {
                 name: "same position within tolerance",
                 original: &[(10.0, Some("A"))],
                 input: Input::Paste("0:10.0005 changed"),
                 added: &[],
                 skipped: 1,
+            },
+            Case {
+                name: "outside same position tolerance",
+                original: &[(10.0, Some("A"))],
+                input: Input::Paste("0:10.002 B"),
+                added: &[(10.002, Some("B"))],
+                skipped: 0,
             },
             Case {
                 name: "empty paste",
