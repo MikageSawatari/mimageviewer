@@ -1,7 +1,9 @@
 """Compares ONNX Runtime output with the published code (fp32) on 8 s chunks: error, time and GPU memory.
 
     python compare_onnx.py --models small-fp16-safe-s4 --provider dml --song synthetic --chunks 2
-    python compare_onnx.py --models tiny-fp32-safe-s1 --provider cpu          (random tiny weights)
+    python compare_onnx.py --models smalltiny-fp32-safe-s1 --provider cpu     (random tiny weights)
+
+All models of one call must be of one family: small-*, smalltiny-*, kim-* or kimtiny-*.
 """
 import argparse
 import json
@@ -13,7 +15,8 @@ import numpy as np
 import onnxruntime as ort
 import torch
 from common import AUDIO, RESULTS, ROOT, STEMS, error_db, gpu_state
-from export_onnx import tiny
+from export_onnx import kim, tiny
+from kim_model import KimSeparator, NoEncoder, without_dc
 from portable_model import apply_masks, load_small, network_inputs
 from stem_fission import load_audio
 
@@ -28,7 +31,10 @@ parser.add_argument("--reference-device", default="cpu")
 args = parser.parse_args()
 torch.set_num_threads(4)
 LENGTH = 8 * 44100
-ORDER = ("drums", "bass", "other", "vocals")  # order of the network's outputs
+family = args.models[0].split("-")[0]
+assert all(m.split("-")[0] == family for m in args.models)
+is_kim, is_tiny = family.startswith("kim"), family.endswith("tiny")
+ORDER = ("vocals",) if is_kim else ("drums", "bass", "other", "vocals")  # order of the network's outputs
 
 
 def dedicated_mib() -> float:
@@ -44,11 +50,14 @@ assert rate == 44100
 first = int(args.start * rate)
 chunks = [mix.expand(2, -1)[None, :, first + i * LENGTH : first + (i + 1) * LENGTH] for i in range(args.chunks)]
 assert all(c.shape[-1] == LENGTH for c in chunks), "chunks must be full; lower --start or --chunks"
-is_tiny = args.models[0].startswith("tiny")
-encoder, separator = tiny(torch.float32) if is_tiny else load_small(torch.float32, args.reference_device)
+if is_kim:
+    encoder = NoEncoder(args.reference_device)
+    separator = KimSeparator(kim(torch.float32, args.reference_device, "plain", 0, is_tiny))
+else:
+    encoder, separator = tiny(torch.float32) if is_tiny else load_small(torch.float32, args.reference_device)
 with torch.inference_mode():
     expected = [separator(c.to(args.reference_device), encoder(c.to(args.reference_device)))[0].cpu() for c in chunks]
-    if args.reference_device == "cuda":  # what the published half precision costs by itself
+    if args.reference_device == "cuda" and not is_kim:  # what the published half precision costs by itself
         half = [m.to(torch.bfloat16) for m in (encoder, separator)]
         got = [half[1](c.cuda(), half[0](c.cuda()))[0].cpu() for c in chunks]
         print("published code, bf16 vs fp32:", {s: round(error_db(torch.cat([g[i] for g in got]),
@@ -73,12 +82,15 @@ for name in args.models:
     outputs, times = [], []
     for chunk in chunks:
         mel, spectrum, z = network_inputs(chunk)
-        feed = {"mel": mel.numpy().astype(kind), "spectrum": spectrum.numpy().astype(kind)}
+        feed = {"spectrum": spectrum.numpy().astype(kind)}
+        if not is_kim:
+            feed["mel"] = mel.numpy().astype(kind)
         for _ in range(args.runs):
             begin = time.perf_counter()
             masks = session.run(None, feed)[0]
             times.append(time.perf_counter() - begin)
-        outputs.append(apply_masks(torch.from_numpy(masks.astype(np.float32)), z, LENGTH))
+        masks = torch.from_numpy(masks.astype(np.float32))
+        outputs.append((without_dc if is_kim else apply_masks)(masks, z, LENGTH))
     entry = {"model": name, "load_s": round(load_s, 2), "first_run_s": round(times[0], 3),
              "median_run_s": round(float(np.median(times[1:] or times)), 3), "all_runs_s": [round(t, 3) for t in times],
              "gpu_dedicated_mib": round(dedicated_mib() - before), "finite": bool(all(o.isfinite().all() for o in outputs)),

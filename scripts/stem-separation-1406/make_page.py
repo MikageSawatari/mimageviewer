@@ -12,10 +12,13 @@ from stem_fission import load_audio
 parser = argparse.ArgumentParser()
 parser.add_argument("--out", type=Path, default=Path(r"C:\home\mimageviewer\target\review-audio\1406"))
 parser.add_argument("--songs", nargs="+", required=True)
-parser.add_argument("--settings", nargs="+", default=["medium-bf16", "highest-bf16", "short-overlap-bf16"])
+parser.add_argument("--settings", nargs="+", default=[
+    "medium-bf16", "highest-bf16", "short-overlap-bf16", "kim-medium-bf16", "kim-short-overlap-bf16"])
 args = parser.parse_args()
-LABELS = {"medium": "標準 (medium。Small では high も同じ計算)", "highest": "重なりを 2 倍にして丁寧に (highest)",
-          "short-overlap": "重なりを減らして速く (こちらで試した設定)", "true": "正解 (分ける前の本物のパート)"}
+LABELS = {"medium": "Stem Fission Small: 標準 (medium。high も同じ計算)",
+          "highest": "Stem Fission Small: 重なりを 2 倍にして丁寧に (highest)",
+          "short-overlap": "Stem Fission Small: 重なりを減らして速く (こちらで試した設定)",
+          "kim-medium": "Kim 版 (ボーカルだけ): 標準", "kim-short-overlap": "Kim 版 (ボーカルだけ): 重なりを減らして速く", "true": "正解 (分ける前の本物のパート)"}
 (args.out / "audio").mkdir(parents=True, exist_ok=True)
 
 
@@ -44,7 +47,11 @@ for song in args.songs:
              "mix": embed(AUDIO / song / "mix.wav", f"{song}-mix"), "sets": []}
     folders = [(s, RESULTS / song / s, "") for s in args.settings] + [("true", AUDIO / song, "true-")]
     for setting, folder, prefix in folders:
-        if not all((folder / f"{prefix}{s}.wav").exists() for s in STEMS):
+        if not (folder / f"{prefix}vocals.wav").exists():
+            continue
+        if not (folder / f"{prefix}drums.wav").exists():  # a model that only separates the vocals
+            entry["sets"].append({"label": LABELS[setting.rsplit("-", 1)[0]], "note": "ボーカルだけを取り出すモデルです。",
+                                  "files": {"vocals": embed(folder / f"{prefix}vocals.wav", f"{song}-{setting}-vocals")}})
             continue
         paths = {s: folder / f"{prefix}{s}.wav" for s in STEMS}
         waves = {s: load_audio(p)[0].expand(2, -1) for s, p in paths.items()}
@@ -59,6 +66,10 @@ for song in args.songs:
             "sum_model": "4 つを標準の音量で足した音と、元の音の比較: " + difference(waves.values(), mix),
             "sum_residual": "「その他」を引き算で作っているので、4 つを標準の音量で足すと元の音に戻ります。",
             "files": {k: embed(p, f"{song}-{setting}-{k}") for k, p in paths.items()}})
+    if not entry["sets"]:
+        print("skipped, nothing separated yet:", song)
+        (args.out / entry["mix"]).unlink()
+        continue
     songs.append(entry)
 template = (Path(__file__).parent / "page_template.html").read_text(encoding="utf-8")
 data = json.dumps(songs, ensure_ascii=False).replace("</", "<\\/")
