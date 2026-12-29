@@ -5172,6 +5172,12 @@ codex exec --sandbox read-only -o /tmp/codex-video.txt \
 
 ## Appendix: Phase 2 撤回理由
 
+> **2026-12-29 訂正**: 下の結論 1・4〜6 のうち、「VSR には MPO が要る」「ドライバが process 単位で選んでいる」は誤り。
+> 当時のコードの GUID は末尾を写し間違えており (`…C3C253775E6F`、正しくは `…C3C25375E6F7`)、誤った値でも
+> `SetStreamExtension` は成功を返すため気づけなかった。正しい GUID では、窓を持たない自作の試験用プログラムの
+> VideoProcessorBlt で絵が変わることを統括が測定した。RTX Video SDK を Maxine VFX SDK と同じものとした記述も誤り。
+> 再開は next-release-backlog.md §1.1401。
+
 ### 経緯
 2026-04 に「NVIDIA コンパネで RTX VSR を『アクティブ』表示にしたい」目標で Phase 2
 (DComp overlay 経路) の実装を開始。`docs/archive/video/archive-dcomp-video-overlay.md` (= 撤回後 archived) に
