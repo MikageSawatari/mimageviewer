@@ -9760,6 +9760,7 @@ impl App {
             | KeyAction::FsListOrderNext
             | KeyAction::FsSiblingPrev
             | KeyAction::FsSiblingNext => true,
+            KeyAction::FsResetView => !row.shortcut_labels.is_empty(),
             action if action.is_location_navigation_action() => !row.shortcut_labels.is_empty(),
             KeyAction::VideoCompareToggle
             | KeyAction::VideoCompareCycle
@@ -10144,7 +10145,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_panorama_input_active(fs_idx) {
             return;
         }
@@ -10220,7 +10221,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_zoom_input_active(fs_idx) {
             return;
         }
@@ -14250,6 +14251,9 @@ impl App {
                 }
             }
         }
+        if !key.repeat && matches(KeyAction::FsResetView) {
+            return Some(KeyAction::FsResetView);
+        }
         None
     }
 
@@ -15447,6 +15451,16 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoTimelineRangeWider,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat && resolved_action == Some(KeyAction::FsResetView) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsResetView,
                     close_owner,
                     &mut hud_activity,
                 )
@@ -20349,6 +20363,31 @@ mod configurable_video_seek_dispatch_tests {
             assert!(App::native_video_help_includes_row(
                 rows.iter().find(|row| row.spec.action == action).unwrap()
             ));
+        }
+    }
+
+    #[test]
+    fn reset_view_1391_native_help_includes_only_bound_reset() {
+        let (mut app, _) = setup_seek_app();
+        for binding in [false, true] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(if binding {
+                "[FsCommon]\nFsResetView = F16\n"
+            } else {
+                "[FsCommon]\n"
+            });
+            let help = app.build_native_overlay_shortcut_help();
+            let rows: Vec<_> = help
+                .sections
+                .iter()
+                .flat_map(|section| &section.rows)
+                .filter(|row| row.description == KeyAction::FsResetView.description())
+                .collect();
+            if binding {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].keys, "F16");
+            } else {
+                assert!(rows.is_empty());
+            }
         }
     }
 

@@ -49,6 +49,7 @@ fn image_action_rejects_repeat(key: KeyAction) -> bool {
             | FsSiblingPrevLast
             | FsListOrderPrevLast
             | FsDisplayMirrorToggle
+            | FsResetView
     )
 }
 
@@ -577,8 +578,9 @@ impl App {
         {
             return false;
         }
-        true
+        key != FsResetView || self.fs_reset_view_input_allowed(ctx, idx)
     }
+
     pub(super) fn apply_assigned_image_key_body(
         &mut self,
         ctx: &egui::Context,
@@ -773,6 +775,7 @@ impl App {
                 if key == FsFisheyeIn { 1.0 } else { -1.0 },
             ),
             FsPlaneTiltReset => self.reset_plane_tilt(ctx),
+            FsResetView => return self.reset_fs_view_for_input(ctx, fs_idx, false).into(),
             FsLoupeLockToggle => {
                 if !image_exclusive_key_allowed(key, self.fs_exclusive_view_active(fs_idx)) {
                     return ImageActionResult::Rejected;

@@ -43399,6 +43399,17 @@ impl App {
                 }
             }
         }
+        let reset_view_allowed = self.fs_reset_view_input_allowed(ctx, fs_idx);
+        #[cfg(windows)]
+        let reset_view_allowed = reset_view_allowed
+            && (!current_item_is_video || !self.normalize_scan_is_modal_for_current_player(fs_idx));
+        if reset_view_allowed
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::FsResetView)
+        {
+            self.reset_fs_view_for_input(ctx, fs_idx, false);
+        }
         action
     }
 
@@ -48148,9 +48159,7 @@ impl App {
             // 分析モード: 左クリックでのナビを無効化（パン用のドラッグは analysis_panel 側）
             // ダブルクリックでズームリセット
             if input.double_clicked {
-                self.analysis_zoom = 1.0;
-                self.analysis_pan = egui::Vec2::ZERO;
-                self.maybe_rerender_pdf(1.0);
+                self.reset_fs_analysis_transform();
             }
             // 右クリックは analysis_panel 側で処理
         } else if input.plane_drag_owned {
@@ -48387,6 +48396,215 @@ impl App {
         }
     }
 
+    /// Keep click navigation and the assigned reset on the same transform policy.
+    fn fs_canvas_transform_reset_facts(
+        &self,
+        is_video: bool,
+        continuous_active: bool,
+        zoom: f32,
+        pan: egui::Vec2,
+        plane_active: bool,
+    ) -> (bool, bool) {
+        let rotation = self.fs_free_rotation;
+        let has_transform = plane_active
+            || zoom_differs_from_fit(zoom)
+            || rotation.abs() > TRANSFORM_EPSILON
+            || pan.length_sq() > PAN_EPSILON_SQ;
+        // Dedicated media, continuous, zoom-mode and editing surfaces retain
+        // their released click/reset policy.
+        let ordinary_still = !is_video && !continuous_active && self.fs_in_page_scroll_surface();
+        let belongs_to_view = plane_active
+            || if ordinary_still {
+                self.fs_view_has_moved(zoom, pan, rotation)
+            } else {
+                zoom > ZOOM_NEAR_ONE || rotation.abs() > TRANSFORM_EPSILON
+            };
+        let can_reset = if ordinary_still {
+            belongs_to_view
+        } else {
+            has_transform
+        };
+        (belongs_to_view, can_reset)
+    }
+
+    fn reset_fs_canvas_transform(&mut self) {
+        if self.fs_exclusive_view.is_plane_view() {
+            self.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::None,
+                "plane_reset",
+            );
+        }
+        self.clear_fs_initial_placement_request();
+        self.fs_automatic_initial_view = None;
+        self.fs_zoom = 1.0;
+        self.fs_pan = egui::Vec2::ZERO;
+        self.fs_free_rotation = 0.0;
+        self.maybe_rerender_pdf(1.0);
+    }
+
+    fn reset_fs_analysis_transform(&mut self) {
+        self.analysis_zoom = 1.0;
+        self.analysis_pan = egui::Vec2::ZERO;
+        self.maybe_rerender_pdf(1.0);
+    }
+
+    fn reset_fs_panorama_transform(&mut self, ctx: &egui::Context) {
+        if let Some(pano) = self.panorama_state_mut() {
+            pano.reset();
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn fs_reset_view_surface_allowed(&self, idx: usize) -> bool {
+        self.fullscreen_idx == Some(idx)
+            && self.items.get(idx).is_some()
+            && !self.fs_music_view_active(idx)
+            && self.video_audio_mode != Some(idx)
+            && self.page_overview.session().is_none()
+            && !self.is_overlay_edit_mode_active()
+            && self.capture_region_selection.is_none()
+            && !self.fs_zoom_mode_effective()
+    }
+
+    /// Only start-relative drags of the visible surface can overwrite a reset.
+    /// A stored start may survive a release delivered to a different surface.
+    fn fs_reset_view_drag_active(&self, ctx: &egui::Context, idx: usize) -> bool {
+        #[cfg(windows)]
+        if self.native_video_assigned_surface(idx) {
+            return false;
+        }
+        let owner = self.fs_zoom_owner();
+        let viewport = self.fs_page_scroll_destination_viewport();
+        ctx.input_for(viewport, |input| {
+            let live =
+                |button| input.pointer.button_down(button) || input.pointer.button_released(button);
+            let primary = live(egui::PointerButton::Primary);
+            if self.is_panorama_mode_active(idx) {
+                return match self.fullscreen_navigator_interaction.panorama() {
+                    Some(PanoramaNavigatorInteraction::Pan { .. }) => primary,
+                    Some(PanoramaNavigatorInteraction::Select { .. }) => {
+                        live(egui::PointerButton::Secondary)
+                    }
+                    _ => false,
+                };
+            }
+            let zoom = self.fs_middle_zoom_drag.as_ref().is_some_and(|drag| {
+                drag.owner == owner
+                    && drag.surface == ZoomDragSurface::Viewer
+                    && live(match drag.input {
+                        ZoomDragInput::Middle => egui::PointerButton::Middle,
+                        ZoomDragInput::Scrub => egui::PointerButton::Primary,
+                    })
+            });
+            if owner == FsZoomOwner::Analysis {
+                return zoom || (primary && self.analysis_pan_drag_start.is_some());
+            }
+            let canvas = primary
+                && !self.continuous_reading_active_for_idx(idx)
+                && (self.fs_canvas_drag.pan_start().is_some()
+                    || self.fs_canvas_drag.rotation_start().is_some()
+                    || self.fs_canvas_drag.is_plane_drag());
+            let navigator = !self.fs_exclusive_view.is_depth()
+                && !self.fs_exclusive_view.is_plane_view()
+                && self
+                    .fullscreen_navigator_interaction
+                    .flat()
+                    .is_some_and(|interaction| match interaction.gesture {
+                        FsNavigatorPointerGesture::Pan { .. }
+                        | FsNavigatorPointerGesture::AwaitingPan { .. } => primary,
+                        FsNavigatorPointerGesture::Select { .. } => {
+                            live(egui::PointerButton::Secondary)
+                        }
+                        _ => false,
+                    });
+            zoom || canvas || navigator
+        })
+    }
+
+    pub(super) fn fs_reset_view_input_allowed(&self, ctx: &egui::Context, idx: usize) -> bool {
+        self.fs_reset_view_surface_allowed(idx) && !self.fs_reset_view_drag_active(ctx, idx)
+    }
+
+    /// All assigned and physical reset inputs select exactly one visible owner.
+    pub(crate) fn reset_fs_view_for_input(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        native: bool,
+    ) -> bool {
+        if !self.fs_reset_view_surface_allowed(idx) {
+            return false;
+        }
+        let video = matches!(self.items.get(idx), Some(GridItem::Video(_)));
+        if native && !video {
+            return false;
+        }
+        #[cfg(windows)]
+        if video {
+            // The egui keyboard can also own a press during native focus handoff.
+            let native_view = native || self.native_video_assigned_surface(idx);
+            if native_view {
+                if self.native_video_panorama_input_active(idx) && self.fs_panorama_has_transform()
+                {
+                    self.reset_native_video_panorama(ctx, idx);
+                } else if self.native_video_zoom_input_active(idx)
+                    && self
+                        .video_zoom_state
+                        .is_some_and(|state| state != Default::default())
+                {
+                    self.reset_native_video_zoom(ctx, idx);
+                }
+                return true;
+            }
+        }
+        if self.analysis_mode {
+            if self.analysis_zoom != 1.0 || self.analysis_pan != egui::Vec2::ZERO {
+                self.reset_fs_analysis_transform();
+                ctx.request_repaint();
+            }
+        } else if self.is_panorama_mode_active(idx) {
+            if self.fs_panorama_has_transform() {
+                self.reset_fs_panorama_transform(ctx);
+            }
+        } else {
+            // A completed navigator selection may still be waiting for a new layout.
+            // An explicit reset supersedes that center without changing pointer ownership.
+            if let Some(mut interaction) = self.fullscreen_navigator_interaction.flat()
+                && matches!(
+                    interaction.geometry,
+                    FsNavigatorGeometryIntent::Center { .. }
+                )
+            {
+                interaction.geometry = FsNavigatorGeometryIntent::None;
+                self.fullscreen_navigator_interaction
+                    .set_flat(Some(interaction));
+            }
+            if self
+                .fs_canvas_transform_reset_facts(
+                    video,
+                    self.continuous_reading_active_for_idx(idx),
+                    self.fs_zoom,
+                    self.fs_pan,
+                    self.fs_exclusive_view.is_plane_view(),
+                )
+                .1
+            {
+                self.reset_fs_canvas_transform();
+                self.fs_page_scroll_animation = None;
+                ctx.request_repaint();
+            }
+        }
+        true
+    }
+
+    fn fs_panorama_has_transform(&self) -> bool {
+        self.panorama_state().is_some_and(|pano| {
+            let mut initial = pano.clone();
+            initial.reset();
+            (pano.yaw, pano.pitch, pano.fov_y) != (initial.yaw, initial.pitch, initial.fov_y)
+        })
+    }
+
     /// Both the regular proposal and focus-reclaim early return apply the same
     /// canvas action, including initial-placement retirement and PDF rerendering.
     fn apply_fs_canvas_click(
@@ -48400,20 +48618,7 @@ impl App {
         match canvas_click {
             FsCanvasClickAction::None | FsCanvasClickAction::DepthFocusAt(_) => {}
             FsCanvasClickAction::CloseViewer => close = true,
-            FsCanvasClickAction::ResetTransform => {
-                if self.fs_exclusive_view.is_plane_view() {
-                    self.set_fs_exclusive_view(
-                        crate::fs_exclusive_view::FsExclusiveView::None,
-                        "plane_reset",
-                    );
-                }
-                self.clear_fs_initial_placement_request();
-                self.fs_automatic_initial_view = None;
-                self.fs_zoom = 1.0;
-                self.fs_pan = egui::Vec2::ZERO;
-                self.fs_free_rotation = 0.0;
-                self.maybe_rerender_pdf(1.0);
-            }
+            FsCanvasClickAction::ResetTransform => self.reset_fs_canvas_transform(),
             FsCanvasClickAction::ToggleVideo(idx) => {
                 if let Some(player) = self.fs_video_player(idx) {
                     player.toggle_play();
@@ -48969,25 +49174,13 @@ impl App {
             }
             return self.plan_music_background_click(idx);
         }
-        let rotation = self.fs_free_rotation;
-        let has_transform = plane_active
-            || zoom_differs_from_fit(zoom)
-            || rotation.abs() > TRANSFORM_EPSILON
-            || pan.length_sq() > PAN_EPSILON_SQ;
-        // Dedicated media, continuous, zoom-mode and editing surfaces retain
-        // their released click/reset policy.
-        let ordinary_still = !is_video && !continuous_active && self.fs_in_page_scroll_surface();
-        let belongs_to_view = plane_active
-            || if ordinary_still {
-                self.fs_view_has_moved(zoom, pan, rotation)
-            } else {
-                zoom > ZOOM_NEAR_ONE || rotation.abs() > TRANSFORM_EPSILON
-            };
-        let can_reset = if ordinary_still {
-            belongs_to_view
-        } else {
-            has_transform
-        };
+        let (belongs_to_view, can_reset) = self.fs_canvas_transform_reset_facts(
+            is_video,
+            continuous_active,
+            zoom,
+            pan,
+            plane_active,
+        );
         if close_mode {
             let surface = FsCloseClickSurface {
                 blocked: self.fs_overflow_panel_state.is_open()
@@ -58249,11 +58442,10 @@ impl App {
                     ctx.request_repaint();
                 }
             }
-            // ダブルクリック → 初期視点に戻す (GPano hint or 0)
-            if double_clicked {
-                pano.reset();
-                ctx.request_repaint();
-            }
+        }
+        // Double click restores the initial direction and field of view.
+        if double_clicked {
+            self.reset_fs_panorama_transform(ctx);
         }
         true
     }
@@ -91523,6 +91715,191 @@ mod tests {
                 < 1.0
         );
         assert!(!app.fullscreen_navigator_interaction.is_active());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reset_view_1391_panorama_navigator_pan_and_select_reject_until_release() {
+        use crate::app::assigned_action::{
+            AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
+        };
+        use crate::keymap::OperationScreenId as Screen;
+        let _serial = crate::key_input::lock_test_input();
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        let ctx = egui::Context::default();
+        let (mut app, image_rect, idx) = setup_panorama_navigator_input_test(&ctx);
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.native_video_in_window_active = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsResetView = F16\n");
+        install_fs_navigator_input_tracking(&ctx);
+        crate::key_input::install_operation_input_plugin(&ctx);
+        let assigned = AssignedPress {
+            surface: AssignedSurface::Image,
+            screen: Screen::Image,
+            action: KeyAction::FsResetView,
+            operation_id: None,
+            repeat: false,
+            source: "reset-view-panorama-navigator-test",
+        };
+        let key_pair = || {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::F16,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        let mut time = 0.0;
+        let mut frame = |app: &mut App,
+                         events: Vec<egui::Event>,
+                         key_allowed: Option<bool>,
+                         assignment_allowed: Option<bool>| {
+            time += 0.05;
+            crate::test_ui::run_1212_ui(&ctx, navigator_ordered_input(events, time), |ui| {
+                let ctx = ui.ctx().clone();
+                app.handle_fs_key_input(&ctx, idx, false);
+                if let Some(allowed) = key_allowed {
+                    let unconsumed = ctx.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::F16,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    assert_eq!(unconsumed, !allowed);
+                }
+                if let Some(allowed) = assignment_allowed {
+                    let result =
+                        app.run_assigned_action(&ctx, assigned, RingScriptPhase::DrawOwned);
+                    if allowed {
+                        assert!(matches!(result, AssignedOutcome::Fullscreen { .. }));
+                    } else {
+                        assert!(matches!(result, AssignedOutcome::Rejected(_)));
+                    }
+                }
+                app.handle_fs_navigator_input(ui, &ctx, image_rect, idx, None);
+            })
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        };
+        let pose = |app: &App| {
+            let pano = app.panorama_state().unwrap();
+            (pano.yaw, pano.pitch, pano.fov_y)
+        };
+        let initial = pose(&app);
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            app.panorama_state_mut().unwrap().yaw = 0.65;
+            let content = app
+                .panorama_navigator_layout(image_rect, idx)
+                .unwrap()
+                .content_rect;
+            let start = content.min + content.size() * 0.25;
+            let end = content.min + content.size() * 0.50;
+            let later = content.min + content.size() * 0.72;
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    navigator_button_event(start, button, true),
+                ],
+                None,
+                None,
+            );
+            frame(&mut app, vec![egui::Event::PointerMoved(end)], None, None);
+            let before = pose(&app);
+            assert!(app.fullscreen_navigator_interaction.panorama().is_some());
+            frame(&mut app, key_pair(), Some(false), Some(false));
+            assert_eq!(pose(&app), before);
+            frame(&mut app, vec![egui::Event::PointerMoved(later)], None, None);
+            match app.fullscreen_navigator_interaction.panorama() {
+                Some(PanoramaNavigatorInteraction::Pan { .. }) => {
+                    assert_eq!(button, egui::PointerButton::Primary);
+                    assert_ne!(pose(&app), before);
+                }
+                Some(PanoramaNavigatorInteraction::Select { current, .. }) => {
+                    assert_eq!(button, egui::PointerButton::Secondary);
+                    assert_eq!(current, later);
+                }
+                other => panic!("navigator gesture lost: {other:?}"),
+            }
+            let mut release = vec![navigator_button_event(later, button, false)];
+            release.extend(key_pair());
+            frame(&mut app, release, Some(false), Some(false));
+            assert!(app.fullscreen_navigator_interaction.panorama().is_none());
+            assert_ne!(pose(&app), initial);
+            if button == egui::PointerButton::Primary {
+                frame(&mut app, key_pair(), Some(true), None);
+            } else {
+                frame(&mut app, vec![], None, Some(true));
+            }
+            assert_eq!(pose(&app), initial);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reset_view_1391_pending_navigator_center_is_superseded_even_at_fit() {
+        let _serial = crate::key_input::lock_test_input();
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        let ctx = egui::Context::default();
+        let (mut app, image_rect, idx) = setup_flat_navigator_input_test();
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.native_video_in_window_active = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsResetView = F16\n");
+        crate::key_input::install_operation_input_plugin(&ctx);
+        for (time, zoom) in [(0.1, 2.0), (0.2, 1.0)] {
+            app.fs_zoom = zoom;
+            app.fs_pan = egui::Vec2::ZERO;
+            app.fullscreen_navigator_interaction
+                .set_flat(Some(FsNavigatorInteraction {
+                    geometry: FsNavigatorGeometryIntent::Center {
+                        page_idx: idx,
+                        source_uv: egui::pos2(0.8, 0.25),
+                    },
+                    gesture: FsNavigatorPointerGesture::Idle,
+                }));
+            let events = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::F16,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            crate::test_ui::run_1212_ui(&ctx, navigator_ordered_input(events, time), |ui| {
+                let ctx = ui.ctx().clone();
+                app.handle_fs_key_input(&ctx, idx, false);
+                assert!(!ctx.input(|input| input.events.iter().any(|event| matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::F16,
+                        pressed: true,
+                        ..
+                    }
+                ))));
+                assert!(!app.fullscreen_navigator_interaction.is_active());
+                assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+                app.draw_fs_navigator(
+                    ui,
+                    &ctx,
+                    image_rect,
+                    idx,
+                    &FsNavigatorTextureSources::default(),
+                );
+                assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+            })
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
     }
 
     #[test]

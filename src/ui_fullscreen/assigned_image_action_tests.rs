@@ -1,5 +1,7 @@
 //! A3: resolved dispatch, owner-pass arbitration and physical ingress.
 use super::*;
+#[cfg(windows)]
+mod reset_view_1391_tests;
 use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhase};
 use crate::assigned_route::{AssignmentInput, action_screens, canonical};
 use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
@@ -252,7 +254,7 @@ fn assigned_image_inventory_uses_actual_screen_canonical_results() {
         })
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 193);
+    assert_eq!(actual.len(), 194);
     for input in AssignmentInput::all() {
         let per_input = KeyAction::all()
             .iter()
@@ -2147,9 +2149,11 @@ fn page_jump_peer_part(part: usize, _: usize) {
         .filter(|a| a.page_jump().is_some())
         .collect();
     assert_eq!(new.len(), 6);
+    // The view reset was added later, so it yields to these keys instead.
+    let excluded = [&new[..], &[KeyAction::FsResetView]].concat();
     let accepted = assert_peers_keep_shared_press(
         FS_IMAGE_ACTIVE_SCOPES,
-        &new,
+        &excluded,
         &new[part..=part],
         ready,
         |_| {},

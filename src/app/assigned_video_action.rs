@@ -122,6 +122,11 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::FsToggleWindowMode)
             }
+            KeyAction::FsResetView => {
+                *hud_activity = false;
+                accepted = self.reset_fs_view_for_input(ctx, fs_idx, true);
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::FsPanoramaProjection => {
                 if self.native_video_panorama_input_active(fs_idx)
                     && self.cycle_panorama_projection().is_some()
