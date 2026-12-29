@@ -136,6 +136,8 @@ pub(crate) mod auto_tag_upgrade;
 pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
+#[cfg(test)]
+mod file_list_bench_tests;
 pub(crate) mod file_list_db;
 pub(crate) mod file_list_eligibility;
 pub(crate) mod file_list_migration;
