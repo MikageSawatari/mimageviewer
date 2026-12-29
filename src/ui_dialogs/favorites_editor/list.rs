@@ -216,7 +216,7 @@ pub(super) fn draw_list(
         ui.weak(egui::RichText::new("Ctrl / Shift で複数選択").size(DETAIL_TEXT));
     });
     footer.horizontal_wrapped(|ui| {
-        for mark in [Mark::On, Mark::Working, Mark::Failed] {
+        for mark in [Mark::On, Mark::Working, Mark::Failed, Mark::Off] {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
                 mark.paint(ui, r.center() - egui::vec2(0.0, TEXT_RISE));

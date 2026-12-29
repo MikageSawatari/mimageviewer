@@ -1111,7 +1111,7 @@ fn fixed_editor_data(app: &App, warning: bool, working: bool) -> EditorData {
         reconciling: false,
         active,
         total_eta: working.then(|| "[残り 00:01:24 (85件/秒)]".into()),
-        working,
+        progressing: working,
     }
 }
 
@@ -1358,6 +1358,35 @@ snapshot_cases!(
     favorites_editor_a2_index_tray_dark,"index_tray",Dark;
     favorites_editor_a2_index_tray_light,"index_tray",Light;
 );
+
+#[test]
+fn status_line_follows_a_waiting_row_without_progress_text() {
+    let mut app = three_favorites();
+    for favorite in &mut app.settings.favorites {
+        favorite.auto_index_structure = true;
+    }
+    let mut data = fixed_editor_data(&app, false, false);
+    assert!(data.active.is_empty() && data.total_eta.is_none());
+    for state in [
+        None,
+        Some(IndexScanState::Preparing),
+        Some(IndexScanState::Scanning),
+    ] {
+        data.rows[1][0] = Some(scan_presentation(true, state, 0));
+        assert!(
+            data.footer().starts_with("索引を更新しています"),
+            "{state:?}"
+        );
+    }
+    for (on, state) in [
+        (true, IndexScanState::Monitoring),
+        (true, IndexScanState::Failed),
+        (false, IndexScanState::Preparing),
+    ] {
+        data.rows[1][0] = Some(scan_presentation(on, Some(state), 0));
+        assert_eq!(data.footer(), "索引の作業はありません", "{state:?}");
+    }
+}
 
 #[test]
 fn favorite_scan_marks_cover_all_states() {

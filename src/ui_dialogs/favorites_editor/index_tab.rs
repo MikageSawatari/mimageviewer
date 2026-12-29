@@ -63,22 +63,32 @@ fn draw_startup(ui: &mut egui::Ui, app: &mut App, data: &EditorData, dirty: &mut
         if crate::ui_helpers::draw_offline_change_scan_setting(ui, skip).changed() {
             *dirty = true;
         }
-        if crate::ui_helpers::draw_index_full_check_button(ui).clicked() {
-            app.request_index_full_check();
-        }
     });
-    let diagnostics = fixed_row(ui, 23.0);
-    let mut inner = child(ui, diagnostics, "startup_diag");
+    // The button has its own row; the explanation above can wrap to any length.
+    let row = fixed_row(ui, 27.0);
+    let mut diagnostics = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("startup_diag")
+            .max_rect(row)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    diagnostics.set_clip_rect(row.intersect(ui.clip_rect()));
+    if crate::ui_helpers::draw_index_full_check_button(&mut diagnostics).clicked() {
+        app.request_index_full_check();
+    }
     if let Some(diag) = data.startup_diag {
-        inner.horizontal_wrapped(|ui| {
-            ui.weak(format!(
-                "起動時の整合性チェック: {} ms",
-                diag.reconciliation_ms
-            ))
-            .on_hover_text(RECONCILE_HELP);
-            ui.weak(format!("I/O 並列度: {}", diag.io_permits))
-                .on_hover_text(IO_PERMITS_HELP);
-        });
+        diagnostics.add_space(12.0);
+        for (value, help) in [
+            (
+                format!("起動時の整合性チェック: {} ms", diag.reconciliation_ms),
+                RECONCILE_HELP,
+            ),
+            (format!("I/O 並列度: {}", diag.io_permits), IO_PERMITS_HELP),
+        ] {
+            diagnostics
+                .weak(egui::RichText::new(value).size(DETAIL_TEXT))
+                .on_hover_text(help);
+        }
     }
 }
 

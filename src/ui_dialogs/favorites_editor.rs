@@ -421,16 +421,27 @@ struct EditorData {
     reconciling: bool,
     active: Vec<(String, String)>,
     total_eta: Option<String>,
-    working: bool,
+    progressing: bool,
 }
 impl EditorData {
     fn similar_enabled(&self) -> bool {
         self.similar_progress.is_some()
     }
+    /// A row can be waiting for its scan without a progress message or a remaining time.
+    /// Include the row marks so the status line never contradicts the list.
+    fn working(&self) -> bool {
+        self.progressing
+            || self
+                .rows
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|p| p.mark == Mark::Working)
+    }
     fn footer(&self) -> String {
         if self.reconciling {
             "インデックス整合性チェック中… (起動時 reconciliation)".to_owned()
-        } else if self.working {
+        } else if self.working() {
             format!(
                 "索引を更新しています{}",
                 self.total_eta
@@ -685,7 +696,7 @@ impl App {
             reconciling,
             active,
             total_eta,
-            working: activity.indexer_progress_visible || activity.similar_index_running,
+            progressing: activity.indexer_progress_visible || activity.similar_index_running,
         };
         egui::Window::new("お気に入り")
             .drag_area(egui::WindowDrag::Anywhere)
