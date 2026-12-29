@@ -16885,6 +16885,24 @@ impl App {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
+                    // Confirming or canceling requires a new press, not an OS key repeat.
+                    // InputState has already classified repeats from keys_down. Keep releases
+                    // and fresh presses intact, and leave input owned by higher layers alone.
+                    if ctx.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+                        ctx.input_mut(|input| {
+                            input.events.retain(|event| {
+                                !matches!(
+                                    event,
+                                    egui::Event::Key {
+                                        key: egui::Key::Enter | egui::Key::Space,
+                                        pressed: true,
+                                        repeat: true,
+                                        ..
+                                    }
+                                )
+                            });
+                        });
+                    }
                     ui.horizontal(|ui| {
                         let ok = ui.button("OK");
                         let cancel = ui.button("キャンセル");

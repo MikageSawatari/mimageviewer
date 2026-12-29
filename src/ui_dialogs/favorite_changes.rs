@@ -82,26 +82,7 @@ impl App {
                     }
                 }
                 FavoriteChange::Delete => {
-                    let targets: Vec<_> = self
-                        .settings
-                        .favorites
-                        .iter()
-                        .filter(|favorite| targets.contains(&favorite.id))
-                        .map(|favorite| favorite.id)
-                        .collect();
-                    if !targets.is_empty() && self.admit_book_append_followup_mutation() {
-                        self.settings
-                            .favorites
-                            .retain(|favorite| !targets.contains(&favorite.id));
-                        // Also clean up any stored rows left by older versions.
-                        self.apply_favorite_defaults_after_admission(
-                            targets.iter().map(|id| (*id, None)),
-                        );
-                        effects.view_reload |=
-                            self.remove_favorite_view_states_after_admission(&targets).1;
-                        effects.settings_dirty = true;
-                        effects.index_sync = IndexSync::Shared;
-                    }
+                    self.delete_favorite_targets(&targets, &mut effects);
                 }
                 _ => {
                     for favorite in &mut self.settings.favorites {
@@ -156,6 +137,26 @@ impl App {
             self.apply_sort_change_reload();
         }
         effects
+    }
+
+    fn delete_favorite_targets(&mut self, targets: &[Uuid], effects: &mut FavoriteChangeEffects) {
+        let targets: Vec<_> = self
+            .settings
+            .favorites
+            .iter()
+            .filter(|favorite| targets.contains(&favorite.id))
+            .map(|favorite| favorite.id)
+            .collect();
+        if !targets.is_empty() && self.admit_book_append_followup_mutation() {
+            self.settings
+                .favorites
+                .retain(|favorite| !targets.contains(&favorite.id));
+            // Also clean up any stored rows left by older versions.
+            self.apply_favorite_defaults_after_admission(targets.iter().map(|id| (*id, None)));
+            effects.view_reload |= self.remove_favorite_view_states_after_admission(&targets).1;
+            effects.settings_dirty = true;
+            effects.index_sync = IndexSync::Shared;
+        }
     }
 }
 

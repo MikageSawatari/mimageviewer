@@ -95,7 +95,7 @@ DIRECT_WRITERS = {
         "apply_disable_choice_to_settings(",
     ("src/ui_dialogs/settings_restore.rs", "execute_pending_settings_restore"):
         "self.settings_restore_state.pending = None",
-    ("src/ui_dialogs/favorite_changes.rs", "apply_favorite_editor_changes"):
+    ("src/ui_dialogs/favorite_changes.rs", "delete_favorite_targets"):
         "self.settings.favorites.retain(",
 }
 

@@ -1464,6 +1464,104 @@ fn favorite_standard_confirmation_cancel_focused_enter_keeps_defaults() {
 }
 
 #[test]
+fn favorite_standard_confirmation_ok_ignores_held_enter_and_space() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut app = three_favorites();
+        let id = app.settings.favorites[0].id;
+        let custom = crate::adjustment::AdjustParams {
+            brightness: 23.0,
+            ..Default::default()
+        };
+        app.set_favorite_default(id, custom.clone());
+        let mut h = editor_harness(app);
+        h.run_steps(3);
+        h.get_by_label("標準設定を分けるをオフ").focus();
+        h.run_steps(2);
+        h.key_down(key);
+        h.run_steps(3);
+        assert!(
+            h.state().favorite_default_clear_confirm.is_some(),
+            "{key:?}"
+        );
+        assert!(h.ctx.input(|input| input.key_down(key)));
+        // Do not send a release. egui derives repeat=true for each subsequent press
+        // from keys_down, regardless of the repeat flag on the supplied raw event.
+        for _ in 0..4 {
+            h.key_down(key);
+            h.run_steps(1);
+            assert!(h.ctx.input(|input| input.key_down(key)));
+            assert!(
+                h.state().favorite_default_clear_confirm.is_some(),
+                "{key:?}"
+            );
+            assert_eq!(h.state().adjustment_favorite_params.get(&id), Some(&custom));
+            assert_eq!(h.state().meta_undo.undo_len(), 0);
+        }
+        h.key_up(key);
+        h.run_steps(1);
+        assert!(!h.ctx.input(|input| input.key_down(key)));
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(
+            h.state().favorite_default_clear_confirm.is_none(),
+            "{key:?}"
+        );
+        assert!(!h.state().adjustment_favorite_params.contains_key(&id));
+        assert_eq!(h.state().meta_undo.undo_len(), 1);
+        assert!(h.state().show_favorites_editor);
+    }
+}
+
+#[test]
+fn favorite_standard_confirmation_cancel_ignores_held_enter_and_space() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut app = three_favorites();
+        let id = app.settings.favorites[0].id;
+        let custom = crate::adjustment::AdjustParams {
+            brightness: 23.0,
+            ..Default::default()
+        };
+        app.set_favorite_default(id, custom.clone());
+        let mut h = editor_harness(app);
+        h.run_steps(3);
+        h.get_by_label("標準設定を分けるをオフ").focus();
+        h.run_steps(2);
+        h.key_down(key);
+        h.run_steps(3);
+        assert!(
+            h.state().favorite_default_clear_confirm.is_some(),
+            "{key:?}"
+        );
+        h.get_by_label("キャンセル").focus();
+        h.run_steps(2);
+        assert!(h.ctx.input(|input| input.key_down(key)));
+        for _ in 0..4 {
+            h.key_down(key);
+            h.run_steps(1);
+            assert!(h.ctx.input(|input| input.key_down(key)));
+            assert!(
+                h.state().favorite_default_clear_confirm.is_some(),
+                "{key:?}"
+            );
+            assert_eq!(h.state().adjustment_favorite_params.get(&id), Some(&custom));
+            assert_eq!(h.state().meta_undo.undo_len(), 0);
+        }
+        h.key_up(key);
+        h.run_steps(1);
+        assert!(!h.ctx.input(|input| input.key_down(key)));
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(
+            h.state().favorite_default_clear_confirm.is_none(),
+            "{key:?}"
+        );
+        assert_eq!(h.state().adjustment_favorite_params.get(&id), Some(&custom));
+        assert_eq!(h.state().meta_undo.undo_len(), 0);
+        assert!(h.state().show_favorites_editor);
+    }
+}
+
+#[test]
 fn favorite_standard_confirmation_blocks_background_selection_and_lists_fixed_targets() {
     let mut app = three_favorites();
     let ids: Vec<_> = app.settings.favorites.iter().map(|f| f.id).collect();
