@@ -285,8 +285,8 @@ UndoのGlobal→Favorite→Page、Redoの既存順序とPage区間ごとのpubli
 計画には同期の個別 DB 読み取りを追加せず、AI 失効・サイドカー・公開もページごとの set/delete に合わせる。
 対象なしは NothingToDo、受付拒否は Refused。保存失敗・読めない原本・拒否では完了通知を出さない。
 
-同じ ON/OFF チェックボックスは、お気に入り編集ダイアログ
-([favorites_editor.rs](../src/ui_dialogs/favorites_editor.rs)) の「標準設定を分ける」列にもある。
+同じ ON/OFF は、お気に入り編集ダイアログ
+([favorites_editor.rs](../src/ui_dialogs/favorites_editor.rs)) の「標準設定を分ける」にもあり、複数のお気に入りをまとめて変えられる。
 そちらは「現在のページ」の文脈が無いので、ON の種と OFF 時の比較先はどちらも
 `settings.global_preset` を使う。
 
