@@ -119,7 +119,7 @@
 
 ### 3.6 メモリの古い値と「元に戻す」
 
-- `purge_shared_metadata_for_rename_destination`・`purge_video_resume_positions_for_rename_destination`・XMP の読み込みの失効を、範囲を渡してフォルダの下まで広げる。
+- `purge_shared_metadata_for_rename_destination`・`purge_video_resume_positions_for_rename_scope`・XMP の読み込みの失効を、範囲を渡してフォルダの下まで広げる。
 - 共有する種類をよけない時 (`KeepDriveOnly`) も、書庫の中の章ごとの読みかけ (ドライブ付き) はよけるので、メモリのメーターからもそれだけを落とす
   (`Delta::RemoveScopes` に「下まで・共有は残す」を渡す入口を足す)。
 - 変換書庫の組は数が多くなり得るので、1 つずつ前方一致で比べる `removed_path_key_matcher` へは渡さない。フォルダは前方一致 1 つ、変換書庫は集合 (`remove_converted_roots` と同じ形) で比べる。
