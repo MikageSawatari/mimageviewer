@@ -3907,6 +3907,18 @@ serial 変化や巻き戻り時は baseline 更新のみで誤爆 seek を防ぐ
 正規化済み `&[f64]` を作り、`start_at` / `first_boundary_after` (`settings.rs`) は
 この正規化前提で動く。
 
+§1.1389: 次の区間の絵を出さないため、native presenter の通常のフレーム選択では
+「指定時刻以上の PTS を queue に残す」という共通の決まりを使う (K1)。CH/BM の指定時刻は
+次の区間の開始時刻 − 1 ms (`DISPLAY_LEAD_TOLERANCE_SECS`、チャプター時刻の丸めを吸収)。
+`AvClock` が `(seek serial, 指定時刻)` または無しを一組で持ち、境界 tick の `schedule_from` と
+その次の境界から最後に一度だけ更新する。停止・Off/Full・データ無し・次境界無し・連続再生・
+音声側の境界 tick では無しにする。戻り seek を出す tick でも tick 開始時の serial で書くため、
+coalesce 中は効き続け、serial が進めば自動で無効になる。初回フレーム待ちと seek 中の強制提示、
+hidden 中の選択には適用しない。止めているフレームも decoder が先へ進んだ証拠なので、音声なし
+動画の時計補正の `decoder_ahead` 判定では従来どおり queue の残りを数える。
+境界判定の 20 ms、次の tick の予約、seek、音声は従来の処理を使う。UI が長く止まれば最後の絵を
+保持したまま音が進む。Remote headless・一覧プレビュー・非 native の egui 経路は対象外。
+
 `poll_video` (`app.rs`) は 4 段階構成: Phase 0 で `ensure_fullscreen_video_marker_cache`
 (= 毎 tick の DB クエリを避ける)、Phase 1 で `iter_mut` 中に `set_loop_enabled` / `set_native_loop_mode`
 を effective + display_mode 分離で push + `active_video_indices` 収集 + `native_events` drain、
@@ -4033,6 +4045,10 @@ L の循環に A/B を決める操作を混ぜることもできない。
     1 tick で区間全体を跨いだ場合も B を跨いだので A へ戻る。
   - B より後 (利用者が B より後へ seek した) → 何もしない。EOF で A へ戻る (上の loop target)。
   - 次の repaint deadline は `playback_position_deadline(schedule_from, b, speed)`。
+  - §1.1389: 動画では B に置いた絵も区間に含める。共通の表示制限時刻は B + 1 ms とする
+    (次のコマの PTS は調べない)。`schedule_from < b` の時だけ、境界 tick の最後に CH/BM と同じ
+    `AvClock` の組を更新する。B 以降から進む場合は無し。戻り seek 待ちの有効期間、初回提示・
+    hidden の扱い、UI 停止中の割り切りも CH/BM と共通。
   - 停止中・コマ送りは `!is_playing` の baseline 更新を先に通るので、内部の `StartPlayback` を出さない。
     seek の coalesce で serial がまだ変わらない間の扱いは今の CH/BM ループと同じ (A-B のために変えない)。
 - **A だけの状態 (APending)** は再生に影響しない (今のループ設定のまま)。シークバーに A の印だけ出す。

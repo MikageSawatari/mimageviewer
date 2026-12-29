@@ -6422,14 +6422,14 @@ fn receive_native_visible_frames(
     false
 }
 
-/// Whether the decoder had already made a frame that is still in the future when the current one
-/// was selected. Call it right after `select_native_frame_candidate`: the present that follows
+/// Whether the decoder had already made a later frame when the current one was selected.
+/// Call it right after `select_native_frame_candidate`: the present that follows
 /// waits for the display, and a frame that arrives during that wait may already be late.
 #[cfg(windows)]
 fn native_decoder_is_ahead(source: &PresenterSourceState) -> bool {
-    // Selection takes every due frame, so what stays queued is in the future. Frames left in the
-    // channel by the queue cap do not count: their time is unknown, and trusting them would let
-    // the clock run away from a decoder that is behind.
+    // A queued frame may be in the future or held back by the loop picture end. In either case
+    // decoding has progressed beyond the selected frame, so the clock should keep advancing.
+    // Frames left in the channel by the queue cap do not count: their time is unknown.
     !source.queue.is_empty()
 }
 
@@ -6461,14 +6461,16 @@ fn select_native_frame_candidate(
             },
         }
     } else {
+        let serial = source.clock.current_seek_serial();
         frame_selection::select_frame_for_present(
             &candidates,
             now,
-            source.clock.current_seek_serial(),
+            serial,
             source.last_seen_serial,
             waiting_for_first_frame,
             source.clock.is_seeking(),
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
+            source.clock.loop_picture_end(serial),
         )
     };
     drop(candidates);
@@ -6813,6 +6815,104 @@ mod native_initial_startup_tests {
             .collect();
         let shown = late[MAX_NATIVE_SOURCE_QUEUE - 1];
         assert_eq!(silent_anchor_after_present(&late), (shown, shown));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loop_end_1389_held_due_frame_does_not_pull_silent_clock_back() {
+        let (mut source, tx, _events) = source_fixture();
+        source.clock.set_playing(true);
+        source.clock.set_paused_position(20.2);
+        source.clock.set_loop_picture_end(Some((0, 19.999)));
+        source.first_frame_event_last_epoch = Some(0);
+        for pts in [19.95, 19.98, 20.0] {
+            tx.send(frame(0, pts)).unwrap();
+        }
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        receive_native_visible_frames(&mut source, &mut timeline);
+        let (shown, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        let pts = shown.unwrap().pts_secs;
+        assert_eq!(pts, 19.98);
+        assert_eq!(drops, 1);
+        assert_eq!(source.queue.front().unwrap().pts_secs, 20.0);
+        let ahead = native_decoder_is_ahead(&source);
+        assert!(ahead);
+        publish_native_frame_readiness(&mut source, 0, pts, ahead, &AtomicBool::new(true));
+        assert_eq!(source.clock.anchor_pts_for_test(), 20.2);
+        let (shown, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert!(shown.is_none());
+        assert_eq!(drops, 0);
+        assert_eq!(source.queue.len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loop_end_1389_serial_context_and_hidden_selection() {
+        let (mut source, _tx, _events) = source_fixture();
+        let (mut other, _other_tx, _other_events) = source_fixture();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        for state in [&mut source, &mut other] {
+            state.clock.set_paused_position(21.0);
+            state.queue.push_back(frame(0, 20.0));
+        }
+        source.clock.set_loop_picture_end(Some((0, 19.999)));
+        let (shown, _, _) = select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert!(shown.is_none());
+        let (shown, _, _) = select_native_frame_candidate(&mut other, false, false, &mut timeline);
+        assert_eq!(shown.unwrap().pts_secs, 20.0);
+        let (shown, _, _) = select_native_frame_candidate(&mut source, true, false, &mut timeline);
+        assert_eq!(shown.unwrap().pts_secs, 20.0);
+
+        source.queue.push_back(frame(0, 20.0));
+        source.clock.request_seek(21.0);
+        sync_native_source_seek_serial(&mut source);
+        assert!(source.queue.is_empty());
+        let serial = source.clock.current_seek_serial();
+        source.clock.clear_seek_target_override(serial);
+        source.clock.set_paused_position(21.0);
+        source.queue.push_back(frame(serial, 21.0));
+        let (shown, _, _) = select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert_eq!(shown.unwrap().pts_secs, 21.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loop_end_1389_first_seek_picture_publishes_readiness_even_past_limit() {
+        for playing in [false, true] {
+            for waiting in [false, true] {
+                let (mut source, tx, events) = source_fixture();
+                source.clock.set_playing(playing);
+                source.clock.request_seek(19.99);
+                sync_native_source_seek_serial(&mut source);
+                let serial = source.clock.current_seek_serial();
+                source.clock.set_loop_picture_end(Some((serial, 19.999)));
+                tx.send(frame(serial, 20.1)).unwrap();
+                tx.send(frame(serial, 20.14)).unwrap();
+                let mut timeline =
+                    native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+                receive_native_visible_frames(&mut source, &mut timeline);
+                let (shown, drops, _) =
+                    select_native_frame_candidate(&mut source, false, waiting, &mut timeline);
+                assert_eq!(shown.unwrap().pts_secs, 20.1);
+                assert_eq!(drops, 0);
+                assert_eq!(source.queue.len(), 1);
+                publish_native_frame_readiness(
+                    &mut source,
+                    serial,
+                    20.1,
+                    true,
+                    &AtomicBool::new(true),
+                );
+                assert!(
+                    matches!(events.try_recv(), Ok(EngineEvent::Decoder(engine::state::DecoderEvent::FirstFrameReady { epoch, pts })) if epoch == serial && pts == 20.1)
+                );
+                assert!(!source.clock.is_seeking());
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -12624,6 +12724,7 @@ impl VideoPlayer {
             false,
             self.clock.is_seeking(),
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
+            self.clock.loop_picture_end(serial),
         )
         .actions;
         let shown = actions
@@ -16971,7 +17072,7 @@ impl VideoPlayer {
             next_due = Some(std::time::Duration::from_secs_f64(until));
             break;
         }
-        // Same rule as `native_decoder_is_ahead`: what the selection above left is in the future.
+        // The remaining frame is evidence that decoding progressed beyond the selected frame.
         let decoder_ahead = !self.future_frames.is_empty();
 
         // Only the presentation fallback consumes this receiver here. RemoteHeadless
@@ -17340,6 +17441,10 @@ impl VideoPlayer {
 
     pub fn current_seek_serial(&self) -> u64 {
         self.clock.current_seek_serial()
+    }
+
+    pub(crate) fn set_loop_picture_end(&self, end: Option<(u64, f64)>) {
+        self.clock.set_loop_picture_end(end);
     }
 
     pub fn video_rx_len(&self) -> usize {
@@ -19410,6 +19515,7 @@ mod tests {
                     presenter_waiting_for_first,
                     player.clock.is_seeking(),
                     super::clock::DISPLAY_LEAD_TOLERANCE_SECS,
+                    player.clock.loop_picture_end(clock_serial),
                 );
                 for action in selection.actions {
                     let frame = presenter_frames.pop_front().unwrap();

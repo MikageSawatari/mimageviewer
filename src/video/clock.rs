@@ -230,6 +230,9 @@ pub struct AvClock {
     /// 系の caller が両方を bump する規律で同期していたが、規律違反で二重 ++ する
     /// バグ (Codex P2) があったため、構造的に共有化した)。
     seek_serial: Arc<AtomicU64>,
+    /// Native presenter の通常選択で止める排他的な PTS 上限 (seek serial, 秒)。
+    /// 境界 tick だけが更新し、別 serial の値は選択時に無効になる。
+    loop_picture_end: Mutex<Option<(u64, f64)>>,
     /// **シーク中の表示位置 override** (秒、f64 bits、SEEK_NONE = 無効)。
     /// 設定中は `now_secs()` が audio_pts ではなく target を返し続け、UI のフリッカ
     /// (target → target+ε → target に戻る) を防ぐ。fill_output / UI tick が
@@ -452,6 +455,7 @@ impl AvClock {
             audio_eos: Mutex::new(AudioEos::Decoding),
             video_eos: Mutex::new(VideoEos::Decoding),
             seek_serial,
+            loop_picture_end: Mutex::new(None),
             seek_target_override_bits: AtomicU64::new(SEEK_NONE),
             seek_override_serial: AtomicU64::new(0),
             frame_step_serial: AtomicU64::new(u64::MAX),
@@ -1305,6 +1309,23 @@ impl AvClock {
     /// な世代に追いついているか」を判定するために使う。
     pub fn current_seek_serial(&self) -> u64 {
         self.seek_serial.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_loop_picture_end(&self, end: Option<(u64, f64)>) {
+        let mut current = self.loop_picture_end.lock().unwrap();
+        if *current != end {
+            *current = end;
+        }
+    }
+
+    /// `serial` is the current seek serial sampled for frame selection.
+    #[cfg(any(windows, test))]
+    pub(crate) fn loop_picture_end(&self, serial: u64) -> Option<f64> {
+        self.loop_picture_end
+            .lock()
+            .unwrap()
+            .filter(|(owner, _)| *owner == serial)
+            .map(|(_, end)| end)
     }
 
     /// シーク完了通知。デコーダが seek 後の最初のフレームを送出した時点で呼ぶ。

@@ -113156,6 +113156,9 @@ impl App {
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.set_loop_picture_end(None);
+        }
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
@@ -113180,7 +113183,9 @@ impl App {
             return None;
         }
         if let crate::video::AbRepeatState::Active { a, b } = ab {
-            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+            return self
+                .tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b)
+                .0;
         }
         let starts = self.music_bookmark_starts_for(fs_idx);
         let has_bm = !starts.is_empty();
@@ -114048,6 +114053,9 @@ impl App {
             // resumes from its current position instead of crossing the disabled interval.
             for idx in &active_video_indices {
                 self.last_loop_pos.remove(idx);
+                if let Some(player) = self.fs_video_player(*idx) {
+                    player.set_loop_picture_end(None);
+                }
             }
         }
         // ピン留め時に thumb worker キャッシュが空だった場合、後続フレームで完了を
