@@ -10,7 +10,10 @@ detail into linked documents instead of growing it.
 
 ## User Reports And Forum Replies
 
-- Before drafting a reply (especially for 5ch), read the relevant conversation
+- Never open, fetch, or save a 5ch thread, and do not keep its URL (user decision
+  2026-12-29: threads may contain planted harmful posts). The user pastes the
+  posts that matter; if an earlier post is missing, ask the user for it.
+- Before drafting a reply (especially for 5ch), read the pasted conversation
   from the initial report through the latest response. Track answered
   questions, reported test results, local findings, and remaining unknowns;
   never ask again for information already supplied.
@@ -30,9 +33,9 @@ detail into linked documents instead of growing it.
 
 ## Model Roles And Coordination
 
-- Default development roles (2026-09-23 decision, Codex models updated 2026-09-30):
+- Default development roles (2026-09-23 decision, implementer model updated 2026-12-29):
   ClaudeCode Opus 5.6 / `high` leads overall management, design, task assignment,
-  and acceptance; Codex `gpt-6.1-sol` / `high` implements and tests; a separate
+  and acceptance; Codex `gpt-6.2-sol` / `high` implements and tests; a separate
   `gpt-6.3-astra` / `high` reviewer independently checks design and implementation
   (user decision 2026-12-16 after a 3-case Sol/Astra comparison; before that the
   reviewer was `gpt-6.1-sol` / `xhigh`).

@@ -17,13 +17,15 @@
 モデル分担と調整の正本は [AGENTS.md の Model Roles And Coordination](AGENTS.md#model-roles-and-coordination)。
 新規の開発タスク、途中の担当変更、独立レビューではこの節を読む。
 旧ClaudeCode/Codex担当名は同節の役割へ読み替え、過去の合意・検証記録は保持する。
-**2026-09-23決定 (Codex のモデルは 2026-09-30、ClaudeCode のモデルは 2026-12-23 更新): 管理・設計・作業指示・検収は ClaudeCode Opus 5.6 / high、
-実装・テストは Codex GPT-6.1 Sol / high、独立レビューは実装者とは別の GPT-6.3 Astra / high (2026-12-16 から)。**
+**2026-09-23決定 (Codex の実装のモデルは 2026-12-29、ClaudeCode のモデルは 2026-12-23 更新): 管理・設計・作業指示・検収は ClaudeCode Opus 5.6 / high、
+実装・テストは Codex GPT-6.2 Sol / high (2026-12-29 から)、独立レビューは実装者とは別の GPT-6.3 Astra / high (2026-12-16 から)。**
 (2026-09-30 より前は実装・レビューとも GPT-6 Sol / xhigh。GPT-6.1 Sol は high で GPT-6 Sol の最高設定を上回るため実装は high、
 レビューは見落としの手戻りが高くつくので 1 段上の xhigh。利用者決定。
 2026-12-16、§1.1094・§1.1031・§1.1113 の 1 回目のレビューで Sol / xhigh と GPT-6.3 Astra / high を同じ依頼文で比べ、
 Sol だけの指摘が 0 件・Astra は Sol の指摘を全部含めてさらに多く (§1.1113 では Sol が見落とした P1 も) 見つけたため、
-利用者の了承「はい。頼んでOKです」で独立レビューを Astra / high に替えた。時間とトークンはほぼ同じ。)
+利用者の了承「はい。頼んでOKです」で独立レビューを Astra / high に替えた。時間とトークンはほぼ同じ。
+2026-12-29、§1.1381 と §1.1375 で GPT-6.1 Sol と 6.2 Sol (どちらも high) に同じ指示書で実装させて比べ、2 件とも 6.2 Sol の版を採用した
+(6.1 の版はどちらもテストがコンパイルできなかった。時間とトークンはほぼ同じ)。利用者決定で実装を 6.2 Sol に替えた。)
 **2026-12-24 から Astra の独立レビューは重要なものに絞り、再確認は原則 1 回にする (2026-12-23 利用者決定、開始は 12-24 に「今から絞る」で前倒し)。** 範囲は [docs/codex-cli-usage.md](docs/codex-cli-usage.md) の「Astra のレビューを絞る」。
 Opusは指摘と検証結果を確認して検収する。Opus自身の確認だけで独立レビューを代替しない。
 Claude の枠の節約 (2026-12-19 利用者決定): 指摘の真偽の下調べは agy、手順どおりの作業は Sonnet の下請けに回す。詳細は [docs/agy-cli-usage.md](docs/agy-cli-usage.md) §21。
@@ -518,7 +520,7 @@ VST3 bridge、署名、packagingなどrelease構成そのものを確認する�
   詰まっているとき (3 周目の前に必ず)、設計の選択肢で迷うとき。重要な所有境界・非同期・複数ウィンドウの設計は
   実装前にも確認を取る。定型の公開作業には自発レビューは不要。
 - **モデル**: レビューは `--model gpt-6.3-astra -c 'model_reasoning_effort="high"' --sandbox read-only` (2026-12-16 から)、
-  実装は `--model gpt-6.1-sol -c 'model_reasoning_effort="high"' --sandbox workspace-write`。個人 config に依存しない。
+  実装は `--model gpt-6.2-sol -c 'model_reasoning_effort="high"' --sandbox workspace-write`。個人 config に依存しない。
   v5 系では `exec` / `resume` とも `-c 'mcp_servers.mimageviewer.enabled=false'` を付け、利用者の普段のライブラリへつながない (詳細は codex-cli-usage)。
 - **同じタスク・同じ段階は `codex exec resume` で続ける** (resume には `--sandbox` が無い)。長さを理由に
   新しいセッションへ切り替えない。brief に「区切りで止めて報告してよい」と書かない。
