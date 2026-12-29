@@ -408,6 +408,8 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_final_cover_spread_display_in_parked_contexts (& mut self , change : & super :: FinalCoverSharedInputChange < '_ > ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_singleton_spread_placement_in_parked_contexts (& mut self , first_changed : bool , last_changed : bool ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_page_alone_in_parked_contexts (& mut self , after_cover_changed : bool , last_changed : bool ,)",
+    // 1.1396: retained page identities select shared book rows and the bundle's
+    // typed unsaved book draft; the existing parked display invalidation remains scoped.
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_auto_view_trim_display_in_parked_contexts (& mut self)",
     // 1.969 (34152037d): an AI size-limit change retires only the final AI/composite/effect
     // resources each at-rest or retiring bundle owns; no mount, swap or window ownership change.

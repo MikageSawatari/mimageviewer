@@ -1872,6 +1872,7 @@ fn copy_stores_impl(
     let mut processed = 0;
     // A prepared virtual list must not observe a mixture of copied stores.
     let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+    let _trim_book_write = crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin();
     let _rating_write = crate::rating_db::RATING_WRITES.begin();
     let _tag_write = crate::tags_db::TAG_WRITES.begin();
     for descriptor in STORES.iter().copied().filter(|store| {
@@ -3212,6 +3213,7 @@ fn migrate_rename_pairs(
     let file_only = parking.is_some_and(|(_, range)| range.file_only());
     let parking_scope = parking.map(|(scope, _)| scope);
     let page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+    let trim_book_write = crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin();
     let rating_write = crate::rating_db::RATING_WRITES.begin();
     let tag_write = crate::tags_db::TAG_WRITES.begin();
     for descriptor in STORES.iter().filter(|store| {
@@ -3255,6 +3257,7 @@ fn migrate_rename_pairs(
     drop(rating_write);
     drop(tag_write);
     drop(page_edit_write);
+    drop(trim_book_write);
     if parking_scope != Some(StaleDestinationScope::OriginsOnly) {
         migrate_book_bookmarks(data_dir, pairs, first_cache_index, file_only, report);
         // Archive/document refs in these stores are container-relative and unchanged;
@@ -3969,6 +3972,8 @@ fn migrate_book_store_with_resume(
 ) -> Result<(usize, BTreeSet<String>), String> {
     let mut conn = open_store_for_write(db_path, descriptor)?;
     let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+    let _trim_book_write = (descriptor.table == "view_trim_books")
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let _rating_write =
         (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
     let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
@@ -4430,6 +4435,7 @@ fn purge_removed_scopes_impl(
     let drive_stripped_coverage =
         normalized_removed_coverage(scopes, StoreKeyNormalization::DriveStripped);
     let page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+    let trim_book_write = crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin();
     let rating_write = crate::rating_db::RATING_WRITES.begin();
     let tag_write = crate::tags_db::TAG_WRITES.begin();
     for descriptor in STORES {
@@ -4460,6 +4466,7 @@ fn purge_removed_scopes_impl(
     drop(rating_write);
     drop(tag_write);
     drop(page_edit_write);
+    drop(trim_book_write);
 
     match crate::pdf_passwords::PdfPasswordStore::purge_paths_at(data_dir, pdf_paths) {
         Ok(rows) => report.rows += rows,
@@ -4622,6 +4629,8 @@ fn purge_store_with_before_sql(
                 return Ok((0, BTreeSet::new()));
             }
             let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+            let _trim_book_write = (descriptor.table == "view_trim_books")
+                .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
             let _rating_write =
                 (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
             let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
@@ -4745,6 +4754,8 @@ fn migrate_store(
             let mut conn =
                 open_store_for_write(&db_path, descriptor).map_err(std::io::Error::other)?;
             let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+            let _trim_book_write = (descriptor.table == "view_trim_books")
+                .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
             let _rating_write =
                 (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
             let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
@@ -5108,6 +5119,8 @@ fn copy_store_transaction(
     let result = (|| -> Result<(usize, BTreeSet<String>), String> {
         let mut conn = open_store_for_write(db_path, &descriptor)?;
         let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+        let _trim_book_write = (descriptor.table == "view_trim_books")
+            .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
         let _rating_write =
             (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
         let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());

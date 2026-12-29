@@ -2163,6 +2163,7 @@ impl App {
 
     pub(super) fn service_update_registered_writers(&mut self, ctx: &egui::Context) {
         crate::page_edit_write_epoch::PAGE_EDIT_WRITES.register_repaint_context(ctx);
+        crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.register_repaint_context(ctx);
         crate::rating_db::RATING_WRITES.register_repaint_context(ctx);
         crate::tags_db::TAG_WRITES.register_repaint_context(ctx);
         crate::auto_tags::AUTO_TAG_WRITES.register_repaint_context(ctx);

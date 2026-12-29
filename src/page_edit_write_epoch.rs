@@ -35,10 +35,12 @@ pub(crate) struct EditWriteEpoch {
 }
 
 pub(crate) static PAGE_EDIT_WRITES: EditWriteEpoch = EditWriteEpoch::new();
+pub(crate) static VIEW_TRIM_BOOK_WRITES: EditWriteEpoch = EditWriteEpoch::new();
 
 #[cfg(test)]
 struct TestEpochs {
     page: EditWriteEpoch,
+    trim_book: EditWriteEpoch,
     rating: EditWriteEpoch,
     tag: EditWriteEpoch,
     auto_tag: EditWriteEpoch,
@@ -67,6 +69,7 @@ impl TestEpochScope {
         // alive for the test process so worker threads and guards may finish in either order.
         let epochs = Box::leak(Box::new(TestEpochs {
             page: EditWriteEpoch::new(),
+            trim_book: EditWriteEpoch::new(),
             rating: EditWriteEpoch::new(),
             tag: EditWriteEpoch::new(),
             auto_tag: EditWriteEpoch::new(),
@@ -133,6 +136,7 @@ pub(crate) fn with_foreign_scoped_writers(body: impl FnOnce()) {
         let _writer_scope = TestEpochScope::fresh();
         let _guards = [
             &PAGE_EDIT_WRITES,
+            &VIEW_TRIM_BOOK_WRITES,
             &crate::rating_db::RATING_WRITES,
             &crate::tags_db::TAG_WRITES,
             &crate::auto_tags::AUTO_TAG_WRITES,
@@ -163,6 +167,9 @@ impl EditWriteEpoch {
     fn owner(&self) -> &Self {
         #[cfg(test)]
         if let Some(scope) = TestEpochScope::capture() {
+            if std::ptr::eq(self, &VIEW_TRIM_BOOK_WRITES) {
+                return &scope.0.trim_book;
+            }
             if std::ptr::eq(self, &PAGE_EDIT_WRITES) {
                 return &scope.0.page;
             }
@@ -182,7 +189,8 @@ impl EditWriteEpoch {
     #[track_caller]
     fn owner_for_read(&self) -> &Self {
         #[cfg(test)]
-        if (std::ptr::eq(self, &PAGE_EDIT_WRITES)
+        if (std::ptr::eq(self, &VIEW_TRIM_BOOK_WRITES)
+            || std::ptr::eq(self, &PAGE_EDIT_WRITES)
             || std::ptr::eq(self, &crate::rating_db::RATING_WRITES)
             || std::ptr::eq(self, &crate::tags_db::TAG_WRITES)
             || std::ptr::eq(self, &crate::auto_tags::AUTO_TAG_WRITES))

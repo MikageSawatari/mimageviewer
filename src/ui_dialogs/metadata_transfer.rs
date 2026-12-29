@@ -482,7 +482,7 @@ impl App {
                         let batch = state
                             .pending_view_trim
                             .as_ref()
-                            .map(|pending| pending.batch.clone());
+                            .map(|pending| pending.detached_write());
                         if !start_export_worker(state, batch) {
                             restore_view_trim = state.pending_view_trim.take();
                         }
@@ -505,7 +505,7 @@ impl App {
                         let batch = state
                             .pending_view_trim
                             .as_ref()
-                            .map(|pending| pending.batch.clone());
+                            .map(|pending| pending.detached_write());
                         if !start_import_worker(state, resources, batch, observer) {
                             restore_view_trim = state.pending_view_trim.take();
                             import_start_failed = true;
@@ -1464,7 +1464,7 @@ fn start_preview_worker(state: &mut MetadataTransferState) {
 
 fn start_export_worker(
     state: &mut MetadataTransferState,
-    view_trim_batch: Option<crate::view_trim_db::ViewTrimWriteBatch>,
+    view_trim_batch: Option<crate::view_trim_db::DetachedViewTrimWrite>,
 ) -> bool {
     let root = state.root.clone();
     let recursive = state.recursive;
@@ -1474,9 +1474,13 @@ fn start_export_worker(
     let (tx, rx) = mpsc::sync_channel(WORKER_CHANNEL_CAPACITY);
     state.rx = Some(rx);
     state.stage = Stage::Running;
+    #[cfg(test)]
+    let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     let spawn = std::thread::Builder::new()
         .name("metadata-export".to_string())
         .spawn(move || {
+            #[cfg(test)]
+            let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
             let mut progress_relay = ProgressRelay::new(tx.clone());
             let lease = crate::spread_shift::maintenance_at(&data_dir);
             let composition_lease = crate::book_composition::maintenance_at(&data_dir);
@@ -1521,7 +1525,7 @@ fn start_export_worker(
 fn start_import_worker(
     state: &mut MetadataTransferState,
     resources: ImportWorkerResources,
-    view_trim_batch: Option<crate::view_trim_db::ViewTrimWriteBatch>,
+    view_trim_batch: Option<crate::view_trim_db::DetachedViewTrimWrite>,
     observer: Option<crate::content_identity::ContentIdentityProducer>,
 ) -> bool {
     start_import_worker_with_progress(state, resources, view_trim_batch, observer, |_| {})
@@ -1530,7 +1534,7 @@ fn start_import_worker(
 fn start_import_worker_with_progress(
     state: &mut MetadataTransferState,
     resources: ImportWorkerResources,
-    view_trim_batch: Option<crate::view_trim_db::ViewTrimWriteBatch>,
+    view_trim_batch: Option<crate::view_trim_db::DetachedViewTrimWrite>,
     observer: Option<crate::content_identity::ContentIdentityProducer>,
     mut on_progress: impl FnMut(&TransferProgress) + Send + 'static,
 ) -> bool {
@@ -1546,9 +1550,13 @@ fn start_import_worker_with_progress(
     state.stage = Stage::Running;
     let resources = Arc::new(Mutex::new(resources));
     state.import_resources = Some(Arc::clone(&resources));
+    #[cfg(test)]
+    let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     let spawn = std::thread::Builder::new()
         .name("metadata-import".to_string())
         .spawn(move || {
+            #[cfg(test)]
+            let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
             let worker_started = std::time::Instant::now();
             // tags.db is normally held open in WAL mode by App.  Drop that idle
             // connection on this worker before metadata_transfer switches it to
@@ -1748,18 +1756,23 @@ fn start_metadata_import_refresh_worker(
 
 fn flush_view_trim_batch(
     data_dir: &std::path::Path,
-    batch: Option<&crate::view_trim_db::ViewTrimWriteBatch>,
+    batch: Option<&crate::view_trim_db::DetachedViewTrimWrite>,
     operation: &str,
 ) -> Result<(), String> {
     let Some(batch) = batch else {
         return Ok(());
     };
-    let mut db = crate::view_trim_db::ViewTrimDb::open_at(&data_dir.join("view_trim.db")).map_err(
-        |error| format!("表示トリムDBを開けないため、{operation}を開始しませんでした: {error}"),
-    )?;
-    db.apply_write_batch(batch).map_err(|error| {
+    let result = crate::view_trim_db::ViewTrimDb::open_at(&data_dir.join("view_trim.db"))
+        .map_err(|error| {
+            format!("表示トリムDBを開けないため、{operation}を開始しませんでした: {error}")
+        })
+        .and_then(|mut db| {
+            db.apply_detached_write_batch(&batch.batch).map_err(|error| {
         format!("未保存の表示トリムを保存できないため、{operation}を開始しませんでした: {error}")
     })
+        });
+    batch.complete();
+    result
 }
 
 fn flush_import_sidecars(resources: &Arc<Mutex<ImportWorkerResources>>) -> Result<(), String> {
@@ -2203,9 +2216,12 @@ mod tests {
                 ..Default::default()
             },
         };
-        let batch = crate::view_trim_db::ViewTrimWriteBatch {
-            book: Some((book.clone(), None, state)),
-            pages: Vec::new(),
+        let batch = crate::view_trim_db::DetachedViewTrimWrite {
+            batch: crate::view_trim_db::ViewTrimWriteBatch {
+                book: Some((book.clone(), None, state)),
+                pages: Vec::new(),
+            },
+            ticket: None,
         };
         let data_dir = temp.path().to_path_buf();
         std::thread::Builder::new()

@@ -23,6 +23,8 @@
 
 `publish_saved_view_trim(book, pages)`。自分以外の context を順に回り、手元の値を置き換える。
 
+§1.1396 ではこの入口で最初に App 共通の本別表示トリム表を更新し、抜き出した一覧はその表から元の本の行を読む。普通の一覧への既存の配布とページ個別行の配布もこの入口を通る。
+
 - **回り方**: `other_viewer_context_ids()` と `with_viewer_context_state(id, …)`。mount できない context (組み立て中・退役中) は飛ばす。
   組み立て中の窓は同じ UI スレッドで元の窓から値を写し、退役中の窓はもう書かないため。
 - **本全体の設定**: `spread_container_key_with_fallback().exact` を `path_key::normalize` した鍵が同じ context だけ。

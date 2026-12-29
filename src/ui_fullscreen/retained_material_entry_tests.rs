@@ -1207,7 +1207,7 @@ fn retained_material_entry_view_trim_detection_ends_when_saved_edits_are_read_ag
     sender.send(original_with_margins(20)).unwrap();
     app.poll_prefetch(&ctx, crate::app::PollPrefetchOrigin::TopLevel);
     assert_eq!(app.view_trim_page_overrides.get(&0), Some(&shown));
-    assert!(!app.view_trim_save_pending);
+    assert!(!app.view_trim_save_pending.is_pending());
 }
 
 #[test]

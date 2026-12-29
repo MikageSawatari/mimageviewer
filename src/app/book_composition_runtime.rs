@@ -735,6 +735,7 @@ impl App {
     }
 
     pub(super) fn poll_book_composition_service(&mut self, ctx: &egui::Context) {
+        self.poll_view_trim_books(ctx);
         // A save completion owns the sole shared-resume write. Publication can
         // precede its receipt; do not start any affected reload before harvesting it.
         if self.composition_editor_writes_pending() {
@@ -1156,7 +1157,7 @@ impl App {
                 batch
                     .book
                     .as_ref()
-                    .map(|(key, _, state)| (key.as_path(), *state)),
+                    .map(|(key, fallback, state)| (key.as_path(), fallback.as_deref(), *state)),
                 batch
                     .pages
                     .iter()
@@ -1351,8 +1352,12 @@ impl App {
         };
         // A same-book projection is not a leave/save operation. Preserve pending
         // edits by identity and keep the install helper's flush path I/O-free.
-        let pending_trim = std::mem::replace(&mut self.view_trim_save_pending, false)
-            && reply.saved_trim.is_none();
+        let pending_trim = std::mem::take(&mut self.view_trim_save_pending);
+        let pending_trim = if reply.saved_trim.is_none() {
+            pending_trim
+        } else {
+            Default::default()
+        };
         let dirty_trim = std::mem::take(&mut self.view_trim_dirty_page_overrides)
             .into_iter()
             .filter(|_| reply.saved_trim.is_none())

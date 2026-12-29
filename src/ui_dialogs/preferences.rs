@@ -3820,9 +3820,7 @@ impl App {
             if old_auto_view_trim_default_enabled != self.settings.auto_view_trim_default_enabled {
                 #[cfg(windows)]
                 self.invalidate_auto_view_trim_display_in_parked_contexts();
-                if self.view_trim_book_preference
-                    == crate::view_trim::ViewTrimBookPreference::FollowGlobal
-                {
+                if self.view_trim_visible_follows_global() {
                     if let Some(idx) = self.fullscreen_idx {
                         self.reanchor_continuous_reading_after_view_trim_change(idx);
                     }

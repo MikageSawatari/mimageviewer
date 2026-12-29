@@ -1,12 +1,14 @@
 use eframe::egui;
 
 use crate::app::App;
+use crate::app::view_trim_books::PendingViewTrimSave;
 use crate::settings::FullscreenFitMode;
 use crate::ui_fullscreen::SpreadPair;
 use crate::ui_fullscreen::draw_icons::draw_close_icon;
 use crate::view_trim::{
     MAX_VIEW_TRIM_MARGIN, ViewTrimApplyMode, ViewTrimBookPreference, ViewTrimBookSettings,
-    ViewTrimLinkedMargins, ViewTrimMargins, ViewTrimPageOverride, ViewTrimSpreadSide,
+    ViewTrimBookState, ViewTrimLinkedMargins, ViewTrimMargins, ViewTrimPageOverride,
+    ViewTrimSpreadSide,
 };
 
 const PANEL_W: f32 = 260.0;
@@ -35,6 +37,19 @@ pub(crate) struct OriginalViewTrimRequest {
 pub(crate) struct PendingViewTrimTransfer {
     pub(crate) batch: crate::view_trim_db::ViewTrimWriteBatch,
     pub(crate) dirty_page_indices: Vec<usize>,
+    // From publication until the worker writes (or the draft is restored). The
+    // FIFO read must not adopt a DB snapshot in the handoff gap.
+    book_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>>,
+    book_save: Option<crate::book_composition::PendingViewTrimBookSave>,
+}
+
+impl PendingViewTrimTransfer {
+    pub(crate) fn detached_write(&self) -> crate::view_trim_db::DetachedViewTrimWrite {
+        crate::view_trim_db::DetachedViewTrimWrite {
+            batch: self.batch.clone(),
+            ticket: self.book_save.clone(),
+        }
+    }
 }
 
 fn panel_outer_height(full_rect: egui::Rect, panel_pos: egui::Pos2) -> f32 {
@@ -221,7 +236,8 @@ mod tests {
             });
             app.view_trim_page_overrides.insert(0, override_value);
             app.view_trim_dirty_page_overrides.insert(0);
-            app.view_trim_save_pending = true;
+            app.view_trim_save_pending =
+                crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
             let (_tx, rx) = std::sync::mpsc::channel();
             app.book_op_pending = Some(crate::books::BookOpPending {
                 shelf_scope: None,
@@ -236,12 +252,12 @@ mod tests {
             app.persist_pending_view_trim_state();
             app.remove_view_trim_page_overrides_for_spread(0, SpreadPair::Single);
             if undo_pending {
-                assert!(app.view_trim_save_pending);
+                assert!(app.view_trim_save_pending.is_pending());
                 assert!(app.view_trim_dirty_page_overrides.contains(&0));
                 assert_eq!(app.view_trim_page_overrides.get(&0), Some(&override_value));
                 assert_eq!(app.book_append_undo_revision, revision);
             } else {
-                assert!(!app.view_trim_save_pending);
+                assert!(!app.view_trim_save_pending.is_pending());
                 assert!(app.view_trim_dirty_page_overrides.is_empty());
                 assert!(!app.view_trim_page_overrides.contains_key(&0));
                 assert!(app.book_append_undo_revision > revision);
@@ -806,9 +822,9 @@ impl App {
         ) || self.settings.margin_fit_enabled
     }
 
-    pub(crate) fn resolved_view_trim_base_mode(&self) -> ViewTrimApplyMode {
+    pub(crate) fn resolved_view_trim_base_mode_for_idx(&self, idx: usize) -> ViewTrimApplyMode {
         crate::view_trim::resolve_view_trim_apply_mode(
-            self.view_trim_book_preference,
+            self.view_trim_book_state_for_idx(idx).preference,
             self.settings.auto_view_trim_default_enabled,
             false,
             None,
@@ -822,8 +838,16 @@ impl App {
         // (表示トリム実装時の見落とし。2026-07-28 修正)。
         // view_trim_pages はリリース済みデータなので削除・移行はしない。旧実装では
         // 「チェックしている間だけ効く」値だった行が、以後は常に効くようになる。
+        self.view_trim_apply_mode_for_state(idx, self.view_trim_book_state_for_idx(idx))
+    }
+
+    fn view_trim_apply_mode_for_state(
+        &self,
+        idx: usize,
+        state: ViewTrimBookState,
+    ) -> ViewTrimApplyMode {
         crate::view_trim::resolve_view_trim_apply_mode(
-            self.view_trim_book_preference,
+            state.preference,
             self.settings.auto_view_trim_default_enabled,
             false,
             self.view_trim_page_overrides.get(&idx).copied(),
@@ -850,23 +874,23 @@ impl App {
         idx: usize,
         side: Option<ViewTrimSpreadSide>,
     ) -> Option<egui::Rect> {
-        crate::view_trim::stored_view_trim_bbox(
-            self.effective_view_trim_apply_mode_for_idx(idx),
-            self.view_trim_book_settings,
-            self.view_trim_page_overrides.get(&idx).copied(),
-            side,
-        )
+        let state = self.view_trim_book_state_for_idx(idx);
+        let page = self.view_trim_page_overrides.get(&idx).copied();
+        let mode = crate::view_trim::resolve_view_trim_apply_mode(
+            state.preference,
+            self.settings.auto_view_trim_default_enabled,
+            false,
+            page,
+        );
+        crate::view_trim::stored_view_trim_bbox(mode, state.book_settings, page, side)
     }
 
     pub(crate) fn view_trim_single_content_bbox(&mut self, idx: usize) -> Option<egui::Rect> {
         if let Some(side) = self.composed_blank_spread_side(idx) {
             return self.view_trim_spread_content_bbox(idx, side);
         }
-        match self.effective_view_trim_apply_mode_for_idx(idx) {
-            ViewTrimApplyMode::None => None,
-            ViewTrimApplyMode::Auto => self.view_trim_auto_content_bbox(idx, "single"),
-            ViewTrimApplyMode::Book | ViewTrimApplyMode::Page => self.view_trim_single_bbox(idx),
-        }
+        let state = self.view_trim_book_state_for_idx(idx);
+        self.view_trim_content_bbox_for_state(idx, state, None, "single")
     }
 
     pub(crate) fn view_trim_spread_content_bbox(
@@ -874,11 +898,28 @@ impl App {
         idx: usize,
         side: ViewTrimSpreadSide,
     ) -> Option<egui::Rect> {
-        match self.effective_view_trim_apply_mode_for_idx(idx) {
+        let state = self.view_trim_book_state_for_idx(idx);
+        self.view_trim_content_bbox_for_state(idx, state, Some(side), "spread")
+    }
+
+    fn view_trim_content_bbox_for_state(
+        &mut self,
+        idx: usize,
+        state: ViewTrimBookState,
+        side: Option<ViewTrimSpreadSide>,
+        reason: &'static str,
+    ) -> Option<egui::Rect> {
+        let mode = self.view_trim_apply_mode_for_state(idx, state);
+        match mode {
             ViewTrimApplyMode::None => None,
-            ViewTrimApplyMode::Auto => self.view_trim_auto_content_bbox(idx, "spread"),
+            ViewTrimApplyMode::Auto => self.view_trim_auto_content_bbox(idx, reason),
             ViewTrimApplyMode::Book | ViewTrimApplyMode::Page => {
-                self.view_trim_spread_bbox(idx, side)
+                crate::view_trim::stored_view_trim_bbox(
+                    mode,
+                    state.book_settings,
+                    self.view_trim_page_overrides.get(&idx).copied(),
+                    side,
+                )
             }
         }
     }
@@ -888,16 +929,30 @@ impl App {
         left_idx: usize,
         right_idx: usize,
     ) -> (Option<egui::Rect>, Option<egui::Rect>) {
-        match self.resolved_view_trim_base_mode() {
-            ViewTrimApplyMode::None => (None, None),
-            ViewTrimApplyMode::Auto => crate::view_trim::harmonize_spread_auto_bboxes(
+        let left = self.view_trim_book_state_for_idx(left_idx);
+        let right = self.view_trim_book_state_for_idx(right_idx);
+        if self.view_trim_apply_mode_for_state(left_idx, left) == ViewTrimApplyMode::Auto
+            && self.view_trim_apply_mode_for_state(right_idx, right) == ViewTrimApplyMode::Auto
+        {
+            crate::view_trim::harmonize_spread_auto_bboxes(
                 self.view_trim_auto_content_bbox(left_idx, "spread_pair_left"),
                 self.view_trim_auto_content_bbox(right_idx, "spread_pair_right"),
-            ),
-            ViewTrimApplyMode::Book | ViewTrimApplyMode::Page => (
-                self.view_trim_spread_bbox(left_idx, ViewTrimSpreadSide::Left),
-                self.view_trim_spread_bbox(right_idx, ViewTrimSpreadSide::Right),
-            ),
+            )
+        } else {
+            (
+                self.view_trim_content_bbox_for_state(
+                    left_idx,
+                    left,
+                    Some(ViewTrimSpreadSide::Left),
+                    "spread",
+                ),
+                self.view_trim_content_bbox_for_state(
+                    right_idx,
+                    right,
+                    Some(ViewTrimSpreadSide::Right),
+                    "spread",
+                ),
+            )
         }
     }
 
@@ -953,10 +1008,56 @@ impl App {
 
     pub(crate) fn view_trim_active_for_display(
         &self,
-        _fs_idx: usize,
-        _spread_pair: SpreadPair,
+        fs_idx: usize,
+        spread_pair: SpreadPair,
     ) -> bool {
-        !matches!(self.resolved_view_trim_base_mode(), ViewTrimApplyMode::None)
+        match spread_pair {
+            SpreadPair::Single => {
+                self.resolved_view_trim_base_mode_for_idx(fs_idx) != ViewTrimApplyMode::None
+            }
+            SpreadPair::Double { left, right } => {
+                self.resolved_view_trim_base_mode_for_idx(left) != ViewTrimApplyMode::None
+                    || self.resolved_view_trim_base_mode_for_idx(right) != ViewTrimApplyMode::None
+            }
+        }
+    }
+
+    fn view_trim_editor_indices(
+        &self,
+        anchor: usize,
+        pair: SpreadPair,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let indices = match pair {
+            SpreadPair::Single => [Some(anchor), None],
+            SpreadPair::Double { left, right } => [Some(left), Some(right)],
+        };
+        indices
+            .into_iter()
+            .flatten()
+            .filter(move |&idx| self.view_trim_same_editor_book(anchor, idx))
+    }
+
+    fn view_trim_editor_page_scope_selected(&self, anchor: usize, pair: SpreadPair) -> bool {
+        if !self.view_trim_uses_source_books() {
+            return view_trim_page_scope_selected(&self.view_trim_page_overrides, anchor, pair);
+        }
+        self.view_trim_editor_indices(anchor, pair).any(|idx| {
+            enabled_page_override(self.view_trim_page_overrides.get(&idx).copied()).is_some()
+        })
+    }
+
+    fn view_trim_auto_page_seed_pending_id(&self, idx: usize) -> egui::Id {
+        if self.view_trim_uses_source_books() {
+            egui::Id::unique((
+                "view_trim_auto_page_seed_pending",
+                self.edit_request_owner_context(),
+                self.view_trim_source_book(idx)
+                    .map(|key| crate::path_key::normalize(&key.exact)),
+                idx,
+            ))
+        } else {
+            egui::Id::unique(("view_trim_auto_page_seed_pending", idx))
+        }
     }
 
     fn view_trim_original_state_fingerprint(&self, anchor: usize, pair: SpreadPair) -> u64 {
@@ -971,8 +1072,13 @@ impl App {
         let state = format!(
             "{:?}",
             (
-                self.view_trim_book_preference,
-                self.view_trim_book_settings,
+                self.view_trim_book_state_for_idx(anchor),
+                self.view_trim_book_state_for_idx(left),
+                self.view_trim_book_state_for_idx(right),
+                self.view_trim_uses_source_books().then(|| (
+                    self.view_trim_source_book(anchor),
+                    crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.sample()
+                )),
                 self.view_trim_page_spread_separate,
                 self.view_trim_page_overrides.get(&left),
                 self.view_trim_page_overrides.get(&right),
@@ -987,6 +1093,7 @@ impl App {
         let anchor = request.requested_fs_idx;
         if self.fullscreen_idx != Some(anchor)
             || self.saved_page_edits_pending()
+            || !self.view_trim_source_controls_ready(anchor)
             || self.resolve_visible_spread_pair(anchor) != request.spread_pair
             || self.view_trim_original_state_fingerprint(anchor, request.spread_pair)
                 != request.state_fingerprint
@@ -1003,12 +1110,8 @@ impl App {
         {
             return false;
         }
-        let base_mode = self.resolved_view_trim_base_mode();
-        let page = view_trim_page_scope_selected(
-            &self.view_trim_page_overrides,
-            anchor,
-            request.spread_pair,
-        );
+        let base_mode = self.resolved_view_trim_base_mode_for_idx(anchor);
+        let page = self.view_trim_editor_page_scope_selected(anchor, request.spread_pair);
         match request.action {
             OriginalViewTrimAction::SeedPage | OriginalViewTrimAction::DetectBook => {
                 base_mode == ViewTrimApplyMode::Book && !page
@@ -1026,7 +1129,7 @@ impl App {
         pair: SpreadPair,
         action: OriginalViewTrimAction,
     ) {
-        if self.book_structural_op.is_some() {
+        if self.book_structural_op.is_some() || !self.view_trim_source_controls_ready(anchor) {
             return;
         }
         self.cancel_original_material_entry_intents(None);
@@ -1102,7 +1205,11 @@ impl App {
             return;
         }
 
-        let mut book = self.view_trim_book_settings;
+        if !self.view_trim_prepare_draft(anchor) {
+            return;
+        }
+        let state = self.view_trim_book_state_for_idx(anchor);
+        let mut book = state.book_settings;
         let mut single = page_override_for_editor(
             self.view_trim_page_overrides.get(&anchor).copied(),
             book.single,
@@ -1114,12 +1221,18 @@ impl App {
         };
         let mut left_page = page_override_for_editor(
             self.view_trim_page_overrides.get(&left).copied(),
-            book_spread_margins(book, ViewTrimSpreadSide::Left),
+            book_spread_margins(
+                self.view_trim_book_state_for_idx(left).book_settings,
+                ViewTrimSpreadSide::Left,
+            ),
             Some(ViewTrimSpreadSide::Left),
         );
         let mut right_page = page_override_for_editor(
             self.view_trim_page_overrides.get(&right).copied(),
-            book_spread_margins(book, ViewTrimSpreadSide::Right),
+            book_spread_margins(
+                self.view_trim_book_state_for_idx(right).book_settings,
+                ViewTrimSpreadSide::Right,
+            ),
             Some(ViewTrimSpreadSide::Right),
         );
         let page_separate = page_spread_separate_from_overrides(
@@ -1149,18 +1262,34 @@ impl App {
                 page_changed = true;
             }
             (OriginalViewTrimAction::SeedPage, SpreadPair::Double { .. }) => {
-                let (auto_left, auto_right) =
-                    page_overrides_from_auto_spread_bboxes(left_bbox, right_bbox);
+                let partner = if anchor == left { right } else { left };
+                let (auto_left, auto_right) = if self.view_trim_same_editor_book(anchor, partner)
+                    || self.resolved_view_trim_base_mode_for_idx(partner) == ViewTrimApplyMode::Auto
+                {
+                    let (left, right) =
+                        page_overrides_from_auto_spread_bboxes(left_bbox, right_bbox);
+                    (Some(left), Some(right))
+                } else if anchor == left {
+                    (Some(page_override_from_display_bbox(left_bbox)), None)
+                } else {
+                    (None, Some(page_override_from_display_bbox(right_bbox)))
+                };
                 left_page = resolve_page_override_for_scope(
                     enabled_page_override(self.view_trim_page_overrides.get(&left).copied()),
-                    book_spread_margins(book, ViewTrimSpreadSide::Left),
-                    Some(auto_left),
+                    book_spread_margins(
+                        self.view_trim_book_state_for_idx(left).book_settings,
+                        ViewTrimSpreadSide::Left,
+                    ),
+                    auto_left,
                     Some(ViewTrimSpreadSide::Left),
                 );
                 right_page = resolve_page_override_for_scope(
                     enabled_page_override(self.view_trim_page_overrides.get(&right).copied()),
-                    book_spread_margins(book, ViewTrimSpreadSide::Right),
-                    Some(auto_right),
+                    book_spread_margins(
+                        self.view_trim_book_state_for_idx(right).book_settings,
+                        ViewTrimSpreadSide::Right,
+                    ),
+                    auto_right,
                     Some(ViewTrimSpreadSide::Right),
                 );
                 changed = true;
@@ -1219,8 +1348,15 @@ impl App {
         }
         if request.action == OriginalViewTrimAction::DetectBook {
             book.enabled = true;
-            self.view_trim_book_settings = book;
         }
+        self.set_view_trim_editor_state(
+            anchor,
+            ViewTrimBookState {
+                preference: state.preference,
+                book_settings: book,
+            },
+            true,
+        );
         if page_changed {
             self.view_trim_page_spread_separate = page_separate;
             store_page_scope_overrides(
@@ -1238,12 +1374,8 @@ impl App {
             }
         }
         ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::unique(("view_trim_auto_page_seed_pending", anchor)),
-                false,
-            )
+            data.insert_temp(self.view_trim_auto_page_seed_pending_id(anchor), false)
         });
-        self.view_trim_save_pending = true;
         if !ctx.input(|input| input.pointer.primary_down()) {
             self.persist_pending_view_trim_state();
         }
@@ -1260,10 +1392,9 @@ impl App {
             return;
         }
         self.cancel_original_material_entry_intents(None);
-        let indices = match spread_pair {
-            SpreadPair::Single => vec![editor_root_idx],
-            SpreadPair::Double { left, right } => vec![left, right],
-        };
+        let indices = self
+            .view_trim_editor_indices(editor_root_idx, spread_pair)
+            .collect::<Vec<_>>();
         if indices
             .iter()
             .any(|idx| self.view_trim_page_overrides.contains_key(idx))
@@ -1291,7 +1422,7 @@ impl App {
     }
 
     pub(crate) fn persist_pending_view_trim_state(&mut self) {
-        if !self.view_trim_save_pending {
+        if !self.view_trim_save_pending.is_pending() {
             return;
         }
         if !self.admit_book_append_followup_mutation() {
@@ -1305,7 +1436,7 @@ impl App {
                 self.persist_view_trim_page_override(idx, page_override);
             }
         }
-        self.view_trim_save_pending = false;
+        self.view_trim_save_pending = PendingViewTrimSave::None;
         if self.view_trim_db.is_some()
             && let Some(pending) = pending
         {
@@ -1314,7 +1445,7 @@ impl App {
                     .batch
                     .book
                     .as_ref()
-                    .map(|(key, _, state)| (key.as_path(), *state)),
+                    .map(|(key, fallback, state)| (key.as_path(), fallback.as_deref(), *state)),
                 pending
                     .batch
                     .pages
@@ -1329,15 +1460,24 @@ impl App {
     /// transfer worker が行う。spawn / worker preparation が失敗した場合は
     /// [`Self::restore_pending_view_trim_transfer`] で dirty 状態を戻す。
     pub(crate) fn take_pending_view_trim_transfer(&mut self) -> Option<PendingViewTrimTransfer> {
-        let pending = self.pending_view_trim_transfer(true)?;
+        let mut pending = self.pending_view_trim_transfer(true)?;
+        pending.book_write = pending
+            .batch
+            .book
+            .is_some()
+            .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
+        pending.book_save = self
+            .book_composition_service
+            .as_ref()
+            .and_then(|service| service.register_pending_view_trim_book(&pending.batch));
         self.view_trim_dirty_page_overrides.clear();
-        self.view_trim_save_pending = false;
+        self.view_trim_save_pending = PendingViewTrimSave::None;
         self.publish_saved_view_trim(
             pending
                 .batch
                 .book
                 .as_ref()
-                .map(|(key, _, state)| (key.as_path(), *state)),
+                .map(|(key, fallback, state)| (key.as_path(), fallback.as_deref(), *state)),
             pending
                 .batch
                 .pages
@@ -1352,16 +1492,12 @@ impl App {
         &self,
         sort_indices: bool,
     ) -> Option<PendingViewTrimTransfer> {
-        if !self.view_trim_save_pending {
+        if !self.view_trim_save_pending.is_pending() {
             return None;
         }
-        let book = self.spread_container_key_with_fallback().map(|key| {
-            let state = crate::view_trim::ViewTrimBookState {
-                preference: self.view_trim_book_preference,
-                book_settings: self.view_trim_book_settings,
-            };
-            (key.exact, key.fallback, state)
-        });
+        let book = self
+            .pending_view_trim_book()
+            .map(|(key, state)| (key.exact, key.fallback, state));
         let mut dirty_page_indices = self
             .view_trim_dirty_page_overrides
             .iter()
@@ -1385,13 +1521,37 @@ impl App {
         Some(PendingViewTrimTransfer {
             batch: crate::view_trim_db::ViewTrimWriteBatch { book, pages },
             dirty_page_indices,
+            book_write: None,
+            book_save: None,
         })
     }
 
     pub(crate) fn restore_pending_view_trim_transfer(&mut self, pending: PendingViewTrimTransfer) {
+        if let Some(ticket) = pending.book_save {
+            ticket.complete();
+        }
         self.view_trim_dirty_page_overrides
             .extend(pending.dirty_page_indices);
-        self.view_trim_save_pending = true;
+        self.view_trim_save_pending = match pending.batch.book {
+            Some((exact, fallback, state)) => {
+                if !self.view_trim_uses_source_books()
+                    && self
+                        .spread_container_key_with_fallback()
+                        .is_some_and(|current| {
+                            crate::path_key::normalize(&current.exact)
+                                == crate::path_key::normalize(&exact)
+                        })
+                {
+                    PendingViewTrimSave::CurrentBook
+                } else {
+                    PendingViewTrimSave::source_book(
+                        crate::spread_db::SpreadContainerKey { exact, fallback },
+                        state,
+                    )
+                }
+            }
+            None => PendingViewTrimSave::CurrentBook,
+        };
     }
 
     /// The toolbar button's result. Closing is always allowed.
@@ -1418,17 +1578,14 @@ impl App {
         body_width: f32,
         body_height: f32,
     ) {
-        if self.book_structural_op.is_some() {
+        let source_controls_ready = self.view_trim_source_controls_ready(fs_idx);
+        if self.book_structural_op.is_some() || !source_controls_ready {
             ui.disable();
         }
         let is_spread = matches!(spread_pair, SpreadPair::Double { .. });
-        let had_any_page_override = match spread_pair {
-            SpreadPair::Single => self.view_trim_page_overrides.contains_key(&fs_idx),
-            SpreadPair::Double { left, right } => {
-                self.view_trim_page_overrides.contains_key(&left)
-                    || self.view_trim_page_overrides.contains_key(&right)
-            }
-        };
+        let had_any_page_override = self
+            .view_trim_editor_indices(fs_idx, spread_pair)
+            .any(|idx| self.view_trim_page_overrides.contains_key(&idx));
         let page_single_existing = self.view_trim_page_overrides.get(&fs_idx).copied();
         let (page_left_existing, page_right_existing) = match spread_pair {
             SpreadPair::Double { left, right } => (
@@ -1438,25 +1595,24 @@ impl App {
             SpreadPair::Single => (page_single_existing, page_single_existing),
         };
 
-        let mut base_apply_mode = self.resolved_view_trim_base_mode();
-        let page_scope_selected =
-            view_trim_page_scope_selected(&self.view_trim_page_overrides, fs_idx, spread_pair);
+        let state = self.view_trim_book_state_for_idx(fs_idx);
+        let mut base_apply_mode = self.resolved_view_trim_base_mode_for_idx(fs_idx);
+        let page_scope_selected = self.view_trim_editor_page_scope_selected(fs_idx, spread_pair);
         let mut page_apply =
             matches!(base_apply_mode, ViewTrimApplyMode::Book) && page_scope_selected;
-        let mut ui_mode = self.view_trim_book_preference;
+        let mut ui_mode = state.preference;
         let mut base_mode_changed = false;
         let mut page_spread_separate = match spread_pair {
             SpreadPair::Double { .. } if page_apply => page_spread_separate_from_overrides(
                 page_left_existing,
                 page_right_existing,
-                self.view_trim_book_settings.spread_separate,
+                state.book_settings.spread_separate,
             ),
-            _ => self.view_trim_book_settings.spread_separate,
+            _ => state.book_settings.spread_separate,
         };
         // Auto → Manual → このページは 2 クリックになるため、Auto から Manual へ入った
         // 事実だけ UI 一時状態に保持し、次の page_apply ON で従来の自動余白シードを使う。
-        let auto_page_seed_pending_id =
-            egui::Id::unique(("view_trim_auto_page_seed_pending", fs_idx));
+        let auto_page_seed_pending_id = self.view_trim_auto_page_seed_pending_id(fs_idx);
         let mut auto_page_seed_pending = ui.ctx().data(|data| {
             data.get_temp::<bool>(auto_page_seed_pending_id)
                 .unwrap_or(false)
@@ -1466,20 +1622,26 @@ impl App {
         } else {
             base_apply_mode
         };
-        let mut book = self.view_trim_book_settings;
+        let mut book = state.book_settings;
         let mut page_single = page_override_for_editor(page_single_existing, book.single, None);
         let mut page_left = match spread_pair {
-            SpreadPair::Double { .. } => page_override_for_editor(
+            SpreadPair::Double { left, .. } => page_override_for_editor(
                 page_left_existing,
-                book_spread_margins(book, ViewTrimSpreadSide::Left),
+                book_spread_margins(
+                    self.view_trim_book_state_for_idx(left).book_settings,
+                    ViewTrimSpreadSide::Left,
+                ),
                 Some(ViewTrimSpreadSide::Left),
             ),
             SpreadPair::Single => page_single,
         };
         let mut page_right = match spread_pair {
-            SpreadPair::Double { .. } => page_override_for_editor(
+            SpreadPair::Double { right, .. } => page_override_for_editor(
                 page_right_existing,
-                book_spread_margins(book, ViewTrimSpreadSide::Right),
+                book_spread_margins(
+                    self.view_trim_book_state_for_idx(right).book_settings,
+                    ViewTrimSpreadSide::Right,
+                ),
                 Some(ViewTrimSpreadSide::Right),
             ),
             SpreadPair::Single => page_single,
@@ -1586,11 +1748,20 @@ impl App {
                 ui.add_space(6.0);
 
                 let scope_owner = if apply_mode == ViewTrimApplyMode::Book {
-                    egui::Id::unique((
-                        "book_trim_controls",
-                        self.edit_request_owner_context(),
-                        self.spread_container_key(),
-                    ))
+                    if self.view_trim_uses_source_books() {
+                        egui::Id::unique((
+                            "book_trim_controls",
+                            self.edit_request_owner_context(),
+                            self.view_trim_source_book(fs_idx)
+                                .map(|key| crate::path_key::normalize(&key.exact)),
+                        ))
+                    } else {
+                        egui::Id::unique((
+                            "book_trim_controls",
+                            self.edit_request_owner_context(),
+                            self.spread_container_key(),
+                        ))
+                    }
                 } else {
                     egui::Id::unique(control_owner)
                 };
@@ -1808,21 +1979,20 @@ impl App {
         {
             return;
         }
+        if (changed || clear_page_requested) && !self.view_trim_prepare_draft(fs_idx) {
+            return;
+        }
         if clear_page_requested {
             self.remove_view_trim_page_overrides_for_spread(fs_idx, spread_pair);
-            self.view_trim_book_preference = ui_mode;
             self.view_trim_page_spread_separate = book.spread_separate;
-            self.view_trim_book_settings = book;
             changed = true;
             repaint_requested = true;
         } else {
-            self.view_trim_book_preference = ui_mode;
             self.view_trim_page_spread_separate = if page_apply {
                 page_spread_separate
             } else {
                 book.spread_separate
             };
-            self.view_trim_book_settings = book;
             if page_apply && page_values_changed {
                 store_page_scope_overrides(
                     &mut self.view_trim_page_overrides,
@@ -1854,14 +2024,21 @@ impl App {
         ui.ctx()
             .data_mut(|data| data.insert_temp(auto_page_seed_pending_id, auto_page_seed_pending));
 
+        if source_controls_ready {
+            self.set_view_trim_editor_state(
+                fs_idx,
+                ViewTrimBookState {
+                    preference: ui_mode,
+                    book_settings: book,
+                },
+                changed,
+            );
+        }
         if let Some(action) = original_action {
             self.request_view_trim_original_action(ctx, fs_idx, spread_pair, action);
         }
 
-        if changed {
-            self.view_trim_save_pending = true;
-        }
-        if self.view_trim_save_pending && !ctx.input(|i| i.pointer.primary_down()) {
+        if self.view_trim_save_pending.is_pending() && !ctx.input(|i| i.pointer.primary_down()) {
             self.persist_pending_view_trim_state();
         }
 

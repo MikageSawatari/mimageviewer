@@ -524,9 +524,15 @@ fn spawn_delete_thread(
     tx: mpsc::Sender<WorkerResult>,
     fallback_tx: mpsc::Sender<WorkerResult>,
 ) {
+    #[cfg(test)]
+    let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     let result = std::thread::Builder::new()
         .name("metadata-cleanup-delete".into())
-        .spawn(move || delete_worker(data_dir, books_root, scan, cancel, progress, tx));
+        .spawn(move || {
+            #[cfg(test)]
+            let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
+            delete_worker(data_dir, books_root, scan, cancel, progress, tx)
+        });
     if let Err(error) = result {
         let _ = fallback_tx.send(WorkerResult::Delete(DeleteReport {
             errors: vec![format!("worker spawn failed: {error}")],
@@ -939,6 +945,11 @@ where
             )
         })
         .then(|| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin());
+    let trim_book_write = scan
+        .selected_candidates()
+        .filter_map(|candidate| STORES.get(candidate.descriptor_index))
+        .any(|descriptor| descriptor.table == "view_trim_books")
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let rating_write = scan
         .selected_candidates()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
@@ -1016,6 +1027,7 @@ where
     drop(tag_write);
     drop(auto_tag_write);
     drop(page_edit_write);
+    drop(trim_book_write);
     report
 }
 
@@ -1077,6 +1089,8 @@ fn delete_descriptor<F>(
     let _rating_write =
         (descriptor.file == "rating.db").then(|| crate::rating_db::RATING_WRITES.begin());
     let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
+    let _trim_book_write = (descriptor.table == "view_trim_books")
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let _page_edit_write = matches!(
         descriptor.file,
         "adjustment.db"
@@ -1952,6 +1966,65 @@ mod tests {
         assert_eq!(report.deleted_total(), 1);
         assert!(!crate::tags_db::TAG_WRITES.accepts(hand_before));
         assert_eq!(crate::auto_tags::AUTO_TAG_WRITES.sample(), auto_before);
+    }
+
+    #[test]
+    fn view_trim_book_cleanup_advances_book_write_epoch() {
+        use crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES;
+        use crate::view_trim::{ViewTrimBookPreference, ViewTrimBookState};
+        use crate::view_trim_db::{ViewTrimBookLoad, ViewTrimDb};
+
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-book");
+        let key = crate::path_key::normalize(&missing);
+        let db = ViewTrimDb::open_at(&temp.path().join("view_trim.db")).unwrap();
+        db.set_book_state(
+            &missing,
+            None,
+            ViewTrimBookState {
+                preference: ViewTrimBookPreference::Manual,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Drive-stripped stores are excluded by the scanner, so supply the deletion candidate directly.
+        let scan = ScanReport {
+            candidates: vec![CleanupCandidate {
+                descriptor_index: descriptor_index("view_trim.db", "view_trim_books"),
+                key,
+                physical_path: missing.clone(),
+                rows: 1,
+                store: "表示トリム".into(),
+                classification: PathClassification::Orphan,
+            }],
+            ..ScanReport::default()
+        };
+        let before = VIEW_TRIM_BOOK_WRITES.sample();
+        assert_eq!(before.active_writers, 0);
+        let mut observed_write = false;
+        let report = run_delete_with_hook(
+            temp.path(),
+            &temp.path().join("books"),
+            &scan,
+            &AtomicBool::new(false),
+            &progress(PHASE_DELETING),
+            || {
+                observed_write = true;
+                assert!(VIEW_TRIM_BOOK_WRITES.sample().active_writers > 0);
+            },
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        assert!(observed_write);
+        assert!(matches!(
+            db.load_book_preference_with_fallback(&missing, None),
+            ViewTrimBookLoad::Missing
+        ));
+        let after = VIEW_TRIM_BOOK_WRITES.sample();
+        assert_eq!(after.active_writers, 0);
+        assert!(after.completed_writes > before.completed_writes);
     }
 
     #[test]

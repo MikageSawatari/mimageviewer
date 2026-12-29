@@ -91,7 +91,7 @@ pub(super) fn observe(name: &'static str, app: &App, ctx: &egui::Context) {
                 local_ready: app.local_adjust_cache.len(),
                 local_pending: app.local_adjust_pending.len(),
                 upload_frame: app.last_edit_materialize_upload_frame,
-                trim_save_pending: app.view_trim_save_pending,
+                trim_save_pending: app.view_trim_save_pending.is_pending(),
                 rescan_pending: app.external_rescan_pending.is_some(),
                 hydration_ids: app
                     .sidecar_restore
@@ -781,7 +781,7 @@ fn egui037_continuation_real_full_inpaint_resumes_view_trim_with_new_pointer_lev
             assert_eq!(input.events, vec![pointer(!old_down)]);
             assert_eq!(ctx.input(|input| input.pointer.primary_down()), old_down);
             assert_eq!(env.erase_inpaint_pending.len(), 1);
-            assert!(!env.view_trim_save_pending);
+            assert!(!env.view_trim_save_pending.is_pending());
         }
         assert!(trace.take().is_empty());
         full(&mut backend, &mut env, vec![pointer(!old_down)]);

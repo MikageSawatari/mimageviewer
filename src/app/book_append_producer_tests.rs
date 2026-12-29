@@ -598,7 +598,8 @@ fn section1373_uncollected_writer_completion_and_pending_flush_keep_receipt_avai
                 },
             );
         } else {
-            app.view_trim_save_pending = true;
+            app.view_trim_save_pending =
+                crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         }
         assert!(app.try_undo_book_append(&egui::Context::default()));
         assert!(app.book_op_pending.is_none());

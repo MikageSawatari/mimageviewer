@@ -36,7 +36,7 @@ fn stale_context_edit_1321_composition_carries_documents_selection_and_unsaved_t
         };
         app.view_trim_page_overrides.insert(1, trim);
         app.view_trim_dirty_page_overrides.insert(1);
-        app.view_trim_save_pending = true;
+        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         app.adopt_book_projection(
             scope,
             CompositionToken {
@@ -60,7 +60,7 @@ fn stale_context_edit_1321_composition_carries_documents_selection_and_unsaved_t
             app.view_trim_dirty_page_overrides,
             std::collections::HashSet::from([2])
         );
-        assert!(app.view_trim_save_pending);
+        assert!(app.view_trim_save_pending.is_pending());
         if without_edits {
             assert!(app.page_edit_reconcile_pending.is_some());
         }
@@ -103,14 +103,15 @@ fn trim1375_09_projection_reply_comparison_does_not_publish_again() {
     let page_key = app.page_path_key(1).unwrap();
     app.view_trim_page_overrides.insert(1, saved);
     app.view_trim_dirty_page_overrides.insert(1);
-    app.view_trim_save_pending = true;
+    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
     let (entered, release) = service.hold_worker_for_test();
     entered
         .recv_timeout(Duration::from_secs(30))
         .unwrap_or_else(|error| {
             panic!(
                 "trim1375 projection writer did not enter hold: {error}; pending={}, dirty={:?}",
-                app.view_trim_save_pending, app.view_trim_dirty_page_overrides
+                app.view_trim_save_pending.is_pending(),
+                app.view_trim_dirty_page_overrides
             )
         });
     app.begin_book_projection(
@@ -138,7 +139,8 @@ fn trim1375_09_projection_reply_comparison_does_not_publish_again() {
         assert!(!owner.view_trim_page_overrides.contains_key(&1));
         owner.view_trim_page_overrides.insert(0, draft);
         owner.view_trim_dirty_page_overrides.insert(0);
-        owner.view_trim_save_pending = true;
+        owner.view_trim_save_pending =
+            crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
     });
     release.send(()).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -148,7 +150,7 @@ fn trim1375_09_projection_reply_comparison_does_not_publish_again() {
             std::time::Instant::now() < deadline,
             "trim1375 projection did not settle: {:?}; trim pending={}, dirty={:?}",
             app.book_composition,
-            app.view_trim_save_pending,
+            app.view_trim_save_pending.is_pending(),
             app.view_trim_dirty_page_overrides
         );
         std::thread::sleep(Duration::from_millis(5));
@@ -157,9 +159,9 @@ fn trim1375_09_projection_reply_comparison_does_not_publish_again() {
         matches!(&app.book_composition, ViewerBookComposition::Accepted { scope: accepted, .. } if accepted == &scope)
     );
     assert_eq!(page_numbers(&app), vec![2, 0, 1, 3]);
-    assert!(!app.view_trim_save_pending);
+    assert!(!app.view_trim_save_pending.is_pending());
     app.with_viewer_context_state(b, |owner| {
-        assert!(owner.view_trim_save_pending);
+        assert!(owner.view_trim_save_pending.is_pending());
         assert_eq!(
             owner.view_trim_dirty_page_overrides,
             std::collections::HashSet::from([0])
