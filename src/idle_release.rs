@@ -83,7 +83,7 @@ impl UseTracker {
     fn end(&self, now: Instant) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.active -= 1;
-        state.last_end = Some(now);
+        state.last_end = Some(state.last_end.map_or(now, |last_end| last_end.max(now)));
         self.changed.notify_one();
     }
     pub(crate) fn wake(&self) {
@@ -454,6 +454,28 @@ mod video_tests {
         assert_eq!(
             decide(&mut tracker.state.lock().unwrap(), end + IDLE),
             Decision::Sleep(None)
+        );
+    }
+
+    #[test]
+    fn video_idle_1311_late_return_never_moves_the_deadline_back() {
+        let tracker = UseTracker::default();
+        tracker.state.lock().unwrap().active = 2;
+        let earlier = Instant::now();
+        let later = earlier + Duration::from_secs(1);
+        tracker.end(later);
+        assert_eq!(
+            decide(&mut tracker.state.lock().unwrap(), later),
+            Decision::Sleep(None)
+        );
+        tracker.end(earlier);
+        assert_eq!(
+            decide(&mut tracker.state.lock().unwrap(), earlier + IDLE),
+            Decision::Sleep(Some(later + IDLE))
+        );
+        assert_eq!(
+            decide(&mut tracker.state.lock().unwrap(), later + IDLE),
+            Decision::Release("idle_5min")
         );
     }
 

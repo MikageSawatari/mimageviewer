@@ -177,6 +177,8 @@ impl Drop for D3d11Frame {
                 let _ = windows::Win32::Foundation::CloseHandle(self.shared_handle);
             }
         }
+        // Drop the COM reference before the slot can be released and flushed.
+        drop(self.shared_output_keyed_mutex.take());
         if let Some(in_use) = self.shared_output_in_use.take() {
             in_use.store(false, Ordering::Release);
         }
@@ -436,6 +438,8 @@ pub struct GpuVideoDevice {
     /// that created them.
     hw_frames_pool: Mutex<HwFramesPool>,
     use_tracker: Arc<UseTracker>,
+    #[cfg(test)]
+    release_flush_count: std::sync::atomic::AtomicUsize,
     shared_output_pool: Mutex<Vec<SharedOutputSlot>>,
     shared_output_pool_wait: Mutex<()>,
     shared_output_pool_cv: Arc<Condvar>,
@@ -777,6 +781,8 @@ impl GpuVideoDevice {
             processor_cache: Mutex::new(None),
             hw_frames_pool: Mutex::new(HwFramesPool::default()),
             use_tracker: Arc::new(UseTracker::default()),
+            #[cfg(test)]
+            release_flush_count: std::sync::atomic::AtomicUsize::new(0),
             shared_output_pool: Mutex::new(Vec::new()),
             shared_output_pool_wait: Mutex::new(()),
             shared_output_pool_cv: Arc::new(Condvar::new()),
@@ -889,11 +895,7 @@ impl GpuVideoDevice {
         };
         self.shared_output_pool_cv.notify_all();
 
-        // D3D11 defers destruction even after the final reference is dropped.
-        {
-            let _guard = self.lock_d3d_context();
-            unsafe { self.context.Flush() };
-        }
+        self.flush_released_resources();
 
         let released_slots = shared_before.len.saturating_sub(shared_after.len);
         let released_bytes = shared_before
@@ -956,6 +958,14 @@ impl GpuVideoDevice {
             ],
         );
         remaining_in_use > 0
+    }
+
+    fn flush_released_resources(&self) {
+        // D3D11 defers destruction even after the final reference is dropped.
+        let _guard = self.lock_d3d_context();
+        unsafe { self.context.Flush() };
+        #[cfg(test)]
+        self.release_flush_count.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Ask WDDM to trim cached video-memory allocations for this D3D11 device.
@@ -2031,7 +2041,9 @@ mod tests {
             drop(unused);
             drop(lease);
             assert!(device.use_tracker.consume_release_for_test());
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 0);
             assert!(device.release_unused(ReleaseReason::Idle5Min));
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 1);
             {
                 let pool = device.shared_output_pool.lock().unwrap();
                 assert_eq!(pool.len(), 1);
@@ -2039,8 +2051,12 @@ mod tests {
                 assert!(pool[0].in_use.load(Ordering::Acquire));
             }
             assert!(device.processor_cache.lock().unwrap().is_none());
+            assert!(device.release_unused(ReleaseReason::Idle5Min));
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 2);
+            assert_eq!(device.shared_output_pool.lock().unwrap().len(), 1);
             drop(held);
             assert!(!device.release_unused(ReleaseReason::Idle5Min));
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 3);
             assert!(device.shared_output_pool.lock().unwrap().is_empty());
             let lease = device.begin_use();
             let frame = video_idle_frame(&device, &input, 320, 180);
