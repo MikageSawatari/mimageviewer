@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -2373,7 +2373,7 @@
    ]
   },
   "grid.html#file-ops": {
-   "hash": "6f529182df8d06da",
+   "hash": "e06673af83aa376c",
    "aliases": [
     "整理先をどうやって開くか分からない",
     "ファイルの移動先を指定したい",
