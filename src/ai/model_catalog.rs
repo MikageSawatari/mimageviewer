@@ -163,7 +163,9 @@ impl BuiltinModelDescriptor {
 const IMAGE: &str = "1920×1080 の画像での目安です。初回の準備の時間は含みません。";
 
 // Extraction order is preserved; menu_order independently preserves the UI order.
-pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 7] = [
+// Keep this static so include_bytes! data has a single allocation;
+// a const can duplicate the embedded models across codegen units.
+pub static BUILTIN_MODELS: [BuiltinModelDescriptor; 7] = [
     BuiltinModelDescriptor {
         kind: ModelKind::UpscaleRealEsrganX4Plus,
         purpose: ModelPurpose::Upscale,
