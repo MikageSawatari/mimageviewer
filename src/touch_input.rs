@@ -77,6 +77,9 @@ pub(crate) struct TapZoneGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TouchSurfaceBehavior {
     Grid,
+    /// Grid gestures with native widget exclusion bands. A completed grid tap
+    /// retains Undecided so WidgetPassthrough identifies widget-owned contacts.
+    DetailsGrid,
     /// Same viewer gesture delivery, with page-side taps suppressed from contact start.
     TransformedViewer,
     Viewer {
@@ -95,10 +98,15 @@ pub(crate) enum TouchSurfaceBehavior {
 }
 
 impl TouchSurfaceBehavior {
+    pub(crate) fn is_grid(self) -> bool {
+        matches!(self, Self::Grid | Self::DetailsGrid)
+    }
+
     fn accepts_pinch(self) -> bool {
         matches!(
             self,
             Self::Grid
+                | Self::DetailsGrid
                 | Self::TransformedViewer
                 | Self::Viewer {
                     accepts_pinch: true,
@@ -109,7 +117,7 @@ impl TouchSurfaceBehavior {
 
     fn uses_tap_zones(self) -> bool {
         match self {
-            Self::Grid | Self::TransformedViewer => true,
+            Self::Grid | Self::DetailsGrid | Self::TransformedViewer => true,
             Self::Viewer { tap_zones, .. } => tap_zones,
         }
     }
@@ -509,6 +517,10 @@ impl TouchRecognizer {
                         // double-click path. Re-tap open is a separate step.
                         self.owner = TouchOwner::WidgetPassthrough;
                     }
+                    TouchSurfaceBehavior::DetailsGrid => {
+                        // Keep Y reserved through the correlated terminal edge.
+                        // Selection still goes through the same accepted tap path.
+                    }
                     TouchSurfaceBehavior::Viewer { .. }
                     | TouchSurfaceBehavior::TransformedViewer => {
                         match classify_tap(geom, contact.pos) {
@@ -535,7 +547,9 @@ impl TouchRecognizer {
                 }
             } else if !contact.is_stationary_press() {
                 self.owner = match geom.behavior {
-                    TouchSurfaceBehavior::Grid => TouchOwner::GridScroll,
+                    TouchSurfaceBehavior::Grid | TouchSurfaceBehavior::DetailsGrid => {
+                        TouchOwner::GridScroll
+                    }
                     TouchSurfaceBehavior::Viewer { .. }
                     | TouchSurfaceBehavior::TransformedViewer => {
                         TouchOwner::ViewerPointerPassthrough
@@ -546,6 +560,7 @@ impl TouchRecognizer {
                     TouchSurfaceBehavior::Grid => {
                         self.owner = TouchOwner::WidgetPassthrough;
                     }
+                    TouchSurfaceBehavior::DetailsGrid => {}
                     TouchSurfaceBehavior::Viewer { .. }
                     | TouchSurfaceBehavior::TransformedViewer => {
                         // A stationary long press is not a tap, but its synthetic
@@ -593,7 +608,7 @@ impl TouchRecognizer {
         let delta = contact.pos - contact.start_pos;
         let moved_beyond_tap = !contact.is_stationary_press();
 
-        if behavior == TouchSurfaceBehavior::Grid {
+        if behavior.is_grid() {
             if moved_beyond_tap {
                 self.owner = TouchOwner::GridScroll;
                 self.grid_scroll_contact_id = Some(contact.id);
