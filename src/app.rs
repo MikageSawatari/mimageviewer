@@ -81667,6 +81667,7 @@ impl App {
         if self.current_context_owns_ready_native_video_swap() {
             self.native_video_deferred_nav_delta = None;
         }
+        self.cancel_media_navigation_pending_for_current_context("linked_media_grid_open");
         self.close_video_tile_mode();
         self.retire_media_item_for_detached_host_exchange(previous_idx);
         self.fullscreen_idx = None;

@@ -607,6 +607,180 @@ fn linked_media_grid_open_uses_grid_resume_settings_for_video_and_audio() {
 }
 
 #[test]
+fn linked_media_grid_reopen_discards_late_manual_navigation_after_parking() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let root = app.tmp.path().to_path_buf();
+    install_items(&mut app, &ctx, &root, true);
+    app.current_folder = Some(root);
+    app.settings.audio_normalize_enabled = false;
+    open_grid(&mut app, &ctx, 0);
+    let window_id = app.detached_viewer_window_id().unwrap();
+
+    let (request_tx, request_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    app.media_navigation_resolver = Some(MediaNavigationResolver {
+        request_tx,
+        result_rx,
+        next_request_id: 0,
+    });
+    let order = app.get_nav_indices();
+    app.start_manual_media_navigation(
+        &ctx,
+        &order,
+        0,
+        1,
+        false,
+        "late_linked_audio",
+        ManualMediaNavigationLanding::Fullscreen,
+    );
+    let request = request_rx
+        .try_recv()
+        .expect("manual next submitted a request");
+    assert_eq!(
+        app.media_navigation_pending
+            .as_ref()
+            .map(|pending| pending.request_id),
+        Some(request.request_id)
+    );
+
+    let (_, opens) = crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+        select_and_open_media(&mut app, &ctx, 1, GridMediaOpenRoute::Enter);
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(app.detached_viewer_window_id(), Some(window_id));
+        select_and_open_media(&mut app, &ctx, 0, GridMediaOpenRoute::Enter);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(app.detached_viewer_window_id(), Some(window_id));
+    });
+    assert_eq!(opens.len(), 2);
+    assert_eq!(
+        opens[0].path.as_path(),
+        grid_item_media_path(&app.items[1]).unwrap()
+    );
+    assert_eq!(
+        opens[1].path.as_path(),
+        grid_item_media_path(&app.items[0]).unwrap()
+    );
+    let player_identity = match app.fs_cache.get(&0).unwrap() {
+        FsCacheEntry::Video { player, .. } => player.media_identity(),
+        _ => unreachable!(),
+    };
+
+    select_and_open_media(&mut app, &ctx, 2, GridMediaOpenRoute::Enter);
+    assert_eq!(app.fullscreen_idx, Some(2));
+    assert_eq!(
+        app.detached_window_state(window_id),
+        Some(DetachedWindowState::ParkedLive)
+    );
+    // The old request could otherwise become current again in ParkedLive: A has
+    // the same index, and the parked owner deliberately ignores main-grid input_seq.
+    let request_retired = app.media_navigation_pending.is_none();
+    result_tx
+        .send(MediaNavigationResolverResponse {
+            request_id: request.request_id,
+            result: MediaNavigationResolveResult {
+                target_idx: Some(1),
+                missing: Vec::new(),
+            },
+        })
+        .unwrap();
+    let (_, late_opens) =
+        crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+            app.poll_parked_live_detached_windows(&ctx);
+        });
+    app.with_window_viewer_context(window_id, |owner| {
+        assert_eq!(owner.fullscreen_idx, Some(0));
+        assert!(
+            matches!(owner.fs_cache.get(&0), Some(FsCacheEntry::Video { player, .. })
+            if player.media_identity() == player_identity)
+        );
+        assert!(!owner.fs_cache.contains_key(&1));
+    })
+    .unwrap();
+    assert!(late_opens.is_empty());
+    assert!(
+        request_retired,
+        "item departure must cancel the unresolved request"
+    );
+    assert_eq!(app.fullscreen_idx, Some(2));
+    assert_eq!(app.selected, Some(2));
+}
+
+#[test]
+fn linked_media_grid_open_resumes_sidecar_restore_once_in_same_window() {
+    for audio in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let root = app.tmp.path().to_path_buf();
+        install_items(&mut app, &ctx, &root, audio);
+        app.current_folder = Some(root.clone());
+        app.settings.video_hw_decode = false;
+        app.settings.audio_normalize_enabled = false;
+        open_grid(&mut app, &ctx, 0);
+        let window_id = app.detached_viewer_window_id().unwrap();
+        app.set_detached_window_host_for_test(window_id, 0x1407);
+        let host = app
+            .detached_window_manager
+            .host_claim_alive(window_id)
+            .unwrap();
+        let original_player = match app.fs_cache.get(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => player.media_identity(),
+            _ => unreachable!(),
+        };
+        let _thumb_rx = app.activate_live_main_sidecar_restore_for_test(root);
+        app.fullscreen_open_events_for_test.clear();
+
+        let (_, opens) = super::detached_placement::with_host_geometry_for_test(
+            window_id,
+            placement(false).outer,
+            false,
+            || {
+                crate::video::VideoPlayer::with_disconnected_open_snapshots_for_test(|| {
+                    select_and_open_media(&mut app, &ctx, 1, GridMediaOpenRoute::Enter);
+                    assert!(app.sidecar_restore_deferred_fullscreen_wait_active());
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                    assert_eq!(app.detached_viewer_window_id(), Some(window_id));
+                    assert!(
+                        matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Video { player, .. })
+                        if player.media_identity() == original_player)
+                    );
+                    assert!(app.fullscreen_open_events_for_test.is_empty());
+
+                    // Resume through the live restore's real terminal and deferred open.
+                    app.poll_sidecar_restore(&ctx);
+                    app.poll_sidecar_restore(&ctx);
+                })
+            },
+        );
+        assert!(app.sidecar_restore.is_none());
+        assert_eq!(opens.len(), 1);
+        assert_eq!(
+            opens[0].path.as_path(),
+            grid_item_media_path(&app.items[1]).unwrap()
+        );
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(app.detached_viewer_window_id(), Some(window_id));
+        assert_eq!(
+            app.detached_window_manager.host_claim_alive(window_id),
+            Some(host)
+        );
+        assert!(app.detached_image_windows.is_empty());
+        assert!(!app.fs_cache.contains_key(&0));
+        assert!(
+            matches!(app.fs_cache.get(&1), Some(FsCacheEntry::Video { player, .. })
+            if player.media_identity() != original_player)
+        );
+        assert_eq!(
+            app.fullscreen_open_events_for_test
+                .iter()
+                .filter(|event| matches!(event, FullscreenOpenTestEvent::Accepted { index: 1, .. }))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn linked_media_grid_open_refusals_keep_previous_player() {
     for barrier in ["f12", "modal", "restore", "remote"] {
         let mut app = setup_app_for_test();
