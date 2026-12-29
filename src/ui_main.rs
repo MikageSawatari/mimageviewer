@@ -1939,6 +1939,12 @@ fn sync_grid_pinch_session(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct GridNativeScrollCover {
+    covered: bool,
+    epoch: u64,
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GridScrollRenderWitness {
@@ -1949,6 +1955,7 @@ pub(crate) struct GridScrollRenderWitness {
     pub(crate) pinch_owns_scroll: bool,
     pub(crate) touch_owns_native_y: bool,
     pub(crate) surface_rect: egui::Rect,
+    pub(crate) horizontal_id: Option<egui::Id>,
 }
 
 #[cfg(test)]
@@ -6399,6 +6406,7 @@ fn details_horizontal_scroll_policy(
 
 fn configured_details_horizontal_scroll_area(
     policy: DetailsHorizontalScrollPolicy,
+    covered: bool,
 ) -> egui::ScrollArea {
     use egui::containers::scroll_area::{ScrollBarVisibility, ScrollSource};
 
@@ -6413,7 +6421,7 @@ fn configured_details_horizontal_scroll_area(
         } else {
             ScrollBarVisibility::AlwaysHidden
         })
-        .scroll_source(if policy.overflow {
+        .scroll_source(if policy.overflow && !covered {
             ScrollSource::ALL
         } else {
             ScrollSource::NONE
@@ -23057,6 +23065,48 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
     const DETAILS_HEADER_H: f32 = 26.0;
     const DETAILS_ROW_H: f32 = 28.0;
 
+    /// Change the epoch at both cover boundaries to retire held presses until a fresh press.
+    fn grid_scroll_cover_epoch(&self, ctx: &egui::Context) -> (bool, u64) {
+        let covered = self.grid_scroll_covered(ctx);
+        let key = egui::Id::unique((
+            "grid_native_scroll_cover_1380",
+            ctx.viewport_id(),
+            self.grid_scroll_context_id(),
+        ));
+        let epoch = ctx.data_mut(|data| {
+            let mut state = data
+                .get_temp::<GridNativeScrollCover>(key)
+                .unwrap_or_default();
+            if state.covered != covered {
+                state.epoch = state.epoch.wrapping_add(1);
+            }
+            state.covered = covered;
+            data.insert_temp(key, state);
+            state.epoch
+        });
+        (covered, epoch)
+    }
+
+    /// A cover freezes vertical input from every device so native motion cannot leak through.
+    fn grid_native_scroll_input(
+        &self,
+        ctx: &egui::Context,
+        mut resolved: crate::app::ResolvedGridScroll,
+    ) -> egui::scroll_area::ExternalVerticalScroll {
+        let (covered, epoch) = self.grid_scroll_cover_epoch(ctx);
+        if covered {
+            resolved.position =
+                egui::scroll_area::ExternalScrollPosition::AppGesture(self.grid_scroll.offset());
+        }
+        let scope = self.grid_scroll_scope();
+        let session = if epoch == 0 {
+            scope
+        } else {
+            scope.with(("grid_scroll_cover_1380", epoch))
+        };
+        resolved.external(session, Self::grid_scroll_transport_id(ctx))
+    }
+
     fn render_details_list(
         &mut self,
         ui: &mut egui::Ui,
@@ -23130,8 +23180,33 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let mut primary_click_hit_cell = false;
         let previous_scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = details_scroll_style;
-        let horizontal_output = configured_details_horizontal_scroll_area(horizontal_policy)
-            .id_salt("details_list_horizontal")
+        let (covered, epoch) = self.grid_scroll_cover_epoch(ctx);
+        if covered {
+            let kinetic = &mut ui.spacing_mut().scroll.kinetic;
+            kinetic.decay_time = 0.0;
+            kinetic.rubber_band = false;
+        }
+        let configured_horizontal_scroll_area =
+            configured_details_horizontal_scroll_area(horizontal_policy, covered);
+        let horizontal_salt = ("details_list_horizontal", epoch);
+        let horizontal_id = ui.make_persistent_id(egui::IdSalt::new(horizontal_salt));
+        // Retire the native bar/background identities while preserving the scroll geometry.
+        // The child Ui's scope is independent of the ScrollArea salt.
+        let previous_id_key =
+            ui.make_persistent_id(("details_list_previous_horizontal_id", ctx.viewport_id()));
+        let previous_id = ctx.data_mut(|data| {
+            let previous = data.get_temp::<egui::Id>(previous_id_key);
+            data.insert_temp(previous_id_key, horizontal_id);
+            previous
+        });
+        if let Some(previous_id) = previous_id.filter(|&id| id != horizontal_id) {
+            if let Some(state) = egui::scroll_area::State::load(ctx, previous_id) {
+                state.store(ctx, horizontal_id);
+            }
+            ctx.data_mut(|data| data.remove::<egui::scroll_area::State>(previous_id));
+        }
+        let horizontal_output = configured_horizontal_scroll_area
+            .id_salt(horizontal_salt)
             .show(ui, |ui| {
                 // 外側コンテンツ幅 = pane + gutter。pane より広くしておくことで内側縦スクロールの
                 // gutter が pane の右外に収まり、ヘッダ・行の列が揃う。
@@ -23178,10 +23253,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .auto_shrink([false, false])
                     .min_scrolled_height(crate::app::GRID_SCROLL_MIN_VIEWPORT_H)
                     .content_margin(egui::Margin::ZERO)
-                    .external_vertical_scroll(resolved.external(
-                        self.grid_scroll_scope(),
-                        Self::grid_scroll_transport_id(ctx),
-                    ))
+                    .external_vertical_scroll(self.grid_native_scroll_input(ctx, resolved))
                     .show_viewport(ui, |ui, viewport| {
                         debug_assert!((viewport.height() - geometry.viewport_h).abs() < 0.1);
                         self.last_viewport_h = viewport.height();
@@ -23191,6 +23263,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             egui::Sense::hover(),
                         );
 
+                        #[cfg(test)]
+                        ctx.data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::unique((
+                                    "grid_scroll_render_origin",
+                                    self.grid_scroll_context_id(),
+                                )),
+                                (viewport.min.y, content_rect.top()),
+                            )
+                        });
                         let first_row = (viewport.min.y / Self::DETAILS_ROW_H) as usize;
                         let last_row =
                             ((viewport.max.y / Self::DETAILS_ROW_H) as usize + 2).min(row_count);
@@ -23282,6 +23364,32 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             }
                         }
                     });
+                #[cfg(test)]
+                if let Some((viewport_y, content_top)) = ctx.data(|data| {
+                    data.get_temp::<(f32, f32)>(egui::Id::unique((
+                        "grid_scroll_render_origin",
+                        self.grid_scroll_context_id(),
+                    )))
+                }) {
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique((
+                                "grid_scroll_render_witness",
+                                self.grid_scroll_context_id(),
+                            )),
+                            GridScrollRenderWitness {
+                                viewport_y,
+                                content_top,
+                                inner_rect: scroll_output.inner_rect,
+                                state: scroll_output.state,
+                                pinch_owns_scroll: false,
+                                touch_owns_native_y: false,
+                                surface_rect: horizontal_source_rect,
+                                horizontal_id: Some(horizontal_id),
+                            },
+                        )
+                    });
+                }
                 ui.spacing_mut().scroll = old_scroll_style;
                 body_inner_rect = scroll_output.inner_rect;
                 egui_offset_y = scroll_output.state.clamped_offset().y;
@@ -25122,25 +25230,29 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
                 // Sole MainGrid driver. Embedded still fullscreen returns
                 // before render_grid, preventing a double feed on main ctx.
+                let grid_scroll_covered = self.grid_scroll_covered(ctx);
                 let touch_scroll_enabled =
                     self.settings.grid_view_mode != GridViewMode::Details
                     && !self.items.is_empty()
-                    && self.grid_item_input_allowed();
+                    && self.grid_scroll_input_allowed(ctx);
                 let grid_scope = self.grid_scroll_scope();
                 let grid_context = self.grid_scroll_context_id();
                 #[cfg(test)]
                 let grid_surface_rect = ui.max_rect();
                 sync_grid_pinch_session(self, ctx, grid_context, grid_scope);
-                let touch_frame = crate::touch_correlation::drive_egui_grid_touch_input(
+                let grid_touch_geometry = crate::touch_input::TapZoneGeometry {
+                    surface: ui.max_rect(), excluded: Vec::new(),
+                    behavior: crate::touch_input::TouchSurfaceBehavior::Grid,
+                };
+                let mut touch_frame = crate::touch_correlation::drive_egui_grid_touch_input(
                     ctx,
-                    crate::touch_input::TapZoneGeometry {
-                        surface: ui.max_rect(),
-                        excluded: Vec::new(),
-                        behavior: crate::touch_input::TouchSurfaceBehavior::Grid,
-                    },
+                    grid_touch_geometry.clone(),
                     grid_scope,
                     touch_scroll_enabled,
                 );
+                if grid_scroll_covered {
+                    crate::touch_correlation::block_egui_grid_scroll_and_pinch(ctx, &grid_touch_geometry, grid_scope, &mut touch_frame);
+                }
                 if !touch_scroll_enabled {
                     clear_grid_touch_scroll_remainder(ctx, grid_context);
                     // The recognizer keeps observing contacts while command
@@ -25387,7 +25499,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .grid_commands(self.grid_scroll_scope())
                     .iter()
                     .copied()
-                    .take(if self.grid_item_input_allowed() {
+                    .take(if touch_scroll_enabled {
                         usize::MAX
                     } else {
                         0
@@ -25672,7 +25784,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .auto_shrink([false, false])
                     .min_scrolled_height(crate::app::GRID_SCROLL_MIN_VIEWPORT_H)
                     .content_margin(egui::Margin::ZERO)
-                    .external_vertical_scroll(resolved.external(self.grid_scroll_scope(), Self::grid_scroll_transport_id(ctx)))
+                    .external_vertical_scroll(self.grid_native_scroll_input(ctx, resolved))
                     .show_viewport(ui, |ui, viewport| {
                         drop_clip = ui.clip_rect();
                         // 実際のビューポート高さも記録する。リサイズ中の scroll extent
@@ -26147,6 +26259,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             pinch_owns_scroll,
                             touch_owns_native_y,
                             surface_rect: grid_surface_rect,
+                            horizontal_id: None,
                         },
                     ));
                 }
@@ -26557,7 +26670,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
                 let previous_scroll_style = ui.spacing().scroll;
                 ui.spacing_mut().scroll = scroll_style;
-                let output = configured_details_horizontal_scroll_area(horizontal_policy)
+                let output = configured_details_horizontal_scroll_area(horizontal_policy, false)
                     .id_salt("selection_info_bottom_bar_horizontal")
                     .show(ui, |ui| {
                         let old_spacing_y = ui.spacing().item_spacing.y;
@@ -31551,7 +31664,7 @@ mod compute_cell_size_tests {
                                 layout.columns_w,
                                 effective_ppp,
                             );
-                            let output = configured_details_horizontal_scroll_area(policy)
+                            let output = configured_details_horizontal_scroll_area(policy, false)
                                 .id_salt(("fractional_baseline", pixels_per_point.to_bits()))
                                 .show(ui, |ui| {
                                     // egui の入れ子 ScrollArea が作った「実描画ではない 1pt 超過」を
