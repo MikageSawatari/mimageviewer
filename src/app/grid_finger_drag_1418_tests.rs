@@ -228,6 +228,59 @@ impl Fixture {
         moved
     }
 
+    fn settle_scrollbar_visibility(&mut self) {
+        // Drive the normal visibility animation to completion using the
+        // fixture clock before measuring a solid bar's full geometry.
+        let frames = (self.ctx.global_style().animation_time * 60.0).ceil() as usize + 3;
+        for _ in 0..frames {
+            self.draw(vec![]);
+        }
+    }
+
+    fn fitting_details(&mut self) {
+        let settings = &mut self.app.settings;
+        settings.details_name_width_auto = false;
+        settings.details_name_width = 320.0;
+        settings.details_show_preview = false;
+        settings.details_show_rating = false;
+        settings.details_show_rated_at = false;
+        settings.details_show_applied_at = false;
+        settings.details_show_tags = false;
+        settings.details_show_kind = false;
+        settings.details_show_page_count = false;
+        settings.details_show_place = false;
+        settings.details_show_size = false;
+        settings.details_show_modified = false;
+        settings.details_show_created = false;
+        settings.details_show_state = false;
+        settings.details_show_image_dimensions = false;
+        settings.details_show_video_duration = false;
+        settings.details_show_video_dimensions = false;
+        settings.details_show_video_codec = false;
+        self.settle_scrollbar_visibility();
+        let w = self.witness();
+        let style = egui::style::ScrollStyle::solid();
+        let bar_left = w.inner_rect.right() + style.bar_inner_margin;
+        assert_eq!(self.horizontal_offset(), 0.0);
+        assert!(
+            self.ctx
+                .read_response(self.horizontal_id().with(0_usize))
+                .is_none(),
+            "the narrow list must not overflow horizontally"
+        );
+        assert!(bar_left >= w.surface_rect.left());
+        assert!(
+            bar_left + style.bar_width <= w.surface_rect.right() + 0.01,
+            "the entire vertical bar must be visible: {w:?}"
+        );
+        let track = self
+            .ctx
+            .read_response(App::grid_scroll_transport_id(&self.ctx).with(1_usize))
+            .expect("visible vertical bar")
+            .interact_rect;
+        assert!(track.is_positive() && w.surface_rect.contains_rect(track));
+    }
+
     fn wide_details(&mut self) {
         self.app.settings.details_name_width_auto = false;
         self.app.settings.details_name_width = 800.0;
@@ -380,9 +433,11 @@ fn finger_1418_details_swipe_snaps_in_direction_and_stops_at_edges() {
     f.end(p + egui::vec2(0.0, 45.0));
     f.finish_glide();
     assert_eq!(f.app.grid_scroll.offset(), last - 56.0);
+    drop(f);
 
     // The snapped bottom tail is real blank space below the last row.
     let mut f = Fixture::new(GridViewMode::Details);
+    f.settle_scrollbar_visibility();
     let geometry = f.app.grid_scroll.geometry();
     let natural = f.app.items.len() as f32 * geometry.row_h;
     f.screen_height += geometry.row_h * 0.75 - (geometry.content_h - natural);
@@ -392,10 +447,10 @@ fn finger_1418_details_swipe_snaps_in_direction_and_stops_at_edges() {
     let w = f.witness();
     let blank_top = w.content_top + natural;
     let p = egui::pos2(
-        w.inner_rect.center().x,
+        w.inner_rect.intersect(w.surface_rect).center().x,
         (blank_top + w.inner_rect.bottom()) * 0.5,
     );
-    assert!(p.y > blank_top && w.inner_rect.contains(p));
+    assert!(p.y > blank_top && w.inner_rect.contains(p) && w.surface_rect.contains(p));
     let before = f.app.grid_scroll.offset();
     // Jitter below the tap threshold must not become native release inertia.
     f.start(p);
@@ -415,6 +470,7 @@ fn finger_1418_details_swipe_snaps_in_direction_and_stops_at_edges() {
 #[test]
 fn finger_1418_details_header_and_bars_keep_native_capture() {
     let mut f = Fixture::new(GridViewMode::Details);
+    f.fitting_details();
     let vertical = f
         .ctx
         .read_response(App::grid_scroll_transport_id(&f.ctx).with(1_usize))
@@ -434,6 +490,7 @@ fn finger_1418_details_header_and_bars_keep_native_capture() {
     assert!(f.app.grid_scroll.offset() > 28.0);
     assert_eq!(f.fraction(), 0.0);
     assert!((f.app.grid_scroll.offset() - f.witness().state.clamped_offset().y).abs() <= 14.0);
+    drop(f);
 
     let mut f = Fixture::new(GridViewMode::Details);
     f.wide_details();
@@ -479,6 +536,12 @@ fn finger_1418_details_header_and_bars_keep_native_capture() {
     f.end(p + egui::vec2(640.0, 0.0));
     f.draw(vec![]);
     let x = f.horizontal_offset();
+    let w = f.witness();
+    assert!(
+        w.inner_rect.right() + egui::style::ScrollStyle::solid().bar_inner_margin
+            < w.surface_rect.right(),
+        "the vertical bar is painted at the right edge"
+    );
     let vertical = f
         .ctx
         .read_response(App::grid_scroll_transport_id(&f.ctx).with(1_usize))
@@ -517,8 +580,17 @@ fn finger_1418_details_horizontal_swipe_row_and_blank() {
         .global_style_mut(|style| style.spacing.item_spacing.y = 24.0);
     f.draw(vec![]);
     f.draw(vec![]);
-    let body = f.witness().inner_rect;
-    let p = egui::pos2(body.center().x, body.top() - 12.0);
+    let w = f.witness();
+    let p = egui::pos2(w.surface_rect.center().x, w.inner_rect.top() - 12.0);
+    assert!(w.surface_rect.contains(p));
+    assert!(!w.inner_rect.contains(p));
+    assert!(
+        f.ctx
+            .read_response(f.horizontal_id().with("area"))
+            .unwrap()
+            .interact_rect
+            .contains(p)
+    );
     f.start(p);
     f.move_to(p - egui::vec2(80.0, 0.0));
     f.end(p - egui::vec2(80.0, 0.0));
@@ -615,6 +687,7 @@ fn finger_1418_details_tap_double_tap_and_long_press() {
     assert_eq!(f.app.selected, Some(8));
     f.start(p);
     assert!(f.end(p).opened);
+    drop(f);
 
     let mut f = Fixture::new(GridViewMode::Details);
     let p = f.row_point(8);
@@ -705,35 +778,61 @@ fn finger_1418_details_vertical_bar_exclusion_follows_painted_lane() {
             f.left_panel_width = panel_width;
             f.ctx.set_zoom_factor(zoom);
             f.wide_details();
+            f.settle_scrollbar_visibility();
             assert!((f.ctx.pixels_per_point() - zoom).abs() < 0.01);
             assert!(f.witness().surface_rect.left() > panel_width);
             f.horizontal_wheel(-10000.0);
             let max = f.horizontal_offset();
             assert!(max > 100.0);
-            let at_max = f.witness();
-            let overhang_at_max = at_max.inner_rect.right()
-                + style.bar_inner_margin
-                + style.bar_width
-                + style.bar_outer_margin
-                - at_max.surface_rect.right();
-            // Left, middle, almost visible, and a completely hidden bar in
+            // Left, middle, a painted sliver, and a completely hidden bar in
             // the gutter (6..10 pt short of the right edge).
-            let back = match position {
-                0 => max,
-                1 => max * 0.5,
-                2 => style.bar_width - 1.0 - overhang_at_max,
-                3 => 8.0 - overhang_at_max,
+            let step = 1.0 / f.ctx.pixels_per_point();
+            match position {
+                0 | 1 => {
+                    let back = if position == 0 { max } else { max * 0.5 };
+                    f.horizontal_wheel(back);
+                    assert!(
+                        (f.horizontal_offset() - (max - back)).abs() < 0.2,
+                        "horizontal setup {position} zoom {zoom}"
+                    );
+                }
+                2 => {
+                    // Content geometry rounds by physical pixels. Walk back one
+                    // pixel at a time and choose the sliver from the drawn witness,
+                    // leaving room in the shifted hit lane outside the old gutter.
+                    let steps = ((style.allocated_width() + 2.0) / step).ceil() as usize;
+                    for _ in 0..steps {
+                        f.horizontal_wheel(step);
+                        let w = f.witness();
+                        let bar_left = w.inner_rect.right() + style.bar_inner_margin;
+                        let painted_width = w.surface_rect.right() - bar_left;
+                        if painted_width > 0.0 && painted_width <= 2.0 - step * 0.5 {
+                            break;
+                        }
+                    }
+                }
+                3 => {
+                    // Find a hidden bar while the old gutter still overlaps the
+                    // list. Start 6 pt from the end and stay within the 10 pt bound.
+                    f.horizontal_wheel(6.0);
+                    let steps = (4.0 / step).floor() as usize;
+                    for n in 0..=steps {
+                        let w = f.witness();
+                        let bar_left = w.inner_rect.right() + style.bar_inner_margin;
+                        if bar_left >= w.surface_rect.right() {
+                            break;
+                        }
+                        if n < steps {
+                            f.horizontal_wheel(step);
+                        }
+                    }
+                    assert!((5.99..=10.01).contains(&(max - f.horizontal_offset())));
+                }
                 _ => unreachable!(),
-            };
-            if position == 3 {
-                assert!((6.0..=10.0).contains(&back));
             }
-            f.horizontal_wheel(back);
             let x = f.horizontal_offset();
-            assert!(
-                (x - (max - back)).abs() < 0.2,
-                "horizontal setup {position} zoom {zoom}"
-            );
+            let row = f.row_point(8);
+            assert!((f.horizontal_offset() - x).abs() < 0.2);
             let w = f.witness();
             let bar_left = w.inner_rect.right() + style.bar_inner_margin;
             let visible = position == 2;
@@ -747,17 +846,32 @@ fn finger_1418_details_vertical_bar_exclusion_follows_painted_lane() {
                 .read_response(App::grid_scroll_transport_id(&f.ctx).with(1_usize))
                 .expect("egui always registers the shifted vertical hit lane")
                 .interact_rect;
-            let row = f.row_point(8);
             // The shifted hit rectangle is wider than the painted sliver. In
             // the hidden case it must not steal the finger from the list.
             let p = if visible {
-                let p = egui::pos2(track.left() + 0.2, row.y);
-                assert!(p.x < bar_left - style.bar_inner_margin);
+                let painted_width = w.surface_rect.right() - bar_left;
+                assert!((0.0..=2.0).contains(&painted_width) && painted_width > 0.0);
+                assert!(x < max);
+                let gutter_left = bar_left - style.bar_inner_margin;
+                assert!(track.left() < gutter_left);
+                let p = egui::pos2((track.left() + gutter_left) * 0.5, row.y);
+                assert!(p.x < gutter_left);
+                assert!(p.x < bar_left);
                 p
+            } else if position == 3 {
+                let gutter_left = bar_left - style.bar_inner_margin;
+                // Probe inside the old gutter as well as the shifted hit lane.
+                let hit_left = gutter_left.max(track.left());
+                let hit_right = track.right().min(w.surface_rect.right());
+                assert!(hit_left < hit_right);
+                egui::pos2((hit_left + hit_right) * 0.5, row.y)
             } else {
-                egui::pos2(w.surface_rect.right() - 1.0, row.y)
+                egui::pos2(
+                    track.right().min(w.surface_rect.right()) - step * 0.5,
+                    row.y,
+                )
             };
-            assert!(track.contains(p));
+            assert!(track.contains(p) && w.surface_rect.contains(p));
             assert!(!f.start(p).drag);
             assert_eq!(f.witness().touch_owns_native_y, !visible);
             if visible {
@@ -853,7 +967,9 @@ fn finger_1418_details_widget_handoff_commits_glide_target() {
         let mut f = Fixture::new(GridViewMode::Details);
         // Use an overflowing list for the horizontal bar, and a fully visible
         // vertical bar for its own case.
-        if widget == 2 {
+        if widget == 1 {
+            f.fitting_details();
+        } else if widget == 2 {
             f.wide_details();
         }
         f.glide_from_small_drag();
