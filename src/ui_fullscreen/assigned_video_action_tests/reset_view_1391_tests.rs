@@ -102,20 +102,6 @@ fn reset_view_1391_egui_video_keys_assignments_repeat_and_music_gate() {
         assert_eq!(actual.projection, pano.projection);
     }
     *app.panorama_state_mut().unwrap() = pano.clone();
-    app.fs_context_menu_idx = Some(1);
-    crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
-        assert!(matches!(
-            app.run_assigned_action(
-                ctx,
-                press(KeyAction::FsResetView, false),
-                RingScriptPhase::DrawOwned
-            ),
-            AssignedOutcome::Rejected(_)
-        ));
-    })
-    .drop_without_applying_deltas();
-    assert_eq!(app.panorama_state().unwrap().yaw, pano.yaw);
-    app.fs_context_menu_idx = None;
     // Exercise the music admission before the visual state could be changed.
     app.video_audio_mode = Some(1);
     assert!(!app.assigned_egui_video_owner_allowed(&ctx, 1, KeyAction::FsResetView, false));
@@ -124,41 +110,47 @@ fn reset_view_1391_egui_video_keys_assignments_repeat_and_music_gate() {
 }
 
 #[test]
-fn reset_view_1391_egui_video_menus_keep_key_unconsumed_and_reject_assignment() {
+fn reset_view_1391_egui_video_text_ime_and_modal_reject() {
+    use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
     let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
     let ctx = egui::Context::default();
     let mut app = public_fixture(&ctx, KeyAction::FsResetView, 0);
-    for menu in 0..6 {
-        app.fs_zoom = 2.;
+    app.fs_zoom = 2.;
+    app.fs_pan = egui::vec2(30., 20.);
+    let before = (app.fs_zoom, app.fs_pan);
+    for phase in [
+        Some(TextInputPhase::Focused),
+        Some(TextInputPhase::ImeComposing),
+        None,
+    ] {
         let mut release = key_event(false);
         if let egui::Event::Key { pressed, .. } = &mut release {
             *pressed = false;
         }
         crate::test_ui::run_1212_pass(&ctx, public_raw(vec![key_event(false), release]), |ctx| {
-            match menu {
-                0 => app.fs_context_menu_idx = Some(1),
-                1 => app.fit_popup_open = true,
-                2 => app.spread_popup_open = true,
-                3 => app.panorama_projection_popup_open = true,
-                4 => egui::Popup::open_id(ctx, fs_rotation_popup_id()),
-                _ => egui::Popup::open_id(
-                    ctx,
-                    egui::Id::unique(FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID).with("popup"),
-                ),
-            }
-            app.handle_fs_key_input(ctx, 1, false);
-            assert!(
-                ctx.input(|input| input.events.iter().any(|event| matches!(
-                    event,
-                    egui::Event::Key {
-                        key: egui::Key::F16,
-                        pressed: true,
-                        ..
-                    }
-                ))),
-                "menu {menu}"
+            app.show_preferences = phase.is_none();
+            crate::keyboard_input::cache_keyboard_owner(
+                ctx,
+                match phase {
+                    Some(phase) => KeyboardOwner::TextInput {
+                        viewport: ctx.viewport_id(),
+                        widget_id: egui::Id::unique("reset-view-text"),
+                        phase,
+                    },
+                    None => KeyboardOwner::Modal,
+                },
             );
-            assert_eq!(app.fs_zoom, 2.);
+            app.handle_fs_key_input(ctx, 1, false);
+            assert!(ctx.input(|input| input.events.iter().any(|event| matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::F16,
+                    pressed: true,
+                    ..
+                }
+            ))));
+            assert_eq!((app.fs_zoom, app.fs_pan), before);
             assert!(matches!(
                 app.run_assigned_action(
                     ctx,
@@ -167,15 +159,82 @@ fn reset_view_1391_egui_video_menus_keep_key_unconsumed_and_reject_assignment() 
                 ),
                 AssignedOutcome::Rejected(_)
             ));
-            assert_eq!(app.fs_zoom, 2.);
-            app.fs_context_menu_idx = None;
-            app.fit_popup_open = false;
-            app.spread_popup_open = false;
-            app.panorama_projection_popup_open = false;
-            egui::Popup::close_all(ctx);
+            assert_eq!((app.fs_zoom, app.fs_pan), before);
+            app.show_preferences = false;
         })
         .drop_without_applying_deltas();
         crate::key_input::clear_test_frame();
+    }
+}
+
+#[test]
+fn reset_view_1391_egui_video_menu_admission_matches_panorama() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let ctx = egui::Context::default();
+    let mut app = public_fixture(&ctx, KeyAction::FsResetView, 0);
+    for context_menu in [false, true] {
+        let mut admissions = Vec::new();
+        for action in [KeyAction::FsPanorama, KeyAction::FsResetView] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsCommon]\n{} = F16\n",
+                action.ini_name(),
+            ));
+            let mut release = key_event(false);
+            if let egui::Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            app.fs_zoom = 2.;
+            app.fs_pan = egui::vec2(30., 20.);
+            crate::test_ui::run_1212_pass(
+                &ctx,
+                public_raw(vec![key_event(false), release]),
+                |ctx| {
+                    app.fs_context_menu_idx = context_menu.then_some(1);
+                    app.fit_popup_open = !context_menu;
+                    app.handle_fs_key_input(ctx, 1, false);
+                    let key_accepted = !ctx.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::F16,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    if action == KeyAction::FsResetView {
+                        assert_eq!(app.fs_zoom, if key_accepted { 1. } else { 2. });
+                    }
+                    app.fs_zoom = 2.;
+                    app.fs_pan = egui::vec2(30., 20.);
+                    assert_eq!(app.fs_context_menu_idx, context_menu.then_some(1));
+                    assert_eq!(app.fit_popup_open, !context_menu);
+                    let assigned_accepted = matches!(
+                        app.run_assigned_action(
+                            ctx,
+                            press(action, false),
+                            RingScriptPhase::DrawOwned
+                        ),
+                        AssignedOutcome::Fullscreen { .. }
+                    );
+                    if action == KeyAction::FsResetView {
+                        assert_eq!(app.fs_zoom, if assigned_accepted { 1. } else { 2. });
+                    }
+                    admissions.push((key_accepted, assigned_accepted));
+                    app.fs_context_menu_idx = None;
+                    app.fit_popup_open = false;
+                    app.set_fs_exclusive_view(FsExclusiveView::None, "reset_test");
+                    app.video_zoom_state = None;
+                },
+            )
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
+        assert_eq!(admissions[0], admissions[1], "context_menu={context_menu}");
+        assert_eq!(admissions[1], (true, !context_menu));
     }
 }
 
@@ -288,5 +347,103 @@ fn reset_view_1391_egui_video_drag_rejects_key_and_assignment_until_release() {
             frame(&mut app, key_pair(), Some(true), None);
         }
         assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+    }
+}
+
+#[test]
+fn reset_view_1391_egui_existing_frame_step_wins_shared_key() {
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = public_fixture(&ctx, KeyAction::FsResetView, 0);
+    app.keymap = crate::keymap::Keymap::from_ini_str(
+        "[FsCommon]\nFsResetView = F16\n[FsVideo]\nVideoFrameStepBack = F16\n",
+    );
+    app.fs_zoom = 2.;
+    app.fs_pan = egui::vec2(20., 30.);
+    let before = (app.fs_zoom, app.fs_pan);
+    let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+        public_frame(&mut app, &ctx, vec![key_event(false)]);
+    });
+    assert_eq!(moves, vec![(-1, 1)]);
+    assert_eq!((app.fs_zoom, app.fs_pan), before);
+}
+
+#[test]
+fn reset_view_1391_egui_video_middle_short_click_resets_after_release() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let ctx = egui::Context::default();
+    let mut app = public_fixture(&ctx, KeyAction::FsResetView, 0);
+    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+    app.native_video_in_window_active = false;
+    let target = app.fullscreen_viewport_id();
+    assert_eq!(app.fs_page_scroll_destination_viewport(), target);
+    let frame = |app: &mut App, events| {
+        let mut raw = public_raw(events);
+        raw.viewport_id = target;
+        raw.viewports.insert(
+            target,
+            egui::ViewportInfo {
+                parent: Some(egui::ViewportId::ROOT),
+                focused: Some(true),
+                inner_rect: raw.screen_rect,
+                ..Default::default()
+            },
+        );
+        crate::test_ui::run_1212_ui(&ctx, raw, |ui| {
+            let ctx = ui.ctx().clone();
+            let mut action = app.handle_fs_key_input(&ctx, 1, false);
+            let mut frame = FsScriptFrame::default();
+            app.collect_fs_script_slot(&mut frame, action.script_slot.take(), FsScriptEntry::Key);
+            let (pointer, _) = wheel_frame_tests::actual_merge(app, ui, false);
+            app.collect_fs_script_slot(&mut frame, pointer.script_slot, FsScriptEntry::Pointer);
+            let destination = app.page_turn_destination();
+            app.finish_fs_script_frame(
+                &ctx,
+                destination,
+                &mut frame,
+                &mut action,
+                &mut None,
+                false,
+                false,
+            );
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    };
+    let pos = egui::pos2(300., 200.);
+    for split in [false, true] {
+        app.fs_zoom = 2.;
+        app.fs_pan = egui::vec2(30., 20.);
+        let down = public_pointer(egui::PointerButton::Middle, true, pos);
+        let up = public_pointer(egui::PointerButton::Middle, false, pos);
+        if split {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), down]);
+            assert!(app.fs_middle_zoom_drag.is_some());
+            assert_eq!((app.fs_zoom, app.fs_pan), (2., egui::vec2(30., 20.)));
+            frame(&mut app, vec![up]);
+        } else {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), down, up]);
+        }
+        assert!(app.fs_middle_zoom_drag.is_none());
+        assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+    }
+}
+
+#[test]
+fn reset_view_1391_egui_video_ring_and_gesture_release_reset() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let ctx = egui::Context::default();
+    let mut app = public_fixture(&ctx, KeyAction::FsResetView, 0);
+    for route in [6, 7] {
+        app.fs_zoom = 2.;
+        app.fs_pan = egui::vec2(30., 20.);
+        public_entry(&mut app, &ctx, route);
+        assert_eq!(
+            (app.fs_zoom, app.fs_pan),
+            (1., egui::Vec2::ZERO),
+            "route {route}"
+        );
     }
 }

@@ -9720,6 +9720,7 @@ impl App {
             | KeyAction::FsListOrderNext
             | KeyAction::FsSiblingPrev
             | KeyAction::FsSiblingNext => true,
+            KeyAction::FsResetView => !row.shortcut_labels.is_empty(),
             action if action.is_location_navigation_action() => !row.shortcut_labels.is_empty(),
             KeyAction::VideoCompareToggle
             | KeyAction::VideoCompareCycle
@@ -20322,6 +20323,31 @@ mod configurable_video_seek_dispatch_tests {
             assert!(App::native_video_help_includes_row(
                 rows.iter().find(|row| row.spec.action == action).unwrap()
             ));
+        }
+    }
+
+    #[test]
+    fn reset_view_1391_native_help_includes_only_bound_reset() {
+        let (mut app, _) = setup_seek_app();
+        for binding in [false, true] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(if binding {
+                "[FsCommon]\nFsResetView = F16\n"
+            } else {
+                "[FsCommon]\n"
+            });
+            let help = app.build_native_overlay_shortcut_help();
+            let rows: Vec<_> = help
+                .sections
+                .iter()
+                .flat_map(|section| &section.rows)
+                .filter(|row| row.description == KeyAction::FsResetView.description())
+                .collect();
+            if binding {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].keys, "F16");
+            } else {
+                assert!(rows.is_empty());
+            }
         }
     }
 

@@ -111,8 +111,19 @@ fn reset_view_1391_native_key_assignment_zoom_panorama_and_hidden_cursor() {
     *app.panorama_state_mut().unwrap() = pano.clone();
     app.fs_context_menu_idx = Some(0);
     app.dispatch_native_video_key_event(&ctx, 0, native_key(false));
-    assert_eq!(app.panorama_state().unwrap().yaw, pano.yaw);
+    assert_eq!(app.panorama_state().unwrap().yaw, after.yaw);
+    *app.panorama_state_mut().unwrap() = pano.clone();
+    assert!(matches!(
+        app.run_assigned_native_video_action(
+            &ctx,
+            press(KeyAction::FsResetView, false),
+            RingScriptPhase::BeforeRender,
+        ),
+        AssignedOutcome::Executed { .. }
+    ));
+    assert_eq!(app.panorama_state().unwrap().yaw, after.yaw);
     app.fs_context_menu_idx = None;
+    *app.panorama_state_mut().unwrap() = pano.clone();
     app.video_audio_mode = Some(0);
     app.run_assigned_native_video_action(
         &ctx,
@@ -120,6 +131,50 @@ fn reset_view_1391_native_key_assignment_zoom_panorama_and_hidden_cursor() {
         RingScriptPhase::BeforeRender,
     );
     assert_eq!(app.panorama_state().unwrap().yaw, pano.yaw);
+}
+
+#[test]
+fn reset_view_1391_native_text_and_modal_owners_reject() {
+    use crate::video::native_presenter::NativeOverlayInputRouting;
+    use crate::video::native_window::NativeVideoWindowEvent;
+
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(KeyAction::FsResetView);
+    let source = VideoZoomSourceGeometry::new(
+        1920,
+        1080,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+    );
+    let mut zoom = VideoZoomState::new();
+    assert!(zoom.apply_wheel(480., [160., 100.], [640., 480.], source));
+    app.video_zoom_state = Some(zoom);
+    if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+        player.install_native_ui_probe_for_test();
+    }
+    for (text, modal) in [(true, false), (false, true)] {
+        let routing = NativeOverlayInputRouting {
+            text_input_active: text,
+            modal_dialog_active: modal,
+            ..Default::default()
+        };
+        // The native presenter rejects these events before the App key dispatcher.
+        assert!(!routing.should_forward_to_ui(&NativeVideoWindowEvent::KeyDown(native_key(false))));
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+            player.set_native_overlay_input_routing_for_test(routing);
+        }
+        assert!(matches!(
+            app.run_assigned_native_video_action(
+                &ctx,
+                press(KeyAction::FsResetView, false),
+                RingScriptPhase::BeforeRender,
+            ),
+            AssignedOutcome::Rejected("native input owner")
+        ));
+        assert_eq!(app.video_zoom_state, Some(zoom));
+    }
 }
 
 #[test]
@@ -220,4 +275,60 @@ fn reset_view_1391_native_drag_continues_from_reset_pose() {
     assert!(
         matches!(app.native_video_pointer_down, Some(NativeVideoPointerDown::PanoramaDrag { last_position_points, .. }) if last_position_points == next)
     );
+}
+
+#[test]
+fn reset_view_1391_native_existing_frame_step_wins_shared_key() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let ctx = egui::Context::default();
+    let mut app = public_ready(KeyAction::FsResetView, false);
+    app.keymap = crate::keymap::Keymap::from_ini_str(
+        "[FsCommon]\nFsResetView = F16\n[FsVideo]\nVideoFrameStepBack = F16\n",
+    );
+    let source = VideoZoomSourceGeometry::new(
+        1920,
+        1080,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+    );
+    let mut zoom = VideoZoomState::new();
+    assert!(zoom.apply_wheel(480., [160., 100.], [640., 480.], source));
+    app.video_zoom_state = Some(zoom);
+    let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, 0, native_key(false)),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoFrameStepBack)
+        );
+    });
+    assert_eq!(moves, vec![(-1, 1)]);
+    assert_eq!(app.video_zoom_state, Some(zoom));
+}
+
+#[test]
+fn reset_view_1391_native_middle_ring_and_gesture_release_reset() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let ctx = egui::Context::default();
+    crate::key_input::install_operation_input_plugin(&ctx);
+    let mut app = public_ready(KeyAction::FsResetView, false);
+    let source = VideoZoomSourceGeometry::new(
+        1920,
+        1080,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+    );
+    let mut zoom = VideoZoomState::new();
+    assert!(zoom.apply_wheel(480., [160., 100.], [640., 480.], source));
+    for route in [5, 6, 7] {
+        app.video_zoom_state = Some(zoom);
+        assert!(public_pass(&mut app, &ctx, route, false).is_empty());
+        assert_eq!(
+            app.video_zoom_state,
+            Some(VideoZoomState::default()),
+            "route {route}"
+        );
+    }
 }
