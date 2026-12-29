@@ -3,8 +3,10 @@
 //! The App connects these entry points in B3.
 #![allow(dead_code)]
 
+mod auto_tags;
 pub(crate) mod db;
 pub(crate) mod decision;
+mod gpu;
 pub(crate) mod inventory;
 mod list;
 pub(crate) mod observations;

@@ -9,16 +9,11 @@ pub(crate) const CONDITION_INTERVAL: Duration = Duration::from_secs(60);
 #[repr(i64)]
 pub(crate) enum Kind {
     Thumbnail = 1,
-    #[cfg(test)]
-    Second = 2,
+    AutoTag = 2,
 }
 
 impl Kind {
-    pub(crate) const PRIORITY: &'static [Self] = &[
-        Self::Thumbnail,
-        #[cfg(test)]
-        Self::Second,
-    ];
+    pub(crate) const PRIORITY: &'static [Self] = &[Self::Thumbnail, Self::AutoTag];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,13 +56,27 @@ pub(crate) struct KindState {
 
 /// Scheduling inputs. B2 supplies these from actual settings and App state;
 /// the default value is a disabled core, not the product's settings defaults.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
     pub(crate) enabled: bool,
     pub(crate) in_tray: bool,
     pub(crate) allow_in_tray: bool,
     pub(crate) allow_battery: bool,
+    pub(crate) wait_for_gpu: bool,
     pub(crate) app_reasons: std::collections::BTreeSet<AppReason>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            in_tray: false,
+            allow_in_tray: false,
+            allow_battery: false,
+            wait_for_gpu: true,
+            app_reasons: std::collections::BTreeSet::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +114,10 @@ pub(crate) enum WaitReason {
     LowSpace(PathBuf),
     MissingDrive(PathBuf),
     SourceDriveMissing { kind: Kind, drive: PathBuf },
+    GpuMeasuring,
+    GpuBusy,
+    GpuMemory,
+    GpuUnavailable,
     NoRemaining,
     Failed { kind: Kind, failure: Failure },
 }
@@ -203,6 +216,31 @@ pub(crate) fn decide(
         missing.expect("remaining work is blocked by a missing drive"),
         next_check,
     )
+}
+
+/// GPU gating is applied only after the ordinary decision admitted AI.
+/// A GPU wait never blocks an available thumbnail kind.
+pub(super) fn apply_gpu(
+    decision: Decision,
+    kinds: &[KindState],
+    gpu: Option<(WaitReason, Instant)>,
+) -> Decision {
+    if decision == Decision::Run(Kind::AutoTag)
+        && let Some((reason, until)) = gpu
+    {
+        if kinds.iter().any(|kind| {
+            kind.kind == Kind::Thumbnail && kind.has_target && kind.remaining == Remaining::Yes
+        }) {
+            Decision::Run(Kind::Thumbnail)
+        } else {
+            Decision::Wait {
+                reason,
+                until: Some(until),
+            }
+        }
+    } else {
+        decision
+    }
 }
 
 #[cfg(test)]

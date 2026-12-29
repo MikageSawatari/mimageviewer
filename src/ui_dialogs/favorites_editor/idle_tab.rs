@@ -116,11 +116,10 @@ pub(super) fn status_text(status: &Status) -> String {
         Status::NotStarted => "まだ開始していません".into(),
         Status::Ready => "準備しています".into(),
         Status::Running(Kind::Thumbnail) => "サムネイルを用意しています".into(),
-        Status::Stopping(Kind::Thumbnail) => "現在の画像が終わるまで待っています".into(),
-        #[cfg(test)]
-        Status::Running(Kind::Second) | Status::Stopping(Kind::Second) => {
-            unreachable!("test-only kind")
+        Status::Stopping(Kind::Thumbnail | Kind::AutoTag) => {
+            "現在の画像が終わるまで待っています".into()
         }
+        Status::Running(Kind::AutoTag) => "AI タグを付けています".into(),
         Status::Stopped => "終了しました".into(),
         Status::Waiting {
             reason,
@@ -146,19 +145,16 @@ pub(super) fn status_text(status: &Status) -> String {
             }
             WaitReason::MissingDrive(drive)
             | WaitReason::SourceDriveMissing {
-                kind: Kind::Thumbnail,
+                kind: Kind::Thumbnail | Kind::AutoTag,
                 drive,
             } => format!("ドライブが見つかるまで待っています ({})", drive.display()),
-            #[cfg(test)]
-            WaitReason::SourceDriveMissing {
-                kind: Kind::Second, ..
-            }
-            | WaitReason::Failed {
-                kind: Kind::Second, ..
-            } => unreachable!("test-only kind"),
+            WaitReason::GpuMeasuring => "GPU の状態を確認しています".into(),
+            WaitReason::GpuBusy => "ほかのアプリの GPU 使用が終わるまで待っています".into(),
+            WaitReason::GpuMemory => "GPU メモリが空くまで待っています".into(),
+            WaitReason::GpuUnavailable => "GPU の状態を確認できません".into(),
             WaitReason::NoRemaining => "用意する画像はありません".into(),
             WaitReason::Failed {
-                kind: Kind::Thumbnail,
+                kind: Kind::Thumbnail | Kind::AutoTag,
                 failure: _failure,
             } => "続けられないので止めました。次に起動したときにやり直します".into(),
         },

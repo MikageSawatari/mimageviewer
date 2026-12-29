@@ -108,6 +108,7 @@ impl App {
             in_tray: !self.window_visible,
             allow_in_tray: self.settings.idle_prepare_while_minimized,
             allow_battery: self.settings.idle_prepare_on_battery,
+            wait_for_gpu: true,
             app_reasons: self.idle_prepare.owner.policy().app_reasons,
         }
     }
@@ -175,6 +176,7 @@ impl App {
             Box::new(SystemConditions::new(self.activity_gate.clone())),
             manager.io_sem(),
             self.raw_develop_executor.clone(),
+            self.ai_runtime_init.clone(),
         );
         work.set_stopping(self.idle_prepare.owner.stopping_flag());
         self.idle_prepare.progress = Some(work.progress());

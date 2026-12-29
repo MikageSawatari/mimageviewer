@@ -2,7 +2,8 @@
 
 use super::db::{IdlePrepareDb, ItemStamp, SkipReason};
 use super::decision::{
-    Decision, Failure, Kind, KindState, Observation, Policy, Remaining, WaitReason, decide,
+    Decision, Failure, Kind, KindState, Observation, Policy, Remaining, WaitReason, apply_gpu,
+    decide,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -66,6 +67,12 @@ pub(crate) trait Work: Send + 'static {
     fn release_resources(&mut self) -> Result<(), Failure> {
         Ok(())
     }
+
+    fn gpu_condition(&mut self, _now: Instant, _running: bool) -> Option<(WaitReason, Instant)> {
+        None
+    }
+
+    fn interrupt_gpu(&mut self) {}
 
     fn load_bookkeeping(&mut self, _db: &IdlePrepareDb) -> Result<(), Failure> {
         Ok(())
@@ -181,6 +188,24 @@ struct State {
 }
 
 impl State {
+    fn decision(&self, now: Instant, observed: &Observation, preferred: Option<Kind>) -> Decision {
+        let mut policy = self.policy.clone();
+        policy.app_reasons.extend(self.activities.values().copied());
+        if self.playback.iter().any(PlaybackSource::is_active) {
+            policy
+                .app_reasons
+                .insert(super::decision::AppReason::Playback);
+        }
+        decide(
+            now,
+            &policy,
+            &self.kinds,
+            !self.holds.is_empty(),
+            observed,
+            preferred,
+        )
+    }
+
     fn needs_conditions(&self) -> bool {
         self.policy.enabled
             && self.kinds.iter().any(|kind| {
@@ -659,6 +684,8 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
     let mut created = 0;
     let mut retained = None;
     let mut last_reason = None;
+    let mut gpu_active = false;
+    let mut gpu_wait: Option<(WaitReason, Instant)> = None;
     loop {
         let (policy, revision) = {
             let state = shared.state.lock().unwrap();
@@ -677,23 +704,71 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         if state.revision != revision {
             continue;
         }
-        let mut policy = policy;
-        policy
-            .app_reasons
-            .extend(state.activities.values().copied());
-        if state.playback.iter().any(PlaybackSource::is_active) {
-            policy
-                .app_reasons
-                .insert(super::decision::AppReason::Playback);
+        let preferred = current.filter(|_| created < 512);
+        let mut decision = state.decision(now, &observed, preferred);
+        let ai_selected =
+            |decision: &Decision| *decision == Decision::Run(Kind::AutoTag) && policy.wait_for_gpu;
+        // A database-only search does not need GPU permission. A retained
+        // model still needs monitoring, even when the next unit is a search.
+        let needs_gpu = |decision: &Decision, pending: PlanChange| {
+            ai_selected(decision)
+                && (retained == Some(Kind::AutoTag)
+                    || (pending == PlanChange::None
+                        && candidate
+                            .as_ref()
+                            .is_some_and(|(kind, _)| *kind == Kind::AutoTag)))
+        };
+        let check_gpu = needs_gpu(&decision, state.pending);
+        let interrupt_gpu = gpu_active
+            && (!ai_selected(&decision) || (!check_gpu && state.pending != PlanChange::None));
+        let mut now = now;
+        if check_gpu || interrupt_gpu {
+            drop(state);
+            if check_gpu {
+                gpu_wait = work.gpu_condition(now, retained == Some(Kind::AutoTag));
+                gpu_active = true;
+            } else {
+                work.interrupt_gpu();
+                gpu_active = false;
+                gpu_wait = None;
+            }
+            now = shared.clock.now();
+            state = shared.state.lock().unwrap();
+            if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
+                break;
+            }
+            if state.revision != revision {
+                continue;
+            }
+            // Holds and inventory notices can arrive during the PDH sample.
+            // Re-evaluate against the current admission state before permitting work.
+            let fresh = state.decision(now, &observed, preferred);
+            let fresh_check = needs_gpu(&fresh, state.pending);
+            if fresh_check && !check_gpu {
+                // A new AI candidate appeared while interrupting a previous sample.
+                continue;
+            }
+            if check_gpu && !fresh_check {
+                drop(state);
+                work.interrupt_gpu();
+                gpu_active = false;
+                gpu_wait = None;
+                continue;
+            }
+            decision = fresh;
         }
-        let decision = decide(
-            now,
-            &policy,
-            &state.kinds,
-            !state.holds.is_empty(),
-            &observed,
-            current.filter(|_| created < 512),
-        );
+        // A model may have been released because of GPU load immediately
+        // before a search. Observe that wait's deadline without sampling during
+        // the search; new pending work supersedes it.
+        let gpu = if check_gpu {
+            gpu_wait.clone()
+        } else if state.pending == PlanChange::None {
+            gpu_wait.as_ref().filter(|(_, until)| now < *until).cloned()
+        } else {
+            None
+        };
+        decision = apply_gpu(decision, &state.kinds, gpu);
+        let interrupt_for_thumbnail = gpu_active && decision == Decision::Run(Kind::Thumbnail);
         // A committed settings change invalidates persisted counts even while
         // the feature is disabled or waiting for conditions. Explicit Retry
         // also edits only idle_prepare.db. Neither operation inspects images.
@@ -735,10 +810,16 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                     let duration = shared.clock.wait_duration(now, deadline);
                     let (mut state, timeout) =
                         shared.changed.wait_timeout(state, duration).unwrap();
-                    // Only a due source-drive deadline makes its review cursor
-                    // eligible again. Other conditions are freshly observed.
+                    // Source drives also become eligible after an AI-only
+                    // 60-second GPU wait. A 5-second warm-up is not a drive poll.
                     if timeout.timed_out()
-                        && matches!(reason, WaitReason::SourceDriveMissing { .. })
+                        && matches!(
+                            reason,
+                            WaitReason::SourceDriveMissing { .. }
+                                | WaitReason::GpuBusy
+                                | WaitReason::GpuMemory
+                                | WaitReason::GpuUnavailable
+                        )
                     {
                         for kind in &mut state.kinds {
                             if matches!(kind.remaining, Remaining::MissingDrive(_)) {
@@ -778,6 +859,11 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         let creating = matches!(step, Step::Create(_));
         state.status = Status::Running(kind);
         drop(state);
+        if interrupt_for_thumbnail {
+            work.interrupt_gpu();
+            gpu_active = false;
+            gpu_wait = None;
+        }
         if resumed {
             crate::logger::log("idle_prepare: resumed");
         }

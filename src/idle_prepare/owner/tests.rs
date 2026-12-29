@@ -746,10 +746,21 @@ struct MultiWork {
     events: Sender<MultiEvent>,
     retained: bool,
     bookkeeping_failure: Option<(bool, Failure)>,
+    gpu: Option<super::super::gpu::GpuGate>,
 }
 
 impl Work for MultiWork {
     type Candidate = ();
+    fn gpu_condition(&mut self, now: Instant, running: bool) -> Option<(WaitReason, Instant)> {
+        self.gpu
+            .as_mut()
+            .and_then(|gpu| gpu.check(now, running, false))
+    }
+    fn interrupt_gpu(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.interrupt();
+        }
+    }
     fn observe(&mut self, _: &Policy, now: Instant) -> Observation {
         Observation {
             idle_until: now,
@@ -785,7 +796,7 @@ impl Work for MultiWork {
         _: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         let (tx, rx) = channel();
-        self.retained = kind == Kind::Second;
+        self.retained = kind == Kind::AutoTag;
         self.events.send(MultiEvent::Create(kind, tx)).unwrap();
         rx.recv_timeout(LIMIT).unwrap()
     }
@@ -809,6 +820,7 @@ impl Drop for MultiWork {
 
 struct MultiHarness {
     owner: IdlePrepareOwner,
+    clock: Arc<FakeClock>,
     events: Receiver<MultiEvent>,
     deadlines: Receiver<Instant>,
     _dir: tempfile::TempDir,
@@ -823,6 +835,21 @@ impl MultiHarness {
         automatic_deadlines: bool,
         bookkeeping_failure: Option<(bool, Failure)>,
     ) -> Self {
+        Self::with_options(
+            policy(),
+            targets,
+            automatic_deadlines,
+            bookkeeping_failure,
+            None,
+        )
+    }
+    fn with_options(
+        initial_policy: Policy,
+        targets: &[Kind],
+        automatic_deadlines: bool,
+        bookkeeping_failure: Option<(bool, Failure)>,
+        gpu: Option<super::super::gpu::GpuGate>,
+    ) -> Self {
         let now = Instant::now();
         let (deadline_tx, deadlines) = channel();
         let clock = Arc::new(FakeClock {
@@ -830,7 +857,7 @@ impl MultiHarness {
             automatic_deadlines,
             deadlines: deadline_tx,
         });
-        let owner = IdlePrepareOwner::with_clock(policy(), targets, clock);
+        let owner = IdlePrepareOwner::with_clock(initial_policy, targets, clock.clone());
         let dir = tempfile::tempdir().unwrap();
         let (tx, events) = channel();
         owner
@@ -839,12 +866,14 @@ impl MultiHarness {
                     events: tx,
                     retained: false,
                     bookkeeping_failure,
+                    gpu,
                 },
                 dir.path().to_path_buf(),
             )
             .unwrap();
         Self {
             owner,
+            clock,
             events,
             deadlines,
             _dir: dir,
@@ -891,16 +920,16 @@ impl MultiHarness {
 #[test]
 fn kind_priority_is_reselected_after_512_creates_without_releasing_between_items() {
     // Target input order does not determine scheduling priority.
-    let h = MultiHarness::new(&[Kind::Second, Kind::Thumbnail], false);
+    let h = MultiHarness::new(&[Kind::AutoTag, Kind::Thumbnail], false);
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
-    let first = h.create(Kind::Second);
+    let first = h.create(Kind::AutoTag);
     // Higher priority work becomes available while the lower kind is active.
     h.owner.inventory_waker()();
     first.send(Ok(CreateOutcome::Created)).unwrap();
     for _ in 1..512 {
-        h.create(Kind::Second)
+        h.create(Kind::AutoTag)
             .send(Ok(CreateOutcome::Created))
             .unwrap();
     }
@@ -908,7 +937,7 @@ fn kind_priority_is_reselected_after_512_creates_without_releasing_between_items
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
-    h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
     h.wait(|r| *r == WaitReason::NoRemaining);
     h.finish();
 }
@@ -926,10 +955,10 @@ fn kind_work_failure_is_local_but_shared_database_failure_stops_both() {
             .send(Err(failure.clone()))
             .unwrap();
         if !shared {
-            h.create(Kind::Second)
+            h.create(Kind::AutoTag)
                 .send(Ok(CreateOutcome::Created))
                 .unwrap();
-            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
             h.release().send(Ok(())).unwrap();
         }
         h.wait(|r| {
@@ -954,7 +983,7 @@ fn kind_work_failure_is_local_but_shared_database_failure_stops_both() {
         drop(state);
         if !shared {
             h.owner.inventory_waker()();
-            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
             h.wait(|r| {
                 matches!(
                     r,
@@ -965,7 +994,7 @@ fn kind_work_failure_is_local_but_shared_database_failure_stops_both() {
                 )
             });
             h.owner.invalidate_plan();
-            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
             h.wait(|r| {
                 matches!(
                     r,
@@ -986,10 +1015,10 @@ fn missing_source_drive_is_local_and_deadline_reenables_all_missing_kinds() {
     h.search(Kind::Thumbnail)
         .send(Ok(Search::MissingDrive("Q:/".into())))
         .unwrap();
-    h.create(Kind::Second)
+    h.create(Kind::AutoTag)
         .send(Ok(CreateOutcome::Created))
         .unwrap();
-    h.search(Kind::Second)
+    h.search(Kind::AutoTag)
         .send(Ok(Search::MissingDrive("R:/".into())))
         .unwrap();
     h.release().send(Ok(())).unwrap();
@@ -997,7 +1026,7 @@ fn missing_source_drive_is_local_and_deadline_reenables_all_missing_kinds() {
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
-    h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
     h.wait(|r| *r == WaitReason::NoRemaining);
     h.finish();
 }
@@ -1005,8 +1034,8 @@ fn missing_source_drive_is_local_and_deadline_reenables_all_missing_kinds() {
 #[test]
 fn hold_waits_for_resource_release_and_notifies_once_even_on_failure_or_panic() {
     for mode in ["ok", "error", "panic"] {
-        let h = MultiHarness::new(&[Kind::Second], false);
-        let create = h.create(Kind::Second);
+        let h = MultiHarness::new(&[Kind::AutoTag], false);
+        let create = h.create(Kind::AutoTag);
         let hold = h.owner.hold();
         let (tx, rx) = channel();
         hold.notify_when_quiet(move || tx.send(()).unwrap());
@@ -1031,7 +1060,7 @@ fn hold_waits_for_resource_release_and_notifies_once_even_on_failure_or_panic() 
                 matches!(
                     r,
                     WaitReason::Failed {
-                        kind: Kind::Second,
+                        kind: Kind::AutoTag,
                         ..
                     }
                 )
@@ -1040,7 +1069,7 @@ fn hold_waits_for_resource_release_and_notifies_once_even_on_failure_or_panic() 
         } else {
             h.wait(|r| *r == WaitReason::Held);
             drop(hold);
-            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
             h.wait(|r| *r == WaitReason::NoRemaining);
         }
         h.finish();
@@ -1050,21 +1079,21 @@ fn hold_waits_for_resource_release_and_notifies_once_even_on_failure_or_panic() 
 #[test]
 fn retained_resources_are_released_before_waiting_or_bookkeeping() {
     for mode in ["condition", "exhausted", "settings"] {
-        let h = MultiHarness::new(&[Kind::Second], false);
-        let create = h.create(Kind::Second);
+        let h = MultiHarness::new(&[Kind::AutoTag], false);
+        let create = h.create(Kind::AutoTag);
         if mode != "exhausted" {
             let mut blocked = policy();
             blocked.app_reasons.insert(AppReason::Playback);
             if mode == "settings" {
                 h.owner
-                    .update_settings(blocked, &[Kind::Second], true, || {});
+                    .update_settings(blocked, &[Kind::AutoTag], true, || {});
             } else {
-                h.owner.set_policy(blocked, &[Kind::Second]);
+                h.owner.set_policy(blocked, &[Kind::AutoTag]);
             }
         }
         create.send(Ok(CreateOutcome::Created)).unwrap();
         if mode == "exhausted" {
-            h.search(Kind::Second).send(Ok(Search::Exhausted)).unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
         }
         h.release().send(Ok(())).unwrap();
         if mode == "exhausted" {
@@ -1078,10 +1107,10 @@ fn retained_resources_are_released_before_waiting_or_bookkeeping() {
 
 #[test]
 fn stop_does_not_wait_for_retained_resource_or_start_release_unit() {
-    let h = MultiHarness::new(&[Kind::Second], false);
-    let create = h.create(Kind::Second);
+    let h = MultiHarness::new(&[Kind::AutoTag], false);
+    let create = h.create(Kind::AutoTag);
     h.owner.stop();
-    assert_eq!(h.owner.status(), Status::Stopping(Kind::Second));
+    assert_eq!(h.owner.status(), Status::Stopping(Kind::AutoTag));
     create.send(Ok(CreateOutcome::Created)).unwrap();
     assert!(matches!(h.event(), MultiEvent::Exited));
     h.owner
@@ -1116,4 +1145,102 @@ fn all_kinds_stop_on_initial_or_reset_bookkeeping_failure() {
         drop(state);
         h.finish();
     }
+}
+
+#[test]
+fn gpu_checks_wait_for_other_conditions_and_new_thumbnail_preempts_gpu_wait() {
+    use super::super::gpu::{Counters, GpuGate, Sample};
+    use std::sync::atomic::AtomicUsize;
+    struct Busy(Arc<AtomicUsize>);
+    impl Counters for Busy {
+        fn sample(&mut self) -> Sample {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Sample::Valid {
+                utilization: 99.0,
+                free_bytes: u64::MAX,
+            }
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut blocked = policy();
+    blocked.app_reasons.insert(AppReason::Playback);
+    let h = MultiHarness::with_options(
+        blocked,
+        Kind::PRIORITY,
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Busy(reads.clone())))),
+    );
+    h.wait(|r| *r == WaitReason::App(AppReason::Playback));
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    h.owner.set_policy(policy(), Kind::PRIORITY);
+    let thumb = h.search(Kind::Thumbnail);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    thumb.send(Ok(Search::Exhausted)).unwrap();
+    // Count/search units run even while the GPU is busy. The first sample
+    // belongs to the actual candidate, never the traversal that found it.
+    h.search(Kind::AutoTag).send(Ok(Search::More)).unwrap();
+    let tag = h.search(Kind::AutoTag);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    tag.send(Ok(Search::Found(()))).unwrap();
+    h.wait(|r| *r == WaitReason::GpuBusy);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    h.owner.inventory_waker()();
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    // The inventory notification invalidates the previous candidate.
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|r| *r == WaitReason::GpuBusy);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    h.finish();
+}
+
+#[test]
+fn gpu_candidate_survives_warmup_and_running_model_releases_before_next_search() {
+    use super::super::gpu::{Counters, GpuGate, Sample};
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Samples(VecDeque<f64>, Arc<AtomicUsize>);
+    impl Counters for Samples {
+        fn sample(&mut self) -> Sample {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Sample::Valid {
+                utilization: self.0.pop_front().expect("unexpected GPU sample"),
+                free_bytes: u64::MAX,
+            }
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let h = MultiHarness::with_options(
+        policy(),
+        &[Kind::AutoTag],
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Samples(
+            VecDeque::from([1.0, 2.0, 30.0]),
+            reads.clone(),
+        )))),
+    );
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|r| *r == WaitReason::GpuMeasuring);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let deadline = h.deadlines.recv_timeout(LIMIT).unwrap();
+    *h.clock.now.lock().unwrap() = deadline;
+    h.owner.condition_waker()();
+    // The same candidate is admitted on the second valid sample without a search.
+    let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+        panic!("expected the retained candidate to start")
+    };
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    *h.clock.now.lock().unwrap() += Duration::from_secs(5);
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    // There is no candidate now, but the model remains owned and must be
+    // released before searching. Waiting after release needs no extra sample.
+    h.release().send(Ok(())).unwrap();
+    h.wait(|r| *r == WaitReason::GpuBusy);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert!(h.events.try_recv().is_err());
+    h.finish();
 }

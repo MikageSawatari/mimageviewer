@@ -1,19 +1,18 @@
 //! Thumbnail-specific settings, catalog checks and creation.
-use super::db::{IdlePrepareDb, ItemStamp};
+use super::db::IdlePrepareDb;
 use super::decision::{Failure, Kind};
 use super::list::Row;
 use super::owner::CreateOutcome;
-use super::review::{Backend, Candidate, Creation, Read, RequestRecheck, source_root_missing};
+use super::review::{Backend, Candidate, Creation, Read, RequestRecheck};
 use crate::catalog::CatalogWork;
 use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
 use crate::metadata_ownership::{contains, root_key};
-use crate::path_key::ExistingPathCasingCache;
 use crate::settings::{IdlePrepareRange, Settings};
 use crate::thumb_loader::{CacheThumbnailError, decode_cache_thumbnail, save_cache_thumbnail};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +26,9 @@ pub(crate) struct Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SettingsSnapshot {
     pub targets: Vec<Target>,
+    pub auto_tag_targets: Vec<Target>,
+    pub auto_tag_model: Option<(PathBuf, PathBuf)>,
+    pub raw_brightness: crate::raw::RawBrightness,
     pub thumb_px: u32,
     pub thumb_quality: u8,
     pub books_root: PathBuf,
@@ -60,6 +62,9 @@ impl SettingsSnapshot {
         targets.sort_by(|a, b| b.key.len().cmp(&a.key.len()).then(a.id.cmp(&b.id)));
         Self {
             targets,
+            auto_tag_targets: Vec::new(),
+            auto_tag_model: None,
+            raw_brightness: settings.raw_brightness,
             thumb_px: settings.thumb_px,
             thumb_quality: settings.thumb_quality,
             books_root: settings
@@ -224,30 +229,6 @@ impl Thumbnails {
         }
     }
 
-    pub(super) fn metadata_stamp(path: &Path) -> std::io::Result<(ItemStamp, i64)> {
-        let metadata = std::fs::metadata(path)?;
-        if !metadata.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "not an image file",
-            ));
-        }
-        let time = metadata.modified()?;
-        let body_mtime_ms = match time.duration_since(UNIX_EPOCH) {
-            Ok(d) => d.as_millis() as i64,
-            Err(e) => -(e.duration().as_millis() as i64),
-        };
-        let size = i64::try_from(metadata.len()).map_err(std::io::Error::other)?;
-        Ok((
-            ItemStamp {
-                item_key: root_key(path),
-                body_mtime_ms,
-                body_size: size,
-            },
-            crate::ui_helpers::mtime_secs(&metadata),
-        ))
-    }
-
     fn create_one(
         &mut self,
         candidate: &Candidate<crate::catalog::CatalogAdmission>,
@@ -271,56 +252,28 @@ impl Thumbnails {
         if self.stopping.load(Ordering::Acquire) || !work.is_admitted() {
             return Ok(Creation::Outcome(CreateOutcome::Cancelled));
         }
-        #[cfg(test)]
-        {
-            self.source_reads += 1;
-        }
-        let recorded = candidate.row.source_path();
-        let restored = ExistingPathCasingCache::default().restore(&recorded);
-        // A migrated row has only its comparison key. When that key cannot be
-        // resolved, its absence says nothing about the image's real spelling.
-        let spelling_known = restored.is_some()
-            || (candidate.row.real_folder.is_some() && candidate.row.real_name.is_some());
-        let path = restored.unwrap_or(recorded);
-        #[cfg(test)]
-        {
-            self.source_reads += 1;
-            if let Some(hook) = &mut self.metadata_hook {
-                hook(&path);
-            }
-        }
-        let metadata = Self::metadata_stamp(&path);
-        if self.stopping.load(Ordering::Acquire) || !work.is_admitted() {
-            return Ok(Creation::Outcome(CreateOutcome::Cancelled));
-        }
-        let (stamp, mtime) = match metadata {
-            Ok(stamp) => stamp,
-            Err(error) => {
-                if super::review::missing_path(&error) {
-                    if spelling_known {
-                        (self.request_recheck)(path.clone());
+        let prepared = super::review::prepare_source(
+            &candidate.row,
+            target,
+            &self.request_recheck,
+            || self.stopping.load(Ordering::Acquire) || !work.is_admitted(),
+            |path| {
+                #[cfg(test)]
+                {
+                    self.source_reads += 1;
+                    if let (Some(path), Some(hook)) = (path, &mut self.metadata_hook) {
+                        hook(path);
                     }
-                    if let Some(target) = target {
-                        #[cfg(test)]
-                        {
-                            self.source_reads += 1;
-                        }
-                        if source_root_missing(&target.root) {
-                            return Ok(Creation::MissingDrive(target.root.clone()));
-                        }
-                    }
-                } else {
-                    crate::logger::log(format!("idle_prepare: image metadata {path:?}: {error}"));
                 }
-                return Ok(Creation::Outcome(CreateOutcome::Cancelled));
-            }
+                #[cfg(not(test))]
+                let _ = path;
+            },
+        );
+        let (path, stamp, mtime) = match prepared {
+            Ok(source) => source,
+            Err(outcome) => return Ok(outcome),
         };
         let name = path.file_name().and_then(|name| name.to_str());
-        if candidate.row.body_stamp() != Some((stamp.body_mtime_ms, stamp.body_size))
-            || candidate.row.real_name.as_deref() != name
-        {
-            (self.request_recheck)(path.clone());
-        }
         let Some(folder) = path.parent() else {
             return Ok(Creation::Outcome(CreateOutcome::Cancelled));
         };
@@ -413,7 +366,7 @@ impl Thumbnails {
                 {
                     self.source_reads += 1;
                 }
-                match Self::metadata_stamp(&path) {
+                match super::review::metadata_stamp(&path) {
                     Ok((after, _)) if after == stamp => {
                         Ok(Creation::Outcome(CreateOutcome::Unreadable(stamp)))
                     }
@@ -452,7 +405,12 @@ impl Backend for Thumbnails {
     fn folder_failed(&self, folder: &Path) -> bool {
         self.catalog_failed(folder)
     }
-    fn open_folder(&mut self, row: &Row, unknown: bool) -> Result<Read<CountFolder>, Failure> {
+    fn open_folder(
+        &mut self,
+        row: &Row,
+        unknown: bool,
+        _: &SettingsSnapshot,
+    ) -> Result<Read<CountFolder>, Failure> {
         if self.catalog_failed(row.folder()) {
             return Ok(Read::Bad);
         }
@@ -489,7 +447,11 @@ impl Backend for Thumbnails {
             }
         })
     }
-    fn check_rows(&mut self, rows: &[Row]) -> Result<Read<Vec<bool>>, Failure> {
+    fn check_rows(
+        &mut self,
+        rows: &[Row],
+        _: &SettingsSnapshot,
+    ) -> Result<Read<Vec<bool>>, Failure> {
         Ok(match self.catalog_stamps(rows) {
             Read::Ready(stamps) => {
                 Read::Ready(rows.iter().map(|row| stamps.matches(row)).collect())

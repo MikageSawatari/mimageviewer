@@ -1,17 +1,19 @@
 //! Kind-independent bounded review, inventory delivery and progress.
+use super::auto_tags::AutoTags;
 use super::db::{Counts, IdlePrepareDb, ItemStamp};
-use super::decision::{Failure, Kind, Observation, Policy};
+use super::decision::{Failure, Kind, Observation, Policy, WaitReason};
+use super::gpu::{GpuGate, NativeCounters};
 use super::inventory::{Changes, InventoryChanges, ListState};
 use super::list::{PAGE, Reader, Row};
 use super::observations::{Conditions, observe};
 use super::owner::{CreateOutcome, Search, Work};
 use super::thumbnails::{SettingsSnapshot, SharedSettings, Target, Thumbnails, cutoff};
 use crate::io_semaphore::GlobalIoSemaphore;
-use crate::metadata_ownership::contains;
+use crate::metadata_ownership::{contains, root_key};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub(super) fn target_for<'a>(targets: &'a [Target], row: &Row, at_ms: i64) -> Option<&'a Target> {
@@ -39,10 +41,19 @@ pub(super) trait Backend: Send + 'static {
     fn reset_review(&mut self);
     fn finish_review(&mut self);
     fn folder_failed(&self, folder: &Path) -> bool;
-    fn open_folder(&mut self, row: &Row, unknown: bool) -> Result<Read<Self::Folder>, Failure>;
+    fn open_folder(
+        &mut self,
+        row: &Row,
+        unknown: bool,
+        settings: &SettingsSnapshot,
+    ) -> Result<Read<Self::Folder>, Failure>;
     fn row_complete(&mut self, folder: &mut Self::Folder, row: &Row)
     -> Result<Read<bool>, Failure>;
-    fn check_rows(&mut self, rows: &[Row]) -> Result<Read<Vec<bool>>, Failure>;
+    fn check_rows(
+        &mut self,
+        rows: &[Row],
+        settings: &SettingsSnapshot,
+    ) -> Result<Read<Vec<bool>>, Failure>;
     fn create(
         &mut self,
         candidate: &Candidate<Self::Admission>,
@@ -106,6 +117,18 @@ pub(crate) struct Candidate<A> {
     pub(super) favorite: Uuid,
     source: Source,
     pub(super) admission: A,
+}
+
+#[cfg(test)]
+impl<A> Candidate<A> {
+    pub(super) fn for_test(row: Row, favorite: Uuid, admission: A) -> Self {
+        Self {
+            row,
+            favorite,
+            source: Source::Review,
+            admission,
+        }
+    }
 }
 
 struct Missing {
@@ -329,7 +352,7 @@ impl<B: Backend> Review<B> {
                         return Ok(true);
                     }
                     if folder_check.is_none() && !bad {
-                        match self.backend.open_folder(&row, unknown)? {
+                        match self.backend.open_folder(&row, unknown, &self.settings)? {
                             Read::Ready(folder) => folder_check = Some(folder),
                             Read::Bad => bad = true,
                             Read::Cancelled => return Ok(false),
@@ -480,12 +503,14 @@ impl<B: Backend> Review<B> {
                         self.update_review_row(&item.row.key, Some(&item.row), Some(check));
                     }
                     None => {
-                        item.check =
-                            match self.backend.check_rows(std::slice::from_ref(&item.row))? {
-                                Read::Ready(done) => Some(self.check(done[0], &item.row, db)?),
-                                Read::Bad => Some(Check::Skipped),
-                                Read::Cancelled => None,
-                            };
+                        item.check = match self
+                            .backend
+                            .check_rows(std::slice::from_ref(&item.row), &self.settings)?
+                        {
+                            Read::Ready(done) => Some(self.check(done[0], &item.row, db)?),
+                            Read::Bad => Some(Check::Skipped),
+                            Read::Cancelled => None,
+                        };
                         self.incremental = Some(item);
                         return Ok(Some(Search::More));
                     }
@@ -585,7 +610,7 @@ impl<B: Backend> Review<B> {
                 .filter(|r| r.row.folder_id == folder && r.check.is_none())
                 .map(|r| r.row.clone())
                 .collect::<Vec<_>>();
-            let read = self.backend.check_rows(&rows)?;
+            let read = self.backend.check_rows(&rows, &self.settings)?;
             if !matches!(read, Read::Cancelled) {
                 let mut checked = match read {
                     Read::Ready(done) => Some(done.into_iter()),
@@ -884,6 +909,8 @@ fn distribute<'a>(
 pub(crate) struct PrepareWork {
     context: Context,
     review: Review<Thumbnails>,
+    auto_tags: Review<AutoTags>,
+    gpu: GpuGate,
     skipped: Arc<Mutex<usize>>,
 }
 
@@ -898,9 +925,21 @@ impl PrepareWork {
         conditions: Box<dyn Conditions>,
         io: Arc<GlobalIoSemaphore>,
         raw: Arc<crate::raw::RawDevelopExecutor>,
+        runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     ) -> Self {
-        let backend = Thumbnails::new(cache_dir.clone(), request_recheck, io, raw);
-        let review = Review::new(Kind::Thumbnail, backend, settings.latest());
+        let snapshot = settings.latest();
+        let backend = Thumbnails::new(
+            cache_dir.clone(),
+            request_recheck.clone(),
+            io.clone(),
+            raw.clone(),
+        );
+        let auto_tags = Review::new(
+            Kind::AutoTag,
+            AutoTags::new(data_dir.clone(), request_recheck, io, raw, runtime),
+            snapshot.clone(),
+        );
+        let review = Review::new(Kind::Thumbnail, backend, snapshot);
         Self {
             context: Context {
                 shared_settings: settings,
@@ -913,19 +952,25 @@ impl PrepareWork {
                 now: Instant::now(),
             },
             review,
+            auto_tags,
+            gpu: GpuGate::new(Box::new(NativeCounters::default())),
             skipped: Arc::new(Mutex::new(0)),
         }
     }
 
     pub(crate) fn progress(&self) -> ProgressReader {
         ProgressReader {
-            kinds: BTreeMap::from([(Kind::Thumbnail, self.review.progress.clone())]),
+            kinds: BTreeMap::from([
+                (Kind::Thumbnail, self.review.progress.clone()),
+                (Kind::AutoTag, self.auto_tags.progress.clone()),
+            ]),
             skipped: self.skipped.clone(),
         }
     }
 
     pub(crate) fn set_stopping(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
-        self.review.backend.stopping = flag;
+        self.review.backend.stopping = flag.clone();
+        self.auto_tags.backend.stopping = flag;
     }
 
     #[cfg(test)]
@@ -934,11 +979,40 @@ impl PrepareWork {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum PrepareCandidate {
+    Thumbnail(Candidate<crate::catalog::CatalogAdmission>),
+    AutoTag(Candidate<()>),
+}
+fn map_search<A, B>(search: Search<A>, wrap: impl FnOnce(A) -> B) -> Search<B> {
+    match search {
+        Search::More => Search::More,
+        Search::Found(item) => Search::Found(wrap(item)),
+        Search::Exhausted => Search::Exhausted,
+        Search::MissingDrive(root) => Search::MissingDrive(root),
+    }
+}
+
 impl Work for PrepareWork {
-    type Candidate = Candidate<crate::catalog::CatalogAdmission>;
+    type Candidate = PrepareCandidate;
+
+    fn has_resources(&self) -> bool {
+        self.auto_tags.backend.has_resources()
+    }
+    fn release_resources(&mut self) -> Result<(), Failure> {
+        self.auto_tags.backend.release_resources()
+    }
+    fn gpu_condition(&mut self, now: Instant, running: bool) -> Option<(WaitReason, Instant)> {
+        self.gpu
+            .check(now, running, self.auto_tags.backend.cpu_only())
+    }
+    fn interrupt_gpu(&mut self) {
+        self.gpu.interrupt();
+    }
 
     fn load_bookkeeping(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
         self.review.load_bookkeeping(&self.context, db)?;
+        self.auto_tags.load_bookkeeping(&self.context, db)?;
         self.update_skipped_count(db)
     }
 
@@ -963,11 +1037,13 @@ impl Work for PrepareWork {
 
     fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
         let latest = self.context.shared_settings.latest();
-        self.review.reset(&self.context, latest, db)
+        self.review.reset(&self.context, latest.clone(), db)?;
+        self.auto_tags.reset(&self.context, latest, db)
     }
 
     fn discard_checks(&mut self) {
         self.review.discard_checks();
+        self.auto_tags.discard_checks();
     }
 
     fn find_step(
@@ -975,11 +1051,19 @@ impl Work for PrepareWork {
         kind: Kind,
         db: &mut IdlePrepareDb,
     ) -> Result<Search<Self::Candidate>, Failure> {
-        distribute(&self.context.inventory, [&mut self.review.pending]);
+        distribute(
+            &self.context.inventory,
+            [&mut self.review.pending, &mut self.auto_tags.pending],
+        );
         match kind {
-            Kind::Thumbnail => self.review.find_step(&self.context, db),
-            #[cfg(test)]
-            Kind::Second => unreachable!("test-only kind"),
+            Kind::Thumbnail => self
+                .review
+                .find_step(&self.context, db)
+                .map(|result| map_search(result, PrepareCandidate::Thumbnail)),
+            Kind::AutoTag => self
+                .auto_tags
+                .find_step(&self.context, db)
+                .map(|result| map_search(result, PrepareCandidate::AutoTag)),
         }
     }
 
@@ -989,12 +1073,85 @@ impl Work for PrepareWork {
         candidate: Self::Candidate,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
-        match kind {
-            Kind::Thumbnail => self.review.create(&self.context, candidate, db),
-            #[cfg(test)]
-            Kind::Second => unreachable!("test-only kind"),
+        match (kind, candidate) {
+            (Kind::Thumbnail, PrepareCandidate::Thumbnail(candidate)) => {
+                self.review.create(&self.context, candidate, db)
+            }
+            (Kind::AutoTag, PrepareCandidate::AutoTag(candidate)) => {
+                self.auto_tags.create(&self.context, candidate, db)
+            }
+            _ => unreachable!("candidate belongs to admitted kind"),
         }
     }
+}
+
+pub(super) fn prepare_source(
+    row: &Row,
+    target: Option<&Target>,
+    request: &RequestRecheck,
+    cancelled: impl Fn() -> bool,
+    mut read: impl FnMut(Option<&Path>),
+) -> Result<(PathBuf, ItemStamp, i64), Creation> {
+    read(None);
+    let recorded = row.source_path();
+    let restored = crate::path_key::ExistingPathCasingCache::default().restore(&recorded);
+    let spelling_known =
+        restored.is_some() || (row.real_folder.is_some() && row.real_name.is_some());
+    let path = restored.unwrap_or(recorded);
+    read(Some(&path));
+    let metadata = metadata_stamp(&path);
+    if cancelled() {
+        return Err(Creation::Outcome(CreateOutcome::Cancelled));
+    }
+    let (stamp, mtime) = match metadata {
+        Ok(value) => value,
+        Err(error) => {
+            if missing_path(&error) {
+                if spelling_known {
+                    request(path.clone());
+                }
+                if let Some(target) = target {
+                    read(None);
+                    if source_root_missing(&target.root) {
+                        return Err(Creation::MissingDrive(target.root.clone()));
+                    }
+                }
+            } else {
+                crate::logger::log(format!("idle_prepare: image metadata {path:?}: {error}"));
+            }
+            return Err(Creation::Outcome(CreateOutcome::Cancelled));
+        }
+    };
+    if row.body_stamp() != Some((stamp.body_mtime_ms, stamp.body_size))
+        || row.real_name.as_deref() != path.file_name().and_then(|name| name.to_str())
+    {
+        request(path.clone());
+    }
+    Ok((path, stamp, mtime))
+}
+
+pub(super) fn metadata_stamp(path: &Path) -> std::io::Result<(ItemStamp, i64)> {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "not an image file",
+        ));
+    }
+    let time = metadata.modified()?;
+    let body_mtime_ms = match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    };
+    let size = i64::try_from(metadata.len()).map_err(std::io::Error::other)?;
+    Ok((
+        ItemStamp {
+            item_key: root_key(path),
+            body_mtime_ms,
+            body_size: size,
+        },
+        crate::ui_helpers::mtime_secs(&metadata),
+    ))
 }
 
 pub(super) fn missing_path(error: &std::io::Error) -> bool {

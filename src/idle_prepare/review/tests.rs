@@ -6,7 +6,6 @@ use crate::file_list_db::{FileListDb, ListFile, put_file};
 use crate::fts_index::IndexKind;
 use crate::idle_prepare::thumbnails::Stamps;
 use crate::idle_prepare::{db::SkipReason, decision::Power, inventory::Scope};
-use crate::metadata_ownership::root_key;
 use crate::path_key::ExistingPathCasingCache;
 use crate::settings::{FavoriteEntry, IdlePrepareRange, Settings};
 use crate::thumb_loader::CacheThumbnailError;
@@ -67,6 +66,7 @@ fn make_work(
         Box::new(FakeConditions(NOW)),
         Arc::new(GlobalIoSemaphore::new(1)),
         Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+        crate::ai::runtime::AiRuntimeInitOwner::new(),
     )
 }
 
@@ -121,7 +121,7 @@ impl Fixture {
         } else {
             std::fs::write(&path, b"fictional broken raster").unwrap();
         }
-        let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
+        let (stamp, mtime) = metadata_stamp(&path).unwrap();
         let mut row = list_file(&path, mtime, stamp.body_size, true);
         row.body_mtime_ms = Some(stamp.body_mtime_ms);
         self.list.upsert_file(&row).unwrap();
@@ -132,7 +132,13 @@ impl Fixture {
         self.work.reset_plan(&mut self.db).unwrap();
     }
     fn step(&mut self) -> Search<ThumbCandidate> {
-        self.work.find_step(KIND, &mut self.db).unwrap()
+        map_search(
+            self.work.find_step(KIND, &mut self.db).unwrap(),
+            |candidate| match candidate {
+                PrepareCandidate::Thumbnail(candidate) => candidate,
+                PrepareCandidate::AutoTag(_) => panic!("thumbnail candidate expected"),
+            },
+        )
     }
     fn next(&mut self) -> Search<ThumbCandidate> {
         for _ in 0..100 {
@@ -150,7 +156,9 @@ impl Fixture {
         }
     }
     fn create(&mut self, candidate: ThumbCandidate) -> Result<CreateOutcome, Failure> {
-        let result = self.work.create(KIND, candidate, &mut self.db)?;
+        let result =
+            self.work
+                .create(KIND, PrepareCandidate::Thumbnail(candidate), &mut self.db)?;
         if let CreateOutcome::Unreadable(stamp) = &result {
             self.db.skip(KIND, stamp, SkipReason::UnreadableImage)?;
         }
@@ -411,7 +419,7 @@ fn idle_ready_during_build_publication_leaves_full_review_pending() {
     );
     assert!(f.counts().is_none());
     let added = f.image("new.png", true);
-    let (stamp, mtime) = Thumbnails::metadata_stamp(&added).unwrap();
+    let (stamp, mtime) = metadata_stamp(&added).unwrap();
     let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(&catalog, "new.png", mtime, stamp.body_size, b"fixture");
     drop(catalog);
@@ -672,7 +680,7 @@ fn creates_ordinary_catalog_entry_and_counts_then_sleeps() {
         .unwrap()
         .unwrap();
     let entry = catalog.load_one("FiCtIoN.png").unwrap().unwrap();
-    let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
+    let (stamp, mtime) = metadata_stamp(&path).unwrap();
     assert_eq!((entry.mtime, entry.file_size), (mtime, stamp.body_size));
     assert!(image::load_from_memory(&entry.jpeg_data).is_ok());
     drop(catalog);
@@ -692,7 +700,7 @@ fn hold_discards_checks_and_last_signature_check_avoids_manual_duplicate() {
     f.reset();
     let c = f.candidate();
     let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
-    let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
+    let (stamp, mtime) = metadata_stamp(&path).unwrap();
     crate::thumb_loader::build_and_save_one(
         &path,
         &catalog,
@@ -729,7 +737,7 @@ fn unreadable_and_decoder_panic_are_skipped_without_leaving_marker() {
             f.work.review.backend.decode_hook =
                 Some(Box::new(|_| panic!("fictional decoder failure")));
         }
-        let (stamp, _) = Thumbnails::metadata_stamp(&path).unwrap();
+        let (stamp, _) = metadata_stamp(&path).unwrap();
         assert!(matches!(f.create(c).unwrap(),CreateOutcome::Unreadable(s) if s==stamp));
         assert!(f.db.is_skipped(KIND, &stamp).unwrap());
         f.assert_marker_empty();
@@ -742,7 +750,7 @@ fn unreadable_and_decoder_panic_are_skipped_without_leaving_marker() {
 fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
     let mut f = Fixture::new();
     let path = f.image("Migrated.png", true);
-    let (stamp, mtime) = Thumbnails::metadata_stamp(&path).unwrap();
+    let (stamp, mtime) = metadata_stamp(&path).unwrap();
     // Simulate migration from an item-index signature with a newer sidecar.
     f.put(&path, mtime + 10, stamp.body_size + 5, false);
     let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
@@ -792,7 +800,7 @@ fn decode_change_does_not_skip_and_save_failure_stops_but_clear_cancels() {
     let path = f.image("changing.png", true);
     f.reset();
     let c = f.candidate();
-    let (stamp, _) = Thumbnails::metadata_stamp(&path).unwrap();
+    let (stamp, _) = metadata_stamp(&path).unwrap();
     f.work.review.backend.decode_hook = Some(Box::new(|path| {
         std::fs::write(path, b"changed during fictional decode").unwrap();
         panic!("decoder interrupted")
@@ -943,7 +951,7 @@ fn renamed_image_uses_current_catalog_spelling_and_requests_one_recheck() {
     let before = f.image("MixedPhoto.png", true);
     let after = f.root.join("MIXEDPHOTO.png");
     std::fs::rename(&before, &after).unwrap();
-    let (stamp, mtime) = Thumbnails::metadata_stamp(&after).unwrap();
+    let (stamp, mtime) = metadata_stamp(&after).unwrap();
     let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
     save_stamp(
         &catalog,
@@ -1040,14 +1048,14 @@ fn unreadable_catalog_is_local_to_its_folder_at_each_review_stage() {
             assert!(matches!(f.next(), Search::Exhausted));
         }
         let good = f.image("good.png", true);
-        let (good_stamp, _) = Thumbnails::metadata_stamp(&good).unwrap();
+        let (good_stamp, _) = metadata_stamp(&good).unwrap();
         let mut good_row = list_file(&good, NOW - 1, good_stamp.body_size, true);
         good_row.body_mtime_ms = Some(good_stamp.body_mtime_ms);
         f.list.upsert_file(&good_row).unwrap();
         let folder = f.root.join("fictional-bad-folder");
         std::fs::create_dir_all(&folder).unwrap();
         let bad = f.image("fictional-bad-folder/bad.png", true);
-        let (stamp, _) = Thumbnails::metadata_stamp(&bad).unwrap();
+        let (stamp, _) = metadata_stamp(&bad).unwrap();
         let mut row = list_file(&bad, NOW, stamp.body_size, true);
         row.body_mtime_ms = Some(stamp.body_mtime_ms);
         f.list.upsert_file(&row).unwrap();
@@ -1354,7 +1362,7 @@ fn deletion_admission_wins_over_decode_panic_and_corrupt_save() {
                 )))
             }));
         }
-        let (stamp, _) = Thumbnails::metadata_stamp(&path).unwrap();
+        let (stamp, _) = metadata_stamp(&path).unwrap();
         assert!(matches!(f.create(candidate), Ok(CreateOutcome::Cancelled)));
         assert!(!f.db.is_skipped(KIND, &stamp).unwrap());
         assert!(f.work.review.backend.bad_catalogs.is_empty());
@@ -1386,13 +1394,17 @@ impl Backend for SecondBackend {
     fn folder_failed(&self, _: &Path) -> bool {
         false
     }
-    fn open_folder(&mut self, _: &Row, _: bool) -> Result<Read<()>, Failure> {
+    fn open_folder(&mut self, _: &Row, _: bool, _: &SettingsSnapshot) -> Result<Read<()>, Failure> {
         Ok(Read::Ready(()))
     }
     fn row_complete(&mut self, _: &mut (), _: &Row) -> Result<Read<bool>, Failure> {
         Ok(Read::Ready(true))
     }
-    fn check_rows(&mut self, rows: &[Row]) -> Result<Read<Vec<bool>>, Failure> {
+    fn check_rows(
+        &mut self,
+        rows: &[Row],
+        _: &SettingsSnapshot,
+    ) -> Result<Read<Vec<bool>>, Failure> {
         Ok(Read::Ready(vec![true; rows.len()]))
     }
     fn create(
@@ -1414,7 +1426,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
     let context = &mut f.work.context;
     let first = &mut f.work.review;
     let mut second = Review::new(
-        Kind::Second,
+        Kind::AutoTag,
         SecondBackend,
         context.shared_settings.latest(),
     );
@@ -1450,7 +1462,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
         completed: 98,
         counted_at_ms: 0,
     };
-    f.db.save_counts(id, Kind::Second, old).unwrap();
+    f.db.save_counts(id, Kind::AutoTag, old).unwrap();
     second.progress.lock().unwrap().counts.insert(id, old);
     context.inventory.full_review();
     distribute(
@@ -1471,7 +1483,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
         second.record_completed(context, id, Source::Review, true, Duration::from_millis(1));
         second.counts_dirty = true;
         second.save_progress(context, &f.db).unwrap();
-        assert_eq!(f.db.counts(id, Kind::Second).unwrap(), Some(old));
+        assert_eq!(f.db.counts(id, Kind::AutoTag).unwrap(), Some(old));
         assert_eq!(second.progress.lock().unwrap().counts[&id], old);
     }
     context.list_state = Arc::new(|_| (ListState::Ready, false));
@@ -1486,7 +1498,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
         }
     }
     assert!(exhausted);
-    let new = f.db.counts(id, Kind::Second).unwrap().unwrap();
+    let new = f.db.counts(id, Kind::AutoTag).unwrap().unwrap();
     assert_eq!((new.target, new.completed), (1, 1));
     assert_eq!(second.progress.lock().unwrap().counts[&id], new);
 }
@@ -1506,4 +1518,130 @@ fn inventory_delivery_overflows_only_the_kind_that_has_not_consumed_paths() {
         assert!(matches!(std::mem::take(&mut first), Changes::Paths(paths) if paths.len() == 3000));
     }
     assert_eq!(second, Changes::Full);
+}
+
+#[test]
+fn unreadable_auto_tag_store_stops_only_auto_tag_and_thumbnail_notifications_continue() {
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    use std::sync::mpsc;
+    let mut f = Fixture::new();
+    let old = f.image("old.png", true);
+    let (stamp, time) = metadata_stamp(&old).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    save_stamp(&catalog, "old.png", time, stamp.body_size, b"fixture");
+    drop(catalog);
+    let mut settings = (*f.work.context.shared_settings.latest()).clone();
+    settings.auto_tag_targets = settings.targets.clone();
+    settings.auto_tag_model = Some((
+        f.dir.path().join("unused.onnx"),
+        f.dir.path().join("unused.json"),
+    ));
+    f.work.context.shared_settings.replace(settings);
+    std::fs::write(f.dir.path().join("tags.db"), b"fictional corrupted sqlite").unwrap();
+
+    let (saved, created) = mpsc::channel();
+    f.work.review.backend.save_hook = Some(Box::new(move |_, _| {
+        saved.send(()).unwrap();
+        Ok(())
+    }));
+    let owner = IdlePrepareOwner::new(
+        Policy {
+            enabled: true,
+            wait_for_gpu: false,
+            ..Default::default()
+        },
+        Kind::PRIORITY,
+    );
+    f.work.set_stopping(owner.stopping_flag());
+    let inventory = f.work.context.inventory.clone();
+    inventory.set_waker(Some(owner.inventory_waker()));
+    drop(f.db);
+    owner.start(f.work, f.dir.path().to_path_buf()).unwrap();
+    let failed = |status: &Status| {
+        matches!(
+            status,
+            Status::Waiting {
+                reason: WaitReason::Failed {
+                    kind: Kind::AutoTag,
+                    failure: Failure::Work(_)
+                },
+                ..
+            }
+        )
+    };
+    owner.wait_for_status_for_test(failed);
+
+    let path = f.root.join("new.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+        .save(&path)
+        .unwrap();
+    let (stamp, time) = metadata_stamp(&path).unwrap();
+    let mut row = list_file(&path, time, stamp.body_size, true);
+    row.body_mtime_ms = Some(stamp.body_mtime_ms);
+    f.list.upsert_file(&row).unwrap();
+    let mut change = Changes::default();
+    change.record(root_key(&path), Scope::File);
+    inventory.publish(change);
+    created.recv_timeout(Duration::from_secs(10)).unwrap();
+    owner.wait_for_status_for_test(failed);
+    owner.stop();
+    inventory.set_waker(None);
+}
+
+#[test]
+fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
+    use crate::idle_prepare::gpu::{Counters, GpuGate, Sample};
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BusyGpu(Arc<AtomicUsize>);
+    impl Counters for BusyGpu {
+        fn sample(&mut self) -> Sample {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Sample::Valid {
+                utilization: 99.0,
+                free_bytes: u64::MAX,
+            }
+        }
+    }
+
+    for has_image in [false, true] {
+        let mut f = Fixture::new();
+        if has_image {
+            f.put(&f.root.join("fictional.png"), NOW, 42, true);
+        }
+        let mut settings = (*f.work.context.shared_settings.latest()).clone();
+        settings.auto_tag_targets = settings.targets.clone();
+        settings.auto_tag_model = Some((
+            f.dir.path().join("unused.onnx"),
+            f.dir.path().join("unused.json"),
+        ));
+        f.work.context.shared_settings.replace(settings);
+        let reads = Arc::new(AtomicUsize::new(0));
+        f.work.gpu = GpuGate::new(Box::new(BusyGpu(reads.clone())));
+        let progress = f.work.progress();
+        let owner = IdlePrepareOwner::new(
+            Policy {
+                enabled: true,
+                ..Default::default()
+            },
+            &[Kind::AutoTag],
+        );
+        f.work.set_stopping(owner.stopping_flag());
+        drop(f.db);
+        owner.start(f.work, f.dir.path().to_path_buf()).unwrap();
+        let reason = if has_image {
+            WaitReason::GpuBusy
+        } else {
+            WaitReason::NoRemaining
+        };
+        owner.wait_for_status_for_test(|status| {
+            matches!(status, Status::Waiting { reason: current, .. } if current == &reason)
+        });
+        let counts = progress.snapshot(Kind::AutoTag).unwrap().counts[&Uuid::from_u128(1)];
+        assert_eq!(counts.target, i64::from(has_image));
+        assert_eq!(counts.completed, 0);
+        assert_eq!(reads.load(Ordering::SeqCst), usize::from(has_image));
+        owner.stop();
+    }
 }

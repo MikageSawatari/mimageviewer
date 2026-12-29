@@ -203,6 +203,7 @@ impl EditWriteEpoch {
         EditWriteGuard {
             owner,
             scope: WriteScope::Full,
+            repaint: true,
         }
     }
 
@@ -210,14 +211,32 @@ impl EditWriteEpoch {
         let scope = WriteScope::Keys(vec![key.to_owned()]);
         let owner = self.owner();
         owner.active_writers.fetch_add(1, Ordering::SeqCst);
-        EditWriteGuard { owner, scope }
+        EditWriteGuard {
+            owner,
+            scope,
+            repaint: true,
+        }
     }
 
     pub fn begin_for_keys(&self, keys: &[String]) -> EditWriteGuard<'_> {
         let scope = WriteScope::Keys(keys.to_vec());
         let owner = self.owner();
         owner.active_writers.fetch_add(1, Ordering::SeqCst);
-        EditWriteGuard { owner, scope }
+        EditWriteGuard {
+            owner,
+            scope,
+            repaint: true,
+        }
+    }
+
+    /// Idle preparation publishes the same write epoch without waking the UI.
+    pub(crate) fn begin_quiet(&self, key: Option<&str>) -> EditWriteGuard<'_> {
+        let mut guard = match key {
+            Some(key) => self.begin_for_key(key),
+            None => self.begin(),
+        };
+        guard.repaint = false;
+        guard
     }
 
     pub fn register_repaint_context(&self, ctx: &egui::Context) {
@@ -341,6 +360,7 @@ impl EditWriteEpoch {
 pub(crate) struct EditWriteGuard<'a> {
     owner: &'a EditWriteEpoch,
     scope: WriteScope,
+    repaint: bool,
 }
 
 impl Drop for EditWriteGuard<'_> {
@@ -361,12 +381,13 @@ impl Drop for EditWriteGuard<'_> {
             });
         }
         self.owner.active_writers.fetch_sub(1, Ordering::SeqCst);
-        if let Some(ctx) = self
-            .owner
-            .repaint_context
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+        if self.repaint
+            && let Some(ctx) = self
+                .owner
+                .repaint_context
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
         {
             ctx.request_repaint();
         }
