@@ -17,6 +17,7 @@ struct Fixture {
     app: AppTestEnvForTest,
     ctx: egui::Context,
     time: f64,
+    screen_height: f32,
     cover: Cover,
     draw_origin_modal: bool,
     discard_once: bool,
@@ -24,7 +25,23 @@ struct Fixture {
 }
 impl Fixture {
     fn new(details: bool) -> Self {
-        Self::with_settings(details, |_| {})
+        let mut fixture = Self::with_settings(details, |_| {});
+        if details {
+            // Keep the same scrollable rows. Choose the viewport height from the
+            // actual laid-out extent so the snapped bottom tail has room for
+            // a press clear of both the last row and the scrollbar hit radius.
+            let geometry = fixture.app.grid_scroll.geometry();
+            let natural = fixture.app.items.len() as f32 * geometry.row_h;
+            let blank = geometry.content_h - natural;
+            fixture.screen_height += geometry.row_h * 0.75 - blank;
+            fixture
+                .app
+                .grid_scroll
+                .request_edge(GridScrollIntent::Bottom);
+            fixture.draw(vec![]);
+            fixture.draw(vec![]);
+        }
+        fixture
     }
     fn with_settings(
         details: bool,
@@ -55,6 +72,7 @@ impl Fixture {
             app,
             ctx,
             time: 0.0,
+            screen_height: 481.0,
             cover: Cover::None,
             draw_origin_modal: false,
             discard_once: false,
@@ -101,7 +119,7 @@ impl Fixture {
                 time: Some(self.time),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(640.0, 481.0),
+                    egui::vec2(640.0, self.screen_height),
                 )),
                 events,
                 ..Default::default()
@@ -233,11 +251,16 @@ impl Fixture {
         let geometry = self.app.grid_scroll.geometry();
         let natural = self.app.items.len().div_ceil(geometry.cols) as f32 * geometry.row_h;
         let blank = geometry.content_h - natural;
+        let radius = self.ctx.global_style().interaction.interact_radius;
+        let point = egui::pos2(area.center().x, area.bottom() - blank * 0.5);
         assert!(
-            blank > 0.0,
-            "fixture must expose real background: {geometry:?}"
+            blank > 2.0 * radius
+                && area.contains(point)
+                && point.y - (witness.content_top + natural) > radius
+                && area.bottom() - point.y > radius,
+            "background must be outside the last row's hit radius: {geometry:?}, {point:?}, {witness:?}"
         );
-        egui::pos2(area.center().x, area.bottom() - blank * 0.5)
+        point
     }
     fn bar_track(&self) -> egui::Pos2 {
         let response = self
@@ -288,13 +311,36 @@ impl Fixture {
     }
     fn mouse_coast(&mut self) -> GridScrollRenderWitness {
         let p = self.point();
-        self.mouse_press(p);
+        let down = self.press_vertical_background(p, false);
         let moved = p + egui::vec2(0.0, 65.0);
-        self.mouse_move(moved);
+        let dragged = self.mouse_move(moved);
+        assert!(
+            dragged.viewport_y < down.viewport_y - 1.0,
+            "downward background drag scrolls up from bottom"
+        );
         self.mouse_release(moved)
     }
     fn mouse_press(&mut self, p: egui::Pos2) -> GridScrollRenderWitness {
         self.draw(vec![egui::Event::PointerMoved(p), button(p, true)])
+    }
+    fn press_vertical_background(
+        &mut self,
+        p: egui::Pos2,
+        is_touch: bool,
+    ) -> GridScrollRenderWitness {
+        let frame = if is_touch {
+            self.start(p)
+        } else {
+            self.mouse_press(p)
+        };
+        if !self.draw_origin_modal {
+            assert_eq!(
+                self.ctx.dragged_id(),
+                Some(App::grid_scroll_transport_id(&self.ctx).with("area")),
+                "the press must capture the actual vertical background at {p:?}"
+            );
+        }
+        frame
     }
     fn mouse_move(&mut self, p: egui::Pos2) -> GridScrollRenderWitness {
         self.draw(vec![egui::Event::PointerMoved(p)])
@@ -400,15 +446,16 @@ fn scroll_cover_1380_each_cover_blocks_swipe_pinch_wheel_and_ctrl_wheel() {
                 let before_cols = f.app.settings.grid_cols;
                 match operation {
                     0 => {
-                        f.start(p);
+                        f.press_vertical_background(p, true);
                         f.move_to(p + egui::vec2(0.0, 73.0));
                     }
                     1 => {
-                        f.start(p);
+                        f.press_vertical_background(p, true);
                         let q = p - egui::vec2(80.0, 0.0);
                         f.draw(vec![touch(2, egui::TouchPhase::Start, q)]);
                         f.draw(vec![
                             touch(1, egui::TouchPhase::Move, p + egui::vec2(60.0, 0.0)),
+                            egui::Event::PointerMoved(p + egui::vec2(60.0, 0.0)),
                             touch(2, egui::TouchPhase::Move, q - egui::vec2(60.0, 0.0)),
                         ]);
                     }
@@ -442,7 +489,7 @@ fn scroll_cover_1380_swipe_interrupt_retires_same_finger_until_new_contact() {
         for interrupted in [false, true] {
             let mut f = Fixture::new(details);
             let p = f.point();
-            f.start(p);
+            f.press_vertical_background(p, true);
             let moved = f.move_to(p + egui::vec2(0.0, 73.0));
             let before = moved.viewport_y;
             assert_eq!(
@@ -463,7 +510,7 @@ fn scroll_cover_1380_swipe_interrupt_retires_same_finger_until_new_contact() {
             if interrupted {
                 close(after.viewport_y, settled.viewport_y);
             } else {
-                assert!((after.viewport_y - before).abs() > 1.0);
+                assert!(after.viewport_y < before - 1.0);
             }
             f.end(p + egui::vec2(0.0, 123.0));
             f.draw(vec![]);
@@ -471,10 +518,10 @@ fn scroll_cover_1380_swipe_interrupt_retires_same_finger_until_new_contact() {
             f.draw(vec![]);
             let fresh = f.point();
             let base = f.draw(vec![]).viewport_y;
-            f.start(fresh);
+            f.press_vertical_background(fresh, true);
             let renewed = f.move_to(fresh + egui::vec2(0.0, 63.0));
             assert!(
-                (renewed.viewport_y - base).abs() > 1.0,
+                renewed.viewport_y < base - 1.0,
                 "new contact must move details={details}"
             );
         }
@@ -487,10 +534,13 @@ fn scroll_cover_1380_pinch_interrupt_saves_once_and_requires_new_pinch() {
         let mut f = Fixture::new(false);
         let p = f.point();
         let q = p - egui::vec2(80.0, 0.0);
-        f.start(p);
+        f.press_vertical_background(p, true);
         f.draw(vec![touch(2, egui::TouchPhase::Start, q)]);
+        // The initial 80 pt gap expands to 110 and then 140 pt. Both
+        // incremental factors exceed the 1.25 grid-column threshold.
         f.draw(vec![
             touch(1, egui::TouchPhase::Move, p + egui::vec2(30.0, 0.0)),
+            egui::Event::PointerMoved(p + egui::vec2(30.0, 0.0)),
             touch(2, egui::TouchPhase::Move, q - egui::vec2(30.0, 0.0)),
         ]);
         let cols = f.app.settings.grid_cols;
@@ -507,6 +557,7 @@ fn scroll_cover_1380_pinch_interrupt_saves_once_and_requires_new_pinch() {
         f.cover = Cover::None;
         f.draw(vec![
             touch(1, egui::TouchPhase::Move, p + egui::vec2(160.0, 0.0)),
+            egui::Event::PointerMoved(p + egui::vec2(160.0, 0.0)),
             touch(2, egui::TouchPhase::Move, q - egui::vec2(160.0, 0.0)),
         ]);
         if interrupted {
@@ -515,10 +566,14 @@ fn scroll_cover_1380_pinch_interrupt_saves_once_and_requires_new_pinch() {
         } else {
             assert!(f.app.settings.grid_cols < cols);
         }
+        let last_first = p + egui::vec2(160.0, 0.0);
+        let last_second = q - egui::vec2(160.0, 0.0);
+        f.end(last_first);
         f.draw(vec![
-            touch(1, egui::TouchPhase::End, p),
-            touch(2, egui::TouchPhase::End, q),
-            button(p, false),
+            touch(2, egui::TouchPhase::Move, last_second),
+            egui::Event::PointerMoved(last_second),
+            touch(2, egui::TouchPhase::End, last_second),
+            button(last_second, false),
             egui::Event::PointerGone,
         ]);
         f.draw(vec![]);
@@ -527,6 +582,7 @@ fn scroll_cover_1380_pinch_interrupt_saves_once_and_requires_new_pinch() {
         f.draw(vec![touch(2, egui::TouchPhase::Start, q)]);
         f.draw(vec![
             touch(1, egui::TouchPhase::Move, p - egui::vec2(25.0, 0.0)),
+            egui::Event::PointerMoved(p - egui::vec2(25.0, 0.0)),
             touch(2, egui::TouchPhase::Move, q + egui::vec2(25.0, 0.0)),
         ]);
         assert!(f.app.settings.grid_cols > cols, "fresh pinch must work");
@@ -544,12 +600,12 @@ fn scroll_cover_1380_glide_and_details_inertia_stop_after_cover() {
             } else {
                 f.app.grid_scroll.geometry().row_h * 0.5
             };
-            f.start(p);
+            f.press_vertical_background(p, true);
             f.move_to(p + egui::vec2(0.0, distance * 0.5));
             f.move_to(p + egui::vec2(0.0, distance));
             let ended = f.end(p + egui::vec2(0.0, distance));
             if details {
-                assert!(ended.state.velocity().y.abs() > 1.0);
+                assert!(ended.state.velocity().y < -1.0);
             } else {
                 // An unfinished release snap has a fractional position. Observe
                 // it immediately instead of depending on wall-clock test speed.
@@ -587,13 +643,13 @@ fn scroll_cover_1380_mouse_background_drag_stops_under_cover() {
             if covered {
                 f.cover = Cover::Origin;
             }
-            let down = f.mouse_press(p);
+            let down = f.press_vertical_background(p, false);
             let moved = f.mouse_move(p + egui::vec2(0.0, 80.0));
             if covered {
                 assert_frozen(down, before);
                 assert_frozen(moved, before);
             } else {
-                assert!((moved.viewport_y - before).abs() > 1.0);
+                assert!(moved.viewport_y < before - 1.0);
             }
         }
     }
@@ -604,21 +660,26 @@ fn scroll_cover_1380_item_input_wait_keeps_same_swipe_recognizer() {
     for blocked in [false, true] {
         let mut f = Fixture::new(false);
         let p = f.point();
-        f.start(p);
+        f.press_vertical_background(p, true);
         f.move_to(p + egui::vec2(0.0, 33.0));
+        let scope = f.app.grid_scroll_scope();
         if blocked {
-            let path = f.app.tmp.path().to_path_buf();
-            let _ = f.app.begin_context_jump_to_folder(
-                crate::ui_dialogs::context_menu::JumpToFolderRequest {
-                    destination:
-                        crate::ui_dialogs::context_menu::JumpToFolderDestination::PhysicalDirectory(
-                            path,
-                        ),
-                    selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::None,
-                    origin: None,
-                },
+            let path = f.app.tmp.path().join("pending-direct-navigation");
+            std::fs::create_dir_all(&path).unwrap();
+            f.app.open_direct_navigation_target_at_stage(
+                path,
+                None,
+                OpenRequestOwner::Navigation,
+                None,
+                None,
+                StartupListIntent::ExplicitList,
+                MainListRequestStage::Admission,
+                DirectoryScanRoute::MainWorker,
             );
-            assert!(f.app.grid_item_input_block().is_some());
+            assert_eq!(
+                f.app.grid_item_input_block(),
+                Some(crate::filename_stack_ui::GridItemInputBlock::DirectNavigationScan)
+            );
         }
         assert!(
             !f.app.grid_scroll_covered(&f.ctx),
@@ -629,11 +690,17 @@ fn scroll_cover_1380_item_input_wait_keeps_same_swipe_recognizer() {
             let _ = f
                 .app
                 .cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
+            assert!(f.app.grid_item_input_block().is_none());
         }
+        assert_eq!(
+            f.app.grid_scroll_scope(),
+            scope,
+            "waiting must retain the source list session"
+        );
         let before = f.effective_y();
         f.move_to(p + egui::vec2(0.0, 93.0));
         assert!(
-            (f.effective_y() - before).abs() > 1.0,
+            f.effective_y() < before - 1.0,
             "same touch resumes blocked={blocked}"
         );
     }
@@ -649,14 +716,14 @@ fn scroll_cover_1380_details_swipe_with_each_cover_has_uncovered_control() {
                 f.cover = cover;
             }
             let initial = f.draw(vec![]).viewport_y;
-            f.start(p);
+            f.press_vertical_background(p, true);
             let moved = f.move_to(p + egui::vec2(0.0, 73.0));
             if covered {
                 close(initial, moved.viewport_y);
                 assert_eq!(f.fraction(), 0.0);
             } else {
                 assert!(
-                    (initial - moved.viewport_y).abs() > 1.0,
+                    moved.viewport_y < initial - 1.0,
                     "uncovered details swipe must move"
                 );
             }
@@ -722,7 +789,11 @@ fn scroll_cover_1380_contact_started_covered_cannot_resume_scroll_or_click_after
                 if covered_start {
                     f.cover = cover;
                 }
-                f.start(point);
+                if details {
+                    f.press_vertical_background(point, true);
+                } else {
+                    f.start(point);
+                }
                 let before = f.draw(vec![]).viewport_y;
                 f.cover = Cover::None;
                 let moved = f.move_to(point + egui::vec2(0.0, 73.0));
@@ -733,7 +804,7 @@ fn scroll_cover_1380_contact_started_covered_cannot_resume_scroll_or_click_after
                     assert_eq!(f.fraction(), 0.0);
                 } else {
                     assert!(
-                        (before - moved.viewport_y).abs() > 1.0,
+                        moved.viewport_y < before - 1.0,
                         "uncovered contact must scroll"
                     );
                 }
@@ -787,11 +858,11 @@ fn scroll_cover_1380_release_and_cover_same_frame_clear_native_velocity_in_both_
                 let mut f = Fixture::new(details);
                 let p = f.point();
                 let initial = f.app.grid_scroll.offset();
-                f.start(p);
+                f.press_vertical_background(p, true);
                 f.move_to(p + egui::vec2(0.0, 30.0));
                 let moved = f.move_to(p + egui::vec2(0.0, 65.0));
                 assert!(
-                    (moved.viewport_y - initial).abs() > 1.0,
+                    moved.viewport_y < initial - 1.0,
                     "same initial swipe must move"
                 );
                 if second_contact {
@@ -912,7 +983,7 @@ fn scroll_cover_1380_mouse_release_coast_stops_under_cover() {
             if covered_press {
                 f.cover = Cover::Origin;
             }
-            f.mouse_press(p);
+            f.press_vertical_background(p, false);
             let moved = p + egui::vec2(0.0, 65.0);
             f.mouse_move(moved);
             let canonical = f.app.grid_scroll.offset();
@@ -923,7 +994,7 @@ fn scroll_cover_1380_mouse_release_coast_stops_under_cover() {
             if covered_release {
                 assert_frozen(ended, canonical);
             } else {
-                assert!(ended.state.velocity().y.abs() > 1.0);
+                assert!(ended.state.velocity().y < -1.0);
             }
             let mut coast_moved = false;
             for _ in 0..4 {
@@ -956,7 +1027,11 @@ fn scroll_cover_1380_mouse_held_capture_retires_until_fresh_press() {
                     if interrupted && covered_start {
                         f.cover = Cover::Origin;
                     }
-                    f.mouse_press(p);
+                    if bar {
+                        f.mouse_press(p);
+                    } else {
+                        f.press_vertical_background(p, false);
+                    }
                     let first = f.mouse_move(p + egui::vec2(0.0, step));
                     let canonical = f.app.grid_scroll.offset();
                     if interrupted {
@@ -997,7 +1072,11 @@ fn scroll_cover_1380_mouse_held_capture_retires_until_fresh_press() {
                     f.app.grid_scroll.request_edge(GridScrollIntent::Bottom);
                     let initial = f.draw(vec![]).viewport_y;
                     let fresh = if bar { f.bar_track() } else { f.point() };
-                    let down = f.mouse_press(fresh);
+                    let down = if bar {
+                        f.mouse_press(fresh)
+                    } else {
+                        f.press_vertical_background(fresh, false)
+                    };
                     let fresh_move = fresh + egui::vec2(0.0, 65.0);
                     let dragged = f.mouse_move(fresh_move);
                     let released = f.mouse_release(fresh_move);
@@ -1009,7 +1088,7 @@ fn scroll_cover_1380_mouse_held_capture_retires_until_fresh_press() {
                                 > 1.0
                         );
                     } else {
-                        assert!((dragged.viewport_y - initial).abs() > 1.0);
+                        assert!(dragged.viewport_y < initial - 1.0);
                         assert!(released.state.velocity().y.abs() > 1.0);
                         let idle = f.draw(vec![]);
                         assert!((idle.viewport_y - released.viewport_y).abs() > 0.6);
@@ -1036,7 +1115,12 @@ fn scroll_cover_1380_mouse_motion_trace_matches_after_cover_cycle() {
                 assert_frozen(f.draw(vec![]), initial);
                 let p = if bar { f.bar_track() } else { f.point() };
                 let pos = p + egui::vec2(0.0, 65.0);
-                let mut trace = vec![f.mouse_press(p), f.mouse_move(pos), f.mouse_release(pos)];
+                let down = if bar {
+                    f.mouse_press(p)
+                } else {
+                    f.press_vertical_background(p, false)
+                };
+                let mut trace = vec![down, f.mouse_move(pos), f.mouse_release(pos)];
                 for _ in 0..4 {
                     trace.push(f.draw(vec![]));
                 }
@@ -1048,7 +1132,7 @@ fn scroll_cover_1380_mouse_motion_trace_matches_after_cover_cycle() {
                             > 1.0
                     );
                 } else {
-                    assert!((trace[1].viewport_y - initial).abs() > 1.0);
+                    assert!(trace[1].viewport_y < initial - 1.0);
                     assert!(trace[2].state.velocity().y.abs() > 1.0);
                 }
                 traces.push(trace);
@@ -1136,7 +1220,7 @@ fn scroll_cover_1380_details_header_right_click_stops_coast_before_body_in_same_
             let mut f = Fixture::new(true);
             let released = if is_touch {
                 let p = f.point();
-                f.start(p);
+                f.press_vertical_background(p, true);
                 // PointerGone on release does not add a velocity-history sample.
                 f.move_to(p + egui::vec2(0.0, 30.0));
                 f.move_to(p + egui::vec2(0.0, 65.0));
@@ -1191,7 +1275,9 @@ fn scroll_cover_1380_real_origin_modal_stops_outside_swipe_and_replays_consisten
             f.draw(vec![]);
             let initial_frame = f.draw(vec![]);
             let mut p = f.point();
-            p.x = initial_frame.inner_rect.left() + 2.0;
+            p.x = initial_frame.inner_rect.left()
+                + f.ctx.global_style().interaction.interact_radius
+                + 1.0;
             assert!(initial_frame.inner_rect.contains(p));
             if covered {
                 let modal = f
@@ -1205,14 +1291,14 @@ fn scroll_cover_1380_real_origin_modal_stops_outside_swipe_and_replays_consisten
             }
             let initial = f.app.grid_scroll.offset();
             f.discard_once = true;
-            f.start(p);
+            f.press_vertical_background(p, true);
             let moved = f.move_to(p + egui::vec2(0.0, 60.0));
             if covered {
                 close(moved.viewport_y, initial);
                 close(moved.state.velocity().y, 0.0);
             } else {
                 assert!(
-                    (moved.viewport_y - initial).abs() > 1.0,
+                    moved.viewport_y < initial - 1.0,
                     "uncovered same swipe moves"
                 );
             }
@@ -1310,7 +1396,11 @@ fn scroll_cover_1380_cover_changes_between_passes_retire_held_mouse_capture() {
                     transport.with("area")
                 };
                 let start = f.app.grid_scroll.offset();
-                let down = f.mouse_press(p);
+                let down = if bar {
+                    f.mouse_press(p)
+                } else {
+                    f.press_vertical_background(p, false)
+                };
                 let held = f.mouse_move(p + egui::vec2(0.0, step));
                 if bar {
                     assert!(
@@ -1318,10 +1408,17 @@ fn scroll_cover_1380_cover_changes_between_passes_retire_held_mouse_capture() {
                             > 1.0
                     );
                 } else {
-                    close(held.viewport_y, start - row_h);
+                    assert!(
+                        (held.viewport_y - (start - row_h)).abs() < 0.6,
+                        "initial one-row drag, before any discarded pass: details={details}, start={start}, held={}",
+                        held.viewport_y
+                    );
                 }
                 assert_eq!(f.ctx.dragged_id(), Some(widget));
                 let before = f.app.grid_scroll.offset();
+                if !bar {
+                    close(before, start - row_h);
+                }
                 let (first, second) = if appears {
                     (Cover::None, Cover::Origin)
                 } else {
