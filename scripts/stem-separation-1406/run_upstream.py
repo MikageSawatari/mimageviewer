@@ -22,6 +22,7 @@ parser.add_argument("--settings", nargs="+", default=["medium", "high"])
 parser.add_argument("--model", choices=["small", "kim"], default="small")
 parser.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16")
 parser.add_argument("--repeat", type=int, default=2, help="timed runs per song; the fastest and all are recorded")
+parser.add_argument("--no-save", action="store_true", help="only measure")
 args = parser.parse_args()
 dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[args.dtype]
 
@@ -78,7 +79,8 @@ for setting in args.settings:
             quality = {"sum_of_model_outputs_vs_mix_db": error_db(sum(stems.values()), mix.expand(2, -1)),
                        "other_model_vs_residual_db": error_db(stems["other"], residual)}
         for name, wave in {**stems, **extra}.items():
-            save_wav(folder / f"{name}.wav", wave, rate)
+            if not args.no_save:
+                save_wav(folder / f"{name}.wav", wave, rate)
         for name in stems:
             path = AUDIO / song / f"true-{name}.wav"
             if path.exists():

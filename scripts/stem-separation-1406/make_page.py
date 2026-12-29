@@ -22,8 +22,8 @@ LABELS = {"medium": "Stem Fission Small: 標準 (medium。high も同じ計算)"
 (args.out / "audio").mkdir(parents=True, exist_ok=True)
 
 
-def embed(source: Path, name: str) -> str:
-    flac = subprocess.run(["ffmpeg", "-v", "error", "-i", str(source), "-c:a", "flac", "-sample_fmt", "s16",
+def embed(source: Path, name: str, scale: float) -> str:
+    flac = subprocess.run(["ffmpeg", "-v", "error", "-i", str(source), "-af", f"volume={scale:.8f}:precision=float", "-c:a", "flac", "-sample_fmt", "s16",
                            "-compression_level", "8", "-map_metadata", "-1", "-f", "flac", "-"],
                           capture_output=True, check=True).stdout
     file = f"audio/{name}.js"
@@ -43,15 +43,23 @@ for song in args.songs:
     info = json.loads(info_file.read_text(encoding="utf-8")) if info_file.exists() else {}
     mix, rate = load_audio(AUDIO / song / "mix.wav")
     mix = mix.expand(2, -1)
-    entry = {"label": info.get("label", song), "credit": info.get("credit", ""), "seconds": mix.shape[1] / rate,
-             "mix": embed(AUDIO / song / "mix.wav", f"{song}-mix"), "sets": []}
     folders = [(s, RESULTS / song / s, "") for s in args.settings] + [("true", AUDIO / song, "true-")]
+    # Decoded AAC goes above full scale. Lower the song and all its parts alike, so that 16 bits do not clip them.
+    peak = float(mix.abs().max())
+    for _, folder, prefix in folders:
+        for name in (*STEMS, "other-residual"):
+            if (path := folder / f"{prefix}{name}.wav").exists():
+                peak = max(peak, float(load_audio(path)[0].abs().max()))
+    scale = min(1.0, 0.98 / peak)
+    print(f"{song}: peak {peak:.2f}, all files x{scale:.3f}")
+    entry = {"label": info.get("label", song), "credit": info.get("credit", ""), "seconds": mix.shape[1] / rate,
+             "mix": embed(AUDIO / song / "mix.wav", f"{song}-mix", scale), "sets": []}
     for setting, folder, prefix in folders:
         if not (folder / f"{prefix}vocals.wav").exists():
             continue
         if not (folder / f"{prefix}drums.wav").exists():  # a model that only separates the vocals
             entry["sets"].append({"label": LABELS[setting.rsplit("-", 1)[0]], "note": "ボーカルだけを取り出すモデルです。",
-                                  "files": {"vocals": embed(folder / f"{prefix}vocals.wav", f"{song}-{setting}-vocals")}})
+                                  "files": {"vocals": embed(folder / f"{prefix}vocals.wav", f"{song}-{setting}-vocals", scale)}})
             continue
         paths = {s: folder / f"{prefix}{s}.wav" for s in STEMS}
         waves = {s: load_audio(p)[0].expand(2, -1) for s, p in paths.items()}
@@ -65,7 +73,7 @@ for song in args.songs:
             "note": info.get("true_note", "") if prefix else "",
             "sum_model": "4 つを標準の音量で足した音と、元の音の比較: " + difference(waves.values(), mix),
             "sum_residual": "「その他」を引き算で作っているので、4 つを標準の音量で足すと元の音に戻ります。",
-            "files": {k: embed(p, f"{song}-{setting}-{k}") for k, p in paths.items()}})
+            "files": {k: embed(p, f"{song}-{setting}-{k}", scale) for k, p in paths.items()}})
     if not entry["sets"]:
         print("skipped, nothing separated yet:", song)
         (args.out / entry["mix"]).unlink()

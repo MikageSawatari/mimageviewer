@@ -33,5 +33,11 @@ def gpu_state() -> dict:
                          capture_output=True, text=True).stdout.strip()
     apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
                            "--format=csv,noheader"], capture_output=True, text=True).stdout.split("\n")
+    # Builds and tests of other sessions, and the CPU load, decide whether a timing can be trusted.
+    query = ("(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; "
+             "(Get-Process cargo,rustc,link,cl,cargo-nextest,ffmpeg,ninja -ErrorAction SilentlyContinue).Name")
+    cpu, *heavy = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True,
+                                 text=True).stdout.split() or ["?"]
     names = sorted({Path(a.split(",")[1].strip()).name for a in apps if a.count(",") >= 2})
-    return {"memory_mib,util_pct,clock_mhz,power_w": out, "processes": names}
+    return {"memory_mib,util_pct,clock_mhz,power_w": out, "cpu_pct": cpu,
+            "heavy_jobs": sorted(set(heavy)), "gpu_apps": len(names)}

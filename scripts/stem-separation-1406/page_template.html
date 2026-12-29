@@ -59,12 +59,12 @@ function applyGains(){const g=gains();for(const k in nodes)nodes[k].gain.gain.se
 function script(file){return new Promise((ok,no)=>{const s=document.createElement("script");s.src=file;s.onload=()=>{s.remove();ok()};s.onerror=()=>no(new Error(file+" を読めません"));document.head.append(s)})}
 async function load(file){if(buffers[file])return;await script(file);const b=window.PCM[file];delete window.PCM[file];
  const bytes=Uint8Array.from(atob(b),c=>c.charCodeAt(0));buffers[file]=await ctx.decodeAudioData(bytes.buffer)}
-function files(){return {mix:song().mix,...set().files}}
+function files(){return state.last=="vocal"?{mix:song().mix,vocals:set().files.vocals}:{mix:song().mix,...set().files}}
 function stopNodes(){for(const k in nodes){try{nodes[k].src.stop()}catch{}nodes[k].gain.disconnect()}nodes={}}
 function stop(){if(playing)offset=pos();playing=false;stopNodes();paint()}
 async function play(){const my=++token;ctx??=new AudioContext({sampleRate:44100});await ctx.resume();const f=files();$("#state").textContent="音を読み込んでいます…";
  try{for(const k in f){await load(f[k]);if(my!=token)return}}catch(e){$("#state").textContent=e.message;return}
- $("#state").textContent="";const keep=new Set(Object.values(f));for(const k in buffers)if(!keep.has(k))delete buffers[k];
+ $("#state").textContent="";const keep=new Set([...Object.values(f),...song().sets.map(s=>s.files.vocals)]);for(const k in buffers)if(!keep.has(k))delete buffers[k];
  if(playing)offset=pos();stopNodes();if(offset>=len()-.05)offset=0;const g=gains(),at=ctx.currentTime+.06;
  for(const k in f){const src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=buffers[f[k]];gain.gain.value=g[k]||0;src.connect(gain).connect(ctx.destination);src.start(at,offset);nodes[k]={src,gain}}
  startedAt=at;playing=true;paint()}
@@ -80,7 +80,7 @@ function paint(){const p=$("#play");p.textContent=playing?"一時停止":"再生
  $("#note").textContent=set().note;$("#sum").textContent=state.other=="other"?set().sum_model:set().sum_residual;$("#credits").textContent=song().credit;if(ctx)applyGains()}
 function tick(){const t=pos();if(playing&&t>=len()){token++;playing=false;offset=0;stopNodes();paint()}
  if(!seeking)$("#seek").value=t;$("#time").textContent=fmt(t)+" / "+fmt(len());requestAnimationFrame(tick)}
-function show(v){if(v=="parts"&&!set().files.drums)v="vocal";state.view=v;if(v!="mix")state.last=v;paint()}
+function show(v){if(v=="parts"&&!set().files.drums)v="vocal";state.view=v;if(v!="mix")state.last=v;paint();if(playing&&Object.keys(files()).some(k=>!nodes[k]))play()}
 function fit(){if(!set().files.drums&&state.last=="parts"){state.last="vocal";if(state.view=="parts")state.view="vocal"}paint()}
 function choices(){$("#set").replaceChildren(...song().sets.map((s,i)=>new Option(s.label,i)));$("#set").value=state.set;$("#seek").max=len()}
 $("#song").replaceChildren(...SONGS.map((s,i)=>new Option(s.label,i)));
