@@ -654,7 +654,7 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
         },
     )
     .unwrap();
-    assert_eq!(checkpoints, 1 + places.list.len());
+    assert_eq!(checkpoints, 1 + places.walks.len());
     assert_eq!(events.len(), 3);
     assert!(r.io.reads.borrow().is_empty());
     r.command_with_events(Command::Start(migration.handoffs), &events);

@@ -246,10 +246,10 @@ fn migrate_from_connection_inner(
                 checkpoint(copied)?;
             }
             for place in &places.list {
-                checkpoint(copied)?;
                 let walks: Vec<_> = places.walks.iter().filter(|w| w.place == place.root).collect();
                 let mut complete = !walks.is_empty();
                 for walk in walks {
+                    checkpoint(copied)?;
                     let Some(owner) = ownership.favorites.values().find(|o| o.effective_metadata && o.root == walk.range.root) else {
                         complete = false;
                         break;
@@ -744,6 +744,64 @@ pub(crate) mod tests {
                 assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
                 assert!(!temp.path().join("list.db.rebuild").exists());
             }
+        }
+    }
+
+    #[test]
+    fn migration_shutdown_between_walk_roots_in_same_place_rolls_back() {
+        for use_snapshot in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("fts_meta.db");
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch(RELEASED).unwrap();
+            let favorites = [favorite(1, "c:/photos"), favorite(2, "c:/photos/inner")];
+            let (places, owners) = setup(&favorites, &[]);
+            assert_eq!(places.list.len(), 1);
+            assert_eq!(places.walks.len(), 2);
+            for favorite in &favorites {
+                released_marker(&conn, &owners, favorite.id, &[]);
+            }
+            insert(&conn, "c:/photos/one.jpg", 1, 0);
+            let db = FileListDb::open_at(&temp.path().join("list.db")).unwrap();
+            let checkpoints = std::cell::Cell::new(0);
+            let shutdown = || {
+                checkpoints.set(checkpoints.get() + 1);
+                // After one copy batch and the first root's fingerprint check,
+                // shutdown must be observed before checking the second root.
+                checkpoints.get() >= 3
+            };
+            let result = if use_snapshot {
+                let snapshot = open_startup_snapshot(&source).unwrap();
+                migrate_from_connection(
+                    &db,
+                    &snapshot,
+                    &places,
+                    &owners,
+                    &[],
+                    |_| "f".into(),
+                    shutdown,
+                )
+            } else {
+                migrate(
+                    &db,
+                    &source,
+                    &places,
+                    &owners,
+                    &[],
+                    |_| "f".into(),
+                    shutdown,
+                )
+            };
+            assert!(matches!(
+                result,
+                Err(rusqlite::Error::SqliteFailure(code, _))
+                    if code.code == rusqlite::ErrorCode::OperationInterrupted
+            ));
+            assert_eq!(checkpoints.get(), 3);
+            assert!(db.read_range(&range("c:/photos")).unwrap().is_empty());
+            assert_eq!(db.state(MIGRATED).unwrap().as_deref(), Some("1"));
+            assert!(db.walked(Path::new("c:/photos")).unwrap().is_none());
+            assert!(!temp.path().join("list.db.rebuild").exists());
         }
     }
 

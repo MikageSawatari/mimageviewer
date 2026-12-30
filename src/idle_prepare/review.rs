@@ -240,6 +240,14 @@ impl<B: Backend> Review<B> {
         }
     }
 
+    fn has_uncounted_changes(&self) -> bool {
+        !self.pending.is_empty()
+            || self
+                .incremental_folders
+                .as_ref()
+                .is_some_and(|folders| !folders.is_empty())
+    }
+
     fn targets(&self) -> &[Target] {
         self.backend.targets(&self.settings)
     }
@@ -1296,6 +1304,13 @@ impl Work for PrepareWork {
     }
     fn interrupt_gpu(&mut self) {
         self.gpu.interrupt();
+    }
+    fn has_uncounted_changes(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Thumbnail => self.review.has_uncounted_changes(),
+            Kind::AutoTag => self.auto_tags.has_uncounted_changes(),
+            Kind::Caption => self.captions.has_uncounted_changes(),
+        }
     }
     fn preparation(&self, kind: Kind) -> Option<Preparation> {
         match kind {

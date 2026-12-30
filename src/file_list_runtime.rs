@@ -69,7 +69,7 @@ impl Router {
     }
 
     /// B2b requests a single observation of an existing row from its writer.
-    /// Outstanding paths are deduplicated and bounded across all places.
+    /// Outstanding paths are deduplicated across all places.
     pub(crate) fn request_body_recheck(&self, path: PathBuf) -> bool {
         let key = root_key(&path);
         let commands = self
@@ -560,13 +560,13 @@ impl Owner {
             vec![]
         };
         for watch in &places.watches {
-            if shutdown() {
-                return Ok(owner);
-            }
             if selected.is_some_and(|group| !watch_in_group(&places, watch, group)) {
                 continue;
             }
             let (ids, lists) = watch_plan(&places, watch, config, &extensions);
+            if shutdown() {
+                return Ok(owner);
+            }
             let registrations = similar
                 .iter()
                 .filter(|(id, _)| ids.contains(id))
@@ -1357,7 +1357,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_prepare_body_recheck_router_bounds_requests_and_delivers_cancellation() {
+    fn idle_prepare_body_recheck_router_deduplicates_requests_and_releases_on_cancellation() {
         let router = Router::default();
         let (a, rx_a) = crossbeam_channel::unbounded();
         let (b, rx_b) = crossbeam_channel::unbounded();
@@ -1413,6 +1413,19 @@ mod tests {
         assert!(!router.request_body_recheck(PathBuf::from("Q:/outside/one.jpg")));
         assert!(router.request_body_recheck(path));
         assert!(matches!(rx_a.try_recv(), Ok(Command::RecheckBody(_))));
+
+        for n in 0..5001 {
+            assert!(router.request_body_recheck(PathBuf::from(format!("Q:/fiction/{n}.jpg"))));
+        }
+        let first = PathBuf::from("Q:/fiction/0.jpg");
+        assert!(!router.request_body_recheck(first.clone()));
+        let Ok(Command::RecheckBody(request)) = rx_a.try_recv() else {
+            panic!("missing queued body recheck")
+        };
+        assert_eq!(request.path(), first.as_path());
+        drop(request);
+        assert!(router.request_body_recheck(first));
+        assert_eq!(rx_a.len(), 5001);
     }
     #[test]
     fn shutdown_during_place_preparation_skips_remaining_watches_and_migration() {

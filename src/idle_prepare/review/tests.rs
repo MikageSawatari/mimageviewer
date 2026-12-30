@@ -3096,6 +3096,159 @@ fn caption_absent_model_counts_targets_without_opening_caption_db_or_gpu() {
 }
 
 #[test]
+fn caption_missing_model_finishes_pending_recounts_before_owner_sleeps() {
+    use crate::idle_prepare::decision::{PreparationProblem, Remaining};
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct LimitedObservations(Arc<AtomicUsize>);
+    impl Conditions for LimitedObservations {
+        fn last_input_elapsed(&self) -> Option<Duration> {
+            assert!(
+                self.0.fetch_add(1, Ordering::SeqCst) < 64,
+                "owner kept searching instead of sleeping"
+            );
+            None
+        }
+        fn power(&self) -> Power {
+            Power::Ac
+        }
+        fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+            Ok(u64::MAX)
+        }
+        fn wall_ms(&self) -> i64 {
+            NOW * 1000
+        }
+    }
+    struct NoGpu;
+    impl super::super::gpu::Counters for NoGpu {
+        fn sample(
+            &mut self,
+            _: Option<&crate::ai::vlm_worker::Adapter>,
+        ) -> super::super::gpu::Sample {
+            panic!("no GPU probe for an absent model");
+        }
+    }
+
+    for cached_missing in [false, true] {
+        let mut f = Fixture::new();
+        enable_caption_only(&mut f);
+        if cached_missing {
+            // First let the real owner discover that the model is missing.
+            // The next notification then exercises the cached preparation result.
+            f.put(&f.root.join("old.png"), NOW, 12, true);
+        }
+        f.work.gpu = GpuGate::new(Box::new(NoGpu));
+        let observations = Arc::new(AtomicUsize::new(0));
+        f.work.context.conditions = Arc::new(LimitedObservations(observations.clone()));
+        let armed = Arc::new(AtomicBool::new(false));
+        let pause = armed.clone();
+        let (entered, recount_finished) = crossbeam_channel::bounded(1);
+        let (release, resume) = crossbeam_channel::bounded(1);
+        let inventory = f.work.context.inventory.clone();
+        let changes = inventory.clone();
+        f.work.context.list_state = Arc::new(move |path| {
+            // publish_counts runs after the folder scan has released its reader.
+            if pause.swap(false, Ordering::SeqCst) {
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            let (_, full) = changes.list_state_and_full(Some(&root_key(path)), std::iter::empty());
+            (ListState::Ready, full)
+        });
+        let owner = IdlePrepareOwner::new(
+            Policy {
+                enabled: true,
+                ..Default::default()
+            },
+            &[Kind::Caption],
+        );
+        f.work.set_stopping(owner.stopping_flag());
+        inventory.set_waker(Some(owner.inventory_waker()));
+        let progress = f.work.progress();
+        let data = f.dir.path().to_owned();
+        drop(f.db);
+        owner.start(f.work, data.clone()).unwrap();
+        let missing = |status: &Status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::Unavailable {
+                        kind: Kind::Caption,
+                        reason: PreparationProblem::ModelMissing
+                    },
+                    until: None,
+                }
+            )
+        };
+        owner.wait_for_status_for_test(|status| {
+            if cached_missing {
+                missing(status)
+            } else {
+                matches!(
+                    status,
+                    Status::Waiting {
+                        reason: WaitReason::NoRemaining,
+                        ..
+                    }
+                )
+            }
+        });
+
+        let initial = if cached_missing { 1 } else { 0 };
+        let id = Uuid::from_u128(1);
+        assert_eq!(
+            progress.snapshot(Kind::Caption).unwrap().counts[&id].target,
+            initial
+        );
+
+        armed.store(true, Ordering::SeqCst);
+        let a = f.root.join("a.png");
+        f.list.upsert_file(&list_file(&a, NOW, 12, true)).unwrap();
+        let mut notice = Changes::default();
+        notice.record(root_key(&a), Scope::File);
+        inventory.publish(notice);
+        recount_finished
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+
+        // A's folder has been counted. B arrives before its candidate is offered,
+        // so the next Search distributes B but first returns A's retained candidate.
+        let b = f.root.join("b.png");
+        f.list.upsert_file(&list_file(&b, NOW, 12, true)).unwrap();
+        let mut notice = Changes::default();
+        notice.record(root_key(&b), Scope::File);
+        inventory.publish(notice);
+        release.send(()).unwrap();
+
+        // No further wake: the worker must finish B before publishing the
+        // terminal, untimed model-missing wait.
+        owner.wait_for_status_for_test(missing);
+        let caption = progress.snapshot(Kind::Caption).unwrap();
+        assert_eq!(caption.counts[&id].target, initial + 2);
+        assert_eq!(caption.counts[&id].completed, 0);
+        assert!(caption.unknown_completed);
+        let db = IdlePrepareDb::open(&data).unwrap();
+        // Unknown completed counts are displayed in memory and are not persisted.
+        assert_eq!(db.counts(id, Kind::Caption).unwrap(), None);
+        let (_, kinds) = owner.status_and_kinds();
+        assert_eq!(
+            kinds
+                .iter()
+                .find(|kind| kind.kind == Kind::Caption)
+                .unwrap()
+                .remaining,
+            Remaining::Unavailable(PreparationProblem::ModelMissing)
+        );
+        assert!(observations.load(Ordering::SeqCst) < 64);
+        assert!(!data.join("ai_caption.db").exists());
+        owner.stop();
+        owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+        inventory.set_waker(None);
+    }
+}
+
+#[test]
 fn caption_writer_wait_is_interruptible_by_hold_or_input() {
     use crate::ai_caption_db::CaptionDb;
     use crate::idle_prepare::owner::{Clock, IdlePrepareOwner, Status};

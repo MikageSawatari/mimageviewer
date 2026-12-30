@@ -164,11 +164,11 @@ impl InventoryChanges {
         std::mem::take(&mut self.0.lock().unwrap().changes)
     }
 
-    /// Bound the command backlog across places and coalesce spelling variants.
+    /// Coalesce outstanding requests for the same normalized path across places.
     pub(crate) fn begin_recheck(&self, path: PathBuf) -> Option<BodyRecheck> {
         let key = crate::metadata_ownership::root_key(&path);
         let mut state = self.0.lock().unwrap();
-        if state.rechecks.len() >= LIMIT || !state.rechecks.insert(key) {
+        if !state.rechecks.insert(key) {
             return None;
         }
         Some(BodyRecheck {
@@ -254,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_prepare_inventory_rechecks_are_deduplicated_bounded_and_released_on_drop() {
+    fn idle_prepare_inventory_rechecks_are_deduplicated_and_released_on_drop() {
         let inbox = InventoryChanges::default();
         let (wake, notified) = channel();
         inbox.set_waker(Some(Arc::new(move || wake.send(()).unwrap())));
@@ -269,11 +269,13 @@ mod tests {
         let first = PathBuf::from("q:/FICTION/0.JPG");
         let extra = PathBuf::from("q:/fiction/extra.jpg");
         assert!(inbox.begin_recheck(first.clone()).is_none());
+        // The notification limit does not limit outstanding rechecks.
+        let extra_request = inbox.begin_recheck(extra.clone()).unwrap();
         assert!(inbox.begin_recheck(extra.clone()).is_none());
-        drop(requests.pop());
-        assert!(inbox.begin_recheck(first).is_none());
-        let replacement = inbox.begin_recheck(extra.clone()).unwrap();
-        drop(replacement);
+        assert!(inbox.begin_recheck(first.clone()).is_none());
+        drop(requests.remove(0));
+        assert!(inbox.begin_recheck(first).is_some());
+        drop(extra_request);
         assert!(inbox.begin_recheck(extra).is_some());
         assert!(inbox.take().is_empty());
         assert!(notified.try_recv().is_err());
