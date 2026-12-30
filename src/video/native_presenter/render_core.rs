@@ -4,7 +4,10 @@ use crate::video::gpu_renderer::OUTPUT_RING_SIZE;
 use crate::video::native_diagnostics::{
     DiagnosticClock, DiagnosticSample, DiagnosticSink, NativeDiagnostics,
 };
-use crate::video::playback_controls::{PlaybackPopup, finish_moved_control, overflow_panel_layout};
+use crate::video::playback_controls::{
+    PlaybackChildKind, PlaybackControlPlace as NativeControlPlace, PlaybackPopup,
+    finish_moved_control, overflow_panel_layout,
+};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc,
@@ -2451,7 +2454,7 @@ fn native_bottom_front_regions(
     bar_speed: Option<egui::Rect>,
 ) -> NativeBottomFrontRegions {
     NativeBottomFrontRegions {
-        child: popup.speed_open().then_some(child).flatten(),
+        child: popup.child_kind().is_some().then_some(child).flatten(),
         panel: popup.overflow_open().then_some(panel).flatten(),
         bar_speed,
     }
@@ -3375,11 +3378,11 @@ struct NativeEguiOverlayState {
     /// region に含めないと他 UI の region に重なった部分だけが見える。
     last_drawn_toast_rect: Option<egui::Rect>,
     last_drawn_center_status_rect: Option<egui::Rect>,
-    /// 直近 egui run で描画した playback speed popup の actual rect。
-    /// speed ボタンは下 HUD 右側にあるため、中央固定の概算 region だと popup が
+    /// 直近 egui run で描画した playback 子 popup の actual rect。
+    /// 子 popup はボタンの位置に合わせるため、中央固定の概算 region だと popup が
     /// SetWindowRgn 外に落ちて見えたり、click hit-test が不安定になったりする。
     /// `None` なら popup 非表示または未描画。
-    last_drawn_speed_popup_rect: Option<egui::Rect>,
+    last_drawn_child_popup_rect: Option<egui::Rect>,
     /// 直近 egui run で描画したストリップメニューの実 rect。HUD の当たり判定に足す。
     last_drawn_seek_strip_menu_rect: Option<egui::Rect>,
     last_drawn_audio_track_menu_rect: Option<egui::Rect>,
@@ -6417,7 +6420,7 @@ fn record_native_overlay_drawn_rects<C: DiagnosticClock, S: DiagnosticSink>(
             ("preview", state.last_drawn_preview_rect),
             ("vst_panel", state.last_drawn_vst3_panel_rect),
             ("toast", state.last_drawn_toast_rect),
-            ("speed_popup", state.last_drawn_speed_popup_rect),
+            ("speed_popup", state.last_drawn_child_popup_rect),
             ("strip_menu", state.last_drawn_seek_strip_menu_rect),
             ("audio_menu", state.last_drawn_audio_track_menu_rect),
             ("playback_overflow", state.last_drawn_overflow_panel_rect),
@@ -13135,7 +13138,7 @@ impl NativeEguiOverlayState {
             last_emitted_vst3_panel_pos: None,
             last_drawn_toast_rect: None,
             last_drawn_center_status_rect: None,
-            last_drawn_speed_popup_rect: None,
+            last_drawn_child_popup_rect: None,
             last_drawn_seek_strip_menu_rect: None,
             last_drawn_audio_track_menu_rect: None,
             last_drawn_panorama_projection_popup_rect: None,
@@ -13832,9 +13835,7 @@ impl NativeEguiOverlayState {
         if let Some(panel) = front.panel
             && panel.contains(pos)
         {
-            return self
-                .bottom_control_placements
-                .speed_button
+            return self.bottom_control_placements.child_buttons[PlaybackChildKind::Speed as usize]
                 .is_some_and(|rect| rect.intersect(panel).contains(pos));
         }
         front.bar_speed.is_some_and(|rect| rect.contains(pos))
@@ -14789,11 +14790,11 @@ impl NativeEguiOverlayState {
             )
             && self.bottom_control_placements.places[super::bottom_hud::Item::Speed as usize]
                 == Some(NativeControlPlace::Bar))
-        .then_some(self.bottom_control_placements.speed_button)
+        .then_some(self.bottom_control_placements.child_buttons[PlaybackChildKind::Speed as usize])
         .flatten();
         native_bottom_front_regions(
             self.playback_popup,
-            self.last_drawn_speed_popup_rect,
+            self.last_drawn_child_popup_rect,
             self.last_drawn_overflow_panel_rect,
             speed,
         )
@@ -14803,7 +14804,7 @@ impl NativeEguiOverlayState {
         self.wheel_remainder = WheelRemainder::None;
         self.playback_popup = PlaybackPopup::Closed;
         self.last_drawn_overflow_panel_rect = None;
-        self.last_drawn_speed_popup_rect = None;
+        self.last_drawn_child_popup_rect = None;
         self.bottom_control_placements.clear(
             &self.egui_ctx,
             &mut self.last_volume_target,
@@ -15899,7 +15900,7 @@ impl NativeEguiOverlayState {
     /// - jump panel (`jump_panel_visible`): 画面下半分の jump rect
     /// - touch panel handles (touch chrome latch 中): 左右端の 48pt rect
     /// - VST3 panel (`vst3_panel_visible()`): center modal panel
-    /// - speed popup (`PlaybackPopup`): 画面下端の popup
+    /// - playback popup (`PlaybackPopup`): 画面下端の popup
     /// - panorama projection popup: 上バーの投影ボタンから開く方式一覧
     /// - bookmark title editor (`bookmark_title_edit.is_some()`): center modal
     /// - normalize progress / scan UI (`normalize_state` の各 phase)
@@ -17363,7 +17364,7 @@ impl NativeEguiOverlayState {
         let mut last_drawn_vst_button_rect: Option<egui::Rect> = None;
         let mut last_drawn_toast_rect: Option<egui::Rect> = None;
         let mut last_drawn_center_status_rect = None;
-        let mut last_drawn_speed_popup_rect = self.last_drawn_speed_popup_rect;
+        let mut last_drawn_child_popup_rect = self.last_drawn_child_popup_rect;
         let mut last_drawn_panorama_projection_popup_rect: Option<egui::Rect> = None;
         let mut last_drawn_more_popup_rect: Option<egui::Rect> = None;
         let mut last_drawn_bookmark_editor_rect: Option<egui::Rect> = None;
@@ -17696,7 +17697,7 @@ impl NativeEguiOverlayState {
                             &mut more_popup_open,
                         );
                         last_drawn_overflow_panel_rect = None;
-                        last_drawn_speed_popup_rect = None;
+                        last_drawn_child_popup_rect = None;
                     }
                     last_drawn_vst_button_rect = top_layout.vst_button_rect;
                 }
@@ -18089,7 +18090,7 @@ impl NativeEguiOverlayState {
                                     placements: &mut self.bottom_control_placements,
                                     last_drawn_overflow_panel_rect:
                                         &mut last_drawn_overflow_panel_rect,
-                                    last_drawn_speed_popup_rect: &mut last_drawn_speed_popup_rect,
+                                    last_drawn_child_popup_rect: &mut last_drawn_child_popup_rect,
                                     audio_track_menu_open: &mut audio_track_menu_open,
                                     seek_strip_menu_open: &mut seek_strip_menu_open,
                                     top_more_open: &mut more_popup_open,
@@ -18702,7 +18703,7 @@ impl NativeEguiOverlayState {
                         last_drawn_preview_rect,
                         last_drawn_toast_rect,
                         last_drawn_vst3_panel_rect,
-                        last_drawn_speed_popup_rect,
+                        last_drawn_child_popup_rect,
                         last_drawn_panorama_projection_popup_rect,
                         last_drawn_more_popup_rect,
                         last_drawn_bookmark_editor_rect,
@@ -18807,7 +18808,7 @@ impl NativeEguiOverlayState {
         self.last_emitted_vst3_panel_pos = last_emitted_vst3_panel_pos;
         self.last_drawn_toast_rect = last_drawn_toast_rect;
         self.last_drawn_center_status_rect = last_drawn_center_status_rect;
-        self.last_drawn_speed_popup_rect = last_drawn_speed_popup_rect;
+        self.last_drawn_child_popup_rect = last_drawn_child_popup_rect;
         self.last_drawn_panorama_projection_popup_rect = last_drawn_panorama_projection_popup_rect;
         self.last_drawn_more_popup_rect = last_drawn_more_popup_rect;
         self.last_drawn_bookmark_editor_rect = last_drawn_bookmark_editor_rect;
@@ -18822,7 +18823,7 @@ impl NativeEguiOverlayState {
         {
             playback_popup = PlaybackPopup::Closed;
             last_drawn_overflow_panel_rect = None;
-            last_drawn_speed_popup_rect = None;
+            last_drawn_child_popup_rect = None;
             self.bottom_control_placements.clear(
                 &self.egui_ctx,
                 &mut self.last_volume_target,
@@ -18833,13 +18834,14 @@ impl NativeEguiOverlayState {
         if matches!(self.wheel_remainder, WheelRemainder::Speed(_))
             && (previous_speed_place
                 != self.bottom_control_placements.places[super::bottom_hud::Item::Speed as usize]
-                || self.bottom_control_placements.speed_button.is_none())
+                || self.bottom_control_placements.child_buttons[PlaybackChildKind::Speed as usize]
+                    .is_none())
         {
             self.wheel_remainder = WheelRemainder::None;
         }
         self.playback_popup = playback_popup;
         self.last_drawn_overflow_panel_rect = last_drawn_overflow_panel_rect;
-        self.last_drawn_speed_popup_rect = last_drawn_speed_popup_rect;
+        self.last_drawn_child_popup_rect = last_drawn_child_popup_rect;
         // HUD が引っ込んだフレームではボタンごと消えるので、メニューも閉じる。
         if !bottom_hud_visible {
             seek_strip_menu_open = false;
@@ -19927,7 +19929,7 @@ struct NativeBottomControlOwners<'a> {
     playback_popup: &'a mut PlaybackPopup,
     placements: &'a mut NativeControlPlacements,
     last_drawn_overflow_panel_rect: &'a mut Option<egui::Rect>,
-    last_drawn_speed_popup_rect: &'a mut Option<egui::Rect>,
+    last_drawn_child_popup_rect: &'a mut Option<egui::Rect>,
     audio_track_menu_open: &'a mut bool,
     seek_strip_menu_open: &'a mut bool,
     top_more_open: &'a mut bool,
@@ -20033,7 +20035,7 @@ fn draw_native_bottom_controls(
         playback_popup,
         placements,
         last_drawn_overflow_panel_rect,
-        last_drawn_speed_popup_rect,
+        last_drawn_child_popup_rect,
         audio_track_menu_open,
         seek_strip_menu_open,
         top_more_open,
@@ -20213,7 +20215,7 @@ fn draw_native_bottom_controls(
         playback_popup,
         placements,
         last_drawn_overflow_panel_rect,
-        last_drawn_speed_popup_rect,
+        last_drawn_child_popup_rect,
         audio_track_menu_open,
         seek_strip_menu_open,
         top_more_open,
@@ -20225,7 +20227,7 @@ fn draw_native_bottom_controls(
 #[derive(Default)]
 struct NativeControlPlacements {
     places: [Option<NativeControlPlace>; 25],
-    speed_button: Option<egui::Rect>,
+    child_buttons: [Option<egui::Rect>; PlaybackChildKind::ALL.len()],
 }
 
 impl NativeControlPlacements {
@@ -20251,7 +20253,13 @@ impl NativeControlPlacements {
                 persist: true,
             });
         }
-        self.speed_button = None;
+        self.child_buttons = [None; PlaybackChildKind::ALL.len()];
+    }
+}
+
+fn native_child_item(kind: PlaybackChildKind) -> super::bottom_hud::Item {
+    match kind {
+        PlaybackChildKind::Speed => super::bottom_hud::Item::Speed,
     }
 }
 
@@ -20276,7 +20284,7 @@ fn draw_native_falling_controls(
     popup: &mut PlaybackPopup,
     placements: &mut NativeControlPlacements,
     panel_rect: &mut Option<egui::Rect>,
-    speed_rect: &mut Option<egui::Rect>,
+    child_rect: &mut Option<egui::Rect>,
     audio_menu: &mut bool,
     strip_menu: &mut bool,
     top_more: &mut bool,
@@ -20300,10 +20308,16 @@ fn draw_native_falling_controls(
         && let Some(press) = ctx.input(crate::ui_helpers::any_button_press_origin)
     {
         let inside = more.is_some_and(|r| r.contains(press))
-            || layout.get(Speed).is_some_and(|r| r.contains(press))
-            || placements.speed_button.is_some_and(|r| r.contains(press))
+            || PlaybackChildKind::ALL.into_iter().any(|kind| {
+                popup.protects_child_button(kind)
+                    && (layout
+                        .get(native_child_item(kind))
+                        .is_some_and(|r| r.contains(press))
+                        || placements.child_buttons[kind as usize]
+                            .is_some_and(|r| r.contains(press)))
+            })
             || popup.overflow_open() && panel_rect.is_some_and(|r| r.contains(press))
-            || popup.speed_open() && speed_rect.is_some_and(|r| r.contains(press));
+            || popup.child_kind().is_some() && child_rect.is_some_and(|r| r.contains(press));
         if !inside {
             *popup = PlaybackPopup::Closed;
         }
@@ -20339,8 +20353,8 @@ fn draw_native_falling_controls(
     if !popup.overflow_open() {
         *panel_rect = None;
     }
-    if !popup.speed_open() {
-        *speed_rect = None;
+    if popup.child_kind().is_none() {
+        *child_rect = None;
     }
     let mut next_places = [None; 25];
     for item in NATIVE_FALLING_ITEMS {
@@ -20368,18 +20382,24 @@ fn draw_native_falling_controls(
                     }
                 }
                 PrevFrame | NextFrame => *frame_step_hold = None,
-                Speed => popup.speed_moved(more.is_some()),
                 _ => {}
+            }
+            for kind in PlaybackChildKind::ALL {
+                if native_child_item(kind) as usize == index {
+                    popup.child_moved(kind, more.is_some());
+                }
             }
         }
     }
     placements.places = next_places;
-    placements.speed_button = layout.get(Speed);
+    for kind in PlaybackChildKind::ALL {
+        placements.child_buttons[kind as usize] = layout.get(native_child_item(kind));
+    }
     let mut any_frame_down = false;
     ui.add_enabled_ui(!scanning, |ui| {
         for item in NATIVE_FALLING_ITEMS {
             if let Some(rect) = layout.get(item) {
-                let speed_before = popup.speed_open();
+                let child_before = popup.child_kind();
                 any_frame_down |= draw_native_falling_control(
                     ui,
                     painter,
@@ -20395,10 +20415,10 @@ fn draw_native_falling_controls(
                     frame_step_hold,
                     last_volume_target,
                     popup,
-                    speed_rect,
+                    child_rect,
                     commands,
                 );
-                if !speed_before && popup.speed_open() {
+                if child_before != popup.child_kind() && popup.child_kind().is_some() {
                     open_native_bottom_menu(
                         NativeBottomMenu::Playback,
                         popup,
@@ -20457,9 +20477,11 @@ fn draw_native_falling_controls(
                                                 .unwrap();
                                             let rect = local.translate(origin.to_vec2());
                                             let visible = rect.intersect(ui.clip_rect());
-                                            if matches!(item, Speed) {
-                                                placements.speed_button =
-                                                    visible.is_positive().then_some(visible);
+                                            for kind in PlaybackChildKind::ALL {
+                                                if native_child_item(kind) as usize == index {
+                                                    placements.child_buttons[kind as usize] =
+                                                        visible.is_positive().then_some(visible);
+                                                }
                                             }
                                             if !visible.is_positive() && matches!(item, Volume) {
                                                 finish_moved_control(
@@ -20480,7 +20502,7 @@ fn draw_native_falling_controls(
                                             }
                                             if visible.is_positive() {
                                                 let painter = ui.painter().clone();
-                                                let speed_before = popup.speed_open();
+                                                let child_before = popup.child_kind();
                                                 any_frame_down |= draw_native_falling_control(
                                                     ui,
                                                     &painter,
@@ -20496,10 +20518,12 @@ fn draw_native_falling_controls(
                                                     frame_step_hold,
                                                     last_volume_target,
                                                     popup,
-                                                    speed_rect,
+                                                    child_rect,
                                                     commands,
                                                 );
-                                                if !speed_before && popup.speed_open() {
+                                                if child_before != popup.child_kind()
+                                                    && popup.child_kind().is_some()
+                                                {
                                                     open_native_bottom_menu(
                                                         NativeBottomMenu::Playback,
                                                         popup,
@@ -20537,12 +20561,15 @@ fn draw_native_falling_controls(
             });
         }
     }
-    if placements.places[Speed as usize].is_none() || placements.speed_button.is_none() {
-        popup.speed_moved(more.is_some());
-        *speed_rect = None;
+    for kind in PlaybackChildKind::ALL {
+        if placements.places[native_child_item(kind) as usize].is_none()
+            || placements.child_buttons[kind as usize].is_none()
+        {
+            popup.child_moved(kind, more.is_some());
+        }
     }
-    if !popup.speed_open() {
-        *speed_rect = None;
+    if popup.child_kind().is_none() {
+        *child_rect = None;
     }
     if !popup.overflow_open() {
         *panel_rect = None;
@@ -20550,10 +20577,10 @@ fn draw_native_falling_controls(
     // Consume the owned wheel after the front widgets/ScrollArea have used it.
     let front = native_bottom_front_regions(
         *popup,
-        *speed_rect,
+        *child_rect,
         *panel_rect,
         (placements.places[Speed as usize] == Some(NativeControlPlace::Bar) && !scanning)
-            .then_some(placements.speed_button)
+            .then_some(placements.child_buttons[PlaybackChildKind::Speed as usize])
             .flatten(),
     );
     if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -20563,12 +20590,6 @@ fn draw_native_falling_controls(
             if input.events.len() != before { crate::wheel_input::finish_raw_wheel_consumption(input); }
         });
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeControlPlace {
-    Bar,
-    Panel,
 }
 
 fn native_falling_control_id(item: super::bottom_hud::Item, place: NativeControlPlace) -> egui::Id {
@@ -20626,7 +20647,7 @@ fn draw_native_falling_control(
     frame_step_hold: &mut Option<NativeFrameStepHold>,
     last_volume_target: &mut Option<f64>,
     popup: &mut PlaybackPopup,
-    last_drawn_speed_popup_rect: &mut Option<egui::Rect>,
+    last_drawn_child_popup_rect: &mut Option<egui::Rect>,
     commands: &mut Vec<NativeOverlayCommand>,
 ) -> bool {
     use super::bottom_hud::Item as HudItem;
@@ -20852,7 +20873,7 @@ fn draw_native_falling_control(
         }
         HudItem::Speed => {
             let speed_rect = rect;
-            let before = popup.speed_open();
+            let before = popup.child_open(PlaybackChildKind::Speed);
             let mut speed_open = before;
             if let Some(speed) = draw_overlay_speed_control(
                 &ctx,
@@ -20877,11 +20898,11 @@ fn draw_native_falling_control(
                     .as_deref(),
                 )),
                 &mut speed_open,
-                last_drawn_speed_popup_rect,
+                last_drawn_child_popup_rect,
             ) {
                 commands.push(NativeOverlayCommand::SetPlaybackSpeed { speed });
             }
-            popup.write_speed(before, speed_open, place == NativeControlPlace::Panel);
+            popup.write_child(PlaybackChildKind::Speed, before, speed_open, place);
         }
         HudItem::Norm => {
             let norm_rect = rect;
@@ -21278,7 +21299,7 @@ pub fn draw_native_bar_speed_snapshot_fixture(ui: &mut egui::Ui) {
         false,
         crate::video::AbRepeatState::Off,
         false,
-        PlaybackPopup::BarSpeed,
+        PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar),
     );
 }
 
@@ -21288,7 +21309,7 @@ pub fn draw_native_overflow_speed_snapshot_fixture(ui: &mut egui::Ui) {
         false,
         crate::video::AbRepeatState::Off,
         false,
-        PlaybackPopup::OverflowSpeed,
+        PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel),
     );
 }
 
@@ -21403,7 +21424,7 @@ fn draw_native_bottom_snapshot_with_popup(
             playback_popup: &mut speed_open,
             placements: &mut placements,
             last_drawn_overflow_panel_rect: &mut overflow_rect,
-            last_drawn_speed_popup_rect: &mut speed_rect,
+            last_drawn_child_popup_rect: &mut speed_rect,
             audio_track_menu_open: &mut track_open,
             seek_strip_menu_open: &mut strip_open,
             top_more_open: &mut top_more_open,
@@ -21555,13 +21576,16 @@ mod chrome_suppression_interaction_tests {
             open_panel(&mut state);
             let speed = control(&state, Item::Speed, NativeControlPlace::Panel);
             click(&mut state, speed);
-            assert_eq!(state.playback_popup, PlaybackPopup::OverflowSpeed);
+            assert_eq!(
+                state.playback_popup,
+                PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel)
+            );
             for _ in 0..4 {
                 frame(&mut state);
             }
             for rect in [
                 state.last_drawn_overflow_panel_rect.unwrap(),
-                state.last_drawn_speed_popup_rect.unwrap(),
+                state.last_drawn_child_popup_rect.unwrap(),
             ] {
                 assert!(state.compute_hud_regions().iter().any(|r| r.left as f32
                     <= rect.left() + 0.51
@@ -21570,7 +21594,7 @@ mod chrome_suppression_interaction_tests {
                     && r.bottom as f32 >= rect.bottom() - 0.51));
             }
             let first_choice =
-                state.last_drawn_speed_popup_rect.unwrap().min + egui::vec2(30.0, 20.0);
+                state.last_drawn_child_popup_rect.unwrap().min + egui::vec2(30.0, 20.0);
             let commands = click(&mut state, first_choice);
             assert_eq!(
                 commands
@@ -21754,7 +21778,10 @@ mod chrome_suppression_interaction_tests {
             open_panel(&mut state);
             let speed = control(&state, Item::Speed, NativeControlPlace::Panel);
             click(&mut state, speed);
-            assert_eq!(state.playback_popup, PlaybackPopup::OverflowSpeed);
+            assert_eq!(
+                state.playback_popup,
+                PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel)
+            );
             let track = state
                 .egui_ctx
                 .read_response(egui::Id::unique("native_video_audio_track_button"))
@@ -21767,7 +21794,8 @@ mod chrome_suppression_interaction_tests {
             for cause in ["source", "audio-mode", "tile", "preview", "scan", "hidden"] {
                 let mut state = narrow();
                 open_panel(&mut state);
-                state.playback_popup = PlaybackPopup::OverflowSpeed;
+                state.playback_popup =
+                    PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel);
                 match cause {
                     "source" => state.set_metadata(None),
                     "audio-mode" => state.set_audio_only(true),
@@ -21794,7 +21822,7 @@ mod chrome_suppression_interaction_tests {
                 }
                 assert_eq!(state.playback_popup, PlaybackPopup::Closed, "{cause}");
                 assert!(state.last_drawn_overflow_panel_rect.is_none(), "{cause}");
-                assert!(state.last_drawn_speed_popup_rect.is_none(), "{cause}");
+                assert!(state.last_drawn_child_popup_rect.is_none(), "{cause}");
             }
         }
 
@@ -21862,9 +21890,9 @@ mod chrome_suppression_interaction_tests {
                 assert!(state.right_panel_reserves_space());
             }
             for popup in [
-                PlaybackPopup::BarSpeed,
+                PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar),
                 PlaybackPopup::Overflow,
-                PlaybackPopup::OverflowSpeed,
+                PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel),
             ] {
                 state.playback_popup = popup;
                 assert!(!state.right_panel_visible());
@@ -21937,13 +21965,14 @@ mod chrome_suppression_interaction_tests {
         fn playback_overflow_dimmed_closes_once_and_undim_does_not_reopen() {
             let mut state = narrow();
             open_panel(&mut state);
-            state.playback_popup = PlaybackPopup::OverflowSpeed;
+            state.playback_popup =
+                PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel);
             state.last_volume_target = Some(0.5);
             state.pending_overlay_commands.clear();
             state.set_hud_dimmed(true, 1);
             assert_eq!(state.playback_popup, PlaybackPopup::Closed);
             assert!(state.last_drawn_overflow_panel_rect.is_none());
-            assert!(state.last_drawn_speed_popup_rect.is_none());
+            assert!(state.last_drawn_child_popup_rect.is_none());
             assert!(
                 matches!(state.pending_overlay_commands.as_slice(), [NativeOverlayCommand::FinishVolumeDrag { volume, source_epoch: 1 }] if *volume == 0.5)
             );
@@ -22194,7 +22223,9 @@ mod chrome_suppression_interaction_tests {
             }
             let mut state = narrow();
             open_panel(&mut state);
-            let speed_rect = state.bottom_control_placements.speed_button.unwrap();
+            let speed_rect = state.bottom_control_placements.child_buttons
+                [PlaybackChildKind::Speed as usize]
+                .unwrap();
             let speed = speed_rect.center();
             for modifiers in [
                 egui::Modifiers::ALT,
@@ -22216,8 +22247,9 @@ mod chrome_suppression_interaction_tests {
                 assert!(state.pending_overlay_commands.is_empty());
             }
             // The child takes priority even if its actual frame overlaps the speed button.
-            state.playback_popup = PlaybackPopup::OverflowSpeed;
-            state.last_drawn_speed_popup_rect = Some(speed_rect);
+            state.playback_popup =
+                PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel);
+            state.last_drawn_child_popup_rect = Some(speed_rect);
             assert!(!state.speed_wheel_target(speed, egui::Modifiers::NONE));
             state.playback_popup = PlaybackPopup::Overflow;
             let panel = state.last_drawn_overflow_panel_rect.unwrap();
@@ -23223,7 +23255,7 @@ mod chrome_suppression_interaction_tests {
                     state.playback_popup.is_open(),
                     "the click is applied before subsequent keyboard input"
                 );
-                assert!(state.last_drawn_speed_popup_rect.is_some());
+                assert!(state.last_drawn_child_popup_rect.is_some());
                 assert_eq!(state.input_routing(), focused_hud_routing(pass == 0));
                 let response = state
                     .egui_ctx
@@ -25778,8 +25810,9 @@ mod chrome_suppression_interaction_tests {
                 let rect = egui::Rect::from_center_size(pos, egui::vec2(100.0, 40.0));
                 match front {
                     "speed" => {
-                        state.playback_popup = PlaybackPopup::BarSpeed;
-                        state.last_drawn_speed_popup_rect = Some(rect);
+                        state.playback_popup =
+                            PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar);
+                        state.last_drawn_child_popup_rect = Some(rect);
                     }
                     "overflow" => {
                         state.playback_popup = PlaybackPopup::Overflow;
@@ -27673,6 +27706,30 @@ mod chrome_suppression_interaction_tests {
     }
 
     #[test]
+    fn popup_1438_native_escape_keeps_existing_action_owner() {
+        let mut escape = native_clipboard_key(0x1B, false);
+        escape.shift = false;
+        escape.ctrl = false;
+        let key = NativeVideoWindowEvent::KeyDown(escape);
+        for popup in [
+            PlaybackPopup::Closed,
+            PlaybackPopup::Overflow,
+            PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar),
+            PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel),
+        ] {
+            let (mut overlay, _) = fixture(false);
+            overlay.playback_popup = popup;
+            // As with the existing projection and More popups, Escape goes to
+            // the App's existing video action owner even when the HUD has focus.
+            overlay.wants_keyboard_input = true;
+            assert!(
+                overlay.input_routing().should_forward_to_ui(&key),
+                "{popup:?}"
+            );
+        }
+    }
+
+    #[test]
     fn chrome_suppression_speed_popup_survives_settings_resize_and_closes_through_input() {
         let (mut overlay, chrome) = fixture(false);
         let pos = overlay
@@ -27697,7 +27754,7 @@ mod chrome_suppression_interaction_tests {
         assert!(overlay.playback_popup.is_open());
         assert!(overlay.bottom_hud_visible);
         let popup = overlay
-            .last_drawn_speed_popup_rect
+            .last_drawn_child_popup_rect
             .expect("popup drawn after hover loss");
         assert!(popup.min.y > 700.0, "popup follows the resized HUD");
         assert!(
@@ -36290,9 +36347,9 @@ mod playback_front_input_tests {
         let (child, panel, speed) = (rect(10.0), rect(60.0), rect(110.0));
         for popup in [
             PlaybackPopup::Closed,
-            PlaybackPopup::BarSpeed,
+            PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar),
             PlaybackPopup::Overflow,
-            PlaybackPopup::OverflowSpeed,
+            PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel),
         ] {
             let front = native_bottom_front_regions(popup, Some(child), Some(panel), Some(speed));
             for modifiers in [
@@ -36302,7 +36359,7 @@ mod playback_front_input_tests {
                 egui::Modifiers::SHIFT,
             ] {
                 for (pos, owns) in [
-                    (child.center(), popup.speed_open()),
+                    (child.center(), popup.child_open(PlaybackChildKind::Speed)),
                     (panel.center(), popup.overflow_open()),
                     (speed.center(), modifiers == egui::Modifiers::NONE),
                 ] {
@@ -36325,8 +36382,12 @@ mod playback_front_input_tests {
             NativeBottomMenu::Strip,
             NativeBottomMenu::TopMore,
         ] {
-            let (mut popup, mut audio, mut strip, mut top) =
-                (PlaybackPopup::OverflowSpeed, true, true, true);
+            let (mut popup, mut audio, mut strip, mut top) = (
+                PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel),
+                true,
+                true,
+                true,
+            );
             open_native_bottom_menu(opening, &mut popup, &mut audio, &mut strip, &mut top);
             assert_eq!(
                 popup.is_open(),

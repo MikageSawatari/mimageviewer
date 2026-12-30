@@ -124211,7 +124211,10 @@ mod playback_overflow_handoff_tests {
         });
         crate::egui_output::discard_headless_output(output);
         assert!(!app.music_hud_runtime.is_reset_for_test());
-        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::OverflowSpeed;
+        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::child(
+            crate::video::playback_controls::PlaybackChildKind::Speed,
+            crate::video::playback_controls::PlaybackControlPlace::Panel,
+        );
         app.music_speed_wheel_remainder = crate::seekbar_wheel::WheelRemainder::Speed(0.75);
         app.music_hud_last_volume_target = Some(0.5);
         app.settings.video_volume = 0.5; // drag has already applied its live value

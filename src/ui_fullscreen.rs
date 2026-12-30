@@ -71066,7 +71066,13 @@ mod music_full_width_hud_tests {
             for pressed in [true, false] {
                 frame(&mut app, &ctx, size, button(speed, pressed, touch));
             }
-            assert_eq!(app.music_playback_popup, PlaybackPopup::OverflowSpeed);
+            assert_eq!(
+                app.music_playback_popup,
+                PlaybackPopup::child(
+                    crate::video::playback_controls::PlaybackChildKind::Speed,
+                    crate::video::playback_controls::PlaybackControlPlace::Panel
+                )
+            );
             for _ in 0..4 {
                 frame(&mut app, &ctx, size, vec![]);
             }
@@ -92667,7 +92673,10 @@ mod tests {
                 let (mut app, ctx) = media_wheel_seek_fixture(false, 50.0, false);
                 let pointer = if popup {
                     app.music_playback_popup =
-                        crate::video::playback_controls::PlaybackPopup::BarSpeed;
+                        crate::video::playback_controls::PlaybackPopup::child(
+                            crate::video::playback_controls::PlaybackChildKind::Speed,
+                            crate::video::playback_controls::PlaybackControlPlace::Bar,
+                        );
                     egui::pos2(400.0, 300.0)
                 } else {
                     app.music_left_panel_active = true;
@@ -92872,9 +92881,15 @@ mod tests {
         let _input = crate::key_input::lock_test_input();
         use crate::video::playback_controls::PlaybackPopup;
         for popup in [
-            PlaybackPopup::BarSpeed,
+            PlaybackPopup::child(
+                crate::video::playback_controls::PlaybackChildKind::Speed,
+                crate::video::playback_controls::PlaybackControlPlace::Bar,
+            ),
             PlaybackPopup::Overflow,
-            PlaybackPopup::OverflowSpeed,
+            PlaybackPopup::child(
+                crate::video::playback_controls::PlaybackChildKind::Speed,
+                crate::video::playback_controls::PlaybackControlPlace::Panel,
+            ),
         ] {
             for modifiers in [
                 egui::Modifiers::NONE,
@@ -92886,7 +92901,12 @@ mod tests {
                 crate::ui_fonts::configure_fonts(&ctx);
                 app.settings.audio_normalize_enabled = false;
                 let size = egui::vec2(
-                    if popup == PlaybackPopup::BarSpeed {
+                    if popup
+                        == PlaybackPopup::child(
+                            crate::video::playback_controls::PlaybackChildKind::Speed,
+                            crate::video::playback_controls::PlaybackControlPlace::Bar,
+                        )
+                    {
                         800.0
                     } else {
                         360.0
@@ -92939,7 +92959,7 @@ mod tests {
                         "{popup:?} {modifiers:?}"
                     );
                 }
-                if popup.speed_open() {
+                if popup.child_open(crate::video::playback_controls::PlaybackChildKind::Speed) {
                     click(
                         &mut app,
                         buttons().1.expect("visible bar or panel speed button"),

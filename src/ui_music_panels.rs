@@ -14,7 +14,10 @@
 
 use crate::video::playback_controls::PlaybackPopup;
 #[cfg(windows)]
-use crate::video::playback_controls::{finish_moved_control, overflow_panel_layout};
+use crate::video::playback_controls::{
+    PlaybackChildKind, PlaybackControlPlace as MusicControlPlace, finish_moved_control,
+    overflow_panel_layout,
+};
 use std::path::Path;
 
 use crate::app::App;
@@ -2849,11 +2852,11 @@ pub(crate) struct MusicHudRuntime {
     #[cfg(windows)]
     pressed: Option<(egui::ViewportRegistration, egui::Id)>,
     #[cfg(windows)]
-    popup_rect: Option<egui::Rect>,
+    last_drawn_child_popup_rect: Option<egui::Rect>,
     #[cfg(windows)]
     panel_rect: Option<egui::Rect>,
     #[cfg(windows)]
-    speed_rect: Option<egui::Rect>,
+    child_buttons: [Option<egui::Rect>; PlaybackChildKind::ALL.len()],
 }
 
 #[cfg(all(test, windows))]
@@ -2864,9 +2867,9 @@ impl MusicHudRuntime {
             && self.scope.is_none()
             && self.pressed.is_none()
             && self.places.iter().all(Option::is_none)
-            && self.popup_rect.is_none()
+            && self.last_drawn_child_popup_rect.is_none()
             && self.panel_rect.is_none()
-            && self.speed_rect.is_none()
+            && self.child_buttons.iter().all(Option::is_none)
     }
 }
 
@@ -2883,10 +2886,10 @@ struct MusicHudFrame {
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MusicControlPlace {
-    Bar,
-    Panel,
+fn music_child_item(kind: PlaybackChildKind) -> MusicHudItem {
+    match kind {
+        PlaybackChildKind::Speed => MusicHudItem::Speed,
+    }
 }
 
 #[cfg(windows)]
@@ -3098,10 +3101,17 @@ fn draw_music_overflow_controls(
         && let Some(pos) = ctx.input(crate::ui_helpers::any_button_press_origin)
     {
         let inside = more.is_some_and(|r| r.contains(pos))
-            || layout.rects[Speed as usize].is_some_and(|r| r.contains(pos))
-            || runtime.speed_rect.is_some_and(|r| r.contains(pos))
+            || PlaybackChildKind::ALL.into_iter().any(|kind| {
+                popup.protects_child_button(kind)
+                    && (layout.rects[music_child_item(kind) as usize]
+                        .is_some_and(|r| r.contains(pos))
+                        || runtime.child_buttons[kind as usize].is_some_and(|r| r.contains(pos)))
+            })
             || popup.overflow_open() && runtime.panel_rect.is_some_and(|r| r.contains(pos))
-            || popup.speed_open() && runtime.popup_rect.is_some_and(|r| r.contains(pos));
+            || popup.child_kind().is_some()
+                && runtime
+                    .last_drawn_child_popup_rect
+                    .is_some_and(|r| r.contains(pos));
         if !inside {
             *popup = PlaybackPopup::Closed;
         }
@@ -3154,15 +3164,21 @@ fn draw_music_overflow_controls(
                 actions.set_vol = Some(v);
                 actions.vol_persist = true;
             }
+            for kind in PlaybackChildKind::ALL {
+                if music_child_item(kind) == item {
+                    popup.child_moved(kind, more.is_some());
+                }
+            }
             if matches!(item, Speed) {
-                popup.speed_moved(more.is_some());
                 clear_music_speed_remainder(remainder);
             }
         }
     }
     runtime.places = places;
     runtime.scope = Some((ctx.clone(), scope, fs_idx, ctx.viewport_id()));
-    runtime.speed_rect = layout.rects[Speed as usize];
+    for kind in PlaybackChildKind::ALL {
+        runtime.child_buttons[kind as usize] = layout.rects[music_child_item(kind) as usize];
+    }
     let painter = ui.painter_at(hud);
     for item in MUSIC_FALLING {
         if let Some(rect) = layout.rects[item as usize] {
@@ -3235,9 +3251,13 @@ fn draw_music_overflow_controls(
                                                     .unwrap();
                                                 let rect = local.translate(origin.to_vec2());
                                                 let visible = rect.intersect(ui.clip_rect());
-                                                if matches!(item, Speed) {
-                                                    runtime.speed_rect =
-                                                        visible.is_positive().then_some(visible);
+                                                for kind in PlaybackChildKind::ALL {
+                                                    if music_child_item(kind) == item {
+                                                        runtime.child_buttons[kind as usize] =
+                                                            visible
+                                                                .is_positive()
+                                                                .then_some(visible);
+                                                    }
                                                 }
                                                 if !visible.is_positive() && matches!(item, Volume)
                                                 {
@@ -3300,8 +3320,7 @@ fn draw_music_overflow_controls(
     } else {
         runtime.panel_rect = None;
     }
-    if !runtime
-        .speed_rect
+    if !runtime.child_buttons[PlaybackChildKind::Speed as usize]
         .is_some_and(|r| ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))))
     {
         clear_music_speed_remainder(remainder);
@@ -3312,11 +3331,15 @@ fn draw_music_overflow_controls(
             actions.vol_persist = true;
         }
     }
-    if runtime.places[Speed as usize].is_none() || runtime.speed_rect.is_none() {
-        popup.speed_moved(more.is_some());
+    for kind in PlaybackChildKind::ALL {
+        if runtime.places[music_child_item(kind) as usize].is_none()
+            || runtime.child_buttons[kind as usize].is_none()
+        {
+            popup.child_moved(kind, more.is_some());
+        }
     }
-    if !popup.speed_open() {
-        runtime.popup_rect = None;
+    if popup.child_kind().is_none() {
+        runtime.last_drawn_child_popup_rect = None;
     }
     if owned_popup_wheel || popup.is_open() {
         consume_music_popup_wheel(&ctx);
@@ -3398,11 +3421,14 @@ impl App {
         {
             self.music_playback_popup = PlaybackPopup::Closed;
         }
-        if self.music_playback_popup == PlaybackPopup::BarSpeed
-            && layout.rects[MusicHudItem::Speed as usize].is_none()
+        if let PlaybackPopup::Child {
+            kind,
+            place: MusicControlPlace::Bar,
+        } = self.music_playback_popup
+            && layout.rects[music_child_item(kind) as usize].is_none()
         {
             self.music_playback_popup
-                .speed_moved(layout.rects[MusicHudItem::More as usize].is_some());
+                .child_moved(kind, layout.rects[MusicHudItem::More as usize].is_some());
         }
         let panel = music_overflow_layout(&layout, hud, container);
         self.music_hud_runtime.frame = Some(MusicHudFrame {
@@ -3651,7 +3677,7 @@ fn draw_music_playback_row(
     let mut popup = if cached_popup.overflow_open() {
         cached_popup
     } else if *speed_popup_state {
-        PlaybackPopup::BarSpeed
+        PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar)
     } else {
         PlaybackPopup::Closed
     };
@@ -3679,7 +3705,7 @@ fn draw_music_playback_row(
         None,
     );
     if presentation == MusicHudPresentation::Interactive {
-        *speed_popup_state = popup.speed_open();
+        *speed_popup_state = popup.child_open(PlaybackChildKind::Speed);
         // Do not store a Context clone inside that same Context's temporary data.
         runtime.scope = None;
         ui.ctx()
@@ -4361,7 +4387,7 @@ fn draw_music_falling_control(
         MusicHudItem::Speed => {
             let spd_r = rect;
             let mut dummy_speed_popup = false;
-            let before = popup.speed_open();
+            let before = popup.child_open(PlaybackChildKind::Speed);
             let mut popup_bool = before;
             let speed_popup_open = if interactive {
                 &mut popup_bool
@@ -4429,11 +4455,11 @@ fn draw_music_falling_control(
             }
             if let Some(rect) = speed_popup_rect {
                 crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+                runtime.last_drawn_child_popup_rect = Some(rect);
             }
             if interactive {
-                popup.write_speed(before, *speed_popup_open, place == MusicControlPlace::Panel);
+                popup.write_child(PlaybackChildKind::Speed, before, *speed_popup_open, place);
             }
-            runtime.popup_rect = speed_popup_rect;
         }
         MusicHudItem::Time => {
             let time_rect = rect;
@@ -4702,7 +4728,7 @@ pub fn draw_music_bar_speed_snapshot_fixture(ui: &mut egui::Ui) {
         true,
         crate::video::AbRepeatState::Off,
         false,
-        PlaybackPopup::BarSpeed,
+        PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar),
     );
 }
 
@@ -4713,7 +4739,7 @@ pub fn draw_music_overflow_speed_snapshot_fixture(ui: &mut egui::Ui) {
         true,
         crate::video::AbRepeatState::Off,
         false,
-        PlaybackPopup::OverflowSpeed,
+        PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel),
     );
 }
 
@@ -5826,7 +5852,8 @@ mod tests {
             );
         });
         crate::egui_output::discard_headless_output(output);
-        app.music_playback_popup = PlaybackPopup::OverflowSpeed;
+        app.music_playback_popup =
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel);
         app.music_speed_wheel_remainder = WheelRemainder::Speed(0.75);
         app.music_hud_last_volume_target = Some(0.5);
         let places = app.music_hud_runtime.places;
@@ -5848,7 +5875,10 @@ mod tests {
             );
         });
         crate::egui_output::discard_headless_output(output);
-        assert_eq!(app.music_playback_popup, PlaybackPopup::OverflowSpeed);
+        assert_eq!(
+            app.music_playback_popup,
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel)
+        );
         assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Speed(0.75));
         assert_eq!(app.music_hud_last_volume_target, Some(0.5));
         assert!(app.music_hud_runtime.places == places);
@@ -5870,7 +5900,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 120.0));
-            let mut popup = PlaybackPopup::BarSpeed;
+            let mut popup = PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar);
             let mut runtime = MusicHudRuntime::default();
             runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Bar);
             let mut volume = None;
@@ -6129,9 +6159,9 @@ mod tests {
         ] {
             for initial in [
                 PlaybackPopup::Closed,
-                PlaybackPopup::BarSpeed,
+                PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar),
                 PlaybackPopup::Overflow,
-                PlaybackPopup::OverflowSpeed,
+                PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel),
             ] {
                 let ctx = egui::Context::default();
                 crate::ui_fonts::configure_fonts(&ctx);
@@ -6143,8 +6173,8 @@ mod tests {
                 runtime.places[MusicHudItem::Volume as usize] = Some(MusicControlPlace::Bar);
                 runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Panel);
                 runtime.panel_rect = Some(rect);
-                runtime.popup_rect = Some(rect);
-                runtime.speed_rect = Some(rect);
+                runtime.last_drawn_child_popup_rect = Some(rect);
+                runtime.child_buttons[PlaybackChildKind::Speed as usize] = Some(rect);
                 runtime.scope = Some((
                     ctx.clone(),
                     egui::Id::unique("active_owner"),
@@ -6188,8 +6218,11 @@ mod tests {
                 assert_eq!(remainder, WheelRemainder::Speed(0.75));
                 assert!(runtime.places == places);
                 assert_eq!(runtime.panel_rect, Some(rect));
-                assert_eq!(runtime.popup_rect, Some(rect));
-                assert_eq!(runtime.speed_rect, Some(rect));
+                assert_eq!(runtime.last_drawn_child_popup_rect, Some(rect));
+                assert_eq!(
+                    runtime.child_buttons[PlaybackChildKind::Speed as usize],
+                    Some(rect)
+                );
                 assert_eq!(runtime.scope.as_ref().unwrap().2, 9);
             }
         }
@@ -7177,7 +7210,8 @@ mod playback_overflow_tests {
             );
             crate::egui_output::discard_headless_output(output);
         }
-        app.music_playback_popup = PlaybackPopup::BarSpeed;
+        app.music_playback_popup =
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar);
         let output = ctx.run_ui(Default::default(), |ui| {
             let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 540.0));
             let hud = egui::Rect::from_min_size(
@@ -7188,7 +7222,8 @@ mod playback_overflow_tests {
             assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
         });
         crate::egui_output::discard_headless_output(output);
-        app.music_playback_popup = PlaybackPopup::OverflowSpeed;
+        app.music_playback_popup =
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel);
         app.music_speed_wheel_remainder = WheelRemainder::Speed(0.75);
         app.music_hud_runtime.source = Some(std::path::PathBuf::from("old.flac"));
         let output = ctx.run_ui(Default::default(), |ui| {
@@ -7584,7 +7619,12 @@ mod seekbar_wheel_music_tests {
                     match case {
                         2 => frame.pass = u64::MAX,
                         3 => frame.viewport = egui::ViewportId::from_hash_of("other_music_window"),
-                        4 => app.music_playback_popup = PlaybackPopup::BarSpeed,
+                        4 => {
+                            app.music_playback_popup = PlaybackPopup::child(
+                                PlaybackChildKind::Speed,
+                                MusicControlPlace::Bar,
+                            )
+                        }
                         5 => app.music_playback_popup = PlaybackPopup::Overflow,
                         _ => {}
                     }

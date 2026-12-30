@@ -8219,6 +8219,129 @@ pub(crate) fn draw_overlay_volume_slider(
     out
 }
 
+struct ChildPopupLayout {
+    pos: egui::Pos2,
+    inner_size: egui::Vec2,
+    content_w: f32,
+}
+
+/// Measure at the full content width first; reserve a scrollbar only if the
+/// initial height does not fit and measure again at the reduced width.
+#[allow(clippy::too_many_arguments)]
+fn child_popup_layout(
+    anchor_x: f32,
+    container_left: f32,
+    container_width: f32,
+    preferred_width: f32,
+    hud_top: f32,
+    popup_top: f32,
+    screen_top: f32,
+    margin: egui::Vec2,
+    scroll: &egui::style::ScrollStyle,
+    height_for: impl Fn(f32) -> f32,
+) -> ChildPopupLayout {
+    let popup_w = preferred_width.min((container_width - 16.0).max(0.0));
+    let inner_w = (popup_w - margin.x).max(0.0);
+    let mut natural_h = height_for(inner_w) + margin.y;
+    let above = popup_top - 6.0 - natural_h >= screen_top + 8.0;
+    let max_h = if above {
+        (popup_top - screen_top - 8.0).max(0.0)
+    } else {
+        (hud_top - screen_top - 14.0).max(0.0)
+    };
+    let needs_scroll = natural_h > max_h;
+    let content_w = if needs_scroll {
+        (inner_w - scroll.bar_width - scroll.bar_inner_margin - scroll.bar_outer_margin).max(0.0)
+    } else {
+        inner_w
+    };
+    if needs_scroll {
+        natural_h = height_for(content_w) + margin.y;
+    }
+    let popup_h = natural_h.min(max_h);
+    let popup_min_x = container_left + 8.0;
+    let popup_max_x = (container_left + container_width - popup_w - 8.0).max(popup_min_x);
+    let popup_x = (anchor_x - popup_w * 0.5).clamp(popup_min_x, popup_max_x);
+    let popup_y = if above {
+        popup_top - popup_h - 6.0
+    } else {
+        screen_top + 8.0
+    };
+    ChildPopupLayout {
+        pos: egui::pos2(popup_x, popup_y),
+        inner_size: egui::vec2(inner_w, (popup_h - margin.y).max(0.0)),
+        content_w,
+    }
+}
+
+/// Shared child popup frame. The height callback excludes frame margins;
+/// the drawing callback receives the final content width.
+#[allow(clippy::too_many_arguments)]
+fn draw_child_popup(
+    ctx: &egui::Context,
+    popup_area_id: egui::Id,
+    anchor_x: f32,
+    container_left: f32,
+    container_width: f32,
+    preferred_width: f32,
+    hud_top: f32,
+    popup_top: f32,
+    gap: egui::Vec2,
+    height_for: impl Fn(f32) -> f32,
+    draw_contents: impl FnOnce(&mut egui::Ui, f32),
+) -> (egui::Rect, egui::scroll_area::ScrollAreaOutput<()>) {
+    let frame = egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::same(6));
+    let margin = frame.total_margin().sum();
+    let scroll = native_metadata_panel_scroll_style();
+    let layout = child_popup_layout(
+        anchor_x,
+        container_left,
+        container_width,
+        preferred_width,
+        hud_top,
+        popup_top,
+        ctx.content_rect().top(),
+        margin,
+        &scroll,
+        height_for,
+    );
+    let popup = egui::Area::new(popup_area_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(layout.pos)
+        .show(ctx, |ui| {
+            // popup は `ctx` 直下の独立 Area なので、コンテキストの既定 visuals を継承する。
+            // 音楽ビューのフルスクリーンコンテキストは os_theme で light になり得るため、
+            // 選択ボタンの `interact_selectable` 色が崩れる (実機 FB 2026-07-02)。dark 固定に
+            // することで動画 (既定 dark) と音楽で見た目を揃える。
+            crate::os_theme::apply_dark_ui(ui);
+            ui.spacing_mut().item_spacing = gap;
+            ui.style_mut().spacing.scroll = scroll;
+            frame
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        layout.inner_size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt(popup_area_id.with("choices_scroll"))
+                                .max_height(layout.inner_size.y)
+                                .min_scrolled_height(0.0)
+                                .min_scrolled_width(0.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| draw_contents(ui, layout.content_w))
+                        },
+                    )
+                    .inner
+                })
+                .inner
+        });
+    (popup.response.rect, popup.inner)
+}
+
 /// 再生速度ボタン + プリセット popup (動画 HUD / 音楽 HUD 共有、Inc 5c-B2)。
 ///
 /// `speed_rect` にボタン背景 (`draw_overlay_button_bg`) + 現在速度ラベル
@@ -8287,139 +8410,73 @@ pub(crate) fn draw_overlay_speed_control(
         );
     }
     if *popup_open {
-        let frame = egui::Frame::new()
-            .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
-            .corner_radius(egui::CornerRadius::same(4))
-            .inner_margin(egui::Margin::same(6));
-        let margin = frame.total_margin().sum();
-        let popup_w = 356.0_f32.min((container_width - 16.0).max(0.0));
-        let inner_w = (popup_w - margin.x).max(0.0);
         let gap = ui.spacing().item_spacing;
         let columns_for = |width: f32| (((width + gap.x) / (46.0 + gap.x)).floor() as usize).max(1);
-        let height_for = |cols: usize| {
-            let rows = PLAYBACK_SPEED_CHOICES.len().div_ceil(cols);
-            rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y + margin.y
-        };
-        let mut columns = columns_for(inner_w);
-        let mut natural_h = height_for(columns);
-        let screen_top = ctx.content_rect().top();
-        let above = popup_top - 6.0 - natural_h >= screen_top + 8.0;
-        let max_h = if above {
-            (popup_top - screen_top - 8.0).max(0.0)
-        } else {
-            (hud_top - screen_top - 14.0).max(0.0)
-        };
-        let scroll = native_metadata_panel_scroll_style();
-        let needs_scroll = natural_h > max_h;
-        let content_w = if needs_scroll {
-            (inner_w - scroll.bar_width - scroll.bar_inner_margin - scroll.bar_outer_margin)
-                .max(0.0)
-        } else {
-            inner_w
-        };
-        if needs_scroll {
-            columns = columns_for(content_w);
-            natural_h = height_for(columns);
-        }
-        let popup_h = natural_h.min(max_h);
-        let speed_choice_size = egui::vec2(46.0_f32.min(content_w), 24.0);
-        let speed_choice_text_y = 4.0;
-        let popup_min_x = container_left + 8.0;
-        let popup_max_x = (container_left + container_width - popup_w - 8.0).max(popup_min_x);
-        let popup_x = (speed_rect.center().x - popup_w * 0.5).clamp(popup_min_x, popup_max_x);
-        let popup_y = if above {
-            popup_top - popup_h - 6.0
-        } else {
-            screen_top + 8.0
+        let height_for = |width: f32| {
+            let rows = PLAYBACK_SPEED_CHOICES.len().div_ceil(columns_for(width));
+            rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y
         };
         let mut selected_speed = None;
-        let popup_inner = egui::Area::new(popup_area_id)
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(popup_x, popup_y))
-            .show(ctx, |ui| {
-                // popup は `ctx` 直下の独立 Area なので、コンテキストの既定 visuals を継承する。
-                // 音楽ビューのフルスクリーンコンテキストは os_theme で light になり得るため、
-                // 選択ボタンの `interact_selectable` 色が崩れる (実機 FB 2026-07-02)。dark 固定に
-                // することで動画 (既定 dark) と音楽で見た目を揃える。
-                crate::os_theme::apply_dark_ui(ui);
-                ui.spacing_mut().item_spacing = gap;
-                ui.style_mut().spacing.scroll = scroll;
-                frame.show(ui, |ui| {
-                    let size = egui::vec2(inner_w, (popup_h - margin.y).max(0.0));
-                    ui.allocate_ui_with_layout(
-                        size,
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            let scroll = egui::ScrollArea::vertical()
-                                .id_salt(popup_area_id.with("choices_scroll"))
-                                .max_height(size.y)
-                                .min_scrolled_height(0.0)
-                                .min_scrolled_width(0.0)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    for row in PLAYBACK_SPEED_CHOICES.chunks(columns) {
-                                        ui.horizontal(|ui| {
-                                            for speed in row {
-                                                let selected =
-                                                    (playback_speed - *speed).abs() < 1.0e-6;
-                                                let label = format_playback_speed(*speed);
-                                                let (button_rect, button_resp) = ui
-                                                    .allocate_exact_size(
-                                                        speed_choice_size,
-                                                        egui::Sense::click(),
-                                                    );
-                                                if button_resp.hovered() {
-                                                    ui.ctx().set_cursor_icon(
-                                                        egui::CursorIcon::PointingHand,
-                                                    );
-                                                }
-                                                let visuals = ui
-                                                    .style()
-                                                    .interact_selectable(&button_resp, selected);
-                                                let painter = &ui.painter().with_clip_rect(
-                                                    button_rect.intersect(ui.clip_rect()),
-                                                );
-                                                painter.rect_filled(
-                                                    button_rect,
-                                                    3.0,
-                                                    visuals.weak_bg_fill,
-                                                );
-                                                painter.rect_stroke(
-                                                    button_rect,
-                                                    3.0,
-                                                    visuals.bg_stroke,
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                                painter.text(
-                                                    button_rect.center()
-                                                        + egui::vec2(0.0, speed_choice_text_y),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    label,
-                                                    crate::ui_fonts::hud_text_font(12.0),
-                                                    visuals.fg_stroke.color,
-                                                );
-                                                if button_resp.clicked() {
-                                                    selected_speed = Some(*speed);
-                                                }
-                                            }
-                                        });
-                                    }
-                                });
-                            #[cfg(test)]
-                            ctx.data_mut(|data| {
-                                data.insert_temp(
-                                    egui::Id::unique("speed_popup_scroll_probe"),
-                                    (scroll.inner_rect, scroll.state.clamped_offset()),
-                                )
-                            });
-                            #[cfg(not(test))]
-                            let _ = scroll;
-                        },
-                    );
-                });
-            });
-        let popup_rect = popup_inner.response.rect;
+        let (popup_rect, scroll) = draw_child_popup(
+            ctx,
+            popup_area_id,
+            speed_rect.center().x,
+            container_left,
+            container_width,
+            356.0,
+            hud_top,
+            popup_top,
+            gap,
+            height_for,
+            |ui, content_w| {
+                let columns = columns_for(content_w);
+                let speed_choice_size = egui::vec2(46.0_f32.min(content_w), 24.0);
+                let speed_choice_text_y = 4.0;
+                for row in PLAYBACK_SPEED_CHOICES.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        for speed in row {
+                            let selected = (playback_speed - *speed).abs() < 1.0e-6;
+                            let label = format_playback_speed(*speed);
+                            let (button_rect, button_resp) =
+                                ui.allocate_exact_size(speed_choice_size, egui::Sense::click());
+                            if button_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let visuals = ui.style().interact_selectable(&button_resp, selected);
+                            let painter = &ui
+                                .painter()
+                                .with_clip_rect(button_rect.intersect(ui.clip_rect()));
+                            painter.rect_filled(button_rect, 3.0, visuals.weak_bg_fill);
+                            painter.rect_stroke(
+                                button_rect,
+                                3.0,
+                                visuals.bg_stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                            painter.text(
+                                button_rect.center() + egui::vec2(0.0, speed_choice_text_y),
+                                egui::Align2::CENTER_CENTER,
+                                label,
+                                crate::ui_fonts::hud_text_font(12.0),
+                                visuals.fg_stroke.color,
+                            );
+                            if button_resp.clicked() {
+                                selected_speed = Some(*speed);
+                            }
+                        }
+                    });
+                }
+            },
+        );
+        #[cfg(test)]
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("speed_popup_scroll_probe"),
+                (scroll.inner_rect, scroll.state.clamped_offset()),
+            )
+        });
+        #[cfg(not(test))]
+        let _ = scroll;
         *popup_rect_out = Some(popup_rect);
         if ctx.input(|i| i.pointer.any_click())
             && !speed_resp.hovered()
@@ -11315,6 +11372,87 @@ mod playback_speed_popup_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn popup_1438_layout_matches_previous_speed_geometry() {
+        let gap = egui::vec2(8.0, 4.0);
+        let margin = egui::vec2(14.0, 14.0);
+        let scroll = native_metadata_panel_scroll_style();
+        // Expected values are from the original speed popup calculations:
+        // 356pt cap, 46x24pt choices, 6pt vertical gap and 8pt side inset.
+        for (anchor_x, width, hud_top, popup_top, expected_pos, expected_size, expected_widths) in [
+            (
+                350.0,
+                500.0,
+                240.0,
+                200.0,
+                egui::pos2(172.0, 128.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            (
+                350.0,
+                500.0,
+                150.0,
+                78.0,
+                egui::pos2(172.0, 28.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            (
+                100.0,
+                500.0,
+                240.0,
+                200.0,
+                egui::pos2(108.0, 128.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            (
+                600.0,
+                500.0,
+                240.0,
+                200.0,
+                egui::pos2(236.0, 128.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            // Reserving the 14pt scrollbar reduces the number of columns from
+            // six to five. Measure again before clamping the popup height.
+            (
+                277.0,
+                354.0,
+                76.0,
+                64.0,
+                egui::pos2(108.0, 28.0),
+                egui::vec2(324.0, 28.0),
+                &[324.0, 310.0][..],
+            ),
+        ] {
+            let measured_widths = std::cell::RefCell::new(Vec::new());
+            let layout = child_popup_layout(
+                anchor_x,
+                100.0,
+                width,
+                356.0,
+                hud_top,
+                popup_top,
+                20.0,
+                margin,
+                &scroll,
+                |width| {
+                    measured_widths.borrow_mut().push(width);
+                    let columns = (((width + gap.x) / (46.0 + gap.x)).floor() as usize).max(1);
+                    let rows = 11_usize.div_ceil(columns);
+                    rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y
+                },
+            );
+            assert_eq!(layout.pos, expected_pos);
+            assert_eq!(layout.inner_size, expected_size);
+            assert_eq!(layout.content_w, *expected_widths.last().unwrap());
+            assert_eq!(measured_widths.into_inner().as_slice(), expected_widths);
+        }
+    }
 
     #[test]
     fn playback_speed_popup_measured_rows_stay_above_bar_or_use_scroll_fallback() {

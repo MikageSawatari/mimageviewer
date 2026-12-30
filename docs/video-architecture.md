@@ -5359,14 +5359,17 @@ FX は最初に省略する操作部品なので、FX だけが省略対象に�
 フレーム送りの hold を解除する。後の移動・release を新しい操作へ転用せず、他の ID の drag は止めない。
 バーと板の双方を描いた外側で、どちらにも無い部品の後始末を一度だけ行う。
 
-速度選択と板は共通の `PlaybackPopup { Closed, BarSpeed, Overflow, OverflowSpeed }` で管理する。
-バーの速度ボタンは BarSpeed をトグルし、「…」は Closed / BarSpeed から Overflow、
-Overflow / OverflowSpeed から Closed へ移る。板の速度ボタンは Overflow と OverflowSpeed をトグルする。
-速度を選ぶと BarSpeed は Closed、OverflowSpeed は Overflow に戻る。速度の置き場所が変わると選択を閉じ、
+速度選択と板は共通の `PlaybackPopup { Closed, Overflow, Child { kind, place } }` で管理する (§1.1438 A)。
+`kind` は現在 `PlaybackChildKind::Speed`、`place` はバー (`Bar`) または板 (`Panel`)。
+バーの速度ボタンはバーの子をトグルし、「…」は Closed / バーの子から Overflow、
+Overflow / 板の子から Closed へ移る。板の速度ボタンは Overflow と板の子をトグルする。
+速度を選ぶとバーの子は Closed、板の子は Overflow に戻る。開いている種類の置き場所が変わると選択を閉じ、
 板がまだあれば板だけ残す。More 消失、外側 press、source 切替、音声モード離脱、タイル入場、移動プレビュー、
 測定開始、HUD 非表示で閉じる。音楽では music view の離脱でも閉じる。
-外側 press は `any_button_press_origin` で判定し、More とバー / 板の速度ボタン自身を除く。
-共有速度 helper の bool は前後で変化した場合だけ `write_speed` で書き戻し、同じフレームの別メニューへの遷移を上書きしない。
+外側 press は `any_button_press_origin` で判定し、More と開いている種類のバー / 板のボタン自身、
+板および子の実描画矩形を除く。板だけが開いている間は子を開けるボタン自身も除く。
+各種類のボタンの可視矩形は `child_buttons` に記録する。
+共有速度 helper の bool は前後で変化した場合だけ `write_child` で書き戻し、同じフレームの別メニューへの遷移を上書きしない。
 音声トラック、ストリップ、上部 More とは開く地点で排他にする。板を閉じればその子の速度選択も閉じる。
 
 native の前面入力矩形は `native_bottom_front_regions` に集約する。前フレームの実描画矩形を使い、
@@ -5380,8 +5383,11 @@ wheel の優先順位は次のとおり。
 
 wheel 所有とストリップの wheel 消費・hover preview・drag 開始・シーク行 hover は同じ前面矩形を使う。
 ストリップが raw wheel を全て消費した場合だけ `smooth_scroll_delta` を0にし、一部が前面用に残る場合は維持する。
-板と子の実矩形を `last_drawn_overflow_panel_rect` / `last_drawn_speed_popup_rect` に残し、
+板と子の実矩形を `last_drawn_overflow_panel_rect` / `last_drawn_child_popup_rect` に残し、
 HUD の SetWindowRgn、デバッグ矩形、CVD indicator の障害物へ音声トラックメニューと同じ形で加える。
+音楽も子の実矩形を `MusicHudRuntime::last_drawn_child_popup_rect` に残す。
+子に共通する位置・枠・縦スクロール・暗い配色は `draw_child_popup` と `child_popup_layout` が担当し、
+呼び出し側が希望幅、内容幅から自然な高さを測る関数、内容の描画を渡す。
 速度選択の幅は min(356, コンテナ幅−16)、46pt の選択肢と隙間から列数・行数・高さを求める。
 バーまたは板の上に置き、空き高さを超えれば内部を縦スクロールにする。入力領域には実矩形を使う。
 

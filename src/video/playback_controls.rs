@@ -1,25 +1,69 @@
 //! Geometry and state shared by the two playback HUDs.
 use egui::{Rect, Vec2, pos2, vec2};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaybackChildKind {
+    Speed,
+}
+
+impl PlaybackChildKind {
+    pub(crate) const ALL: [Self; 1] = [Self::Speed];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaybackControlPlace {
+    Bar,
+    Panel,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PlaybackPopup {
     #[default]
     Closed,
-    BarSpeed,
     Overflow,
-    OverflowSpeed,
+    Child {
+        kind: PlaybackChildKind,
+        place: PlaybackControlPlace,
+    },
 }
 
 impl PlaybackPopup {
+    pub(crate) fn child(kind: PlaybackChildKind, place: PlaybackControlPlace) -> Self {
+        Self::Child { kind, place }
+    }
+
     pub(crate) fn is_open(self) -> bool {
         self != Self::Closed
     }
+
     pub(crate) fn overflow_open(self) -> bool {
-        matches!(self, Self::Overflow | Self::OverflowSpeed)
+        matches!(
+            self,
+            Self::Overflow
+                | Self::Child {
+                    place: PlaybackControlPlace::Panel,
+                    ..
+                }
+        )
     }
-    pub(crate) fn speed_open(self) -> bool {
-        matches!(self, Self::BarSpeed | Self::OverflowSpeed)
+
+    pub(crate) fn child_kind(self) -> Option<PlaybackChildKind> {
+        match self {
+            Self::Child { kind, .. } => Some(kind),
+            Self::Closed | Self::Overflow => None,
+        }
     }
+
+    pub(crate) fn child_open(self, kind: PlaybackChildKind) -> bool {
+        self.child_kind() == Some(kind)
+    }
+
+    /// Keep a child button's press/release together while switching from the
+    /// overflow panel, or while toggling the currently open child.
+    pub(crate) fn protects_child_button(self, kind: PlaybackChildKind) -> bool {
+        self == Self::Overflow || self.child_open(kind)
+    }
+
     pub(crate) fn toggle_more(&mut self) {
         *self = if self.overflow_open() {
             Self::Closed
@@ -27,22 +71,39 @@ impl PlaybackPopup {
             Self::Overflow
         };
     }
+
     /// Only apply an actual helper transition; other menus may have opened meanwhile.
-    pub(crate) fn write_speed(&mut self, before: bool, after: bool, panel: bool) {
+    pub(crate) fn write_child(
+        &mut self,
+        kind: PlaybackChildKind,
+        before: bool,
+        after: bool,
+        place: PlaybackControlPlace,
+    ) {
         if before != after {
-            *self = match (panel, after) {
-                (true, true) => Self::OverflowSpeed,
-                (true, false) => Self::Overflow,
-                (false, true) => Self::BarSpeed,
-                (false, false) => Self::Closed,
+            *self = match (place, after) {
+                (_, true) => Self::Child { kind, place },
+                (PlaybackControlPlace::Panel, false) => Self::Overflow,
+                (PlaybackControlPlace::Bar, false) => Self::Closed,
             };
         }
     }
-    pub(crate) fn speed_moved(&mut self, has_more: bool) {
+
+    pub(crate) fn child_moved(&mut self, kind: PlaybackChildKind, has_more: bool) {
         *self = match *self {
-            Self::BarSpeed => Self::Closed,
-            Self::OverflowSpeed if has_more => Self::Overflow,
-            Self::Overflow | Self::OverflowSpeed if !has_more => Self::Closed,
+            Self::Child {
+                kind: open,
+                place: PlaybackControlPlace::Bar,
+            } if open == kind => Self::Closed,
+            Self::Child {
+                kind: open,
+                place: PlaybackControlPlace::Panel,
+            } if open == kind && has_more => Self::Overflow,
+            Self::Overflow
+            | Self::Child {
+                place: PlaybackControlPlace::Panel,
+                ..
+            } if !has_more => Self::Closed,
             other => other,
         };
     }
@@ -294,8 +355,12 @@ mod tests {
 
     #[test]
     fn playback_overflow_popup_transition_table_and_helper_writeback() {
+        use PlaybackChildKind::Speed;
+        use PlaybackControlPlace::{Bar, Panel};
         use PlaybackPopup::*;
-        for initial in [Closed, BarSpeed, Overflow, OverflowSpeed] {
+        let bar_speed = PlaybackPopup::child(Speed, Bar);
+        let overflow_speed = PlaybackPopup::child(Speed, Panel);
+        for initial in [Closed, bar_speed, Overflow, overflow_speed] {
             let mut popup = initial;
             popup.toggle_more();
             assert_eq!(
@@ -316,35 +381,35 @@ mod tests {
                 }
             );
             popup = initial;
-            popup.write_speed(false, false, false);
+            popup.write_child(Speed, false, false, Bar);
             assert_eq!(
                 popup, initial,
                 "unchanged helper cannot undo another transition"
             );
-            popup.write_speed(true, true, true);
+            popup.write_child(Speed, true, true, Panel);
             assert_eq!(popup, initial);
         }
         for (initial, has_more, expected) in [
-            (BarSpeed, true, Closed),
-            (OverflowSpeed, true, Overflow),
-            (OverflowSpeed, false, Closed),
+            (bar_speed, true, Closed),
+            (overflow_speed, true, Overflow),
+            (overflow_speed, false, Closed),
             (Overflow, false, Closed),
             (Overflow, true, Overflow),
             (Closed, true, Closed),
         ] {
             let mut popup = initial;
-            popup.speed_moved(has_more);
+            popup.child_moved(Speed, has_more);
             assert_eq!(popup, expected);
         }
         let mut popup = Overflow;
-        popup.write_speed(false, true, true);
-        assert_eq!(popup, OverflowSpeed);
-        popup.write_speed(true, false, true);
+        popup.write_child(Speed, false, true, Panel);
+        assert_eq!(popup, overflow_speed);
+        popup.write_child(Speed, true, false, Panel);
         assert_eq!(popup, Overflow);
         popup = Closed;
-        popup.write_speed(false, true, false);
-        assert_eq!(popup, BarSpeed);
-        popup.write_speed(true, false, false);
+        popup.write_child(Speed, false, true, Bar);
+        assert_eq!(popup, bar_speed);
+        popup.write_child(Speed, true, false, Bar);
         assert_eq!(popup, Closed);
     }
     #[test]
@@ -414,13 +479,23 @@ mod tests {
     }
     #[test]
     fn child_speed_selection_returns_to_overflow() {
-        let mut state = PlaybackPopup::OverflowSpeed;
-        state.write_speed(true, false, true);
+        let mut state = PlaybackPopup::child(PlaybackChildKind::Speed, PlaybackControlPlace::Panel);
+        state.write_child(
+            PlaybackChildKind::Speed,
+            true,
+            false,
+            PlaybackControlPlace::Panel,
+        );
         assert_eq!(state, PlaybackPopup::Overflow);
         state.toggle_more();
         assert_eq!(state, PlaybackPopup::Closed);
         state = PlaybackPopup::Overflow;
-        state.write_speed(false, false, false);
+        state.write_child(
+            PlaybackChildKind::Speed,
+            false,
+            false,
+            PlaybackControlPlace::Bar,
+        );
         assert_eq!(state, PlaybackPopup::Overflow);
     }
 }
