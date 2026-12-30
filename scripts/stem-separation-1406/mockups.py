@@ -1,7 +1,7 @@
 """Mock-ups of the stem separation screens (docs/stem-separation-1406-plan.md), drawn over the product's own
 UI snapshots. Pictures for deciding the look, not renderings of product code. Same form as the Norm popup of 1.1377.
 
-  python mockups.py [output folder]"""
+  python mockups.py [output folder] [ending for the names of the sheets that show the popup]"""
 import sys
 from pathlib import Path
 
@@ -9,16 +9,22 @@ from PIL import Image, ImageDraw, ImageFont
 
 SNAP = Path(__file__).resolve().parents[2] / "tests/snapshots"
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "C:/home/mimageviewer/target/review-images/1406")
+ENDING = sys.argv[2] if len(sys.argv) > 2 else ""
 K, W = 2, 328
-INK, WEAK, OFF, ACCENT = (238, 238, 238), (165, 165, 165), (110, 110, 110), (255, 198, 62)
+INK, WEAK, OFF, ACCENT, MUTE = (238, 238, 238), (165, 165, 165), (110, 110, 110), (255, 198, 62), (255, 128, 96)
 VOICE, FOUR = ("歌", "歌以外"), ("歌", "ドラム", "ベース", "その他")
 READY = "この{0}: 準備済み"
+TIPS = {"M": "ミュート: このパートの音を消します。もう一度押すと戻ります", "S": "ソロ: このパートだけを鳴らします。もう一度押すと戻ります"}
+#       one letter per row: M mute, S solo, - neither; then the button under the mouse (row, letter)
+MARKS = {"mute": ("--M-", None), "solo": ("--S-", None), "two": ("-SS-", None), "tip-m": ("----", (2, "M")), "tip-s": ("--M-", (2, "S")),
+         "mix": ("M-S-", None), "off": ("--M-", None), "voice-m": ("M-", None)}
 #          on, mode, values, footer, button
 STATES = {
     "voice": (True, "A", (100, 100), READY, "100% に戻す"),
     "karaoke": (True, "A", (0, 100), READY, "100% に戻す"),
     "four": (True, "B", (100, 60, 100, 35), READY, "100% に戻す"),
-    "bass": (True, "B", (100, 60, 100, 35), READY, "100% に戻す"),
+    **{k: (True, "B", (100, 60, 100, 35), READY, "100% に戻す") for k in ("mute", "solo", "two", "mix", "tip-m", "tip-s")},
+    "voice-m": (True, "A", (100, 100), READY, "100% に戻す"),
     "off": (False, "B", (100, 60, 100, 35), "オフ: もとの音のまま", None),
     "stopped": (True, "A", (0, 100), "準備を中止: もとの音で再生中", "準備する"),
     "long": (True, "A", (0, 100), "10 分より長い{0}: もとの音で再生中", "準備する"),
@@ -57,6 +63,22 @@ class Pen:
                  outline=(110, 110, 110) if enabled else (60, 60, 60))
         self.text((x0 + x1) / 2, y, text, size, INK if enabled else OFF, "mm")
         return x0
+
+    def mark(self, x, y, letter, on, enabled, hover=False):
+        """M or S. Pressed, M is a thick frame with its letter in the same colour and S is filled: told apart without colour."""
+        mute = on and letter == "M"
+        fill = (63, 108, 169) if on and letter == "S" else (24, 24, 24) if mute else (82, 82, 82) if hover else (60, 60, 60)
+        edge = MUTE if mute else (170, 200, 240) if on else (170, 170, 170) if hover else (110, 110, 110)
+        if not enabled:
+            fill, edge = (34, 34, 34), (110, 110, 110) if on else (60, 60, 60)
+        self.d.rounded_rectangle([round(v * K) for v in (x, y - 10, x + 25, y + 10)], 3 * K, fill=fill, outline=edge, width=2 * K if mute else K)
+        self.text(x + 12.5, y, letter, 12, (OFF if not enabled else MUTE if mute else INK), "mm", bold=on)
+
+    def tip(self, x1, y, text):
+        """The dark hover text of the product, right edge at x1."""
+        x0 = x1 - width(text, 11.5) - 16
+        self.box(x0, y, x1, y + 24, 4, fill=(38, 38, 38), outline=(120, 120, 120))
+        self.text(x0 + 8, y + 12, text, 11.5, INK)
 
     def check(self, x, y, on):
         self.box(x, y - 7, x + 14, y + 7, 3, fill=(0, 92, 128) if on else (60, 60, 60), outline=(140, 140, 140))
@@ -99,9 +121,10 @@ def popup(im, x, y, state, kind="曲"):
     p.button(left + 1, y + 18, "歌だけ", 11, mode == "A")
     p.line(x + 12, y + 34, x + W - 12, y + 34, fill=(62, 62, 62))
     a, b = x + 64, x + W - 126
+    marks, hover = MARKS.get(state, ("----", None))
     for i, (name, v) in enumerate(zip(FOUR if mode == "B" else VOICE, values)):
         cy = y + 51 + 27 * i
-        muted, only = state == "bass" and i != 2, state == "bass" and i == 2  # sliders stay where they were
+        muted = on and foot == READY and (marks[i] != "S" if "S" in marks else marks[i] == "M")  # sliders stay where they were
         ink = INK if on and not muted else OFF
         p.text(x + 12, cy, name, 12.5, ink)
         p.box(a, cy - 2.5, b, cy + 2.5, 2, fill=(74, 74, 74))
@@ -110,11 +133,18 @@ def popup(im, x, y, state, kind="曲"):
             p.box(a, cy - 2.5, kx, cy + 2.5, 2, fill=ACCENT if foot == READY and not muted else (140, 140, 140))  # yellow only while it does something
         p.d.ellipse([round(q * K) for q in (kx - 6.5, cy - 6.5, kx + 6.5, cy + 6.5)], fill=ink)
         p.text(b + 48, cy, "消音中" if muted else f"{v}%", 12, ink, "rm")
-        p.button(x + W - 12, cy, "これだけ", 11, only, enabled=on)
+        for j, letter in enumerate("MS"):
+            p.mark(x + W - 66 + 29 * j, cy, letter, marks[i] == letter, on, hover == (i, letter))
     cy = y + height(state) - 18
     p.text(x + 12, cy, foot.format(kind), 11.5, (205, 205, 205) if on else OFF)
     edge = p.button(x + W - 12, cy, button) if button else x + W - 12
     assert x + 12 + width(foot.format(kind), 11.5) < edge - 4, state
+    if hover:
+        i, letter = hover
+        mx, cy = x + W - 66 + 29 * "MS".index(letter) + 14, y + 51 + 27 * i
+        p.tip(max(min(mx + 60, x + W + 10), x - 4 + width(TIPS[letter], 11.5) + 16), cy + 14, TIPS[letter])
+        p.d.polygon([(round((mx + u) * K), round((cy + 1 + v) * K)) for u, v in ((0, 0), (0, 15), (3.6, 11.6), (6.2, 17), (8.6, 16), (6, 10.6), (10.8, 10.4))],
+                    fill="white", outline="black")
 
 
 def label(im, text, cx, cy, on, ground):
@@ -323,12 +353,16 @@ def beside(a, b):
 
 
 def main():
-    sheet("1-video.png", "動画の下部バー: Part を押した時", [("4 パート", video("four")), ("歌だけ (カラオケ)", video("karaoke")), ("明るい映像の上", video("four", True))])
-    sheet("2-music.png", "音楽ビューの下部バー: Part を押した時", [("4 パート", music("four")), ("オフにした時。ツマミの位置は残る", music("off")), ("まだモデルが無い時", music("choose"))])
-    sheet("3-narrow.png", "狭い窓: 「…」の板の中の Part を押した時", [("バーに入りきらない時も同じ小窓", narrow("four"))])
-    sheet("4-states.png", "小窓の状態", [("", grid([
+    sheet(f"1-video{ENDING}.png", "動画の下部バー: Part を押した時", [("4 パート", video("four")), ("ベースを消して弾く (M)", video("mute")), ("歌だけ (カラオケ)", video("karaoke")), ("明るい映像の上", video("mix", True))])
+    sheet(f"2-music{ENDING}.png", "音楽ビューの下部バー: Part を押した時", [("4 パート", music("four")), ("ドラムとベースだけ (S)", music("two")), ("オフにした時。ツマミの位置と M・S は残る", music("off")), ("まだモデルが無い時", music("choose"))])
+    sheet(f"3-narrow{ENDING}.png", "狭い窓: 「…」の板の中の Part を押した時", [("バーに入りきらない時も同じ小窓", narrow("mute"))])
+    sheet(f"4-states{ENDING}.png", "小窓の状態", [("", grid([
         ("まだモデルが無い時: 使う方を選んで取得", "choose"), ("GPU メモリが足りない PC", "weak"), ("歌だけ", "voice"), ("カラオケ (歌を 0%)", "karaoke"),
-        ("4 パート", "four"), ("ベースの「これだけ」(もう一度で戻る)", "bass"), ("オフ", "off"), ("× で待つのをやめた時", "stopped"),
+        ("4 パート: 普通", "four"), ("ベースを M (ミュート): ベースだけ消える", "mute"),
+        ("ベースを S (ソロ): ベースだけ鳴る", "solo"), ("ドラムとベースを S: 2 つだけ鳴る", "two"),
+        ("M にマウスを重ねた時", "tip-m"), ("S にマウスを重ねた時 (ベースは M のまま)", "tip-s"),
+        ("歌を M、ベースを S: S がある間はベースだけ", "mix"), ("歌だけの方でも同じ M・S", "voice-m"),
+        ("オフ: ツマミの位置と M・S は残る", "off"), ("× で待つのをやめた時", "stopped"),
         ("10 分より長い時は、自動では準備しない", "long"), ("失敗した時", "failed")]))])
     sheet("5-waiting.png", "再生の前の準備 (ノーマライズと同じ板)", [
         ("Norm もオンで未測定なら、先に音量を測る", waiting("音量ノーマライズ中…", 62, "")), ("続けてパートに分ける", waiting("パートに分けています…", 38, "・残り 約 20 秒")),
