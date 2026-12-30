@@ -9239,6 +9239,148 @@ mod tests {
 
     #[cfg(feature = "test-script")]
     #[test]
+    fn video_step_resume_scenario_runs_every_trial_with_the_registered_api() {
+        let root = window_snapshot(root_identity(0, 0x1234), 1, 0, "clip.mp4");
+        let video_owner = window_identity(3, 7, 3);
+        let mut video = window_snapshot(video_owner.clone(), 1, 0, "clip.mp4");
+        video.residence = "mounted".into();
+        video.media_kind = "video".into();
+        video.presentation = TestScriptWindowPresentation::ActiveImmediate;
+        video.audio_track.engine_state = "Playing".into();
+        let (bridge, rx, _) = runner_bridge(TestScriptSnapshot {
+            items_len: 1,
+            windows: vec![root],
+            ..ready_snapshot()
+        });
+        let published = Arc::clone(&bridge.snapshot);
+        let selection = Arc::clone(&bridge.action_selection);
+        let mut engine = build_engine(bridge);
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let recorded_actions = Arc::clone(&actions);
+        // Fake only action delivery and time. Keep the real scenario API and snapshot maps.
+        engine.register_fn(
+            "run_action",
+            move |name: ImmutableString| -> Result<(), Box<EvalAltResult>> {
+                let action = parse_action(&name)?;
+                let mut snapshot = published.write().unwrap();
+                let expected_owner = match action {
+                    KeyAction::GridMoveFirst | KeyAction::GridOpenSelected => {
+                        snapshot.windows[0].identity.as_ref().unwrap()
+                    }
+                    _ => &video_owner,
+                };
+                assert_eq!(
+                    *selection.lock().unwrap(),
+                    TestScriptActionSelection::Targeted(expected_owner.clone())
+                );
+                match action {
+                    KeyAction::GridMoveFirst => {}
+                    KeyAction::GridOpenSelected => {
+                        assert_eq!(snapshot.windows.len(), 1);
+                        snapshot.windows.push(video.clone());
+                    }
+                    KeyAction::VideoSeekStart => {
+                        snapshot.windows[1].audio_track.engine_state = "Playing".into();
+                    }
+                    KeyAction::VideoPlayPause => {
+                        let state = &mut snapshot.windows[1].audio_track.engine_state;
+                        *state = match state.as_str() {
+                            "Playing" => "Paused".into(),
+                            "Paused" => "Playing".into(),
+                            _ => panic!("unexpected playback state: {state}"),
+                        };
+                    }
+                    KeyAction::VideoFrameStepForward
+                    | KeyAction::VideoFrameStepBack
+                    | KeyAction::VideoFrameJumpForwardMedium
+                    | KeyAction::VideoFrameJumpBackMedium
+                    | KeyAction::VideoSeekBackSmall => {
+                        assert_eq!(
+                            snapshot.windows[1].audio_track.engine_state, "Paused",
+                            "{name}"
+                        );
+                    }
+                    KeyAction::VideoSeekForwardLarge
+                    | KeyAction::VideoSeekForwardMedium
+                    | KeyAction::VideoAudioEffectsToggle => {}
+                    _ => panic!("unexpected scenario action: {action:?}"),
+                }
+                recorded_actions.lock().unwrap().push(action);
+                Ok(())
+            },
+        );
+        let last_action = Arc::clone(&actions);
+        engine.register_fn("last_op", move || -> rhai::INT {
+            last_action.lock().unwrap().len() as rhai::INT
+        });
+        engine.register_fn(
+            "wait_done",
+            |_: rhai::INT, _: rhai::INT| -> Result<(), Box<EvalAltResult>> { Ok(()) },
+        );
+        engine.register_fn("sleep", |_: rhai::INT| -> Result<(), Box<EvalAltResult>> {
+            Ok(())
+        });
+
+        let source = include_str!("../scripts/video-step-resume/step-resume.rhai")
+            .replace("let effects_off = false;", "let effects_off = true;");
+        engine.eval::<()>(&source).unwrap();
+
+        let logs: Vec<_> = rx
+            .try_iter()
+            .filter_map(|command| match command {
+                UiCommand::Log(message) => Some(message),
+                _ => None,
+            })
+            .collect();
+        let markers: Vec<_> = logs
+            .iter()
+            .filter(|message| message.ends_with(" begin") || message.ends_with(" end"))
+            .cloned()
+            .collect();
+        let mut expected_markers = Vec::new();
+        for case in [
+            "pause",
+            "forward_1",
+            "back_1",
+            "forward_5",
+            "back_5",
+            "forward_1_immediate",
+            "back_1_immediate",
+            "forward_10_rapid",
+            "jump_forward_medium",
+            "jump_back_medium",
+            "seek_back_5s",
+        ] {
+            for round in 1..=6 {
+                for stage in ["begin", "end"] {
+                    expected_markers.push(format!("step-resume {case} {round} {stage}"));
+                }
+            }
+        }
+        assert_eq!(markers, expected_markers);
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("step-resume suite finished")
+        );
+        let actions = actions.lock().unwrap();
+        for (action, expected) in [
+            (KeyAction::VideoFrameStepForward, 102),
+            (KeyAction::VideoFrameStepBack, 42),
+            (KeyAction::VideoFrameJumpForwardMedium, 6),
+            (KeyAction::VideoFrameJumpBackMedium, 6),
+            (KeyAction::VideoSeekBackSmall, 6),
+            (KeyAction::VideoAudioEffectsToggle, 1),
+        ] {
+            assert_eq!(
+                actions.iter().filter(|&&seen| seen == action).count(),
+                expected,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "test-script")]
+    #[test]
     fn native_seek_strip_fixture_exceeds_the_nine_cell_fallback_at_a_bounded_width() {
         let cell_height = crate::video::seek_strip_layout::SeekStripHeightValues::default()
             .points(crate::video::seek_strip_layout::SeekStripHeight::Smallest)

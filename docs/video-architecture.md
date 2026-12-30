@@ -1200,14 +1200,19 @@ stale なまま返してしまう** (= 動画切替直後に前動画のフレ�
 提示成功時は旧 `Visible` を retire へ移し、新フレームを唯一の `Visible` にする。source switch /
 close でも同じ state を drain するため、別 source の最近フレームは fallback に残らない。
 
-hidden (`動画→音声モード`) は display clock による pacing を行わない。visible 専用の
-`MAX_NATIVE_SOURCE_QUEUE=8` を適用すると `source.queue` と `video_tx=8` が同時に満杯になり、
-video decoder が demux EOF より前で停止するため、hidden 中は既存 queue と `video_rx` の到着済み
-frame を毎 loop 全件 drain する。seek serial を検証したうえで途中 frame を即時解放し、最後の 1 枚
-だけで `Hidden { frame }` を置換する。これにより映像経路が EOF まで進み、ループ OFF では既存の
-`EofReached` が表示位置を既知 duration に凍結する。映像表示へ戻すときは同じ最新 `Hidden` を
-`Visible` にして即時再提示する。通常の visible playback は従来どおり queue cap と decoder
-back-pressure を使う。
+hidden (動画→音声モード・トレイ格納) かつ `clock.is_playing()` の間は display clock による
+pacing を行わない。`MAX_NATIVE_SOURCE_QUEUE=8` を適用すると `source.queue` と `video_tx=8` が
+同時に満杯になり、video decoder が demux EOF より前で停止するため、既存 queue と `video_rx` の
+到着済み frame を毎 loop 全件 drain する。seek serial を検証したうえで途中 frame を即時解放し、
+最後の 1 枚だけで `Hidden { frame }` を置換する。これにより映像経路が EOF まで進み、ループ OFF では
+既存の `EofReached` が表示位置を既知 duration に凍結する。
+
+停止中 (Seeking / Buffering を含む) は hidden でも visible と同じ queue cap と
+`select_frame_for_present` を使う (K1・K2)。着地の絵だけを hold し、後続 frame を queue に残す。
+各 loop の再生状態を受け取りと選択で共有する。停止中の着地以降は visible と同じ 8ms の待機へ入り、
+hidden 中は resize の再提示を行わない。音声のみの native shell は既存の待機経路を使う。
+再生に戻れば queue に残った frame も全件 drain し、映像表示に戻れば hold した `Hidden` を
+`Visible` として再提示し、同じ queue から時刻順に選ぶ。
 
 可視状態の正本は window-pump thread の typed `WindowHostState` であり、pump は適用済み状態を
 output-lifetime の `NativePresenterVisibility` に publish する。App の show 完了判定と render loop の
@@ -2149,8 +2154,8 @@ fast-swap 連発時 (= 解像度違い動画をホイールで連射) に `wgpu 
 **`source.queue` の back-pressure**: 旧コードは `video_rx.try_recv()` を空になるまで
 drain して queue に積み込んでいたため queue が 23 frame まで肥大化。`MAX_NATIVE_SOURCE_QUEUE`
 で cap し、超えたら drain を停止することで `video_tx` (cap=8) に逆圧をかける。decoder
-側は `try_send` 失敗で古い frame を drop / 待機して自然に pacing する。この cap は visible
-playback のみの規則であり、hidden 中は上記の consume-and-hold 全件 drain を使う。
+側は `try_send` 失敗で古い frame を drop / 待機して自然に pacing する。この cap は visible と
+停止中の hidden に適用し、再生中の hidden は上記の consume-and-hold 全件 drain を使う。
 
 **Paused/Eof 中の GPU 出力前 park** (2026-06-24):
 GPU 経路では `try_gpu_blit_path` 成功後の pacing loop に pause park があるが、この時点では
@@ -2366,7 +2371,7 @@ service の `ledger.rs` は、開いている物理の出力の一覧を 1 つ�
 終わった要求の出力を待機へ移して、最初の失効から 3 秒で破棄する。機器の callback と player の間には `feed.rs` の口が 1 つあり、
 待機中は旧 player を参照せずにゼロを書く。3 秒以内に同じ endpoint・同じ方式の要求が来れば、口の中身を新しい player に替えて使い回す。
 共有と排他は同じ経路。同じ endpoint を別の方式で開くときは、閉じてから 1.1 秒たつまで待ち、待機中の出力を破棄してから開く。
-機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限は 停止の判定 + バッファ 2 つ分、超えたら共有へ戻る)。
+機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限は 停止の判定 + バッファ 2 つ分。超えたら放して 1 度だけ排他で開き直し、それも動き出さなければ共有へ戻る)。
 設計: [audio-standby-1408-plan.md](audio-standby-1408-plan.md)。旧 player を捨てる入口を `request.close()` に揃える規則は
 [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) §3.3。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
@@ -2494,7 +2499,7 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   surface には触れないため、D3D11VA / CPU fallback / native DComp 経路で同じ操作にできる。
 - 前/次フレーム送りはスクショ対象フレームを選ぶための機能なので、`avg_fps` 由来の
   推定秒数をそのまま seek target にせず、メインの動画 decoder に frame-step seek を
-  発行して現在表示 PTS の前後にある実 decoded frame だけを送出させる。D3D11VA が
+  発行して現在表示 PTS の前後にある実 decoded frame を最初に送出させる。D3D11VA が
   有効な動画では探索自体も HW decode 経路で進むため、別 input / SW decode worker は
   使わない。前フレーム探索の demux target は base の約 1.25 frame 前に寄せ、FFmpeg の
   backward seek で target 以前の keyframe に戻ってから base 直前の decoded frame を選ぶ。
@@ -2513,6 +2518,32 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   解除条件を満たさない送りの serial は時計を書かず override だけ解除する分岐を追加した
   （下の「送りの既存の不具合の直し」参照）。上部ボタン長押しは
   UI/overlay 側の 100ms repeat state だけで実現し、decoder 側には通常の seek として流す。
+  §1.1390 案 2 では着地に続くコマも通常の precise seek と同じ pacing / pause park / queue 満杯時の
+  規則で送出する。後ろ送りで `previous` を選んだ時は、境目の元のコマを復号受信 loop の直外の
+  local に移動し、次の受信より先に処理する。bwdif の出力なら filter 出力として処理し、同じコマを
+  bwdif へ再入力しない。先頭で `previous` が無い時は元のコマ自身が着地であり、残りは無い。
+  この local は loop を抜ければ破棄され、新しい seek serial へ渡さない。着地の出力失敗時には
+  `frame_step_abort_discard_serial` で残りも処分する。停止中の後続コマの選択は、native / egui の
+  初回提示規則と停止中 idle 判定で抑止する。
+  §1.1390 案 4 では、precise seek の preroll と前送りの base 以前だけ、packet PTS で
+  同じ切り捨て条件を満たす非参照コマに FFmpeg の `AVDISCARD_NONREF` を指定する。
+  対象は全 SPS が progressive かつ VUI bitstream restriction 付きの avcC H.264 と、
+  progressive・単一 temporal layer を明示し、SPS があり全 NAL が layer 0 の hvcC HEVC に限る。
+  NAL 長が 3 byte の設定は使わない。並べ替え深さが不明な H.264、
+  上位階層が参照し得る HEVC、deinterlace、後ろ送り、判断できない時は全部復号する。
+  decoder の寿命中に frame PTS が無いか best-effort timestamp と異なる出力を一度でも観測したら
+  以後は全部復号する。SW decoder の開き直しでは新しい decoder と一緒に判定する。
+  許可中の全 packet を調べ、NEW_EXTRADATA が初期設定と異なる場合、H.264 の SPS / subset SPS、
+  HEVC の VPS / SPS が初期設定に含まれない場合、または NAL 長を読めない場合も、その packet から
+  decoder の開き直しまで全部復号する。parameter set はバイト列を照合し、毎 packet の再 parse や確保は行わない。
+  インターレース検出済みなら Auto デインターレースのため preroll も全部復号する。
+  途中の interlaced picture flag を初めて検出する前のシークは既定の割り切りとする。
+  壊れた時刻のコマを初めて飛ばしたシークに限り、その近くで着地が 1 コマずれ得る（まれな失敗の既定の割り切り）。
+  `nonref_skip_requested_packets` は seek 世代内の NONREF 指示で受理された packet 数を表し、
+  着地時の計測に記録する。
+  §1.1390 で見つけた「前送りの後、再生の始めの音が 1 コマ手前から始まり、着地の絵が 1 コマ分長く残る」
+  動きは直さない。止まるのは 1 コマ分だけで、音の始まりを着地の時刻へ寄せると音の頭が削れるため
+  (2026-12-30 決定)。
 - §1.1359 / §1.1413: 手動追加と一括登録の同じ位置の判定、および前後移動 (`marker_target`) は
   `src/video_bookmarks.rs` に置き、動画と音楽で共有する。一括登録では追加前の印を秒単位で
   書き出して解析した行と一致する行も飛ばす。規則は `docs/music-integration-plan.md` の §7.5。
@@ -3070,6 +3101,18 @@ prime の提示成功時は GPU の所有だけを更新する。`NativePresentC
 
 再生状態の通知は `publish_native_frame_readiness` を hidden hold とも共有する。hidden hold は既存どおり
 GPU present / timeline 成功 / first present probe を行わず、初回の navigation preview を即時 clear する。
+§1.1390 案 1: 同じ seek serial の最初の絵を提示済みかは、`first_frame_event_last_epoch` (通知済み) と `pending_first_frame_event` (通知待ち) の両方で判定する。
+通常ループ・prime・readiness の初回判定を揃え (K1)、通知待ちでも次の絵は通常の選択規則に従う。
+通知の再送はエンジンへの配送のために続け、停止中の idle 判定より先に行う。
+egui の `VideoPlayer::tick` でも `first_frame_event_last_epoch` で同じ serial の初回を判定し、
+選べる最初の 1 枚を通知・時計更新するまで後続の frame は queue に残す。
+残りがあれば次 tick を予約し、着地後の時計で選び直す (K1・K2)。
+native と egui は `paused_video_selection_idle` を共有し、停止中・seek override なし・初回提示済み
+なら新しい絵の選択を休止する。egui でも受信と古い serial の処分は続ける。遅れて届く
+`SeekCompleted` や長い後ろ送りで、音声 readiness が揃うまで時計が元の基準位置にあっても、
+選んだ絵を維持する。
+`paused_seek_landing_can_clear` も共有し、停止中は音声付きの通常シーク・コマ単位のジャンプでも
+着地の PTS への時計更新と seek override の解除を映像側で行う。
 GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
 
 App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、
@@ -3819,9 +3862,10 @@ D3D11 presenter を破棄せず、`NativeVideoOutputCommand::SetWindowVisible{vi
 `focused=Some(true)` を返した後に presenter の hide を要求する。MainWindow / DetachedWindow
 では表示中の egui surface が既に入力 owner なので直ちに hide を要求する。理由:
 
-- **映像を止めない**。demux / decode は通常どおり回り、hidden presenter は届いたフレームを
+- **再生中は映像を止めない**。demux / decode は通常どおり回り、hidden presenter は届いたフレームを
   consume して `last_displayed_pts_bits` / `displayed_frame_seq` / FirstFrameReady などの
-  bookkeeping を更新する。ただし FirstFrameReady は hidden 音声モードの**再生開始条件ではない**。
+  bookkeeping を更新する。停止中は通常表示と同じ pacing で着地の絵を保持する。
+  ただし FirstFrameReady は hidden 音声モードの**再生開始条件ではない**。
   `EngineActor` は既存 `MediaVisualMode` から `ReadinessRequirements` を導出し、通常の Video 表示
   (`has_audio=true, has_video=true`) では従来どおり FirstFrameReady + BufferReady、Music 表示では
   timed video の有無にかかわらず BufferReady + audio anchor を要求する。これにより音声ファイル単体
@@ -4741,15 +4785,19 @@ unity に reset し、全 request を epoch で失効させる。全体 ON で�
 グローバル Norm が ON で選択トラックの測定値が無い動画は、lookup 完了後、open / source swap /
 seek / play toggle 等で `VideoPlayer::intent_playing()` が true になった時点で自動スキャンを
 開始する。判定は `maybe_start_normalize_scan_for_play_intent` に集約し、
-`OnUnmeasured` / fullscreen 中 / スキャン未実行 / auto-scan 抑止なし、の条件を満たす場合だけ
+`OnUnmeasured` / fullscreen 中 / 同一対象のスキャン未実行 / auto-scan 抑止なし、の条件を満たす場合だけ
 `start_normalize_scan` へ進む。
 トラック選択の `desired` と `applied` が一致する確定状態だけを自動スキャン対象にする。
 切り替え中の旧トラックには再起動せず、新トラックが applied になった poll で
 旧トラックのブロッキング scan が残っていれば cancel して preroll suspension を解く。
 スキャン開始時の再開可否も `is_playing()` ではなく
 `intent_playing()` を保存するため、Loading / Buffering 中の autoplay でも scan 完了後に再生を
-正しく再開できる。ユーザーキャンセルや scan 失敗後は fs_idx・path・stream 単位で自動再発火を抑止し、
-手動 Norm クリックだけで再試行できる。同 fs_idx への新規
+正しく再開できる。ユーザーキャンセルや scan 失敗後は所有 context の fs_idx・path・stream 単位で
+自動再発火を抑止する。別 context に scan を譲った時も、測定対象が適用中の stream と一致し、
+再生中だった場合 (`was_playing` または復帰前の `intent_playing()`) は同じ抑止を行う。
+動画の Norm ボタンは仮 gain 未適用ならクリックで
+再試行できる。音楽の Norm ボタンでは OFF → ON で再試行する。別 context へ譲った時に
+一時停止中で仮 gain 未適用だった対象は、次回再生時の自動 scan を許可する。同 fs_idx への新規
 open / source swap、fullscreen 終了、または全体 OFF で解除する。
 
 未測定かつ open/source-swap 時点で autoplay する動画は、worker lookup の結果を
@@ -4790,7 +4838,10 @@ Buffering に残る。既に同じ動画の仮 gain 適用前 scan が進行中�
 `NormalizeScanState.was_playing=true` に更新して playback / preroll を抑止したまま
 scan 完了または仮 gain 適用後に再開する。仮 gain 適用後のバックグラウンド scan は再生 intent
 を再度横取りしない。仮 gain で実際に再生を戻した時点で `was_playing` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
-cancel して旧対象の UI state を `OnUnmeasured` へ戻してから、現在動画の scan を開始する。
+cancel して旧対象の再生と preroll を復帰してから、現在動画の scan を開始する。同じ context 内の切り替え、
+または旧対象が適用中の stream と異なる場合は UI state を `OnUnmeasured` に戻し、自動 scan の抑止は行わない。別 context への譲渡では、
+旧対象が適用中の stream と一致する場合に仮 gain 適用済みの `ProvisionalApplied` を維持し (K2)、
+再生中だった旧対象の自動 scan を抑止して測定の取り合いを防ぐ。既存の抑止集合を利用する (K5)。
 auto-scan 抑止などで deferred scan を開始できない場合だけ、保険として再生 intent と
 preroll suspension を復帰し、未補正でも再生不能にしない。
 全体 OFF も in-flight scan を cancel して同じ復帰処理を行う。
