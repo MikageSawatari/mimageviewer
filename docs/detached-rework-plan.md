@@ -10845,4 +10845,4 @@ detached の述語・viewport・配置・前面化・窓の寿命には触れて
 触れた範囲は、`viewer_context_bundle_music_window_info` が作る ParkedLive の音楽の情報のうち、再生速度の1項目だけ。
 理由: 窓ごとの player が持つ速度を、既存の `context.fs_cache()` から読み取る。player がない時だけ共通値を使う。
 guard・遅延・再試行・追加の repaint・新しい状態は足さない。detached の述語・viewport・配置・前面化・窓の寿命には触れない。
-レビューの合意は未実施。
+合意: 独立レビュー (GPT-6.3 Astra / high、実装とは別の会話、2026-12-30) と設計担当 (ClaudeCode) の双方が、症状パッチではなく構造的な修正だと合意した。
