@@ -71347,6 +71347,96 @@ mod music_full_width_hud_tests {
     }
 
     #[test]
+    fn norm_popup_1377_music_wheel_over_popup_keeps_covered_speed() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        let mut covered = 0;
+        for height in (160..=340).step_by(20) {
+            let (mut app, ctx) = fixture();
+            app.settings.audio_normalize_enabled = true;
+            let size = egui::vec2(360.0, height as f32);
+            let mut probe = frame(&mut app, &ctx, size, vec![]);
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    button(probe.more.center(), pressed, false),
+                );
+            }
+            for _ in 0..4 {
+                frame(&mut app, &ctx, size, vec![]);
+            }
+            let placed = |name| probe.scope.with((name, 0usize)).with("overflow_panel");
+            let Some(speed) = ctx.read_response(placed("music_hud_speed")) else {
+                continue;
+            };
+            let Some(norm) = ctx.read_response(placed("music_hud_normalize")) else {
+                continue;
+            };
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    button(norm.rect.center(), pressed, false),
+                );
+            }
+            if app.music_playback_popup
+                != PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Panel)
+            {
+                continue;
+            }
+            for _ in 0..4 {
+                frame(&mut app, &ctx, size, vec![]);
+            }
+            let popup = ctx
+                .memory(|m| m.area_rect(placed("music_hud_normalize").with("popup")))
+                .unwrap();
+            let both = popup.intersect(speed.rect);
+            if !both.is_positive() {
+                continue;
+            }
+            covered += 1;
+            let wheel = || {
+                vec![
+                    egui::Event::PointerMoved(both.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, 1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ]
+            };
+            let before = app.fs_video_player(0).unwrap().playback_speed();
+            frame(&mut app, &ctx, size, wheel());
+            assert_eq!(
+                app.fs_video_player(0).unwrap().playback_speed(),
+                before,
+                "height {height}"
+            );
+            // The same spot changes the speed once the popup is gone.
+            app.music_playback_popup = PlaybackPopup::Overflow;
+            for _ in 0..2 {
+                frame(&mut app, &ctx, size, vec![]);
+            }
+            frame(&mut app, &ctx, size, wheel());
+            assert_ne!(
+                app.fs_video_player(0).unwrap().playback_speed(),
+                before,
+                "height {height}"
+            );
+        }
+        assert!(covered > 0);
+    }
+
+    #[test]
     fn speed_fine_1438_music_off_range_slider_preserves_value_until_touch() {
         use crate::video::playback_controls::PlaybackChildKind;
         for (old_speed, expected, right) in [(0.25, 0.5, false), (4.0, 3.0, true)] {

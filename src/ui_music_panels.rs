@@ -4504,11 +4504,14 @@ fn draw_music_falling_control(
                 .inner;
             set_speed = clicked_speed;
             if interactive {
-                let over_child = *speed_popup_open
-                    && speed_popup_rect.is_some_and(|r| {
-                        ui.ctx()
-                            .input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
-                    });
+                // In a low window any open child can cover this button. The
+                // open child is drawn last, so another one is still last frame's.
+                let child_rect = speed_popup_rect
+                    .or_else(|| popup.child_kind().and(runtime.last_drawn_child_popup_rect));
+                let over_child = child_rect.is_some_and(|r| {
+                    ui.ctx()
+                        .input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
+                });
                 if over_child {
                     clear_music_speed_remainder(remainder);
                 } else {
