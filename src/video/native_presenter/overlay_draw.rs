@@ -8562,16 +8562,32 @@ pub(crate) fn draw_norm_popup(
             let label_color = if state.enabled { ink } else { off };
             let body_color = if state.enabled { weak } else { off };
             let font = |size| crate::ui_fonts::hud_text_font(size);
-            let fitted_text = |pos, align, text: &str, size, color, max_width: f32| {
-                if max_width > 0.0 {
-                    let natural = painter
-                        .layout_no_wrap(text.to_owned(), font(size), color)
-                        .size()
-                        .x;
-                    let fitted = size * (max_width / natural.max(1.0)).min(1.0);
-                    painter.text(pos, align, text, font(fitted), color);
-                }
+            // The HUD font has more space below its glyphs than above. One
+            // reference glyph keeps every text of a row on the same line.
+            let glyph_center_y = |size| {
+                painter
+                    .layout_no_wrap("静".to_owned(), font(size), ink)
+                    .mesh_bounds
+                    .center()
+                    .y
             };
+            let fitted_text =
+                |pos: egui::Pos2, align: egui::Align, text: &str, size, color, max_width: f32| {
+                    if max_width > 0.0 {
+                        let natural = painter
+                            .layout_no_wrap(text.to_owned(), font(size), color)
+                            .size()
+                            .x;
+                        let fitted = size * (max_width / natural.max(1.0)).min(1.0);
+                        let galley = painter.layout_no_wrap(text.to_owned(), font(fitted), color);
+                        let left = pos.x - galley.size().x * align.to_factor();
+                        painter.galley(
+                            egui::pos2(left, pos.y - glyph_center_y(fitted)),
+                            galley,
+                            color,
+                        );
+                    }
+                };
             let check_size = 14.0_f32.min(inner_width * 0.2);
             let checkbox = egui::Rect::from_min_size(
                 egui::pos2(x, y + 11.0 - check_size * 0.5),
@@ -8608,7 +8624,7 @@ pub(crate) fn draw_norm_popup(
             let check_label_x = checkbox.right() + 7.0_f32.min(inner_width * 0.1);
             fitted_text(
                 egui::pos2(check_label_x, y + 11.0),
-                egui::Align2::LEFT_CENTER,
+                egui::Align::Min,
                 "音量ノーマライズ",
                 12.5,
                 ink,
@@ -8679,7 +8695,7 @@ pub(crate) fn draw_norm_popup(
             };
             fitted_text(
                 egui::pos2(x, y + 41.0),
-                egui::Align2::LEFT_CENTER,
+                egui::Align::Min,
                 "静かな所を持ち上げる",
                 12.5,
                 label_color,
@@ -8687,7 +8703,7 @@ pub(crate) fn draw_norm_popup(
             );
             fitted_text(
                 egui::pos2(right, y + 41.0),
-                egui::Align2::RIGHT_CENTER,
+                egui::Align::Max,
                 &format!("{level}%"),
                 12.5,
                 label_color,
@@ -8695,7 +8711,7 @@ pub(crate) fn draw_norm_popup(
             );
             fitted_text(
                 egui::pos2(x, y + 64.0),
-                egui::Align2::LEFT_CENTER,
+                egui::Align::Min,
                 "なし",
                 11.0,
                 end_color,
@@ -8703,7 +8719,7 @@ pub(crate) fn draw_norm_popup(
             );
             fitted_text(
                 egui::pos2(right, y + 64.0),
-                egui::Align2::RIGHT_CENTER,
+                egui::Align::Max,
                 "最大",
                 11.0,
                 end_color,
@@ -8762,7 +8778,7 @@ pub(crate) fn draw_norm_popup(
             );
             let galley = painter.layout_job(job);
             painter.galley(
-                egui::pos2(x, row.center().y - galley.size().y * 0.5),
+                egui::pos2(x, row.center().y - glyph_center_y(size)),
                 galley,
                 body_color,
             );
@@ -8780,10 +8796,18 @@ pub(crate) fn draw_norm_popup(
                 let response = ui.interact(button, id.with("measure"), egui::Sense::CLICK);
                 let visuals = ui.style().interact(&response);
                 painter.rect_filled(button, 3.0, visuals.weak_bg_fill);
-                painter.rect_stroke(button, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    button,
+                    3.0,
+                    egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from_gray(if response.hovered() { 170 } else { 110 }),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
                 fitted_text(
                     button.center(),
-                    egui::Align2::CENTER_CENTER,
+                    egui::Align::Center,
                     "測定する",
                     11.5,
                     ink,
