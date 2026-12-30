@@ -30,23 +30,22 @@ if __name__ == "__main__":
                 song.early = sorted(song.track.ready)
             time.sleep(0.02)
         print(f"song {number}: states {song.state} note {song.note!r}; playable while B was running: {song.early}")
-        info_hop, samples = separate.HOP, song.track.memory.shape[1]
-        for model, name, stem in (("A", "kim", 0), ("B", "small", 3)):
+        m, gain = song.track.memory, song.track.gain
+        for model, slot, name, stem, title in (("A", 1, "kim", 0, "vocals"), ("B", 2, "small", 3, "vocals"), ("B", 3, "small", 0, "drums"),
+                                               ("B", 4, "small", 1, "bass"), ("B", None, "small", 2, "other (what is left)")):
             reference = np.load(Path(folder) / f"reference-{name}.npy", mmap_mode="r")
             for row, chunk in enumerate((3, 13)):
                 start = chunk * separate.HOP  # the part of the chunk that no neighbour is mixed into
                 want = reference[row, stem][:, separate.FADE : separate.HOP].T.astype(np.float64)
-                got = song.track.memory[separate.SLOT[model], start : start + len(want)]
-                mix = song.track.memory[0, start : start + len(want)].astype(np.float64)
-                gap = 10 * np.log10(np.square(got - want).sum() / np.square(mix).sum())
-                failed |= gap > -50
-                print(f"  {model} chunk {chunk}: difference {gap:.1f} dB against the song, vocals {10 * np.log10(np.square(want).sum() / np.square(mix).sum()):.1f} dB")
-        m, gain = song.track.memory, song.track.gain
-        peaks = {"song": np.abs(m[0]).max(), "A-": np.abs(m[0] - m[1]).max(), "A+": np.abs(m[1]).max(),
-                 "B-": np.abs(m[0] - m[2]).max(), "B+": np.abs(m[2]).max()}
+                part = m[:, start : start + len(want)].astype(np.float64)
+                got = part[slot] if slot else part[0] - part[2:].sum(0)
+                gap = 10 * np.log10(np.square(got - want).sum() / np.square(part[0]).sum())
+                failed |= bool(slot) and gap > -50  # "other" differs by design: the four stems of the model do not add up to the song
+                print(f"  {model} {title}, chunk {chunk}: difference {gap:.1f} dB against the song, level {10 * np.log10(np.square(want).sum() / np.square(part[0]).sum()):.1f} dB")
+        mixes = {"song": m[0], "A-": m[0] - m[1], "A+": m[1], "B-": m[0] - m[2], "B+": m[2], "drums": m[3], "bass": m[4], "other": m[0] - m[2:].sum(0)}
+        peaks = {k: np.abs(v).max() for k, v in mixes.items()}
         level = lambda x: round(float(10 * np.log10(np.mean(np.square(x, dtype=np.float64)) * gain**2)), 1)
-        print("  peaks after the common gain", {k: round(float(v * gain), 2) for k, v in peaks.items()}, "| levels dBFS",
-              {"song": level(m[0]), "A-": level(m[0] - m[1]), "A+": level(m[1]), "B-": level(m[0] - m[2]), "B+": level(m[2])})
+        print("  peaks after the common gain", {k: round(float(v * gain), 2) for k, v in peaks.items()}, "| levels dBFS", {k: level(v) for k, v in mixes.items()})
         failed |= max(peaks.values()) * gain > 1
         tail = m[:, -separate.RATE // 10 :]
         assert np.isfinite(tail).all()

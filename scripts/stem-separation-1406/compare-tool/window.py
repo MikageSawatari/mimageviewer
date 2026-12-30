@@ -8,14 +8,16 @@ from ctypes import wintypes
 from tkinter import ttk
 
 from jobs import LONGEST, Queue
-from player import MODES, RATE, Output, Player
+from player import MODES, PARTS, RATE, Output, Player
 
 BACK, PANEL, TEXT, DIM = "#1c1e22", "#282b31", "#e8e8e8", "#a0a4ab"
 COLORS = {"s": "#8a9099", "A": "#3f8fd9", "B": "#d98a3f"}
-TITLES = {"song": "元の曲", "A-": "A ボーカルなし", "A+": "A ボーカルのみ", "B-": "B ボーカルなし", "B+": "B ボーカルのみ"}
-NAMES = {"A": "A = Kim 版 (ボーカルだけを取り出すモデル)", "B": "B = Stem Fission v1-Small、音の誤りを直した後の版 (4 つに分けるモデル)"}
-HELP = ("1〜5 聴く音   Space 再生・停止   ← → 5 秒   ↑ ↓ 曲   Home 先頭   [ ] ボーカルの音量   0 ボーカルを消す   "
-        "Esc この曲の処理をやめる   Delete 一覧から外す")
+TITLES = {"song": "元の曲", "A-": "A ボーカルなし", "A+": "A ボーカルのみ", "B-": "B ボーカルなし", "B+": "B ボーカルのみ", "B4": "B 4 パート"}
+PART_NAMES = {"vocals": "ボーカル", "drums": "ドラム", "bass": "ベース", "other": "その他"}
+MEMORY = 5 * 8 * RATE / 1e6  # MB per second of a song
+NAMES = {"A": "A = Kim 版 (ボーカルだけを取り出すモデル)", "B": "B = Stem Fission v1-Small、音の誤りを直した後の版 (4 パートに分けるモデル)"}
+HELP = ("1〜6 聴く音   Space 再生・停止   ← → 5 秒   ↑ ↓ 曲   Home 先頭   [ ] ボーカルの音量   0 ボーカルを消す   "
+        "V D B O そのパートだけ (もう一度で戻す)   Esc この曲の処理をやめる   Delete 一覧から外す")
 
 
 def clock(seconds):
@@ -56,12 +58,12 @@ class Window:
         self.root, self.queue, self.player = root, queue or Queue(), Player()
         self.output = Output(self.player, mute)
         self.selected, self.rows, self.message, self.drawn, self.head = None, {}, "", None, None
-        root.title("ボーカルの聴き比べ (試験用)")
+        root.title("ボーカルの聴き比べ (試験用、4 パート版)")
         root.configure(bg=BACK)
         s = self.scale = root.winfo_fpixels("1i") / 96
         px = lambda n: int(n * s)
-        root.geometry(f"{px(980)}x{px(620)}")
-        root.minsize(px(820), px(520))
+        root.geometry(f"{px(1040)}x{px(740)}")
+        root.minsize(px(900), px(640))
         font = lambda size, bold=False: ("Yu Gothic UI", size, "bold" if bold else "normal")
 
         style = ttk.Style(root)
@@ -85,6 +87,8 @@ class Window:
         self.status.pack(fill="x")
         for text in NAMES.values():
             label(bottom, text, 9, DIM).pack(fill="x")
+        self.memory = label(bottom, "", 9, DIM)
+        self.memory.pack(fill="x")
         helper = label(bottom, HELP, 9, DIM)
         helper.pack(fill="x", pady=(px(4), 0))
         helper.bind("<Configure>", lambda e: helper.configure(wraplength=e.width))
@@ -126,6 +130,27 @@ class Window:
                                sliderlength=px(18), takefocus=0, command=lambda v: self.set_volume(int(v)))
         self.volume.pack(side="left", fill="x", expand=True, padx=(px(12), 0))
 
+        parts = tk.Frame(controls, bg=BACK)
+        parts.pack(fill="x", pady=(px(8), 0))
+        self.parts, self.only = {}, {}
+        for i, part in enumerate(PARTS):
+            parts.columnconfigure(i, weight=1, uniform="part")
+            box = tk.Frame(parts, bg=BACK)
+            box.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else px(14), 0))
+            text = label(box)
+            text.grid(row=0, column=0, sticky="w")
+            only = tk.Label(box, text=f"これだけ ({part[0].upper()})", font=font(9), padx=px(8), pady=px(2), cursor="hand2")
+            only.grid(row=0, column=1, sticky="e")
+            only.bind("<Button-1>", lambda _, p=part: self.toggle_only(p))
+            slider = tk.Scale(box, from_=0, to=100, orient="horizontal", showvalue=False, bg="#c8ccd2", troughcolor=PANEL,
+                              activebackground="#ffffff", highlightthickness=0, bd=0, sliderrelief="flat", width=px(16),
+                              sliderlength=px(18), takefocus=0)
+            slider.set(100)
+            slider.configure(command=lambda v, p=part: self.set_part(p, int(v)))
+            slider.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(px(4), 0))
+            box.columnconfigure(0, weight=1)
+            self.parts[part], self.only[part] = (text, slider), only
+
         frame = tk.Frame(root, bg=BACK)
         frame.pack(fill="both", expand=True, padx=px(14), pady=(px(12), 0))
         columns = {"name": ("曲", 380), "note": ("今の様子", 230), "A": ("A の処理時間", 160), "B": ("B の処理時間", 160)}
@@ -146,6 +171,8 @@ class Window:
                 "<bracketleft>": lambda: self.volume.set(self.volume.get() - 10), "<Escape>": self.stop_one,
                 "<bracketright>": lambda: self.volume.set(self.volume.get() + 10), "<Delete>": self.remove,
                 "<Key-0>": lambda: self.volume.set(0), "<KP_0>": lambda: self.volume.set(0)}
+        for part in PARTS:
+            keys[f"<Key-{part[0]}>"] = lambda p=part: self.toggle_only(p)
         for i, mode in enumerate(MODES, 1):
             keys[f"<Key-{i}>"] = keys[f"<KP_{i}>"] = lambda m=mode: self.choose(m)
         for key, action in keys.items():
@@ -203,6 +230,21 @@ class Window:
 
     def set_volume(self, percent):
         self.player.set_volume(percent / 100)
+
+    def set_part(self, part, percent):
+        if round(self.player.parts[part] * 100) == percent:
+            return  # Tk reports the first value too
+        self.player.set_part(part, percent / 100)
+        self.player.set_only(None)
+        self.choose("B4")
+
+    def toggle_only(self, part):
+        """Only this part, at 100 %. The sliders stay where they are."""
+        if not self.selected or not self.player.can("B4", self.selected.track):
+            return self.choose("B4")
+        again = self.player.mode == "B4" and self.player.only == part
+        self.player.set_only(None if again else part)
+        self.choose("B4")
 
     def move(self, seconds):
         track, position = self.player.target()
@@ -291,6 +333,13 @@ class Window:
             can, on = player.can(mode, track), bool(track) and player.mode == mode
             text = f"{mode[0]} ボーカル {percent}%" if mode[1] == "-" and percent else TITLES[mode]
             self.modes[mode].configure(text=f"{i}  {text}", bg=COLORS[mode[0]] if on else PANEL, fg="#101215" if on else TEXT if can else "#62666d")
+        for part, (text, slider) in self.parts.items():
+            on = player.only == part
+            text["text"] = f"{PART_NAMES[part]}  {'100% (これだけ)' if on else '消音中' if player.only else f'{slider.get()}%'}"
+            text["fg"] = TEXT if player.can("B4", track) and player.only in (None, part) else "#62666d"
+            self.only[part].configure(bg=COLORS["B"] if on else PANEL, fg="#101215" if on else TEXT)
+        held = sum(s.track.memory.shape[1] for s in self.rows if s.track) / RATE * MEMORY
+        self.memory["text"] = f"音が使っているメモリ {held / 1000:.1f} GB (1 分の曲で約 {MEMORY * 60:.0f} MB)"
         self.status["text"] = self.output.error or self.message
         self.root.after(50, self.tick)
 

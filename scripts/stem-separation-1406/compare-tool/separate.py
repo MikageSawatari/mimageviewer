@@ -1,4 +1,4 @@
-"""Takes the vocals out of a song, in a process of its own: stopping is killing it, and that frees the GPU memory.
+"""Takes a song apart, in a process of its own: stopping is killing it, and that frees the GPU memory.
 
 Needs only NumPy and ONNX Runtime. Both models get the same chunks: 8 s that overlap by a 0.8 s cross-fade.
 """
@@ -13,9 +13,9 @@ HERE = Path(__file__).resolve().parent
 RATE, LENGTH = 44100, 8 * 44100
 FADE = LENGTH // 10
 HOP = LENGTH - FADE
-SLOTS = 3  # the shared memory holds: the song, the vocals of A, the vocals of B
-MODELS = {"A": ("kim-fp16-safe-s4", 0, 1), "B": ("small-fp16-safe-s4", 3, 4)}  # folder, which stem is the voice, stems
-SLOT = {"A": 1, "B": 2}
+SLOTS = 5  # the shared memory holds: the song, the vocals of A, and the vocals, drums and bass of B ("other" is the rest)
+MODELS = {"A": ("kim-fp16-safe-s4", [0], 1), "B": ("small-fp16-safe-s4", [3, 0, 1], 4)}  # folder, stems to keep, stems it makes
+SLOT = {"A": slice(1, 2), "B": slice(2, 5)}
 
 WINDOW = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(2048) / 2048)
 MEL_WINDOW = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(1024) / 1024)
@@ -91,7 +91,7 @@ class Model:
     def __init__(self, name, provider="dml"):
         import onnxruntime as ort
         ort.disable_telemetry_events()
-        folder, self.voice, self.stems = MODELS[name]
+        folder, self.kept, self.stems = MODELS[name]
         options, providers = ort.SessionOptions(), ["CPUExecutionProvider"]
         options.log_severity_level = 4
         if provider == "dml":
@@ -103,15 +103,16 @@ class Model:
             raise RuntimeError("DirectML が使えません")
         self.mel = None if name == "A" else (np.load(HERE / "models" / "mel-filters.npy"), *resampler())
 
-    def vocals(self, chunk):
+    def parts(self, chunk):
+        """The kept stems [stems, 2, samples] of [2, samples]; the voice is the first."""
         z = spectrum_of(chunk)
         feed = {"spectrum": np.stack((z.real, z.imag), 1).reshape(1, 4, *z.shape[1:]).astype(np.float16)}
         if self.mel:
             feed["mel"] = mel_of(chunk, *self.mel).astype(np.float16)
-        masks = self.session.run(None, feed)[0][0].reshape(2, self.stems, 2, *z.shape[1:])[:, self.voice].astype(np.float32)
+        masks = self.session.run(None, feed)[0][0].reshape(2, self.stems, 2, *z.shape[1:])[:, self.kept].astype(np.float32)
         if not self.mel:
             z[..., 0] = 0  # the published code of A drops the lowest bin
-        sound = sound_of((masks[0] + 1j * masks[1]) * z)
+        sound = np.stack([sound_of(part) for part in (masks[0] + 1j * masks[1]) * z])
         if not np.isfinite(sound).all():
             raise RuntimeError("計算の結果が壊れています")
         return sound
@@ -121,20 +122,22 @@ def chunks_of(samples):
     return -(-(samples + FADE) // HOP)
 
 
-def separate(vocals, song, out, progress=lambda done, total: None):
-    """Fills out [samples, 2] with vocals(chunk) of all chunks of song [samples, 2], cross-faded."""
+def separate(parts, song, out, progress=lambda done, total: None):
+    """Fills out [..., samples, 2] with parts(chunk) [..., 2, samples] of all chunks of song [samples, 2], cross-faded."""
     count, samples = chunks_of(len(song)), len(song)
     padded = np.pad(song.T, ((0, 0), (FADE, LENGTH)), mode="reflect")
     up = np.linspace(0, 1, FADE, dtype=np.float32)
-    total = np.zeros((2, padded.shape[1] + LENGTH), np.float32)
+    total = None
     for i in range(count):
         start = i * HOP
-        sound = vocals(padded[:, start : start + LENGTH])
-        sound[:, :FADE] *= up
-        sound[:, -FADE:] *= up[::-1]
-        total[:, start : start + LENGTH] += sound
+        sound = parts(padded[:, start : start + LENGTH])
+        sound[..., :FADE] *= up
+        sound[..., -FADE:] *= up[::-1]
+        if total is None:
+            total = np.zeros((*sound.shape[:-1], padded.shape[1] + LENGTH), np.float32)
+        total[..., start : start + LENGTH] += sound
         progress(i + 1, count)
-    out[:] = total[:, FADE : FADE + samples].T
+    out[:] = np.swapaxes(total[..., FADE : FADE + samples], -1, -2)
 
 
 def run(pipe, name, tag, samples):
@@ -144,7 +147,7 @@ def run(pipe, name, tag, samples):
         model = Model(name)
         pipe.send(("ready", 0))
         begin = time.perf_counter()
-        separate(model.vocals, memory[0], memory[SLOT[name]], lambda i, n: pipe.send(("part", i / n)))
+        separate(model.parts, memory[0], memory[SLOT[name]], lambda i, n: pipe.send(("part", i / n)))
         pipe.send(("done", time.perf_counter() - begin))
     except (BrokenPipeError, EOFError):
         pass

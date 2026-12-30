@@ -1,4 +1,4 @@
-"""Works through the dropped files one after the other: read the sound, vocals with A, vocals with B."""
+"""Works through the dropped files one after the other: read the sound, the vocals with A, the parts with B."""
 import ctypes
 import multiprocessing
 import os
@@ -15,7 +15,7 @@ import numpy as np
 import separate
 from player import Track
 
-LONGEST = 15 * 60  # seconds; a song needs 21 MB of memory per minute
+LONGEST = 15 * 60  # seconds; a song needs 106 MB of memory per minute
 REASONS = {2: "開けない形式です", 3: "音が入っていません", 4: "音を読めません", 5: "音を変換できません"}
 NEEDED_MIB = {"A": 4000, "B": 11000}  # free GPU memory before a model is loaded; they use 2.6 and 9.2 GB
 LOCKS = Path(os.environ.get("LOCALAPPDATA", "")) / "miv-locks"

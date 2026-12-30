@@ -1,5 +1,5 @@
 # Puts the listening tool together. ASCII only. Needs the research venv only for the mel filters.
-param([string]$Out = 'G:\home\miv-stem-compare', [string]$Vendor = 'C:\home\mimageviewer\vendor\ffmpeg')
+param([string]$Out = 'G:\home\miv-stem-compare-4parts', [string]$Vendor = 'C:\home\mimageviewer\vendor\ffmpeg')
 $ErrorActionPreference = 'Stop'
 $g = 'G:\home\miv-stem-fission'; $sp = "$g\venv\Lib\site-packages"
 foreach ($d in 'lib', 'decoder', 'models\kim-fp16-safe-s4', 'models\small-fp16-safe-s4') { New-Item -ItemType Directory -Force "$Out\$d" | Out-Null }

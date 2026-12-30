@@ -25,9 +25,10 @@ def stand_in(pipe, name, tag, samples):
     time.sleep(0.3)
     pipe.send(("ready", 0))
     for i in range(10):
-        time.sleep(0.15)
+        time.sleep(0.4)
         pipe.send(("part", (i + 1) / 10))
-    memory[separate.SLOT[name]] = memory[0] * (0.5 if name == "A" else 0.45)
+    for i in range(5)[separate.SLOT[name]]:
+        memory[i] = memory[0] * (0.5 if name == "A" else 0.3)
     pipe.send(("error", "試しの失敗") if name == "B" and samples < 44100 * 5 else ("done", 1.5))
 
 
@@ -148,7 +149,7 @@ def inside(files, log, real):
         wait("song", lambda: app.rows and next(iter(app.rows)).finished(), 300)
         song = next(iter(app.rows))
         key("<space>")
-        for number in range(1, 6):
+        for number in range(1, 7):
             key(f"<Key-{number}>")
             rest(0.4)
             assert player.mode == window.MODES[number - 1]
@@ -168,7 +169,14 @@ def inside(files, log, real):
     assert player.playing and one.track.position > 4000 and not one.track.ready
     key("<Key-2>")
     assert player.mode == "song" and "まだ" in app.message
-    print("the song plays before anything is separated; key 2 says:", app.message, file=log)
+    first = app.message
+    key("<Key-d>")
+    app.parts["bass"][1].set(70)
+    rest(0.2)
+    assert player.mode == "song" and player.only is None and "まだ" in app.message
+    app.parts["bass"][1].set(100)
+    rest(0.1)
+    print("the song plays before anything is separated; key 2 says:", first, file=log)
     wait("A", lambda: "A" in one.track.ready)
     assert one.state["B"] != "done"
     key("<Key-3>")
@@ -187,6 +195,28 @@ def inside(files, log, real):
     rest(0.1)
     assert abs(player.volume - 0.2) < 1e-9
     picture(root, "3-volume.png")
+    app.parts["bass"][1].set(40)
+    rest(0.2)
+    assert player.mode == "B4" and player.parts == {"vocals": 1, "drums": 1, "bass": 0.4, "other": 1} and player.only is None
+    picture(root, "6-parts.png")
+    key("<Key-d>")
+    rest(0.1)
+    assert player.only == "drums" and player.mode == "B4"
+    picture(root, "7-only-drums.png")
+    key("<Key-b>")
+    assert player.only == "bass"
+    key("<Key-b>")
+    assert player.only is None and player.parts["bass"] == 0.4
+    key("<Key-v>")
+    app.parts["drums"][1].set(0)
+    rest(0.2)
+    assert player.only is None and player.parts["drums"] == 0
+    key("<Key-2>")
+    key("<Key-o>")
+    assert player.mode == "B4" and player.only == "other"
+    key("<Key-o>")
+    print("four parts:", {p: app.parts[p][0]["text"] for p in app.parts}, "|", app.memory["text"], file=log)
+    key("<Key-2>")
     print("volume 20%:", app.modes["A-"]["text"], "/", app.volume_text["text"], file=log)
     key("<Key-0>")
     rest(0.1)

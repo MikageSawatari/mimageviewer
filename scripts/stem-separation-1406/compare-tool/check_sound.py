@@ -13,7 +13,7 @@ import numpy as np
 
 import jobs
 import separate
-from player import MODES, RAMP, RATE, Output, Player, Track
+from player import MODES, PARTS, RAMP, SLOTS, RATE, Output, Player, Track
 
 random = np.random.default_rng(1)
 
@@ -64,18 +64,20 @@ for folder in map(Path, sys.argv[3:]):
 # 3. Cutting into chunks and joining, with "the vocals are 0.6 of the song" instead of a model ----------------
 for samples in (RATE // 5, separate.LENGTH, separate.HOP * 2 - separate.FADE, separate.HOP * 2 - separate.FADE + 1, 100 * RATE + 7):
     song = random.normal(0, 0.2, (samples, 2)).astype(np.float32)
-    out = np.empty_like(song)
-    separate.separate(lambda chunk: separate.sound_of(separate.spectrum_of(chunk)) * np.float32(0.6), song, out)
-    print(f"joining {samples / RATE:.2f} s: largest error {np.abs(out - 0.6 * song).max():.1e}")
-    assert np.abs(out - 0.6 * song).max() < 2e-6
+    out, shares = np.empty((3, *song.shape), np.float32), np.array([0.6, 0.3, 0.1], np.float32)[:, None, None]
+    separate.separate(lambda chunk: separate.sound_of(separate.spectrum_of(chunk)) * shares, song, out)
+    print(f"joining {samples / RATE:.2f} s: largest error {np.abs(out - shares * song).max():.1e}")
+    assert np.abs(out - shares * song).max() < 2e-6
 
 # 4. Switching ----------------------------------------------------------------------------------------------
 samples = 60 * RATE
 t = np.arange(samples) / RATE
-memory = np.zeros((3, samples, 2), np.float32)
+memory = np.zeros((SLOTS, samples, 2), np.float32)
 memory[1] = (0.20 * np.sin(2 * np.pi * 220 * t))[:, None]
 memory[2] = (0.19 * np.sin(2 * np.pi * 220 * t))[:, None]
-memory[0] = memory[1] + (0.25 * np.sin(2 * np.pi * 331 * t))[:, None]
+memory[3] = (0.10 * np.sin(2 * np.pi * 97 * t))[:, None]
+memory[4] = (0.12 * np.sin(2 * np.pi * 55 * t))[:, None]
+memory[0] = memory[1] + memory[3] + memory[4] + (0.15 * np.sin(2 * np.pi * 331 * t))[:, None]
 
 
 def track_of(memory):
@@ -84,7 +86,11 @@ def track_of(memory):
     return track
 
 
-def ideal(track, mode, volume=0.0):
+def ideal(track, mode, volume=0.0, parts=(1, 1, 1, 1)):
+    if mode == "B4":
+        m = track.memory
+        each = (m[2], m[3], m[4], m[0] - m[2] - m[3] - m[4])
+        return track.gain * sum(np.float32(v) * p for v, p in zip(parts, each))
     slot = {"A": 1, "B": 2}.get(mode[0])
     m = track.memory
     return track.gain * (m[0] if mode == "song" else m[slot] if mode[1] == "+" else m[0] - (1 - volume) * m[slot])
@@ -100,27 +106,33 @@ track, player = track_of(memory), Player()
 player.open(track)
 player.toggle()
 steepest = max(np.abs(np.diff(ideal(track, m), axis=0)).max() for m in MODES)
-sound, history = [], [(0, "song", 0.0)]
+sound, history = [], [(0, "song", 0.0, (1, 1, 1, 1))]
 at = 0
 while at < 50 * RATE:
     size = int(random.integers(50, 2000))
     sound.append(player.render(size))
     at += size
     if random.random() < 0.15:
-        mode, volume = MODES[random.integers(5)], float(random.choice([0, 0.3, 1]))
+        mode, volume = MODES[random.integers(6)], float(random.choice([0, 0.3, 1]))
+        parts = tuple(float(random.choice([0, 0.4, 1])) for _ in PARTS)
         player.set_mode(mode)
         player.set_volume(volume)
-        history.append((at, mode, volume))
+        only = random.choice([None, *PARTS]) if random.random() < 0.4 else None
+        for part, value in zip(PARTS, parts):
+            player.set_part(part, value)
+        player.set_only(only)
+        history.append((at, mode, volume, tuple(float(p == only) for p in PARTS) if only else parts))
 sound = np.concatenate(sound)
 wrong = 0
-for (start, mode, volume), end in zip(history, [h[0] for h in history[1:]] + [at]):
+for (start, mode, volume, parts), end in zip(history, [h[0] for h in history[1:]] + [at]):
     part = slice(start + RAMP, end)
     if start + RAMP < end:
-        wrong = max(wrong, np.abs(sound[part] - ideal(track, mode, volume)[part]).max())
+        wrong = max(wrong, np.abs(sound[part] - ideal(track, mode, volume, parts)[part]).max())
 step = np.abs(np.diff(sound[RAMP:], axis=0)).max()
 print(f"switching {len(history) - 1} times: sample-for-sample difference from the wanted mix {wrong:.1e}; "
       f"steepest step {step:.4f} (the mixes themselves {steepest:.4f}); position {track.position} of {at}")
-assert wrong < 1e-6 and step < steepest * 1.05 and track.position == at
+assert wrong < 1e-6 and len({h[1] for h in history}) == 6 and step < steepest * 1.05 and track.position == at
+assert np.abs(ideal(track, "B4") - ideal(track, "song")).max() < 2e-7
 assert np.abs(ideal(track, "A-", 1) - ideal(track, "song")).max() < 1e-7
 
 # The same factor for all: relative levels stay those of the separation.
@@ -166,7 +178,7 @@ player.toggle()
 time.sleep(0.5)
 start, clock = track.position, time.perf_counter()
 for i in range(60):
-    player.set_mode(MODES[i % 5])
+    player.set_mode(MODES[i % 6])
     time.sleep(0.05)
 speed = (track.position - start) / (time.perf_counter() - clock) / RATE
 player.toggle()

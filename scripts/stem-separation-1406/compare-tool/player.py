@@ -1,10 +1,12 @@
-"""Plays one of five mixes of a song. All of them are sums of three arrays that share one position:
+"""Plays one of six mixes of a song. All of them are sums of five arrays that share one position:
 
     song            = song
     without vocals  = song - (1 - volume) * vocals      (the same subtraction for A and B)
     vocals only     = vocals
+    four parts of B = other volume * song + (volume of a part - other volume) * part, for vocals, drums and bass
+                      so "other" is what is left of the song, and all four at 100 % are the song
 
-so changing the mix only changes three factors, over 15 ms, and can neither shift nor interrupt the sound.
+so changing the mix only changes five factors, over 15 ms, and can neither shift nor interrupt the sound.
 render() is all of that and needs no sound device; Output hands its result to Windows.
 """
 import ctypes
@@ -15,7 +17,9 @@ import numpy as np
 
 RATE = 44100
 RAMP = RATE * 15 // 1000
-MODES = ("song", "A-", "A+", "B-", "B+")
+MODES = ("song", "A-", "A+", "B-", "B+", "B4")
+PARTS = ("vocals", "drums", "bass", "other")
+SLOTS = 5  # the song, the vocals of A, and the vocals, drums and bass of B
 
 
 def level_of(song):
@@ -40,8 +44,9 @@ class Player:
     def __init__(self):
         self.lock = threading.RLock()
         self.track, self.mode, self.volume = None, "song", 0.0  # volume: of the vocals in A- and B-
+        self.parts, self.only = dict.fromkeys(PARTS, 1.0), None  # of B4; only: the one part that is heard, at 100 %
         self.playing, self.jump = False, None  # jump: (track, position), done once the sound has faded out
-        self.now, self.step, self.left, self.goal = np.zeros(3), np.zeros(3), 0, np.zeros(3)
+        self.now, self.step, self.left, self.goal = np.zeros(SLOTS), np.zeros(SLOTS), 0, np.zeros(SLOTS)
 
     # what the window calls ------------------------------------------------------------------------------------
     def can(self, mode, track=None):
@@ -56,6 +61,14 @@ class Player:
     def set_volume(self, volume):
         with self.lock:
             self.volume = min(1.0, max(0.0, volume))
+
+    def set_part(self, part, volume):
+        with self.lock:
+            self.parts[part] = min(1.0, max(0.0, volume))
+
+    def set_only(self, part):
+        with self.lock:
+            self.only = part
 
     def target(self):
         """The song and position that are playing, or that are about to."""
@@ -100,13 +113,20 @@ class Player:
             self.jump = None
 
     # the sound ------------------------------------------------------------------------------------------------
+    def _runs(self):
+        """The position moves on, even when every slider is at 0."""
+        return self.playing and not self.jump and self.track is not None
+
     def _wanted(self):
-        if not self.playing or self.jump or not self.track:
-            return np.zeros(3)
-        weights = np.zeros(3)
+        if not self._runs():
+            return np.zeros(SLOTS)
+        weights = np.zeros(SLOTS)
         slot = {"A": 1, "B": 2}.get(self.mode[0])
         if self.mode == "song":
             weights[0] = 1
+        elif self.mode == "B4":
+            vocals, drums, bass, other = (float(p == self.only) if self.only else self.parts[p] for p in PARTS)
+            weights[:] = other, 0, vocals - other, drums - other, bass - other
         elif self.mode[1] == "+":
             weights[slot] = 1
         else:
@@ -122,11 +142,11 @@ class Player:
                 goal = self._wanted()
                 if (goal != self.goal).any():
                     self.goal, self.left, self.step = goal, RAMP, (goal - self.now) / RAMP
-                if not self.left and not goal.any():
+                if not self.left and not self._runs():
                     break
                 track = self.track
                 size = min(count - at, track.memory.shape[1] - track.position, self.left or count)
-                for slot in range(3):
+                for slot in range(SLOTS):
                     if self.now[slot] or (self.left and self.step[slot]):
                         part = track.memory[slot, track.position : track.position + size]
                         if self.left:
@@ -141,12 +161,12 @@ class Player:
                 at += size
                 if track.position >= track.memory.shape[1]:  # the end of the song
                     self.playing = self.playing and self.jump is not None
-                    self.now, self.goal, self.left = np.zeros(3), np.zeros(3), 0
+                    self.now, self.goal, self.left = np.zeros(SLOTS), np.zeros(SLOTS), 0
         return np.clip(out, -1, 1, out=out)
 
     def silent(self):
         with self.lock:
-            return not self.now.any() and not self._wanted().any()
+            return not self.now.any() and not self._runs()
 
 
 class Format(ctypes.Structure):
