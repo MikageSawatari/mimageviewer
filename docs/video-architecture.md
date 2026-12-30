@@ -2371,7 +2371,7 @@ service の `ledger.rs` は、開いている物理の出力の一覧を 1 つ�
 終わった要求の出力を待機へ移して、最初の失効から 3 秒で破棄する。機器の callback と player の間には `feed.rs` の口が 1 つあり、
 待機中は旧 player を参照せずにゼロを書く。3 秒以内に同じ endpoint・同じ方式の要求が来れば、口の中身を新しい player に替えて使い回す。
 共有と排他は同じ経路。同じ endpoint を別の方式で開くときは、閉じてから 1.1 秒たつまで待ち、待機中の出力を破棄してから開く。
-機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限は 停止の判定 + バッファ 2 つ分、超えたら共有へ戻る)。
+機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限は 停止の判定 + バッファ 2 つ分。超えたら放して 1 度だけ排他で開き直し、それも動き出さなければ共有へ戻る)。
 設計: [audio-standby-1408-plan.md](audio-standby-1408-plan.md)。旧 player を捨てる入口を `request.close()` に揃える規則は
 [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) §3.3。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
@@ -4785,15 +4785,19 @@ unity に reset し、全 request を epoch で失効させる。全体 ON で�
 グローバル Norm が ON で選択トラックの測定値が無い動画は、lookup 完了後、open / source swap /
 seek / play toggle 等で `VideoPlayer::intent_playing()` が true になった時点で自動スキャンを
 開始する。判定は `maybe_start_normalize_scan_for_play_intent` に集約し、
-`OnUnmeasured` / fullscreen 中 / スキャン未実行 / auto-scan 抑止なし、の条件を満たす場合だけ
+`OnUnmeasured` / fullscreen 中 / 同一対象のスキャン未実行 / auto-scan 抑止なし、の条件を満たす場合だけ
 `start_normalize_scan` へ進む。
 トラック選択の `desired` と `applied` が一致する確定状態だけを自動スキャン対象にする。
 切り替え中の旧トラックには再起動せず、新トラックが applied になった poll で
 旧トラックのブロッキング scan が残っていれば cancel して preroll suspension を解く。
 スキャン開始時の再開可否も `is_playing()` ではなく
 `intent_playing()` を保存するため、Loading / Buffering 中の autoplay でも scan 完了後に再生を
-正しく再開できる。ユーザーキャンセルや scan 失敗後は fs_idx・path・stream 単位で自動再発火を抑止し、
-手動 Norm クリックだけで再試行できる。同 fs_idx への新規
+正しく再開できる。ユーザーキャンセルや scan 失敗後は所有 context の fs_idx・path・stream 単位で
+自動再発火を抑止する。別 context に scan を譲った時も、測定対象が適用中の stream と一致し、
+再生中だった場合 (`was_playing` または復帰前の `intent_playing()`) は同じ抑止を行う。
+動画の Norm ボタンは仮 gain 未適用ならクリックで
+再試行できる。音楽の Norm ボタンでは OFF → ON で再試行する。別 context へ譲った時に
+一時停止中で仮 gain 未適用だった対象は、次回再生時の自動 scan を許可する。同 fs_idx への新規
 open / source swap、fullscreen 終了、または全体 OFF で解除する。
 
 未測定かつ open/source-swap 時点で autoplay する動画は、worker lookup の結果を
@@ -4834,7 +4838,10 @@ Buffering に残る。既に同じ動画の仮 gain 適用前 scan が進行中�
 `NormalizeScanState.was_playing=true` に更新して playback / preroll を抑止したまま
 scan 完了または仮 gain 適用後に再開する。仮 gain 適用後のバックグラウンド scan は再生 intent
 を再度横取りしない。仮 gain で実際に再生を戻した時点で `was_playing` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
-cancel して旧対象の UI state を `OnUnmeasured` へ戻してから、現在動画の scan を開始する。
+cancel して旧対象の再生と preroll を復帰してから、現在動画の scan を開始する。同じ context 内の切り替え、
+または旧対象が適用中の stream と異なる場合は UI state を `OnUnmeasured` に戻し、自動 scan の抑止は行わない。別 context への譲渡では、
+旧対象が適用中の stream と一致する場合に仮 gain 適用済みの `ProvisionalApplied` を維持し (K2)、
+再生中だった旧対象の自動 scan を抑止して測定の取り合いを防ぐ。既存の抑止集合を利用する (K5)。
 auto-scan 抑止などで deferred scan を開始できない場合だけ、保険として再生 intent と
 preroll suspension を復帰し、未補正でも再生不能にしない。
 全体 OFF も in-flight scan を cancel して同じ復帰処理を行う。
