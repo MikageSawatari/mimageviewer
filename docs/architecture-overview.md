@@ -406,6 +406,18 @@ channel/queue/cancelとpool catalogの型は同じviewer contextで移譲・退�
 
 `previous_run_diagnostics` は main 所有の終了状態と専用 writer を持ち、通常 GUI の first admission 後だけ開始する。`GuiRunSession` は single-instance guard を最終保存まで保持する。前回資料の読取り・活動中のAI/GPU checkpoint・置換保存・保持整理はworker、UIは不変な許可項目本文を非blockingで受け取る。panicの小sinkは今回参照の保存後に公開し、nativeはrun相関、device-lostは専用atomic latchからworkerで記録する。`ui_previous_run_notice`は本文の表示と明示コピーを担当する。現役DisplayのORT Failedは既存の結果採用/失敗key寿命で一度だけ所有contextへError feedbackを出し、固定分類と数値だけの詳細をhover・明示コピーへ渡す。通常/startupログと終了状態の保存後に、必要な制御エラーのnative通知を行う。設定DBへの項目追加・回復処理はない。採取・保存範囲と制約は [設計](ai-crash-655-investigation.md#確定設計-2026-10-30) を参照。
 
+## 単一起動と終了中の再起動 (§1.1425)
+
+launcher と core は `crates/browser-view-ipc` の `instance` module を共有する。
+mutex と activate event の有無で Absent / Running / Exiting を区別し、
+終了処理中は 50 ms ごとに再判定する (期限 10 秒)。
+launcher は Absent なら元の引数で core を起動し、Running なら既存の転送経路を使う。
+`--data-dir` 指定時は core が判定する。core は二重起動の mutex handle を即座に閉じ、
+Absent なら同じ期限の中で取り直す。
+`App::on_exit` の最初で activate / shutdown の待ち受けに停止を知らせ、待ち受けスレッドが event を閉じる。
+mutex は `GuiRunSession` が main の最後まで保持する。
+[終了中の再起動計画](exit-relaunch-1425-plan.md)。
+
 ## 通常フォルダ・Everything・タグ結果一覧の表示順ナビゲーション (§1.444、§1.682、§1.802)
 
 `app/list_order_navigation` は、main の通常フォルダ一覧、Everything Root、またはタグビューの結果そのものから本を開く受付時の本の行だけを
@@ -1857,7 +1869,8 @@ UI は利用不可／準備中／利用可能／処理中の snapshot と、解�
 BrowserView のうち位置の指定があるブラウザ連携の窓は位置を保存しない。指定の無い `--view` は Normal と同じ保存先へ大きさ・位置・最大化の状態を保存する (§1.1168)。生成時の `DetachedPlacementOrigin` を seed → runtime → close owner へ運び、host の再生成・park・F11・媒体交換でも保持する。BrowserView は利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
 
 `crates/browser-view-ipc` は GUI・設定・デコードに依存しない CLI / framing / Windows transport の共有部品。
-launcher と core の二重起動競合の両方で専用経路を使い、`single_instance/browser_view.rs` が
+同 crate の `instance` module で Running と判定した場合、launcher と core の二重起動競合の両方で専用経路を使い、
+`single_instance/browser_view.rs` が
 既存 activation channel へ要求を渡す。pipe の応答は版照合と channel 配送までで、App の受理結果ではない。
 通常の activation event は立てず、版不一致等で通常経路へ fallback しない。
 

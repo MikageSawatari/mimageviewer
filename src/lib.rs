@@ -1620,13 +1620,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     #[cfg(windows)]
     let dcomp_presenter_config = dcomp_presenter_test::parse_config();
     let perf_log_path = parse_perf_log_path_arg();
-    let startup_open_path = browser_request
-        .as_ref()
-        .map(single_instance::browser_view::startup_request)
-        .or_else(|| {
-            parse_startup_open_path_arg()
-                .map(|path| app::ExplicitOpenPath::new(path, app::ViewerOpenRequest::preferences()))
-        });
+    let startup_open_path =
+        startup_open_request(browser_request.as_ref(), parse_startup_open_path_arg);
     arguments_trace.finish(miv_startup::Outcome::Ok);
 
     // --pdf-worker モード: GUI なしで PDFium ワーカープロセスとして起動
@@ -1699,12 +1694,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         startup_windows_diag::set_log_dir(data_dir::get().join("logs"));
     }
 
-    // シングルインスタンス検出 (Windows): Named Mutex で 2 重起動を排除する。
-    // インストーラの AppMutex と名前を合わせることでアップデート時の「閉じてください」
-    // ダイアログ自動連携も兼ねる (`single_instance::MUTEX_NAME` 参照)。
-    // is_first_instance() == false のときは既にもう 1 つ mIV が動いているので
-    // 静かに exit する (トレイ常駐中でもここで落ちる = ユーザーはトレイアイコンから
-    // 復帰することで操作を再開できる)。
+    // Admission must finish before opening shared settings or databases.
     #[cfg(windows)]
     let skip_single_instance = dcomp_presenter_config.is_some() || {
         #[cfg(feature = "test-script")]
@@ -1725,12 +1715,28 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     session.instance = if skip_single_instance {
         None
     } else {
-        let guard = startup_operation(
-            miv_startup::Stage::Instance,
-            "core-instance",
-            single_instance::SingleInstanceGuard::acquire,
-        );
-        if !guard.is_first_instance() {
+        let admission = startup_result(miv_startup::Stage::Instance, "core-instance", || {
+            single_instance::acquire_for_startup(browser_request.is_none())
+        });
+        let guard = match admission {
+            Ok(guard) => guard,
+            Err(error) => {
+                use mimageviewer_browser_view_ipc::instance::{EXIT_TIMEOUT_MESSAGE, SettleError};
+                let notice = match error {
+                    SettleError::TimedOut => {
+                        miv_startup::record_detail("process.disposition", "instance-exit-timeout");
+                        EXIT_TIMEOUT_MESSAGE
+                    }
+                    SettleError::Probe(error) => {
+                        miv_startup::record_detail("instance_probe", &error.to_string());
+                        mimageviewer_browser_view_ipc::RESTART_MESSAGE
+                    }
+                };
+                entry_trace.finish(miv_startup::Outcome::Error);
+                exit_startup_with_notice(1, session, Some(notice.to_owned()));
+            }
+        };
+        if guard.is_none() {
             if let Some(request) = &browser_request {
                 // The launcher may have observed no mutex before this core lost the race.
                 // Do not enter the ordinary open-path/event lane on any browser outcome.
@@ -1777,7 +1783,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             entry_trace.finish(miv_startup::Outcome::Ok);
             exit_gui_startup(0, session);
         }
-        Some(guard)
+        guard
     };
 
     if gui_diagnostics_admitted(
@@ -2872,6 +2878,18 @@ fn parse_play_test_config() -> Option<app::PlayTestConfig> {
             .filter(|v| v.is_finite() && *v >= 0.0),
         skip_vst3: has_arg("--play-test-skip-vst3"),
     })
+}
+
+fn startup_open_request(
+    browser_request: Option<&mimageviewer_browser_view_ipc::Request>,
+    ordinary_path: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Option<app::ExplicitOpenPath> {
+    browser_request
+        .map(single_instance::browser_view::startup_request)
+        .or_else(|| {
+            ordinary_path()
+                .map(|path| app::ExplicitOpenPath::new(path, app::ViewerOpenRequest::preferences()))
+        })
 }
 
 fn parse_startup_open_path_arg() -> Option<std::path::PathBuf> {

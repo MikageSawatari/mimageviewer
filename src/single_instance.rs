@@ -3,8 +3,8 @@
 //! 目的:
 //! 1. トレイ常駐中に exe が 2 重起動されても 2 個並列には動かないこと
 //!    (同じ APPDATA 配下の SQLite DB に別々の writer が付くのを避ける)。
-//! 2. インストーラ (Inno Setup) の `AppMutex` と名前を合わせることで、
-//!    アップデート時に「mImageViewer を閉じてください」ダイアログが自動で出る。
+//! 2. インストーラ (Inno Setup) の `SignalAppShutdown` と名前を合わせ、
+//!    終了要求後に mutex が消えるまで待てるようにする。
 //! 3. 2 重起動しようとしたときに、既存インスタンスのウィンドウを復帰させる
 //!    (= タスクトレイ常駐中でも "再度 mIV を起動" でウィンドウが戻ってくる体験)。
 //!
@@ -12,16 +12,19 @@
 //!
 //! 起動直後に Windows の Named Mutex (`Global\mImageViewerInstance_v1`) を作成する。
 //! 既に存在していた場合 (= 別プロセスが掴んでいる) は、2 重起動と判断して
-//! `is_first_instance() = false` が返る。そのときは `signal_activate_existing()` で
-//! 共有 Named Event を SetEvent して既存インスタンスに「起きろ」と通知してから exit する。
+//! `is_first_instance() = false` が返る。その guard はすぐ破棄し、共通の
+//! instance 判定で activate event が無ければ終了処理の完了を待つ。
+//! mutex が無くなれば取り直して起動し、event があれば既存インスタンスに要求を渡す。
 //!
 //! 既存インスタンス側では `spawn_activation_listener(hwnd)` で waiter スレッドを
 //! 起動しておく。SetEvent で起床して `ShowWindow + SetForegroundWindow` を直接呼ぶ。
+//! `on_exit` の最初に停止を知らせ、待ち受けスレッドが activate / shutdown event を閉じる。
+//! mutex は main の最後まで保持する。
 //!
 //! ## 名前の互換性
 //!
-//! - Mutex 名: `installer/mimageviewer.iss` の `AppMutex` と一致必須
-//! - Event 名: アプリ内部のみで使用するので変更可
+//! - Mutex / shutdown event 名: `installer/launcher_swap.iss` と一致必須
+//! - Activate event 名: launcher と core で共有
 //!
 //! ## 非 Windows
 //!
@@ -29,9 +32,9 @@
 
 pub(crate) mod browser_view;
 
-/// プロセス終了まで保持される単一インスタンスガード。
+/// 1 個目でプロセス終了まで保持する単一インスタンスガード。
 /// 1 個目のインスタンスは mutex + activate event の両方を取得し、2 個目以降は
-/// mutex 取得失敗で `is_first_instance() = false` となる。
+/// 既存 mutex の handle を取得して `is_first_instance() = false` となる。
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
     _mutex: windows::Win32::Foundation::HANDLE,
@@ -42,8 +45,7 @@ pub struct SingleInstanceGuard {
 /// activate event の生 HANDLE 値を保持する process-wide スロット。
 /// `spawn_activation_listener` が読んで待機に使う。
 ///
-/// mutex 取得と同じ `acquire` 内で作られるので、2 個目が `OpenEventW` に失敗する
-/// レース (「mutex は存在するが event はまだ」) が起きない。
+/// mutex 取得に続けて作る。間の短い隙間は起動側の再判定で扱う。
 #[cfg(windows)]
 static ACTIVATE_EVENT_RAW: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
 
@@ -58,7 +60,7 @@ static SHUTDOWN_EVENT_RAW: std::sync::OnceLock<isize> = std::sync::OnceLock::new
 /// `data_dir::init()` が済んでいることを前提に、プロセス内では一度だけ確定する。
 static PROCESS_NAMES: std::sync::OnceLock<ProcessNames> = std::sync::OnceLock::new();
 
-/// インストーラの `AppMutex` と一致させる mutex 名。
+/// インストーラの `SignalAppShutdown` が確認する mutex 名。
 ///
 /// - `Global\` プレフィックス: ターミナルサービス (リモートデスクトップ) 配下でも
 ///   全セッションを通じて一意にする。管理者権限なしでも作成可能。
@@ -80,32 +82,14 @@ impl SingleInstanceGuard {
     pub fn acquire() -> Self {
         #[cfg(windows)]
         {
-            use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-            use windows::Win32::System::Threading::{CreateEventW, CreateMutexW};
+            use windows::Win32::System::Threading::CreateEventW;
             use windows::core::PCWSTR;
 
             let names = process_names();
-            let mutex_name: Vec<u16> = names.mutex.encode_utf16().chain([0]).collect();
-            let (mutex_handle, is_first) =
-                match unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) } {
-                    Ok(h) => {
-                        let is_first = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
-                        (h, is_first)
-                    }
-                    Err(e) => {
-                        crate::logger::log(format!(
-                            "single_instance: CreateMutexW failed: {e:?} — continuing as first"
-                        ));
-                        (windows::Win32::Foundation::HANDLE::default(), true)
-                    }
-                };
+            let guard = Self::acquire_mutex(&names.mutex);
 
-            // 1 個目のインスタンスは activate / shutdown event も即座に作成する。
-            // 2 個目起動は mutex check → `signal_activate_existing` で `OpenEventW`
-            // するので、event の存在が mutex の存在と同期している必要がある。
-            // インストーラ (`SignalAppShutdown` from Inno Setup) も同様に shutdown event を
-            // `OpenEventW` するので、こちらも同時に作る。
-            if is_first {
+            // Minimize the gap between creating the mutex and publishing its events.
+            if guard.is_first_instance() {
                 let activate_wide: Vec<u16> =
                     names.activate_event.encode_utf16().chain([0]).collect();
                 // auto-reset (`bManualReset=false`) + 初期 non-signaled
@@ -133,10 +117,7 @@ impl SingleInstanceGuard {
                 }
             }
 
-            SingleInstanceGuard {
-                _mutex: mutex_handle,
-                is_first,
-            }
+            guard
         }
         #[cfg(not(windows))]
         {
@@ -144,10 +125,88 @@ impl SingleInstanceGuard {
         }
     }
 
+    #[cfg(windows)]
+    fn acquire_mutex(name: &str) -> Self {
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+        use windows::Win32::System::Threading::CreateMutexW;
+        use windows::core::PCWSTR;
+
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let (_mutex, is_first) = match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
+            Ok(handle) => (handle, unsafe { GetLastError() } != ERROR_ALREADY_EXISTS),
+            Err(error) => {
+                crate::logger::log(format!(
+                    "single_instance: CreateMutexW failed: {error:?} — continuing as first"
+                ));
+                (HANDLE::default(), true)
+            }
+        };
+        Self { _mutex, is_first }
+    }
+
     /// 今のプロセスが 1 個目 (mutex の新規作成者) か。
     /// false のときは既にもう 1 つ mImageViewer が動いている。
     pub fn is_first_instance(&self) -> bool {
         self.is_first
+    }
+}
+
+pub(crate) fn acquire_for_startup(
+    treat_probe_error_as_absent: bool,
+) -> Result<Option<SingleInstanceGuard>, mimageviewer_browser_view_ipc::instance::SettleError> {
+    #[cfg(windows)]
+    {
+        use mimageviewer_browser_view_ipc::instance::{self, InstanceState};
+        let names = process_names();
+        acquire_or_settle(
+            SingleInstanceGuard::acquire,
+            || match instance::probe(&names.mutex, &names.activate_event) {
+                Err(error) if treat_probe_error_as_absent => {
+                    miv_startup::record_detail("instance_probe", &error.to_string());
+                    Ok(InstanceState::Absent)
+                }
+                result => result,
+            },
+            std::time::Instant::now,
+            std::thread::sleep,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = treat_probe_error_as_absent;
+        Ok(Some(SingleInstanceGuard::acquire()))
+    }
+}
+
+#[cfg(windows)]
+fn acquire_or_settle(
+    mut acquire: impl FnMut() -> SingleInstanceGuard,
+    mut probe: impl FnMut() -> std::io::Result<mimageviewer_browser_view_ipc::instance::InstanceState>,
+    mut now: impl FnMut() -> std::time::Instant,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<Option<SingleInstanceGuard>, mimageviewer_browser_view_ipc::instance::SettleError> {
+    use mimageviewer_browser_view_ipc::instance::{self, SettledState};
+
+    let deadline = now() + instance::EXIT_TIMEOUT;
+    let guard = acquire();
+    if guard.is_first_instance() {
+        return Ok(Some(guard));
+    }
+    // A secondary handle would keep the exiting instance's mutex alive.
+    drop(guard);
+
+    loop {
+        match instance::settle(deadline, &mut probe, &mut now, &mut sleep)? {
+            SettledState::Running => return Ok(None),
+            SettledState::Absent => {
+                let guard = acquire();
+                if guard.is_first_instance() {
+                    return Ok(Some(guard));
+                }
+                drop(guard);
+                instance::wait_for_reprobe(deadline, &mut now, &mut sleep)?;
+            }
+        }
     }
 }
 
@@ -692,13 +751,76 @@ pub struct ActivationListener {
     path_thread: Option<std::thread::JoinHandle<()>>,
 }
 
+impl ActivationListener {
+    pub(crate) fn request_stop(&self) {
+        #[cfg(windows)]
+        unsafe {
+            let _ = windows::Win32::System::Threading::SetEvent(self.stop_event);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActivationSignal {
+    Activate,
+    Shutdown,
+}
+
+#[cfg(windows)]
+fn wait_for_activation(
+    stop: windows::Win32::Foundation::HANDLE,
+    activate: windows::Win32::Foundation::HANDLE,
+    shutdown: Option<windows::Win32::Foundation::HANDLE>,
+) -> Option<ActivationSignal> {
+    use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
+
+    // Windows returns the lowest index when multiple events are signaled.
+    let handles = [stop, activate, shutdown.unwrap_or_default()];
+    let handles = &handles[..if shutdown.is_some() { 3 } else { 2 }];
+    loop {
+        let result = unsafe { WaitForMultipleObjects(handles, false, INFINITE) };
+        if result == WAIT_OBJECT_0 {
+            return None;
+        } else if result.0 == WAIT_OBJECT_0.0 + 1 {
+            return Some(ActivationSignal::Activate);
+        } else if result.0 == WAIT_OBJECT_0.0 + 2 {
+            return Some(ActivationSignal::Shutdown);
+        } else if result == WAIT_FAILED {
+            crate::logger::log("single_instance: WaitForMultipleObjects failed");
+            return None;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_activation_waiter(
+    stop: windows::Win32::Foundation::HANDLE,
+    activate: windows::Win32::Foundation::HANDLE,
+    shutdown: Option<windows::Win32::Foundation::HANDLE>,
+    mut on_signal: impl FnMut(ActivationSignal),
+) {
+    use windows::Win32::Foundation::CloseHandle;
+
+    while let Some(signal) = wait_for_activation(stop, activate, shutdown) {
+        on_signal(signal);
+    }
+    unsafe {
+        let _ = CloseHandle(activate);
+        if let Some(shutdown) = shutdown {
+            let _ = CloseHandle(shutdown);
+        }
+    }
+}
+
 /// メインプロセス側のシングルインスタンスリスナーを起動する。3 種のイベントを待機:
 /// - **activate**: 2 重起動を試みた別プロセスが `signal_activate_existing()` を呼んだら、
 ///   `placement_slot` (あれば) を復元 + `ShowWindow` + `SetForegroundWindow` で前面に戻す
 /// - **shutdown**: インストーラ (`SignalAppShutdown`) が発火したら、`shutdown_requested`
 ///   を立てて WM_CLOSE を投げ、tray 右クリック「終了」と同じクリーン終了経路に合流
 ///   (トレイ常駐で非表示なら DWM cloak を併用してフラッシュを抑える)
-/// - **stop**: Drop 時にハンドルを解放してスレッドを畳む内部用
+/// - **stop**: on_exit / Drop から待ち受けの停止を知らせる内部用
 ///
 /// - `placement_slot`: トレイ hide 時に保存された `WINDOWPLACEMENT`。ある場合は
 ///   `SetWindowPlacement` で DPI 丸めを回避しつつ元のサイズ・位置で復元する。
@@ -719,10 +841,9 @@ pub(crate) fn spawn_activation_listener(
     #[cfg(windows)]
     {
         use std::sync::atomic::Ordering;
-        use windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM};
-        use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0};
+        use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
         use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-        use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForMultipleObjects};
+        use windows::Win32::System::Threading::CreateEventW;
         use windows::Win32::UI::WindowsAndMessaging::{
             IsWindowVisible, PostMessageW, SW_SHOWNOACTIVATE, WM_CLOSE,
         };
@@ -773,19 +894,10 @@ pub(crate) fn spawn_activation_listener(
             .spawn(move || {
                 let activate = HANDLE(handles.activate as *mut _);
                 let stop = HANDLE(handles.stop as *mut _);
-                // shutdown が作成失敗していた場合は、stop イベントを代わりに並べて
-                // 「発火しない 2 番目」として扱う。インデックスは activate / shutdown / stop
-                // で固定しておき、見やすさを保つ。
-                let shutdown = if handles.shutdown != 0 {
-                    HANDLE(handles.shutdown as *mut _)
-                } else {
-                    stop
-                };
-                let wait_handles = [activate, shutdown, stop];
-                loop {
-                    let r = unsafe { WaitForMultipleObjects(&wait_handles, false, INFINITE) };
+                let shutdown = (handles.shutdown != 0).then(|| HANDLE(handles.shutdown as *mut _));
+                run_activation_waiter(stop, activate, shutdown, |signal| {
                     let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut _);
-                    if r == WAIT_OBJECT_0 {
+                    if signal == ActivationSignal::Activate {
                         crate::logger::log(
                             "single_instance: activate event signaled — restoring window",
                         );
@@ -795,7 +907,7 @@ pub(crate) fn spawn_activation_listener(
                             &egui_ctx,
                             "single_instance::activate",
                         );
-                    } else if r.0 == WAIT_OBJECT_0.0 + 1 && handles.shutdown != 0 {
+                    } else {
                         ref_board_service.cancel_open_main_request();
                         crate::logger::log(
                             "single_instance: shutdown event signaled — requesting clean exit",
@@ -830,28 +942,8 @@ pub(crate) fn spawn_activation_listener(
                             let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                         egui_ctx.request_repaint();
-                    } else if r.0 == WAIT_OBJECT_0.0 + 2
-                        || (handles.shutdown == 0 && r.0 == WAIT_OBJECT_0.0 + 1)
-                    {
-                        // shutdown 作成失敗時は wait_handles = [activate, stop, stop] で
-                        // stop が index 1 として最小一致で返る。その index 1 もここで
-                        // break させないと、index-1 分岐 (上, shutdown != 0 gate) を skip
-                        // して else { continue } に落ち、stop が立ったまま busy-spin →
-                        // Drop の join() が永久ブロックする (v1.0.0 安定性レビュー P3-1)。
-                        break;
-                    } else if r == WAIT_FAILED {
-                        crate::logger::log("single_instance: WaitForMultipleObjects failed");
-                        break;
-                    } else {
-                        continue;
                     }
-                }
-                unsafe {
-                    let _ = CloseHandle(activate);
-                    if handles.shutdown != 0 {
-                        let _ = CloseHandle(HANDLE(handles.shutdown as *mut _));
-                    }
-                }
+                });
                 crate::logger::log("single_instance: listener thread exiting");
             })
             .ok()?;
@@ -883,10 +975,7 @@ impl Drop for ActivationListener {
         #[cfg(windows)]
         {
             use windows::Win32::Foundation::CloseHandle;
-            use windows::Win32::System::Threading::SetEvent;
-            unsafe {
-                let _ = SetEvent(self.stop_event);
-            }
+            self.request_stop();
             poke_open_path_listener();
             drop(self.browser_listener.take());
             if let Some(th) = self.thread.take() {
@@ -905,6 +994,323 @@ impl Drop for ActivationListener {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use mimageviewer_browser_view_ipc::instance::{self, InstanceState, SettleError};
+    use std::cell::{Cell, RefCell};
+    use std::time::Instant;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE};
+    use windows::Win32::System::Threading::{
+        CreateEventW, EVENT_MODIFY_STATE, OpenEventW, ResetEvent, SetEvent,
+    };
+    use windows::core::PCWSTR;
+
+    fn section1425_test_names() -> (String, String, String) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = format!(
+            "Local\\miv-core-1425-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        (
+            format!("{base}-mutex"),
+            format!("{base}-activate"),
+            format!("{base}-shutdown"),
+        )
+    }
+
+    fn test_event(name: &str, signaled: bool) -> HANDLE {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        unsafe { CreateEventW(None, false, signaled, PCWSTR(wide.as_ptr())).unwrap() }
+    }
+
+    #[test]
+    fn section1425_core_drops_secondary_handle_before_wait_and_preserves_startup_request() {
+        for values in [
+            vec!["core.exe", r"C:\images\ordinary.png"],
+            vec!["core.exe", "--view", r"C:\images\external.png"],
+            vec![
+                "core.exe",
+                "--browser-view",
+                "0,0,800,600,0",
+                "--",
+                r"C:\images\browser.png",
+            ],
+        ] {
+            let args: Vec<_> = values.into_iter().map(std::ffi::OsString::from).collect();
+            let wire = mimageviewer_browser_view_ipc::parse_cli(&args[1..]).unwrap();
+            let startup = crate::startup_open_request(wire.as_ref(), || {
+                crate::parse_startup_open_path_arg_from(&args)
+                    .map(crate::absolutize_startup_open_path)
+            })
+            .unwrap();
+            let expected = startup.clone();
+            let (mutex, event, _) = section1425_test_names();
+            let mut owner = Some(SingleInstanceGuard::acquire_mutex(&mutex));
+            assert!(owner.as_ref().unwrap().is_first_instance());
+            // Closing the owner alone cannot remove a mutex with a secondary handle.
+            let secondary = SingleInstanceGuard::acquire_mutex(&mutex);
+            assert!(!secondary.is_first_instance());
+            drop(owner.take());
+            assert_eq!(
+                instance::probe(&mutex, &event).unwrap(),
+                InstanceState::Exiting
+            );
+            drop(secondary);
+            assert_eq!(
+                instance::probe(&mutex, &event).unwrap(),
+                InstanceState::Absent
+            );
+            owner = Some(SingleInstanceGuard::acquire_mutex(&mutex));
+
+            let clock = Cell::new(Instant::now());
+            let guard = acquire_or_settle(
+                || SingleInstanceGuard::acquire_mutex(&mutex),
+                || instance::probe(&mutex, &event),
+                || clock.get(),
+                |duration| {
+                    assert_eq!(duration, instance::POLL_INTERVAL);
+                    drop(owner.take().expect("one wait before reacquire"));
+                    assert_eq!(
+                        instance::probe(&mutex, &event).unwrap(),
+                        InstanceState::Absent
+                    );
+                    clock.set(clock.get() + duration);
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert!(guard.is_first_instance());
+            assert_eq!(startup, expected);
+            assert_eq!(startup.path, std::path::PathBuf::from(args.last().unwrap()));
+            if let Some(wire) = wire {
+                assert_eq!(startup.path, wire.path);
+                assert_eq!(
+                    startup.request.intent,
+                    crate::app::ViewerOpenIntent::ExternalViewReceived {
+                        placement: wire.placement.map(browser_view::placement)
+                    }
+                );
+            } else {
+                assert_eq!(
+                    startup.request.intent,
+                    crate::app::ViewerOpenIntent::Preferences
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1425_core_drops_secondary_handle_before_forward_or_notice() {
+        for (running, probe_error) in [(true, false), (false, false), (false, true)] {
+            let (mutex, event, _) = section1425_test_names();
+            let owner = SingleInstanceGuard::acquire_mutex(&mutex);
+            assert!(owner.is_first_instance());
+            let activate = running.then(|| test_event(&event, false));
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let result = acquire_or_settle(
+                || SingleInstanceGuard::acquire_mutex(&mutex),
+                || {
+                    if probe_error {
+                        Err(std::io::Error::other("mutex access denied"))
+                    } else {
+                        instance::probe(&mutex, &event)
+                    }
+                },
+                || clock.get(),
+                |duration| clock.set(clock.get() + duration),
+            );
+            if running {
+                assert!(matches!(result, Ok(None)));
+                assert_eq!(clock.get(), start);
+            } else if probe_error {
+                assert!(matches!(result, Err(SettleError::Probe(_))));
+                assert_eq!(clock.get(), start);
+            } else {
+                assert!(matches!(result, Err(SettleError::TimedOut)));
+                assert_eq!(clock.get() - start, instance::EXIT_TIMEOUT);
+            }
+            drop(owner);
+            assert_eq!(
+                instance::probe(&mutex, &event).unwrap(),
+                InstanceState::Absent
+            );
+            if let Some(activate) = activate {
+                unsafe { CloseHandle(activate).unwrap() };
+            }
+        }
+    }
+
+    #[test]
+    fn section1425_core_reacquire_lost_race_routes_to_running() {
+        let (mutex, event, _) = section1425_test_names();
+        let owner = RefCell::new(Some(SingleInstanceGuard::acquire_mutex(&mutex)));
+        let acquire_count = Cell::new(0);
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let activate = Cell::new(None);
+        let result = acquire_or_settle(
+            || {
+                acquire_count.set(acquire_count.get() + 1);
+                if acquire_count.get() == 2 {
+                    let winner = SingleInstanceGuard::acquire_mutex(&mutex);
+                    assert!(winner.is_first_instance());
+                    *owner.borrow_mut() = Some(winner);
+                    activate.set(Some(test_event(&event, false)));
+                }
+                SingleInstanceGuard::acquire_mutex(&mutex)
+            },
+            || {
+                if acquire_count.get() == 1 {
+                    drop(owner.borrow_mut().take());
+                }
+                instance::probe(&mutex, &event)
+            },
+            || clock.get(),
+            |duration| {
+                assert_eq!(duration, instance::POLL_INTERVAL);
+                clock.set(clock.get() + duration);
+            },
+        );
+        assert!(matches!(result, Ok(None)));
+        assert_eq!(acquire_count.get(), 2);
+        assert_eq!(clock.get() - start, instance::POLL_INTERVAL);
+        drop(owner.into_inner());
+        assert_eq!(
+            instance::probe(&mutex, &event).unwrap(),
+            InstanceState::Absent
+        );
+        unsafe { CloseHandle(activate.get().unwrap()).unwrap() };
+    }
+
+    #[test]
+    fn section1425_core_reacquire_uses_original_deadline() {
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let acquired = Cell::new(0);
+        let result = acquire_or_settle(
+            || {
+                acquired.set(acquired.get() + 1);
+                SingleInstanceGuard {
+                    _mutex: HANDLE::default(),
+                    is_first: false,
+                }
+            },
+            || {
+                let elapsed = clock.get() - start;
+                Ok(
+                    if elapsed == instance::EXIT_TIMEOUT - instance::POLL_INTERVAL {
+                        InstanceState::Absent
+                    } else {
+                        InstanceState::Exiting
+                    },
+                )
+            },
+            || clock.get(),
+            |duration| clock.set(clock.get() + duration),
+        );
+        assert!(matches!(result, Err(SettleError::TimedOut)));
+        assert_eq!(clock.get() - start, instance::EXIT_TIMEOUT);
+        assert_eq!(acquired.get(), 2);
+    }
+
+    #[test]
+    fn section1425_waiter_stop_has_priority_with_or_without_shutdown() {
+        let (_, event, shutdown) = section1425_test_names();
+        let activate = test_event(&event, true);
+        let shutdown = test_event(&shutdown, true);
+        let stop = unsafe { CreateEventW(None, true, true, PCWSTR::null()).unwrap() };
+        assert_eq!(wait_for_activation(stop, activate, Some(shutdown)), None);
+        assert_eq!(wait_for_activation(stop, activate, None), None);
+        unsafe { ResetEvent(stop).unwrap() };
+        assert_eq!(
+            wait_for_activation(stop, activate, Some(shutdown)),
+            Some(ActivationSignal::Activate)
+        );
+        assert_eq!(
+            wait_for_activation(stop, activate, Some(shutdown)),
+            Some(ActivationSignal::Shutdown)
+        );
+        unsafe {
+            SetEvent(activate).unwrap();
+            assert_eq!(
+                wait_for_activation(stop, activate, None),
+                Some(ActivationSignal::Activate)
+            );
+            CloseHandle(stop).unwrap();
+            CloseHandle(activate).unwrap();
+            CloseHandle(shutdown).unwrap();
+        }
+    }
+
+    #[test]
+    fn section1425_request_stop_closes_named_events_before_join_and_returns_immediately() {
+        use std::mem::ManuallyDrop;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (mutex, event, shutdown_name) = section1425_test_names();
+        let owner = SingleInstanceGuard::acquire_mutex(&mutex);
+        let activate = test_event(&event, false).0 as isize;
+        let shutdown = test_event(&shutdown_name, false).0 as isize;
+        let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()).unwrap() };
+        let stop_raw = stop.0 as isize;
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            run_activation_waiter(
+                HANDLE(stop_raw as *mut _),
+                HANDLE(activate as *mut _),
+                Some(HANDLE(shutdown as *mut _)),
+                |_| panic!("no window action after stop"),
+            );
+            closed_tx.send(()).unwrap();
+            finish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        // Drop would poke the production pipe. This fixture only owns test events.
+        let mut listener = ManuallyDrop::new(ActivationListener {
+            browser_listener: None,
+            stop_event: stop,
+            thread: Some(thread),
+            path_thread: None,
+        });
+        assert_eq!(
+            instance::probe(&mutex, &event).unwrap(),
+            InstanceState::Running
+        );
+        listener.request_stop();
+        listener.request_stop();
+        closed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!listener.thread.as_ref().unwrap().is_finished());
+        assert_eq!(
+            instance::probe(&mutex, &event).unwrap(),
+            InstanceState::Exiting
+        );
+        let wide: Vec<u16> = shutdown_name.encode_utf16().chain([0]).collect();
+        let error =
+            unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) }.unwrap_err();
+        assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
+        finish_tx.send(()).unwrap();
+        listener.thread.take().unwrap().join().unwrap();
+        unsafe { CloseHandle(stop).unwrap() };
+        drop(owner);
+    }
+
+    #[test]
+    fn section1425_on_exit_requests_stop_before_any_cleanup() {
+        let body = include_str!("app.rs")
+            .split_once("fn on_exit(&mut self) {")
+            .unwrap()
+            .1;
+        let first = body
+            .split_once("self.ref_board_service.retire();")
+            .unwrap()
+            .0;
+        assert_eq!(
+            first.split_whitespace().collect::<Vec<_>>().join(" "),
+            "if let Some(listener) = &self.activation_listener { listener.request_stop(); }"
+        );
+    }
 
     #[test]
     fn default_data_dir_keeps_all_legacy_names_exactly() {

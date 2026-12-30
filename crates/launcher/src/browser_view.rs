@@ -1,12 +1,27 @@
 //! External viewer startup is terminal: a failed forward cannot activate/start a core.
+use ipc::instance::{EXIT_TIMEOUT_MESSAGE, SettleError, SettledState};
 use mimageviewer_browser_view_ipc as ipc;
 use std::io;
 
 pub(crate) fn decide(
-    probe: impl FnOnce() -> io::Result<bool>,
+    settle: impl FnOnce() -> Result<SettledState, SettleError>,
     forward: impl FnOnce() -> io::Result<()>,
-) -> io::Result<ipc::StartupRoute> {
-    ipc::route(probe()?, forward)
+) -> Result<ipc::StartupRoute, String> {
+    let running = match settle() {
+        Ok(state) => state == SettledState::Running,
+        Err(SettleError::TimedOut) => {
+            log("browser_view: waiting for exiting instance timed out");
+            return Err(EXIT_TIMEOUT_MESSAGE.to_owned());
+        }
+        Err(SettleError::Probe(error)) => {
+            log(&format!("browser_view: instance probe failed: {error}"));
+            return Err(ipc::RESTART_MESSAGE.to_owned());
+        }
+    };
+    ipc::route(running, forward).map_err(|error| {
+        log(&format!("browser_view: forwarding failed: {error}"));
+        ipc::RESTART_MESSAGE.to_owned()
+    })
 }
 pub(crate) fn log(line: &str) {
     miv_startup::record_detail("browser_view", line);
@@ -14,46 +29,121 @@ pub(crate) fn log(line: &str) {
 }
 #[cfg(windows)]
 pub(crate) fn try_existing(request: &ipc::Request) -> Result<ipc::StartupRoute, String> {
-    decide(existing_mutex, || {
+    decide(super::settle_existing, || {
         let mut stream = ipc::transport::Stream::open(ipc::PIPE_NAME)?;
         ipc::deliver(&mut stream, request, log)
     })
-    .map_err(|error| {
-        log(&format!("browser_view: forwarding failed: {error}"));
-        ipc::RESTART_MESSAGE.to_owned()
-    })
-}
-#[cfg(windows)]
-fn existing_mutex() -> io::Result<bool> {
-    use windows::{
-        Win32::{
-            Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND},
-            System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS},
-        },
-        core::PCWSTR,
-    };
-    let name = super::wide_nul(env!("MIMV_MUTEX_NAME"));
-    match unsafe {
-        OpenMutexW(
-            SYNCHRONIZATION_ACCESS_RIGHTS(0x00100000),
-            false,
-            PCWSTR(name.as_ptr()),
-        )
-    } {
-        Ok(handle) => {
-            unsafe {
-                let _ = CloseHandle(handle);
-            }
-            Ok(true)
-        }
-        Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(false),
-        Err(error) => Err(io::Error::other(error)),
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section1425_view_launcher_waits_before_one_forward_or_start_with_original_args() {
+        use ipc::instance::{self, InstanceState};
+        use std::cell::Cell;
+        use std::time::Instant;
+
+        for values in [
+            vec!["--view", r"C:\images\external.png"],
+            vec![
+                "--browser-view",
+                "0,0,800,600,0",
+                "--",
+                r"C:\images\browser.png",
+            ],
+        ] {
+            let args: Vec<_> = values.into_iter().map(std::ffi::OsString::from).collect();
+            let request = ipc::parse_cli(&args).unwrap().unwrap();
+            for state in [InstanceState::Absent, InstanceState::Running] {
+                let start = Instant::now();
+                let clock = Cell::new(start);
+                let sends = Cell::new(0);
+                let route = decide(
+                    || {
+                        instance::settle(
+                            start + instance::EXIT_TIMEOUT,
+                            || {
+                                assert_eq!(sends.get(), 0);
+                                Ok(if clock.get() == start {
+                                    InstanceState::Exiting
+                                } else {
+                                    state
+                                })
+                            },
+                            || clock.get(),
+                            |duration| {
+                                assert_eq!(sends.get(), 0);
+                                clock.set(clock.get() + duration);
+                            },
+                        )
+                    },
+                    || {
+                        sends.set(sends.get() + 1);
+                        assert_eq!(request, ipc::parse_cli(&args).unwrap().unwrap());
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_eq!(clock.get() - start, instance::POLL_INTERVAL);
+                if state == InstanceState::Absent {
+                    assert_eq!(sends.get(), 0);
+                    assert_eq!(route, ipc::StartupRoute::StartCore);
+                    let command =
+                        super::super::core_command(std::path::Path::new("core.exe"), &args);
+                    assert_eq!(
+                        command.get_args().collect::<Vec<_>>(),
+                        args.iter().map(|arg| arg.as_os_str()).collect::<Vec<_>>()
+                    );
+                } else {
+                    assert_eq!(sends.get(), 1);
+                    assert_eq!(route, ipc::StartupRoute::Forwarded);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1425_view_launcher_deadline_notice_differs_from_forward_failure() {
+        use ipc::instance::{self, InstanceState};
+        use std::cell::Cell;
+        use std::time::Instant;
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let timeout = decide(
+            || {
+                instance::settle(
+                    start + instance::EXIT_TIMEOUT,
+                    || Ok(InstanceState::Exiting),
+                    || clock.get(),
+                    |duration| clock.set(clock.get() + duration),
+                )
+            },
+            || panic!("no forward during exit"),
+        );
+        assert_eq!(timeout.unwrap_err(), EXIT_TIMEOUT_MESSAGE);
+        assert_eq!(clock.get() - start, instance::EXIT_TIMEOUT);
+        let mut sends = 0;
+        let failed = decide(
+            || Ok(SettledState::Running),
+            || {
+                sends += 1;
+                Err(io::Error::new(io::ErrorKind::TimedOut, "pipe failure"))
+            },
+        );
+        assert_eq!(sends, 1);
+        assert_eq!(failed.unwrap_err(), ipc::RESTART_MESSAGE);
+        assert_eq!(
+            decide(
+                || Err(SettleError::Probe(io::Error::other("mutex access denied"))),
+                || panic!("no forward after probe error")
+            )
+            .unwrap_err(),
+            ipc::RESTART_MESSAGE
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn section1463_cli_launcher_preserves_view_arguments_and_value_boundaries() {
@@ -110,7 +200,7 @@ mod tests {
         let mut sends = 0;
         assert_eq!(
             decide(
-                || Ok(false),
+                || Ok(SettledState::Absent),
                 || {
                     sends += 1;
                     Ok(())
@@ -121,7 +211,7 @@ mod tests {
         );
         assert_eq!(
             decide(
-                || Ok(true),
+                || Ok(SettledState::Running),
                 || {
                     sends += 1;
                     Ok(())
@@ -133,7 +223,7 @@ mod tests {
         for error in ["pipe missing", "version mismatch"] {
             assert!(
                 decide(
-                    || Ok(true),
+                    || Ok(SettledState::Running),
                     || {
                         sends += 1;
                         Err(io::Error::other(error))
@@ -145,7 +235,7 @@ mod tests {
         assert_eq!(sends, 3);
         assert!(
             decide(
-                || Err(io::Error::other("mutex access denied")),
+                || Err(SettleError::Probe(io::Error::other("mutex access denied"))),
                 || panic!("no send after failed probe")
             )
             .is_err()

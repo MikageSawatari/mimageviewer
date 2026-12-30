@@ -226,7 +226,7 @@ fn run() -> Result<&'static str, String> {
         }
     } else if !has_data_dir_option(&user_args)
         && trace(Stage::Instance, "existing instance", || {
-            Ok::<_, String>(try_activate_existing(&user_args))
+            try_activate_existing(&user_args)
         })?
     {
         return Ok("existing_instance_activated");
@@ -669,48 +669,90 @@ fn hex_lower(bytes: &[u8]) -> String {
 }
 
 #[cfg(windows)]
-fn try_activate_existing(user_args: &[OsString]) -> bool {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        EVENT_MODIFY_STATE, OpenEventW, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent,
-    };
-    use windows::core::PCWSTR;
+fn settle_existing() -> Result<
+    mimageviewer_browser_view_ipc::instance::SettledState,
+    mimageviewer_browser_view_ipc::instance::SettleError,
+> {
+    use mimageviewer_browser_view_ipc::instance;
+    use std::time::Instant;
 
-    const MUTEX_NAME: &str = env!("MIMV_MUTEX_NAME");
-    const ACTIVATE_EVENT_NAME: &str = env!("MIMV_ACTIVATE_EVENT_NAME");
-    const SYNCHRONIZE: SYNCHRONIZATION_ACCESS_RIGHTS = SYNCHRONIZATION_ACCESS_RIGHTS(0x00100000);
+    instance::settle(
+        Instant::now() + instance::EXIT_TIMEOUT,
+        || instance::probe(env!("MIMV_MUTEX_NAME"), env!("MIMV_ACTIVATE_EVENT_NAME")),
+        Instant::now,
+        std::thread::sleep,
+    )
+}
 
-    let mutex_wide = wide_nul(MUTEX_NAME);
-    let Ok(mutex_handle) = (unsafe { OpenMutexW(SYNCHRONIZE, false, PCWSTR(mutex_wide.as_ptr())) })
-    else {
-        return false;
+#[cfg(windows)]
+fn try_activate_existing(user_args: &[OsString]) -> Result<bool, String> {
+    activate_existing_after_settle(
+        user_args,
+        settle_existing,
+        |path| {
+            trace(Stage::Ipc, "existing-instance open path", || {
+                if send_open_path_to_existing(path) {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            })
+            .is_ok()
+        },
+        signal_activate_existing,
+    )
+}
+
+#[cfg(windows)]
+fn activate_existing_after_settle(
+    user_args: &[OsString],
+    settle: impl FnOnce() -> Result<
+        mimageviewer_browser_view_ipc::instance::SettledState,
+        mimageviewer_browser_view_ipc::instance::SettleError,
+    >,
+    send_path: impl FnOnce(&Path) -> bool,
+    activate: impl FnOnce() -> bool,
+) -> Result<bool, String> {
+    use mimageviewer_browser_view_ipc::instance::{
+        EXIT_TIMEOUT_MESSAGE, SettleError, SettledState,
     };
-    unsafe {
-        let _ = CloseHandle(mutex_handle);
+
+    match settle() {
+        Ok(SettledState::Absent) => return Ok(false),
+        Err(SettleError::Probe(error)) => {
+            miv_startup::record_detail("instance_probe", &error.to_string());
+            return Ok(false);
+        }
+        Err(SettleError::TimedOut) => return Err(EXIT_TIMEOUT_MESSAGE.to_owned()),
+        Ok(SettledState::Running) => {}
     }
-
     if let Some(path) =
         parse_startup_open_path_arg_from(user_args).map(absolutize_startup_open_path)
     {
-        let _ = trace(Stage::Ipc, "existing-instance open path", || {
-            if send_open_path_to_existing(&path) {
-                Ok(())
-            } else {
-                Err(())
-            }
-        });
+        let _ = send_path(&path);
     }
+    let _ = activate();
+    Ok(true)
+}
 
-    let event_wide = wide_nul(ACTIVATE_EVENT_NAME);
+#[cfg(windows)]
+fn signal_activate_existing() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    use windows::core::PCWSTR;
+
+    let event_wide = wide_nul(env!("MIMV_ACTIVATE_EVENT_NAME"));
     if let Ok(event_handle) =
         unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(event_wide.as_ptr())) }
     {
         unsafe {
-            let _ = SetEvent(event_handle);
+            let signaled = SetEvent(event_handle).is_ok();
             let _ = CloseHandle(event_handle);
+            signaled
         }
+    } else {
+        false
     }
-    true
 }
 
 #[cfg(windows)]
@@ -927,6 +969,133 @@ mod diagnostics_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::ffi::OsString;
+
+    #[test]
+    fn section1425_launcher_running_sends_path_then_event_once_even_on_failure() {
+        use mimageviewer_browser_view_ipc::instance::SettledState;
+        use std::cell::RefCell;
+
+        let path = std::path::Path::new(r"C:\images\ordinary.png");
+        for args in [vec![path.as_os_str().to_owned()], vec![]] {
+            let calls = RefCell::new(Vec::new());
+            assert!(
+                super::activate_existing_after_settle(
+                    &args,
+                    || Ok(SettledState::Running),
+                    |sent| {
+                        assert_eq!(sent, path);
+                        calls.borrow_mut().push("path");
+                        false
+                    },
+                    || {
+                        calls.borrow_mut().push("event");
+                        false
+                    },
+                )
+                .unwrap()
+            );
+            let expected = if args.is_empty() {
+                vec!["event"]
+            } else {
+                vec!["path", "event"]
+            };
+            assert_eq!(calls.into_inner(), expected);
+        }
+    }
+
+    #[test]
+    fn section1425_launcher_waits_before_sending_or_starting_with_original_args() {
+        use mimageviewer_browser_view_ipc::instance::{self, InstanceState};
+        use std::cell::{Cell, RefCell};
+        use std::time::Instant;
+
+        let args = [OsString::from(r"C:\images\ordinary.png")];
+        for terminal in [InstanceState::Absent, InstanceState::Running] {
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let calls = RefCell::new(Vec::new());
+            let activated = super::activate_existing_after_settle(
+                &args,
+                || {
+                    instance::settle(
+                        start + instance::EXIT_TIMEOUT,
+                        || {
+                            assert!(calls.borrow().is_empty());
+                            Ok(if clock.get() - start < instance::POLL_INTERVAL * 2 {
+                                InstanceState::Exiting
+                            } else {
+                                terminal
+                            })
+                        },
+                        || clock.get(),
+                        |duration| {
+                            assert!(calls.borrow().is_empty());
+                            clock.set(clock.get() + duration);
+                        },
+                    )
+                },
+                |_| {
+                    calls.borrow_mut().push("path");
+                    true
+                },
+                || {
+                    calls.borrow_mut().push("event");
+                    true
+                },
+            )
+            .unwrap();
+            assert_eq!(clock.get() - start, instance::POLL_INTERVAL * 2);
+            if terminal == InstanceState::Absent {
+                assert!(!activated);
+                assert!(calls.borrow().is_empty());
+                let command = super::core_command(std::path::Path::new("core.exe"), &args);
+                assert_eq!(
+                    command.get_args().collect::<Vec<_>>(),
+                    vec![args[0].as_os_str()]
+                );
+            } else {
+                assert!(activated);
+                assert_eq!(calls.into_inner(), vec!["path", "event"]);
+            }
+        }
+    }
+
+    #[test]
+    fn section1425_launcher_timeout_is_terminal_but_probe_error_allows_start() {
+        use mimageviewer_browser_view_ipc::instance::{self, InstanceState, SettleError};
+        use std::cell::Cell;
+        use std::time::Instant;
+
+        let args = [OsString::from(r"C:\images\ordinary.png")];
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let timeout = super::activate_existing_after_settle(
+            &args,
+            || {
+                instance::settle(
+                    start + instance::EXIT_TIMEOUT,
+                    || Ok(InstanceState::Exiting),
+                    || clock.get(),
+                    |duration| clock.set(clock.get() + duration),
+                )
+            },
+            |_| panic!("no path during exit"),
+            || panic!("no activation during exit"),
+        );
+        assert_eq!(timeout.unwrap_err(), instance::EXIT_TIMEOUT_MESSAGE);
+        assert_eq!(clock.get() - start, instance::EXIT_TIMEOUT);
+        assert!(
+            !super::activate_existing_after_settle(
+                &args,
+                || Err(SettleError::Probe(std::io::Error::other(
+                    "mutex access denied"
+                ))),
+                |_| panic!("no path after failed probe"),
+                || panic!("no activation after failed probe"),
+            )
+            .unwrap()
+        );
+    }
 
     #[test]
     fn gpu_option_values_are_never_existing_instance_open_paths() {
