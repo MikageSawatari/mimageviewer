@@ -1081,7 +1081,10 @@ fn assert_right_click_mirror_delivery(playing: bool) {
     render(&mut app, &ctx);
     let requests = menu.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].screen_pos, (120, 80));
+    assert_eq!(
+        requests[0].anchor,
+        crate::native_context_menu::NativeMenuAnchor::OsCursor
+    );
     assert!(has_enabled_mirror_command(&requests[0].miv_items));
     assert!(app.display_mirror.is_enabled());
     assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);

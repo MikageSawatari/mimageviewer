@@ -14,9 +14,9 @@ use eframe::egui;
 #[cfg(test)]
 use crate::app::GridScrollIntent;
 use crate::app::{
-    App, FacetField, GridClickPairingState, GridClickSelectionAnchor, GridCursorMove,
-    LazyColumnState, QuickFolderSlotId, QuickFolderSwitchTarget, apply_grid_cursor_move,
-    grid_selection_anchor,
+    App, ContextMenuAnchor, FacetField, GridClickPairingState, GridClickSelectionAnchor,
+    GridCursorMove, LazyColumnState, QuickFolderSlotId, QuickFolderSwitchTarget,
+    apply_grid_cursor_move, grid_selection_anchor,
 };
 use crate::grid_item::{GridItem, ThumbnailState};
 use crate::keymap::{KeyAction, Keymap, MenuCommandId, TopMenuId, resolve_menu_layout};
@@ -22125,7 +22125,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         ctx: &egui::Context,
         cell: &GridCellInput,
         clicks: Vec<crate::app::AcceptedGridClick>,
-        secondary_pos: Option<egui::Pos2>,
+        secondary_pos: Option<ContextMenuAnchor>,
         allow_drag: bool,
     ) -> Option<AddressBarNav> {
         let idx = cell.index;
@@ -22521,20 +22521,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         // 右クリック → コンテキストメニュー
         if !self.items_are_drive_list
-            && secondary_clicked
-            && !selection_info_bar_contains_pos(self.selection_info_bar_rect, secondary_pos)
+            && let Some(anchor) = secondary_pos
+            && !selection_info_bar_contains_pos(self.selection_info_bar_rect, Some(anchor.pos()))
             && !self.mouse_ring_context_menu_suppressed(ctx)
         {
             self.select_grid_secondary_cell(idx);
             self.update_last_selected_image();
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(idx));
-            self.context_menu_pos = secondary_pos.unwrap_or_default();
+            self.context_menu_anchor = anchor;
             // アイテムメニューを開いた経路を残す。ヘッダ右クリックでこのメニューが
             // 出る間欠不具合 (§1.168) は再現待ちで、`context_menu_idx` を書くのは
             // ここを含め 3 か所だけ。次に出たときログだけで経路が決まるようにしておく。
             crate::logger::log(format!(
                 "[ctxmenu-probe] path=cell idx={idx} pos={:?} cell_rect={:?} view_mode={:?}",
-                self.context_menu_pos, cell_rect, self.settings.grid_view_mode
+                self.context_menu_anchor.pos(),
+                cell_rect,
+                self.settings.grid_view_mode
             ));
         }
 
@@ -22599,7 +22601,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 self.settings.grid_view_mode
             ));
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(usize::MAX));
-            self.context_menu_pos = pos;
+            self.context_menu_anchor = ContextMenuAnchor::Mouse(pos);
             ctx.request_repaint();
         }
     }
@@ -22848,10 +22850,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     ctx,
                                     cell,
                                     Vec::new(),
-                                    Some(pos),
+                                    Some(ContextMenuAnchor::Mouse(pos)),
                                     false,
                                 );
-                                self.context_menu_pos = pos;
+                                self.context_menu_anchor.set_mouse_pos(pos);
                             } else if background_allowed
                                 && widget.is_none()
                                 && background_contains(pos)
@@ -22952,9 +22954,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         cell,
                         Vec::new(),
                         long_touch.then(|| {
-                            cell.response
-                                .interact_pointer_pos()
-                                .unwrap_or(cell.response.rect.center())
+                            ContextMenuAnchor::Touch(
+                                cell.response
+                                    .interact_pointer_pos()
+                                    .unwrap_or(cell.response.rect.center()),
+                            )
                         }),
                         self.grid_right_drag_primary_suppression
                             == GridRightDragPrimarySuppression::Idle,
@@ -23031,7 +23035,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if ring == crate::ring_shortcut::MouseFlickOutcome::ShortTap {
             let idx = self.mouse_ring_grid_target_idx.take();
             self.open_grid_right_drag_short_tap_menu(ctx, idx, pos);
-            self.context_menu_pos = pos;
+            self.context_menu_anchor.set_mouse_pos(pos);
         }
         let gesture = self.update_mouse_gesture_with_pos(
             ctx,
@@ -23051,7 +23055,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if gesture == crate::ring_shortcut::MouseFlickOutcome::ShortTap {
             let idx = self.mouse_gesture_grid_target_idx.take();
             self.open_grid_right_drag_short_tap_menu(ctx, idx, pos);
-            self.context_menu_pos = pos;
+            self.context_menu_anchor.set_mouse_pos(pos);
         }
         if ring == crate::ring_shortcut::MouseFlickOutcome::Fired
             || gesture == crate::ring_shortcut::MouseFlickOutcome::Fired
@@ -23088,7 +23092,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.select_grid_secondary_cell(idx);
             self.update_last_selected_image();
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(idx));
-            self.context_menu_pos = pos;
+            self.context_menu_anchor = ContextMenuAnchor::Mouse(pos);
             // §1.168 の経路特定用。cell 経路と同じ理由でここにも残す。
             crate::logger::log(format!(
                 "[ctxmenu-probe] path=short_tap idx={idx} pos={pos:?} view_mode={:?}",
@@ -37779,8 +37783,8 @@ mod grid_reclick_open_tests {
         }
     }
 
-    fn background_touch_event(
-        harness: &mut Harness<'static, HandlerState>,
+    fn background_touch_event<S>(
+        harness: &mut Harness<'static, S>,
         phase: egui::TouchPhase,
         pos: egui::Pos2,
     ) {
@@ -39272,6 +39276,189 @@ mod grid_reclick_open_tests {
             Some(1)
         );
         assert_eq!(harness.state().activations, 0);
+    }
+
+    #[test]
+    fn section1426_long_press_uses_finger_position_in_both_grid_views() {
+        for view in [GridViewMode::Thumbnail, GridViewMode::Details] {
+            let mut app = setup_app_for_test();
+            app.settings.grid_view_mode = view;
+            app.settings.grid_open_selected_item_on_click = false;
+            app.settings.grid_background_double_click_parent = false;
+            app.settings.auto_fullscreen_zip_pdf = false;
+            app.items = vec![GridItem::ZipFile(app.tmp.path().join("book.zip"))];
+            app.visible_indices = vec![0];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.image_metas = vec![None];
+            app.selected = None;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 480.0))
+                .with_step_dt(0.01)
+                .build_ui_state(
+                    |ui, state: &mut (AppTestEnvForTest, Vec<AddressBarNav>)| {
+                        if let Some(nav) = state.0.render_grid(ui) {
+                            state.1.push(nav);
+                        }
+                    },
+                    (app, Vec::new()),
+                );
+            harness.run();
+            let response = harness
+                .ctx
+                .data(|data| {
+                    data.get_temp::<egui::Response>(egui::Id::unique((
+                        "grid_cell_input_response",
+                        harness.state().0.grid_scroll_context_id(),
+                        0usize,
+                    )))
+                })
+                .expect("real renderer registered the cell handler");
+            let pos = response.rect.center() + egui::vec2(7.0, 3.0);
+            let mouse_pos = egui::pos2(620.0, 460.0);
+            assert!(!response.rect.contains(mouse_pos));
+            harness.hover_at(mouse_pos);
+            harness.run();
+            background_touch_event(&mut harness, egui::TouchPhase::Start, pos);
+            harness.run_steps(100);
+            assert_eq!(
+                harness
+                    .state()
+                    .0
+                    .context_menu_idx
+                    .as_ref()
+                    .map(|owner| owner.index),
+                Some(0),
+                "{view:?}"
+            );
+            assert_eq!(
+                harness.state().0.context_menu_anchor,
+                ContextMenuAnchor::Touch(pos),
+                "{view:?}"
+            );
+            assert!(harness.state().1.is_empty());
+        }
+    }
+
+    #[test]
+    fn section1426_mouse_click_and_right_drag_short_tap_use_mouse_anchor() {
+        for mode in [
+            crate::ring_shortcut::RightDragMode::Disabled,
+            crate::ring_shortcut::RightDragMode::RingShortcut,
+            crate::ring_shortcut::RightDragMode::MouseGesture,
+        ] {
+            for (pos, index) in [
+                (cell_rect(1).center(), 1),
+                (egui::pos2(440.0, 170.0), usize::MAX),
+            ] {
+                let mut harness = background_harness(GridClickSelectionMode::Explorer);
+                harness
+                    .state_mut()
+                    .app
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(crate::ring_shortcut::RightDragContext::Grid, mode);
+                harness.state_mut().app.context_menu_anchor =
+                    ContextMenuAnchor::Touch(cell_rect(0).center());
+                harness.hover_at(pos);
+                harness.run();
+                for pressed in [true, false] {
+                    pointer_button(&mut harness, pos, egui::PointerButton::Secondary, pressed);
+                }
+                assert_eq!(
+                    harness
+                        .state()
+                        .app
+                        .context_menu_idx
+                        .as_ref()
+                        .map(|owner| owner.index),
+                    Some(index),
+                    "{mode:?} index={index}"
+                );
+                assert_eq!(
+                    harness.state().app.context_menu_anchor,
+                    ContextMenuAnchor::Mouse(pos),
+                    "{mode:?} index={index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1426_menu_anchor_is_replaced_when_switching_input_source() {
+        let mut harness =
+            handler_harness(GridClickSelectionMode::Explorer, false, None, false, false);
+        harness
+            .state_mut()
+            .app
+            .settings
+            .ring_shortcuts
+            .set_right_drag_mode(
+                crate::ring_shortcut::RightDragContext::Grid,
+                crate::ring_shortcut::RightDragMode::Disabled,
+            );
+        let mouse_pos = cell_rect(0).center();
+        let touch_pos = cell_rect(1).center();
+        harness.hover_at(mouse_pos);
+        harness.run();
+        for (index, anchor) in [
+            (1, ContextMenuAnchor::Touch(touch_pos)),
+            (0, ContextMenuAnchor::Mouse(mouse_pos)),
+            (1, ContextMenuAnchor::Touch(touch_pos)),
+        ] {
+            match anchor {
+                ContextMenuAnchor::Touch(pos) => {
+                    background_touch_event(&mut harness, egui::TouchPhase::Start, pos);
+                    harness.run_steps(100);
+                }
+                ContextMenuAnchor::Mouse(pos) => {
+                    for pressed in [true, false] {
+                        pointer_button(&mut harness, pos, egui::PointerButton::Secondary, pressed);
+                    }
+                }
+            }
+            assert_eq!(
+                harness
+                    .state()
+                    .app
+                    .context_menu_idx
+                    .as_ref()
+                    .map(|owner| owner.index),
+                Some(index)
+            );
+            assert_eq!(harness.state().app.context_menu_anchor, anchor);
+            if let ContextMenuAnchor::Touch(pos) = anchor {
+                background_touch_event(&mut harness, egui::TouchPhase::End, pos);
+            }
+            // Simulate dismissal without displaying a desktop menu.
+            harness.state_mut().app.context_menu_idx = None;
+            harness.run();
+        }
+        assert_eq!(harness.state().activations, 0);
+    }
+
+    #[test]
+    fn section1426_background_long_press_still_does_not_open_menu() {
+        let mut harness = background_harness(GridClickSelectionMode::Explorer);
+        let pos = egui::pos2(440.0, 170.0);
+        harness.hover_at(cell_rect(0).center());
+        harness.run();
+        background_touch_event(&mut harness, egui::TouchPhase::Start, pos);
+        harness.run_steps(100);
+        assert!(harness.state().app.context_menu_idx.is_none());
+    }
+
+    #[test]
+    fn section1426_mouse_position_update_preserves_touch_anchor() {
+        let touch_pos = cell_rect(1).center();
+        let mouse_pos = cell_rect(0).center();
+        let mut anchor = ContextMenuAnchor::Touch(touch_pos);
+        anchor.set_mouse_pos(mouse_pos);
+        assert_eq!(anchor, ContextMenuAnchor::Touch(touch_pos));
+
+        let mut anchor = ContextMenuAnchor::Mouse(touch_pos);
+        anchor.set_mouse_pos(mouse_pos);
+        assert_eq!(anchor, ContextMenuAnchor::Mouse(mouse_pos));
     }
 
     #[test]

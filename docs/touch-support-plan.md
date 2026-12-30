@@ -453,6 +453,16 @@ egui-winit は Touch Cancel 時に `PointerGone` を出すが、**primary releas
 
 左右の方向は既存の RTL 対応計算 `fullscreen_click_nav_base_delta` (`ui_fullscreen.rs:1246`) に流す。
 
+#### 一覧の長押しメニューの表示位置 (§1.1426、v6.11)
+
+K1 に沿い、サムネイル・詳細表示の項目を長押しした場合は指の位置にメニューを出す。
+一覧では入力源と egui の点を `ContextMenuAnchor` にまとめる。Windows 標準メニューの場合は、
+指の点に `ctx.pixels_per_point()` (DPI と UI 倍率を含む) を掛けて client pixels に丸め、
+`ClientToScreen` で画面座標に変換する。変換失敗時はログを出して OS のカーソル位置を使う。
+カーソル位置も取得できない場合は既存の egui メニューにフォールバックする。
+マウスの右クリック・右ドラッグ短押し、全画面・動画は従来どおり OS のカーソル位置を使う。
+mIV 自身が描くメニューは記録した egui の点を使う。
+
 #### 中央領域は「帯」ではなく「矩形」にする
 
 当初案の「中央 1/3 の縦帯」はページ送り面積を 33% 奪う。**中央付近の矩形**にすれば
