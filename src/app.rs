@@ -88563,13 +88563,30 @@ impl App {
         if keys.is_empty() {
             return;
         }
+        let write_generation = self.rating_session_write_generation;
         let ratings = self
             .rating_db
             .as_ref()
-            .map(|db| db.get_many(&keys))
-            .unwrap_or_default();
+            .ok_or_else(|| "rating DB unavailable".to_owned())
+            .and_then(|db| {
+                db.get_many_complete(&keys, write_generation)
+                    .map_err(|error| error.to_string())
+            });
+        let ratings = match ratings {
+            Ok(ratings) => ratings,
+            Err(error) => {
+                crate::logger::log(format!(
+                    "rating refresh read failed: count={} error={error}",
+                    keys.len()
+                ));
+                for idx in indices {
+                    self.rating_cache.remove(&idx);
+                }
+                return;
+            }
+        };
         for (idx, key) in indices.into_iter().zip(keys) {
-            let stars = ratings.get(&key).copied().unwrap_or(0);
+            let stars = ratings.value_for_requested(&key);
             self.rating_cache.insert(idx, stars);
             // get_rating and context publication consult the path-keyed session
             // writes too. Keep an existing entry consistent with the durable value.

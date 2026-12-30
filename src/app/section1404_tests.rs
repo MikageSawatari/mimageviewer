@@ -563,6 +563,53 @@ fn section1404_sparse_refresh_reads_only_matching_rows_per_context() {
 }
 
 #[test]
+fn section1404_failed_sparse_refresh_preserves_session_ratings_and_step() {
+    let (mut app, root, paths) = rated_fixture([4, 3, 1], false);
+    let ctx = egui::Context::default();
+    open_expansion(&mut app, &ctx, &root);
+    assert_initial_ratings(&mut app, &paths, [4, 3, 1]);
+    let indices = paths.each_ref().map(|path| row_index(&app, path));
+    let key = app.rating_path_key(indices[0]).unwrap();
+    assert!(app.set_rating(indices[0], 5));
+    assert_eq!(db_rating(&app, &paths[0]), 5);
+    let writes = app.rating_session_writes.clone();
+    assert_eq!(app.rating_session_value_for_key(&key), Some(5));
+
+    // Hide the temporary fixture's table without losing its saved values.
+    // Restore the table before the rating edit so a write can succeed.
+    let conn = rusqlite::Connection::open(app.tmp.path().join("rating.db")).unwrap();
+    conn.execute_batch("ALTER TABLE ratings RENAME TO hidden_ratings")
+        .unwrap();
+    assert!(
+        app.rating_db
+            .as_ref()
+            .unwrap()
+            .get_many_complete(&[key.clone()], app.rating_session_write_generation)
+            .is_err()
+    );
+    app.refresh_rating_cache_after_path_change(&removed_path_key_matcher(&paths[..2]));
+    assert_eq!(app.rating_session_writes, writes);
+    assert!(!app.rating_cache.contains_key(&indices[0]));
+    assert!(!app.rating_cache.contains_key(&indices[1]));
+    assert_eq!(app.rating_cache.get(&indices[2]), Some(&1));
+    assert_eq!(app.get_rating(indices[0]), 5);
+    assert_eq!(app.get_rating(indices[1]), 0);
+    assert_eq!(app.get_rating(indices[2]), 1);
+
+    conn.execute_batch("ALTER TABLE hidden_ratings RENAME TO ratings")
+        .unwrap();
+    drop(conn);
+    assert_eq!(db_rating(&app, &paths[0]), 5);
+    app.checked.clear();
+    app.selected = Some(indices[0]);
+    app.apply_rating_edit_to_selection(RatingEdit::Step(RatingStepDirection::Up));
+    assert_eq!(db_rating(&app, &paths[0]), 5);
+    assert_eq!(db_rating(&app, &paths[1]), 3);
+    assert_eq!(db_rating(&app, &paths[2]), 1);
+    assert_eq!(app.rating_session_writes, writes);
+}
+
+#[test]
 fn section1404_content_restore_refreshes_only_copy_destination() {
     let (mut app, root, paths) = rated_fixture([5, 3, 1], false);
     let ctx = egui::Context::default();
