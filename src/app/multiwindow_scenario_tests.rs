@@ -2289,6 +2289,83 @@ fn touch_owner_1430_cancelled_parked_finger_cannot_activate_but_new_mouse_releas
     }).join().unwrap();
 }
 
+#[test]
+fn touch_owner_1430_parked_mouse_takeover_activates_only_on_finger_end() {
+    std::thread::spawn(|| {
+        use super::detached_window_manager::DetachedActivationIntent;
+        use winit::event::TouchPhase as P;
+        for same_batch in [false, true] {
+            let _input = crate::key_input::lock_test_input();
+            let case = format!("same_batch={same_batch}");
+            let (mut app, mut driver, first, viewport, second, _) = touch_owner_1430_parked_pair();
+            let ctx = driver.ctx.clone();
+            assert_eq!(
+                app.accept_active_detached_window_close(&ctx, second, "touch_owner_1430_mouse_takeover")
+                    .map(|(accepted, _)| accepted),
+                Some(true), "{case}"
+            );
+            driver.focus(egui::ViewportId::ROOT);
+            for _ in 0..3 {
+                driver.root(&mut app);
+            }
+            assert!(driver.callbacks.contains_key(&viewport), "{case}");
+            driver.focus(viewport);
+            let mut state = realmachine55_pointer_state(&ctx, viewport);
+            let mouse = egui::pos2(80.0, 100.0);
+            let tap = egui::pos2(300.0, 260.0);
+            for event in [touch_owner_1430_mouse_move(mouse), touch_owner_1430_mouse_button(true)] {
+                state.on_pointer_event(&event, 2.0).expect("mouse input");
+            }
+            let mouse_marker = state.egui_input_mut().events.iter().find_map(|event| match event {
+                egui::Event::PointerInputProvenance(id) => Some(*id),
+                _ => None,
+            }).expect("parked mouse press marker");
+            if !same_batch {
+                driver.deferred_with_events(viewport, state.egui_input_mut().take().events);
+                app.process_deferred_detached_image_window_events_for_test(&ctx);
+                assert!(!app.detached_window_deferred_activation_pending(first), "{case}: mouse held");
+                assert!(app.active_detached_window_id().is_none(), "{case}: mouse held");
+            }
+            let before = state.egui_input_mut().events.len();
+            state.on_pointer_event(&touch_owner_1430_finger(1, P::Started, tap), 2.0).expect("finger input");
+            let events = state.egui_input_mut().take().events;
+            let handoff = &events[before..];
+            assert!(matches!(
+                handoff,
+                [egui::Event::PointerButtonReleased { button: egui::PointerButton::Primary, .. },
+                 egui::Event::PointerInputProvenance(marker),
+                 egui::Event::Touch { phase: egui::TouchPhase::Start, .. },
+                 egui::Event::PointerMoved(_),
+                 egui::Event::PointerButton { pressed: true, .. }]
+                if *marker != mouse_marker
+            ), "{case}: {handoff:?}");
+            driver.deferred_with_events(viewport, events);
+            let shared = &app.deferred_detached_image_window_views[&first];
+            assert!(
+                !shared.events.lock().unwrap().iter().any(|event| matches!(event,
+                    DeferredDetachedImageWindowEvent::Activation { .. }
+                )),
+                "{case}: takeover must not emit an activation request"
+            );
+            app.process_deferred_detached_image_window_events_for_test(&ctx);
+            assert_eq!(app.detached_window_state(first), Some(DetachedWindowState::Parked), "{case}");
+            assert!(!app.detached_window_deferred_activation_pending(first), "{case}: both physical contacts are held");
+            assert!(app.active_detached_window_id().is_none(), "{case}");
+            let events = touch_owner_1430_events(&mut state, [touch_owner_1430_finger(1, P::Ended, tap)]);
+            driver.deferred_with_events(viewport, events);
+            app.process_deferred_detached_image_window_events_for_test(&ctx);
+            let intent = app.detached_window_manager.activation_intent(first);
+            assert!(matches!(intent, Some(DetachedActivationIntent::Discrete(request))
+                if request.source == DetachedActivationSource::TouchTap),
+                "{case}: expected touch activation, got {intent:?}"
+            );
+            driver.root(&mut app);
+            assert_eq!(app.active_detached_window_id(), Some(first), "{case}");
+            assert_eq!(touch_owner_1430_page(&mut app, Some(first)), Some(1), "{case}");
+        }
+    }).join().unwrap();
+}
+
 fn records_for(frame: &ScenarioFrame, id: egui::ViewportId) -> &[PaintRecord] {
     frame.records.get(&id).map(Vec::as_slice).unwrap_or(&[])
 }

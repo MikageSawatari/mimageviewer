@@ -249,9 +249,11 @@ focus ???? Enabled ??? State ??????????????????? Enabled / Disabled ????????????
   `native_pointer_time::take` は既存の wndproc invocation の証跡から時刻と符号付き client pixels を一緒に返す。
   位置補完で物理位置履歴は更新しない。通常の `on_window_event`、`on_pointer_event`、座標付きの入口は
   同じ準備・変換・観測の経路を使う。通常経路は AccessKit の処理後にこの経路を呼び、IME trace は従来の入口で扱う。
-- 指の `Start` が新しい所有者を得る時は、マウスの保持記録を空にする。そのうち egui の当該
-  viewport のボタン状態と未配送列から押下中と分かるボタンだけを位置なしで離す。
-  native file D&D 後に記録だけが残っている場合の余分な release を防ぐ。
+- 指の `Start` が新しい所有者を得る時は、観測の範囲を取る前にマウスの保持記録を空にする。
+  左の記録があれば `Cancelled(Mouse)` を観測へ渡してから、egui の当該 viewport のボタン状態と
+  未配送列から押下中と分かるボタンだけを位置なしで離す。記録だけが残っている場合も観測への
+  取り消しは行い、余分な release は出さない。新しい指の `Pressed` はその後に観測する。
+  別ウィンドウを起こす処理へ、所有交代の離しを実際のマウスの離しと誤認させない。
 - 未配送列の判定は `State` の持つ列に限る。描画停止中に eframe が保持した `pending_raw_input` の分は
   判定に含めない。まれな失敗として割り切る (設計書 §5)。
 

@@ -467,3 +467,95 @@ fn focus_loss_retains_the_existing_witness_and_aggregate_capture_difference() {
     assert!(focus_lost.responses[0].pointer_button_down_on);
     assert!(!focus_lost.responses[1].pointer_button_down_on);
 }
+
+/// Section 1.1430: every button keeps its own clicks, double clicks and drags,
+/// and a release of a button that is not down never borrows a held button's press.
+#[test]
+fn only_a_held_buttons_own_release_counts_as_a_click_for_every_button() {
+    let buttons = [
+        PointerButton::Primary,
+        PointerButton::Secondary,
+        PointerButton::Middle,
+        PointerButton::Extra1,
+        PointerButton::Extra2,
+    ];
+    let count = |ctx: &Context, held: PointerButton| {
+        ctx.input(|i| {
+            i.pointer
+                .released_buttons_with_click_counts()
+                .map(|(button, count)| {
+                    assert_eq!(button, held);
+                    count
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    for held in buttons {
+        // Two clicks in a row: a click, then a double click.
+        let ctx = Context::default();
+        frame(&ctx, 0.9, vec![], Sense::click_and_drag());
+        for (time, clicks) in [(1.0, 1), (1.1, 2)] {
+            frame(&ctx, time, vec![button(0, held, true)], Sense::click());
+            let released = frame(
+                &ctx,
+                time + 0.01,
+                vec![button(0, held, false)],
+                Sense::click(),
+            );
+            assert_clicked(&released, 0, held);
+            assert_eq!(count(&ctx, held), [Some(clicks)], "{held:?}");
+        }
+
+        // Too far for a click: the release ends a drag instead.
+        let ctx = Context::default();
+        frame(&ctx, 0.9, vec![], Sense::click_and_drag());
+        frame(
+            &ctx,
+            1.0,
+            vec![button(0, held, true)],
+            Sense::click_and_drag(),
+        );
+        let dragged = frame(
+            &ctx,
+            1.01,
+            vec![Event::PointerMoved(pos2(40.0, 50.0))],
+            Sense::click_and_drag(),
+        );
+        assert!(dragged.responses[0].dragged, "{held:?}");
+        let released = frame(
+            &ctx,
+            1.02,
+            vec![Event::PointerButton {
+                pos: pos2(40.0, 50.0),
+                button: held,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            Sense::click_and_drag(),
+        );
+        assert_eq!(released.snapshot.drag_stopped, Some(id(0)), "{held:?}");
+        assert_eq!(count(&ctx, held), [None], "{held:?}");
+
+        for stray in buttons.into_iter().filter(|button| *button != held) {
+            let ctx = Context::default();
+            frame(&ctx, 0.9, vec![], Sense::click());
+            frame(&ctx, 1.0, vec![button(0, held, true)], Sense::click());
+            let released = frame(&ctx, 1.01, vec![button(0, stray, false)], Sense::click());
+            assert_eq!(released.snapshot.clicked, None, "{held:?} {stray:?}");
+            assert_eq!(count(&ctx, stray), [None], "{held:?} {stray:?}");
+            assert!(ctx.input(|i| i.pointer.button_down(held)));
+
+            // Both really held: releasing one of them is still its click.
+            let ctx = Context::default();
+            frame(&ctx, 0.9, vec![], Sense::click());
+            frame(
+                &ctx,
+                1.0,
+                vec![button(0, held, true), button(0, stray, true)],
+                Sense::click(),
+            );
+            let released = frame(&ctx, 1.01, vec![button(0, stray, false)], Sense::click());
+            assert_clicked(&released, 0, stray);
+        }
+    }
+}

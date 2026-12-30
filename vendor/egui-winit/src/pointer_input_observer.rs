@@ -17,19 +17,20 @@ pub enum PointerInputSource {
     Touch(u64),
 }
 
-/// A phase proved by the input appended for one native event.
+/// A phase proved at the native pointer conversion boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NormalizedPointerInput {
     Pressed(PointerInputSource),
     Released(PointerInputSource),
-    /// A native cancellation or an unmatched mouse release (no forwarded hold).
-    /// A forwarded physical hold can end without a current pointer position.
+    /// A native cancellation, ownership transfer, or an unmatched mouse release
+    /// (no forwarded hold). A forwarded hold can end without a pointer position.
     Cancelled(PointerInputSource),
 }
 
-/// Called synchronously after conversion, once at most per native event, and
-/// outside the Context data lock. Observers should enqueue into their shared
-/// input owner only; they must not reenter the application or eframe.
+/// Called synchronously at the conversion boundary, outside the Context data lock.
+/// A change of pointer owner can cancel the old operation before observing the new press.
+/// Observers should enqueue into their shared input owner only; they must not reenter
+/// the application or eframe.
 ///
 /// Return an opaque provenance token when accepting a Pressed input. It is
 /// inserted immediately before that input's first raw start event, so queued
@@ -78,6 +79,21 @@ pub fn set_observer(ctx: &Context, observer: Option<PointerInputObserver>) {
     });
 }
 
+fn observer(ctx: &Context) -> Option<PointerInputObserver> {
+    ctx.data(|data| data.get_temp::<PointerInputObserver>(observer_id()))
+}
+
+/// End a forwarded mouse operation before a real touch takes ownership.
+pub(crate) fn cancel_mouse(ctx: &Context, viewport: ViewportId) {
+    if let Some(observer) = observer(ctx) {
+        let _ = observer(
+            ctx,
+            viewport,
+            NormalizedPointerInput::Cancelled(PointerInputSource::Mouse),
+        );
+    }
+}
+
 pub(crate) fn observe(
     ctx: &Context,
     viewport: ViewportId,
@@ -88,8 +104,7 @@ pub(crate) fn observe(
     let Some(input) = normalized_input(event, &events[events_before..]) else {
         return;
     };
-    let observer = ctx.data(|data| data.get_temp::<PointerInputObserver>(observer_id()));
-    if let Some(observer) = observer {
+    if let Some(observer) = observer(ctx) {
         let provenance = observer(ctx, viewport, input);
         if let NormalizedPointerInput::Pressed(_) = input
             && let Some(provenance) = provenance
@@ -1152,6 +1167,31 @@ mod tests {
     }
 
     #[test]
+    fn touch_owner_1430_mouse_only_first_press_uses_proven_client_position() {
+        for button in [MouseButton::Left, MouseButton::Right] {
+            let (mut state, _) = fixture();
+            assert!(state.pointer_pos_in_points.is_none());
+            let pos = egui::pos2(80.0, 60.0);
+            let events = touch_owner_1430_press_at(&mut state, button, Some((160, 120)), 2.0);
+            assert_eq!(
+                events,
+                [
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: crate::translate_mouse_button(button).unwrap(),
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                "{button:?}"
+            );
+            #[cfg(target_os = "windows")]
+            assert!(state.last_cursor_position_in_pixels.is_none(), "{button:?}");
+        }
+    }
+
+    #[test]
     fn touch_owner_1430_mouse_only_outside_press_preserves_old_delivery() {
         for moved_first in [false, true] {
             let (mut state, _) = fixture();
@@ -1216,6 +1256,58 @@ mod tests {
                     !state.egui_ctx.input(|i| i.pointer.any_down()),
                     "{button:?} touch_first={touch_first}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn touch_owner_1430_touch_takeover_cancels_observed_mouse_before_new_press() {
+        use NormalizedPointerInput::{Cancelled, Pressed};
+        use PointerInputSource::{Mouse, Touch};
+        use winit::event::TouchPhase as P;
+        for button in [MouseButton::Left, MouseButton::Right] {
+            for case in ["queued", "delivered", "reset"] {
+                let (mut state, observed) = fixture();
+                dispatch(&mut state, &moved(90.0, 100.0));
+                dispatch(&mut state, &mouse(true, button));
+                if case != "queued" {
+                    touch_owner_1430_pass(&mut state);
+                }
+                if case == "reset" {
+                    state
+                        .egui_ctx
+                        .input_mut(|i| i.pointer = egui::PointerState::default());
+                }
+                let start = dispatch(&mut state, &touch(1, P::Started));
+                let expected = if button == MouseButton::Left {
+                    vec![Pressed(Mouse), Cancelled(Mouse), Pressed(Touch(1))]
+                } else {
+                    vec![Pressed(Touch(1))]
+                };
+                assert_eq!(phases(&observed), expected, "{button:?} {case}");
+                if case == "reset" {
+                    assert!(
+                        matches!(
+                            start.first(),
+                            Some(Event::Touch {
+                                phase: TouchPhase::Start,
+                                ..
+                            })
+                        ),
+                        "{button:?} {case}: {start:?}"
+                    );
+                    assert!(
+                        !start
+                            .iter()
+                            .any(|event| matches!(event, Event::PointerButtonReleased { .. })),
+                        "{button:?} {case}"
+                    );
+                } else {
+                    assert!(
+                        matches!(start.as_slice(), [Event::PointerButtonReleased { button: released, .. }, Event::Touch { phase: TouchPhase::Start, .. }, Event::PointerMoved(_), Event::PointerButton { pressed: true, .. }] if Some(*released) == crate::translate_mouse_button(button)),
+                        "{button:?} {case}: {start:?}"
+                    );
+                }
             }
         }
     }
@@ -1656,6 +1748,68 @@ mod tests {
                 "dragging={dragging}: A={a:?}, B={b:?}"
             );
         }
+    }
+
+    #[test]
+    fn touch_owner_1430_egui_late_finger_release_cannot_click_held_right_mouse_target() {
+        use winit::event::TouchPhase as P;
+        let (mut state, _) = fixture();
+        touch_owner_1430_widgets(&mut state, 0.0);
+        touch_owner_1430_widgets(&mut state, 0.01);
+        dispatch(&mut state, &touch_at(1, P::Started, 50.0, 50.0));
+        let (a, _) = touch_owner_1430_widgets(&mut state, 0.02);
+        assert!(
+            a.is_pointer_button_down_on(),
+            "finger owns A before takeover"
+        );
+        touch_owner_1430_press_at(&mut state, MouseButton::Right, Some((260, 60)), 2.0);
+        let (a, b) = touch_owner_1430_widgets(&mut state, 0.04);
+        assert!(!a.clicked() && !a.secondary_clicked());
+        assert!(
+            b.is_pointer_button_down_on(),
+            "right mouse owns B after takeover"
+        );
+        assert!(state.egui_ctx.input(|i| i.pointer.secondary_down()));
+        assert!(!state.egui_ctx.input(|i| i.pointer.primary_down()));
+        // The reopened touch gate still translates the late End into a positioned
+        // primary release at B, although only the secondary button is held there.
+        let events = dispatch(&mut state, &touch_at(1, P::Ended, 50.0, 50.0));
+        assert!(
+            matches!(events.as_slice(), [Event::Touch { phase: TouchPhase::End, .. }, Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. }, Event::PointerGone] if *pos == egui::pos2(130.0, 30.0)),
+            "{events:?}"
+        );
+        let (a, b) = touch_owner_1430_widgets(&mut state, 0.06);
+        assert!(!a.clicked() && !a.secondary_clicked());
+        assert!(
+            !b.clicked() && !b.secondary_clicked(),
+            "late finger End clicked B: {b:?}"
+        );
+        assert!(!state.egui_ctx.input(|i| i.pointer.any_click()));
+    }
+
+    #[test]
+    fn touch_owner_1430_egui_held_left_release_still_clicks_with_right_held() {
+        let (mut state, _) = fixture();
+        touch_owner_1430_widgets(&mut state, 0.0);
+        touch_owner_1430_widgets(&mut state, 0.01);
+        dispatch(&mut state, &moved(260.0, 60.0));
+        dispatch(&mut state, &mouse(true, MouseButton::Right));
+        dispatch(&mut state, &mouse(true, MouseButton::Left));
+        let (_, b) = touch_owner_1430_widgets(&mut state, 0.02);
+        assert!(b.is_pointer_button_down_on());
+        assert!(
+            state
+                .egui_ctx
+                .input(|i| i.pointer.primary_down() && i.pointer.secondary_down())
+        );
+        dispatch(&mut state, &mouse(false, MouseButton::Left));
+        let (_, b) = touch_owner_1430_widgets(&mut state, 0.04);
+        assert!(b.clicked() && !b.secondary_clicked(), "{b:?}");
+        assert!(
+            state
+                .egui_ctx
+                .input(|i| !i.pointer.primary_down() && i.pointer.secondary_down())
+        );
     }
 
     #[test]

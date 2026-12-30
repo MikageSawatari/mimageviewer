@@ -426,8 +426,8 @@ impl State {
         )>,
         time: Option<f64>,
     ) -> Option<EventResponse> {
-        // The cancellation has its own observer call. Prepare before the mouse
-        // observer range and timestamp so neither can include the old owner.
+        // Prepare ownership changes before the observer range and timestamp.
+        // The old owner's cancellation is observed separately from the new press.
         if matches!(
             event,
             winit::event::WindowEvent::MouseInput {
@@ -436,6 +436,13 @@ impl State {
             }
         ) {
             self.prepare_mouse_press(pixels_per_point, button_position);
+        } else if matches!(
+            event,
+            winit::event::WindowEvent::Touch(touch)
+                if touch.phase == winit::event::TouchPhase::Started
+        ) && self.pointer_touch.is_none()
+        {
+            self.release_mouse_holds_for_touch();
         }
         let before = self.egui_input.events.len();
         if self.pointer_pos_in_points.is_some()
@@ -1181,6 +1188,11 @@ impl State {
 
     fn release_mouse_holds_for_touch(&mut self) {
         let holds = std::mem::take(&mut self.forwarded_mouse_buttons);
+        // End the observed client operation before its positionless release,
+        // even if egui has already reset the physical button state.
+        if holds[egui::PointerButton::Primary as usize].is_some() {
+            pointer_input_observer::cancel_mouse(&self.egui_ctx, self.viewport_id);
+        }
         if holds.iter().all(Option::is_none) {
             return;
         }
@@ -1218,9 +1230,6 @@ impl State {
     }
 
     fn on_touch(&mut self, touch: &winit::event::Touch, pixels_per_point: f32) {
-        if self.pointer_touch.is_none() && touch.phase == winit::event::TouchPhase::Started {
-            self.release_mouse_holds_for_touch();
-        }
         let pos_in_points = egui::pos2(
             touch.location.x as f32 / pixels_per_point,
             touch.location.y as f32 / pixels_per_point,
