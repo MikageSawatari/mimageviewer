@@ -262,7 +262,7 @@ pub(super) fn draw_global(
         .id_salt("idle_prepare_global")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
             let settings: &mut crate::settings::Settings = &mut app.settings;
             dirty |= global_switch(ui, "空き時間に用意する", &mut settings.idle_prepare_enabled);
             note(
