@@ -12512,7 +12512,7 @@ fn run_native_video_output(
                     // render のこの待機が mouse/resize dispatch を止めることはない。
                     16u64
                 } else {
-                    let speed = source.clock.playback_speed().max(clock::MIN_PLAYBACK_SPEED);
+                    let speed = source.clock.anchor_speed().max(clock::MIN_PLAYBACK_SPEED);
                     source
                         .queue
                         .front()
@@ -17731,7 +17731,7 @@ impl VideoPlayer {
                 if let Some(duration) = self.info.as_ref().map(|info| info.duration_secs) {
                     merge_next_wake(
                         &mut next_semantic_wake,
-                        position_deadline(now, duration, self.clock.playback_speed()),
+                        position_deadline(now, duration, self.clock.anchor_speed()),
                     );
                 }
             }
@@ -17833,7 +17833,7 @@ impl VideoPlayer {
             // 最初の真の未来フレーム → そのまま残し、次 tick を予約。
             // request_repaint_after は厳密なタイマーではないため、表示許容と同じ
             // 小さな margin だけ早めに起こし、displayable 判定側でまだ早ければ残す。
-            let speed = self.clock.playback_speed().max(clock::MIN_PLAYBACK_SPEED);
+            let speed = self.clock.anchor_speed().max(clock::MIN_PLAYBACK_SPEED);
             let until = ((front.pts_secs - now - self.repaint_prewake_secs()).max(0.001) / speed)
                 .max(0.001);
             next_due = Some(std::time::Duration::from_secs_f64(until));
@@ -24862,6 +24862,57 @@ mod tests {
         player.tick(&egui::Context::default());
         assert_eq!(player.future_frames.len(), 1);
         assert_eq!(player.clock.anchor_pts_for_test(), 5.0);
+    }
+
+    #[test]
+    fn speed_seam_1438_tick_schedules_by_audio_anchor_speed() {
+        use super::engine::clock::ClockAnchor;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        for (actual, requested) in [(2.0, 0.5), (0.5, 2.0)] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("speed.mp4".into());
+            #[cfg(windows)]
+            player.configure_native_timing_for_test(5.0, 30.0, true, false);
+            player.displayed_frame_seq.store(1, Ordering::Release);
+            player
+                .engine_state_atomic
+                .store(super::engine::actor::state_code::PLAYING, Ordering::Release);
+            player.clock.notify_audio_active();
+            player.clock.set_playback_speed(actual);
+            // Keep now_secs fixed at 5.0 during this synchronous tick without
+            // sleeping or freezing the Audio anchor's interpolation speed.
+            player.clock.engine_start_playing(ClockAnchor::audio(
+                5.0,
+                Instant::now() + Duration::from_secs(60),
+            ));
+            player.clock.set_playback_speed(requested);
+            let ctx = egui::Context::default();
+
+            #[cfg(windows)]
+            {
+                // Native output's semantic deadline is the end position.
+                assert_eq!(
+                    player.tick(&ctx),
+                    Some(Duration::from_secs_f64(25.0 / actual)),
+                );
+                player.native_output = None;
+            }
+
+            player.video_output = super::VideoOutputState::Presentation;
+            let serial = player.current_seek_serial();
+            player.first_frame_event_last_epoch = Some(serial);
+            let next_pts = 5.2;
+            player
+                .future_frames
+                .push_back(test_video_frame(serial, next_pts));
+            let expected =
+                Duration::from_secs_f64((next_pts - 5.0 - player.repaint_prewake_secs()) / actual);
+            assert_eq!(player.tick(&ctx), Some(expected));
+            assert_eq!(player.future_frames.len(), 1);
+            assert_eq!(player.clock.playback_speed(), requested);
+        }
     }
 
     #[cfg(windows)]

@@ -12,7 +12,7 @@ const BYPASS_EPSILON: f64 = 1.0e-6;
 const WARM_HISTORY_SECS: f64 = 0.150;
 const WARM_OUTPUT_SECS: f64 = 0.120;
 const SEAM_FADE_SECS: f64 = 0.005;
-const UNITY_CATCH_UP_FRAMES: usize = 2048;
+const MIN_UNITY_CATCH_UP_FRAMES: usize = 2048;
 
 #[derive(Debug)]
 pub(crate) struct StretchedAudio {
@@ -175,7 +175,7 @@ impl TimeStretcher {
             }
         };
         let input_frames = input.len() / CHANNELS;
-        let catch_up = unheard_frames.min(UNITY_CATCH_UP_FRAMES);
+        let catch_up = unheard_frames.min(MIN_UNITY_CATCH_UP_FRAMES.max(input_frames * 2));
         let mut output = if unheard_frames == 0 {
             input.to_vec()
         } else {
@@ -481,12 +481,13 @@ mod tests {
                         as usize;
                 let before = total;
                 let mut remaining = expected_pending;
+                let catch_up_limit = 2048_usize.max(block * 2);
                 for i in 0..16 {
                     let input = noise_block(pos, block);
                     let out = stretcher.process(&input, block as f64 / rate as f64, 1.0);
                     assert_eq!(
                         out.samples.len() / CHANNELS,
-                        block + remaining.min(UNITY_CATCH_UP_FRAMES)
+                        block + remaining.min(catch_up_limit)
                     );
                     assert_eq!(out.source_offset_secs, -(remaining as f64) / rate as f64);
                     let first = pos - remaining;
@@ -497,7 +498,7 @@ mod tests {
                         }
                     }
                     check_positions(&mut previous, &out, pos, rate);
-                    remaining = remaining.saturating_sub(UNITY_CATCH_UP_FRAMES);
+                    remaining = remaining.saturating_sub(catch_up_limit);
                     pos += block;
                     total += out.samples.len() / CHANNELS;
                 }
@@ -665,7 +666,8 @@ mod tests {
                 assert!((reported_start - expected_start).abs() < 1e-6);
                 assert!((reported_start - self.heard_end).abs() <= 1.0 + 1e-6);
                 let remaining = self.pos - expected_start as usize;
-                assert_eq!(count, frames + remaining.min(UNITY_CATCH_UP_FRAMES));
+                let catch_up_limit = 2048_usize.max(frames * 2);
+                assert_eq!(count, frames + remaining.min(catch_up_limit));
                 let skip = if previous_speed == 1.0 { 0 } else { fade };
                 for (i, frame) in out.samples.chunks_exact(CHANNELS).enumerate().skip(skip) {
                     let expected = sample(expected_start as usize + i).to_bits();
@@ -799,25 +801,29 @@ mod tests {
 
     #[test]
     fn speed_seam_1438_drag_in_fine_steps_waits_and_preserves_positions() {
-        let mut seam = SeamCheck::new();
-        let block = 1920;
-        for _ in 0..32 {
-            seam.push(block, 0.5, noise);
-        }
-        let mut unity_crossings = 0;
-        for step in (10..=40).chain((10..40).rev()) {
-            let previous_speed = seam.speed;
-            let out = seam.push(block, step as f64 / 20.0, noise);
-            if previous_speed != 1.0 && out.source_secs_per_output_sec == 1.0 {
-                unity_crossings += 1;
+        // The catch-up duration changes which intermediate requests are
+        // accepted. Keep the original block size and cover both crossings
+        // with a size for which unity is reached on both sweeps.
+        for (block, expected_crossings) in [(1920, 1), (2880, 2)] {
+            let mut seam = SeamCheck::new();
+            for _ in 0..32 {
+                seam.push(block, 0.5, noise);
             }
+            let mut unity_crossings = 0;
+            for step in (10..=40).chain((10..40).rev()) {
+                let previous_speed = seam.speed;
+                let out = seam.push(block, step as f64 / 20.0, noise);
+                if previous_speed != 1.0 && out.source_secs_per_output_sec == 1.0 {
+                    unity_crossings += 1;
+                }
+            }
+            assert_eq!(unity_crossings, expected_crossings);
+            for _ in 0..40 {
+                seam.push(block, 0.5, noise);
+            }
+            assert_eq!(seam.speed, 0.5);
+            assert!(seam.settled());
         }
-        assert_eq!(unity_crossings, 2);
-        for _ in 0..40 {
-            seam.push(block, 0.5, noise);
-        }
-        assert_eq!(seam.speed, 0.5);
-        assert!(seam.settled());
     }
 
     #[test]
@@ -828,7 +834,10 @@ mod tests {
         }
         let out = seam.push(1024, 1.0, noise);
         assert_eq!(out.source_secs_per_output_sec, 1.0);
-        assert_eq!(out.samples.len() / CHANNELS, 1024 + UNITY_CATCH_UP_FRAMES);
+        assert_eq!(
+            out.samples.len() / CHANNELS,
+            1024 + 2048_usize.max(1024 * 2)
+        );
         for i in 1..=6 {
             let out = seam.push(1024, 0.5, noise);
             if i < 6 {
@@ -836,6 +845,43 @@ mod tests {
             } else {
                 assert_eq!(out.source_secs_per_output_sec, 0.5);
             }
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_unity_catch_up_stays_within_420_ms_for_longer_blocks() {
+        for block in [1024, 1152, 2048, 4096] {
+            let mut seam = SeamCheck::new();
+            for _ in 0..32 {
+                seam.push(block, 3.0, noise);
+            }
+            assert!(seam.settled());
+            let first = seam.push(block, 1.0, noise);
+            assert_eq!(first.source_secs_per_output_sec, 1.0);
+            let mut unity_frames = first.samples.len() / CHANNELS;
+            for _ in 0..16 {
+                let out = seam.push(block, 0.5, noise);
+                if out.source_secs_per_output_sec == 0.5 {
+                    break;
+                }
+                assert_eq!(out.source_secs_per_output_sec, 1.0);
+                unity_frames += out.samples.len() / CHANNELS;
+            }
+            assert_eq!(seam.speed, 0.5);
+            assert!(
+                unity_frames <= 48_000 * 420 / 1000,
+                "block {block}: {unity_frames} output frames at unity"
+            );
+            // Also check source-position continuity when the new stretch
+            // finishes its initial discard and fade.
+            for _ in 0..16 {
+                if seam.settled() {
+                    break;
+                }
+                let out = seam.push(block, 0.5, noise);
+                assert_eq!(out.source_secs_per_output_sec, 0.5);
+            }
+            assert!(seam.settled());
         }
     }
 

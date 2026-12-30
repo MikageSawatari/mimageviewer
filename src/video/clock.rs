@@ -634,6 +634,12 @@ impl AvClock {
         ))
     }
 
+    /// Speed of clock interpolation at the current anchor. Use this for
+    /// scheduling against now_secs(), while playback_speed() is the setting.
+    pub(crate) fn anchor_speed(&self) -> f64 {
+        self.master_clock.anchor().speed
+    }
+
     pub fn set_playback_speed(&self, speed: f64) {
         let _update_guard = self
             .playback_speed_update_lock
@@ -2044,6 +2050,25 @@ mod tests {
         clock.request_frame_step_seek(0.0, 1.0, 1);
         clock.complete_audio_tail(1);
         assert!(!clock.audio_tail_complete());
+    }
+
+    #[test]
+    fn speed_seam_1438_anchor_speed_follows_audio_or_setting() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.set_playback_speed(2.0);
+        clock.set_audio_pts_jump(5.0, 2.0);
+        clock.set_playback_speed(0.5);
+        assert_eq!(clock.playback_speed(), 0.5);
+        assert_eq!(clock.anchor_speed(), 2.0);
+        clock.set_audio_pts_jump(5.1, 0.5);
+        assert_eq!(clock.anchor_speed(), 0.5);
+
+        clock.engine_start_playing(ClockAnchor::wall(5.1, Instant::now()));
+        clock.set_playback_speed(1.25);
+        assert_eq!(clock.anchor_speed(), clock.playback_speed());
+        clock.engine_freeze_at(6.0);
+        clock.set_playback_speed(0.75);
+        assert_eq!(clock.anchor_speed(), clock.playback_speed());
     }
 
     #[test]
