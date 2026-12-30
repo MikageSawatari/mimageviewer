@@ -41730,6 +41730,117 @@ mod details_header_right_click_tests {
     }
 
     #[test]
+    fn touch_owner_1430_details_column_resize_matches_uninterrupted_finger() {
+        use winit::event::{DeviceId, Touch, TouchPhase as P, WindowEvent as W};
+        struct NoDisplay;
+        impl winit::raw_window_handle::HasDisplayHandle for NoDisplay {
+            fn display_handle(
+                &self,
+            ) -> Result<
+                winit::raw_window_handle::DisplayHandle<'_>,
+                winit::raw_window_handle::HandleError,
+            > {
+                Err(winit::raw_window_handle::HandleError::Unavailable)
+            }
+        }
+        let at = |p: egui::Pos2| winit::dpi::PhysicalPosition::new(f64::from(p.x), f64::from(p.y));
+        let finger = |phase, p| {
+            W::Touch(Touch {
+                device_id: DeviceId::dummy(),
+                phase,
+                location: at(p),
+                force: None,
+                id: 1,
+            })
+        };
+        let moved = |p| W::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: at(p),
+        };
+        let mut baseline: Option<f32> = None;
+        for when in [
+            "none",
+            "same",
+            "next",
+            "entered_same",
+            "entered_next",
+            "left_same",
+            "left_next",
+        ] {
+            let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+            harness.state_mut().drive_touch = true;
+            set_details_name_width(
+                &mut harness.state_mut().app.settings,
+                DetailsColumnSet::Details,
+                400.0,
+            );
+            harness.step();
+            harness.step();
+            let start = section1427_boundary(&harness, DetailsColumn::Name, -4.0);
+            let mouse = start + egui::vec2(142.0, 0.0);
+            let end = start + egui::vec2(150.0, 0.0);
+            let before = section1427_column_rect(&harness, DetailsColumn::Name).width();
+            let mut state = egui_winit::State::new(
+                harness.ctx.clone(),
+                egui::ViewportId::ROOT,
+                &NoDisplay,
+                Some(1.0),
+                None,
+                None,
+            );
+            let mut batch = |harness: &mut Harness<'static, HeaderState>, events: Vec<W>| {
+                for event in events {
+                    let _ = state.on_pointer_event(&event, 1.0).expect("pointer event");
+                }
+                harness
+                    .input_mut()
+                    .events
+                    .extend(state.egui_input_mut().take().events);
+                harness.step();
+            };
+            batch(&mut harness, vec![moved(mouse)]);
+            let down = finger(P::Started, start);
+            let stray = match when {
+                "same" | "next" => Some(moved(mouse)),
+                "entered_same" | "entered_next" => Some(W::CursorEntered {
+                    device_id: DeviceId::dummy(),
+                }),
+                "left_same" | "left_next" => Some(W::CursorLeft {
+                    device_id: DeviceId::dummy(),
+                }),
+                _ => None,
+            };
+            if when.ends_with("same") {
+                batch(&mut harness, vec![down, stray.unwrap()]);
+            } else {
+                batch(&mut harness, vec![down]);
+                if let Some(stray) = stray {
+                    batch(&mut harness, vec![stray]);
+                }
+            }
+            // Match the original probe's gradual 150-point resize.
+            for i in 1..=50 {
+                let pos = start + egui::vec2(3.0 * i as f32, 0.0);
+                batch(&mut harness, vec![finger(P::Moved, pos)]);
+            }
+            batch(&mut harness, vec![finger(P::Ended, end)]);
+            let delta = section1427_column_rect(&harness, DetailsColumn::Name).width() - before;
+            if let Some(expected) = baseline {
+                assert!(
+                    (delta - expected).abs() < 0.1,
+                    "{when}: expected width change {expected}, got {delta}"
+                );
+            } else {
+                assert!(
+                    delta > 100.0,
+                    "uninterrupted finger must resize the column: {delta}"
+                );
+                baseline = Some(delta);
+            }
+        }
+    }
+
+    #[test]
     fn section1427_resize_name_from_exact_boundary() {
         let mut harness = section1427_harness(DetailsColumnSet::Details, false);
         section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, false);

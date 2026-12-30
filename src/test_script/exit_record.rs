@@ -13,9 +13,7 @@ static EXIT_OWNER: Mutex<()> = Mutex::new(());
 pub(super) fn configure(directory: PathBuf) {
     // A failed capture setup must not let this independent writer bypass the
     // existing evidence layout/reparse contract by falling back to a raw path.
-    if let Ok(directory) =
-        super::evidence_path::validate_directory(Path::new(env!("CARGO_MANIFEST_DIR")), &directory)
-    {
+    if let Ok(directory) = super::evidence_path::validate_process_directory(&directory) {
         let _ = DIRECTORY.set(directory);
     }
 }

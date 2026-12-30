@@ -753,7 +753,7 @@ impl App {
                     // 可視状態で Quit が押されたケース: トレイスレッドが既に
                     // PostMessage(WM_CLOSE) 済み。`maybe_intercept_close` が
                     // tc.is_quit_requested() を見て close を通すのでここは何もしない。
-                    // hidden 状態でも DWM cloak + SW_SHOWNOACTIVATE で通常 close を通す。
+                    // hidden 状態でも DWM cloak + SW_SHOWNA で通常 close を通す。
                 }
             }
         }

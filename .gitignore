@@ -42,6 +42,7 @@ bench_thumbs.tsv
 !/testdata/audio-tail/
 !/testdata/avif/
 !/testdata/video-upscale/
+!/testdata/video-nonref-skip/
 # Local tooling / scratch (Claude Code, Codex レビューメモ)
 /.claude/
 /codex-review*.md

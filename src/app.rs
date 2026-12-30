@@ -56585,13 +56585,29 @@ impl App {
         }
     }
 
-    /// Only the owner whose existing reload replaces its rows may discard these
-    /// context-local caches during a book operation. Generic deletion keeps its
-    /// existing behavior by calling both cleanup helpers above.
+    /// Purge path-keyed context metadata, including deleted keys in retained rows.
+    /// Surviving numeric row values are remapped only by remove_items_batch.
     fn purge_current_context_metadata_for_removed_paths(&mut self, removed: &[PathBuf]) {
         let matches_key = removed_path_key_matcher(removed);
-        self.rating_cache.clear();
-        self.clear_rotation_cache_for_reload();
+        for idx in 0..self.items.len() {
+            // Only cached rows need their key built.
+            if self.rating_cache.contains_key(&idx)
+                && self
+                    .rating_path_key(idx)
+                    .is_some_and(|key| matches_key(&key))
+            {
+                self.rating_cache.remove(&idx);
+            }
+            if self.rotation_cache.contains_key(&idx)
+                && self
+                    .rotation_key_for_idx(idx)
+                    .is_some_and(|key| matches_key(&key))
+            {
+                self.rotation_cache.remove(&idx);
+            }
+        }
+        self.spread_display_units_cache
+            .mark_all_rotations_for_recheck(self.items_generation);
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.retain_tags_cache(|key| !matches_key(key));
         self.folder_pin_map.retain(|key, _| !matches_key(key));
@@ -58878,8 +58894,13 @@ impl App {
                             &old_rating_key,
                             &new_rating_key,
                         );
-                        // ★ / タグの path-keyed 表示キャッシュはグローバルに引き直す (安全)。
-                        self.rating_cache.clear();
+                        let rating_matches = removed_path_key_matcher(&[
+                            mapping.old_path.clone(),
+                            mapping.new_path.clone(),
+                        ]);
+                        if !self.rating_cache_miss_is_unrated() {
+                            self.refresh_rating_cache_after_path_change(&rating_matches);
+                        }
                         self.invalidate_rating_counts_cache();
                         self.refresh_rename_tags_for_contexts(
                             &mapping.old_path,
@@ -58909,6 +58930,7 @@ impl App {
                         self.apply_converted_archive_rename_completion_with_memory_adoption(
                             &report.converted_cache_pairs,
                             job.shell_memory_adopted,
+                            &rating_matches,
                         );
                         self.book_resume_meters
                             .remove_scopes(&[mapping.old_path.clone(), mapping.new_path.clone()]);
@@ -59003,8 +59025,8 @@ impl App {
     }
 
     /// リネーム移行の完了後、影響を受ける文脈 (mounted main / active detached /
-    /// parked bundle) の idx キー編集 state と★キャッシュを DB から再構築する
-    /// (角度⑦ P1/P2)。無関係な文脈には一切触れない。
+    /// parked bundle) の idx キー編集 state を再構築し、通常一覧の★を失効させる
+    /// (角度⑦ P1/P2)。Smart / サブ展開の★は同じ完了の後段でまとめて採用する。
     ///
     /// - main: 改名アイテムの親フォルダを表示中 (または改名フォルダ配下) のときだけ。
     ///   補正スライダーのドラッグ中は据え置き、ドラッグ終了後のフレームで実行する
@@ -59125,7 +59147,11 @@ impl App {
         } else {
             self.rehydrate_page_edit_state_for_current_items(&folder);
         }
-        self.rating_cache.clear();
+        // Sparse ratings belong to the migration completion, not this
+        // edit-state rebuild (which can be deferred by a drag).
+        if !self.rating_cache_miss_is_unrated() {
+            self.refresh_rating_cache_after_path_change(&|_| false);
+        }
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     }
 
@@ -59554,23 +59580,7 @@ impl App {
 
         // delete-worker は全 Shell 成功 path を末尾で hard purge してから Done を送る。
         // UI 側は Done 後に disk I/O なしで presence set / cache を同じ path 境界で整合させる。
-        let preserve_physical_rows = self.folder_observation.as_ref().is_some_and(|record| {
-            record.generation == self.items_generation
-                && self.current_folder.as_ref() == Some(&record.source)
-        });
-        let survivor_ratings = if preserve_physical_rows {
-            std::mem::take(&mut self.rating_cache)
-        } else {
-            HashMap::new()
-        };
-        let survivor_rotations = if preserve_physical_rows {
-            self.rotation_cache.take_values()
-        } else {
-            HashMap::new()
-        };
         self.purge_in_memory_metadata_for_removed_paths(&succeeded, &purged_pdf_password_paths);
-        self.rating_cache = survivor_ratings;
-        self.rotation_cache = survivor_rotations.into();
 
         // 消えた path の再生位置記録を破棄する (角度④ (A)。窓のクローズは
         // `start_delete_files` が worker spawn 前に済ませている)。
@@ -63164,8 +63174,16 @@ impl App {
     /// idx-keyed page edit state を caller が clear / rehydrate 済みのときに使う共通終端。
     /// content-identity restore は現在の物理フォルダを DB から rehydrate するため、
     /// clear 固定の `finish_book_page_edit_mapping` ではなくこちらへ合流する。
-    fn finish_book_page_edit_mapping_after_idx_refresh(&mut self, op: &str, errors: Vec<String>) {
-        self.rating_cache.clear();
+    fn finish_book_page_edit_mapping_after_idx_refresh(
+        &mut self,
+        op: &str,
+        errors: Vec<String>,
+        matches: &impl Fn(&str) -> bool,
+    ) {
+        if !self.rating_cache_miss_is_unrated() {
+            self.refresh_rating_cache_after_path_change(matches);
+        }
+        self.refresh_sparse_rating_caches_for_contexts(matches);
         self.invalidate_rating_counts_cache();
         self.report_book_page_edit_mapping_errors(op, errors);
     }
@@ -72899,8 +72917,19 @@ impl App {
         )
     }
 
+    /// Search result rows can retain the preceding container's path even after closing search.
+    fn current_rows_are_global_search_results(&self) -> bool {
+        self.extracted_result_surface()
+            == Some(book_materialization::ExtractedSurface::Search(
+                top_level_grid_view::TopLevelSearchView::Global,
+            ))
+    }
+
     /// Resume, its FIFO fence and editor intents share one book identity.
     pub(super) fn current_book_resume_key(&self) -> Option<crate::book_resume_key::BookResumeKey> {
+        if self.current_rows_are_global_search_results() {
+            return None;
+        }
         let legacy = self.current_folder.as_deref()?;
         if let Some(nav) = &self.zip_nav {
             let logical = self
@@ -88832,6 +88861,77 @@ impl App {
         }
     }
 
+    /// Smart / サブ展開の prepare 済み sparse cache では miss が未評価を表す。
+    fn rating_cache_miss_is_unrated(&self) -> bool {
+        self.items_are_subfolder_expansion_view || self.items_are_smart_folder_view
+    }
+
+    fn refresh_rating_cache_after_path_change(&mut self, matches: &impl Fn(&str) -> bool) {
+        if !self.rating_cache_miss_is_unrated() {
+            self.rating_cache.clear();
+            return;
+        }
+        // Use the installed row's current key. Unchanged rows need no DB read,
+        // and a stale name reused by another file must acquire that file's rating.
+        let (indices, keys): (Vec<_>, Vec<_>) = (0..self.items.len())
+            .filter_map(|idx| {
+                let key = self.rating_path_key(idx)?;
+                matches(&key).then_some((idx, key))
+            })
+            .unzip();
+        if keys.is_empty() {
+            return;
+        }
+        let write_generation = self.rating_session_write_generation;
+        let ratings = self
+            .rating_db
+            .as_ref()
+            .ok_or_else(|| "rating DB unavailable".to_owned())
+            .and_then(|db| {
+                db.get_many_complete(&keys, write_generation)
+                    .map_err(|error| error.to_string())
+            });
+        let ratings = match ratings {
+            Ok(ratings) => ratings,
+            Err(error) => {
+                crate::logger::log(format!(
+                    "rating refresh read failed: count={} error={error}",
+                    keys.len()
+                ));
+                for (idx, key) in indices.into_iter().zip(keys) {
+                    if let Some(write) = self.rating_session_writes.get(&key) {
+                        self.rating_cache.insert(idx, write.stars);
+                    } else {
+                        self.rating_cache.remove(&idx);
+                    }
+                }
+                return;
+            }
+        };
+        for (idx, key) in indices.into_iter().zip(keys) {
+            let stars = ratings.value_for_requested(&key);
+            self.rating_cache.insert(idx, stars);
+            // get_rating and context publication consult the path-keyed session
+            // writes too. Keep an existing entry consistent with the durable value.
+            if let Some(write) = self.rating_session_writes.get_mut(&key) {
+                write.stars = stars;
+            }
+        }
+    }
+
+    fn refresh_sparse_rating_caches_for_contexts(&mut self, matches: &impl Fn(&str) -> bool) {
+        for id in self.viewer_context_ids() {
+            self.with_viewer_context_state(id, |app| {
+                if app.rating_cache_miss_is_unrated() {
+                    app.refresh_rating_cache_after_path_change(matches);
+                }
+            })
+            .unwrap_or_else(|error| {
+                panic!("rating refresh context {id:?} failed to mount: {error:?}")
+            });
+        }
+    }
+
     /// 指定 idx のレーティング (0..=5) を取得する (キャッシュ + DB)。
     /// 動画 / セパレータ等は常に 0 を返す (レーティング対象外)。
     /// フォルダ / ZIP / PDF ファイル本体も対象 (コンテナレーティング)。
@@ -88845,9 +88945,9 @@ impl App {
         if let Some(&v) = self.rating_cache.get(&idx) {
             return v;
         }
-        // サブ展開は準備 worker が DB の全対象キーを一括確認し、非ゼロだけを sparse
+        // Smart / サブ展開は準備 worker が DB の全対象キーを一括確認し、非ゼロだけを sparse
         // cache に載せる。miss は未評価と確定しているので UI スレッドから点 query しない。
-        if self.items_are_subfolder_expansion_view || self.items_are_smart_folder_view {
+        if self.rating_cache_miss_is_unrated() {
             return 0;
         }
         let accepts = matches!(self.items.get(idx), Some(it) if it.accepts_rating());
@@ -96486,6 +96586,9 @@ impl App {
         &self,
         trigger: crate::content_identity::ContentIdentityTrigger,
     ) {
+        if self.current_rows_are_global_search_results() {
+            return;
+        }
         let path = if let Some(nav) = self.zip_nav.as_ref() {
             zip_pin_root_path(
                 &nav.tree.zip_path,
@@ -120205,6 +120308,8 @@ mod search_nav_boundary_tests;
 mod search_nav_entry_inventory_tests;
 #[cfg(test)]
 mod search_nav_pane_frame_tests;
+#[cfg(all(test, windows))]
+mod section1404_tests;
 #[cfg(test)]
 mod section375_c1_tests;
 #[cfg(test)]

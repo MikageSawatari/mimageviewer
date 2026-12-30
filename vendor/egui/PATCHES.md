@@ -934,3 +934,14 @@ TextEdit の新規押下での明示中断と、続く drag 中に中断しな�
 `Memory::focused_in(viewport_id)`（`src/memory/mod.rs`）は、既存の viewport 別 `focus` を読むだけの public getter。
 対象の viewport の pass より前にパッド入力を処理する App が、その窓で文字を入力中かを調べるために使う。
 追加の owner map や永続状態は作らず、focus の要求・解除・退役処理には介入しない。退役した viewport では `None` を返す。
+
+## §1.1430: 押されているボタン自身の離しだけをクリックにする（2026-12-30）
+
+`src/input_state/mod.rs` の位置付き `PointerButton` の release は、`down` を更新する前に
+`self.down[button as usize]` を見て、離したボタンが押されている場合だけ既存のクリック判定を行う。
+指を置いたままマウスの右を押してポインタの所有者を交代した後、遅れて届いた指の離しが、
+マウスの右が押されていることで左クリックに化ける問題を防ぐ。押されているボタンの離しと
+位置なしの release の処理は従来どおり。上流移植時も離したボタン自身の押下状態と確認順を維持する。
+関連回帰は `egui-winit` の `touch_owner_1430_egui_late_finger_release_cannot_click_held_right_mouse_target` と
+`touch_owner_1430_egui_held_left_release_still_clicks_with_right_held`。
+設計は [touch-pointer-owner-1430-plan.md](../../docs/touch-pointer-owner-1430-plan.md) §3.5。

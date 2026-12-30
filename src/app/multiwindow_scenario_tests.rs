@@ -1898,6 +1898,474 @@ fn realmachine55_client_resume_survives_repeated_sibling_reactivation() {
     realmachine55_repeated_client_resume_case(true, true);
 }
 
+fn touch_owner_1430_viewer_fixture(
+    detached: bool,
+) -> (
+    AppTestEnvForTest,
+    ScenarioDriver,
+    Option<u64>,
+    egui::ViewportId,
+) {
+    let mut app = setup_app_for_test();
+    app.initialized = true;
+    app.indexer_init.mark_unavailable_if_not_ready();
+    app.settings.detached_viewer_enabled = detached;
+    app.settings.detached_viewer_open_images_in_window = detached;
+    app.settings.fullscreen_keep_on_app_switch = true;
+    app.settings.page_turn_animation_enabled = false;
+    app.settings.touch_still_chrome_learned = true;
+    app.settings.fullscreen_primary_click = crate::settings::FullscreenPrimaryClickMode::PageTurn;
+    app.settings.top_bar_name_display = crate::settings::TopBarNameDisplay::FileNameOnly;
+    app.settings.fullscreen_top_bar_locked = false;
+    app.settings.fullscreen_seek_bar_locked = false;
+    app.settings.still_seek_strip_locked = false;
+    let mut driver = ScenarioDriver::new();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
+    let paths: Vec<_> = (0..3)
+        .map(|i| app.tmp.path().join(format!("touch1430-{i}.png")))
+        .collect();
+    for path in &paths {
+        save_portrait(path, [60, 90, 120]);
+    }
+    app.current_folder = Some(app.tmp.path().to_path_buf());
+    app.items = paths.iter().cloned().map(GridItem::Image).collect();
+    app.image_metas = vec![None; paths.len()];
+    app.thumbnails = vec![ThumbnailState::Pending; paths.len()];
+    app.rebuild_visible_indices();
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    app.reading_direction = crate::settings::ReadingDirection::Ltr;
+    app.reading_flow = crate::settings::ReadingFlow::Paged;
+    for idx in 0..paths.len() {
+        super::source_texture_test_support::seed(&mut app, &driver.ctx, idx);
+    }
+    let ctx = driver.ctx.clone();
+    let (window, viewport) = if detached {
+        assert!(app.prepare_detached_context_for_grid_open(&ctx, 1));
+        app.fs_open_intent_from_grid = true.into();
+        app.open_fullscreen(1, HistoryTrigger::UserChosen);
+        let window = app.active_detached_window_id().expect("detached viewer");
+        let viewport = App::detached_image_window_viewport_id(window);
+        driver.focus(viewport);
+        for _ in 0..3 {
+            driver.root(&mut app);
+        }
+        wait_for_detached_page_display_ready(
+            &mut app,
+            &mut driver,
+            window,
+            "touch_owner_1430 first page",
+        );
+        (Some(window), viewport)
+    } else {
+        // The existing non-detached open helper waits for the real fullscreen paint.
+        collection_order_open(&mut app, &mut driver, false, 1, &paths[1]);
+        (None, app.fullscreen_viewport_id())
+    };
+    assert_eq!(touch_owner_1430_page(&mut app, window), Some(1));
+    (app, driver, window, viewport)
+}
+
+fn touch_owner_1430_page(app: &mut App, window: Option<u64>) -> Option<usize> {
+    if let Some(window) = window {
+        app.with_window_viewer_context(window, |viewer| viewer.fullscreen_idx)
+            .unwrap()
+    } else {
+        app.fullscreen_idx
+    }
+}
+
+fn touch_owner_1430_finger(
+    id: u64,
+    phase: winit::event::TouchPhase,
+    pos: egui::Pos2,
+) -> winit::event::WindowEvent {
+    winit::event::WindowEvent::Touch(winit::event::Touch {
+        device_id: winit::event::DeviceId::dummy(),
+        phase,
+        location: winit::dpi::PhysicalPosition::new(f64::from(pos.x) * 2.0, f64::from(pos.y) * 2.0),
+        force: None,
+        id,
+    })
+}
+
+fn touch_owner_1430_mouse_move(pos: egui::Pos2) -> winit::event::WindowEvent {
+    winit::event::WindowEvent::CursorMoved {
+        device_id: winit::event::DeviceId::dummy(),
+        position: winit::dpi::PhysicalPosition::new(f64::from(pos.x) * 2.0, f64::from(pos.y) * 2.0),
+    }
+}
+
+fn touch_owner_1430_mouse_button(pressed: bool) -> winit::event::WindowEvent {
+    winit::event::WindowEvent::MouseInput {
+        device_id: winit::event::DeviceId::dummy(),
+        state: if pressed {
+            winit::event::ElementState::Pressed
+        } else {
+            winit::event::ElementState::Released
+        },
+        button: winit::event::MouseButton::Left,
+    }
+}
+
+fn touch_owner_1430_events(
+    state: &mut egui_winit::State,
+    batch: impl IntoIterator<Item = winit::event::WindowEvent>,
+) -> Vec<egui::Event> {
+    for event in batch {
+        let _ = state.on_pointer_event(&event, 2.0).expect("pointer event");
+    }
+    state.egui_input_mut().take().events
+}
+
+fn touch_owner_1430_active_frame(
+    app: &mut App,
+    driver: &mut ScenarioDriver,
+    viewport: egui::ViewportId,
+    events: Vec<egui::Event>,
+) -> ScenarioFrame {
+    driver.child_events.borrow_mut().insert(viewport, events);
+    let frame = driver.root(app);
+    assert!(
+        driver.child_events.borrow().is_empty(),
+        "active child must consume its pointer input: {viewport:?}"
+    );
+    frame
+}
+
+fn touch_owner_1430_assert_bars(frame: &ScenarioFrame, viewport: egui::ViewportId, case: &str) {
+    let labels = &frame.labels[&viewport];
+    assert!(
+        labels.iter().any(|label| label == "touch1430-1.png"),
+        "{case}: top bar {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "2 / 3"),
+        "{case}: seek bar {labels:?}"
+    );
+}
+
+#[test]
+fn touch_owner_1430_still_viewer_center_and_side_taps_survive_mouse_notifications() {
+    std::thread::spawn(|| {
+        use winit::event::{DeviceId, TouchPhase as P, WindowEvent as W};
+        let _input = crate::key_input::lock_test_input();
+        for detached in [false, true] {
+            for (fraction, expected) in [(0.25, 0), (0.5, 1), (0.75, 2)] {
+                for stray in ["none", "entered", "moved", "left"] {
+                    let case = format!("detached={detached} x={fraction} stray={stray}");
+                    let (mut app, mut driver, window, viewport) =
+                        touch_owner_1430_viewer_fixture(detached);
+                    let mut state = realmachine55_pointer_state(&driver.ctx, viewport);
+                    let tap = egui::pos2(CHILD_SIZE.x * fraction, CHILD_SIZE.y * 0.5);
+                    let remote = egui::pos2(
+                        CHILD_SIZE.x * if fraction < 0.5 { 0.75 } else { 0.25 },
+                        CHILD_SIZE.y * 0.5,
+                    );
+                    let events =
+                        touch_owner_1430_events(&mut state, [touch_owner_1430_mouse_move(remote)]);
+                    touch_owner_1430_active_frame(&mut app, &mut driver, viewport, events);
+                    let mut down = vec![touch_owner_1430_finger(1, P::Started, tap)];
+                    match stray {
+                        "entered" => down.push(W::CursorEntered {
+                            device_id: DeviceId::dummy(),
+                        }),
+                        "moved" => down.push(touch_owner_1430_mouse_move(remote)),
+                        "left" => down.push(W::CursorLeft {
+                            device_id: DeviceId::dummy(),
+                        }),
+                        "none" => {}
+                        _ => unreachable!(),
+                    }
+                    let events = touch_owner_1430_events(&mut state, down);
+                    touch_owner_1430_active_frame(&mut app, &mut driver, viewport, events);
+                    let events = touch_owner_1430_events(
+                        &mut state,
+                        [touch_owner_1430_finger(1, P::Ended, tap)],
+                    );
+                    touch_owner_1430_active_frame(&mut app, &mut driver, viewport, events);
+                    let frame = driver.root(&mut app);
+                    assert_eq!(
+                        touch_owner_1430_page(&mut app, window),
+                        Some(expected),
+                        "{case}"
+                    );
+                    if fraction == 0.5 {
+                        touch_owner_1430_assert_bars(&frame, viewport, &case);
+                    }
+                }
+            }
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn touch_owner_1430_still_viewer_same_batch_center_end_and_right_mouse_press() {
+    std::thread::spawn(|| {
+        use winit::event::TouchPhase as P;
+        let _input = crate::key_input::lock_test_input();
+        for detached in [false, true] {
+            let case = format!("detached={detached}");
+            let (mut app, mut driver, window, viewport) = touch_owner_1430_viewer_fixture(detached);
+            let mut state = realmachine55_pointer_state(&driver.ctx, viewport);
+            let center = egui::pos2(CHILD_SIZE.x * 0.5, CHILD_SIZE.y * 0.5);
+            let right = egui::pos2(CHILD_SIZE.x * 0.75, CHILD_SIZE.y * 0.5);
+            let events = touch_owner_1430_events(&mut state, [touch_owner_1430_mouse_move(right)]);
+            touch_owner_1430_active_frame(&mut app, &mut driver, viewport, events);
+            let events = touch_owner_1430_events(
+                &mut state,
+                [touch_owner_1430_finger(1, P::Started, center)],
+            );
+            touch_owner_1430_active_frame(&mut app, &mut driver, viewport, events);
+            let _ = state
+                .on_pointer_event(&touch_owner_1430_finger(1, P::Ended, center), 2.0)
+                .unwrap();
+            let _ = state
+                .on_pointer_event_with_button_position(
+                    &touch_owner_1430_mouse_button(true),
+                    2.0,
+                    Some((
+                        winit::dpi::PhysicalPosition::new(
+                            (right.x * 2.0) as i32,
+                            (right.y * 2.0) as i32,
+                        ),
+                        winit::dpi::PhysicalSize::new(
+                            (CHILD_SIZE.x * 2.0) as u32,
+                            (CHILD_SIZE.y * 2.0) as u32,
+                        ),
+                    )),
+                )
+                .unwrap();
+            let events = state.egui_input_mut().take().events;
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. })),
+                "{case}: {events:?}"
+            );
+            touch_owner_1430_active_frame(&mut app, &mut driver, viewport, events);
+            let frame = driver.root(&mut app);
+            assert_eq!(touch_owner_1430_page(&mut app, window), Some(1), "{case}");
+            touch_owner_1430_assert_bars(&frame, viewport, &case);
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+fn touch_owner_1430_parked_pair() -> (
+    AppTestEnvForTest,
+    ScenarioDriver,
+    u64,
+    egui::ViewportId,
+    u64,
+    egui::ViewportId,
+) {
+    let (mut app, mut driver, first, viewport) = touch_owner_1430_viewer_fixture(true);
+    let first = first.unwrap();
+    let ctx = driver.ctx.clone();
+    crate::key_input::register_test_native_input_allocation(
+        ctx.viewport_registration(viewport).unwrap(),
+        0x7675_1430,
+    );
+    crate::key_input::install_normalized_pointer_input_observer(&ctx);
+    assert!(app.prepare_detached_context_for_grid_open(&ctx, 2));
+    app.fs_open_intent_from_grid = true.into();
+    app.open_fullscreen(2, HistoryTrigger::UserChosen);
+    let second = app.active_detached_window_id().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        app.detached_window_state(first),
+        Some(DetachedWindowState::Parked)
+    );
+    let sibling = App::detached_image_window_viewport_id(second);
+    app.detached_window_hwnd_set(first, 0x7675_1430);
+    app.detached_window_hwnd_set(second, 0x7675_1431);
+    app.set_detached_window_live_hwnds_for_test([0x7675_1430, 0x7675_1431]);
+    driver.focus(sibling);
+    for _ in 0..3 {
+        driver.root(&mut app);
+    }
+    wait_for_detached_page_display_ready(&mut app, &mut driver, second, "touch_owner_1430 sibling");
+    assert!(driver.callbacks.contains_key(&viewport));
+    (app, driver, first, viewport, second, sibling)
+}
+
+#[test]
+fn touch_owner_1430_two_detached_windows_keep_mouse_and_finger_independent() {
+    std::thread::spawn(|| {
+        use winit::event::TouchPhase as P;
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, mut driver, first, viewport, second, sibling) =
+            touch_owner_1430_parked_pair();
+        let ctx = driver.ctx.clone();
+        let mut finger = realmachine55_pointer_state(&ctx, viewport);
+        let mut mouse = realmachine55_pointer_state(&ctx, sibling);
+        let tap = egui::pos2(80.0, 100.0);
+        driver.focus(viewport);
+        driver.deferred_with_events(
+            viewport,
+            touch_owner_1430_events(&mut finger, [touch_owner_1430_finger(1, P::Started, tap)]),
+        );
+        app.process_deferred_detached_image_window_events_for_test(&ctx);
+        assert!(!app.detached_window_deferred_activation_pending(first));
+        assert_eq!(
+            app.detached_window_state(first),
+            Some(DetachedWindowState::Parked)
+        );
+        // The still-held finger in A must not stop the active viewer's mouse in B.
+        driver.focus(sibling);
+        let left = egui::pos2(CHILD_SIZE.x * 0.25, CHILD_SIZE.y * 0.5);
+        for batch in [
+            vec![touch_owner_1430_mouse_move(left)],
+            vec![touch_owner_1430_mouse_button(true)],
+            vec![touch_owner_1430_mouse_button(false)],
+        ] {
+            touch_owner_1430_active_frame(
+                &mut app,
+                &mut driver,
+                sibling,
+                touch_owner_1430_events(&mut mouse, batch),
+            );
+        }
+        assert_eq!(touch_owner_1430_page(&mut app, Some(second)), Some(1));
+        assert!(!app.detached_window_deferred_activation_pending(first));
+        assert_eq!(touch_owner_1430_page(&mut app, Some(first)), Some(1));
+        driver.focus(viewport);
+        driver.deferred_with_events(
+            viewport,
+            touch_owner_1430_events(&mut finger, [touch_owner_1430_finger(1, P::Ended, tap)]),
+        );
+        app.process_deferred_detached_image_window_events_for_test(&ctx);
+        assert!(app.detached_window_deferred_activation_pending(first));
+        driver.root(&mut app);
+        assert_eq!(app.active_detached_window_id(), Some(first));
+        assert_eq!(touch_owner_1430_page(&mut app, Some(first)), Some(1));
+        assert_eq!(touch_owner_1430_page(&mut app, Some(second)), Some(1));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn touch_owner_1430_cancelled_parked_finger_cannot_activate_but_new_mouse_release_can() {
+    std::thread::spawn(|| {
+        use winit::event::TouchPhase as P;
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, mut driver, first, viewport, second, _) = touch_owner_1430_parked_pair();
+        let ctx = driver.ctx.clone();
+        assert_eq!(app.accept_active_detached_window_close(&ctx, second, "touch_owner_1430_sibling_close").map(|(accepted, _)| accepted), Some(true));
+        driver.focus(egui::ViewportId::ROOT);
+        for _ in 0..3 { driver.root(&mut app); }
+        assert!(driver.callbacks.contains_key(&viewport));
+        driver.focus(viewport);
+        let mut state = realmachine55_pointer_state(&ctx, viewport);
+        let tap = egui::pos2(80.0, 100.0);
+        let events = touch_owner_1430_events(&mut state, [touch_owner_1430_finger(1, P::Started, tap)]);
+        let finger_marker = events.iter().find_map(|event| match event { egui::Event::PointerInputProvenance(id) => Some(*id), _ => None }).expect("parked finger press marker");
+        driver.deferred_with_events(viewport, events);
+        app.process_deferred_detached_image_window_events_for_test(&ctx);
+        assert!(!app.detached_window_deferred_activation_pending(first));
+        // The first mouse press cancels the missing finger terminal and creates a fresh operation.
+        let _ = state.on_pointer_event_with_button_position(&touch_owner_1430_mouse_button(true), 2.0,
+            Some((winit::dpi::PhysicalPosition::new(400, 400), winit::dpi::PhysicalSize::new((CHILD_SIZE.x * 2.0) as u32, (CHILD_SIZE.y * 2.0) as u32)))).unwrap();
+        let events = state.egui_input_mut().take().events;
+        assert!(events.iter().any(|event| matches!(event, egui::Event::Touch { id, phase: egui::TouchPhase::Cancel, .. } if id.0 == 1)), "{events:?}");
+        let mouse_marker = events.iter().find_map(|event| match event { egui::Event::PointerInputProvenance(id) => Some(*id), _ => None }).expect("fresh mouse press marker");
+        assert_ne!(finger_marker, mouse_marker);
+        driver.deferred_with_events(viewport, events);
+        app.process_deferred_detached_image_window_events_for_test(&ctx);
+        assert_eq!(app.detached_window_state(first), Some(DetachedWindowState::Parked));
+        assert!(!app.detached_window_deferred_activation_pending(first));
+        assert!(app.active_detached_window_id().is_none());
+        let events = touch_owner_1430_events(&mut state, [touch_owner_1430_mouse_button(false)]);
+        driver.deferred_with_events(viewport, events);
+        app.process_deferred_detached_image_window_events_for_test(&ctx);
+        assert!(app.detached_window_deferred_activation_pending(first));
+        driver.root(&mut app);
+        assert_eq!(app.active_detached_window_id(), Some(first));
+        assert_eq!(touch_owner_1430_page(&mut app, Some(first)), Some(1));
+    }).join().unwrap();
+}
+
+#[test]
+fn touch_owner_1430_parked_mouse_takeover_activates_only_on_finger_end() {
+    std::thread::spawn(|| {
+        use super::detached_window_manager::DetachedActivationIntent;
+        use winit::event::TouchPhase as P;
+        for same_batch in [false, true] {
+            let _input = crate::key_input::lock_test_input();
+            let case = format!("same_batch={same_batch}");
+            let (mut app, mut driver, first, viewport, second, _) = touch_owner_1430_parked_pair();
+            let ctx = driver.ctx.clone();
+            assert_eq!(
+                app.accept_active_detached_window_close(&ctx, second, "touch_owner_1430_mouse_takeover")
+                    .map(|(accepted, _)| accepted),
+                Some(true), "{case}"
+            );
+            driver.focus(egui::ViewportId::ROOT);
+            for _ in 0..3 {
+                driver.root(&mut app);
+            }
+            assert!(driver.callbacks.contains_key(&viewport), "{case}");
+            driver.focus(viewport);
+            let mut state = realmachine55_pointer_state(&ctx, viewport);
+            let mouse = egui::pos2(80.0, 100.0);
+            let tap = egui::pos2(300.0, 260.0);
+            for event in [touch_owner_1430_mouse_move(mouse), touch_owner_1430_mouse_button(true)] {
+                let _ = state.on_pointer_event(&event, 2.0).expect("mouse input");
+            }
+            let mouse_marker = state.egui_input_mut().events.iter().find_map(|event| match event {
+                egui::Event::PointerInputProvenance(id) => Some(*id),
+                _ => None,
+            }).expect("parked mouse press marker");
+            if !same_batch {
+                driver.deferred_with_events(viewport, state.egui_input_mut().take().events);
+                app.process_deferred_detached_image_window_events_for_test(&ctx);
+                assert!(!app.detached_window_deferred_activation_pending(first), "{case}: mouse held");
+                assert!(app.active_detached_window_id().is_none(), "{case}: mouse held");
+            }
+            let before = state.egui_input_mut().events.len();
+            let _ = state.on_pointer_event(&touch_owner_1430_finger(1, P::Started, tap), 2.0).expect("finger input");
+            let events = state.egui_input_mut().take().events;
+            let handoff = &events[before..];
+            assert!(matches!(
+                handoff,
+                [egui::Event::PointerButtonReleased { button: egui::PointerButton::Primary, .. },
+                 egui::Event::PointerInputProvenance(marker),
+                 egui::Event::Touch { phase: egui::TouchPhase::Start, .. },
+                 egui::Event::PointerMoved(_),
+                 egui::Event::PointerButton { pressed: true, .. }]
+                if *marker != mouse_marker
+            ), "{case}: {handoff:?}");
+            driver.deferred_with_events(viewport, events);
+            let shared = &app.deferred_detached_image_window_views[&first];
+            assert!(
+                !shared.events.lock().unwrap().iter().any(|event| matches!(event,
+                    DeferredDetachedImageWindowEvent::Activation { .. }
+                )),
+                "{case}: takeover must not emit an activation request"
+            );
+            app.process_deferred_detached_image_window_events_for_test(&ctx);
+            assert_eq!(app.detached_window_state(first), Some(DetachedWindowState::Parked), "{case}");
+            assert!(!app.detached_window_deferred_activation_pending(first), "{case}: both physical contacts are held");
+            assert!(app.active_detached_window_id().is_none(), "{case}");
+            let events = touch_owner_1430_events(&mut state, [touch_owner_1430_finger(1, P::Ended, tap)]);
+            driver.deferred_with_events(viewport, events);
+            app.process_deferred_detached_image_window_events_for_test(&ctx);
+            let intent = app.detached_window_manager.activation_intent(first);
+            assert!(matches!(intent, Some(DetachedActivationIntent::Discrete(request))
+                if request.source == DetachedActivationSource::TouchTap),
+                "{case}: expected touch activation, got {intent:?}"
+            );
+            driver.root(&mut app);
+            assert_eq!(app.active_detached_window_id(), Some(first), "{case}");
+            assert_eq!(touch_owner_1430_page(&mut app, Some(first)), Some(1), "{case}");
+        }
+    }).join().unwrap();
+}
+
 fn records_for(frame: &ScenarioFrame, id: egui::ViewportId) -> &[PaintRecord] {
     frame.records.get(&id).map(Vec::as_slice).unwrap_or(&[])
 }

@@ -330,8 +330,8 @@ ClaudeCode と Codex Sol の見解は主要点でほぼ一致した。以下は�
 
 #### 判定方法 — イベント列シグネチャによる相関
 
-egui-winit 0.33.3 は 1 回の `on_touch()` 呼び出しの中で、次の順序でイベントを push する
-(`egui-winit-0.33.3/src/lib.rs:676-738`):
+egui-winit は 1 回の `on_touch()` 呼び出しの中で、次の順序でイベントを push する
+(`vendor/egui-winit/src/lib.rs`):
 
 ```
 開始: Touch(Start) → PointerMoved      → PointerButton(Primary, pressed)
@@ -342,30 +342,44 @@ egui-winit 0.33.3 は 1 回の `on_touch()` 呼び出しの中で、次の順序
 ただし合成 pointer 列を出すかどうかは、`on_touch` の次の gate で接点ごとに決まる:
 
 ```rust
-pointer_touch_id.is_none() || pointer_touch_id == Some(id)
+pointer_touch.is_none_or(|owner| owner.id == touch.id)
 ```
 
 gate が真なら phase ごとのミラー遷移と合成列は次のとおり。偽なら raw `Touch` だけで、
 その接点に合成 pointer 列は一切ない。
 
-| phase | `pointer_touch_id` の遷移 | `Touch` 直後の合成 pointer 列 |
+| phase | `pointer_touch` の遷移 | `Touch` 直後の合成 pointer 列 |
 | --- | --- | --- |
-| `Start` | `Some(id)` にする | `PointerMoved` → primary press |
-| `Move` | 変更しない | `PointerMoved` |
+| `Start` | `Some(Touch)` にする。新しい所有時は先にマウスの保持記録を空にし、egui で押されているボタンの位置なし release を `Touch` より前に出す | `PointerMoved` → primary press |
+| `Move` | 同じ接点の最新の `Touch` へ更新。`None` なら変更しない | `PointerMoved` |
 | `End` | `None` にする | cursorありなら最後のcursor位置でprimary release → `PointerGone`。cursorなしは `PointerGone` だけ |
 | `Cancel` | `None` にする | `PointerGone` のみ。primary release は出ない |
 
-したがって 2 本目の `Start` は、1 本目が `pointer_touch_id` を保持している間は合成 pointer を
+§1.1430 のマウス通知と押下の準備 ([設計書](touch-pointer-owner-1430-plan.md) §3):
+
+| 入力 | `pointer_touch` を保持中 | `None` の時 |
+| --- | --- | --- |
+| `CursorMoved` | Windows の物理位置履歴だけ更新。egui の位置、イベント列、repaint は変更しない | 従来の `PointerMoved` |
+| `CursorEntered` / `CursorLeft` | egui の位置、イベント列、repaint は変更しない | 従来の復元 / `PointerGone` |
+| マウス `Released` | egui へ流さない | 従来の変換 |
+| マウス `Pressed` | その指の最新の `Touch(Cancel)` を通常の変換・観測に流し、続けて位置なし primary release を出す。その後、押下の準備へ | 押下の準備へ |
+| 押下の準備 | 位置なしの場合、準備前の未配送列に `Touch(End/Cancel)` が無く、同じ native 押下の client pixels が窓内と分かる時だけ `PointerMoved` を補う。その後、時刻・観測の印・押下を従来の順で出す | 同左 |
+
+押下座標は `native_pointer_time::take` の時刻と同じ呼出の証跡から得る。履歴のマウス位置は書き換えない。
+指が新たに所有する前のマウス release は、この窓の egui のボタン状態へ未配送の押し・離しを順に適用して判定する。記録だけ残る native file D&D の後には余分な release を出さない。
+未配送列は `State` の持つ列に限る。描画停止中に eframe が保持した `pending_raw_input` の分は見えないため、[設計書](touch-pointer-owner-1430-plan.md) §5 の割り切りを適用する。
+
+したがって 2 本目の `Start` は、1 本目が `pointer_touch` を保持している間は合成 pointer を
 伴わない。一方、pointer 接点だった指が先に `End` すると id が `None` になって gate が再び開く。
 その後も画面上に残っている 2 本目の `Move` は `PointerMoved` を出し、続く `End` は、その接点が
 primary press を一度も出していなくても、cursorがあれば primary release → `PointerGone` を出す。
 End自体はcursorを更新しないため、raw End(q)と最後のcursor(p)が異なってもrelease(p)が正常列である。
-実mouseのPointerMovedもcursorを更新し、PointerGoneは消去する。mIVの相関層は現行vendored egui-winitでも
+egui へ流す実mouseのPointerMovedもcursorを更新し、PointerGoneは消去する。mIVの相関層は現行vendored egui-winitでも
 このgateとcursorを同じtransportでミラーし、位置の近さを許容するのではなくbackendの実際の位置で照合する。
 
 `drive_egui_touch_input(..., enabled)` の `enabled` は、**入力を観測するかではなく、
 認識結果を実行してよいか**を表す。通常の呼び出しでは値にかかわらず raw Touch を処理し、
-接点、pending signature、egui-winit の `pointer_touch_id` ミラーを常に進める。
+接点、pending signature、egui-winit の `pointer_touch` の id のミラーを常に進める。
 `enabled=false` では返却コマンドと primary 抑止勧告だけを落とし、相関済み provenance と
 active/contact 状態は caller が境界を安全に閉じるため保持する。これにより Start が範囲選択等の
 抑止中、End が解除後という並びでも、次の stream を stray tail と誤認せず 1 回で認識できる。
@@ -420,7 +434,7 @@ egui-winit 0.33.3 の実装契約**なので、**依存更新時のイベント�
 
 2 段階に分ける:
 
-- **egui-winit の `pointer_touch_id` 保持**: gate が開いた `Start` でその id を保持し、
+- **egui-winit の `pointer_touch` 保持**: gate が開いた `Start` で接点を保持し、
   同じ id の `End` / `Cancel` で解放する。ただし解放後は別接点がまだ画面上に残っていても
   gate が再び開き、その接点の `Move` / `End` も合成 pointer 列を出し得る。したがって
   「先頭 1 接点だけが pointer をエミュレートする」ではない
@@ -1630,7 +1644,7 @@ egui-winit より下の入力層を大きく作り直す必要がある。実用
   で決めており、**`POINTER_FLAG_INCONTACT` を見ていない**
   (`winit-0.30.13/src/platform_impl/windows/event_loop.rs:2103-2124`)。
   → 画面に触れていない in-air のペン移動も `TouchPhase::Moved` として通る。
-- egui-winit の `on_touch` は、接点を掴んでいない状態 (`pointer_touch_id.is_none()`) の Moved を
+- egui-winit の `on_touch` は、接点を掴んでいない状態 (`pointer_touch.is_none()`) の Moved を
   **`on_cursor_moved()` に流す** (`egui-winit-0.33.3/src/lib.rs:703-720`)。
   → ペンをかざしただけで egui のポインタ位置が動く = **ホバー UI が出る**。
 - 仮に winit が `WM_POINTERUPDATE` を消費しない環境でも、その場合は OS のマウス合成で
