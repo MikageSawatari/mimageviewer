@@ -103,7 +103,7 @@ impl TimeStretcher {
         debug_assert!(frames <= self.history.len());
         self.history
             .iter()
-            .skip(self.history.len().saturating_sub(frames))
+            .skip(self.history.len() - frames)
             .flatten()
             .copied()
             .collect()
@@ -120,14 +120,16 @@ impl TimeStretcher {
     }
 
     fn warm_up(&mut self, unheard_frames: usize, speed: f64) {
-        let audible_history_frames = self.history.len().saturating_sub(unheard_frames);
+        let audible_history_frames = self.history.len() - unheard_frames;
         let warm_frames = ((WARM_OUTPUT_SECS * self.sample_rate as f64 * speed).round() as usize)
             .min(audible_history_frames);
         let seek_frames = audible_history_frames - warm_frames;
+        let seek_limit = (WARM_HISTORY_SECS * self.sample_rate as f64).round() as usize;
         let seek_input: Vec<f32> = self
             .history
             .iter()
-            .take(seek_frames)
+            .skip(seek_frames.saturating_sub(seek_limit))
+            .take(seek_frames.min(seek_limit))
             .flatten()
             .copied()
             .collect();
@@ -300,12 +302,16 @@ impl TimeStretcher {
         } else {
             input_frames as f64 - source_offset_frames - output_frames as f64 * speed
         };
+        self.remember(input);
+        // The next source position and the retained unread interval must describe
+        // the same history, even when increasing speed shortly after a reset.
+        let retained_unheard_frames = unheard_frames.min(self.history.len() as f64);
+        source_offset_frames += unheard_frames - retained_unheard_frames;
         self.mode = StretchMode::Stretching {
             speed,
             discard_remaining,
-            unheard_frames,
+            unheard_frames: retained_unheard_frames,
         };
-        self.remember(input);
         let stretch_ms = process_t0.elapsed().as_secs_f64() * 1000.0;
         let output_latency_samples = self.inner.output_latency();
 
@@ -636,6 +642,66 @@ mod tests {
             assert_eq!(final_output.source_offset_secs, 0.0);
             assert_eq!(final_output.samples, noise_block(pos - block, block));
             assert!((previous.unwrap().0 + 1.0 - pos as f64).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_short_history_caps_unheard_and_keeps_unity_positions_and_samples() {
+        let rate = 48_000;
+        let block = 1024;
+        for fast in [3.0, 4.0] {
+            let mut stretcher = TimeStretcher::new(rate);
+            stretcher.reset();
+            let mut pos = 0;
+            for _ in 0..7 {
+                stretcher.process(&noise_block(pos, block), block as f64 / rate as f64, 0.5);
+                pos += block;
+            }
+            let out = stretcher.process(&noise_block(pos, block), block as f64 / rate as f64, fast);
+            let end = pos as f64
+                + out.source_offset_secs * rate as f64
+                + out.samples.len() as f64 / CHANNELS as f64 * fast;
+            pos += block;
+            let StretchMode::Stretching { unheard_frames, .. } = stretcher.mode else {
+                panic!("expected stretching mode");
+            };
+            assert_eq!(unheard_frames, stretcher.history.len() as f64);
+            assert!((end - (pos as f64 - unheard_frames)).abs() < 1e-6);
+
+            // Once the fast block ends, each returned original frame must follow
+            // its retained predecessor, without repeating the beginning of history.
+            let mut previous = Some((end - fast, fast));
+            let mut previous_speed = fast;
+            let mut speeds = vec![1.0];
+            if fast == 4.0 {
+                speeds.push(0.5);
+            }
+            speeds.extend([1.0; 8]);
+            for speed in speeds {
+                let out =
+                    stretcher.process(&noise_block(pos, block), block as f64 / rate as f64, speed);
+                check_positions(&mut previous, &out, pos, rate);
+                if speed == 1.0 {
+                    let first =
+                        (pos as f64 + out.source_offset_secs * rate as f64).round() as usize;
+                    let skip = if previous_speed == 1.0 {
+                        0
+                    } else {
+                        stretcher.fade_frames()
+                    };
+                    for (i, frame) in out.samples.chunks_exact(CHANNELS).enumerate().skip(skip) {
+                        assert_eq!(frame[0].to_bits(), noise(first + i).to_bits());
+                        assert_eq!(frame[1].to_bits(), noise(first + i).to_bits());
+                    }
+                }
+                pos += block;
+                previous_speed = speed;
+            }
+            let input = noise_block(pos, block);
+            let out = stretcher.process(&input, block as f64 / rate as f64, 1.0);
+            check_positions(&mut previous, &out, pos, rate);
+            assert_eq!(out.source_offset_secs, 0.0);
+            assert_eq!(out.samples, input);
         }
     }
 

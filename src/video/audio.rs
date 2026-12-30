@@ -30,6 +30,8 @@ use super::normalize_boost::{BoostBlock, NormalizeBoost};
 
 const MAX_STALE_AUDIO_DRAIN_PER_TICK: usize = 256;
 pub(crate) const READY_THRESHOLD_SECS: f64 = 0.10;
+// Keep enough audible data to avoid starving the output immediately at low speed.
+const MIN_AUDIO_READY_SECS: f64 = 0.020;
 pub(crate) const AUDIO_TRACK_READY_MARGIN_SECS: f64 = 0.50;
 
 #[cfg(windows)]
@@ -4076,7 +4078,7 @@ fn audio_ready_with_boost(
     let threshold = READY_THRESHOLD_SECS * rate
         - (boost_delay * rate).round()
         - (stretch_input_delay * rate).round();
-    frames >= 1.0 && frames + 2.0 >= threshold.max(1.0)
+    frames + 2.0 >= threshold.max((MIN_AUDIO_READY_SECS * rate).round())
 }
 
 /// pre-target trim (Codex P1-1: 遅延の大きい plugin で早すぎる BufferReady を防ぐ)。
@@ -4127,7 +4129,7 @@ impl PreTargetTrim {
         rate: u32,
     ) -> (usize, f64) {
         let latency_frames = (latency_source_secs / speed.max(1e-6) * rate as f64).round() as usize;
-        let (target, remaining) = match *self {
+        let (target, remaining, expected_start) = match *self {
             Self::None => return (0, audible_pts),
             Self::Remaining {
                 target,
@@ -4139,11 +4141,12 @@ impl PreTargetTrim {
                 && previous_speed == speed
                 && audible_pts <= next_audible_pts + 2.0 / rate as f64 * speed =>
             {
-                (target, frames)
+                (target, frames, next_audible_pts)
             }
             Self::Undecided { target } | Self::Remaining { target, .. } => (
                 target,
                 pre_target_frames(audible_pts, target, speed, rate as f64 * 2.0, 2),
+                audible_pts,
             ),
         };
         let cut = remaining.min(block_frames);
@@ -4155,7 +4158,7 @@ impl PreTargetTrim {
                 latency_frames,
                 speed,
                 frames: remaining - cut,
-                next_audible_pts: audible_pts + block_frames as f64 / rate as f64 * speed,
+                next_audible_pts: expected_start + block_frames as f64 / rate as f64 * speed,
             }
         };
         (cut, audible_pts + cut as f64 / rate as f64 * speed)
@@ -9205,28 +9208,29 @@ mod tests {
     }
 
     #[test]
-    fn speed_seam_1438_head_ready_at_old_minimum_or_first_audible_frame() {
+    fn speed_seam_1438_head_ready_with_twenty_ms_minimum() {
         let rate = 48_000;
         let stretch = signalsmith_stretch::Stretch::preset_default(2, rate);
         let final_delay = SafetyLimiter::new(rate, 2).lookahead_frames;
         let boost_delay = NormalizeBoost::new(rate).latency_frames();
         let old_minimum = rate as usize / 10 + stretch.output_latency() + final_delay - 2;
-        for speed in [0.25_f64, 0.5, 0.75, 1.25, 2.0] {
+        for speed in [0.25_f64, 0.5, 0.55, 0.6, 0.65, 0.75, 0.85, 0.9, 1.25, 2.0] {
             let discard = (stretch.input_latency() as f64 / speed + stretch.output_latency() as f64
                 - 1.0e-9)
                 .ceil() as usize;
             let trim = final_delay + boost_delay;
-            let first_audible = ((discard + trim + 1) as f64 * speed).ceil() as usize;
+            let reduction = (stretch.input_latency() as f64 / speed).round() as usize;
+            let ready_frames = (rate as usize / 10)
+                .saturating_sub(boost_delay + reduction)
+                .max(rate as usize / 50)
+                - 2;
             let old_input = (old_minimum as f64 * speed).ceil() as usize;
-            let input = first_audible.max(old_input);
-            assert_eq!(
-                input,
-                if speed <= 0.5 {
-                    first_audible
-                } else {
-                    old_input
-                }
-            );
+            let input = ((discard + trim + ready_frames) as f64 * speed).ceil() as usize;
+            if speed <= 0.85 {
+                assert!(input > old_input);
+            } else {
+                assert_eq!(input, old_input);
+            }
             for after_seek in [false, true] {
                 let state = if after_seek {
                     state_code::BUFFERING
@@ -9250,15 +9254,27 @@ mod tests {
 
     #[test]
     fn speed_seam_1438_pump_continues_audio_and_pts_across_unity_boundaries() {
+        for (speed, frames, output) in [(1.25, 10240, 3008), (4.0, 18432, 1008)] {
+            check_speed_seam_1438_pump(speed, frames, output);
+        }
+    }
+
+    fn check_speed_seam_1438_pump(
+        stretch_speed: f64,
+        stretch_frames: usize,
+        stretch_output: usize,
+    ) {
         let rate = 48_000;
-        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let clock = make_clock();
+        let state = playing_state();
+        let diagnostics = make_diag();
         let (tx, rx) = bounded(8);
         let (events, _events_rx) = bounded(16);
         let pump = ShortHeadAudioPumpForTest::start(
             rx,
             Arc::clone(&clock),
             Arc::new(AtomicBool::new(false)),
-            playing_state(),
+            state.clone(),
             crate::video::EngineEventSender::new(
                 events,
                 Arc::new(crate::video::VideoUiWake::default()),
@@ -9266,52 +9282,100 @@ mod tests {
         );
         let mut input_start = 0;
         let mut previous: Option<ProcessedChunk> = None;
-        for (speed, frames) in [(1.0, 4800), (1.25, 10240), (1.0, 1024), (1.0, 1024)] {
+        for (speed, frames, block, expected_output) in [
+            (1.0, 4800, 4800, 4080),
+            (stretch_speed, stretch_frames, 1024, stretch_output),
+            (1.0, 1024, 1024, 3072),
+            (1.0, 1024, 1024, 3072),
+        ] {
             clock.set_playback_speed(speed);
-            let samples = (input_start..input_start + frames)
-                .flat_map(|index| {
-                    let v = (0.2
-                        * (index as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin())
-                        as f32;
-                    [v, v]
+            // The stretch stage must pass through several calls with no output.
+            for _ in 0..frames / block {
+                let samples = (input_start..input_start + block)
+                    .flat_map(|index| {
+                        let v = (0.2
+                            * (index as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin())
+                            as f32;
+                        [v, v]
+                    })
+                    .collect();
+                tx.send(AudioFrame {
+                    samples,
+                    pts_secs: input_start as f64 / rate as f64,
+                    duration_secs: block as f64 / rate as f64,
+                    seek_serial: clock.current_seek_serial(),
+                    stream_index: 0,
+                    queued_wall_secs: 0.0,
+                    audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
+                    seek_target_secs: None,
                 })
-                .collect();
-            tx.send(AudioFrame {
-                samples,
-                pts_secs: input_start as f64 / rate as f64,
-                duration_secs: frames as f64 / rate as f64,
-                seek_serial: clock.current_seek_serial(),
-                stream_index: 0,
-                queued_wall_secs: 0.0,
-                audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
-                seek_target_secs: None,
-            })
-            .unwrap();
-            assert!(processed_reaches(&pump.buffer, 1));
-            let chunk = pump.buffer.lock().unwrap().processed.pop_front().unwrap();
-            assert!((chunk.pdc_latency_secs_at_process - 0.015 * speed).abs() < 1e-9);
-            assert!(
-                chunk
-                    .samples
-                    .chunks(960)
-                    .all(|samples| samples.iter().any(|v| v.abs() > 1e-5))
-            );
-            if let Some(previous) = previous.as_ref() {
-                // Fixed downstream delay is still expressed at each block's source rate.
-                // Its rate-dependent change is the only allowed difference at the boundary.
-                let previous_end = previous.audible_pts_secs
-                    + previous.duration_secs * previous.source_secs_per_output_sec;
-                let pdc_delta =
-                    previous.pdc_latency_secs_at_process - chunk.pdc_latency_secs_at_process;
-                assert!(
-                    (chunk.audible_pts_secs - previous_end - pdc_delta).abs() <= 1.0 / rate as f64
-                );
-                assert!(chunk.audible_pts_secs > previous.audible_pts_secs);
-            } else {
-                assert!(chunk.audible_pts_secs.abs() <= 1.0 / rate as f64);
+                .unwrap();
+                input_start += block;
             }
-            previous = Some(chunk);
-            input_start += frames;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                let ready_frames: usize = pump
+                    .buffer
+                    .lock()
+                    .unwrap()
+                    .processed
+                    .iter()
+                    .map(|chunk| chunk.samples.len() / 2)
+                    .sum();
+                if ready_frames == expected_output {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "speed {speed}: processed {ready_frames}, expected {expected_output}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            loop {
+                let chunk = pump.buffer.lock().unwrap().processed.front().cloned();
+                let Some(chunk) = chunk else {
+                    break;
+                };
+                assert!((chunk.pdc_latency_secs_at_process - 0.015 * speed).abs() < 1e-9);
+                assert!(
+                    chunk
+                        .samples
+                        .chunks(960)
+                        .all(|samples| samples.iter().any(|v| v.abs() > 1e-5))
+                );
+                if let Some(previous) = previous.as_ref() {
+                    // Fixed downstream delay is expressed at each block's source rate.
+                    let previous_end = previous.audible_pts_secs
+                        + previous.duration_secs * previous.source_secs_per_output_sec;
+                    let pdc_delta =
+                        previous.pdc_latency_secs_at_process - chunk.pdc_latency_secs_at_process;
+                    assert!(
+                        (chunk.audible_pts_secs - previous_end - pdc_delta).abs()
+                            <= 1.0 / rate as f64
+                    );
+                    assert!(chunk.audible_pts_secs > previous.audible_pts_secs);
+                } else {
+                    assert!(chunk.audible_pts_secs.abs() <= 1.0 / rate as f64);
+                }
+                let mut output = vec![0.0; chunk.samples.len()];
+                fill_output(
+                    &mut output,
+                    &pump.buffer,
+                    &clock,
+                    &state,
+                    &diagnostics,
+                    None,
+                );
+                assert!(output.iter().any(|sample| sample.abs() > 1e-5));
+                assert_eq!(diagnostics.pdc_change_seq.load(Ordering::Acquire), 0);
+                assert!(
+                    (pump.buffer.lock().unwrap().pdc_latency_secs_applied
+                        - chunk.pdc_latency_secs_at_process)
+                        .abs()
+                        < 1e-9
+                );
+                previous = Some(chunk);
+            }
         }
         // The boost and final limiter still drain from the last real block's end.
         let previous = previous.unwrap();
@@ -9386,7 +9450,36 @@ mod tests {
     }
 
     #[test]
-    fn short_head_audio_1377_forward_gap_ready_without_eof() {
+    fn norm_boost_1377_trim_replans_after_accumulated_forward_gaps() {
+        let rate = 48_000;
+        let latency = 0.015;
+        let mut trim = PreTargetTrim::Undecided { target: 0.0 };
+        assert_eq!(trim.trim(96, -latency, latency, 1.0, rate).0, 96);
+        assert_eq!(
+            trim.trim(96, 98.0 / rate as f64 - latency, latency, 1.0, rate)
+                .0,
+            96
+        );
+        let (cut, pts) = trim.trim(4845, 196.0 / rate as f64 - latency, latency, 1.0, rate);
+        assert_eq!(cut, 524);
+        assert!(pts.abs() < 1e-12);
+        assert!(matches!(trim, PreTargetTrim::None));
+    }
+
+    #[test]
+    fn short_head_audio_1377_forward_and_accumulated_gaps_ready_without_eof() {
+        for (inputs, expected_frames) in [
+            (&[(0.0, 96), (0.012, 4848)][..], 4704),
+            (
+                &[(0.0, 96), (98.0 / 48_000.0, 96), (196.0 / 48_000.0, 4845)][..],
+                4321,
+            ),
+        ] {
+            check_short_head_audio_1377_gap_ready(inputs, expected_frames);
+        }
+    }
+
+    fn check_short_head_audio_1377_gap_ready(inputs: &[(f64, usize)], expected_frames: usize) {
         use crate::video::engine::{EngineEvent, state::AudioEvent};
         use std::time::Duration;
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
@@ -9402,7 +9495,7 @@ mod tests {
                 Arc::new(crate::video::VideoUiWake::default()),
             ),
         );
-        for (pts_secs, frames) in [(0.0, 96), (0.012, 4848)] {
+        for &(pts_secs, frames) in inputs {
             tx.send(AudioFrame {
                 samples: vec![0.25; frames * 2],
                 pts_secs,
@@ -9426,7 +9519,7 @@ mod tests {
                 .iter()
                 .map(|chunk| chunk.samples.len() / 2)
                 .sum::<usize>(),
-            4704
+            expected_frames
         );
         assert!(buffer.processed.front().unwrap().audible_pts_secs.abs() < 1e-9);
         drop(buffer);
