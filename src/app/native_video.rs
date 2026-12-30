@@ -22416,7 +22416,7 @@ mod configurable_video_seek_dispatch_tests {
                         }
                         _ => unreachable!(),
                     };
-                    let feedback_count = app.feedback_toasts_for_test.len();
+                    app.fs_feedback_toast = None;
                     let saves = crate::settings::save_attempts_for_test();
                     app.cursor_last_activity = None;
                     app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
@@ -22439,24 +22439,19 @@ mod configurable_video_seek_dispatch_tests {
                         assert_eq!(cancel.load(Ordering::Acquire), !modal);
                     }
                     let native = probe.drain_toasts();
-                    let egui = &app.feedback_toasts_for_test[feedback_count..];
+                    let egui = app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str());
                     if modal {
                         assert_eq!(crate::settings::save_attempts_for_test(), saves);
                         assert!(native.is_empty());
-                        assert!(egui.is_empty());
-                    } else if surface == Native {
+                        assert!(egui.is_none());
+                    } else if surface != EguiMusic {
+                        // Both video surfaces publish through the native overlay only.
                         assert_eq!(native.len(), 1);
                         assert_eq!(native[0].0, "ノーマライズ: オフ");
-                        assert!(egui.is_empty());
+                        assert!(egui.is_none());
                     } else {
                         assert!(native.is_empty());
-                        assert_eq!(
-                            egui,
-                            &[(
-                                "ノーマライズ: オフ".to_owned(),
-                                crate::feedback::FeedbackKind::Info
-                            )]
-                        );
+                        assert_eq!(egui, Some("ノーマライズ: オフ"));
                     }
                 }
             }
@@ -22511,7 +22506,7 @@ mod configurable_video_seek_dispatch_tests {
                     FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
                     _ => unreachable!(),
                 };
-                let feedback_count = app.feedback_toasts_for_test.len();
+                app.fs_feedback_toast = None;
                 assert!(matches!(
                     app.execute_video_key_action(
                         &ctx,
@@ -22525,20 +22520,15 @@ mod configurable_video_seek_dispatch_tests {
                 assert!(app.normalize_scan_is_modal_for_current_player(idx));
                 assert_eq!(app.music_playback_popup, popup);
                 let native = probe.drain_toasts();
-                let egui = &app.feedback_toasts_for_test[feedback_count..];
-                if surface == Native {
+                let egui = app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str());
+                if surface != EguiMusic {
+                    // Both video surfaces publish through the native overlay only.
                     assert_eq!(native.len(), 1);
                     assert_eq!(native[0].0, "ノーマライズ: オン");
-                    assert!(egui.is_empty());
+                    assert!(egui.is_none());
                 } else {
                     assert!(native.is_empty());
-                    assert_eq!(
-                        egui,
-                        &[(
-                            "ノーマライズ: オン".to_owned(),
-                            crate::feedback::FeedbackKind::Info
-                        )]
-                    );
+                    assert_eq!(egui, Some("ノーマライズ: オン"));
                 }
                 app.handle_cancel_normalize_scan(&ctx, idx);
             }
