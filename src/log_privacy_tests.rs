@@ -23,7 +23,14 @@ fn files_under(root: &Path, extension: &str, out: &mut Vec<PathBuf>) {
 fn source_files() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for directory in ["src", "tests", "crates", "tools", "vendor/egui-wgpu/src"] {
+    for directory in [
+        "src",
+        "tests",
+        "crates",
+        "tools",
+        "vendor/egui-wgpu/src",
+        "vendor/eframe/src",
+    ] {
         files_under(&root.join(directory), "rs", &mut files);
     }
     files
@@ -238,6 +245,33 @@ fn new_macros_capture_only_safe_lines_and_support_optional_arguments() {
 }
 
 #[test]
+fn perf_entry_names_preserve_short_words_and_slashes() {
+    let (_, lines) = crate::perf::capture_for_test(|| {
+        crate::perf::event(
+            "ai",
+            "fs",
+            None,
+            0,
+            &[("ms", json!(12)), ("w", json!("ai"))],
+        );
+        crate::perf_event!("export_batch/item", "ui", {"ms": 13, "w": "ai", "nested": {"fs": true}});
+    });
+    let rows: Vec<Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["cat"], "ai");
+    assert_eq!(rows[0]["kind"], "fs");
+    assert_eq!(rows[0]["ms"], 12);
+    assert!(rows[0]["w"].as_str().unwrap().starts_with("<s "));
+    assert_eq!(rows[1]["cat"], "export_batch/item");
+    assert_eq!(rows[1]["kind"], "ui");
+    assert_eq!(rows[1]["ms"], 13);
+    assert!(rows[1]["w"].as_str().unwrap().starts_with("<s "));
+    assert_eq!(rows[1]["nested"]["fs"], true);
+}
+
+#[test]
 fn disabled_perf_macro_does_not_evaluate_arguments() {
     crate::perf::with_enabled_for_test(false, || {
         let mut called = false;
@@ -255,6 +289,7 @@ fn writer_submit_requires_safe_text() {
         u64,
         &'static std::panic::Location<'static>,
     ) -> bool = crate::log_writer::Publication::submit;
+    let _: fn(SafeText) = egui_wgpu::atlas_diag::log_line;
 }
 
 #[test]

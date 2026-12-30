@@ -477,7 +477,7 @@ impl Service {
         }
     }
 }
-pub struct Publication {
+pub(crate) struct Publication {
     service: Arc<Service>,
     cohort: usize,
     sink: Sink,

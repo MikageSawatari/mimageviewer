@@ -49,6 +49,33 @@ pub(crate) fn word(value: &str) -> String {
     word_with_sections(value, sections::sections())
 }
 
+const SHORT_PERF_NAMES: &[&str] = &[
+    "a", "ai", "b", "bg", "fs", "g", "h", "id", "in", "L", "ms", "n", "ok", "qa", "r", "t", "to",
+    "ui", "w", "x", "y",
+];
+
+pub(crate) fn perf_name_with_sections(value: &str, sections: &[Section]) -> String {
+    let allowed = if value.len() <= 2 {
+        SHORT_PERF_NAMES.contains(&value)
+    } else {
+        value.as_bytes()[0].is_ascii_alphabetic()
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.:/".contains(&b))
+            && !value.ends_with('/')
+            && !value.contains("//")
+    };
+    if allowed && sections::contains(value, sections) {
+        value.to_owned()
+    } else {
+        text(value)
+    }
+}
+
+pub(crate) fn perf_name(value: &str) -> String {
+    perf_name_with_sections(value, sections::sections())
+}
+
 fn absolute_path(value: &str) -> bool {
     let bytes = value.as_bytes();
     value.starts_with(r"\\")

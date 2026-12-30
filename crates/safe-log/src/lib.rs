@@ -130,7 +130,7 @@ impl SafeFields {
         self.0
             .as_object_mut()
             .expect("safe fields object")
-            .insert(redact::word(name), value.0);
+            .insert(redact::perf_name(name), value.0);
     }
 
     pub fn insert_time(&mut self, t: f64) {
@@ -152,8 +152,8 @@ impl SafeFields {
         let map = self.0.as_object_mut().expect("safe fields object");
         map.insert("t".into(), t.into());
         map.insert("tid".into(), tid.into());
-        map.insert("cat".into(), redact::word(cat).into());
-        map.insert("kind".into(), redact::word(kind).into());
+        map.insert("cat".into(), redact::perf_name(cat).into());
+        map.insert("kind".into(), redact::perf_name(kind).into());
         if let Some(key) = key {
             map.insert("key".into(), key.0.into());
         }
@@ -286,7 +286,7 @@ pub mod __private {
     pub fn fields(items: &[(&str, SafeValue)]) -> SafeFields {
         let map: Map<String, Value> = items
             .iter()
-            .map(|(name, value)| (redact::word(name), value.0.clone()))
+            .map(|(name, value)| (redact::perf_name(name), value.0.clone()))
             .collect();
         SafeFields(Value::Object(map))
     }

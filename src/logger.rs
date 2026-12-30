@@ -454,14 +454,6 @@ pub fn log(msg: impl AsRef<str>) {
     }
 }
 
-/// The producer cannot submit an unredacted string.
-///
-/// ```compile_fail,E0308
-/// use mimageviewer::Publication;
-/// fn submit_raw(p: Publication) {
-///     p.submit(String::from("private"), 0.0, 0, std::panic::Location::caller());
-/// }
-/// ```
 #[track_caller]
 pub fn write(msg: SafeText) {
     #[cfg(test)]

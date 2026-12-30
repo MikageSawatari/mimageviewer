@@ -2131,9 +2131,7 @@ mod tests {
                 .unwrap()
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
-                .filter(|event: &serde_json::Value| {
-                    event["cat"] == mimageviewer_safe_log::legacy_word("ai").as_str()
-                })
+                .filter(|event: &serde_json::Value| event["cat"] == "ai")
                 .collect();
         assert_eq!(events.len(), 3);
         assert!(

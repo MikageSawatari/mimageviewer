@@ -113,7 +113,7 @@ wgpu = ["wgpu_no_default_features", "egui-wgpu/default"]
 ## ```toml
 ## wgpu = { version = "*", features = ["dx12", "metal", "webgl"] }
 ## ```
-wgpu_no_default_features = ["dep:wgpu", "dep:egui-wgpu", "dep:pollster"]
+wgpu_no_default_features = ["dep:wgpu", "dep:egui-wgpu", "dep:pollster", "dep:mimageviewer-safe-log"]
 
 ## Enables compiling for x11.
 x11 = [
@@ -144,6 +144,7 @@ links = ["egui-winit/links"]
 clipboard = ["egui-winit/clipboard"]
 
 [dependencies]
+mimageviewer-safe-log = { path = "../../crates/safe-log", optional = true }
 egui = { workspace = true, default-features = false, features = ["bytemuck"] }
 
 ahash.workspace = true

@@ -434,11 +434,9 @@ pub mod local_adjust_db;
 pub mod local_adjust_effect_ui;
 pub(crate) mod local_adjust_parameter_edit;
 pub(crate) mod local_adjust_write_worker;
-pub(crate) mod log_writer;
-#[doc(hidden)]
-pub use log_writer::Publication;
 #[cfg(test)]
 mod log_privacy_tests;
+pub(crate) mod log_writer;
 pub mod logger;
 pub use mimageviewer_safe_log::{perf_fields, perf_value, safe_format};
 

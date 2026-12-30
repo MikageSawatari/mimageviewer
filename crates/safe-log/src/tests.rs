@@ -20,6 +20,18 @@ fn read_only_sections_fail_closed() {
 }
 
 #[test]
+fn perf_names_require_the_entire_read_only_range() {
+    for name in ["ai", "export_batch/item"] {
+        let start = name.as_ptr() as usize;
+        let end = start + name.len();
+        assert_eq!(redact::perf_name_with_sections(name, &[(start, end)]), name);
+        for sections in [&[][..], &[(start, end - 1)][..], &[(start + 1, end)][..]] {
+            assert_ne!(redact::perf_name_with_sections(name, sections), name);
+        }
+    }
+}
+
+#[test]
 fn deterministic_keys_and_paths() {
     let first = [1; 32];
     let second = [2; 32];

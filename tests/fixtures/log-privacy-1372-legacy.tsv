@@ -280,7 +280,7 @@ src/lib.rs	32	3
 src/light_v6_colorize_addon.rs	2	0
 src/local_adjust_db.rs	2	0
 src/local_adjust_write_worker.rs	2	1
-src/log_privacy_tests.rs	1	1
+src/log_privacy_tests.rs	1	2
 src/logger.rs	0	1
 src/loop_anim/derive.rs	0	1
 src/loop_anim/draft_writer.rs	2	0

@@ -346,8 +346,12 @@ impl Drop for BatchScope {
 
 /// mIV: emit a free-form diagnostic line through the same sink, for probes that live in
 /// the vendored backend but have no other way back to the file logger.
-pub fn log_line(line: String) {
+pub fn log_line(line: SafeText) {
     emit(line);
+}
+
+pub fn viewport_number(id: egui::ViewportId) -> SafeText {
+    safe_format!("{}", format!("{:#x}", id.0.value()))
 }
 
 /// Install the log sink. mIV points this at its file logger.
@@ -649,6 +653,25 @@ fn emit(line: SafeText) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_number_matches_ledger_without_exposing_the_id() {
+        let id = egui::ViewportId::from_hash_of("private-name");
+        let raw = format!("{:#x}", id.0.value());
+        let number = viewport_number(id);
+        assert!(number.as_str().starts_with("<s "));
+        assert_ne!(number.as_str(), raw);
+        let line = Event::ProducedBatch {
+            site: Site::ProducedMain,
+            viewport: Some(id.0.value()),
+            atlas_entries: 1,
+            egui_installed: Some([2, 3]),
+        }
+        .format();
+        assert!(line.as_str().contains(number.as_str()));
+        assert!(line.as_str().contains("atlas_entries=1"));
+        assert!(line.as_str().contains("egui_installed=[2, 3]"));
+    }
 
     #[test]
     fn atlas_entries_count_each_rgba_delta_in_an_id_sequence() {

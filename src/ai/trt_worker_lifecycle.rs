@@ -3419,8 +3419,7 @@ mod tests {
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .filter(|event: &serde_json::Value| {
-                    event["cat"] == mimageviewer_safe_log::legacy_word("ai").as_str()
-                        && event["kind"] == "trt_route_wait"
+                    event["cat"] == "ai" && event["kind"] == "trt_route_wait"
                 })
                 .collect();
         assert_eq!(events.len(), 3);

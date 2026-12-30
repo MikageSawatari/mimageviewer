@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::{CString, OsString};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[test]
@@ -525,4 +525,92 @@ fn typed_field_insertion_and_json_header_remain_safe() {
     line.push(&safe_format!("{}", String::from(secret)));
     assert!(line.as_str().starts_with("prefix <s "));
     assert!(!line.as_str().contains(secret));
+}
+
+#[test]
+fn perf_names_allow_only_read_only_short_names_and_interior_slashes() {
+    use mimageviewer_safe_log::SafeFields;
+    use serde_json::json;
+
+    let short = [
+        "a", "ai", "b", "bg", "fs", "g", "h", "id", "in", "L", "ms", "n", "ok", "qa", "r", "t",
+        "to", "ui", "w", "x", "y",
+    ];
+    for name in short.into_iter().chain(["export_batch/item"]) {
+        let mut fields = SafeFields::empty();
+        fields.insert(name, perf_value!(true));
+        fields.event_header(1.0, 2, name, name, None, 0);
+        let row = fields.as_value();
+        // The event's clock takes precedence over an extra named "t".
+        assert_eq!(
+            row[name],
+            if name == "t" { json!(1.0) } else { json!(true) }
+        );
+        assert_eq!(row["cat"], name);
+        assert_eq!(row["kind"], name);
+
+        let owned = name.to_owned();
+        let leaked: &str = Box::leak(owned.clone().into_boxed_str());
+        for runtime in [owned.as_str(), leaked] {
+            let mut fields = SafeFields::empty();
+            fields.insert(runtime, perf_value!(7));
+            fields.event_header(1.0, 2, runtime, runtime, None, 0);
+            let row = fields.as_value();
+            assert!(row["cat"].as_str().unwrap().starts_with("<s "));
+            assert_eq!(row["kind"], row["cat"]);
+            assert_eq!(row[row["cat"].as_str().unwrap()], 7);
+        }
+    }
+
+    for invalid in [
+        "zz",
+        "/export_batch",
+        "export_batch/",
+        "export//item",
+        "2export/item",
+    ] {
+        let mut fields = SafeFields::empty();
+        fields.insert(invalid, perf_value!(7));
+        fields.event_header(1.0, 2, invalid, invalid, None, 0);
+        let row = fields.as_value();
+        assert_ne!(row["cat"], invalid);
+        assert!(row["cat"].as_str().unwrap().starts_with("<s "));
+        assert_eq!(row[row["cat"].as_str().unwrap()], 7);
+    }
+
+    let fields = perf_fields! {
+        "ai": "ai",
+        "export_batch/item": {
+            "ms": 9,
+            "w": 16,
+            "export_batch/item": "export_batch/item",
+            "zz": true,
+            "/unsafe": true,
+        },
+    };
+    let row = fields.as_value();
+    assert!(row["ai"].as_str().unwrap().starts_with("<s "));
+    let nested = &row["export_batch/item"];
+    assert_eq!(nested["ms"], 9);
+    assert_eq!(nested["w"], 16);
+    assert!(
+        nested["export_batch/item"]
+            .as_str()
+            .unwrap()
+            .starts_with("<s ")
+    );
+    assert!(nested.get("zz").is_none());
+    assert!(nested.get("/unsafe").is_none());
+    assert!(safe_format!("{}", "ai").as_str().starts_with("<s "));
+    let legacy = legacy_value(&json!({"ai": "ai", "export_batch/item": "export_batch/item"}));
+    assert_eq!(legacy.as_value()["count"], 2);
+    assert!(legacy.as_value().get("ai").is_none());
+    assert!(legacy.as_value().get("export_batch/item").is_none());
+    assert!(
+        legacy.as_value()["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|value| value.as_str().unwrap().starts_with("<s "))
+    );
 }
