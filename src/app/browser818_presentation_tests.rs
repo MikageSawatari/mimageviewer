@@ -849,6 +849,15 @@ fn browser818_presentation_tray_restore_keeps_all_visibility_without_old_media_f
         assert_eq!(app.items_generation, generation);
         assert_eq!(app.fullscreen_idx, Some(0));
         assert!(!root_focused(&output));
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|command| matches!(command, egui::ViewportCommand::Visible(true)))
+                .count(),
+            1,
+            "ROOT synchronizes winit visibility independently of retained child focus"
+        );
         let commands = &output.viewport_output[&viewport].commands;
         assert!(
             commands

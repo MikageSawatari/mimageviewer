@@ -1,6 +1,11 @@
 use super::*;
 use miv_startup::{Lane, Outcome, Stage, WatchHandle, WatchSlot, event_span};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static INITIAL_DISPATCH_RETIRE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One timestamp, shared with the existing resolver owner. Zero means resolving.
 pub(super) struct StartupScanPhase {
     origin: std::time::Instant,
@@ -1803,6 +1808,8 @@ impl App {
     }
 
     pub(super) fn suspend_initial_dispatch_watch(&self) {
+        #[cfg(test)]
+        INITIAL_DISPATCH_RETIRE_REQUESTS.with(|requests| requests.set(requests.get() + 1));
         if let Some(watch) = miv_startup::watch_handle(WatchSlot::InitialDispatch) {
             watch.retire(Outcome::SuspendedNotWatched);
         }
@@ -2769,6 +2776,8 @@ impl App {
         self.default_startup_target_pending = false;
         if self.main_list_not_adopted() {
             self.open_default_startup_target();
+        } else {
+            self.suspend_initial_dispatch_watch();
         }
     }
 

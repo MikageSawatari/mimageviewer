@@ -673,10 +673,20 @@ fn tray_start_1417_adopted_list_consumes_pending_default() {
     app.load_folder_and_finish_for_test(target.clone());
     settle(&mut app);
     app.default_startup_target_pending = true;
+    let before = startup_ops::INITIAL_DISPATCH_RETIRE_REQUESTS.with(std::cell::Cell::get);
     app.dispatch_pending_default_startup_target();
     assert!(!app.default_startup_target_pending);
     assert!(app.startup_open_path_resolve_pending.is_none());
     assert_eq!(app.current_folder.as_ref(), Some(&target));
+    assert_eq!(
+        startup_ops::INITIAL_DISPATCH_RETIRE_REQUESTS.with(std::cell::Cell::get),
+        before + 1
+    );
+    app.dispatch_pending_default_startup_target();
+    assert_eq!(
+        startup_ops::INITIAL_DISPATCH_RETIRE_REQUESTS.with(std::cell::Cell::get),
+        before + 1
+    );
 }
 
 #[test]
@@ -888,7 +898,22 @@ fn tray_start_1417_registration_failure_restores_and_next_close_exits() {
                 .unwrap()
                 .fail_registration_for_test();
         }
-        app.poll_tray_events(&ctx);
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| app.poll_tray_events(ctx));
+        let restored = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .filter(|command| matches!(command, egui::ViewportCommand::Visible(true)))
+            .count();
+        assert_eq!(restored, usize::from(moment == "hidden"));
+        output.drop_without_applying_deltas();
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| app.poll_tray_events(ctx));
+        assert!(
+            !output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Visible(true)))
+        );
+        output.drop_without_applying_deltas();
         assert!(app.window_visible);
         assert!(!app.activity_gate.is_paused());
         assert!(!app.tray_residency_available());
@@ -926,12 +951,12 @@ fn tray_start_1417_registration_failure_during_quit_keeps_hidden() {
 #[test]
 fn tray_start_1417_waits_for_nonmodal_rar_owner() {
     use crate::ui_dialogs::archive_convert::{
-        ArchiveConvertCompletionPolicy, ArchiveConvertPhase, ArchiveConvertState,
+        ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase, ArchiveConvertState,
     };
     let mut app = fixture();
     let target = folder(&app, "default-after-rar");
     specific(&mut app, &target);
-    let (_tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     app.archive_convert = Some(Box::new(ArchiveConvertState {
         src_path: target.join("source.rar"),
@@ -957,15 +982,50 @@ fn tray_start_1417_waits_for_nonmodal_rar_owner() {
     assert!(!app.main_list_request_pending());
     assert!(app.accepted_open_pending());
     app.default_startup_target_pending = true;
-    app.dispatch_pending_default_startup_target();
+    let ctx = startup_test_context(&mut app);
+    let mut backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
+    startup_test_full(&mut backend, &mut app, Vec::new());
     assert!(app.default_startup_target_pending);
     assert!(app.startup_open_path_resolve_pending.is_none());
     assert!(!cancel.load(Ordering::Relaxed));
-    assert!(app.cancel_archive_convert_for_navigation("tray_start_1417_test_terminal"));
-    app.dispatch_pending_default_startup_target();
+    // Show the RAR error in one pass. Escape acknowledges it after the next
+    // initial-open checkpoint, so the root UI tail owes another repaint.
+    tx.send(ArchiveConvertMsg::ScanDone(Err(
+        crate::archive_converter::ConvertError::NoImages,
+    )))
+    .unwrap();
+    startup_test_full(&mut backend, &mut app, Vec::new());
+    assert!(app.archive_convert_dialog_visible());
+    assert!(app.default_startup_target_pending);
+    startup_test_full(
+        &mut backend,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(app.archive_convert.is_none());
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    startup_test_full(&mut backend, &mut app, Vec::new());
+    let previous_ui_wake = || {
+        default_repaint_count(
+            &ctx,
+            include_str!("../app.rs"),
+            "src/app.rs",
+            "if !self.indexer_init.overlay_active() && self.default_startup_target_ready()",
+        )
+    };
+    assert_eq!(previous_ui_wake(), 1);
     assert!(!app.default_startup_target_pending);
     assert!(app.startup_open_path_resolve_pending.is_some());
     settle(&mut app);
+    startup_test_full(&mut backend, &mut app, Vec::new());
+    assert_eq!(previous_ui_wake(), 0);
     assert_eq!(app.current_folder.as_ref(), Some(&target));
 }
 
@@ -981,4 +1041,176 @@ fn tray_start_1417_explicit_initial_does_not_arm_default() {
     assert!(!app.default_startup_target_pending);
     settle(&mut app);
     assert_eq!(app.current_folder.as_ref(), Some(&explicit));
+}
+
+#[test]
+fn tray_start_1417_restore_root_visible_precedes_startup_maximize_once() {
+    let mut app = fixture();
+    app.window_visible = false;
+    app.startup_window_geometry =
+        crate::startup_window_geometry::StartupWindowGeometry::AwaitingVisibleMaximize;
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    frame.settle_initial_native_visibility_hidden();
+    let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+        app.sync_after_restore(ctx);
+        // A second notification of the same visible HWND does not emit a command.
+        app.sync_after_restore(ctx);
+        // Exercise the command commit used after the native visibility sample,
+        // without creating an HWND or calling IsWindowVisible.
+        app.commit_startup_maximize_for_visibility(ctx, &frame, true, false);
+    });
+    let commands: Vec<_> = output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                egui::ViewportCommand::Visible(_) | egui::ViewportCommand::Maximized(_)
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        commands,
+        vec![
+            egui::ViewportCommand::Visible(true),
+            egui::ViewportCommand::Maximized(true)
+        ]
+    );
+    output.drop_without_applying_deltas();
+    let output = ctx.run_pass(egui::RawInput::default(), |ctx| app.sync_after_restore(ctx));
+    assert!(
+        !output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::Visible(true)))
+    );
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn tray_start_1417_process_exit_before_open_keeps_list_restore_and_cursor() {
+    let mut app = fixture();
+    let target = folder(&app, "exit-before-open");
+    let restore = StartupListRestore::V1 {
+        target: physical(&target),
+        cursor: Some(ListCursorHint {
+            name: "previous.png".into(),
+            rows_above: Some(4),
+        }),
+    };
+    app.settings.startup_folder_mode = StartupFolderMode::Previous;
+    app.settings.startup_list_restore = Some(restore.clone());
+    app.settings.last_folder = Some(target);
+    app.settings.last_cursor_name = Some("previous.png".to_owned());
+    app.settings.last_cursor_rows_above = Some(4);
+    app.window_visible = false;
+    app.initialized = false;
+    app.render_initial_open(&egui::Context::default());
+    assert!(app.default_startup_target_pending);
+    assert!(app.main_list_not_adopted());
+    app.persist_window_state_and_flush(PersistScope::ProcessIsStopping);
+    let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(saved.startup_list_restore, Some(restore));
+    assert_eq!(saved.last_cursor_name.as_deref(), Some("previous.png"));
+    assert_eq!(saved.last_cursor_rows_above, Some(4));
+}
+
+// egui records the caller even when another repaint already has a shorter
+// deadline. Match the exact production site so unrelated worker/dialog wakeups
+// cannot make these regressions pass.
+fn default_repaint_count(ctx: &egui::Context, source: &str, file: &str, condition: &str) -> usize {
+    let line = source
+        .lines()
+        .position(|line| line.contains(condition))
+        .unwrap() as u32
+        + 2;
+    ctx.repaint_causes()
+        .iter()
+        .filter(|cause| cause.file.replace('\\', "/").ends_with(file) && cause.line == line)
+        .count()
+}
+
+fn startup_test_full(
+    backend: &mut eframe::HeadlessEpiIntegration,
+    app: &mut App,
+    events: Vec<egui::Event>,
+) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(960.0, 640.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    backend.update(app, input).drop_without_applying_deltas();
+}
+
+fn startup_test_context(app: &mut App) -> egui::Context {
+    app.indexer_init = IndexerInit::Unavailable;
+    app.settings.update_check_enabled = false;
+    app.settings.minimize_to_tray_on_close = false;
+    app.last_main_focused = true;
+    app.settings.creative_luts.clear();
+    app.creative_lut_library = crate::creative_lut::CreativeLutLibrary::default();
+    let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+    ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+    ctx
+}
+
+#[test]
+fn tray_start_1417_remote_return_logic_only_wakes_default_dispatch_once() {
+    use crate::remote_ipc::session::RemoteControlPhase;
+    let mut app = fixture();
+    drop(app.book_resume_writer.take());
+    let target = folder(&app, "remote-logic-return");
+    specific(&mut app, &target);
+    let ctx = startup_test_context(&mut app);
+    let mut backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
+    let handle = crate::remote_ipc::session::SessionHandle::new();
+    app.set_remote_session_handle(handle.clone());
+    handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+        client_id: "tray-start-return".into(),
+        peer: mimageviewer_ipc::SessionPeerInfo {
+            connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+            device_name: None,
+        },
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while handle.snapshot().phase != RemoteControlPhase::RemoteActive {
+        let _ = backend.update_logic_only(&mut app.app, egui::RawInput::default());
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    app.default_startup_target_pending = true;
+    // A discarded hydration terminal is serviced by logic, independently of
+    // the mounted grid. Remote's drain and the terminal both finish this pass.
+    app.activate_sidecar_restore_modal_for_test(target.clone());
+    assert!(app.accepted_open_pending());
+    handle.local_disconnect();
+    let _ = backend.update_logic_only(&mut app.app, egui::RawInput::default());
+    assert_eq!(handle.snapshot().phase, RemoteControlPhase::Local);
+    assert!(!app.accepted_open_pending());
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+
+    startup_test_full(&mut backend, &mut app, Vec::new());
+    let previous_logic_wake = || {
+        default_repaint_count(
+            &ctx,
+            include_str!("logic_service.rs"),
+            "src/app/logic_service.rs",
+            "if default_waited_for_open && self.default_startup_target_ready()",
+        )
+    };
+    assert_eq!(previous_logic_wake(), 1);
+    assert!(!app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_some());
+    settle(&mut app);
+    startup_test_full(&mut backend, &mut app, Vec::new());
+    assert_eq!(previous_logic_wake(), 0);
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
 }

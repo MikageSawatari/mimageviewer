@@ -307,14 +307,15 @@ impl App {
         intent: super::root_lifecycle::RootCloseIntent,
     ) -> bool {
         use super::root_lifecycle::RootCloseIntent;
+        #[cfg(windows)]
+        let hides_to_tray = !matches!(intent, RootCloseIntent::ApplicationQuit)
+            && self.root_close_can_hide_to_tray(matches!(intent, RootCloseIntent::TrayHide));
         let Some(op) = self.image_folder_zip_operation.as_mut() else {
             return false;
         };
         op.exit = Exit::Root;
         #[cfg(windows)]
-        if !matches!(intent, RootCloseIntent::ApplicationQuit)
-            && self.root_close_can_hide_to_tray(matches!(intent, RootCloseIntent::TrayHide))
-        {
+        if hides_to_tray {
             op.exit = Exit::TrayHide;
         }
         #[cfg(not(windows))]

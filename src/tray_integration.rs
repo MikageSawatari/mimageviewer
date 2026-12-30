@@ -447,6 +447,9 @@ impl App {
             return;
         }
         self.window_visible = true;
+        // Native ShowWindow has restored ROOT. Synchronize winit's VISIBLE flag
+        // before later commands (notably the first startup maximize) apply flags.
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
         self.sync_tray_resident_media_wake();
         let restored_viewports = self.sync_retained_viewport_visibility_for_tray(ctx, true);
         self.sync_idle_prepare_reasons();

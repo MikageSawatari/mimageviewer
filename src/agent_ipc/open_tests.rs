@@ -10,7 +10,9 @@ fn only_open_activates_and_every_ui_request_wakes_without_desktop_input() {
     });
     let queue = controller.install(ctx);
     let (activations, activation_requests) = mpsc::channel();
-    *controller.activation_observer.lock().unwrap() = Some(activations);
+    *controller.activation_observer.lock().unwrap() = Some(Arc::new(move || {
+        activations.send(()).unwrap();
+    }));
     for kind in prepared_ui_requests() {
         let should_activate = matches!(&kind, UiRequestKind::Open(_));
         let worker_controller = controller.clone();
@@ -518,4 +520,51 @@ mod filesystem {
         );
         assert!(after.active.is_none());
     }
+}
+
+#[test]
+fn tray_start_1417_agent_open_is_queued_at_activation_and_failed_send_never_activates() {
+    let controller = OpenController::new(None);
+    let queue = Arc::new(Mutex::new(controller.install(egui::Context::default())));
+    let activation_queue = Arc::clone(&queue);
+    let activated = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = Arc::clone(&activated);
+    *controller.activation_observer.lock().unwrap() = Some(Arc::new(move || {
+        let request = activation_queue
+            .lock()
+            .unwrap()
+            .try_recv()
+            .expect("Open must already be queued when activation is signaled");
+        assert!(matches!(&request.kind, UiRequestKind::Open(_)));
+        assert!(request.try_claim());
+        request.complete(UiOpenOutcome::Admitted);
+        observed.fetch_add(1, Ordering::SeqCst);
+    }));
+    let open = || {
+        Ok(UiRequestKind::Open(ActivationOpenPath::received(
+            "C:/fixture.jpg".into(),
+            None,
+        )))
+    };
+    assert!(
+        controller
+            .dispatch_request(
+                &AtomicBool::new(false),
+                Arc::new(UiRequestDispatch::pending()),
+                Duration::from_secs(5),
+                open,
+            )
+            .is_ok()
+    );
+    assert_eq!(activated.load(Ordering::SeqCst), 1);
+
+    drop(controller.install(egui::Context::default()));
+    let result = controller.dispatch_request(
+        &AtomicBool::new(false),
+        Arc::new(UiRequestDispatch::pending()),
+        Duration::from_secs(5),
+        open,
+    );
+    assert!(result.is_err());
+    assert_eq!(activated.load(Ordering::SeqCst), 1);
 }

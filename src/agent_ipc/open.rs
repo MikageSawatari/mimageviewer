@@ -18,6 +18,8 @@ const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
 type ValidationHook = dyn Fn(&std::path::Path) + Send + Sync;
+#[cfg(test)]
+type ActivationHook = dyn Fn() + Send + Sync;
 
 struct InstalledUi {
     sender: mpsc::Sender<UiOpenRequest>,
@@ -33,7 +35,7 @@ pub(crate) struct OpenController {
     #[cfg(test)]
     validation_hook: Mutex<Option<Arc<ValidationHook>>>,
     #[cfg(test)]
-    activation_observer: Mutex<Option<mpsc::Sender<()>>>,
+    activation_observer: Mutex<Option<Arc<ActivationHook>>>,
 }
 
 struct OpenPermit(Arc<OpenController>);
@@ -583,17 +585,7 @@ impl OpenController {
             return Err(cancelled());
         }
         let (reply, receiver) = mpsc::sync_channel(1);
-        // Only Open restores/foregrounds the window. Reads and metadata requests
-        // wake the UI through repaint, including minimized/tray-hidden windows.
-        if matches!(&kind, UiRequestKind::Open(_)) {
-            #[cfg(not(test))]
-            crate::single_instance::signal_activate_existing();
-            // Headless tests probe the same routing without signaling a resident app.
-            #[cfg(test)]
-            if let Some(observer) = &*self.activation_observer.lock().unwrap() {
-                let _ = observer.send(());
-            }
-        }
+        let should_activate = matches!(&kind, UiRequestKind::Open(_));
         sender
             .send(UiOpenRequest {
                 kind,
@@ -601,12 +593,22 @@ impl OpenController {
                 reply,
             })
             .map_err(|_| not_ready())?;
-        // App owns this queue in ROOT, even while a deferred child pass is current.
-        ctx.request_repaint_of(egui::ViewportId::ROOT);
         #[cfg(test)]
         if let Some(observer) = self.enqueue_observer.lock().unwrap().as_ref() {
             let _ = observer.send(());
         }
+        // Publish Open before restoring/foregrounding ROOT so the first visible
+        // update can admit the explicit target before the default startup list.
+        if should_activate {
+            #[cfg(not(test))]
+            crate::single_instance::signal_activate_existing();
+            #[cfg(test)]
+            if let Some(observer) = &*self.activation_observer.lock().unwrap() {
+                observer();
+            }
+        }
+        // App owns this queue in ROOT, even while a deferred child pass is current.
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
         let deadline = Instant::now() + timeout;
         loop {
             if dispatch.is_cancelled() {

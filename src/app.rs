@@ -71438,6 +71438,17 @@ impl App {
         };
         #[cfg(not(windows))]
         let visible = self.window_visible;
+        self.commit_startup_maximize_for_visibility(ctx, frame, visible, minimized);
+    }
+
+    /// Apply the initial maximize using the visibility sampled at the root UI tail.
+    fn commit_startup_maximize_for_visibility(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        visible: bool,
+        minimized: bool,
+    ) {
         if !visible || minimized {
             return;
         }
