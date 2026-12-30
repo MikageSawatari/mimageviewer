@@ -4120,7 +4120,7 @@ impl PreTargetTrim {
         rate: u32,
     ) -> (usize, f64) {
         let latency_frames = (latency_source_secs / speed.max(1e-6) * rate as f64).round() as usize;
-        let (target, remaining) = match *self {
+        let (target, remaining, expected_start) = match *self {
             Self::None => return (0, audible_pts),
             Self::Remaining {
                 target,
@@ -4132,11 +4132,12 @@ impl PreTargetTrim {
                 && previous_speed == speed
                 && audible_pts <= next_audible_pts + 2.0 / rate as f64 * speed =>
             {
-                (target, frames)
+                (target, frames, next_audible_pts)
             }
             Self::Undecided { target } | Self::Remaining { target, .. } => (
                 target,
                 pre_target_frames(audible_pts, target, speed, rate as f64 * 2.0, 2),
+                audible_pts,
             ),
         };
         let cut = remaining.min(block_frames);
@@ -4148,7 +4149,7 @@ impl PreTargetTrim {
                 latency_frames,
                 speed,
                 frames: remaining - cut,
-                next_audible_pts: audible_pts + block_frames as f64 / rate as f64 * speed,
+                next_audible_pts: expected_start + block_frames as f64 / rate as f64 * speed,
             }
         };
         (cut, audible_pts + cut as f64 / rate as f64 * speed)
@@ -9236,7 +9237,36 @@ mod tests {
     }
 
     #[test]
-    fn short_head_audio_1377_forward_gap_ready_without_eof() {
+    fn norm_boost_1377_trim_replans_after_accumulated_forward_gaps() {
+        let rate = 48_000;
+        let latency = 0.015;
+        let mut trim = PreTargetTrim::Undecided { target: 0.0 };
+        assert_eq!(trim.trim(96, -latency, latency, 1.0, rate).0, 96);
+        assert_eq!(
+            trim.trim(96, 98.0 / rate as f64 - latency, latency, 1.0, rate)
+                .0,
+            96
+        );
+        let (cut, pts) = trim.trim(4845, 196.0 / rate as f64 - latency, latency, 1.0, rate);
+        assert_eq!(cut, 524);
+        assert!(pts.abs() < 1e-12);
+        assert!(matches!(trim, PreTargetTrim::None));
+    }
+
+    #[test]
+    fn short_head_audio_1377_forward_and_accumulated_gaps_ready_without_eof() {
+        for (inputs, expected_frames) in [
+            (&[(0.0, 96), (0.012, 4848)][..], 4704),
+            (
+                &[(0.0, 96), (98.0 / 48_000.0, 96), (196.0 / 48_000.0, 4845)][..],
+                4321,
+            ),
+        ] {
+            check_short_head_audio_1377_gap_ready(inputs, expected_frames);
+        }
+    }
+
+    fn check_short_head_audio_1377_gap_ready(inputs: &[(f64, usize)], expected_frames: usize) {
         use crate::video::engine::{EngineEvent, state::AudioEvent};
         use std::time::Duration;
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
@@ -9252,7 +9282,7 @@ mod tests {
                 Arc::new(crate::video::VideoUiWake::default()),
             ),
         );
-        for (pts_secs, frames) in [(0.0, 96), (0.012, 4848)] {
+        for &(pts_secs, frames) in inputs {
             tx.send(AudioFrame {
                 samples: vec![0.25; frames * 2],
                 pts_secs,
@@ -9276,7 +9306,7 @@ mod tests {
                 .iter()
                 .map(|chunk| chunk.samples.len() / 2)
                 .sum::<usize>(),
-            4704
+            expected_frames
         );
         assert!(buffer.processed.front().unwrap().audible_pts_secs.abs() < 1e-9);
         drop(buffer);
