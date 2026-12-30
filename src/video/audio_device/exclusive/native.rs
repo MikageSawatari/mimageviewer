@@ -289,7 +289,7 @@ pub(in crate::video) fn open<R, T>(
     mut written: impl FnMut(R, u32) + Send + 'static,
     retire: impl FnOnce() -> T + Send + 'static,
     lost: impl FnOnce(T, String) + Send + 'static,
-) -> Result<(PhysicalStream, OpenedFormat), String> {
+) -> Result<(PhysicalStream, OpenedFormat), OpenError> {
     let stop = Arc::new(Event::new(true).map_err(|e| e.to_string())?);
     let worker_stop = stop.clone();
     let (reply, ready) = crossbeam_channel::bounded(1);
@@ -299,9 +299,9 @@ pub(in crate::video) fn open<R, T>(
             let mut reply = OpenReply(Some(reply));
             let mut retired = None;
             let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), OpenError> {
                     let com = Com::new(COINIT_MULTITHREADED).map_err(|e| e.to_string())?;
-                    scoped_result(com, || -> windows::core::Result<()> {
+                    scoped_result(com, || -> Result<(), OpenError<windows::core::Error>> {
                         let mut task = 0;
                         let mmcss = optional_mmcss(
                             unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
@@ -383,8 +383,8 @@ pub(in crate::video) fn open<R, T>(
                             frames,
                             full_timeout,
                             startup_deadline,
-                            || unsafe { client.GetCurrentPadding() },
-                            &mut write,
+                            || unsafe { client.GetCurrentPadding() }.map_err(OpenError::from),
+                            |available| write(available).map_err(OpenError::from),
                             || {
                                 unsafe {
                                     client.Start()?;
@@ -427,8 +427,8 @@ pub(in crate::video) fn open<R, T>(
                                 }
                                 reply.ready(opened);
                             },
-                            || timer.arm(wake_100ns),
-                            || wait_for_render(&worker_stop, timer.0, INFINITE),
+                            || timer.arm(wake_100ns).map_err(OpenError::from),
+                            || wait_for_render(&worker_stop, timer.0, INFINITE).map_err(OpenError::from),
                             Instant::now,
                             |progress| {
                                 let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
@@ -437,9 +437,9 @@ pub(in crate::video) fn open<R, T>(
                                     progress.elapsed.as_secs_f64() * 1000.0, progress.first_frames,
                                     progress.consumed_frames, progress.longest_gap.as_secs_f64() * 1000.0,
                                 ));
-                                windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, START_TIMEOUT_REASON)
+                                OpenError::NotStarted(windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, START_TIMEOUT_REASON))
                             },
-                            || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full"),
+                            || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full").into(),
                         ), || retired = Some(retire()));
                         running?;
                         Ok(())

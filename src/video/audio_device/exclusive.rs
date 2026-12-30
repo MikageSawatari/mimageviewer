@@ -1,10 +1,11 @@
 //! Format negotiation and conversion shared by the native renderer and fake tests.
 use super::*;
+use connection::OpenError;
 fn scoped_result<G, T, E: std::fmt::Display>(
     guard: G,
-    body: impl FnOnce() -> Result<T, E>,
-) -> Result<T, String> {
-    let result = body().map_err(|error| error.to_string());
+    body: impl FnOnce() -> Result<T, OpenError<E>>,
+) -> Result<T, OpenError> {
+    let result = body().map_err(|error| error.map_reason(|reason| reason.to_string()));
     drop(guard);
     result
 }
@@ -88,17 +89,17 @@ pub(super) fn retire_after_render<T, E>(
 // The reply sender belongs to the opening attempt until the device consumes a whole
 // buffer after its first consumption.
 // Once used, subsequent render failures belong to the output-loss callback.
-struct OpenReply(Option<Sender<Result<OpenedFormat, String>>>);
+struct OpenReply(Option<Sender<Result<OpenedFormat, OpenError>>>);
 impl OpenReply {
     fn ready(&mut self, format: OpenedFormat) {
         let reply = self.0.take().expect("exclusive Ready sent twice");
         let _ = reply.send(Ok(format));
     }
-    fn failed(self, error: String, lost: impl FnOnce(String)) {
+    fn failed(self, error: OpenError, lost: impl FnOnce(String)) {
         if let Some(reply) = self.0 {
             let _ = reply.send(Err(error));
         } else {
-            lost(error);
+            lost(error.into_reason());
         }
     }
 }
@@ -501,8 +502,10 @@ mod tests {
                 self.0.borrow_mut().push("error drop");
             }
         }
-        let result = scoped_result(Guard(&events), || Err::<(), _>(Error(&events)));
-        assert_eq!(result, Err("failure".into()));
+        let result = scoped_result(Guard(&events), || {
+            Err::<(), _>(OpenError::Failed(Error(&events)))
+        });
+        assert!(matches!(result, Err(OpenError::Failed(ref reason)) if reason == "failure"));
         events.borrow_mut().push("lost");
         assert_eq!(
             *events.borrow(),
@@ -1037,7 +1040,7 @@ mod tests {
         request.arm(
             Box::new(ConnectionJob(
                 move |ledger: &mut ledger::Ledger, request: &Arc<AudioOutputRequest>| {
-                    let (result, recorded) = super::super::capture_events_for_test(|| {
+                    let run = || {
                         connection::open(
                             ledger,
                             request,
@@ -1097,9 +1100,11 @@ mod tests {
                                                 assert_eq!(progress.first_frames, 0);
                                                 assert_eq!(progress.consumed_frames, 0);
                                                 assert_eq!(progress.longest_gap, deadline);
-                                                START_TIMEOUT_REASON.to_owned()
+                                                OpenError::NotStarted(
+                                                    START_TIMEOUT_REASON.to_owned(),
+                                                )
                                             },
-                                            || "full timeout".to_owned(),
+                                            || OpenError::Failed("full timeout".to_owned()),
                                         )
                                     };
                                     reply.failed(result.unwrap_err(), |error| feed.lost(error, 2));
@@ -1115,7 +1120,20 @@ mod tests {
                                 ))
                             },
                         )
+                    };
+                    #[cfg(windows)]
+                    let ((result, recorded), logs) = crate::logger::capture_for_test(|| {
+                        super::super::capture_events_for_test(run)
                     });
+                    #[cfg(windows)]
+                    assert_eq!(
+                        logs,
+                        vec![format!(
+                            "exclusive reopen: request_id={request_id}, outcome=not_started"
+                        )]
+                    );
+                    #[cfg(not(windows))]
+                    let (result, recorded) = super::super::capture_events_for_test(run);
                     captured.send(recorded).unwrap();
                     result
                 },
@@ -1129,23 +1147,28 @@ mod tests {
             if format.backend == BackendKind::SharedCpal
                 && format.endpoint_id == "fixed"
                 && format.sample_rate == 44_100
-                && format.fallback_notice.as_deref().is_some_and(|notice| notice.contains(START_TIMEOUT_REASON))));
+                && format.fallback_notice == Some(format!("fixed を排他で使えないため、共有で再生します ({START_TIMEOUT_REASON})"))));
         let recorded = events.recv_timeout(Duration::from_secs(1)).unwrap();
-        let start = recorded
+        let starts: Vec<_> = recorded
             .iter()
-            .find(|event| event.name == "stream_open")
-            .unwrap();
-        let end = recorded
+            .filter(|event| event.name == "stream_open")
+            .collect();
+        let ends: Vec<_> = recorded
             .iter()
-            .find(|event| event.name == "stream_end")
-            .unwrap();
-        assert_eq!(start.field("stream_id"), end.field("stream_id"));
-        assert_eq!(
-            end.field("opened_request_id")
-                .and_then(serde_json::Value::as_u64),
-            Some(request_id)
-        );
-        assert!(end.field("request_id").is_none());
+            .filter(|event| event.name == "stream_end")
+            .collect();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(ends.len(), 2);
+        assert_ne!(starts[0].field("stream_id"), starts[1].field("stream_id"));
+        for (start, end) in starts.into_iter().zip(ends) {
+            assert_eq!(start.field("stream_id"), end.field("stream_id"));
+            assert_eq!(
+                end.field("opened_request_id")
+                    .and_then(serde_json::Value::as_u64),
+                Some(request_id)
+            );
+            assert!(end.field("request_id").is_none());
+        }
         assert_eq!(
             recorded
                 .into_iter()
@@ -1161,6 +1184,9 @@ mod tests {
             vec![
                 ("stream_open".to_owned(), request_id),
                 ("stream_end".to_owned(), request_id),
+                ("stream_open".to_owned(), request_id),
+                ("stream_end".to_owned(), request_id),
+                ("exclusive_reopen".to_owned(), request_id),
                 ("exclusive_open_failed".to_owned(), request_id),
             ]
         );
@@ -1183,7 +1209,7 @@ mod tests {
             |_| panic!("device already started"),
         );
         assert_eq!(result, Err("full timeout"));
-        reply.failed(result.unwrap_err().to_owned(), |error| lost.push(error));
+        reply.failed(result.unwrap_err().into(), |error| lost.push(error));
         assert!(rx.recv().unwrap().is_ok());
         assert!(matches!(
             rx.try_recv(),

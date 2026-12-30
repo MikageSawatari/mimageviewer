@@ -7,6 +7,37 @@ pub(in crate::video) struct Target {
     pub mix_sample_rate: Option<u32>,
 }
 
+#[derive(Debug)]
+pub(in crate::video) enum OpenError<E = String> {
+    NotStarted(E),
+    Failed(E),
+}
+impl<E> OpenError<E> {
+    pub(super) fn map_reason<F>(self, map: impl FnOnce(E) -> F) -> OpenError<F> {
+        match self {
+            Self::NotStarted(reason) => OpenError::NotStarted(map(reason)),
+            Self::Failed(reason) => OpenError::Failed(map(reason)),
+        }
+    }
+}
+impl OpenError {
+    pub(super) fn into_reason(self) -> String {
+        match self {
+            Self::NotStarted(reason) | Self::Failed(reason) => reason,
+        }
+    }
+}
+impl<E> From<E> for OpenError<E> {
+    fn from(reason: E) -> Self {
+        Self::Failed(reason)
+    }
+}
+impl From<&str> for OpenError {
+    fn from(reason: &str) -> Self {
+        Self::Failed(reason.into())
+    }
+}
+
 pub(in crate::video) fn open(
     ledger: &mut ledger::Ledger,
     request: &Arc<AudioOutputRequest>,
@@ -19,7 +50,7 @@ pub(in crate::video) fn open(
         &Target,
         Arc<feed::Feed>,
         u64,
-    ) -> Result<(PhysicalStream, OpenedFormat), String>,
+    ) -> Result<(PhysicalStream, OpenedFormat), OpenError>,
 ) -> Result<ledger::Opened, String> {
     use ledger::Owner;
     ledger.clean();
@@ -165,11 +196,33 @@ pub(in crate::video) fn open(
     };
     let mut exclusive_failure = None;
     if kind == BackendKind::WasapiExclusive {
-        match attempt(kind) {
+        let result = match attempt(kind) {
+            Err(OpenError::NotStarted(_)) if !request.ended() => {
+                let reopened = attempt(kind);
+                let outcome = match &reopened {
+                    Ok(_) => "ready",
+                    Err(OpenError::NotStarted(_)) => "not_started",
+                    Err(OpenError::Failed(_)) => "failed",
+                };
+                event(
+                    "exclusive_reopen",
+                    request.id(),
+                    &[("outcome", outcome.into())],
+                );
+                crate::logger::log(format!(
+                    "exclusive reopen: request_id={}, outcome={outcome}",
+                    request.id()
+                ));
+                reopened
+            }
+            result => result,
+        };
+        match result {
             Ok((stream, feed, format, stream_id)) => {
                 return Ok(ledger.insert(stream, feed, format, stream_id, None, request));
             }
             Err(error) => {
+                let error = error.into_reason();
                 event(
                     "exclusive_open_failed",
                     request.id(),
@@ -182,7 +235,8 @@ pub(in crate::video) fn open(
     if request.ended() {
         return Err("audio output request ended".into());
     }
-    let (stream, feed, mut format, stream_id) = attempt(BackendKind::SharedCpal)?;
+    let (stream, feed, mut format, stream_id) =
+        attempt(BackendKind::SharedCpal).map_err(OpenError::into_reason)?;
     format.mix_sample_rate = target.mix_sample_rate;
     format.fallback_notice = sibling_reason
         .as_ref()
