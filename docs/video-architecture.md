@@ -3928,6 +3928,8 @@ hidden 中の選択には適用しない。止めているフレームも decode
 動画の時計補正の `decoder_ahead` 判定では従来どおり queue の残りを数える。
 境界判定の 20 ms、次の tick の予約、seek、音声は従来の処理を使う。UI が長く止まれば最後の絵を
 保持したまま音が進む。Remote headless・一覧プレビュー・非 native の egui 経路は対象外。
+区間の先頭へ戻る間は、最後の絵を保持したまま音も止まる。戻りは通常の seek と同じで、手前の
+キーフレームから戻り先までを復号して捨てるため、その間隔が長い動画ほど止まる時間が延びる。
 
 `poll_video` (`app.rs`) は 4 段階構成: Phase 0 で `ensure_fullscreen_video_marker_cache`
 (= 毎 tick の DB クエリを避ける)、Phase 1 で `iter_mut` 中に `set_loop_enabled` / `set_native_loop_mode`
