@@ -1687,64 +1687,67 @@ impl App {
         &self,
         fs_idx: usize,
     ) -> crate::video::normalize_types::NormPopupState {
-        use crate::video::normalize_gain::{NormalizeTrackGain, TrackRange};
-        use crate::video::normalize_types::{NormPopupState, NormTrackState, NormalizeUiState};
-        let enabled = self.settings.audio_normalize_enabled;
-        let level = self.settings.audio_normalize_boost_level.min(100);
-        let track = if !enabled {
+        use crate::video::normalize_types::{NormPopupState, NormTrackState};
+        let track = if !self.settings.audio_normalize_enabled {
             NormTrackState::Off
-        } else if let Some(key) = self.normalize_key_for_player(fs_idx) {
-            let scan_active = self.normalize_state.as_ref().is_some_and(|scan| {
-                scan.owner_context_id == self.projected_viewer_context_id()
-                    && scan.fs_idx == fs_idx
-                    && scan.file_path == key.file_path
-                    && scan.stream_index == key.stream_index
-            });
-            let fill_active = self.range_fill.as_ref().is_some_and(|fill| {
-                fill.request.path == key.file_path && fill.request.stream_index == key.stream_index
-            });
-            let player = self.fs_video_player(fs_idx).unwrap();
-            // The applied track can change under this call; use one key.
-            let ui_state = self
-                .normalize_ui_states
-                .get(&key)
-                .copied()
-                .unwrap_or(NormalizeUiState::Off);
-            if scan_active || fill_active {
-                NormTrackState::Measuring
-            } else if matches!(
-                player.normalize_track_gain(key.stream_index),
-                NormalizeTrackGain::Pending(_)
-            ) {
-                NormTrackState::Missing
-            } else if matches!(
-                ui_state,
-                NormalizeUiState::OnUnmeasured | NormalizeUiState::ProvisionalApplied { .. }
-            ) {
-                NormTrackState::Unmeasured
-            } else {
-                match player
-                    .normalize_track_measurement(key.stream_index)
-                    .map(|m| m.range)
-                {
-                    Some(TrackRange::Available(range))
-                        if range.audio_duration_secs
-                            < crate::video::normalize_boost::MIN_BOOST_DURATION_SECS =>
-                    {
-                        NormTrackState::Short
-                    }
-                    Some(TrackRange::Available(range)) => NormTrackState::Range(range.lra_lu),
-                    Some(TrackRange::Failed) => NormTrackState::Failed,
-                    _ => NormTrackState::Missing,
-                }
-            }
         } else {
-            NormTrackState::Missing
+            self.normalize_key_for_player(fs_idx)
+                .map_or(NormTrackState::Missing, |key| self.norm_track_state(&key))
         };
         NormPopupState {
-            enabled,
-            level,
+            enabled: self.settings.audio_normalize_enabled,
+            level: self.settings.audio_normalize_boost_level.min(100),
             track,
+        }
+    }
+
+    /// The applied track can change at any time, so the caller reads its key once.
+    fn norm_track_state(
+        &self,
+        key: &crate::app::normalize::NormalizeTargetKey,
+    ) -> crate::video::normalize_types::NormTrackState {
+        use crate::video::normalize_gain::{NormalizeTrackGain, TrackRange};
+        use crate::video::normalize_types::{NormTrackState, NormalizeUiState};
+        let Some(player) = self.fs_video_player(key.fs_idx) else {
+            return NormTrackState::Missing;
+        };
+        let scan_active = self.normalize_state.as_ref().is_some_and(|scan| {
+            scan.owner_context_id == self.projected_viewer_context_id()
+                && scan.fs_idx == key.fs_idx
+                && scan.file_path == key.file_path
+                && scan.stream_index == key.stream_index
+        });
+        let fill_active = self.range_fill.as_ref().is_some_and(|fill| {
+            fill.request.path == key.file_path && fill.request.stream_index == key.stream_index
+        });
+        if scan_active || fill_active {
+            return NormTrackState::Measuring;
+        }
+        if matches!(
+            player.normalize_track_gain(key.stream_index),
+            NormalizeTrackGain::Pending(_)
+        ) {
+            return NormTrackState::Missing;
+        }
+        if matches!(
+            self.normalize_ui_states.get(key),
+            Some(NormalizeUiState::OnUnmeasured | NormalizeUiState::ProvisionalApplied { .. })
+        ) {
+            return NormTrackState::Unmeasured;
+        }
+        match player
+            .normalize_track_measurement(key.stream_index)
+            .map(|m| m.range)
+        {
+            Some(TrackRange::Available(range))
+                if range.audio_duration_secs
+                    < crate::video::normalize_boost::MIN_BOOST_DURATION_SECS =>
+            {
+                NormTrackState::Short
+            }
+            Some(TrackRange::Available(range)) => NormTrackState::Range(range.lra_lu),
+            Some(TrackRange::Failed) => NormTrackState::Failed,
+            _ => NormTrackState::Missing,
         }
     }
 
@@ -8739,10 +8742,14 @@ impl App {
 
     #[cfg(windows)]
     fn measure_normalize_current_track(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        if self.norm_popup_state(fs_idx).track
-            == crate::video::normalize_types::NormTrackState::Unmeasured
+        let Some(key) = self.normalize_key_for_player(fs_idx) else {
+            return;
+        };
+        if self.settings.audio_normalize_enabled
+            && self.norm_track_state(&key)
+                == crate::video::normalize_types::NormTrackState::Unmeasured
         {
-            self.start_normalize_scan(fs_idx);
+            self.start_normalize_scan_for_key(key, None);
             self.mark_native_video_hud_activity(ctx);
         }
     }
@@ -9104,24 +9111,25 @@ impl App {
 
     #[cfg(windows)]
     fn start_normalize_scan_inner(&mut self, fs_idx: usize, was_playing_override: Option<bool>) {
+        if let Some(key) = self.normalize_key_for_player(fs_idx) {
+            self.start_normalize_scan_for_key(key, was_playing_override);
+        }
+    }
+
+    #[cfg(windows)]
+    fn start_normalize_scan_for_key(
+        &mut self,
+        key: crate::app::normalize::NormalizeTargetKey,
+        was_playing_override: Option<bool>,
+    ) {
         use crate::video::normalize_types::NormalizeUiState;
-        let (path, stream_index, was_playing, ui_wake) = match self.fs_cache.get(&fs_idx) {
-            Some(FsCacheEntry::Video { player, .. }) => {
-                let Some(stream_index) = player.applied_audio_stream_index() else {
-                    return;
-                };
-                let was_playing = was_playing_override.unwrap_or_else(|| player.intent_playing());
-                (
-                    player.path().to_path_buf(),
-                    stream_index,
-                    was_playing,
-                    player.ui_wake_handle(),
-                )
-            }
-            _ => return,
+        let Some(player) = self.fs_video_player(key.fs_idx) else {
+            return;
         };
-        let key =
-            crate::app::normalize::NormalizeTargetKey::new(fs_idx, path.clone(), stream_index);
+        let (fs_idx, stream_index) = (key.fs_idx, key.stream_index);
+        let path = key.file_path.clone();
+        let was_playing = was_playing_override.unwrap_or_else(|| player.intent_playing());
+        let ui_wake = player.ui_wake_handle();
         self.range_fill.take();
         self.normalize_auto_scan_suppressed.remove(&key);
         // 後から開始した scan を優先し、既存 scan の所有 context に復帰処理を行う。
