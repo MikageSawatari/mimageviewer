@@ -3119,13 +3119,6 @@ fn run_pump(
                 #[cfg(windows)]
                 let effetune_generation = sound_applied.map(|(generation, _)| generation);
                 #[cfg(windows)]
-                if real {
-                    last_real_stages = AppliedAudioStages {
-                        user: user_applied,
-                        sound: sound_applied,
-                    };
-                }
-                #[cfg(windows)]
                 if !effetune_applied && !block_effects_bypassed {
                     effetune_input_limiter.reset();
                 }
@@ -3143,7 +3136,16 @@ fn run_pump(
                 #[cfg(windows)]
                 {
                     effetune_out = reusable_effetune_out;
-                    current_pdc_latency_secs = composition.plugin_latency_secs;
+                    if real {
+                        last_real_stages = AppliedAudioStages {
+                            user: user_applied,
+                            sound: sound_applied,
+                            plugin_latency_secs: composition.plugin_latency_secs,
+                        };
+                    }
+                    // EOS keeps the last real block's timestamp correction,
+                    // independently of which stages can process the drain.
+                    current_pdc_latency_secs = last_real_stages.plugin_latency_secs;
                 }
 
                 epoch_trace.first(
@@ -4157,6 +4159,7 @@ impl PreTargetTrim {
 pub(crate) struct AppliedAudioStages {
     pub user: Option<u32>,
     pub sound: Option<(u64, u32)>,
+    pub plugin_latency_secs: f64,
 }
 
 fn remaining_first_chunk_secs(buf: &AudioBuffer) -> f64 {
@@ -5496,7 +5499,14 @@ mod tests {
                     priming_blocks as u64
                 }
             );
-            fixture.buffer.lock().unwrap().processed.clear();
+            let (mut end, last_pdc) = {
+                let mut buffer = fixture.buffer.lock().unwrap();
+                let last = buffer.processed.back().unwrap();
+                let end = last.audible_pts_secs + last.duration_secs;
+                let pdc = last.pdc_latency_secs_at_process;
+                buffer.processed.clear();
+                (end, pdc)
+            };
             fixture
                 .chain
                 .effects_bypass
@@ -5510,6 +5520,9 @@ mod tests {
                     .processed
                     .drain(..)
                     .map(|chunk| {
+                        assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                        assert_eq!(chunk.pdc_latency_secs_at_process, last_pdc);
+                        end += chunk.duration_secs;
                         emitted_nonzero |= chunk.samples.iter().any(|sample| sample.abs() > 1e-6);
                         chunk.samples.len()
                     })
@@ -5693,16 +5706,22 @@ mod tests {
             let mut end = 1.0;
             let mut gap = 0.0;
             let mut output = Vec::new();
+            let first_pdc = buffer
+                .processed
+                .front()
+                .unwrap()
+                .pdc_latency_secs_at_process;
             for chunk in &buffer.processed {
                 assert!(chunk.audible_pts_secs >= end - 1e-9);
                 gap += (chunk.audible_pts_secs - end).max(0.0);
+                assert_eq!(chunk.pdc_latency_secs_at_process, first_pdc);
                 end = chunk.audible_pts_secs + chunk.duration_secs;
                 output.extend_from_slice(&chunk.samples);
             }
             let skipped_frames =
                 old_latency as usize + SafetyLimiter::new(48_000, 2).lookahead_frames;
-            assert!((gap - skipped_frames as f64 / 48_000.0).abs() < 1e-9);
-            assert!((end - 1.03).abs() < 1e-9);
+            assert!(gap.abs() < 1e-9);
+            assert!((end - (1.03 - skipped_frames as f64 / 48_000.0)).abs() < 1e-9);
             assert_eq!(output, vec![0.25; (1440 - skipped_frames) * 2]);
             assert_eq!(fixture.sound.calls.load(Ordering::Acquire), 1);
             assert_eq!(fixture.sound.resets.load(Ordering::Acquire), before);

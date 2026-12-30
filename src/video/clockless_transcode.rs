@@ -1446,25 +1446,6 @@ impl ClocklessLatencyReconciler {
         }
     }
 
-    // At EOS a skipped stage's held audio is discarded. Close its timeline gap
-    // without inserting silence: the encoder requires contiguous chunk PTS.
-    // Capture the shifted final block before the remaining limiter tail is armed.
-    fn compact_terminal_gap(&self, chunk: &mut ProcessedChunk, total_latency_samples: i64) -> i64 {
-        if self.seek_serial == Some(chunk.seek_serial)
-            && let Some(previous) = self.previous_total_latency_samples
-            && previous > total_latency_samples
-        {
-            let gap = (previous - total_latency_samples - self.pending_adjustment_samples).max(0);
-            let shift = gap as f64 / f64::from(self.sample_rate);
-            chunk.audible_pts_secs -= shift;
-            // This is timestamp compensation, not a DSP stage to be drained.
-            // Keep the declared lead consistent for initial AAC trimming too.
-            chunk.pdc_latency_secs_at_process += shift;
-            return total_latency_samples + gap;
-        }
-        total_latency_samples
-    }
-
     fn reconcile(
         &mut self,
         mut chunk: ProcessedChunk,
@@ -1952,12 +1933,6 @@ impl ClocklessAudioProcessor {
             }
         }
         let effetune_applied = sound_applied.is_some();
-        if real {
-            self.last_real_stages = super::audio::AppliedAudioStages {
-                user: user_applied,
-                sound: sound_applied,
-            };
-        }
         if !effetune_applied {
             self.effetune_input_limiter.reset();
         }
@@ -1971,7 +1946,16 @@ impl ClocklessAudioProcessor {
         );
         chunk.samples = samples;
         self.effetune_output = scratch;
-        latency_secs = composition.plugin_latency_secs;
+        if real {
+            self.last_real_stages = super::audio::AppliedAudioStages {
+                user: user_applied,
+                sound: sound_applied,
+                plugin_latency_secs: composition.plugin_latency_secs,
+            };
+        }
+        // The drain inherits timestamp correction from the last real block.
+        // Its actual applied stages still determine the remaining DSP tail.
+        latency_secs = self.last_real_stages.plugin_latency_secs;
 
         self.limiter.process_block(&mut chunk.samples);
         latency_secs += self.limiter.latency_secs() + self.boost.latency_secs();
@@ -1986,14 +1970,9 @@ impl ClocklessAudioProcessor {
         } else {
             0
         };
-        let mut total_latency_samples = (chunk.pdc_latency_secs_at_process
+        let total_latency_samples = (chunk.pdc_latency_secs_at_process
             * f64::from(self.latency_reconciler.sample_rate))
         .round() as i64;
-        if !real {
-            total_latency_samples = self
-                .latency_reconciler
-                .compact_terminal_gap(&mut chunk, total_latency_samples);
-        }
         self.tail
             .capture(&chunk, effect_frames, pre_frames, final_frames, 1.0);
         self.latency_reconciler
@@ -3527,10 +3506,12 @@ mod tests {
             assert_eq!(host.calls.load(Ordering::Acquire), 1);
             let removed = if is_user { 0 } else { old_latency as usize + 5 };
             let mut end = first.audible_pts_secs + first.duration_secs;
+            let last_pdc = first.pdc_latency_secs_at_process;
             let mut output = first.samples;
             host.reported_latency.store(new_latency, Ordering::Release);
             let tail = processor.flush_boost_tail().unwrap();
             assert_eq!(tail.samples.len(), 20);
+            assert_eq!(tail.pdc_latency_secs_at_process, last_pdc);
             assert!((tail.audible_pts_secs - end).abs() < 1e-9);
             end += tail.duration_secs;
             output.extend(tail.samples);
@@ -3538,6 +3519,7 @@ mod tests {
             while !processor.tail_complete() {
                 if let Some(chunk) = processor.process_tail() {
                     assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                    assert_eq!(chunk.pdc_latency_secs_at_process, last_pdc);
                     end += chunk.duration_secs;
                     output.extend(chunk.samples);
                 }
@@ -3593,6 +3575,40 @@ mod tests {
     }
 
     #[test]
+    fn norm_boost_1377_remote_eos_keeps_last_delay_with_pending_trim() {
+        const RATE: u32 = 1_000;
+        let (mut processor, host) = changing_latency_processor(RATE, 0);
+        let first = processor
+            .process(timed_audio_chunk(RATE, 0, 30, SEEK_SERIAL))
+            .unwrap();
+        let mut end = first.audible_pts_secs + first.duration_secs;
+
+        // The larger latency consumes the entire last real block. The remaining
+        // overlap must still be trimmed when the changed stage is skipped at EOS.
+        host.latency_samples.store(8, Ordering::Release);
+        assert!(
+            processor
+                .process(timed_audio_chunk(RATE, 30, 1, SEEK_SERIAL))
+                .is_none()
+        );
+        assert_eq!(processor.latency_reconciler.pending_adjustment_samples, 7);
+        host.latency_samples.store(0, Ordering::Release);
+        let tail = processor.flush_boost_tail().unwrap();
+        assert_eq!(tail.samples.len() / 2, 3);
+        assert!((tail.pdc_latency_secs_at_process - 0.023).abs() < 1e-12);
+        assert!((tail.audible_pts_secs - end).abs() < 1e-9);
+        assert_eq!(processor.latency_reconciler.pending_adjustment_samples, 0);
+        end += tail.duration_secs;
+
+        processor.start_tail();
+        let tail = processor.process_tail().unwrap();
+        assert_eq!(tail.samples.len() / 2, 5);
+        assert!((tail.pdc_latency_secs_at_process - 0.023).abs() < 1e-12);
+        assert!((tail.audible_pts_secs - end).abs() < 1e-9);
+        assert!(processor.tail_complete());
+    }
+
+    #[test]
     fn norm_boost_1377_remote_changed_delay_preserves_aac_timeline() {
         const RATE: u32 = 48_000;
         // Also cover a song shorter than the old delay, where the encoder is
@@ -3614,13 +3630,16 @@ mod tests {
             let real = processor
                 .process(timed_audio_chunk(RATE, 0, frames, SEEK_SERIAL))
                 .unwrap();
+            let last_pdc = real.pdc_latency_secs_at_process;
             let _ = encoder.push_chunk(real).unwrap();
             host.reported_latency.store(0, Ordering::Release);
             let tail = processor.flush_boost_tail().unwrap();
+            assert_eq!(tail.pdc_latency_secs_at_process, last_pdc);
             let _ = encoder.push_chunk(tail).unwrap();
             processor.start_tail();
             while !processor.tail_complete() {
                 if let Some(chunk) = processor.process_tail() {
+                    assert_eq!(chunk.pdc_latency_secs_at_process, last_pdc);
                     let _ = encoder.push_chunk(chunk).unwrap();
                 }
             }
