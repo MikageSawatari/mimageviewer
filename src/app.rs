@@ -72634,8 +72634,19 @@ impl App {
         )
     }
 
+    /// Search result rows can retain the preceding container's path even after closing search.
+    fn current_rows_are_global_search_results(&self) -> bool {
+        self.extracted_result_surface()
+            == Some(book_materialization::ExtractedSurface::Search(
+                top_level_grid_view::TopLevelSearchView::Global,
+            ))
+    }
+
     /// Resume, its FIFO fence and editor intents share one book identity.
     pub(super) fn current_book_resume_key(&self) -> Option<crate::book_resume_key::BookResumeKey> {
+        if self.current_rows_are_global_search_results() {
+            return None;
+        }
         let legacy = self.current_folder.as_deref()?;
         if let Some(nav) = &self.zip_nav {
             let logical = self
@@ -96269,6 +96280,9 @@ impl App {
         &self,
         trigger: crate::content_identity::ContentIdentityTrigger,
     ) {
+        if self.current_rows_are_global_search_results() {
+            return;
+        }
         let path = if let Some(nav) = self.zip_nav.as_ref() {
             zip_pin_root_path(
                 &nav.tree.zip_path,
