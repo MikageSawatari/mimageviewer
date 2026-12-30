@@ -79,6 +79,11 @@ impl GpuGate {
             return None;
         }
         if let Some((at, sample)) = self.last {
+            // A long interval spent on other work cannot confirm continuous
+            // low utilization using an old sample and the interval average.
+            if now > at + CONDITION_INTERVAL {
+                self.low = 0;
+            }
             let reason = self.wait(sample, running);
             let interval = sample_interval(reason.as_ref());
             if now < at + interval {

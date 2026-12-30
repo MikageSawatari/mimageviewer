@@ -484,7 +484,10 @@ impl App {
             Ok(true) => false,
         };
         if matches!(wait_target, WriterWaitTarget::Preview) {
-            if writers_ready && let Some(state) = self.metadata_transfer.as_mut() {
+            if writers_ready
+                && let Some(state) = self.metadata_transfer.as_mut()
+                && state.idle_hold.as_ref().is_none_or(|hold| hold.is_quiet())
+            {
                 start_preview_worker(state);
             }
             return;
@@ -1785,6 +1788,77 @@ pub(crate) mod save_ticket_test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_prepare_import_preview_waits_for_quiet_and_cancel_returns_hold() {
+        for cancel in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            app.current_folder = Some(app.tmp.path().to_owned());
+            app.current_folder_last_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
+            app.open_metadata_import_dialog();
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+            app.advance_metadata_transfer_writer_wait();
+            assert!(save_ticket_test_support::waiting_without_worker(&app));
+            if cancel {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .build_ui_state(
+                        |ui, app: &mut crate::app::AppTestEnvForTest| {
+                            app.show_metadata_transfer_dialog(ui.ctx())
+                        },
+                        app,
+                    );
+                harness.run_steps(3);
+                assert!(save_ticket_test_support::waiting_without_worker(
+                    harness.state()
+                ));
+                harness.get_by_label("キャンセル").click();
+                harness.run_steps(2);
+                assert!(harness.state().metadata_transfer.is_none());
+                assert_eq!(harness.state().idle_prepare.owner.hold_count_for_test(), 0);
+                harness.state().idle_prepare.owner.stop();
+                release.send(()).unwrap();
+            } else {
+                let (tx, quiet) = mpsc::channel();
+                app.metadata_transfer
+                    .as_ref()
+                    .unwrap()
+                    .idle_hold
+                    .as_ref()
+                    .unwrap()
+                    .notify_when_quiet(move || tx.send(()).unwrap());
+                release.send(()).unwrap();
+                quiet
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                app.advance_metadata_transfer_writer_wait();
+                let state = app.metadata_transfer.as_mut().unwrap();
+                assert!(matches!(state.stage, Stage::LoadingPreview));
+                // The production reader may report a missing bundle in this
+                // empty fixture; it must have started and finished after quiet.
+                loop {
+                    let message = state
+                        .rx
+                        .as_ref()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap();
+                    if matches!(message, WorkerMessage::Preview(_)) {
+                        break;
+                    }
+                    assert!(matches!(message, WorkerMessage::Progress(_)));
+                }
+                state.handle.take().unwrap().join().unwrap();
+                app.metadata_transfer = None;
+                assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+                app.idle_prepare.owner.stop();
+            }
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+    }
 
     #[test]
     fn idle_prepare_import_hold_is_admitted_before_preview_and_reused_or_released() {

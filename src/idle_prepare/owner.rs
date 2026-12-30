@@ -932,8 +932,10 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                             .as_ref()
                             .is_some_and(|(kind, _)| *kind == Kind::AutoTag)))
         };
+        // Thumbnail work may run between two AI samples. Only an ordinary
+        // condition wait or a stronger plan change invalidates the streak.
         let interrupts_gpu = |decision: &Decision, pending: PlanChange| {
-            !ai_selected(decision) || pending > PlanChange::Arrived
+            matches!(decision, Decision::Wait { .. }) || pending > PlanChange::Arrived
         };
         let check_gpu = needs_gpu(&decision, state.pending);
         let interrupt_gpu = gpu_active && interrupts_gpu(&decision, state.pending);
@@ -977,7 +979,9 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         // A model may have been released because of GPU load immediately
         // before a search. Observe that wait's deadline without sampling during
         // the search; new pending work supersedes it.
-        let gpu = if check_gpu {
+        let gpu = if !policy.wait_for_gpu {
+            None
+        } else if check_gpu {
             gpu_wait.clone()
         } else if state.pending == PlanChange::None {
             gpu_wait.as_ref().filter(|(_, until)| now < *until).cloned()
@@ -985,7 +989,6 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             None
         };
         decision = apply_gpu(decision, &state.kinds, gpu);
-        let interrupt_for_thumbnail = gpu_active && decision == Decision::Run(Kind::Thumbnail);
         // A committed settings change invalidates persisted counts even while
         // the feature is disabled or waiting for conditions. Explicit Retry
         // also edits only idle_prepare.db. Neither operation inspects images.
@@ -1076,11 +1079,6 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         let creating = matches!(step, Step::Create(_));
         state.status = Status::Running(kind);
         drop(state);
-        if interrupt_for_thumbnail {
-            work.interrupt_gpu();
-            gpu_active = false;
-            gpu_wait = None;
-        }
         if resumed {
             crate::logger::log("idle_prepare: resumed");
         }

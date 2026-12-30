@@ -1463,6 +1463,22 @@ fn gpu_checks_wait_for_other_conditions_and_new_thumbnail_preempts_gpu_wait() {
     h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
     h.wait(|r| *r == WaitReason::GpuBusy);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // Disabling the condition must also bypass a previously cached GPU wait.
+    h.owner.set_policy(
+        Policy {
+            wait_for_gpu: false,
+            ..policy()
+        },
+        Kind::PRIORITY,
+    );
+    let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+        panic!("expected creation with GPU condition disabled");
+    };
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.wait(|r| *r == WaitReason::NoRemaining);
     h.finish();
 }
 
@@ -1595,6 +1611,83 @@ fn gpu_inventory_notices_preserve_consecutive_low_samples() {
             reads.load(Ordering::SeqCst),
             if interrupt == "inventory" { 2 } else { 3 }
         );
+        reply.send(Ok(CreateOutcome::Created)).unwrap();
+        h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+        h.release().send(Ok(())).unwrap();
+        h.wait(|r| *r == WaitReason::NoRemaining);
+        h.finish();
+    }
+}
+
+#[test]
+fn gpu_low_samples_survive_thumbnail_searches_and_short_creates() {
+    use super::super::gpu::{Counters, GpuGate, Sample};
+    use std::sync::atomic::AtomicUsize;
+    struct Low(Arc<AtomicUsize>);
+    impl Counters for Low {
+        fn sample(&mut self) -> Sample {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Sample::Valid {
+                utilization: 1.0,
+                video_decode_busy: false,
+                free_bytes: u64::MAX,
+            }
+        }
+    }
+    // Searches on repeated notifications, a short create, and a create
+    // that spans more than one condition interval.
+    for gap in [
+        None,
+        Some(CONDITION_INTERVAL),
+        Some(CONDITION_INTERVAL + Duration::from_secs(1)),
+    ] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let h = MultiHarness::with_options(
+            policy(),
+            Kind::PRIORITY,
+            false,
+            None,
+            Some(GpuGate::new(Box::new(Low(reads.clone())))),
+        );
+        h.search(Kind::Thumbnail)
+            .send(Ok(Search::Exhausted))
+            .unwrap();
+        h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+        h.wait(|r| *r == WaitReason::GpuMeasuring);
+        for _ in 0..2 {
+            h.owner.inventory_waker()();
+            h.search(Kind::Thumbnail)
+                .send(Ok(Search::Exhausted))
+                .unwrap();
+            h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+            h.wait(|r| *r == WaitReason::GpuMeasuring);
+            assert_eq!(reads.load(Ordering::SeqCst), 1);
+        }
+        h.owner.inventory_waker()();
+        if let Some(gap) = gap {
+            let reply = h.create(Kind::Thumbnail);
+            *h.clock.now.lock().unwrap() += gap;
+            reply.send(Ok(CreateOutcome::Created)).unwrap();
+        }
+        let search = h.search(Kind::Thumbnail);
+        if gap.is_none() {
+            *h.clock.now.lock().unwrap() += Duration::from_secs(5);
+        }
+        search.send(Ok(Search::Exhausted)).unwrap();
+        h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+        let stale = gap.is_some_and(|gap| gap > CONDITION_INTERVAL);
+        if stale {
+            h.wait(|r| *r == WaitReason::GpuMeasuring);
+            assert_eq!(reads.load(Ordering::SeqCst), 2);
+            let next = *h.clock.now.lock().unwrap() + Duration::from_secs(5);
+            while h.deadlines.recv_timeout(LIMIT).unwrap() != next {}
+            *h.clock.now.lock().unwrap() = next;
+            h.owner.condition_waker()();
+        }
+        let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+            panic!("expected AI creation after two recent low samples");
+        };
+        assert_eq!(reads.load(Ordering::SeqCst), if stale { 3 } else { 2 });
         reply.send(Ok(CreateOutcome::Created)).unwrap();
         h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
         h.release().send(Ok(())).unwrap();

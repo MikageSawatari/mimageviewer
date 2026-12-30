@@ -421,23 +421,11 @@ impl App {
         self.show_feedback_result(message, FeedbackKind::Info);
     }
 
-    #[cfg(test)]
     pub(crate) fn start_caption_job(
         &mut self,
         ctx: &egui::Context,
         targets: CaptionTargets,
         config: CaptionWorkerConfig,
-    ) {
-        let hold = self.idle_prepare.owner.hold();
-        self.start_caption_job_with_hold(ctx, targets, config, Some(hold));
-    }
-
-    pub(crate) fn start_caption_job_with_hold(
-        &mut self,
-        ctx: &egui::Context,
-        targets: CaptionTargets,
-        config: CaptionWorkerConfig,
-        hold: Option<crate::idle_prepare::owner::IdleHold>,
     ) {
         if self.remote_session_blocks_local_control() {
             self.show_feedback_result(
@@ -466,6 +454,7 @@ impl App {
         if targets.paths.is_empty() {
             return;
         }
+        let hold = self.idle_prepare.owner.hold();
         let cancel = Arc::new(AtomicBool::new(false));
         // Caption jobs have their own existing Remote admission contract.
         // Borrow the same idle activity as other local AI workers.
@@ -478,7 +467,7 @@ impl App {
             cancel.clone(),
             ctx.clone(),
             Some(activity),
-            hold,
+            Some(hold),
         ) {
             Ok(worker) => worker,
             Err(error) => {

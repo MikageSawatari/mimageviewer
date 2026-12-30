@@ -61,8 +61,8 @@ impl Refresh {
     }
 
     fn due(&self, now: Instant) -> bool {
-        matches!(self, Self::Queued { since, changes, .. }
-            if *changes >= REFRESH_BATCH || now.duration_since(*since) >= REFRESH_DELAY)
+        matches!(self, Self::Queued { since, changes, repaint }
+            if !*repaint || *changes >= REFRESH_BATCH || now.duration_since(*since) >= REFRESH_DELAY)
     }
 }
 
@@ -232,14 +232,6 @@ impl App {
             return;
         }
 
-        let (adopted, warning) = self.main_auto_tag_listing.reader.poll(stamp);
-        if let Some(error) = warning {
-            self.show_feedback_warning(format!("一覧の AI タグを読み込めませんでした: {error}"));
-        }
-        if adopted {
-            self.publish_main_auto_tag_listing();
-        }
-
         let now = Instant::now();
         let writes = crate::auto_tags::AUTO_TAG_WRITES.sample().completed_writes;
         if self.main_auto_tag_listing.seen_writes != writes {
@@ -250,7 +242,24 @@ impl App {
                 .refresh
                 .queue_with_repaint(now, repaint);
         }
-        if self.main_auto_tag_listing.reader.needs_request(stamp)
+        let loud = matches!(
+            self.main_auto_tag_listing.refresh,
+            Refresh::Queued { repaint: true, .. }
+        );
+        if loud {
+            self.main_auto_tag_listing.reader.wake_on_completion(stamp);
+        }
+        let (adopted, warning) = self.main_auto_tag_listing.reader.poll(stamp);
+        if let Some(error) = warning {
+            self.show_feedback_warning(format!("一覧の AI タグを読み込めませんでした: {error}"));
+        }
+        if adopted {
+            self.publish_main_auto_tag_listing();
+        }
+
+        let now = Instant::now();
+        let needs_request = self.main_auto_tag_listing.reader.needs_request(stamp);
+        if needs_request
             || (self.main_auto_tag_listing.refresh.due(now)
                 && !self.main_auto_tag_listing.reader.reading(stamp))
         {
@@ -262,6 +271,7 @@ impl App {
                     stamp,
                     keys,
                     Arc::new(context),
+                    needs_request || loud,
                 ) {
                     self.show_feedback_warning(format!(
                         "一覧の AI タグを読み込めませんでした: {error}"

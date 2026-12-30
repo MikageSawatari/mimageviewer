@@ -178,6 +178,34 @@ fn gpu_gate_requires_two_valid_low_samples_and_uses_hysteresis_and_deadlines() {
 }
 
 #[test]
+fn gpu_gate_expires_low_confirmation_only_after_condition_interval() {
+    let now = Instant::now();
+    for gap in [
+        CONDITION_INTERVAL,
+        CONDITION_INTERVAL + Duration::from_secs(1),
+    ] {
+        let (mut gate, reads) = gate([valid(1.0, u64::MAX); 3]);
+        assert_eq!(
+            gate.check(now, false, false),
+            Some((WaitReason::GpuMeasuring, now + SAMPLE_INTERVAL))
+        );
+        let second = now + gap;
+        let result = gate.check(second, false, false);
+        if gap > CONDITION_INTERVAL {
+            assert_eq!(
+                result,
+                Some((WaitReason::GpuMeasuring, second + SAMPLE_INTERVAL))
+            );
+            assert_eq!(gate.check(second + SAMPLE_INTERVAL, false, false), None);
+            assert_eq!(reads.load(Ordering::SeqCst), 3);
+        } else {
+            assert_eq!(result, None);
+            assert_eq!(reads.load(Ordering::SeqCst), 2);
+        }
+    }
+}
+
+#[test]
 fn gpu_gate_cpu_skips_pdh_entirely() {
     let (mut gate, reads) = gate([]);
     assert_eq!(gate.check(Instant::now(), false, true), None);

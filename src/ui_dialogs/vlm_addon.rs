@@ -22,49 +22,12 @@ enum GpuProbe {
     Ready(Result<GpuDetection, String>),
 }
 
-#[derive(Debug, Default)]
-struct CaptionPreparation {
-    targets: CaptionTargets,
-    hold: Option<crate::idle_prepare::owner::IdleHold>,
-}
-
-impl std::ops::Deref for CaptionPreparation {
-    type Target = CaptionTargets;
-    fn deref(&self) -> &CaptionTargets {
-        &self.targets
-    }
-}
-
-#[cfg(test)]
-impl PartialEq for CaptionPreparation {
-    fn eq(&self, other: &Self) -> bool {
-        self.targets == other.targets
-    }
-}
-
-#[cfg(test)]
-impl From<CaptionTargets> for CaptionPreparation {
-    fn from(targets: CaptionTargets) -> Self {
-        Self {
-            targets,
-            hold: None,
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<Vec<PathBuf>> for CaptionPreparation {
-    fn from(paths: Vec<PathBuf>) -> Self {
-        CaptionTargets::from(paths).into()
-    }
-}
-
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 enum Dialog {
-    Checking(CaptionPreparation),
-    Confirm(CaptionPreparation),
-    Running(CaptionPreparation),
+    Checking(CaptionTargets),
+    Confirm(CaptionTargets),
+    Running(CaptionTargets),
     Unsupported(String),
     Done,
     Cancelled,
@@ -132,7 +95,7 @@ impl VlmSetup {
         match &self.dialog {
             Some(
                 Dialog::Checking(targets) | Dialog::Confirm(targets) | Dialog::Running(targets),
-            ) => Some(&targets.targets),
+            ) => Some(targets),
             _ => None,
         }
     }
@@ -164,7 +127,7 @@ impl VlmSetup {
         }
     }
 
-    fn installed(&mut self, cancelling: bool) -> Option<CaptionPreparation> {
+    fn installed(&mut self, cancelling: bool) -> Option<CaptionTargets> {
         let targets = match self.dialog.take() {
             Some(Dialog::Running(paths)) if !cancelling => Some(paths),
             _ => None,
@@ -347,7 +310,7 @@ impl App {
                 return;
             }
             if self.vlm_setup.dialog.is_none() {
-                self.vlm_setup.dialog = Some(Dialog::Running(CaptionPreparation::default()));
+                self.vlm_setup.dialog = Some(Dialog::Running(CaptionTargets::default()));
             }
             ctx.move_to_top(egui::LayerId::new(
                 egui::Order::Foreground,
@@ -366,10 +329,6 @@ impl App {
         ) {
             return;
         }
-        let targets = CaptionPreparation {
-            hold: (!targets.paths.is_empty()).then(|| self.idle_prepare.owner.hold()),
-            targets,
-        };
         if self.vlm_setup.eligible()
             && matches!(self.vlm_setup.addon.status(), AddonStatus::Valid { .. })
             && !targets.paths.is_empty()
@@ -383,7 +342,7 @@ impl App {
 
     /// Setup retains the original paths and counts, independent of later navigation.
     /// Empty settings-only installs never start a caption job.
-    fn on_vlm_caption_targets_ready(&mut self, ctx: &egui::Context, targets: CaptionPreparation) {
+    fn on_vlm_caption_targets_ready(&mut self, ctx: &egui::Context, targets: CaptionTargets) {
         if targets.paths.is_empty() {
             return;
         }
@@ -419,7 +378,7 @@ impl App {
                 self.settings.raw_brightness,
             ),
         };
-        self.start_caption_job_with_hold(ctx, targets.targets, config, targets.hold);
+        self.start_caption_job(ctx, targets, config);
     }
 
     pub(crate) fn vlm_caption_job_running(&self) -> bool {
@@ -600,7 +559,7 @@ impl App {
                 Ok(()) => {
                     let paths = match dialog {
                         Dialog::Confirm(paths) => paths,
-                        _ => CaptionPreparation::default(),
+                        _ => CaptionTargets::default(),
                     };
                     dialog = Dialog::Running(paths);
                 }
@@ -617,7 +576,7 @@ impl App {
             Action::Cancel => {
                 self.vlm_setup.addon.cancel();
                 // Discard paths now, retain owner until worker completion.
-                dialog = Dialog::Running(CaptionPreparation::default());
+                dialog = Dialog::Running(CaptionTargets::default());
             }
             Action::Close => {
                 if matches!(dialog, Dialog::Running(_)) {
@@ -626,7 +585,7 @@ impl App {
                 return;
             }
             Action::Retry => {
-                dialog = Dialog::Checking(CaptionPreparation::default());
+                dialog = Dialog::Checking(CaptionTargets::default());
             }
             Action::None => {}
         }
@@ -792,18 +751,57 @@ mod tests {
     }
 
     #[test]
-    fn idle_prepare_caption_model_preparation_holds_only_captured_targets() {
+    fn idle_prepare_caption_model_preparation_holds_only_at_job_start() {
         let mut app = crate::app::setup_app_for_test();
         *app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("fictional-vlm"));
+        let (release, exit) = app.start_blocked_idle_prepare_for_test();
+        app.vlm_setup.gpu = GpuProbe::Ready(Ok(GpuDetection::Device(
+            crate::ai::vlm_worker::GpuDecision {
+                device: Some(crate::ai::vlm_worker::Adapter {
+                    name: "fake".into(),
+                    luid: "00000000:00000001".into(),
+                    dedicated_bytes: 8589934592,
+                    software: false,
+                }),
+                vulkan_available: true,
+                vram_total_bytes: 8589934592,
+            },
+        )));
         let ctx = egui::Context::default();
         app.request_vlm_caption_setup(&ctx, Vec::new());
         assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
         app.vlm_setup.dialog.take();
         let image = app.tmp.path().join("fiction.png");
-        app.request_vlm_caption_setup(&ctx, vec![image]);
-        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
-        app.vlm_setup.dialog.take();
+        app.request_vlm_caption_setup(&ctx, vec![image.clone()]);
         assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        app.poll_vlm_setup(&ctx);
+        let Some(Dialog::Confirm(targets)) = app.vlm_setup.dialog.take() else {
+            panic!("expected confirmation for missing model");
+        };
+        assert_eq!(targets, CaptionTargets::from(vec![image]));
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        app.vlm_setup.dialog = Some(Dialog::Running(targets));
+        let finish = app
+            .vlm_setup
+            .addon
+            .pending_install_for_test(AddonStatus::Valid {
+                model_id: "fake".into(),
+                bytes: 1,
+                model_path: "fake.gguf".into(),
+                mmproj_path: Some("fake-mmproj.gguf".into()),
+            });
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        finish();
+        app.poll_vlm_setup(&ctx);
+        assert!(app.caption_job.is_some());
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+        app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+        // Cancel before letting the idle unit finish: no real model is loaded.
+        app.stop_caption_job_for_exit();
+        app.idle_prepare.owner.stop();
+        release.send(()).unwrap();
+        exit.recv_timeout(Duration::from_secs(10)).unwrap();
+        app.idle_prepare.owner.wait_for_hold_count_for_test(0);
     }
 
     #[test]
@@ -827,7 +825,7 @@ mod tests {
                 app.tmp.path().join("vlm"),
                 AddonOperation::Installing,
             );
-            app.vlm_setup.dialog = Some(Dialog::Running(targets.clone().into()));
+            app.vlm_setup.dialog = Some(Dialog::Running(targets.clone()));
             assert_eq!(app.caption_deletion_disabled_reason(false), Some(REASON));
             app.request_delete_ai_captions(&egui::Context::default(), false);
             assert!(app.caption_delete.is_none());
@@ -871,7 +869,7 @@ mod tests {
             );
             assert_eq!(
                 harness.state_mut().vlm_setup.installed(false),
-                Some(targets.into())
+                Some(targets)
             );
         }
     }
@@ -976,8 +974,8 @@ mod tests {
             unsupported: 3,
         };
         let mut setup = VlmSetup::default();
-        setup.dialog = Some(Dialog::Running(targets.clone().into()));
-        assert_eq!(setup.installed(false), Some(targets.into()));
+        setup.dialog = Some(Dialog::Running(targets.clone()));
+        assert_eq!(setup.installed(false), Some(targets));
         assert_eq!(setup.installed(false), None);
     }
 
@@ -1261,7 +1259,7 @@ mod backdrop_tests {
             |app| app.vlm_setup.dialog = Some(Dialog::Error("injected".into())),
             |app| {
                 assert!(matches!(app.vlm_setup.dialog, Some(Dialog::Error(_))));
-                app.vlm_setup.dialog = Some(Dialog::Checking(CaptionPreparation::default()));
+                app.vlm_setup.dialog = Some(Dialog::Checking(CaptionTargets::default()));
             },
             |app, ctx| app.show_vlm_addon_dialog(ctx),
             |app| app.vlm_setup.dialog = None,
