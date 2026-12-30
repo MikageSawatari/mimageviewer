@@ -1679,6 +1679,8 @@ pub(crate) mod tests {
         assert!(runtime.shared.state.lock().unwrap().controls.is_empty());
         release.send(()).unwrap();
         settled(&runtime);
+        // The worker dispatches the check just after it reports the configuration.
+        runtime.wait_full_check_dispatched_for_test();
         {
             let view = runtime.shared.state.lock().unwrap();
             assert_eq!(view.full_check_dispatched, 1);
