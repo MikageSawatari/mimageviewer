@@ -75168,7 +75168,7 @@ impl App {
         if !viewer_context_is_music_consumer(context) {
             return None;
         }
-        let (position_secs, duration_secs, playing, title, volume, muted) =
+        let (position_secs, duration_secs, playing, title, playback_speed, volume, muted) =
             match context.fs_cache().get(&idx) {
                 Some(FsCacheEntry::Video { player, .. }) => (
                     player.position().max(0.0),
@@ -75179,10 +75179,19 @@ impl App {
                         .and_then(|i| i.title.clone())
                         .filter(|t| !t.trim().is_empty())
                         .unwrap_or_else(|| item.name().to_string()),
+                    player.playback_speed(),
                     player.volume(),
                     player.is_muted(),
                 ),
-                _ => (0.0, 0.0, false, item.name().to_string(), 1.0, false),
+                _ => (
+                    0.0,
+                    0.0,
+                    false,
+                    item.name().to_string(),
+                    self.video_playback_speed,
+                    1.0,
+                    false,
+                ),
             };
         let bookmark_secs: Vec<f64> = context
             .music_bookmarks()
@@ -75196,7 +75205,7 @@ impl App {
             duration_secs,
             playing,
             video_audio_mode,
-            playback_speed: self.video_playback_speed,
+            playback_speed,
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,

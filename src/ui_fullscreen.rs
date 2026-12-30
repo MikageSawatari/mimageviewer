@@ -26143,9 +26143,11 @@ impl App {
         playing: bool,
         show_row_stepper: bool,
     ) -> MusicChromeViewState {
-        let (volume, muted) = match self.fs_cache.get(&fs_idx) {
-            Some(FsCacheEntry::Video { player, .. }) => (player.volume(), player.is_muted()),
-            _ => (1.0, false),
+        let (playback_speed, volume, muted) = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => {
+                (player.playback_speed(), player.volume(), player.is_muted())
+            }
+            _ => (self.video_playback_speed, 1.0, false),
         };
         let video_audio_mode = self.video_audio_mode == Some(fs_idx);
         // VST3 bridge は Windows 専用機能なので、非 Windows では VST ボタンを常に隠す。
@@ -26162,7 +26164,7 @@ impl App {
             duration_secs,
             playing,
             video_audio_mode,
-            playback_speed: self.video_playback_speed,
+            playback_speed,
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,
@@ -71494,6 +71496,121 @@ mod music_full_width_hud_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn speed_fine_1438_active_music_chrome_uses_player_speed() {
+        let (mut app, _) = fixture();
+        app.video_playback_speed = 1.5;
+        app.settings.video_playback_speed = 1.5;
+        app.fs_video_player(0).unwrap().set_playback_speed(0.85);
+        let state = app.active_music_chrome_view_state(0, String::new(), 30.0, 120.0, false, true);
+        assert_eq!(state.playback_speed, 0.85);
+
+        app.fs_cache.remove(&0);
+        let state = app.active_music_chrome_view_state(0, String::new(), 0.0, 0.0, false, true);
+        assert_eq!(state.playback_speed, 1.5);
+    }
+
+    #[test]
+    fn speed_fine_1438_parked_music_keeps_own_player_speed_after_other_window_changes() {
+        use crate::app::{DetachedSource, DetachedWindowState};
+        use crate::video::clock::PlaybackSpeedChange;
+
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.video_playback_speed = 1.0;
+        app.settings.video_playback_speed = 1.0;
+        let active_path = app.tmp.path().join("speed-active.flac");
+        let parked_path = app.tmp.path().join("speed-parked.flac");
+        let active =
+            app.build_active_context_for_test(Some(14380), DetachedSource::Audio, |owner| {
+                owner.items = vec![GridItem::Audio(active_path.clone())];
+                owner.fullscreen_idx = Some(0);
+                owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                owner.fs_cache.insert(
+                    0,
+                    FsCacheEntry::Video {
+                        player: Box::new(crate::video::VideoPlayer::disconnected_for_test(
+                            active_path,
+                            10.0,
+                        )),
+                        load_seq: 0,
+                    },
+                );
+            });
+        let parked_player = Box::new(crate::video::VideoPlayer::disconnected_for_test(
+            parked_path.clone(),
+            20.0,
+        ));
+        parked_player.set_playing(true);
+        assert!(parked_player.intent_playing());
+        parked_player.freeze_playback_position_for_test();
+        let player_identity = parked_player.media_identity();
+        let moves = parked_player.playback_moves();
+        let seek_serial = parked_player.current_seek_serial();
+        let parked_items = vec![GridItem::Audio(parked_path)];
+        let parked = app.push_window_context_for_test(&ctx, 14381, |owner| {
+            owner.items = parked_items.clone();
+            owner.fullscreen_idx = Some(0);
+            owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+            owner.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: parked_player,
+                    load_seq: 0,
+                },
+            );
+        });
+        app.transition_detached_window_state(14381, DetachedWindowState::ParkedLive, "speed_test");
+        let before = app
+            .parked_live_music_window_info_for_window_id(14381)
+            .unwrap();
+        assert_eq!(before.playback_speed, 1.0);
+        assert_eq!(
+            App::parked_live_music_chrome_view_state(&before).playback_speed,
+            1.0
+        );
+
+        app.with_window_context_for_test(active, |owner| {
+            assert!(owner.handle_video_playback_speed_change(
+                &ctx,
+                0,
+                PlaybackSpeedChange::Set(1.5),
+                std::time::Instant::now(),
+            ));
+            assert_eq!(owner.fs_video_player(0).unwrap().playback_speed(), 1.5);
+            let state =
+                owner.active_music_chrome_view_state(0, String::new(), 10.0, 0.0, false, true);
+            assert_eq!(state.playback_speed, 1.5);
+        });
+        assert_eq!(app.video_playback_speed, 1.5);
+        assert_eq!(app.settings.video_playback_speed, 1.5);
+        assert_eq!(
+            app.detached_window_state(14381),
+            Some(DetachedWindowState::ParkedLive)
+        );
+        let after = app
+            .parked_live_music_window_info_for_window_id(14381)
+            .unwrap();
+        assert_eq!(after.playback_speed, 1.0);
+        assert_eq!(
+            App::parked_live_music_chrome_view_state(&after).playback_speed,
+            1.0
+        );
+        assert_eq!(after.playing, before.playing);
+        assert_eq!(after.position_secs, before.position_secs);
+        app.with_window_context_for_test(parked, |owner| {
+            assert_eq!(owner.items, parked_items);
+            assert_eq!(owner.fullscreen_idx, Some(0));
+            let player = owner.fs_video_player(0).unwrap();
+            assert_eq!(player.media_identity(), player_identity);
+            assert_eq!(player.playback_speed(), 1.0);
+            assert!(player.intent_playing());
+            assert_eq!(player.is_playing(), before.playing);
+            assert_eq!(player.playback_moves(), moves);
+            assert_eq!(player.current_seek_serial(), seek_serial);
+        });
     }
 
     #[test]
