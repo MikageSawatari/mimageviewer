@@ -404,6 +404,7 @@ pub(in crate::video) fn open<R, T>(
                             |progress| {
                                 let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
                                 let elapsed_ms = progress.elapsed.as_secs_f64() * 1000.0;
+                                let longest_gap_ms = progress.longest_gap.as_secs_f64() * 1000.0;
                                 super::super::event(
                                     "exclusive_started",
                                     request_id,
@@ -411,13 +412,15 @@ pub(in crate::video) fn open<R, T>(
                                         ("stream_id", stream_id.into()),
                                         ("first_consumption_ms", first_ms.into()),
                                         ("startup_ms", elapsed_ms.into()),
+                                        ("first_frames", progress.first_frames.into()),
                                         ("consumed_frames", progress.consumed_frames.into()),
+                                        ("longest_gap_ms", longest_gap_ms.into()),
                                     ],
                                 );
                                 if progress.elapsed > Duration::from_millis(220) {
                                     crate::logger::log(format!(
-                                        "exclusive startup delayed: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={elapsed_ms:.1}, consumed_frames={}",
-                                        progress.consumed_frames,
+                                        "exclusive startup delayed: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={elapsed_ms:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={longest_gap_ms:.1}",
+                                        progress.first_frames, progress.consumed_frames,
                                     ));
                                 }
                                 reply.ready(opened);
@@ -426,9 +429,11 @@ pub(in crate::video) fn open<R, T>(
                             || wait_for_render(&worker_stop, timer.0, INFINITE),
                             Instant::now,
                             |progress| {
+                                let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
                                 crate::logger::log(format!(
-                                    "exclusive startup timeout: request_id={request_id}, startup_ms={:.1}, consumed_frames={}",
-                                    progress.elapsed.as_secs_f64() * 1000.0, progress.consumed_frames,
+                                    "exclusive startup timeout: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={:.1}",
+                                    progress.elapsed.as_secs_f64() * 1000.0, progress.first_frames,
+                                    progress.consumed_frames, progress.longest_gap.as_secs_f64() * 1000.0,
                                 ));
                                 windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, START_TIMEOUT_REASON)
                             },

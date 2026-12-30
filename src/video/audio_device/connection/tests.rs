@@ -1301,7 +1301,8 @@ fn exclusive_render_exit_retires_before_slow_teardown_and_next_open() {
                             || Ok(()),
                             || {
                                 step.set(step.get() + 1);
-                                if step.get() == 1 {
+                                // Finish startup before injecting the render failure.
+                                if step.get() <= 2 {
                                     return Ok(exclusive::Wake::Audio);
                                 }
                                 if panic_exit {

@@ -85,7 +85,8 @@ pub(super) fn retire_after_render<T, E>(
     }
 }
 
-// The reply sender belongs to the opening attempt until the device consumes a whole buffer.
+// The reply sender belongs to the opening attempt until the device consumes a whole
+// buffer after its first consumption.
 // Once used, subsequent render failures belong to the output-loss callback.
 struct OpenReply(Option<Sender<Result<OpenedFormat, String>>>);
 impl OpenReply {
@@ -216,8 +217,10 @@ const START_TIMEOUT_REASON: &str = "audio device did not start";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::video) struct StartupProgress {
     first_consumption: Option<Duration>,
+    first_frames: u64,
     elapsed: Duration,
     consumed_frames: u64,
+    longest_gap: Duration,
 }
 
 /// The same loop drives WASAPI and deterministic fake devices. `now` is Instant-based in
@@ -240,22 +243,37 @@ pub(in crate::video) fn render_loop<E>(
     let start_time = start()?;
     let mut progress = StartupProgress {
         first_consumption: None,
+        first_frames: 0,
         elapsed: Duration::ZERO,
         consumed_frames: 0,
+        longest_gap: Duration::ZERO,
     };
-    // Count only padding released after Start. Even repeated partial consumption
-    // must reach a whole buffer within the original startup deadline.
+    let mut last_consumption = Duration::ZERO;
+    // The first positive observation may reflect an immediate driver handoff.
+    // Subsequent consumption must reach a whole buffer within the original deadline.
     let mut last_write = loop {
         match wait()? {
             Wake::Stop => return Ok(()),
             Wake::Audio => {
                 let available = frames.saturating_sub(padding()?);
                 progress.elapsed = now().saturating_duration_since(start_time);
+                // A late poll measures the trailing gap only up to the deadline.
+                progress.longest_gap = progress.longest_gap.max(
+                    progress
+                        .elapsed
+                        .min(START_TIMEOUT)
+                        .saturating_sub(last_consumption),
+                );
                 if available > 0 {
-                    progress.first_consumption.get_or_insert(progress.elapsed);
+                    if progress.first_consumption.is_none() {
+                        progress.first_consumption = Some(progress.elapsed);
+                        progress.first_frames = u64::from(available);
+                    }
                     progress.consumed_frames += u64::from(available);
+                    last_consumption = progress.elapsed;
                 }
-                let complete = progress.consumed_frames >= u64::from(frames);
+                let complete =
+                    progress.consumed_frames - progress.first_frames >= u64::from(frames);
                 if progress.elapsed > START_TIMEOUT
                     || (!complete && progress.elapsed >= START_TIMEOUT)
                 {
@@ -658,7 +676,7 @@ mod tests {
                     started.set(true);
                     Ok(start)
                 },
-                |progress| assert!(progress.consumed_frames >= 1764),
+                |progress| assert!(progress.consumed_frames - progress.first_frames >= 1764),
                 || Ok(()),
                 || {
                     let n = wakes.get();
@@ -749,11 +767,77 @@ mod tests {
     }
 
     #[test]
+    fn polled_startup_first_full_consumption_followed_by_stall_times_out() {
+        for final_poll_ms in [2000, 2001] {
+            let mut timed_out = None;
+            assert_eq!(
+                fake_startup(
+                    &[(5, 100), (225, 0), (226, 0), (1999, 0), (final_poll_ms, 0)],
+                    |_| panic!("initial full consumption does not establish startup"),
+                    |progress| {
+                        timed_out = Some(progress);
+                        "startup timeout"
+                    },
+                ),
+                Err("startup timeout")
+            );
+            assert_eq!(
+                timed_out,
+                Some(StartupProgress {
+                    first_consumption: Some(Duration::from_millis(5)),
+                    first_frames: 100,
+                    elapsed: Duration::from_millis(final_poll_ms),
+                    consumed_frames: 100,
+                    longest_gap: Duration::from_millis(1995),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn polled_startup_first_full_consumption_can_pause_for_300ms_then_resume() {
+        let mut ready = None;
+        assert_eq!(
+            fake_startup(
+                &[
+                    (5, 100),
+                    (226, 0),
+                    (304, 0),
+                    (305, 30),
+                    (345, 30),
+                    (385, 39),
+                    (395, 1)
+                ],
+                |progress| ready = Some(progress),
+                |_| panic!("device started within two seconds"),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ready,
+            Some(StartupProgress {
+                first_consumption: Some(Duration::from_millis(5)),
+                first_frames: 100,
+                elapsed: Duration::from_millis(395),
+                consumed_frames: 200,
+                longest_gap: Duration::from_millis(300),
+            })
+        );
+    }
+
+    #[test]
     fn polled_startup_accepts_device_that_begins_consuming_after_300ms() {
         let mut ready = None;
         assert_eq!(
             fake_startup(
-                &[(221, 0), (299, 0), (300, 40), (340, 60), (350, 10)],
+                &[
+                    (221, 0),
+                    (299, 0),
+                    (300, 40),
+                    (340, 60),
+                    (350, 39),
+                    (360, 1)
+                ],
                 |progress| ready = Some(progress),
                 |_| panic!("device started within two seconds"),
             ),
@@ -763,8 +847,10 @@ mod tests {
             ready,
             Some(StartupProgress {
                 first_consumption: Some(Duration::from_millis(300)),
-                elapsed: Duration::from_millis(340),
-                consumed_frames: 100,
+                first_frames: 40,
+                elapsed: Duration::from_millis(360),
+                consumed_frames: 140,
+                longest_gap: Duration::from_millis(300),
             })
         );
     }
@@ -784,15 +870,19 @@ mod tests {
             ready,
             Some(StartupProgress {
                 first_consumption: Some(Duration::from_millis(5)),
-                elapsed: Duration::from_millis(550),
-                consumed_frames: 100,
+                first_frames: 10,
+                elapsed: Duration::from_millis(560),
+                consumed_frames: 110,
+                longest_gap: Duration::from_millis(505),
             })
         );
     }
 
     #[test]
     fn polled_startup_trickle_does_not_extend_two_second_deadline() {
-        let schedule: Vec<_> = (1..=10).map(|step| (step * 200, 5)).collect();
+        let schedule: Vec<_> = std::iter::once((10, 5))
+            .chain((1..=10).map(|step| (step * 200, 5)))
+            .collect();
         let mut timed_out = None;
         assert_eq!(
             fake_startup(
@@ -808,9 +898,11 @@ mod tests {
         assert_eq!(
             timed_out,
             Some(StartupProgress {
-                first_consumption: Some(Duration::from_millis(200)),
+                first_consumption: Some(Duration::from_millis(10)),
+                first_frames: 5,
                 elapsed: START_TIMEOUT,
-                consumed_frames: 50,
+                consumed_frames: 55,
+                longest_gap: Duration::from_millis(200),
             })
         );
     }
@@ -819,10 +911,19 @@ mod tests {
     fn polled_startup_whole_buffer_observed_after_deadline_is_too_late() {
         assert_eq!(
             fake_startup(
-                &[(1999, 99), (2001, 1)],
+                &[(1998, 1), (1999, 99), (2001, 1)],
                 |_| panic!("deadline already passed"),
                 |progress| {
-                    assert_eq!(progress.consumed_frames, 100);
+                    assert_eq!(
+                        progress,
+                        StartupProgress {
+                            first_consumption: Some(Duration::from_millis(1998)),
+                            first_frames: 1,
+                            elapsed: Duration::from_millis(2001),
+                            consumed_frames: 101,
+                            longest_gap: Duration::from_millis(1998),
+                        }
+                    );
                     "startup timeout"
                 },
             ),
@@ -835,13 +936,22 @@ mod tests {
         let mut ready = None;
         assert_eq!(
             fake_startup(
-                &[(1999, 99), (2000, 1)],
+                &[(1998, 1), (1999, 99), (2000, 1)],
                 |progress| ready = Some(progress),
                 |_| panic!("device consumed a whole buffer at the deadline"),
             ),
             Ok(())
         );
-        assert_eq!(ready.unwrap().elapsed, START_TIMEOUT);
+        assert_eq!(
+            ready,
+            Some(StartupProgress {
+                first_consumption: Some(Duration::from_millis(1998)),
+                first_frames: 1,
+                elapsed: START_TIMEOUT,
+                consumed_frames: 101,
+                longest_gap: Duration::from_millis(1998),
+            })
+        );
     }
 
     #[test]
@@ -924,7 +1034,9 @@ mod tests {
                                             |progress| {
                                                 assert_eq!(progress.elapsed, START_TIMEOUT);
                                                 assert_eq!(progress.first_consumption, None);
+                                                assert_eq!(progress.first_frames, 0);
                                                 assert_eq!(progress.consumed_frames, 0);
+                                                assert_eq!(progress.longest_gap, START_TIMEOUT);
                                                 START_TIMEOUT_REASON.to_owned()
                                             },
                                             || "full timeout".to_owned(),
@@ -1005,7 +1117,7 @@ mod tests {
         let mut format = OpenedFormat::shared(44_100, "fake".into(), "fake".into());
         format.backend = BackendKind::WasapiExclusive;
         let result = fake_startup(
-            &[(10, 100), (230, 0), (231, 0)],
+            &[(5, 100), (10, 100), (230, 0), (231, 0)],
             |_| reply.ready(format),
             |_| panic!("device already started"),
         );
@@ -1038,16 +1150,16 @@ mod tests {
                     1764,
                     Duration::from_millis(timeout_ms),
                     || {
-                        Ok::<_, &str>(if step.get() == 1 {
+                        Ok::<_, &str>(if step.get() <= 2 {
                             0
-                        } else if refill && step.get() == limit {
+                        } else if refill && step.get() == limit + 1 {
                             1323
                         } else {
                             1764
                         })
                     },
                     |frames| {
-                        assert_eq!(frames, if writes.get() < 2 { 1764 } else { 441 });
+                        assert_eq!(frames, if writes.get() < 3 { 1764 } else { 441 });
                         writes.set(writes.get() + 1);
                         Ok(())
                     },
@@ -1059,7 +1171,7 @@ mod tests {
                     || Ok(()),
                     || {
                         step.set(step.get() + 1);
-                        Ok(if step.get() > steps + 1 {
+                        Ok(if step.get() > steps + 2 {
                             Wake::Stop
                         } else {
                             Wake::Audio
@@ -1078,7 +1190,7 @@ mod tests {
                         Ok(())
                     }
                 );
-                assert_eq!(writes.get(), if refill { 3 } else { 2 });
+                assert_eq!(writes.get(), if refill { 4 } else { 3 });
             }
         }
     }
@@ -1086,7 +1198,7 @@ mod tests {
     #[test]
     fn polled_timer_errors_before_start_and_after_start_are_propagated() {
         use std::cell::Cell;
-        for fail_arm in [1, 2, 3] {
+        for fail_arm in [1, 2, 3, 4] {
             let arms = Cell::new(0);
             let started = Cell::new(false);
             let ready = Cell::new(false);
@@ -1115,27 +1227,31 @@ mod tests {
             );
             assert_eq!(result, Err("timer"));
             assert_eq!(started.get(), fail_arm >= 2);
-            assert_eq!(ready.get(), fail_arm == 3);
+            assert_eq!(ready.get(), fail_arm == 4);
         }
     }
 
     #[test]
     fn polled_padding_and_device_write_failures_exit_without_retry() {
         use std::cell::Cell;
-        for (fail, after_ready) in [
-            ("padding", false),
-            ("write", false),
-            ("padding", true),
-            ("write", true),
+        // 1-based call that fails (0 = never). Write 1 is the prefill, write 2 refills the
+        // ignored first consumption, and only a successful write 3 completes startup.
+        for (fail_write, fail_padding, expect_ready, expect_writes) in [
+            (0, 1, false, 1),
+            (0, 3, true, 3),
+            (2, 0, false, 2),
+            (3, 0, false, 3),
+            (4, 0, true, 4),
         ] {
             let writes = Cell::new(0);
-            let started = Cell::new(false);
+            let paddings = Cell::new(0);
             let ready = Cell::new(false);
             let result = render_loop(
                 100,
                 Duration::from_millis(220),
                 || {
-                    if fail == "padding" && (!after_ready || ready.get()) {
+                    paddings.set(paddings.get() + 1);
+                    if paddings.get() == fail_padding {
                         Err("device lost")
                     } else {
                         Ok(0)
@@ -1143,16 +1259,13 @@ mod tests {
                 },
                 |_| {
                     writes.set(writes.get() + 1);
-                    if started.get() && fail == "write" && (!after_ready || ready.get()) {
+                    if writes.get() == fail_write {
                         Err("device lost")
                     } else {
                         Ok(())
                     }
                 },
-                || {
-                    started.set(true);
-                    Ok(Instant::now())
-                },
+                || Ok(Instant::now()),
                 |_| ready.set(true),
                 || Ok(()),
                 || Ok(Wake::Audio),
@@ -1161,11 +1274,8 @@ mod tests {
                 || "full timeout",
             );
             assert_eq!(result, Err("device lost"));
-            assert_eq!(ready.get(), after_ready);
-            assert_eq!(
-                writes.get(),
-                1 + usize::from(fail == "write") + usize::from(after_ready)
-            );
+            assert_eq!(ready.get(), expect_ready);
+            assert_eq!(writes.get(), expect_writes);
         }
     }
 }
