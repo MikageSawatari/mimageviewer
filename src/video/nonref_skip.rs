@@ -1,6 +1,7 @@
 //! Conservative codec-configuration admission for packet-local NONREF discard.
 
 use ffmpeg_the_third::codec::{Id, Parameters};
+use ffmpeg_the_third::{Packet, codec::packet::side_data::Type as SideDataType};
 
 /// A decoder's initial eligibility can only be revoked until it is reopened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,21 @@ impl NonrefSkip {
             *self = Self::Disabled;
         }
     }
+
+    pub(super) fn observe_packet(&mut self, codec: Id, initial: &[u8], packet: &Packet) {
+        if *self != Self::Allowed {
+            return;
+        }
+        if packet
+            .side_data()
+            .any(|side| side.kind() == SideDataType::NewExtraData && side.data() != initial)
+            || !packet
+                .data()
+                .is_some_and(|data| packet_matches_configuration(codec, initial, data).is_some())
+        {
+            *self = Self::Disabled;
+        }
+    }
 }
 
 pub(super) fn extradata(params: &Parameters) -> &[u8] {
@@ -40,6 +56,21 @@ pub(super) fn supports_nonref_skip(codec: Id, data: &[u8]) -> bool {
         Id::H264 => avcc(data).is_some(),
         Id::HEVC => hvcc(data).is_some(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn attach_new_extradata_for_test(packet: &mut Packet, data: &[u8]) {
+    use ffmpeg_the_third::{codec::packet::Mut, ffi};
+    // SAFETY: FFmpeg allocates and owns the side data on this test packet.
+    unsafe {
+        let dest = ffi::av_packet_new_side_data(
+            packet.as_mut_ptr(),
+            ffi::AVPacketSideDataType::AV_PKT_DATA_NEW_EXTRADATA,
+            data.len(),
+        );
+        assert!(!dest.is_null());
+        std::ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len());
     }
 }
 
@@ -101,10 +132,15 @@ fn avcc(data: &[u8]) -> Option<()> {
 
 fn hvcc(data: &[u8]) -> Option<()> {
     let header = data.get(..23)?;
-    if header[0] != 1 || header[6] & 0xc0 != 0x80 || (header[21] >> 3) & 7 != 1 {
+    if header[0] != 1
+        || header[6] & 0xc0 != 0x80
+        || (header[21] >> 3) & 7 != 1
+        || header[21] & 3 == 2
+    {
         return None;
     }
     let mut rest = &data[23..];
+    let mut has_sps = false;
     for _ in 0..header[22] {
         let kind = take_byte(&mut rest)?;
         if kind & 0x40 != 0 {
@@ -113,16 +149,92 @@ fn hvcc(data: &[u8]) -> Option<()> {
         let count = u16::from_be_bytes([take_byte(&mut rest)?, take_byte(&mut rest)?]);
         for _ in 0..count {
             let nal = take_nal(&mut rest)?;
-            if nal.len() < 2
-                || nal[0] & 0x80 != 0
-                || (nal[0] >> 1) & 63 != kind & 63
-                || nal[1] & 7 == 0
-            {
+            if hevc_nal_type(nal)? != kind & 63 {
                 return None;
+            }
+            has_sps |= kind & 63 == 33;
+        }
+    }
+    (rest.is_empty() && has_sps).then_some(())
+}
+
+fn hevc_nal_type(nal: &[u8]) -> Option<u8> {
+    let header = nal.get(..2)?;
+    // Only layer zero, with a valid temporal_id_plus1 and forbidden_zero_bit.
+    if header[0] & 0x81 != 0 || header[1] & 0xf8 != 0 || header[1] & 7 == 0 {
+        return None;
+    }
+    Some((header[0] >> 1) & 63)
+}
+
+/// The initial configuration has already passed admission. Inspect only NAL
+/// boundaries and compare parameter sets byte-for-byte, without allocating.
+fn packet_matches_configuration(codec: Id, initial: &[u8], mut data: &[u8]) -> Option<()> {
+    let width = match codec {
+        Id::H264 => (initial.get(4)? & 3) + 1,
+        Id::HEVC => (initial.get(21)? & 3) + 1,
+        _ => return None,
+    };
+    if data.is_empty() || width == 3 {
+        return None;
+    }
+    while !data.is_empty() {
+        let mut len = 0usize;
+        for _ in 0..width {
+            len = (len << 8) | usize::from(take_byte(&mut data)?);
+        }
+        if len == 0 {
+            return None;
+        }
+        let nal = data.get(..len)?;
+        data = data.get(len..)?;
+        let matches = match codec {
+            Id::H264 => {
+                if nal[0] & 0x80 != 0 {
+                    return None;
+                }
+                match nal[0] & 31 {
+                    7 | 15 => avcc_contains_sps(initial, nal)?,
+                    _ => true,
+                }
+            }
+            Id::HEVC => match hevc_nal_type(nal)? {
+                32 | 33 => hvcc_contains_parameter_set(initial, nal)?,
+                _ => true,
+            },
+            _ => return None,
+        };
+        if !matches {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn avcc_contains_sps(initial: &[u8], nal: &[u8]) -> Option<bool> {
+    // Only type 7 SPS can pass initial avcC admission. A subset SPS (15)
+    // therefore cannot match any parameter set admitted at open.
+    let mut rest = initial.get(6..)?;
+    for _ in 0..initial[5] & 31 {
+        if take_nal(&mut rest)? == nal {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn hvcc_contains_parameter_set(initial: &[u8], nal: &[u8]) -> Option<bool> {
+    let mut rest = initial.get(23..)?;
+    for _ in 0..initial[22] {
+        take_byte(&mut rest)?;
+        let count = u16::from_be_bytes([take_byte(&mut rest)?, take_byte(&mut rest)?]);
+        for _ in 0..count {
+            if take_nal(&mut rest)? == nal {
+                return Some(true);
             }
         }
     }
-    rest.is_empty().then_some(())
+    Some(false)
 }
 
 fn high_profile(profile: u8) -> bool {
@@ -438,5 +550,112 @@ mod tests {
             state.observe_timestamp(Some(3), Some(3));
             assert_eq!(state, NonrefSkip::Disabled);
         }
+    }
+
+    fn length_prefixed(nal: &[u8], width: usize) -> Vec<u8> {
+        let mut data = (nal.len() as u32).to_be_bytes()[4 - width..].to_vec();
+        data.extend(nal);
+        data
+    }
+
+    fn hvcc_config(nals: &[&[u8]]) -> Vec<u8> {
+        let mut data = vec![0; 23];
+        data[0] = 1;
+        data[6] = 0x80;
+        data[21] = (1 << 3) | 3;
+        data[22] = nals.len() as u8;
+        for nal in nals {
+            data.extend([(nal[0] >> 1) & 63, 0, 1]);
+            data.extend((nal.len() as u16).to_be_bytes());
+            data.extend(*nal);
+        }
+        data
+    }
+
+    #[test]
+    fn nonref_packet_parameter_sets_must_match_initial_configuration() {
+        let good = sps(true, true);
+        let changed = sps(true, false);
+        for width in [1, 2, 4] {
+            let mut initial = config(&[good.clone()]);
+            initial[4] = 0xfc | (width as u8 - 1);
+            assert!(supports_nonref_skip(Id::H264, &initial));
+            let same = Packet::copy(&length_prefixed(&good, width));
+            let mut state = NonrefSkip::Allowed;
+            state.observe_packet(Id::H264, &initial, &same);
+            assert_eq!(state, NonrefSkip::Allowed);
+            state.observe_packet(
+                Id::H264,
+                &initial,
+                &Packet::copy(&length_prefixed(&changed, width)),
+            );
+            assert_eq!(state, NonrefSkip::Disabled);
+            state.observe_packet(Id::H264, &initial, &same);
+            assert_eq!(state, NonrefSkip::Disabled);
+
+            let mut subset = good.clone();
+            subset[0] = 0x6f;
+            let mut state = NonrefSkip::Allowed;
+            state.observe_packet(
+                Id::H264,
+                &initial,
+                &Packet::copy(&length_prefixed(&subset, width)),
+            );
+            assert_eq!(state, NonrefSkip::Disabled);
+            let mut broken = length_prefixed(&good, width);
+            broken.pop();
+            let mut state = NonrefSkip::Allowed;
+            state.observe_packet(Id::H264, &initial, &Packet::copy(&broken));
+            assert_eq!(state, NonrefSkip::Disabled);
+        }
+
+        let vps = [0x40, 1, 0x80];
+        let sps = [0x42, 1, 0x80];
+        let initial = hvcc_config(&[&vps, &sps]);
+        for nal in [&vps, &sps] {
+            let mut state = NonrefSkip::Allowed;
+            state.observe_packet(Id::HEVC, &initial, &Packet::copy(&length_prefixed(nal, 4)));
+            assert_eq!(state, NonrefSkip::Allowed);
+            let mut changed = *nal;
+            changed[2] ^= 1;
+            state.observe_packet(
+                Id::HEVC,
+                &initial,
+                &Packet::copy(&length_prefixed(&changed, 4)),
+            );
+            assert_eq!(state, NonrefSkip::Disabled);
+        }
+    }
+
+    #[test]
+    fn nonref_packet_new_extradata_requires_byte_identity() {
+        let initial = config(&[sps(true, true)]);
+        let nal = length_prefixed(&[0x65, 0x80], 4);
+        let mut same = Packet::copy(&nal);
+        attach_new_extradata_for_test(&mut same, &initial);
+        let mut state = NonrefSkip::Allowed;
+        state.observe_packet(Id::H264, &initial, &same);
+        assert_eq!(state, NonrefSkip::Allowed);
+        let mut changed = Packet::copy(&nal);
+        attach_new_extradata_for_test(&mut changed, &config(&[sps(true, false)]));
+        state.observe_packet(Id::H264, &initial, &changed);
+        assert_eq!(state, NonrefSkip::Disabled);
+    }
+
+    #[test]
+    fn nonref_hvcc_requires_sps_layer_zero_and_supported_length_width() {
+        let vps = [0x40, 1, 0x80];
+        let sps = [0x42, 1, 0x80];
+        let valid = hvcc_config(&[&vps, &sps]);
+        assert!(supports_nonref_skip(Id::HEVC, &valid));
+        assert!(!supports_nonref_skip(Id::HEVC, &hvcc_config(&[&vps])));
+        let layered = [0x42, 9, 0x80];
+        assert!(!supports_nonref_skip(
+            Id::HEVC,
+            &hvcc_config(&[&vps, &layered])
+        ));
+        let mut invalid = valid;
+        invalid[21] = (invalid[21] & !3) | 2;
+        assert!(!supports_nonref_skip(Id::HEVC, &invalid));
     }
 }

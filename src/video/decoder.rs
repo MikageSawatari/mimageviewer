@@ -2251,6 +2251,8 @@ pub struct VideoDynamicState {
     nonref_skip_disabled_for_test: AtomicBool,
     #[cfg(test)]
     nonref_skip_requested_for_test: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    nonref_decoded_frames_for_test: std::sync::atomic::AtomicU64,
 }
 
 pub const PRESENT_PATH_PENDING: u8 = 0;
@@ -4998,6 +5000,10 @@ fn run_video_decode(
                     dynamic
                         .nonref_skip_requested_for_test
                         .store(0, Ordering::Release);
+                    #[cfg(test)]
+                    dynamic
+                        .nonref_decoded_frames_for_test
+                        .store(0, Ordering::Release);
                     first_packet_logged_for_serial = None;
                     preroll_drop_count = 0;
                     preroll_reached_logged_for_serial = None;
@@ -5100,6 +5106,13 @@ fn run_video_decode(
         let draining_eof = packet.is_none();
         let mut codec_eof_sent = false;
         if let Some(packet) = packet {
+            // Inspect every accepted configuration candidate, even during ordinary
+            // playback or when this particular packet cannot be skipped.
+            nonref_skip.observe_packet(
+                codec_id,
+                super::nonref_skip::extradata(&video_params),
+                &packet,
+            );
             let current_deinterlace = deinterlace_control.mode();
             let skip_nonref = skip_nonref_packet(
                 nonref_skip,
@@ -5107,7 +5120,7 @@ fn run_video_decode(
                     || current_deinterlace != deinterlace
                     || should_try_deinterlace(
                         current_deinterlace,
-                        false,
+                        dynamic.interlace_detected.load(Ordering::Acquire),
                         stream_interlaced,
                         deinterlace_failure_logged,
                     ),
@@ -5496,6 +5509,10 @@ fn run_video_decode(
                 }
                 // Observe only actual decoder output, including preroll and
                 // frames that will never be published. The latch lives until reopen.
+                #[cfg(test)]
+                dynamic
+                    .nonref_decoded_frames_for_test
+                    .fetch_add(1, Ordering::Release);
                 nonref_skip.observe_timestamp(
                     frame.pts(),
                     frame_best_effort_timestamp(unsafe { frame.as_ptr() }),

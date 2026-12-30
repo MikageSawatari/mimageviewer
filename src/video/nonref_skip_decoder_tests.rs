@@ -83,9 +83,9 @@ enum Seek {
 
 #[derive(Debug, PartialEq)]
 struct Sequence {
-    // Keep all timestamps, and compare the actual first displayed pixels.
+    // Keep all timestamps and the first six displayed pictures.
     pts: Vec<f64>,
-    first_pixels: Option<Vec<u8>>,
+    pixels: Vec<Vec<u8>>,
     unresolved: bool,
 }
 
@@ -188,6 +188,21 @@ impl Session {
     }
 
     fn decode(&self, fixture: &Fixture, seek: Seek, corrupt_pts: bool) -> (Sequence, u64) {
+        self.decode_with(fixture, seek, false, |index, packet| {
+            if corrupt_pts && index == 4 {
+                assert!((fixture.pts(packet.pts().unwrap()) - 0.12).abs() < 1e-6);
+                packet.set_pts(packet.dts());
+            }
+        })
+    }
+
+    fn decode_with(
+        &self,
+        fixture: &Fixture,
+        seek: Seek,
+        hold_override_until_following_frame: bool,
+        mut edit_packet: impl FnMut(usize, &mut ffmpeg_the_third::Packet),
+    ) -> (Sequence, u64) {
         let (trim_before_secs, frame_step) = match seek {
             Seek::Precise(target) => {
                 self.clock.request_seek(target);
@@ -206,8 +221,10 @@ impl Session {
         };
         let serial = self.clock.current_seek_serial();
         // Keep the real decoder output path unblocked without a wall-clock or GPU.
-        self.clock.clear_seek_target_override(serial);
-        self.clock.set_paused_position(100.0);
+        if !hold_override_until_following_frame {
+            self.clock.clear_seek_target_override(serial);
+            self.clock.set_paused_position(100.0);
+        }
         self.controls
             .send(VideoControlMsg::Flush {
                 serial,
@@ -217,10 +234,7 @@ impl Session {
             .unwrap();
         for (index, packet) in fixture.packets.iter().enumerate() {
             let mut packet = packet.clone();
-            if corrupt_pts && index == 4 {
-                assert!((fixture.pts(packet.pts().unwrap()) - 0.12).abs() < 1e-6);
-                packet.set_pts(packet.dts());
-            }
+            edit_packet(index, &mut packet);
             self.packets
                 .send(VideoPacketMsg::Packet { serial, packet })
                 .unwrap();
@@ -229,19 +243,33 @@ impl Session {
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut sequence = Sequence {
             pts: Vec::new(),
-            first_pixels: None,
+            pixels: Vec::new(),
             unresolved: false,
         };
         let mut append = |frame: VideoFrame| {
             assert_eq!(frame.seek_serial, serial);
             sequence.pts.push(frame.pts_secs);
-            if sequence.first_pixels.is_none() {
-                let VideoFrameData::Cpu(pixels) = frame.data else {
-                    panic!("expected CPU frame")
-                };
-                sequence.first_pixels = Some(pixels);
+            if sequence.pixels.len() < 6 {
+                sequence
+                    .pixels
+                    .push(frame.data.cpu_bgra().expect("expected CPU frame").to_vec());
             }
         };
+        if hold_override_until_following_frame {
+            // Keep the seek override until both the selected frame and its
+            // successor are actually delivered. A decoder that drops while
+            // seeking cannot make the second receive succeed.
+            for _ in 0..2 {
+                assert!(self.clock.is_seeking());
+                append(
+                    self.frames
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("missing frame before override clear"),
+                );
+            }
+            self.clock.clear_seek_target_override(serial);
+            self.clock.set_paused_position(100.0);
+        }
         while !self.clock.video_decoded_eos(serial) {
             assert!(Instant::now() < deadline, "EOF timeout: {seek:?}");
             match self.frames.recv_timeout(Duration::from_millis(20)) {
@@ -294,6 +322,7 @@ fn nonref_real_decoder_seek_and_forward_step_match_pixels_and_eof() {
         ];
         for direction in [0, 1] {
             let mut observed_skip = false;
+            let mut observed_fewer_decoded_frames = false;
             for target in targets {
                 let seek = if direction == 0 {
                     Seek::Precise(target)
@@ -302,13 +331,27 @@ fn nonref_real_decoder_seek_and_forward_step_match_pixels_and_eof() {
                 };
                 let (expected, count) = full.decode(&fixture, seek, false);
                 assert_eq!(count, 0);
+                let full_decoded = full
+                    .dynamic
+                    .nonref_decoded_frames_for_test
+                    .load(Ordering::Acquire);
                 let (actual, count) = fast.decode(&fixture, seek, false);
+                let fast_decoded = fast
+                    .dynamic
+                    .nonref_decoded_frames_for_test
+                    .load(Ordering::Acquire);
                 assert_eq!(actual, expected, "{name}: {seek:?}");
+                assert!(fast_decoded <= full_decoded, "{name}: {seek:?}");
                 observed_skip |= count > 0;
+                observed_fewer_decoded_frames |= fast_decoded < full_decoded;
             }
             assert!(
                 observed_skip,
                 "no eligible packets: {name}, direction {direction}"
+            );
+            assert!(
+                observed_fewer_decoded_frames,
+                "NONREF never reduced actual output: {name}, direction {direction}"
             );
         }
     }
@@ -356,4 +399,64 @@ fn nonref_real_decoder_timestamp_mismatch_revokes_skip_until_reopen() {
         assert_eq!(count, 0, "timestamp latch reset on seek: {seek:?}");
         assert_eq!(actual, full.decode(&fixture, seek, true).0);
     }
+}
+
+#[test]
+fn nonref_real_decoder_configuration_change_revokes_skip() {
+    use crate::video::nonref_skip::{attach_new_extradata_for_test, extradata};
+    let fixture = Fixture::open("h264_pyramid.mp4");
+    let fast = Session::new(&fixture, false, VideoDeinterlaceMode::Off);
+    let full = Session::new(&fixture, true, VideoDeinterlaceMode::Off);
+    // Add a duplicate SPS to make a different but valid configuration record.
+    // The decoder gets exactly the same SPS contents, so it can still produce
+    // the same pictures after accepting NEW_EXTRADATA.
+    let mut changed = extradata(&fixture.params).to_vec();
+    let sps_len = u16::from_be_bytes([changed[6], changed[7]]) as usize;
+    let end = 8 + sps_len;
+    let duplicate = changed[6..end].to_vec();
+    changed.splice(end..end, duplicate);
+    changed[5] += 1;
+    let edit = |index: usize, packet: &mut ffmpeg_the_third::Packet| {
+        if index == 10 {
+            attach_new_extradata_for_test(packet, &changed);
+        }
+    };
+    let seek = Seek::Precise(2.6);
+    let (expected, _) = full.decode_with(&fixture, seek, false, edit);
+    let (actual, count) = fast.decode_with(&fixture, seek, false, edit);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        count, 10,
+        "the changed packet and every later packet must use DEFAULT"
+    );
+    let (actual, count) = fast.decode(&fixture, seek, false);
+    assert_eq!(count, 0, "a seek must not restore admission");
+    assert_eq!(actual, full.decode(&fixture, seek, false).0);
+}
+
+#[test]
+fn nonref_real_decoder_detected_interlace_prevents_auto_skip() {
+    let fixture = Fixture::open("h264_pyramid.mp4");
+    let fast = Session::new(&fixture, false, VideoDeinterlaceMode::Auto);
+    let full = Session::new(&fixture, true, VideoDeinterlaceMode::Auto);
+    // Model an earlier decoded frame carrying the interlaced picture flag.
+    fast.dynamic
+        .interlace_detected
+        .store(true, Ordering::Release);
+    full.dynamic
+        .interlace_detected
+        .store(true, Ordering::Release);
+    let seek = Seek::Precise(2.4);
+    let (actual, count) = fast.decode(&fixture, seek, false);
+    assert_eq!(count, 0);
+    assert_eq!(actual, full.decode(&fixture, seek, false).0);
+}
+
+#[test]
+fn forward_step_delivers_following_frame_before_override_clear_1390() {
+    let fixture = Fixture::open("h264_pyramid.mp4");
+    let session = Session::new(&fixture, true, VideoDeinterlaceMode::Off);
+    let (sequence, _) = session.decode_with(&fixture, Seek::Step(2.4, 1), true, |_, _| {});
+    assert!((sequence.pts[0] - 2.44).abs() < 0.0005);
+    assert!((sequence.pts[1] - 2.48).abs() < 0.0005);
 }

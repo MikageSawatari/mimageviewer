@@ -2528,10 +2528,16 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   §1.1390 案 4 では、precise seek の preroll と前送りの base 以前だけ、packet PTS で
   同じ切り捨て条件を満たす非参照コマに FFmpeg の `AVDISCARD_NONREF` を指定する。
   対象は全 SPS が progressive かつ VUI bitstream restriction 付きの avcC H.264 と、
-  progressive・単一 temporal layer を明示する hvcC HEVC に限る。並べ替え深さが不明な H.264、
+  progressive・単一 temporal layer を明示し、SPS があり全 NAL が layer 0 の hvcC HEVC に限る。
+  NAL 長が 3 byte の設定は使わない。並べ替え深さが不明な H.264、
   上位階層が参照し得る HEVC、deinterlace、後ろ送り、判断できない時は全部復号する。
   decoder の寿命中に frame PTS が無いか best-effort timestamp と異なる出力を一度でも観測したら
   以後は全部復号する。SW decoder の開き直しでは新しい decoder と一緒に判定する。
+  許可中の全 packet を調べ、NEW_EXTRADATA が初期設定と異なる場合、H.264 の SPS / subset SPS、
+  HEVC の VPS / SPS が初期設定に含まれない場合、または NAL 長を読めない場合も、その packet から
+  decoder の開き直しまで全部復号する。parameter set はバイト列を照合し、毎 packet の再 parse や確保は行わない。
+  インターレース検出済みなら Auto デインターレースのため preroll も全部復号する。
+  途中の interlaced picture flag を初めて検出する前のシークは既定の割り切りとする。
   壊れた時刻のコマを初めて飛ばしたシークに限り、その近くで着地が 1 コマずれ得る（まれな失敗の既定の割り切り）。
   `nonref_skip_requested_packets` は seek 世代内の NONREF 指示で受理された packet 数を表し、
   着地時の計測に記録する。
@@ -3105,6 +3111,8 @@ native と egui は `paused_video_selection_idle` を共有し、停止中・see
 なら新しい絵の選択を休止する。egui でも受信と古い serial の処分は続ける。遅れて届く
 `SeekCompleted` や長い後ろ送りで、音声 readiness が揃うまで時計が元の基準位置にあっても、
 選んだ絵を維持する。
+`paused_seek_landing_can_clear` も共有し、停止中は音声付きの通常シーク・コマ単位のジャンプでも
+着地の PTS への時計更新と seek override の解除を映像側で行う。
 GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
 
 App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、
