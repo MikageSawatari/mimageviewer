@@ -408,6 +408,9 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_final_cover_spread_display_in_parked_contexts (& mut self , change : & super :: FinalCoverSharedInputChange < '_ > ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_singleton_spread_placement_in_parked_contexts (& mut self , first_changed : bool , last_changed : bool ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_page_alone_in_parked_contexts (& mut self , after_cover_changed : bool , last_changed : bool ,)",
+    // 1.1268: read-only. Reports why idle preparation must wait (slideshow, pending
+    // pages, playback source) for one context; it changes neither app nor bundle.
+    "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn idle_prepare_reasons (self , visible : bool , clocks : & mut Vec < crate :: idle_prepare :: owner :: PlaybackSource > , reasons : & mut std :: collections :: BTreeSet < crate :: idle_prepare :: decision :: AppReason > ,)",
     // 1.1396: retained page identities select shared book rows and the bundle's
     // typed unsaved book draft; the existing parked display invalidation remains scoped.
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_auto_view_trim_display_in_parked_contexts (& mut self)",
