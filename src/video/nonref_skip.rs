@@ -160,8 +160,8 @@ fn hvcc(data: &[u8]) -> Option<()> {
 
 fn hevc_nal_type(nal: &[u8]) -> Option<u8> {
     let header = nal.get(..2)?;
-    // Only layer zero, with a valid temporal_id_plus1 and forbidden_zero_bit.
-    if header[0] & 0x81 != 0 || header[1] & 0xf8 != 0 || header[1] & 7 == 0 {
+    // Only layer zero and the lowest temporal layer, whatever hvcC declares.
+    if header[0] & 0x81 != 0 || header[1] != 1 {
         return None;
     }
     Some((header[0] >> 1) & 63)
@@ -624,6 +624,13 @@ mod tests {
                 &Packet::copy(&length_prefixed(&changed, 4)),
             );
             assert_eq!(state, NonrefSkip::Disabled);
+        }
+        // A picture above the declared single temporal layer.
+        let mut state = NonrefSkip::Allowed;
+        for (temporal_id_plus1, expected) in [(1, NonrefSkip::Allowed), (2, NonrefSkip::Disabled)] {
+            let picture = length_prefixed(&[0x02, temporal_id_plus1, 0x80], 4);
+            state.observe_packet(Id::HEVC, &initial, &Packet::copy(&picture));
+            assert_eq!(state, expected);
         }
     }
 
