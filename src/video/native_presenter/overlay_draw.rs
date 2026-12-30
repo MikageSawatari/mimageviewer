@@ -8435,6 +8435,27 @@ fn speed_preset_selected(current: f64, preset: f64) -> bool {
     (current - preset).abs() < 1.0e-6
 }
 
+/// Center by the visible glyphs: the HUD font has more space below than above.
+/// `height_of` fixes the height, so changing digits do not move the text.
+fn paint_text_centered_by_glyphs(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    text: &str,
+    height_of: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let glyphs = painter
+        .layout_no_wrap(height_of.to_owned(), font.clone(), color)
+        .mesh_bounds;
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let pos = egui::pos2(
+        rect.center().x - galley.mesh_bounds.center().x,
+        rect.center().y - glyphs.center().y,
+    );
+    painter.galley(pos, galley, color);
+}
+
 fn draw_speed_fine_controls(
     ui: &mut egui::Ui,
     content_w: f32,
@@ -8474,9 +8495,10 @@ fn draw_speed_fine_controls(
         ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
         ui.painter()
             .rect_stroke(rect, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
+        paint_text_centered_by_glyphs(
+            ui.painter(),
+            rect,
+            symbol,
             symbol,
             crate::ui_fonts::hud_text_font(14.0),
             visuals.fg_stroke.color,
@@ -8505,10 +8527,11 @@ fn draw_speed_fine_controls(
         }
         None => shown_step.map(playback_speed_fine_value).unwrap_or(speed),
     };
-    ui.painter().text(
-        value_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        format!("x{shown:.2}"),
+    paint_text_centered_by_glyphs(
+        ui.painter(),
+        value_rect,
+        &format!("x{shown:.2}"),
+        "0",
         crate::ui_fonts::hud_text_font(SPEED_FINE_VALUE_FONT_SIZE),
         ui.visuals().strong_text_color(),
     );
