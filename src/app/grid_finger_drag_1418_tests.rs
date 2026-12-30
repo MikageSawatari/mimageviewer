@@ -1269,6 +1269,7 @@ fn touch_owner_1430_list_long_press_survives_mouse_notifications() {
 
 fn touch_owner_1430_manual_order_fixture() -> Fixture {
     let mut f = Fixture::new(GridViewMode::Thumbnail);
+    let folder = PathBuf::from("C:/finger-drag");
     // Fixture already draws direct children of this folder. Give it the owner that a
     // completed listing without a stored order gives, then switch to the manual order.
     f.app.settings.sort_order = crate::settings::SortOrder::FileName;
