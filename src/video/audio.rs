@@ -6003,6 +6003,10 @@ mod tests {
             render_loop(
                 3528,
                 std::time::Duration::from_millis(220),
+                crate::video::audio_device::exclusive::startup_deadline(
+                    std::time::Duration::from_millis(220),
+                    std::time::Duration::from_millis(80),
+                ),
                 || Ok((device.borrow().fifo.len() / 2) as u32),
                 &mut write,
                 || Ok(start),
@@ -6889,6 +6893,10 @@ mod tests {
                 render_loop(
                     1764,
                     std::time::Duration::from_millis(220),
+                    crate::video::audio_device::exclusive::startup_deadline(
+                        std::time::Duration::from_millis(220),
+                        std::time::Duration::from_millis(40),
+                    ),
                     || Ok::<_, &str>(queued.get()),
                     |frames| {
                         let secs = elapsed.get() as f64 / 1e9;
