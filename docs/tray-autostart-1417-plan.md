@@ -241,6 +241,10 @@ r1 (2026-12-30、GPT-6.3 Astra / high、read-only、`a64f54a9b` を対象): REVI
 
 b4 の実装前のコード確認では、初回通常サイズの命令適用前にも native 復帰が可能であること、前面待ちの間 VISIBLE を保留すると winit の別の flag 操作で窓が隠れ得ることが分かった。b5 の設計担当の決定により §5.1 の形に改めた。
 
+最後の再確認 (GPT-6.1 Sol / xhigh、read-only、`f4552d6b5`・`d1863f4b5`・`26e3a5faa` と `1f2b847a7` の手直しを対象): REVISE、P2 1 件。登録の条件・launcher と core の判断・§1.1439 との両立には指摘なし。
+
+- P2: native の最大化が成功してから `MaximizedOnShow` を置くまでの間に × の処理が `Saved` を置くと、受け取りが無くなり、次の復帰で初回の `Maximized(true)` をもう一度出す。設計担当がコードで確かめ、直さないと決めた。窓が見えてから slot を置くまでは数命令で、その間に × を押して処理が済むことは手の操作では起きない。起きた時の `Saved` は最大化なので、次の復帰でも窓は最大化で、出し直しは何も変えない。保存する値も最大化のまま。見える差は、その復帰の最初のフレームが終わる前に普通の大きさへ戻した時だけ。塞ぐには完了の印を slot と別に持つ状態が要り、釣り合わない。
+
 終了時の採用を変えない理由: `sync_after_restore_with_policy` には heartbeat・I/O 絞り・activity_gate・メディアの復帰がある。`service_app_logic` は close の受付後、book order・composition 保存・設定復元・browser 連携・画像フォルダ ZIP・破棄済み sidecar の待ちと本の出力を処理する。設定復元の close 継続には `settings_family_deferred_close_needs_hidden_wake` と `tray_resident_media_updates_needed` による hidden の wake がある。`on_exit` は設定復元・sidecar・収集移行・actor の終了を整え、`on_exit_inner` は browser 連携、保存 worker、動画 resume、`persist_window_state_and_flush` とリネーム journal の完了を待つ。採用を変えるとこれらの待ちの間の heartbeat・I/O・pause・再描画条件まで変わるため、初回最大化の発行だけを止める。
 
 ## 13. 段 A の実装記録 (2026-12-30)
