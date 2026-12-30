@@ -618,10 +618,9 @@ impl App {
             // 明示的な Light / Dark 選択はそのまま使う。初回セットアップダイアログでは
             // テーマ / AI 利用範囲 / ZIP/PDF の開き方をまとめて確認する。
 
+            self.default_startup_target_pending = self.startup_open_path.is_none();
             if self.startup_open_path.is_some() {
                 self.poll_deferred_startup_open_path(ctx);
-            } else {
-                self.open_default_startup_target();
             }
 
             // AI ランタイムを初期化
@@ -635,6 +634,7 @@ impl App {
         self.poll_activation_open_paths(ctx);
 
         self.poll_startup_open_path_resolve(ctx);
+        self.dispatch_pending_default_startup_target();
     }
 
     pub(super) fn service_initial_worker_results(

@@ -39,13 +39,13 @@ impl App {
         if self.common_modal_dialog_open() || self.document_open_modal_admission_blocked() {
             return Some(HelpAskBlock::Modal);
         }
-        if self.help_accepted_open_pending() {
+        if self.accepted_open_pending() {
             return Some(HelpAskBlock::Opening);
         }
         None
     }
 
-    fn help_accepted_open_pending(&self) -> bool {
+    pub(crate) fn accepted_open_pending(&self) -> bool {
         // MainListRequestKind::ALL owns the list inventory (including unresolved
         // external/browser opens and PDF prerequisites). Unlike ListOrder, help
         // also waits for a direct-navigation scan and viewer-open continuations.
@@ -305,13 +305,13 @@ mod tests {
         let mut app = super::super::setup_app_for_test();
         let ctx = egui::Context::default();
         app.pending_auto_fs_open = true;
-        assert!(app.help_accepted_open_pending());
+        assert!(app.accepted_open_pending());
         app.open_help_ask(&ctx);
         assert!(app.help_ask.is_none());
         assert!(app.pending_auto_fs_open);
         app.pending_auto_fs_open = false; // original owner completes normally
         app.pending_reload = true;
-        assert!(app.help_accepted_open_pending());
+        assert!(app.accepted_open_pending());
         app.open_help_ask(&ctx);
         assert!(app.help_ask.is_none());
         assert!(app.pending_reload);
@@ -326,7 +326,7 @@ mod tests {
             path.clone(),
             super::super::ViewerOpenRequest::preferences(),
         ));
-        assert!(app.help_accepted_open_pending());
+        assert!(app.accepted_open_pending());
         app.open_help_ask(&ctx);
         assert!(app.help_ask.is_none());
         assert_eq!(app.startup_open_path.as_ref().unwrap().path, path);

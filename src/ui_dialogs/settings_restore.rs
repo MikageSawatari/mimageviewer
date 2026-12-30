@@ -433,10 +433,8 @@ impl App {
     ) -> bool {
         use crate::app::root_lifecycle::RootCloseIntent;
         let application_quit = matches!(intent, RootCloseIntent::ApplicationQuit);
-        let plain_close_hides_to_tray = matches!(intent, RootCloseIntent::TrayHide)
-            || (!application_quit
-                && self.settings.minimize_to_tray_on_close
-                && self.tray_controller.is_some());
+        let plain_close_hides_to_tray = !application_quit
+            && self.root_close_can_hide_to_tray(matches!(intent, RootCloseIntent::TrayHide));
         let Some(requested) =
             settings_family_deferred_root_close(application_quit, plain_close_hides_to_tray)
         else {

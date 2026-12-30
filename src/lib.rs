@@ -1332,6 +1332,7 @@ fn maybe_handle_version_or_help() -> bool {
              -V, --version  Print version and exit\n  \
              -h, --help     Print this help and exit\n  \
              --gpu-backend auto|dx12|vulkan  Select the startup graphics API\n  \
+             --start-in-tray  Start hidden in the notification area when available\n  \
              --diag-startup-windows  Record startup HWND diagnostics (Windows)\n  \
              \n\
              PATH  Open the given image file or folder on startup.\n",
@@ -1555,6 +1556,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     #[cfg(windows)]
     let _startup_windows_diagnostics = startup_windows_diag::start();
     let browser_args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let start_in_tray = mimageviewer_browser_view_ipc::start_in_tray_requested(&browser_args);
     let browser_request = match mimageviewer_browser_view_ipc::parse_cli(&browser_args) {
         Ok(request) => request,
         Err(error) => {
@@ -1739,6 +1741,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             single_instance::SingleInstanceGuard::acquire,
         );
         if !guard.is_first_instance() {
+            if mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(
+                start_in_tray,
+                startup_open_path.is_some(),
+            ) {
+                eprintln!("[tray-start] already running; exiting without activation");
+                miv_startup::record_detail("process.disposition", "second-instance-tray-start");
+                entry_trace.finish(miv_startup::Outcome::Ok);
+                exit_gui_startup(0, session);
+            }
             if let Some(request) = &browser_request {
                 // The launcher may have observed no mutex before this core lost the race.
                 // Do not enter the ordinary open-path/event lane on any browser outcome.
@@ -2575,6 +2586,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 remote_service_control.clone(),
             );
             emit_startup("app_default", Some(t));
+            app.start_in_tray_requested = start_in_tray;
             if let Some(path) = startup_open_path.clone() {
                 app.set_startup_open_request(path);
             }
@@ -3147,6 +3159,33 @@ mod tests {
         assert!(direct.contains("PANIC witness"));
         assert!(direct.contains("UI THREAD HANG witness"));
         assert!(writer.shutdown());
+    }
+
+    #[test]
+    fn tray_start_1417_secondary_dispatch_policy() {
+        for (args, noop) in [
+            (vec!["core.exe", "--start-in-tray"], true),
+            (vec!["core.exe"], false),
+            (vec!["core.exe", "--start-in-tray", "book.zip"], false),
+            (
+                vec!["core.exe", "--start-in-tray", "--view", "book.zip"],
+                false,
+            ),
+            (vec!["core.exe", "--", "--start-in-tray"], false),
+            (vec!["core.exe", "--data-dir", "--start-in-tray"], false),
+        ] {
+            let args = os_args(&args);
+            let tray = mimageviewer_browser_view_ipc::start_in_tray_requested(&args[1..]);
+            let has_target = mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                .unwrap()
+                .is_some()
+                || parse_startup_open_path_arg_from(&args).is_some();
+            assert_eq!(
+                mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(tray, has_target),
+                noop,
+                "{args:?}"
+            );
+        }
     }
 
     fn os_args(args: &[&str]) -> Vec<OsString> {

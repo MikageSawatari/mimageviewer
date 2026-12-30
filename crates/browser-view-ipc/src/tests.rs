@@ -448,3 +448,36 @@ fn browser818_ipc_probe_then_core_mutex_race_routes_without_second_spawn() {
     );
     assert_eq!(sends, 2);
 }
+
+#[test]
+fn tray_start_1417_cli_flag_only_in_option_position() {
+    let args = |values: &[&str]| {
+        values
+            .iter()
+            .copied()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+    };
+    for values in [
+        vec!["--start-in-tray"],
+        vec!["--data-dir", "isolated", "--start-in-tray"],
+        vec!["--start-in-tray", "--view", "book.zip"],
+        vec!["--perf-log", "log.txt", "--start-in-tray"],
+        vec!["--perf-log", "--start-in-tray"],
+    ] {
+        assert!(start_in_tray_requested(&args(&values)), "{values:?}");
+    }
+    for values in [
+        vec![],
+        vec!["--", "--start-in-tray"],
+        vec!["--view", "--", "--start-in-tray"],
+        vec!["--view", "--start-in-tray"],
+        vec!["--data-dir", "--", "--start-in-tray"],
+        vec!["--browser-view", "0,0,100,100", "--", "--start-in-tray"],
+        vec!["--perf-log-path", "--start-in-tray"],
+        vec!["--data-dir", "--start-in-tray"],
+        vec!["--whatsnew-from", "--start-in-tray"],
+    ] {
+        assert!(!start_in_tray_requested(&args(&values)), "{values:?}");
+    }
+}

@@ -125,6 +125,9 @@ pub(crate) fn restore_window_placement_with_policy(
 /// UI スレッドが受け取るトレイイベント (状態同期用、重要な副作用は既にトレイスレッドで完了済)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
+    /// One notification of the terminal registration failure. Availability is
+    /// owned by the controller, independently of event delivery.
+    RegistrationFailed,
     /// 左クリック or メニュー「開く」。ShowWindow はトレイスレッドが既に実行済み。
     /// App は window_visible フラグ更新 + throttle 解除ログ + ツールチップ更新のみ。
     OpenRequested,
@@ -160,6 +163,7 @@ pub struct TrayController {
     event_rx: Receiver<TrayEvent>,
     cmd_tx: Sender<TrayCommand>,
     shutdown: Arc<AtomicBool>,
+    registration_failed: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// トレイ「終了」が押されたら true。`App::maybe_intercept_close` が読み、
     /// true なら close インターセプトをスキップして通常終了経路に抜ける。
@@ -203,6 +207,8 @@ impl TrayController {
         let (cmd_tx, cmd_rx) = bounded::<TrayCommand>(16);
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_th = Arc::clone(&shutdown);
+        let registration_failed = Arc::new(AtomicBool::new(false));
+        let registration_failed_th = Arc::clone(&registration_failed);
         let quit_flag = Arc::new(AtomicBool::new(false));
         let quit_flag_th = Arc::clone(&quit_flag);
         let pause_checked = Arc::new(AtomicBool::new(false));
@@ -212,10 +218,14 @@ impl TrayController {
         let resident_media_wake_pending = Arc::new(AtomicBool::new(false));
         let resident_media_wake_pending_th = Arc::clone(&resident_media_wake_pending);
 
+        let spawn_failure_repaint_ctx = egui_ctx.clone();
+        let failure_event_tx = event_tx.clone();
+        let spawn_failure_event_tx = event_tx.clone();
         let thread = std::thread::Builder::new()
             .name("mimv-tray".into())
             .spawn(move || {
-                run_tray_thread(
+                let failure_repaint_ctx = egui_ctx.clone();
+                if run_tray_thread(
                     icon_rgba,
                     icon_w,
                     icon_h,
@@ -232,15 +242,36 @@ impl TrayController {
                     resident_media_wake_enabled_th,
                     resident_media_wake_pending_th,
                     ref_board_service,
+                )
+                .is_err()
+                {
+                    // The receiver has already been dropped by the failed worker.
+                    publish_registration_failure(
+                        &registration_failed_th,
+                        &failure_event_tx,
+                        &failure_repaint_ctx,
+                    );
+                }
+            });
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                crate::logger::log(format!("tray: controller thread spawn failed: {error}"));
+                publish_registration_failure(
+                    &registration_failed,
+                    &spawn_failure_event_tx,
+                    &spawn_failure_repaint_ctx,
                 );
-            })
-            .ok()?;
+                None
+            }
+        };
 
         Some(Self {
             event_rx,
             cmd_tx,
             shutdown,
-            thread: Some(thread),
+            registration_failed,
+            thread,
             quit_flag,
             pause_checked,
             resident_media_wake_enabled,
@@ -261,6 +292,11 @@ impl TrayController {
         _: RefBoardService,
     ) -> Option<Self> {
         None
+    }
+
+    /// Registration may still be in progress; a failed worker is terminal.
+    pub fn is_available(&self) -> bool {
+        !self.registration_failed.load(Ordering::Acquire)
     }
 
     /// トレイメニュー pause の現在 checkmark を読む (Codex P3 の reconcile 用)。
@@ -337,6 +373,17 @@ impl TrayController {
     }
 }
 
+#[cfg(windows)]
+fn publish_registration_failure(
+    registration_failed: &AtomicBool,
+    event_tx: &Sender<TrayEvent>,
+    ctx: &eframe::egui::Context,
+) {
+    registration_failed.store(true, Ordering::Release);
+    let _ = event_tx.try_send(TrayEvent::RegistrationFailed);
+    ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+}
+
 fn resident_media_wake_transition(
     main_window_visible: bool,
     resident_media_wake_enabled: bool,
@@ -365,6 +412,7 @@ impl TrayController {
             event_rx,
             cmd_tx,
             shutdown: Arc::new(AtomicBool::new(false)),
+            registration_failed: Arc::new(AtomicBool::new(false)),
             thread: None,
             quit_flag: Arc::new(AtomicBool::new(false)),
             pause_checked: Arc::new(AtomicBool::new(false)),
@@ -377,6 +425,10 @@ impl TrayController {
     pub(crate) fn controller_for_test() -> Self {
         let (controller, _commands, _events) = Self::new_for_test();
         controller
+    }
+
+    pub(crate) fn fail_registration_for_test(&self) {
+        self.registration_failed.store(true, Ordering::Release);
     }
 
     pub(crate) fn quitting_controller_for_test() -> Self {
@@ -471,7 +523,7 @@ fn run_tray_thread(
     resident_media_wake_enabled: Arc<AtomicBool>,
     resident_media_wake_pending: Arc<AtomicBool>,
     ref_board_service: RefBoardService,
-) {
+) -> Result<(), ()> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -490,7 +542,7 @@ fn run_tray_thread(
         Ok(i) => i,
         Err(e) => {
             crate::logger::log(format!("tray: icon load failed: {e}"));
-            return;
+            return Err(());
         }
     };
 
@@ -688,7 +740,7 @@ fn run_tray_thread(
             // 明示的にクリアしてから return する (無効な HWND への send を避ける)。
             MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
             TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
-            return;
+            return Err(());
         }
     };
 
@@ -743,7 +795,7 @@ fn run_tray_thread(
                     TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
                     drop(tray);
                     crate::logger::log("tray: controller thread exiting");
-                    return;
+                    return Ok(());
                 }
             }
         }
@@ -793,11 +845,41 @@ fn run_tray_thread(
     TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
     drop(tray);
     crate::logger::log("tray: controller thread exiting (shutdown flag)");
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_start_1417_failed_controller_commands_are_disconnected() {
+        let controller = TrayController::controller_for_test();
+        controller.fail_registration_for_test();
+        assert!(!controller.is_available());
+        // controller_for_test has dropped the receiver. More than the bounded
+        // channel capacity must return immediately, including Drop's Shutdown.
+        for _ in 0..32 {
+            controller.set_paused_check(true);
+            controller.set_tooltip("test".into());
+        }
+        drop(controller);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_start_1417_registration_failure_publishes_terminal_and_notice() {
+        let (controller, commands, events) = TrayController::new_for_test();
+        drop(commands);
+        publish_registration_failure(
+            &controller.registration_failed,
+            &events,
+            &eframe::egui::Context::default(),
+        );
+        assert!(!controller.is_available());
+        assert_eq!(controller.try_recv(), Some(TrayEvent::RegistrationFailed));
+        assert!(controller.try_recv().is_none());
+    }
 
     #[cfg(windows)]
     #[test]

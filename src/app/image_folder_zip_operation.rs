@@ -312,10 +312,8 @@ impl App {
         };
         op.exit = Exit::Root;
         #[cfg(windows)]
-        if matches!(intent, RootCloseIntent::TrayHide)
-            || (matches!(intent, RootCloseIntent::WindowClose)
-                && self.settings.minimize_to_tray_on_close
-                && self.tray_controller.is_some())
+        if !matches!(intent, RootCloseIntent::ApplicationQuit)
+            && self.root_close_can_hide_to_tray(matches!(intent, RootCloseIntent::TrayHide))
         {
             op.exit = Exit::TrayHide;
         }

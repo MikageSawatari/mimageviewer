@@ -237,6 +237,26 @@ impl App {
         self.intercept_root_close_request(ctx, explicit_quit, false, modal_owner)
     }
 
+    /// Whether ordinary close and initial tray residency have a restore route.
+    pub(crate) fn tray_residency_available(&self) -> bool {
+        self.settings.minimize_to_tray_on_close
+            && self
+                .tray_controller
+                .as_ref()
+                .is_some_and(|controller| controller.is_available())
+    }
+
+    /// An already accepted tray close keeps its intent across a settings-family
+    /// operation, but a failed registration cannot supply a restore route.
+    pub(crate) fn root_close_can_hide_to_tray(&self, retained_tray_hide: bool) -> bool {
+        self.tray_residency_available()
+            || (retained_tray_hide
+                && self
+                    .tray_controller
+                    .as_ref()
+                    .is_none_or(|controller| controller.is_available()))
+    }
+
     /// Apply the tray policy to an already accepted root lifecycle request.
     /// Modal ownership was sampled before this pass can harvest its terminal.
     pub(crate) fn intercept_root_close_request(
@@ -249,9 +269,7 @@ impl App {
         if explicit_quit {
             return false;
         }
-        if !retained_tray_hide
-            && (!self.settings.minimize_to_tray_on_close || self.tray_controller.is_none())
-        {
+        if !self.root_close_can_hide_to_tray(retained_tray_hide) {
             return false;
         }
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::CancelClose);
@@ -300,12 +318,24 @@ impl App {
             self.ref_board_service.cancel_open_main_request();
             return;
         }
-        self.finish_ring_picker_before_persistence();
-        self.deactivate_all_page_turn_presentations("hidden_to_tray");
-        // Preserve the media session and transport. Native presenters enter their existing
-        // consume-and-hold state; egui hosts remain registered but become explicitly hidden.
-        let routed_presenters = self.prepare_media_session_for_tray_residency();
-        let retained_viewports = self.sync_retained_viewport_visibility_for_tray(ctx, false);
+        self.enter_tray_residency(ctx, true);
+    }
+
+    /// Enter the existing hidden state. On initial startup ROOT is already hidden;
+    /// only an explicit close has a presented window and state to persist.
+    pub(crate) fn enter_tray_residency(&mut self, ctx: &egui::Context, hide_window: bool) {
+        let (routed_presenters, retained_viewports) = if hide_window {
+            self.finish_ring_picker_before_persistence();
+            self.deactivate_all_page_turn_presentations("hidden_to_tray");
+            // Preserve the media session and transport. Native presenters enter their existing
+            // consume-and-hold state; egui hosts remain registered but become explicitly hidden.
+            (
+                self.prepare_media_session_for_tray_residency(),
+                self.sync_retained_viewport_visibility_for_tray(ctx, false),
+            )
+        } else {
+            (0, 0)
+        };
         self.window_visible = false;
         self.sync_idle_prepare_reasons();
         #[cfg(windows)]
@@ -324,37 +354,39 @@ impl App {
             .to_string(),
         );
 
-        // 先に WINDOWPLACEMENT を共有スロットに保存してから hide する。
-        // トレイスレッドの復帰処理が ShowWindow より**前**にこれを読み取って
-        // SetWindowPlacement することで、表示直後のジャンプや黒フラッシュを抑える。
-        #[cfg(windows)]
-        if let Some(hwnd_raw) = self.main_hwnd {
-            if let Some(slot) = &self.placement_slot {
-                let captured = crate::tray::capture_window_placement(hwnd_raw);
-                *slot.lock().unwrap() = captured;
-            }
-            use windows::Win32::Foundation::HWND;
-            use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-            unsafe {
-                let _ = crate::presentation_observer::show_window(
-                    HWND(hwnd_raw as *mut _),
-                    SW_HIDE,
-                    crate::presentation_observer::WindowRole::Main,
-                    "tray_integration::hide_to_tray",
-                );
-                if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(
-                    hwnd_raw as *mut _,
-                ))
-                .as_bool()
-                {
-                    crate::logger::log("tray: SW_HIDE failed; main window remains visible");
+        if hide_window {
+            // 先に WINDOWPLACEMENT を共有スロットに保存してから hide する。
+            // トレイスレッドの復帰処理が ShowWindow より**前**にこれを読み取って
+            // SetWindowPlacement することで、表示直後のジャンプや黒フラッシュを抑える。
+            #[cfg(windows)]
+            if let Some(hwnd_raw) = self.main_hwnd {
+                if let Some(slot) = &self.placement_slot {
+                    let captured = crate::tray::capture_window_placement(hwnd_raw);
+                    *slot.lock().unwrap() = captured;
+                }
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+                unsafe {
+                    let _ = crate::presentation_observer::show_window(
+                        HWND(hwnd_raw as *mut _),
+                        SW_HIDE,
+                        crate::presentation_observer::WindowRole::Main,
+                        "tray_integration::hide_to_tray",
+                    );
+                    if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(
+                        hwnd_raw as *mut _,
+                    ))
+                    .as_bool()
+                    {
+                        crate::logger::log("tray: SW_HIDE failed; main window remains visible");
+                    }
                 }
             }
-        }
 
-        // This explicit hide supersedes a request published during the frame,
-        // including one published while the native hide was in progress.
-        self.ref_board_service.cancel_open_main_request();
+            // This explicit hide supersedes a request published during the frame,
+            // including one published while the native hide was in progress.
+            self.ref_board_service.cancel_open_main_request();
+        }
 
         // I/O throttle: 他アプリへの帯域影響を抑える
         if let Some(mgr) = self.indexer_init.as_ref() {
@@ -366,26 +398,29 @@ impl App {
             self.activity_gate.set_paused(true);
         }
 
-        // GPU リソース解放 (best-effort)
-        self.release_gpu_resources();
-        if self.viewer_session_is_detached_or_switching() {
-            ctx.request_repaint();
+        if hide_window {
+            // GPU リソース解放 (best-effort)
+            self.release_gpu_resources();
+            if self.viewer_session_is_detached_or_switching() {
+                ctx.request_repaint();
+            }
+            // settings / sidecar は従来どおり hide 時にも保存する。トレイ「終了」は DWM cloak 後に
+            // 通常 close を通るため、リネーム journal writer の終了 flush は on_exit が担当する。
+            //
+            // ここでは **writer を待たない**。プロセスも writer スレッドも動き続けるので、積んだ
+            // 書き込みは失われないし、読み手はディスクより先に writer の pending を見る。待つと、
+            // 退避のたびに UI スレッドが全サイドカーの直列化・圧縮・ファイル書き込みを終えるまで
+            // 止まる (補正マスクを含むフォルダでは秒単位)。
+            self.persist_window_state_and_flush(crate::app::PersistScope::ProcessKeepsRunning);
         }
-        // settings / sidecar は従来どおり hide 時にも保存する。トレイ「終了」は DWM cloak 後に
-        // 通常 close を通るため、リネーム journal writer の終了 flush は on_exit が担当する。
-        //
-        // ここでは **writer を待たない**。プロセスも writer スレッドも動き続けるので、積んだ
-        // 書き込みは失われないし、読み手はディスクより先に writer の pending を見る。待つと、
-        // 退避のたびに UI スレッドが全サイドカーの直列化・圧縮・ファイル書き込みを終えるまで
-        // 止まる (補正マスクを含むフォルダでは秒単位)。
-        self.persist_window_state_and_flush(crate::app::PersistScope::ProcessKeepsRunning);
-
         // トレイの表示を更新
         self.update_tray_tooltip();
-        crate::logger::log(format!(
-            "tray: window hidden to tray (Win32 SW_HIDE, placement saved); \
-             retained_viewports={retained_viewports} routed_presenters={routed_presenters}"
-        ));
+        if hide_window {
+            crate::logger::log(format!(
+                "tray: window hidden to tray (Win32 SW_HIDE, placement saved); \
+                 retained_viewports={retained_viewports} routed_presenters={routed_presenters}"
+            ));
+        }
     }
 
     /// タスクトレイから復帰した後の **App 側事後処理**。
@@ -683,6 +718,9 @@ impl App {
         };
         for ev in events {
             match ev {
+                TrayEvent::RegistrationFailed => {
+                    self.show_feedback_warning("タスクトレイに登録できませんでした".to_owned());
+                }
                 TrayEvent::OpenRequested => {
                     self.sync_after_restore(ctx);
                 }
@@ -698,6 +736,24 @@ impl App {
                     // hidden 状態でも DWM cloak + SW_SHOWNOACTIVATE で通常 close を通す。
                 }
             }
+        }
+        if self
+            .tray_controller
+            .as_ref()
+            .is_some_and(|controller| !controller.is_available())
+        {
+            if !self.window_visible && !self.sidecar_restore_root_lifecycle_close_requested() {
+                if let (Some(hwnd), Some(slot)) = (self.main_hwnd, self.placement_slot.as_ref()) {
+                    crate::window_activation::activate_main_window(
+                        hwnd,
+                        slot,
+                        ctx,
+                        "tray registration failed",
+                    );
+                }
+                self.sync_after_restore(ctx);
+            }
+            return;
         }
         // イベント drop を考慮し、必ず atomic から最新状態を reconcile する (Codex P3)。
         self.reconcile_pause_state();

@@ -26264,6 +26264,7 @@ mod section1463_close_route_tests {
             for main_return in [MainReturn::Minimize, MainReturn::Tray] {
                 let mut app = fixture_for(DetachedWindowPurpose::BrowserView, main_return);
                 app.settings.minimize_to_tray_on_close = true;
+                app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
                 let ctx = egui::Context::default();
                 let owner = expected_owner(&app);
                 assert!(!app.fs_music_view_active(0));

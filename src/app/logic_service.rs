@@ -3,6 +3,8 @@ use super::App;
 
 impl App {
     pub(super) fn service_app_logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let default_waited_for_open =
+            self.default_startup_target_pending && self.accepted_open_pending();
         // Capture modal ownership before any receipt/terminal changes it.
         let lifecycle = self.accept_root_lifecycle_before_frame(ctx);
         self.diagnostics_export.poll();
@@ -44,5 +46,10 @@ impl App {
         self.service_folder_watch(ctx);
         self.service_periodic_folder_work(ctx);
         self.drain_gamepad_physical_input(ctx, std::time::Instant::now());
+        // A service-only pass can consume the last open receipt without entering UI.
+        // Wake the ROOT dispatch checkpoint once when that wait becomes eligible.
+        if default_waited_for_open && self.default_startup_target_ready() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
     }
 }

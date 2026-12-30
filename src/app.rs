@@ -20299,6 +20299,10 @@ pub struct App {
 
     // ── 起動時の前回フォルダ復元フラグ ──────────────────────────
     pub(crate) initialized: bool,
+    /// Consumed by the first visibility decision.
+    pub(crate) start_in_tray_requested: bool,
+    /// The one default startup dispatch still owed after initialization or Remote return.
+    pub(crate) default_startup_target_pending: bool,
     /// ショートカット D&D / SendTo / CLI で指定された起動時の開く対象。
     /// `Settings` には保存せず、初回 update で通常の起動復元より優先して消費する。
     pub(crate) startup_open_path: Option<ExplicitOpenPath>,
@@ -23793,6 +23797,8 @@ impl App {
             analysis_hist_cache: None,
             analysis_sv_cache: None,
             initialized: false,
+            start_in_tray_requested: false,
+            default_startup_target_pending: false,
             startup_open_path: None,
             startup_open_path_resolve_pending: None,
             ask_ai_registration: Box::new(Default::default()),
@@ -38268,8 +38274,25 @@ impl App {
         }
     }
 
-    fn reconcile_startup_visibility(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        if !frame.native_window_visible_commit_completed() {
+    fn reconcile_startup_visibility(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !frame.initial_native_visibility_settled() {
+            if std::mem::take(&mut self.start_in_tray_requested) {
+                let reason = if self.startup_open_path.is_some() {
+                    Some("explicit_open")
+                } else if !self.tray_residency_available() {
+                    Some("tray_unavailable")
+                } else {
+                    self.modal_dialog_block_reason()
+                };
+                if let Some(reason) = reason {
+                    crate::logger::log(format!("[tray-start] shown reason={reason}"));
+                } else {
+                    frame.settle_initial_native_visibility_hidden();
+                    self.enter_tray_residency(ctx, false);
+                    self.suspend_initial_dispatch_watch();
+                    crate::logger::log("[tray-start] hidden");
+                }
+            }
             return;
         }
         if self.settings.minimize_to_tray_on_close || self.tray_controller.is_some() {
@@ -71395,7 +71418,7 @@ impl App {
         frame: &eframe::Frame,
     ) {
         if !self.startup_window_geometry.awaiting_visible_maximize()
-            || !frame.native_window_visible_commit_completed()
+            || !frame.initial_native_visibility_settled()
         {
             return;
         }
@@ -71422,7 +71445,7 @@ impl App {
         // rect before marking MAX queued, including overlay-only startup frames.
         self.track_window_rect(ctx);
         if self.startup_window_geometry.take_post_visible_maximize(
-            frame.native_window_visible_commit_completed(),
+            frame.initial_native_visibility_settled(),
             visible,
             minimized,
             ctx.cumulative_frame_nr(),
@@ -96165,9 +96188,11 @@ impl App {
         // ただではないし (backlog §1.0b)、次回起動が要るのは終了時点の 1 つだけ。
         // **対で書き、対で捨てる。** 片方だけ残ると、名前は前回のもので位置は前々回、
         // という組み合わせが生まれる。
-        let cursor = self.cursor_to_persist();
-        self.settings.last_cursor_name = cursor.as_ref().map(|(name, _)| name.clone());
-        self.settings.last_cursor_rows_above = cursor.map(|(_, rows)| rows);
+        if !self.main_list_not_adopted() {
+            let cursor = self.cursor_to_persist();
+            self.settings.last_cursor_name = cursor.as_ref().map(|(name, _)| name.clone());
+            self.settings.last_cursor_rows_above = cursor.map(|(_, rows)| rows);
+        }
         // スマートフォルダ管理画面は TextEdit 中の値をローカル draft に保持する。
         // 終了 / トレイ退避はダイアログ描画より先にこの経路へ来るため、Settings.save
         // より前に正規化・検証・反映だけを行う（再走査 worker は開始しない）。
@@ -115424,6 +115449,11 @@ impl eframe::App for App {
         self.post_render_favorite_writes(ctx);
         self.render_update_external_tool_checkpoint(ctx);
         self.poll_search_input_quiet_after_actions(ctx);
+        // Late worker/dialog terminals can release the pending default after the
+        // initial-open checkpoint. One more ROOT pass consumes that request.
+        if !self.indexer_init.overlay_active() && self.default_startup_target_ready() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         self.maximize_startup_window_after_visible_commit(ctx, frame);
         if !self.indexer_init.overlay_active() && self.fullscreen_idx.is_some() {
             if let Some(watch) = miv_startup::watch_handle(miv_startup::WatchSlot::NormalPresent) {

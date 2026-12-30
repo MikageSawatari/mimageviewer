@@ -570,3 +570,415 @@ fn startup_default_and_explicit_global_search_entry_retire_pending_main_open() {
         assert_eq!(app.items_generation, generation);
     }
 }
+
+#[test]
+fn tray_start_1417_initial_visibility_conditions_and_one_decision() {
+    for missing in [
+        "none",
+        "flag",
+        "explicit",
+        "setting",
+        "controller",
+        "modal",
+        "failed",
+    ] {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.start_in_tray_requested = missing != "flag";
+        app.settings.minimize_to_tray_on_close = missing != "setting";
+        if missing != "controller" {
+            app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+        }
+        if missing == "failed" {
+            app.tray_controller
+                .as_ref()
+                .unwrap()
+                .fail_registration_for_test();
+        }
+        if missing == "explicit" {
+            let target = folder(&app, "explicit");
+            app.set_startup_open_path(target);
+        }
+        app.settings.first_setup_completed = missing != "modal";
+        assert_eq!(
+            app.modal_dialog_block_reason().is_some(),
+            missing == "modal",
+            "{missing}"
+        );
+        app.reconcile_startup_visibility(&ctx, &mut frame);
+        assert_eq!(app.window_visible, missing != "none", "{missing}");
+        assert_eq!(
+            frame.initial_native_visibility_settled(),
+            missing == "none",
+            "{missing}"
+        );
+        assert!(!app.start_in_tray_requested);
+
+        // Removing the original refusal before post_rendering cannot reconsider the decision.
+        app.settings.first_setup_completed = true;
+        app.settings.minimize_to_tray_on_close = true;
+        app.startup_open_path = None;
+        app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+        app.reconcile_startup_visibility(&ctx, &mut frame);
+        assert_eq!(app.window_visible, missing != "none", "{missing}");
+    }
+}
+
+#[test]
+fn tray_start_1417_hidden_default_dispatches_once_on_restore() {
+    let mut app = fixture();
+    let target = folder(&app, "hidden-default");
+    specific(&mut app, &target);
+    app.initialized = false;
+    app.window_visible = false;
+    let ctx = egui::Context::default();
+    app.render_initial_open(&ctx);
+    assert!(app.initialized);
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    app.render_initial_open(&ctx);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    app.sync_after_restore(&ctx);
+    app.render_initial_open(&ctx);
+    assert!(!app.default_startup_target_pending);
+    let (tx, result) = hold_result(&mut app);
+    app.render_initial_open(&ctx);
+    tx.send(result).unwrap();
+    settle(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
+    app.render_initial_open(&ctx);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+}
+
+#[test]
+fn tray_start_1417_normal_start_dispatches_in_initial_frame() {
+    let mut app = fixture();
+    let target = folder(&app, "normal-default");
+    specific(&mut app, &target);
+    app.initialized = false;
+    assert!(!app.accepted_open_pending());
+    app.render_initial_open(&egui::Context::default());
+    assert!(app.initialized);
+    assert!(!app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_some());
+    settle(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
+}
+
+#[test]
+fn tray_start_1417_adopted_list_consumes_pending_default() {
+    let mut app = fixture();
+    let target = folder(&app, "adopted");
+    app.load_folder_and_finish_for_test(target.clone());
+    settle(&mut app);
+    app.default_startup_target_pending = true;
+    app.dispatch_pending_default_startup_target();
+    assert!(!app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
+}
+
+#[test]
+fn tray_start_1417_waits_for_quit_remote_and_accepted_open() {
+    let mut app = fixture();
+    let target = folder(&app, "default-after-wait");
+    specific(&mut app, &target);
+    let ctx = egui::Context::default();
+    app.default_startup_target_pending = true;
+    app.shutdown_requested.store(true, Ordering::SeqCst);
+    app.dispatch_pending_default_startup_target();
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    app.shutdown_requested.store(false, Ordering::SeqCst);
+
+    let handle = acquire_remote(&mut app);
+    app.dispatch_pending_default_startup_target();
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+
+    // Return while hidden keeps the same pending request.
+    app.window_visible = false;
+    release_remote(&mut app, &handle);
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    app.window_visible = true;
+
+    let request = folder(&app, "refused-explicit");
+    assert_eq!(
+        app.start_startup_open_request_with_navigation(
+            ExplicitOpenPath::new(request, ViewerOpenRequest::preferences()),
+            StartupOpenPathSource::Activation,
+            &ctx,
+            None,
+        ),
+        StartupOpenAdmission::Admitted
+    );
+    let (tx, mut result) = hold_result(&mut app);
+    app.render_initial_open(&ctx);
+    assert!(app.default_startup_target_pending);
+    result.resolved = None;
+    result.folder_scan = None;
+    result.scan_policy = None;
+    tx.send(result).unwrap();
+    app.render_initial_open(&ctx);
+    assert!(!app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_some());
+    settle(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
+}
+
+#[test]
+fn tray_start_1417_explicit_initial_fallback_is_owned_by_existing_resolver() {
+    let mut app = fixture();
+    let default = folder(&app, "explicit-fallback");
+    specific(&mut app, &default);
+    let request = folder(&app, "explicit-request");
+    let ctx = egui::Context::default();
+    assert_eq!(
+        app.start_startup_open_request_with_navigation(
+            ExplicitOpenPath::new(request, ViewerOpenRequest::preferences()),
+            StartupOpenPathSource::InitialStartup,
+            &ctx,
+            None,
+        ),
+        StartupOpenAdmission::Admitted
+    );
+    assert!(!app.default_startup_target_pending);
+    let (tx, mut result) = hold_result(&mut app);
+    result.resolved = None;
+    result.folder_scan = None;
+    result.scan_policy = None;
+    tx.send(result).unwrap();
+    app.render_initial_open(&ctx);
+    assert!(!app.default_startup_target_pending);
+    let (tx, result) = hold_result(&mut app);
+    assert_scanned(&result, &default);
+    tx.send(result).unwrap();
+    settle(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&default));
+    app.render_initial_open(&ctx);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+}
+
+#[test]
+fn tray_start_1417_cursor_survives_before_list_adoption() {
+    let mut app = fixture();
+    let target = folder(&app, "cursor-target");
+    std::fs::create_dir(target.join("selected")).unwrap();
+    specific(&mut app, &target);
+    app.settings.last_folder = Some(target.clone());
+    app.settings.last_cursor_name = Some("previous".to_owned());
+    app.settings.last_cursor_rows_above = Some(3);
+    app.initialized = false;
+    app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
+    assert_eq!(app.settings.last_cursor_name.as_deref(), Some("previous"));
+    assert_eq!(app.settings.last_cursor_rows_above, Some(3));
+    let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(saved.last_cursor_name.as_deref(), Some("previous"));
+    assert_eq!(saved.last_cursor_rows_above, Some(3));
+
+    let ctx = egui::Context::default();
+    app.window_visible = false;
+    app.render_initial_open(&ctx);
+    assert!(app.default_startup_target_pending);
+    app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
+    assert_eq!(app.settings.last_cursor_name.as_deref(), Some("previous"));
+    assert_eq!(app.settings.last_cursor_rows_above, Some(3));
+    let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(saved.last_cursor_name.as_deref(), Some("previous"));
+    assert_eq!(saved.last_cursor_rows_above, Some(3));
+
+    app.window_visible = true;
+    app.render_initial_open(&ctx);
+    let (tx, result) = hold_result(&mut app);
+    app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
+    assert_eq!(app.settings.last_cursor_name.as_deref(), Some("previous"));
+    assert_eq!(app.settings.last_cursor_rows_above, Some(3));
+    let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(saved.last_cursor_name.as_deref(), Some("previous"));
+    assert_eq!(saved.last_cursor_rows_above, Some(3));
+
+    tx.send(result).unwrap();
+    settle(&mut app);
+    assert!(!app.main_list_not_adopted());
+    let selected = app
+        .items
+        .iter()
+        .position(|item| item.name() == "selected")
+        .unwrap();
+    app.selected = Some(selected);
+    let expected = app.cursor_to_persist().expect("adopted physical cursor");
+    app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
+    assert_eq!(
+        app.settings.last_cursor_name.as_deref(),
+        Some(expected.0.as_str())
+    );
+    assert_eq!(app.settings.last_cursor_rows_above, Some(expected.1));
+    app.selected = None;
+    app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
+    assert!(app.settings.last_cursor_name.is_none());
+    assert!(app.settings.last_cursor_rows_above.is_none());
+    let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert!(saved.last_cursor_name.is_none());
+    assert!(saved.last_cursor_rows_above.is_none());
+}
+
+#[test]
+fn tray_start_1417_residency_matches_hide_to_tray() {
+    for paused in [false, true] {
+        let mut app = fixture();
+        let root = folder(&app, "idle-root");
+        let index_data = app.tmp.path().join("tray-index");
+        app.indexer_init = IndexerInit::Ready(
+            crate::indexer_manager::IndexerManager::new_at(
+                &index_data,
+                &[],
+                crate::settings::IndexerSpeedProfile::default(),
+                Arc::clone(&app.activity_gate),
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        let settings = (*app.settings).clone();
+        app.idle_prepare.seed_settings_for_test(&settings, root);
+        app.settings.minimize_to_tray_on_close = true;
+        app.settings.pause_indexer_while_minimized = paused;
+        app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+        app.start_in_tray_requested = true;
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.reconcile_startup_visibility(&ctx, &mut frame);
+        assert!(!app.window_visible);
+        assert_eq!(app.activity_gate.is_paused(), paused);
+        let policy = app.idle_prepare.owner.policy();
+        assert!(policy.in_tray);
+        assert!(app.indexer_init.as_ref().unwrap().io_sem().is_throttled());
+
+        app.sync_after_restore(&ctx);
+        app.hide_to_tray(&ctx);
+        assert!(!app.window_visible);
+        assert_eq!(app.activity_gate.is_paused(), paused);
+        assert_eq!(app.idle_prepare.owner.policy(), policy);
+        assert!(app.indexer_init.as_ref().unwrap().io_sem().is_throttled());
+        app.sync_after_restore(&ctx);
+    }
+}
+
+#[test]
+fn tray_start_1417_registration_failure_restores_and_next_close_exits() {
+    for moment in ["before", "hidden", "shown"] {
+        let mut app = fixture();
+        app.settings.minimize_to_tray_on_close = true;
+        app.start_in_tray_requested = moment != "shown";
+        app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        if moment == "before" {
+            app.tray_controller
+                .as_ref()
+                .unwrap()
+                .fail_registration_for_test();
+        }
+        app.reconcile_startup_visibility(&ctx, &mut frame);
+        assert_eq!(app.window_visible, moment != "hidden");
+        if moment != "before" {
+            app.tray_controller
+                .as_ref()
+                .unwrap()
+                .fail_registration_for_test();
+        }
+        app.poll_tray_events(&ctx);
+        assert!(app.window_visible);
+        assert!(!app.activity_gate.is_paused());
+        assert!(!app.tray_residency_available());
+        app.sync_tray_with_settings(&ctx);
+        assert!(!app.tray_controller.as_ref().unwrap().is_available());
+
+        let mut backend = eframe::HeadlessEpiIntegration::new(ctx);
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let _ = backend.update_logic_only(&mut app.app, input);
+        assert!(backend.should_close(), "{moment}");
+        assert!(app.window_visible);
+    }
+}
+
+#[test]
+fn tray_start_1417_registration_failure_during_quit_keeps_hidden() {
+    let mut app = fixture();
+    app.settings.minimize_to_tray_on_close = true;
+    app.window_visible = false;
+    app.tray_controller = Some(crate::tray::TrayController::quitting_controller_for_test());
+    app.tray_controller
+        .as_ref()
+        .unwrap()
+        .fail_registration_for_test();
+    app.poll_tray_events(&egui::Context::default());
+    assert!(!app.window_visible);
+}
+
+#[test]
+fn tray_start_1417_waits_for_nonmodal_rar_owner() {
+    use crate::ui_dialogs::archive_convert::{
+        ArchiveConvertCompletionPolicy, ArchiveConvertPhase, ArchiveConvertState,
+    };
+    let mut app = fixture();
+    let target = folder(&app, "default-after-rar");
+    specific(&mut app, &target);
+    let (_tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.archive_convert = Some(Box::new(ArchiveConvertState {
+        src_path: target.join("source.rar"),
+        input_seq: app.input_seq,
+        format: crate::archive_converter::ArchiveFormat::Rar,
+        password: None,
+        password_input: String::new(),
+        phase: ArchiveConvertPhase::Scanning,
+        cancel: Arc::clone(&cancel),
+        rx,
+        pending_nav: None,
+        pending_direct_nav: None,
+        allow_direct_read: true,
+        completion: ArchiveConvertCompletionPolicy::Navigation(app.archive_convert_context_id()),
+        restore_intent: StartupListIntent::PreservePresentation,
+        pending_sibling_output: None,
+        auto_fullscreen: false,
+        deferred_fullscreen: None,
+        suppress_confirm: false,
+        suppress_confirm_next_time: false,
+    }));
+    assert!(!app.archive_convert_dialog_visible());
+    assert!(!app.main_list_request_pending());
+    assert!(app.accepted_open_pending());
+    app.default_startup_target_pending = true;
+    app.dispatch_pending_default_startup_target();
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    assert!(!cancel.load(Ordering::Relaxed));
+    assert!(app.cancel_archive_convert_for_navigation("tray_start_1417_test_terminal"));
+    app.dispatch_pending_default_startup_target();
+    assert!(!app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_some());
+    settle(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
+}
+
+#[test]
+fn tray_start_1417_explicit_initial_does_not_arm_default() {
+    let mut app = fixture();
+    let explicit = folder(&app, "explicit");
+    let default = folder(&app, "default");
+    specific(&mut app, &default);
+    app.initialized = false;
+    app.set_startup_open_path(explicit.clone());
+    app.render_initial_open(&egui::Context::default());
+    assert!(!app.default_startup_target_pending);
+    settle(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&explicit));
+}

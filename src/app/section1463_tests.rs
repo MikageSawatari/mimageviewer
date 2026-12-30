@@ -559,6 +559,8 @@ fn section1463_close_return_table_uses_replaced_effects_once_without_root_focus(
         ] {
             let mut app = fixture();
             app.settings.minimize_to_tray_on_close = tray_enabled;
+            app.tray_controller =
+                tray_enabled.then(crate::tray::TrayController::controller_for_test);
             let effects = MainReturnEffectsGuard::install();
             let owner = close_owner(main_return, ViewerCloseCause::User);
             let ctx = egui::Context::default();
@@ -643,6 +645,7 @@ fn section1463_return_batch_suppresses_normal_focus_and_uses_owner_after_runtime
     };
     let effects = MainReturnEffectsGuard::install();
     app.settings.minimize_to_tray_on_close = true;
+    app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
     assert!(app.apply_detached_close_batch(
         &egui::Context::default(),
         &[normal, responsible],
@@ -663,6 +666,7 @@ fn section1463_remaining_window_or_main_media_causes_minimize_and_preserves_its_
     for remaining in ["normal", "parked_live", "main_video", "main_audio_mode"] {
         let mut app = fixture();
         app.settings.minimize_to_tray_on_close = true;
+        app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
         let mut sibling = None;
         if matches!(remaining, "normal" | "parked_live") {
             app.detached_window_manager
@@ -822,6 +826,7 @@ fn section1463_sidecar_hydration_and_grid_menu_do_not_block_return() {
     use super::detached_close::{MainReturnAction, MainReturnEffectsGuard};
     let mut app = fixture();
     app.settings.minimize_to_tray_on_close = true;
+    app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
     let folder = app.current_folder.clone().unwrap();
     let _rx = app.activate_live_sidecar_restore_for_test(folder);
     app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
@@ -1187,6 +1192,7 @@ fn section1463_multiple_window_external_media_replacement_moves_return_without_r
         detached_media_exchange_tests::install_media(&mut app, 1);
         app.settings.detached_viewer_open_images_in_window = true;
         app.settings.minimize_to_tray_on_close = true;
+        app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
         app.open_fullscreen_with_adoption(
             0,
             HistoryTrigger::UserChosen,
@@ -1333,6 +1339,7 @@ fn section1463_main_prepared_wait_keeps_new_return_when_previous_window_is_close
     let mut app = fixture();
     app.settings.detached_viewer_open_images_in_window = true;
     app.settings.minimize_to_tray_on_close = true;
+    app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
     install_previous(&mut app, MainReturn::Tray);
     let ctx = egui::Context::default();
     let original = received();
@@ -1577,4 +1584,24 @@ fn section1119_placement_priority_requested_saved_default() {
             Some(expected)
         );
     }
+}
+
+#[test]
+fn tray_start_1417_failed_controller_cannot_hide_main_on_detached_return() {
+    use super::detached_close::{MainReturnAction, MainReturnEffectsGuard};
+    let mut app = fixture();
+    app.settings.minimize_to_tray_on_close = true;
+    app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+    app.tray_controller
+        .as_ref()
+        .unwrap()
+        .fail_registration_for_test();
+    let effects = MainReturnEffectsGuard::install();
+    let owner = close_owner(MainReturn::Tray, ViewerCloseCause::User);
+    assert!(app.apply_detached_close_batch(
+        &egui::Context::default(),
+        &[owner],
+        "tray_start_1417_failed_registration",
+    ));
+    assert_eq!(effects.actions(), vec![MainReturnAction::Minimize]);
 }
