@@ -76,12 +76,6 @@ pub(crate) fn playback_speed_fine_position(speed: f64) -> f32 {
     ((clamp_playback_speed(speed) - min) / (max - min)).clamp(0.0, 1.0) as f32
 }
 
-pub(crate) fn playback_speed_fine_index(speed: f64) -> Option<usize> {
-    let index = (playback_speed_fine_position(speed) * (PLAYBACK_SPEED_FINE_STEPS - 1) as f32)
-        .round() as usize;
-    ((speed - playback_speed_fine_value(index)).abs() <= 1.0e-9).then_some(index)
-}
-
 pub(crate) fn step_playback_speed_fine(current: f64, delta: i32) -> Option<f64> {
     if !current.is_finite() || delta == 0 {
         return None;
@@ -91,14 +85,14 @@ pub(crate) fn step_playback_speed_fine(current: f64, delta: i32) -> Option<f64> 
     let next = if delta > 0 {
         let first = indices
             .clone()
-            .find(|&i| playback_speed_fine_value(i) > current)?;
+            .find(|&i| playback_speed_fine_value(i) > current + 1.0e-6)?;
         first
             .saturating_add(offset)
             .min(PLAYBACK_SPEED_FINE_STEPS - 1)
     } else {
         let first = indices
             .rev()
-            .find(|&i| playback_speed_fine_value(i) < current)?;
+            .find(|&i| playback_speed_fine_value(i) < current - 1.0e-6)?;
         first.saturating_sub(offset)
     };
     Some(playback_speed_fine_value(next))
@@ -123,7 +117,6 @@ mod speed_fine_1438_tests {
                 format!("x{speed:.2}")
             };
             assert_eq!(format_playback_speed(speed), expected);
-            assert_eq!(playback_speed_fine_index(speed), Some(index));
             assert_eq!(
                 (playback_speed_fine_position(speed) * 50.0).round() as usize,
                 index
@@ -139,9 +132,6 @@ mod speed_fine_1438_tests {
         assert_eq!(down, 0.5);
         assert_eq!(playback_speed_fine_position(0.25), 0.0);
         assert_eq!(playback_speed_fine_position(4.0), 1.0);
-        for speed in [0.25, 1.11, 4.0, f64::NAN] {
-            assert_eq!(playback_speed_fine_index(speed), None);
-        }
     }
 
     #[test]
@@ -161,6 +151,8 @@ mod speed_fine_1438_tests {
             (3.0, 1, None),
             (1.0, i32::MAX, Some(3.0)),
             (1.0, i32::MIN, Some(0.5)),
+            (1.1 - 1.0e-9, 1, Some(1.15)),
+            (1.1 + 1.0e-9, -1, Some(1.05)),
             (1.0, 0, None),
             (f64::NAN, 1, None),
             (f64::INFINITY, -1, None),

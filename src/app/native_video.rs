@@ -21297,6 +21297,64 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn speed_fine_1438_same_slider_step_is_noop_in_active_video_and_music() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        use crate::video::clock::PlaybackSpeedChange;
+        use std::time::{Duration, Instant};
+
+        for audio in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            if audio {
+                app.items[idx] = GridItem::Audio(PathBuf::from(r"C:\clips\speed-fine.flac"));
+            }
+            let ctx = egui::Context::default();
+            app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+            // Another window may already have selected a different global value.
+            app.video_playback_speed = 1.5;
+            app.settings.video_playback_speed = 1.5;
+            app.fs_feedback_toast = None;
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            let now = Instant::now();
+            let saves = crate::settings::save_attempts_for_test();
+            let activity = app.cursor_last_activity;
+            let seek_serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            let moves = app.fs_video_player(idx).unwrap().playback_moves();
+            for deadline in [None, Some(now + Duration::from_millis(400))] {
+                app.settings_save_due_at = deadline;
+                if audio {
+                    assert!(!app.handle_video_playback_speed_change(
+                        &ctx,
+                        idx,
+                        PlaybackSpeedChange::Slider(1.0),
+                        now,
+                    ));
+                } else {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        epoch,
+                        Ev::SetPlaybackSpeedSlider { speed: 1.0 },
+                    );
+                }
+                assert_eq!(app.video_playback_speed, 1.5);
+                assert_eq!(app.settings.video_playback_speed, 1.5);
+                assert_eq!(crate::settings::save_attempts_for_test(), saves);
+                assert_eq!(app.settings_save_due_at, deadline);
+                assert_eq!(app.cursor_last_activity, activity);
+                assert!(app.fs_feedback_toast.is_none());
+                let player = app.fs_video_player(idx).unwrap();
+                assert_eq!(player.playback_speed(), 1.0);
+                assert_eq!(player.current_seek_serial(), seek_serial);
+                assert_eq!(player.playback_moves(), moves);
+            }
+        }
+    }
+
+    #[test]
     fn speed_fine_1438_new_events_follow_preset_activation_and_epoch() {
         use crate::video::NativeVideoOutputEvent as Ev;
         let (mut app, idx) = setup_seek_app();
@@ -21308,6 +21366,8 @@ mod configurable_video_seek_dispatch_tests {
             .unwrap();
         let initial = app.fs_video_player(idx).unwrap().playback_speed();
         for event in [
+            Ev::SetPlaybackSpeed { speed: initial },
+            Ev::SetPlaybackSpeedSlider { speed: initial },
             Ev::StepPlaybackSpeedFine { delta: 1 },
             Ev::SetPlaybackSpeedSlider { speed: 2.0 },
         ] {

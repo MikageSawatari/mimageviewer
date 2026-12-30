@@ -5427,7 +5427,8 @@ ParkedLive の分類は NormalWheel と同じで、活性化要求にはしな�
 動画の `StepPlaybackSpeedFine` / `SetPlaybackSpeedSlider` は `SetPlaybackSpeed` と同じ
 source epoch 検査、ParkedLive のクリック分類、音楽シェルの許可判定を通す。
 − / ＋ の値は `step_playback_speed_fine` で操作した曲の現在速度から求め、その場で反映・保存する。
-つまみは値を直接渡し、ドラッグを離したフレームの最後の位置も採る。押している間だけ最後に送った段を覚えて重複命令を省き、App でも player の現在値と同じ命令を省く。
+つまみは値を直接渡し、ドラッグを離したフレームの最後の位置も採る。押すたびに最初の段を送り、その押下中は最後に送った段を覚えて重複命令を省く。
+App は player の現在値と同じ命令を省く。ParkedLive の動画では同じ値でも段のボタンと同じ活性化の要求になる (K1)。
 変更時点で player と設定値を更新し、
 App が持つ共通の `settings_save_due_at` を最後の変更から1秒後へ置く。
 ルートの `service_app_logic` が期限を確認し、必要な時刻の再描画を予約する。期限到達または既存の終了時保存で

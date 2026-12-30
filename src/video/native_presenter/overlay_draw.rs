@@ -8349,8 +8349,9 @@ enum QuantizedSliderInput {
 
 const QUANTIZED_SLIDER_FILL_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 194, 62);
 
-/// Draw the position under the pointer while it owns the slider. An off-grid
-/// current value has no current step, even if its displayed position is clamped.
+/// Draw the position under the pointer while it owns the slider. Send the
+/// first step of each press, and deduplicate subsequent steps within that
+/// press. The receiver must ignore a step equal to its actual current value.
 /// Return the command and the pointer's displayed step independently.
 fn draw_quantized_slider(
     ui: &egui::Ui,
@@ -8358,7 +8359,6 @@ fn draw_quantized_slider(
     id: egui::Id,
     steps: usize,
     position: f32,
-    current_step: Option<usize>,
     reset_position: f32,
 ) -> (Option<QuantizedSliderInput>, Option<usize>) {
     debug_assert!(steps >= 2);
@@ -8394,7 +8394,7 @@ fn draw_quantized_slider(
         let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
         let index = (fraction * (steps - 1) as f32).round() as usize;
         shown_step = Some(index);
-        let changed = last_sent_step.or(current_step) != Some(index);
+        let changed = last_sent_step != Some(index);
         (
             index as f32 / (steps - 1) as f32,
             changed.then_some(QuantizedSliderInput::Step(index)),
@@ -8443,8 +8443,8 @@ fn draw_speed_fine_controls(
     show_hint: bool,
 ) -> Option<crate::video::clock::PlaybackSpeedChange> {
     use crate::video::clock::{
-        PLAYBACK_SPEED_FINE_STEPS, PlaybackSpeedChange, playback_speed_fine_index,
-        playback_speed_fine_position, playback_speed_fine_value,
+        PLAYBACK_SPEED_FINE_STEPS, PlaybackSpeedChange, playback_speed_fine_position,
+        playback_speed_fine_value,
     };
     let (value_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_w, SPEED_FINE_VALUE_HEIGHT),
@@ -8491,7 +8491,6 @@ fn draw_speed_fine_controls(
         popup_id.with("fine_slider"),
         PLAYBACK_SPEED_FINE_STEPS,
         playback_speed_fine_position(speed),
-        playback_speed_fine_index(speed),
         playback_speed_fine_position(1.0),
     );
     let shown = match input {
@@ -11895,7 +11894,7 @@ mod playback_speed_popup_tests {
                     speed_fine_1438_slider_button(start, Primary, true)
                 ]
             ),
-            None
+            Some(Slider(1.0))
         );
         assert_eq!(
             fixture.frame(1.0, vec![PointerMoved(middle)]),
@@ -11928,7 +11927,7 @@ mod playback_speed_popup_tests {
                     PointerMoved(start),
                     speed_fine_1438_slider_button(start, Primary, true),
                 ],
-                None,
+                Some(Slider(1.0)),
             ),
             (vec![PointerMoved(away)], Some(Slider(1.25))),
             (vec![], None),
@@ -11973,7 +11972,7 @@ mod playback_speed_popup_tests {
         );
         let id = SpeedFine1438SliderFixture::popup_id().with("fine_slider");
         assert_eq!(fixture.ctx.data(|data| data.get_temp::<usize>(id)), None);
-        fixture.time += 1.0; // A separate gesture, not a double-click.
+        // The player still reports x1.00, although x1.25 has already been sent.
         assert_eq!(
             fixture.frame(
                 1.0,
@@ -11982,7 +11981,7 @@ mod playback_speed_popup_tests {
                     speed_fine_1438_slider_button(current, Primary, true)
                 ]
             ),
-            None
+            Some(Slider(1.0))
         );
         assert_eq!(
             fixture.frame(
@@ -11994,7 +11993,7 @@ mod playback_speed_popup_tests {
     }
 
     #[test]
-    fn speed_fine_1438_slider_reopen_after_interrupted_drag_has_no_sent_step() {
+    fn speed_fine_1438_slider_reopen_after_interrupted_drag_forgets_previous_sent_step() {
         use crate::video::clock::PlaybackSpeedChange::Slider;
         use egui::{Event::PointerMoved, PointerButton::Primary};
         for release_while_closed in [false, true] {
@@ -12009,7 +12008,7 @@ mod playback_speed_popup_tests {
                         speed_fine_1438_slider_button(start, Primary, true)
                     ]
                 ),
-                None
+                Some(Slider(1.0))
             );
             assert_eq!(
                 fixture.frame(1.0, vec![PointerMoved(away)]),
@@ -12029,9 +12028,21 @@ mod playback_speed_popup_tests {
                 None
             );
             fixture.opened = true;
-            assert_eq!(fixture.frame(1.0, vec![PointerMoved(start)]), None);
+            // egui can retain its drag owner while the popup is absent. On
+            // reappearance the slider has no previous command to compare with.
+            assert_eq!(
+                fixture.frame(1.0, vec![PointerMoved(start)]),
+                if release_while_closed {
+                    None
+                } else {
+                    Some(Slider(1.0))
+                }
+            );
             let id = SpeedFine1438SliderFixture::popup_id().with("fine_slider");
-            assert_eq!(fixture.ctx.data(|data| data.get_temp::<usize>(id)), None);
+            assert_eq!(
+                fixture.ctx.data(|data| data.get_temp::<usize>(id)),
+                if release_while_closed { None } else { Some(10) }
+            );
             if !release_while_closed {
                 assert_eq!(
                     fixture.frame(
@@ -12051,7 +12062,7 @@ mod playback_speed_popup_tests {
                         speed_fine_1438_slider_button(current, Primary, true)
                     ]
                 ),
-                None
+                Some(Slider(1.0))
             );
             assert_eq!(
                 fixture.frame(
@@ -12061,6 +12072,29 @@ mod playback_speed_popup_tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_one_frame_clicks_send_return_to_stale_current_step() {
+        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        let mut fixture = SpeedFine1438SliderFixture::new();
+        for speed in [1.25, 1.0] {
+            let pos = fixture.point(speed);
+            assert_eq!(
+                fixture.frame(
+                    1.0,
+                    vec![
+                        PointerMoved(pos),
+                        speed_fine_1438_slider_button(pos, Primary, true),
+                        speed_fine_1438_slider_button(pos, Primary, false),
+                    ]
+                ),
+                Some(Slider(speed))
+            );
+            assert_eq!(fixture.frame(1.0, vec![]), None);
+        }
+        assert!(fixture.opened);
     }
 
     #[test]
