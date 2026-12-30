@@ -87089,11 +87089,14 @@ impl App {
         if changed.is_empty() {
             return;
         }
-        self.idle_prepare
-            .owner
-            .invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
+        self.idle_prepare.owner.invalidate_kinds(
+            crate::idle_prepare::decision::KindSet::one(
                 crate::idle_prepare::decision::Kind::AutoTag,
-            ));
+            )
+            .union(crate::idle_prepare::decision::KindSet::one(
+                crate::idle_prepare::decision::Kind::Caption,
+            )),
+        );
         #[cfg(windows)]
         self.sync_video_source_rotations_for_keys(&changed);
         self.caption_display

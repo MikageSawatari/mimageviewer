@@ -3,7 +3,11 @@
 
 #[test]
 fn idle_prepare_settings_table_walk_counts() {
-    for ai_tags in [false, true] {
+    for (is_thumb, ai_tags, captions) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         use crate::settings::IdlePrepareRange;
         // (name, initially registered, initial metadata, initial thumbnails,
         // finally registered, final metadata, final thumbnails, expected walks).
@@ -40,8 +44,9 @@ fn idle_prepare_settings_table_walk_counts() {
         ] {
             let t = tempfile::tempdir().unwrap();
             let mut f = favorite(2001, t.path().join("fiction"), metadata);
-            f.auto_index_thumbs = thumbs && !ai_tags;
+            f.auto_index_thumbs = thumbs && is_thumb;
             f.idle_prepare_auto_tags = thumbs && ai_tags;
+            f.idle_prepare_captions = thumbs && captions;
             let neighbor = favorite(2002, t.path().join("neighbor"), true);
             let original = f.path.join("one.png");
             reconfiguration_png(&original);
@@ -70,8 +75,9 @@ fn idle_prepare_settings_table_walk_counts() {
             let inbox = runtime.place_router().inventory_changes();
             inbox.take();
             f.auto_index_metadata = next_metadata;
-            f.auto_index_thumbs = next_thumbs && !ai_tags;
+            f.auto_index_thumbs = next_thumbs && is_thumb;
             f.idle_prepare_auto_tags = next_thumbs && ai_tags;
+            f.idle_prepare_captions = next_thumbs && captions;
             if name == "range" {
                 f.idle_prepare_range = IdlePrepareRange::Days7;
             }
@@ -131,7 +137,11 @@ fn idle_prepare_settings_table_walk_counts() {
 
 #[test]
 fn idle_prepare_nested_and_duplicate_changes_walk_overlapping_places_once() {
-    for ai_tags in [false, true] {
+    for (is_thumb, ai_tags, captions) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         for duplicate in [false, true] {
             let t = tempfile::tempdir().unwrap();
             let outer = favorite(2101, t.path().join("fiction"), true);
@@ -157,8 +167,9 @@ fn idle_prepare_nested_and_duplicate_changes_walk_overlapping_places_once() {
             reconfiguration_complete(&runtime, t.path(), &[&outer.path, &neighbor.path]);
             let reads = ReconfigurationReads::new(t.path());
             for enabled in [true, false] {
-                target.auto_index_thumbs = enabled && !ai_tags;
+                target.auto_index_thumbs = enabled && is_thumb;
                 target.idle_prepare_auto_tags = enabled && ai_tags;
+                target.idle_prepare_captions = enabled && captions;
                 runtime.submit(Configuration::new(
                     &[outer.clone(), target.clone(), neighbor.clone()],
                     vec![],
@@ -211,9 +222,16 @@ fn idle_prepare_switching_kinds_keeps_existing_list_without_walk_or_full() {
     let reads = ReconfigurationReads::new(t.path());
     let inbox = runtime.place_router().inventory_changes();
     inbox.take();
-    for (thumbs, tags) in [(true, true), (false, true), (true, false)] {
+    for (thumbs, tags, captions) in [
+        (true, true, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, true),
+        (true, false, false),
+    ] {
         f.auto_index_thumbs = thumbs;
         f.idle_prepare_auto_tags = tags;
+        f.idle_prepare_captions = captions;
         runtime.submit(Configuration::new(&[f.clone()], vec![]));
         reconfiguration_complete(&runtime, t.path(), &[&f.path]);
         assert!(reads.take().is_empty());
@@ -225,12 +243,17 @@ fn idle_prepare_switching_kinds_keeps_existing_list_without_walk_or_full() {
 
 #[test]
 fn idle_prepare_only_startup_and_watch_deliver_committed_rows_without_index() {
-    for ai_tags in [false, true] {
+    for (thumbs, ai_tags, captions) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         use crate::idle_prepare::inventory::Changes;
         let t = tempfile::tempdir().unwrap();
         let mut f = favorite(2201, t.path().join("fiction"), false);
-        f.auto_index_thumbs = !ai_tags;
+        f.auto_index_thumbs = thumbs;
         f.idle_prepare_auto_tags = ai_tags;
+        f.idle_prepare_captions = captions;
         let image = f.path.join("initial.png");
         reconfiguration_png(&image);
         let data = stores(t.path());

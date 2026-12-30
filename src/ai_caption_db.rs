@@ -260,6 +260,7 @@ pub(crate) struct CaptionDeletionCandidates {
     pub keys: Vec<String>,
     pub ok: usize,
     pub failed: usize,
+    pub recreate: bool,
 }
 
 impl CaptionDb {

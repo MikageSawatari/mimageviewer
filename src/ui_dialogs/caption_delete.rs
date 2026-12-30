@@ -18,6 +18,7 @@ pub(crate) enum CaptionDeleteState {
         keys: Vec<String>,
         ok: usize,
         failed: usize,
+        recreate: bool,
     },
     Deleting {
         rx: Receiver<Result<usize, String>>,
@@ -110,6 +111,13 @@ impl App {
         // The counting state and this worker are the only owners. Closing the
         // dialog drops the state owner, so the worker can skip the count.
         let worker_hold = hold.clone();
+        let snapshot = self.settings.idle_prepare_enabled.then(|| {
+            crate::idle_prepare::thumbnails::SettingsSnapshot::from_settings(
+                &self.settings,
+                Path::new(""),
+            )
+        });
+        let data = crate::data_dir::get();
         match spawn(ctx, move || {
             if !worker_hold.wait_until_quiet(|| std::sync::Arc::strong_count(&worker_hold) == 1) {
                 return Ok(CaptionDeletionCandidates::default());
@@ -130,7 +138,23 @@ impl App {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            count_folders_at(&path, &keys, &folders)
+            let mut candidates = count_folders_at(&path, &keys, &folders)?;
+            if !candidates.keys.is_empty()
+                && let Some(snapshot) = &snapshot
+            {
+                candidates.recreate = crate::idle_prepare::ui_query::ai_deletion_matches(
+                    &data,
+                    snapshot,
+                    crate::idle_prepare::decision::Kind::Caption,
+                    &candidates.keys,
+                    || std::sync::Arc::strong_count(&worker_hold) == 1,
+                )
+                .unwrap_or_else(|error| {
+                    crate::logger::log(format!("idle caption deletion notice: {error:?}"));
+                    false
+                });
+            }
+            Ok(candidates)
         }) {
             Ok(rx) => {
                 self.caption_delete = Some(CaptionDeleteState::Counting {
@@ -154,11 +178,17 @@ impl App {
                         FeedbackKind::Info,
                     );
                 }
-                Ok(Ok(CaptionDeletionCandidates { keys, ok, failed })) => {
+                Ok(Ok(CaptionDeletionCandidates {
+                    keys,
+                    ok,
+                    failed,
+                    recreate,
+                })) => {
                     self.caption_delete = Some(CaptionDeleteState::Confirm {
                         keys,
                         ok,
                         failed,
+                        recreate,
                         hold,
                     });
                 }
@@ -228,8 +258,15 @@ impl App {
         }
         let path = CaptionDb::db_path();
         match spawn(ctx, move || {
-            let _hold = hold;
-            CaptionDb::open_existing_for_write(path)?.delete_keys(&keys)
+            let deleted = CaptionDb::open_existing_for_write(path)?.delete_keys(&keys)?;
+            if deleted != 0
+                && let Some(hold) = &hold
+            {
+                hold.invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
+                    crate::idle_prepare::decision::Kind::Caption,
+                ));
+            }
+            Ok(deleted)
         }) {
             Ok(rx) => self.caption_delete = Some(CaptionDeleteState::Deleting { rx }),
             Err(error) => self.caption_deletion_failed(error),
@@ -285,7 +322,7 @@ fn draw_caption_delete_dialog(
                 action = ConfirmationAction::Cancel;
             }
         }
-        CaptionDeleteState::Confirm { ok, failed, .. } => {
+        CaptionDeleteState::Confirm { ok, failed, recreate, .. } => {
             let detail = if *failed == 0 {
                 String::new()
             } else {
@@ -295,6 +332,9 @@ fn draw_caption_delete_dialog(
                 "AI 説明文を {} 件削除します{detail}。この操作は元に戻せません。",
                 ok + failed
             ));
+            if *recreate {
+                ui.small("空き時間の用意がオンのお気に入りの画像には、あとで自動的にもう一度説明文が作られます。作りたくないときは、先に「お気に入り」で「AI 説明文」をオフにしてください。");
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 // A focused egui button's clicked() also accepts Enter/Space.
@@ -401,6 +441,80 @@ mod tests {
             app.idle_prepare.owner.wait_for_hold_count_for_test(0);
             exit.recv_timeout(std::time::Duration::from_secs(10))
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn idle_prepare_caption_delete_notice_and_committed_review() {
+        use crate::file_list_db::{FileListDb, ListFile};
+        use crate::idle_prepare::decision::{Kind, KindSet};
+        for (global, enabled, listed, in_range, action) in [
+            (true, true, true, true, "delete"),
+            (true, true, true, false, "delete"),
+            (true, false, true, true, "delete"),
+            (false, true, true, true, "delete"),
+            (true, true, false, true, "delete"),
+            (true, true, true, true, "cancel"),
+            (true, true, true, true, "already_removed"),
+        ] {
+            let mut app = fixture();
+            let folder = app.tmp.path().to_owned();
+            let image = folder.join("ok.png");
+            let mut favorite = crate::settings::FavoriteEntry::new("fiction".into(), folder);
+            app.settings.idle_prepare_enabled = global;
+            favorite.idle_prepare_captions = enabled;
+            favorite.idle_prepare_range = crate::settings::IdlePrepareRange::Days7;
+            app.settings.favorites.push(favorite);
+            if listed {
+                let db = FileListDb::open_at(&crate::data_dir::get().join("file_list.db")).unwrap();
+                let now = crate::idle_prepare::ui_query::wall_ms() / 1000;
+                let mtime = if in_range { now } else { now - 30 * 86400 };
+                db.upsert_file(&ListFile {
+                    path: crate::metadata_ownership::root_key(&image),
+                    real_path: Some(image.to_string_lossy().into_owned()),
+                    kind: crate::fts_index::IndexKind::Image,
+                    sig_mtime: mtime,
+                    sig_size: 0,
+                    body_mtime_ms: Some(mtime * 1000),
+                    body_size: Some(0),
+                })
+                .unwrap();
+                drop(db);
+            }
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let ctx = egui::Context::default();
+            app.request_delete_ai_captions(&ctx, false);
+            app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            wait(&mut app, true);
+            let Some(CaptionDeleteState::Confirm { recreate, keys, .. }) = &app.caption_delete
+            else {
+                panic!("expected confirmation")
+            };
+            assert_eq!(*recreate, global && enabled && listed && in_range);
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+            if action == "already_removed" {
+                CaptionDb::open_existing_for_write(CaptionDb::db_path())
+                    .unwrap()
+                    .delete_keys(keys)
+                    .unwrap();
+            }
+            if action == "cancel" {
+                app.caption_delete = None;
+            } else {
+                app.confirm_caption_deletion(&ctx);
+                wait(&mut app, false);
+            }
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+            assert_eq!(
+                app.idle_prepare
+                    .owner
+                    .review_pending_for_test(KindSet::one(Kind::Caption)),
+                action == "delete"
+            );
         }
     }
 
@@ -565,6 +679,7 @@ mod tests {
                 keys: vec!["key".into()],
                 ok: 1,
                 failed: 0,
+                recreate: false,
             },
             CaptionDeleteState::Deleting {
                 rx: mpsc::channel().1,
@@ -816,6 +931,7 @@ mod tests {
                 keys: keys.clone(),
                 ok: 1,
                 failed: 1,
+                recreate: false,
             }))
             .unwrap();
         harness.key_press(egui::Key::Enter);
@@ -927,6 +1043,7 @@ mod tests {
                         keys: Vec::new(),
                         ok: 12,
                         failed: 3,
+                        recreate: false,
                     },
                     false,
                 );

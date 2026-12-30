@@ -1119,6 +1119,7 @@ fn ui66_early_dialog_keys_do_not_apply_or_close_preferences() {
                             keys: vec!["fixture".into()],
                             ok: 1,
                             failed: 0,
+                            recreate: false,
                         });
                     }
                     _ => {

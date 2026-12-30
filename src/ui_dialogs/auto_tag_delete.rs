@@ -86,12 +86,17 @@ fn count_with_notice(
     if candidates.count != 0
         && let Some(snapshot) = snapshot
     {
-        candidates.recreate =
-            ui_query::auto_tag_deletion_matches(data, snapshot, &existing, cancelled)
-                .unwrap_or_else(|error| {
-                    crate::logger::log(format!("idle AI tag deletion notice: {error:?}"));
-                    false
-                });
+        candidates.recreate = ui_query::ai_deletion_matches(
+            data,
+            snapshot,
+            crate::idle_prepare::decision::Kind::AutoTag,
+            &existing,
+            cancelled,
+        )
+        .unwrap_or_else(|error| {
+            crate::logger::log(format!("idle AI tag deletion notice: {error:?}"));
+            false
+        });
     }
     Ok(candidates)
 }

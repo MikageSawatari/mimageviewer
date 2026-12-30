@@ -66,7 +66,7 @@ impl SettingsSnapshot {
         Self {
             targets: collect(&|f| f.auto_index_thumbs || enabled.contains(&f.id)),
             auto_tag_targets: collect(&|f| f.idle_prepare_auto_tags),
-            caption_targets: Vec::new(),
+            caption_targets: collect(&|f| f.idle_prepare_captions),
             raw_brightness: settings.raw_brightness,
             thumb_px: settings.thumb_px,
             thumb_quality: settings.thumb_quality,

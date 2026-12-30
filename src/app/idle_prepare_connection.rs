@@ -359,6 +359,13 @@ pub(in crate::app) mod tests {
         )
     }
     pub(super) fn running(app: &mut App) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+        running_with_targets(app, &[Kind::Thumbnail])
+    }
+
+    fn running_with_targets(
+        app: &mut App,
+        targets: &[Kind],
+    ) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
         let (work, path, entry, release, exit) = fake();
         app.idle_prepare.owner = IdlePrepareOwner::with_clock(
             Policy {
@@ -367,7 +374,7 @@ pub(in crate::app) mod tests {
                 allow_battery: true,
                 ..Policy::default()
             },
-            &[Kind::Thumbnail],
+            targets,
             Arc::new(FixedClock(Instant::now())),
         );
         assert!(app.idle_prepare.start_work(true, work, path));
@@ -377,15 +384,17 @@ pub(in crate::app) mod tests {
 
     #[test]
     fn idle_prepare_rotation_reset_is_requested_only_for_changed_keys() {
+        use crate::idle_prepare::decision::KindSet;
+        let ai = KindSet::one(Kind::AutoTag).union(KindSet::one(Kind::Caption));
         let mut app = crate::app::setup_app_for_test();
         let (release, exit) = running(&mut app);
         assert!(!app.idle_prepare.owner.auto_tag_reset_pending_for_test());
         app.rotation_page_owner_changed(Vec::new());
         assert!(!app.idle_prepare.owner.auto_tag_reset_pending_for_test());
         app.rotation_page_owner_changed(vec!["fiction.png".into()]);
-        assert!(app.idle_prepare.owner.auto_tag_reset_pending_for_test());
+        assert!(app.idle_prepare.owner.review_pending_for_test(ai));
         app.rotation_page_owner_changed(vec!["another-fiction.png".into()]);
-        assert!(app.idle_prepare.owner.auto_tag_reset_pending_for_test());
+        assert!(app.idle_prepare.owner.review_pending_for_test(ai));
         assert!(!app.idle_prepare.owner.reset_pending_for_test());
         app.idle_prepare.stop();
         release.send(()).unwrap();
@@ -587,19 +596,79 @@ pub(in crate::app) mod tests {
         app.sync_idle_prepare_settings();
         let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
         assert_eq!(snapshot.enabled_kinds(), &[Kind::Thumbnail, Kind::AutoTag]);
+        app.settings.favorites[0].idle_prepare_captions = true;
+        app.sync_idle_prepare_settings();
+        assert_eq!(
+            app.idle_prepare
+                .settings
+                .as_ref()
+                .unwrap()
+                .latest()
+                .enabled_kinds(),
+            Kind::PRIORITY
+        );
         app.settings.favorites[0].idle_prepare_range = crate::settings::IdlePrepareRange::Days7;
         app.sync_idle_prepare_settings();
         let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
-        for &kind in &[Kind::Thumbnail, Kind::AutoTag] {
+        for &kind in Kind::PRIORITY {
             assert_eq!(
                 snapshot.targets_for(kind)[0].range,
                 crate::settings::IdlePrepareRange::Days7
             );
         }
         app.settings.favorites[0].idle_prepare_auto_tags = false;
+        app.settings.favorites[0].idle_prepare_captions = false;
         app.sync_idle_prepare_settings();
         let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
         assert_eq!(snapshot.enabled_kinds(), &[Kind::Thumbnail]);
+    }
+
+    #[test]
+    fn idle_prepare_caption_settings_publish_only_changed_kind_and_range() {
+        use crate::idle_prepare::decision::KindSet;
+        for change in ["enable", "disable", "range"] {
+            let mut app = crate::app::setup_app_for_test();
+            let mut favorite = crate::settings::FavoriteEntry::new(
+                "fiction".into(),
+                app.tmp.path().join("images"),
+            );
+            favorite.auto_index_thumbs = true;
+            favorite.idle_prepare_auto_tags = true;
+            favorite.idle_prepare_captions = change != "enable";
+            app.settings.favorites.push(favorite);
+            let settings = app.settings.clone();
+            let books = app.tmp.path().join("books");
+            app.idle_prepare.seed_settings_for_test(&settings, books);
+            let before = app.idle_prepare.latest_settings_for_test().enabled_kinds();
+            let (release, exit) = running_with_targets(&mut app, before);
+            if change == "range" {
+                app.settings.favorites[0].idle_prepare_range =
+                    crate::settings::IdlePrepareRange::Days7;
+            } else {
+                app.settings.favorites[0].idle_prepare_captions = change == "enable";
+            }
+            app.sync_idle_prepare_settings();
+            assert!(
+                app.idle_prepare
+                    .owner
+                    .review_pending_for_test(if change == "range" {
+                        KindSet::all()
+                    } else {
+                        KindSet::one(Kind::Caption)
+                    })
+            );
+            assert_eq!(
+                app.idle_prepare.latest_settings_for_test().enabled_kinds(),
+                if change == "disable" {
+                    &[Kind::Thumbnail, Kind::AutoTag][..]
+                } else {
+                    Kind::PRIORITY
+                }
+            );
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            exit.recv_timeout(LIMIT).unwrap();
+        }
     }
 
     #[test]

@@ -19,6 +19,10 @@ pub(crate) fn tagger_model_index_present(data: &Path) -> bool {
     data.join("addons/tagger/active.json").is_file()
 }
 
+pub(crate) fn caption_model_index_present(data: &Path) -> bool {
+    data.join("addons/vlm/active.json").is_file()
+}
+
 fn visit_targets(
     data: &Path,
     snapshot: &SettingsSnapshot,
@@ -60,13 +64,14 @@ fn visit_targets(
 
 /// The tag-removal worker supplies the same drive-preserving keys it will pass
 /// to the FIFO writer, including expanded folder children.
-pub(crate) fn auto_tag_deletion_matches(
+pub(crate) fn ai_deletion_matches(
     data: &Path,
     snapshot: &SettingsSnapshot,
+    kind: Kind,
     keys: &[String],
     cancelled: impl Fn() -> bool,
 ) -> Result<bool, Failure> {
-    if snapshot.targets_for(Kind::AutoTag).is_empty() || cancelled() {
+    if snapshot.targets_for(kind).is_empty() || cancelled() {
         return Ok(false);
     }
     let reader = Reader::new(data);
@@ -78,9 +83,9 @@ pub(crate) fn auto_tag_deletion_matches(
         if cancelled() {
             return Ok(false);
         }
-        if snapshot.covers(Kind::AutoTag, Path::new(key))
+        if snapshot.covers(kind, Path::new(key))
             && let Some(row) = reader.by_key(key)?
-            && snapshot.target(Kind::AutoTag, &row, at).is_some()
+            && snapshot.target(kind, &row, at).is_some()
         {
             return Ok(true);
         }

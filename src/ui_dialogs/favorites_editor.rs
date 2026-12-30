@@ -78,6 +78,7 @@ mod ownership_count_tests {
             auto_index_structure: false,
             auto_index_thumbs: false,
             idle_prepare_auto_tags: false,
+            idle_prepare_captions: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: crate::settings::FavoriteCoverAutoCropPreference::FollowGlobal,
@@ -183,6 +184,7 @@ mod ownership_count_tests {
             auto_index_structure: false,
             auto_index_thumbs: false,
             idle_prepare_auto_tags: false,
+            idle_prepare_captions: false,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: crate::settings::FavoriteCoverAutoCropPreference::FollowGlobal,
@@ -466,6 +468,10 @@ impl App {
         self.favorites_editor_state.model_presence = Default::default();
     }
 
+    pub(super) fn forget_favorite_caption_model_presence(&mut self) {
+        self.favorites_editor_state.caption_model_presence = Default::default();
+    }
+
     fn close_favorites_editor(&mut self) {
         self.favorites_editor_state = Default::default();
         self.show_favorites_editor = false;
@@ -477,11 +483,16 @@ impl App {
         self.favorites_total_eta_cache = None;
     }
 
-    fn open_favorite_ai_preferences(&mut self) {
+    fn open_favorite_ai_preferences(&mut self, kind: crate::idle_prepare::decision::Kind) {
         use super::preferences::{PreferencesOpenRequest, PreferencesPage};
         if self.can_open_preferences_request() {
             self.close_favorites_editor();
-            self.open_preferences_request(PreferencesOpenRequest::page(PreferencesPage::AiTagging));
+            let page = match kind {
+                crate::idle_prepare::decision::Kind::AutoTag => PreferencesPage::AiTagging,
+                crate::idle_prepare::decision::Kind::Caption => PreferencesPage::AiCaption,
+                crate::idle_prepare::decision::Kind::Thumbnail => unreachable!(),
+            };
+            self.open_preferences_request(PreferencesOpenRequest::page(page));
         }
     }
 
@@ -509,7 +520,7 @@ impl App {
         let mut any_setting_dirty = false;
         let mut swap: Option<(usize, usize)> = None;
         let mut open_cache_creator = false;
-        let mut open_ai_preferences = false;
+        let mut open_ai_preferences = None;
         let (safe_rect, dialog_size, min_dialog_size) =
             favorites_editor_dialog_geometry(ctx.content_rect());
         let safe_size = safe_rect.size();
@@ -551,6 +562,7 @@ impl App {
             .map(|(t, _)| t.elapsed() >= REFRESH)
             .unwrap_or(true);
         let model_index_present = self.favorites_editor_state.model_index_present();
+        let caption_model_index_present = self.favorites_editor_state.caption_model_index_present();
         if counts_stale && self.favorites_index_refresh_rx.is_none() {
             let name_db = self.search_index_db.as_ref().cloned();
             let meta_db = self.indexer_init.as_ref().map(|m| m.clone_fts_meta());
@@ -572,15 +584,24 @@ impl App {
                 .ok();
             self.favorites_index_refresh_rx = Some(rx);
         }
-        if let Some(tx) = self.favorites_editor_state.begin_model_query() {
+        let tag_query = self.favorites_editor_state.begin_model_query();
+        let caption_query = self.favorites_editor_state.begin_caption_model_query();
+        if tag_query.is_some() || caption_query.is_some() {
             // Once per open and per addon change, independent of the counts.
             let data_dir = crate::data_dir::get();
             if let Err(error) = std::thread::Builder::new()
                 .name("fav-model-presence".into())
                 .spawn(move || {
-                    let _ = tx.send(crate::idle_prepare::ui_query::tagger_model_index_present(
-                        &data_dir,
-                    ));
+                    if let Some(tx) = tag_query {
+                        let _ = tx.send(crate::idle_prepare::ui_query::tagger_model_index_present(
+                            &data_dir,
+                        ));
+                    }
+                    if let Some(tx) = caption_query {
+                        let _ = tx.send(
+                            crate::idle_prepare::ui_query::caption_model_index_present(&data_dir),
+                        );
+                    }
                 })
             {
                 crate::logger::log(format!("favorite model query: {error}"));
@@ -731,7 +752,7 @@ impl App {
             .collect();
         let data = EditorData {
             rows,
-            idle: idle_tab::IdleView::read(self, model_index_present),
+            idle: idle_tab::IdleView::read(self, model_index_present, caption_model_index_present),
             startup_diag,
             sizes: self.favorites_index_size_cache.unwrap_or_default(),
             name_total,
@@ -861,8 +882,8 @@ impl App {
         self.favorites_editor_state.reconcile(&current_order);
         if close_requested || !open {
             self.close_favorites_editor();
-        } else if open_ai_preferences {
-            self.open_favorite_ai_preferences();
+        } else if let Some(kind) = open_ai_preferences {
+            self.open_favorite_ai_preferences(kind);
         }
 
         // サムネ一括作成ダイアログを起動 (「お気に入り」ダイアログと同じフレームで連続
@@ -904,7 +925,7 @@ impl App {
         swap: &mut Option<(usize, usize)>,
         open_cache: &mut bool,
         close: &mut bool,
-    ) -> bool {
+    ) -> Option<crate::idle_prepare::decision::Kind> {
         ui.spacing_mut().scroll = super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
         let size = ui.available_size();
         let rect = ui.allocate_exact_size(size, egui::Sense::hover()).0;
@@ -951,7 +972,7 @@ impl App {
             ui.visuals().widgets.noninteractive.bg_stroke,
         );
         let mut body_ui = child(ui, body, "body");
-        let mut open_ai_preferences = false;
+        let mut open_ai_preferences = None;
         match self.favorites_editor_state.tab {
             Tab::Favorites => {
                 let left_width = (body.width() - 390.0 - 14.0)

@@ -2048,9 +2048,15 @@ fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
 }
 
 fn enable_caption_only(f: &mut Fixture) {
-    let mut snapshot = (*f.work.context.shared_settings.latest()).clone();
-    snapshot.caption_targets = std::mem::take(&mut snapshot.targets);
-    snapshot.auto_tag_targets.clear();
+    let mut target = favorite(&f.root, 1, IdlePrepareRange::All);
+    target.auto_index_thumbs = false;
+    target.idle_prepare_captions = true;
+    let settings = Settings {
+        favorites: vec![target],
+        ..Default::default()
+    };
+    let snapshot = SettingsSnapshot::from_settings(&settings, &f.dir.path().join("books"));
+    assert_eq!(snapshot.enabled_kinds(), &[Kind::Caption]);
     f.work.context.shared_settings.replace(snapshot);
 }
 
@@ -2343,6 +2349,73 @@ fn caption_writer_wait_is_interruptible_by_hold_or_input() {
         owner.stop();
         owner.wait_for_status_for_test(|status| *status == Status::Stopped);
     }
+}
+
+#[test]
+fn product_caption_settings_create_disable_and_change_range() {
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut f = Fixture::new();
+    let path = f.image("fiction.png", true);
+    let (stamp, _) = metadata_stamp(&path).unwrap();
+    let mut row = list_file(&path, NOW, stamp.body_size, true);
+    row.body_mtime_ms = Some(stamp.body_mtime_ms);
+    f.list.upsert_file(&row).unwrap();
+    f.put(&f.root.join("old.png"), NOW - 90 * 86400, 10, true);
+    let mut favorite = favorite(&f.root, 1, IdlePrepareRange::Days7);
+    favorite.auto_index_thumbs = false;
+    favorite.idle_prepare_captions = true;
+    let mut settings = Settings {
+        favorites: vec![favorite],
+        ..Default::default()
+    };
+    let root = f.dir.path().join("books");
+    f.work
+        .context
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(&settings, &root));
+    f.work.captions.backend.install_fake(|_| {});
+    let next = |f: &mut Fixture| {
+        for _ in 0..100 {
+            match f.work.find_step(Kind::Caption, &mut f.db).unwrap() {
+                Search::More => {}
+                result => return result,
+            }
+        }
+        panic!("caption review did not finish")
+    };
+    f.reset();
+    let Search::Found(candidate) = next(&mut f) else {
+        panic!("recent image must be selected")
+    };
+    assert_eq!(
+        f.work.progress().snapshot(Kind::Caption).unwrap().counts[&Uuid::from_u128(1)].target,
+        1
+    );
+    assert!(matches!(
+        f.work
+            .create(Kind::Caption, candidate, &Admission::for_test(), &mut f.db)
+            .unwrap(),
+        CreateOutcome::Created
+    ));
+    f.work.release_resources().unwrap();
+    assert!(matches!(next(&mut f), Search::Exhausted));
+    settings.favorites[0].idle_prepare_range = IdlePrepareRange::All;
+    f.work
+        .context
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(&settings, &root));
+    f.reset();
+    assert!(matches!(next(&mut f), Search::Found(_)));
+    assert_eq!(
+        f.work.progress().snapshot(Kind::Caption).unwrap().counts[&Uuid::from_u128(1)].target,
+        2
+    );
+    settings.favorites[0].idle_prepare_captions = false;
+    let disabled = SettingsSnapshot::from_settings(&settings, &root);
+    assert!(disabled.enabled_kinds().is_empty());
+    f.work.context.shared_settings.replace(disabled);
+    f.reset();
+    assert!(matches!(next(&mut f), Search::Exhausted));
 }
 
 #[test]

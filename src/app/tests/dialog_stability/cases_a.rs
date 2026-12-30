@@ -142,6 +142,7 @@ fn caption_confirm(app: &mut App, _: &egui::Context) {
             keys: vec!["dialog-stability-key".into()],
             ok: 1,
             failed: 0,
+            recreate: false,
         },
     );
 }

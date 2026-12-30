@@ -559,6 +559,7 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
         auto_index_similar: false,
         auto_index_thumbs: false,
         idle_prepare_auto_tags: false,
+        idle_prepare_captions: false,
         idle_prepare_range: crate::settings::IdlePrepareRange::All,
     };
     let owners = crate::metadata_ownership::metadata_ownership(&[favorite], &[]);

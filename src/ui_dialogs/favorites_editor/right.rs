@@ -71,6 +71,12 @@ impl RightRows {
         } else {
             slot(tag_switch, SWITCH_WIDTH, width - SWITCH_WIDTH)
         };
+        let caption_switch = row(ROW);
+        let caption_count = if compact {
+            row(19.0)
+        } else {
+            slot(caption_switch, SWITCH_WIDTH, width - SWITCH_WIDTH)
+        };
         let range = row(ROW);
         let (range, estimate) = if compact {
             (range, row(19.0))
@@ -85,6 +91,8 @@ impl RightRows {
             count,
             tag_switch,
             tag_count,
+            caption_switch,
+            caption_count,
             range,
             estimate,
         };

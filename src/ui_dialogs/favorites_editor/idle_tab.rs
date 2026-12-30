@@ -19,6 +19,8 @@ pub(super) struct IdleRows {
     pub count: egui::Rect,
     pub tag_switch: egui::Rect,
     pub tag_count: egui::Rect,
+    pub caption_switch: egui::Rect,
+    pub caption_count: egui::Rect,
     pub range: egui::Rect,
     pub estimate: egui::Rect,
 }
@@ -29,14 +31,21 @@ pub(super) struct IdleView {
     pub lists: BTreeMap<Uuid, ListState>,
     pub kinds: Vec<KindState>,
     pub model_index_present: Option<bool>,
+    pub caption_model_index_present: Option<bool>,
 }
 
 const MODEL_MISSING: &str = "AI タグのモデルがありません";
 const MODEL_HELP: &str =
     "AI タグのモデルがありません。「空き時間の用意」タブから環境設定を開いて取得できます";
+const CAPTION_MODEL_HELP: &str =
+    "AI 説明文のモデルがありません。「空き時間の用意」タブから環境設定を開いて取得できます";
 
 impl IdleView {
-    pub(super) fn read(app: &App, model_index_present: Option<bool>) -> Self {
+    pub(super) fn read(
+        app: &App,
+        model_index_present: Option<bool>,
+        caption_model_index_present: Option<bool>,
+    ) -> Self {
         let lists: BTreeMap<_, _> = app
             .settings
             .favorites
@@ -60,15 +69,32 @@ impl IdleView {
             lists,
             kinds,
             model_index_present,
+            caption_model_index_present,
         }
     }
 
     pub(super) fn model_missing(&self) -> bool {
-        self.model_index_present == Some(false)
+        self.kind_model_missing(Kind::AutoTag)
+    }
+
+    pub(super) fn kind_model_missing(&self, kind: Kind) -> bool {
+        let present = match kind {
+            Kind::Thumbnail => return false,
+            Kind::AutoTag => self.model_index_present,
+            Kind::Caption => self.caption_model_index_present,
+        };
+        present == Some(false)
             || self.kinds.iter().any(|k| {
-                k.kind == Kind::AutoTag
+                k.kind == kind
                     && k.remaining == Remaining::Unavailable(PreparationProblem::ModelMissing)
             })
+    }
+
+    pub(super) fn gpu_ineligible(&self, kind: Kind) -> bool {
+        self.kinds.iter().any(|k| {
+            k.kind == kind
+                && k.remaining == Remaining::Unavailable(PreparationProblem::GpuIneligible)
+        })
     }
 
     fn list(&self, id: Uuid) -> ListState {
@@ -87,7 +113,8 @@ impl IdleView {
     pub(super) fn presentation(&self, kind: Kind, id: Uuid, enabled: bool) -> IndexPresentation {
         let mark = if !enabled {
             Mark::Off
-        } else if (kind == Kind::AutoTag && self.model_missing())
+        } else if self.kind_model_missing(kind)
+            || self.gpu_ineligible(kind)
             || self
                 .kinds
                 .iter()
@@ -119,8 +146,11 @@ impl IdleView {
     }
 
     fn row_counts(&self, kind: Kind, enabled: &[Uuid]) -> String {
-        if kind == Kind::AutoTag && !enabled.is_empty() && self.model_missing() {
+        if !enabled.is_empty() && self.kind_model_missing(kind) {
             return "モデルがありません".into();
+        }
+        if !enabled.is_empty() && self.gpu_ineligible(kind) {
+            return "使える GPU がありません".into();
         }
         self.favorite_counts(kind, enabled)
     }
@@ -130,12 +160,13 @@ impl IdleView {
             return String::new();
         }
         if let Some((done, total)) = self.counts(kind, enabled) {
-            if self
-                .progress
-                .get(&kind)
-                .is_some_and(|p| p.unknown_completed)
+            if (kind == Kind::Caption && self.kind_model_missing(kind))
+                || self
+                    .progress
+                    .get(&kind)
+                    .is_some_and(|p| p.unknown_completed)
             {
-                format!("対象 {} 枚 (できた数は不明)", format_count(total))
+                format!("対象 {} 枚", format_count(total))
             } else {
                 format!("{} / {} 枚", format_count(done), format_count(total))
             }
@@ -219,9 +250,9 @@ pub(super) fn draw_global(
     app: &mut App,
     data: &IdleView,
     changes: &mut Vec<FavoriteChangeRequest>,
-) -> bool {
+) -> Option<Kind> {
     let mut dirty = false;
-    let mut open_preferences = false;
+    let mut open_preferences = None;
     heading(ui, "空き時間の用意");
     let _scroll = egui::ScrollArea::vertical()
         .scroll_source(egui::scroll_area::ScrollSource {
@@ -231,7 +262,7 @@ pub(super) fn draw_global(
         .id_salt("idle_prepare_global")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
             let settings: &mut crate::settings::Settings = &mut app.settings;
             dirty |= global_switch(ui, "空き時間に用意する", &mut settings.idle_prepare_enabled);
             note(
@@ -264,7 +295,7 @@ pub(super) fn draw_global(
             let row = fixed_row(ui, 24.0);
             if let Some(value) = draw_switch_with_extra(
                 ui, row, "GPU の空きを待つ", settings.idle_prepare_wait_for_gpu as usize, 1,
-                "ほかのアプリの GPU 使用率が高い間と、GPU で動画を再生している間は、AI タグを作りません",
+                "ほかのアプリの GPU 使用率が高い間と、GPU で動画を再生している間は、AI タグや AI 説明文を作りません",
                 global_extra(row),
             ) {
                 settings.idle_prepare_wait_for_gpu = value;
@@ -289,9 +320,9 @@ pub(super) fn draw_global(
                 ui,
                 "更新日時の新しい画像から順に用意します。どのお気に入りで用意するかは「お気に入りごとの設定」で決めます。",
             );
-            for &kind in &[Kind::Thumbnail, Kind::AutoTag] {
+            for &kind in Kind::PRIORITY {
                 let ids: Vec<_> = settings.favorites.iter().filter(|f| favorite_enabled(f, kind)).map(|f| f.id).collect();
-                open_preferences |= draw_global_progress(ui, data, kind, &ids);
+                if draw_global_progress(ui, data, kind, &ids) { open_preferences = Some(kind); }
             }
             let skipped = data.progress.get(&Kind::Thumbnail).map_or(0, |p| p.skipped);
             let row = fixed_row(ui, 27.0);
@@ -336,7 +367,7 @@ fn favorite_enabled(favorite: &crate::settings::FavoriteEntry, kind: Kind) -> bo
     match kind {
         Kind::Thumbnail => favorite.auto_index_thumbs,
         Kind::AutoTag => favorite.idle_prepare_auto_tags,
-        Kind::Caption => false,
+        Kind::Caption => favorite.idle_prepare_captions,
     }
 }
 
@@ -346,7 +377,8 @@ fn draw_global_progress(ui: &mut egui::Ui, data: &IdleView, kind: Kind, ids: &[U
         Kind::Caption => "AI 説明文",
         Kind::AutoTag => "AI タグ",
     };
-    let missing = kind == Kind::AutoTag && !ids.is_empty() && data.model_missing();
+    let missing = !ids.is_empty() && data.kind_model_missing(kind);
+    let ineligible = !ids.is_empty() && data.gpu_ineligible(kind);
     let counts = if ids.is_empty() {
         "対象なし".into()
     } else {
@@ -369,17 +401,38 @@ fn draw_global_progress(ui: &mut egui::Ui, data: &IdleView, kind: Kind, ids: &[U
         text(
             ui,
             slot(detail, 0.0, button_x - 4.0),
-            egui::RichText::new(MODEL_MISSING).size(DETAIL_TEXT),
+            egui::RichText::new(if kind == Kind::Caption {
+                "モデルがありません"
+            } else {
+                MODEL_MISSING
+            })
+            .size(DETAIL_TEXT),
         )
-        .on_hover_text(MODEL_HELP);
+        .on_hover_text(if kind == Kind::Caption {
+            CAPTION_MODEL_HELP
+        } else {
+            MODEL_HELP
+        });
         return button_at(
             ui,
             slot(detail, button_x, button_width),
-            "idle_tagger_preferences",
+            if kind == Kind::Caption {
+                "idle_caption_preferences"
+            } else {
+                "idle_tagger_preferences"
+            },
             true,
             "環境設定を開く",
         )
         .clicked();
+    }
+    if ineligible {
+        text(
+            ui,
+            detail,
+            egui::RichText::new("使える GPU がありません").size(DETAIL_TEXT),
+        );
+        return false;
     }
     let mut parts = Vec::new();
     if !ids.is_empty()
@@ -761,6 +814,7 @@ mod tests {
             progress: BTreeMap::from([(Kind::Thumbnail, Progress::default())]),
             kinds: vec![],
             model_index_present: Some(true),
+            caption_model_index_present: Some(true),
             lists: BTreeMap::from([(a, ListState::Ready), (b, ListState::Building)]),
         };
         view.progress
@@ -832,6 +886,58 @@ mod tests {
     }
 
     #[test]
+    fn idle_caption_model_and_gpu_reasons_do_not_affect_other_kinds() {
+        let id = Uuid::from_u128(1);
+        let mut view = IdleView {
+            status: Status::Running(Kind::Thumbnail),
+            progress: BTreeMap::from([(
+                Kind::Caption,
+                Progress {
+                    counts: BTreeMap::from([(
+                        id,
+                        Counts {
+                            target: 12,
+                            completed: 2,
+                            counted_at_ms: 0,
+                        },
+                    )]),
+                    ..Default::default()
+                },
+            )]),
+            lists: BTreeMap::from([(id, ListState::Ready)]),
+            kinds: vec![KindState {
+                kind: Kind::Caption,
+                has_target: true,
+                remaining: Remaining::Yes,
+            }],
+            model_index_present: Some(true),
+            caption_model_index_present: None,
+        };
+        assert_eq!(view.presentation(Kind::Caption, id, true).mark, Mark::On);
+        view.caption_model_index_present = Some(false);
+        assert_eq!(view.favorite_counts(Kind::Caption, &[id]), "対象 12 枚");
+        assert_eq!(
+            view.presentation(Kind::Caption, id, true).mark,
+            Mark::Failed
+        );
+        view.caption_model_index_present = Some(true);
+        view.kinds[0].remaining = Remaining::Unavailable(PreparationProblem::GpuIneligible);
+        assert_eq!(
+            view.row_counts(Kind::Caption, &[id]),
+            "使える GPU がありません"
+        );
+        assert_eq!(
+            view.presentation(Kind::Caption, id, true).mark,
+            Mark::Failed
+        );
+        assert_eq!(view.presentation(Kind::Caption, id, false).mark, Mark::Off);
+        assert_eq!(
+            view.presentation(Kind::Thumbnail, id, true).mark,
+            Mark::Working
+        );
+    }
+
+    #[test]
     fn idle_kind_marks_keep_failed_and_missing_separate_from_running() {
         let id = Uuid::from_u128(1);
         let mut view = IdleView {
@@ -844,6 +950,7 @@ mod tests {
                 remaining: Remaining::Yes,
             }],
             model_index_present: Some(true),
+            caption_model_index_present: Some(true),
         };
         assert_eq!(
             view.presentation(Kind::Thumbnail, id, true).mark,
@@ -894,6 +1001,8 @@ pub(super) fn draw_favorite(
         count,
         tag_switch,
         tag_count,
+        caption_switch,
+        caption_count,
         range,
         estimate,
     } = rows;
@@ -918,6 +1027,13 @@ pub(super) fn draw_favorite(
             tag_switch,
             tag_count,
         ),
+        (
+            Kind::Caption,
+            "AI 説明文",
+            "空き時間に AI 説明文を作成します",
+            caption_switch,
+            caption_count,
+        ),
     ] {
         let enabled: Vec<_> = selected
             .iter()
@@ -930,14 +1046,18 @@ pub(super) fn draw_favorite(
                 change: match kind {
                     Kind::Thumbnail => FavoriteChange::IdleThumbnail(value),
                     Kind::AutoTag => FavoriteChange::IdleAutoTag(value),
-                    Kind::Caption => unreachable!("caption settings are not connected"),
+                    Kind::Caption => FavoriteChange::IdleCaption(value),
                 },
             });
         }
         let counts = data.row_counts(kind, &enabled);
         text_right(ui, count, egui::RichText::new(&counts).size(DETAIL_TEXT)).on_hover_text(
-            if kind == Kind::AutoTag && !enabled.is_empty() && data.model_missing() {
-                MODEL_HELP
+            if !enabled.is_empty() && data.kind_model_missing(kind) {
+                match kind {
+                    Kind::AutoTag => MODEL_HELP,
+                    Kind::Caption => CAPTION_MODEL_HELP,
+                    Kind::Thumbnail => &counts,
+                }
             } else {
                 &counts
             },
@@ -945,7 +1065,7 @@ pub(super) fn draw_favorite(
     }
     let enabled: Vec<_> = selected
         .iter()
-        .filter(|f| f.auto_index_thumbs || f.idle_prepare_auto_tags)
+        .filter(|f| f.auto_index_thumbs || f.idle_prepare_auto_tags || f.idle_prepare_captions)
         .map(|f| f.id)
         .collect();
     let first = selected.first().map(|f| f.idle_prepare_range);

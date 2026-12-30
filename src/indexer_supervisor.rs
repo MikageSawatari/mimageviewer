@@ -378,6 +378,7 @@ fn test_configuration(params: &SupervisorParams) -> crate::metadata_reconfigurat
         auto_index_structure: false,
         auto_index_thumbs: false,
         idle_prepare_auto_tags: false,
+        idle_prepare_captions: false,
         idle_prepare_range: crate::settings::IdlePrepareRange::All,
     };
     let mut c =

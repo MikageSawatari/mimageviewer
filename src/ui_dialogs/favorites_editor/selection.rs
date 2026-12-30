@@ -15,6 +15,7 @@ pub(crate) struct FavoritesEditorState {
     pub(crate) tab: Tab,
     pub(super) estimate: super::idle_tab::Estimate,
     pub(super) model_presence: ModelPresence,
+    pub(super) caption_model_presence: ModelPresence,
     selected: HashSet<Uuid>,
     last: Option<Uuid>,
     anchor: Option<Uuid>,
@@ -30,34 +31,55 @@ pub(super) enum ModelPresence {
     Checked(Option<bool>),
 }
 
-impl FavoritesEditorState {
-    pub(in crate::ui_dialogs) fn begin_model_query(&mut self) -> Option<mpsc::Sender<bool>> {
-        if !matches!(self.model_presence, ModelPresence::Unrequested) {
+impl ModelPresence {
+    fn begin(&mut self) -> Option<mpsc::Sender<bool>> {
+        if !matches!(self, Self::Unrequested) {
             return None;
         }
         let (tx, rx) = mpsc::channel();
-        self.model_presence = ModelPresence::Pending(rx);
+        *self = Self::Pending(rx);
         Some(tx)
     }
 
-    pub(in crate::ui_dialogs) fn model_index_present(&mut self) -> Option<bool> {
-        if let ModelPresence::Pending(rx) = &self.model_presence {
+    fn poll(&mut self) -> Option<bool> {
+        if let Self::Pending(rx) = self {
             match rx.try_recv() {
-                Ok(present) => self.model_presence = ModelPresence::Checked(Some(present)),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.model_presence = ModelPresence::Checked(None)
-                }
+                Ok(present) => *self = Self::Checked(Some(present)),
+                Err(mpsc::TryRecvError::Disconnected) => *self = Self::Checked(None),
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        self.known_model_presence()
+        self.known()
     }
 
-    pub(super) fn known_model_presence(&self) -> Option<bool> {
-        match self.model_presence {
-            ModelPresence::Checked(present) => present,
+    fn known(&self) -> Option<bool> {
+        match self {
+            Self::Checked(present) => *present,
             _ => None,
         }
+    }
+}
+
+impl FavoritesEditorState {
+    pub(in crate::ui_dialogs) fn begin_model_query(&mut self) -> Option<mpsc::Sender<bool>> {
+        self.model_presence.begin()
+    }
+    pub(in crate::ui_dialogs) fn model_index_present(&mut self) -> Option<bool> {
+        self.model_presence.poll()
+    }
+    #[cfg(test)]
+    pub(super) fn known_model_presence(&self) -> Option<bool> {
+        self.model_presence.known()
+    }
+    pub(super) fn begin_caption_model_query(&mut self) -> Option<mpsc::Sender<bool>> {
+        self.caption_model_presence.begin()
+    }
+    pub(super) fn caption_model_index_present(&mut self) -> Option<bool> {
+        self.caption_model_presence.poll()
+    }
+    #[cfg(test)]
+    pub(super) fn known_caption_model_presence(&self) -> Option<bool> {
+        self.caption_model_presence.known()
     }
 
     pub(super) fn reconcile(&mut self, order: &[Uuid]) {

@@ -447,6 +447,8 @@ pub struct FavoriteEntry {
     pub auto_index_thumbs: bool,
     /// 空き時間に AI タグを作るか。
     pub idle_prepare_auto_tags: bool,
+    /// 空き時間に AI 説明文を作るか。
+    pub idle_prepare_captions: bool,
     /// 空き時間に用意する画像の更新日時の範囲 (種類共通)。
     pub idle_prepare_range: IdlePrepareRange,
     /// 現在の画像の別バージョンを探す索引の対象にするか。
@@ -698,6 +700,8 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 #[serde(default)]
                 idle_prepare_auto_tags: bool,
                 #[serde(default)]
+                idle_prepare_captions: bool,
+                #[serde(default)]
                 idle_prepare_range: IdlePrepareRange,
                 #[serde(default)]
                 auto_index_similar: bool,
@@ -721,6 +725,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                     auto_index_metadata: false,
                     auto_index_thumbs: false,
                     idle_prepare_auto_tags: false,
+                    idle_prepare_captions: false,
                     idle_prepare_range: IdlePrepareRange::All,
                     auto_index_similar: false,
                     cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
@@ -734,6 +739,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_metadata,
                 auto_index_thumbs,
                 idle_prepare_auto_tags,
+                idle_prepare_captions,
                 idle_prepare_range,
                 auto_index_similar,
                 cover_auto_crop,
@@ -745,6 +751,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_metadata,
                 auto_index_thumbs,
                 idle_prepare_auto_tags,
+                idle_prepare_captions,
                 idle_prepare_range,
                 auto_index_similar,
                 cover_auto_crop,
@@ -759,7 +766,7 @@ impl serde::Serialize for FavoriteEntry {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("FavoriteEntry", 10)?;
+        let mut s = serializer.serialize_struct("FavoriteEntry", 11)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("path", &self.path)?;
@@ -767,6 +774,7 @@ impl serde::Serialize for FavoriteEntry {
         s.serialize_field("auto_index_metadata", &self.auto_index_metadata)?;
         s.serialize_field("auto_index_thumbs", &self.auto_index_thumbs)?;
         s.serialize_field("idle_prepare_auto_tags", &self.idle_prepare_auto_tags)?;
+        s.serialize_field("idle_prepare_captions", &self.idle_prepare_captions)?;
         s.serialize_field("idle_prepare_range", &self.idle_prepare_range)?;
         s.serialize_field("auto_index_similar", &self.auto_index_similar)?;
         s.serialize_field("cover_auto_crop", &self.cover_auto_crop)?;
@@ -785,6 +793,7 @@ impl FavoriteEntry {
             auto_index_metadata: false,
             auto_index_thumbs: false,
             idle_prepare_auto_tags: false,
+            idle_prepare_captions: false,
             idle_prepare_range: IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
@@ -21520,8 +21529,10 @@ mod tests {
             entry.auto_index_similar = true;
             entry.cover_auto_crop = *preference;
             entry.idle_prepare_auto_tags = true;
+            entry.idle_prepare_captions = true;
             let json = serde_json::to_value(&entry).unwrap();
-            assert_eq!(json.as_object().unwrap().len(), 10);
+            assert_eq!(json.as_object().unwrap().len(), 11);
+            assert!(json.get("idle_prepare_captions").is_some());
             assert_eq!(
                 json["cover_auto_crop"],
                 serde_json::to_value(preference).unwrap()
@@ -21533,6 +21544,7 @@ mod tests {
             assert_eq!(restored.path, entry.path);
             assert!(restored.auto_index_similar);
             assert!(restored.idle_prepare_auto_tags);
+            assert!(restored.idle_prepare_captions);
             assert_eq!(restored.cover_auto_crop, *preference);
         }
     }
@@ -21553,6 +21565,7 @@ mod tests {
                 .unwrap();
         assert_eq!(old.idle_prepare_range, IdlePrepareRange::All);
         assert!(!old.idle_prepare_auto_tags);
+        assert!(!old.idle_prepare_captions);
         for (days, range) in [
             (0, IdlePrepareRange::All),
             (365, IdlePrepareRange::Year),
@@ -21565,6 +21578,7 @@ mod tests {
             favorite.idle_prepare_range = range;
             favorite.auto_index_thumbs = true;
             favorite.idle_prepare_auto_tags = true;
+            favorite.idle_prepare_captions = true;
             source.idle_prepare_wait_for_gpu = false;
             source.favorites.push(favorite);
             let json = serde_json::to_value(&source).unwrap();
@@ -21573,6 +21587,7 @@ mod tests {
             assert_eq!(restored.favorites[0].idle_prepare_range, range);
             assert!(restored.favorites[0].auto_index_thumbs);
             assert!(restored.favorites[0].idle_prepare_auto_tags);
+            assert!(restored.favorites[0].idle_prepare_captions);
             assert!(!restored.idle_prepare_wait_for_gpu);
         }
         for days in [-1, 1, 31, 999] {

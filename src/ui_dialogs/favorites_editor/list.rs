@@ -10,10 +10,10 @@ pub(super) const INDEX_HELP: [&str; 3] = [
 const HEADER: f32 = 46.0;
 
 fn columns(rect: egui::Rect) -> Vec<egui::Rect> {
-    let mark_width = (rect.width() / 7.0).min(46.0);
-    let name_width = (rect.width() - 30.0 - (INDEX_NAMES.len() + 2) as f32 * mark_width).max(1.0);
+    let mark_width = (rect.width() / 8.0).min(46.0);
+    let name_width = (rect.width() - 30.0 - (INDEX_NAMES.len() + 3) as f32 * mark_width).max(1.0);
     let mut cells = vec![slot(rect, 0.0, 30.0), slot(rect, 30.0, name_width)];
-    for column in 0..INDEX_NAMES.len() + 2 {
+    for column in 0..INDEX_NAMES.len() + 3 {
         cells.push(slot(
             rect,
             30.0 + name_width + column as f32 * mark_width,
@@ -53,7 +53,7 @@ pub(super) fn draw_list(
     );
     let idle_group = egui::Rect::from_min_max(
         cells[5].min,
-        egui::pos2(cells[6].right(), header.top() + 18.0),
+        egui::pos2(cells[7].right(), header.top() + 18.0),
     );
     let full_title = "空き時間に用意";
     let title_width = ui
@@ -88,6 +88,7 @@ pub(super) fn draw_list(
         "別バージョン",
         "サムネイル",
         "AI タグ",
+        "AI 説明文",
     ]
     .into_iter()
     .enumerate()
@@ -100,7 +101,8 @@ pub(super) fn draw_list(
             let (first, second) = match i {
                 4 => ("別", "バージョン"),
                 5 => ("サム", "ネイル"),
-                _ => ("AI", "タグ"),
+                6 => ("AI", "タグ"),
+                _ => ("AI", "説明文"),
             };
             let (top, bottom) = (
                 egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)),
@@ -127,6 +129,7 @@ pub(super) fn draw_list(
             1 => "名前",
             5 => "空き時間にサムネイルを用意",
             6 => "空き時間に AI タグを付けます",
+            7 => "空き時間に AI 説明文を作成します",
             _ => INDEX_HELP[i - 2],
         };
         ui.interact(
@@ -188,6 +191,11 @@ pub(super) fn draw_list(
                         data.idle
                             .presentation(Kind::AutoTag, id, favorite.idle_prepare_auto_tags),
                     ),
+                    (
+                        "AI 説明文",
+                        data.idle
+                            .presentation(Kind::Caption, id, favorite.idle_prepare_captions),
+                    ),
                 ];
                 for (name, p) in &idle_marks {
                     let state = if p.text.is_empty() {
@@ -197,9 +205,12 @@ pub(super) fn draw_list(
                     };
                     description.push_str(&format!("\n{name}: {state}"));
                     accessible.push_str(&format!(" / {name}: {}", p.mark.text()));
-                    if *name == "AI タグ"
+                    if (*name == "AI タグ"
                         && favorite.idle_prepare_auto_tags
-                        && data.idle.model_missing()
+                        && data.idle.model_missing())
+                        || (*name == "AI 説明文"
+                            && favorite.idle_prepare_captions
+                            && data.idle.kind_model_missing(Kind::Caption))
                     {
                         accessible.push_str(" (モデルがありません)");
                     }

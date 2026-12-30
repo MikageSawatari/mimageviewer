@@ -576,13 +576,18 @@ fn delete_worker(
     let started = std::time::Instant::now();
     let report = run_delete_at(&data_dir, &books_root, &scan, &cancel, &progress);
     crate::perf::emit_ms("metadata_cleanup", "delete", 0, started);
-    if report.store_mutations.auto_tag_display_stale()
-        || !report.store_mutations.rotation_keys().is_empty()
-    {
-        if let Some(hold) = &scan.idle_hold {
-            hold.invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
-                crate::idle_prepare::decision::Kind::AutoTag,
-            ));
+    if let Some(hold) = &scan.idle_hold {
+        use crate::idle_prepare::decision::{Kind, KindSet};
+        let rotations = !report.store_mutations.rotation_keys().is_empty();
+        let mut kinds = KindSet::empty();
+        if report.store_mutations.auto_tag_display_stale() || rotations {
+            kinds = kinds.union(KindSet::one(Kind::AutoTag));
+        }
+        if report.store_mutations.caption_display_stale() || rotations {
+            kinds = kinds.union(KindSet::one(Kind::Caption));
+        }
+        if !kinds.is_empty() {
+            hold.invalidate_kinds(kinds);
         }
     }
     drop(scan);
@@ -1989,6 +1994,63 @@ mod tests {
                 changed
             );
             assert!(!app.idle_prepare.owner.reset_pending_for_test());
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn idle_prepare_cleanup_deletion_invalidates_only_committed_caption_rows() {
+        use crate::idle_prepare::decision::{Kind, KindSet};
+        for changed in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("fiction.png");
+            let key = crate::ai_caption_db::CaptionDb::normalize_path(&missing);
+            let path = dir.path().join("ai_caption.db");
+            drop(crate::ai_caption_db::CaptionDb::open_at(&path).unwrap());
+            if changed {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                conn.execute("INSERT INTO captions (item_key, mtime_ms, size, model_id, prompt_version, lang, caption, visible_text, keywords, cover_ref, status, created_at) VALUES (?1, 0, 0, 'fiction', 1, 'ja', 'caption', '', '[]', '', 'ok', 0)", [&key]).unwrap();
+            }
+            let hold = Arc::new(app.idle_prepare.owner.hold());
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            exit.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            let scan = ScanReport {
+                idle_hold: Some(hold),
+                candidates: vec![CleanupCandidate {
+                    descriptor_index: descriptor_index("ai_caption.db", "captions"),
+                    key,
+                    physical_path: missing,
+                    rows: 1,
+                    store: "AI 説明文".into(),
+                    classification: PathClassification::Orphan,
+                }],
+                ..Default::default()
+            };
+            let pending = spawn_delete(
+                dir.path().to_path_buf(),
+                dir.path().join("fictional-books"),
+                scan,
+            );
+            let WorkerResult::Delete(report) = pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+            else {
+                panic!("expected delete report")
+            };
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            assert_eq!(report.store_mutations.caption_display_stale(), changed);
+            assert_eq!(
+                app.idle_prepare
+                    .owner
+                    .review_pending_for_test(KindSet::one(Kind::Caption)),
+                changed
+            );
+            assert!(!app.idle_prepare.owner.auto_tag_reset_pending_for_test());
             assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
         }
     }

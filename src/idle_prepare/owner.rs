@@ -708,7 +708,12 @@ impl IdlePrepareOwner {
 
     #[cfg(test)]
     pub(crate) fn auto_tag_reset_pending_for_test(&self) -> bool {
-        self.shared.state.lock().unwrap().pending.reviews == KindSet::one(Kind::AutoTag)
+        self.review_pending_for_test(KindSet::one(Kind::AutoTag))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn review_pending_for_test(&self, kinds: KindSet) -> bool {
+        self.shared.state.lock().unwrap().pending.reviews == kinds
     }
 
     #[cfg(test)]
@@ -743,17 +748,27 @@ impl IdlePrepareOwner {
     }
 
     pub(crate) fn hold(&self) -> IdleHold {
-        let mut state = self.shared.state.lock().unwrap();
+        Self::take_hold(&self.shared)
+    }
+
+    /// Acquire at the worker's publication boundary without stopping idle work during download.
+    pub(crate) fn delayed_hold(&self) -> impl FnOnce() -> IdleHold + Send + 'static {
+        let shared = self.shared.clone();
+        move || Self::take_hold(&shared)
+    }
+
+    fn take_hold(shared: &Arc<Shared>) -> IdleHold {
+        let mut state = shared.state.lock().unwrap();
         let id = state.next_hold;
         state.next_hold += 1;
         state.holds.insert(id, None);
         state.interrupt();
         // Interrupt a condition deadline, but do not wake an exhausted worker.
         if state.needs_conditions() {
-            self.shared.changed.notify_all();
+            shared.changed.notify_all();
         }
         IdleHold {
-            shared: self.shared.clone(),
+            shared: shared.clone(),
             id,
         }
     }

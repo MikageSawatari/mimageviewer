@@ -434,6 +434,9 @@ impl App {
             let Some(event) = self.vlm_setup.addon.poll() else {
                 break;
             };
+            if matches!(&event, AddonEvent::Installed { .. } | AddonEvent::Removed) {
+                self.forget_favorite_caption_model_presence();
+            }
             match event {
                 AddonEvent::Installed { .. } => {
                     if let Some(targets) = self.vlm_setup.installed(cancelling) {
@@ -555,7 +558,11 @@ impl App {
         );
         match action {
             Action::Download if self.vlm_caption_job_running() => return,
-            Action::Download => match self.vlm_setup.addon.start_install() {
+            Action::Download => match self
+                .vlm_setup
+                .addon
+                .start_install_with_publish_hold(self.idle_prepare.owner.delayed_hold())
+            {
                 Ok(()) => {
                     let paths = match dialog {
                         Dialog::Confirm(paths) => paths,
@@ -567,7 +574,11 @@ impl App {
             },
             Action::Remove => {
                 if !self.vlm_caption_job_running() {
-                    if let Err(e) = self.vlm_setup.addon.start_remove() {
+                    if let Err(e) = self
+                        .vlm_setup
+                        .addon
+                        .start_remove_with_idle_hold(Some(self.idle_prepare.owner.hold()))
+                    {
                         self.vlm_setup.dialog = Some(Dialog::Error(e));
                     }
                 }
@@ -841,6 +852,7 @@ mod tests {
                 keys: vec!["key".into()],
                 ok: 1,
                 failed: 0,
+                recreate: false,
             });
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -894,6 +906,7 @@ mod tests {
                     keys: vec!["key".into()],
                     ok: 1,
                     failed: 0,
+                    recreate: false,
                 },
                 _ => CaptionDeleteState::Deleting {
                     rx: mpsc::channel().1,

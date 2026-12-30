@@ -16,6 +16,7 @@ pub(super) enum FavoriteChange {
     SimilarIndex(bool),
     IdleThumbnail(bool),
     IdleAutoTag(bool),
+    IdleCaption(bool),
     IdleRange(crate::settings::IdlePrepareRange),
     IdleSettingsChanged,
     CoverAutoCrop(FavoriteCoverAutoCropPreference),
@@ -129,6 +130,12 @@ impl App {
                                 favorite.idle_prepare_auto_tags = value;
                                 IndexSync::Shared
                             }
+                            FavoriteChange::IdleCaption(value)
+                                if favorite.idle_prepare_captions != value =>
+                            {
+                                favorite.idle_prepare_captions = value;
+                                IndexSync::Shared
+                            }
                             FavoriteChange::IdleRange(value)
                                 if favorite.idle_prepare_range != value =>
                             {
@@ -239,6 +246,8 @@ mod tests {
             (FavoriteChange::SimilarIndex(false), IndexSync::Shared),
             (FavoriteChange::IdleAutoTag(true), IndexSync::Shared),
             (FavoriteChange::IdleAutoTag(false), IndexSync::Shared),
+            (FavoriteChange::IdleCaption(true), IndexSync::Shared),
+            (FavoriteChange::IdleCaption(false), IndexSync::Shared),
         ] {
             let saved = save_generation();
             let effects = apply(&mut app, ids[..2].to_vec(), change);
@@ -254,6 +263,7 @@ mod tests {
                     FavoriteChange::ItemIndex(_) => favorite.auto_index_metadata,
                     FavoriteChange::SimilarIndex(_) => favorite.auto_index_similar,
                     FavoriteChange::IdleAutoTag(_) => favorite.idle_prepare_auto_tags,
+                    FavoriteChange::IdleCaption(_) => favorite.idle_prepare_captions,
                     _ => unreachable!(),
                 })
                 .collect();
@@ -263,6 +273,7 @@ mod tests {
                     | FavoriteChange::ItemIndex(true)
                     | FavoriteChange::SimilarIndex(true)
                     | FavoriteChange::IdleAutoTag(true)
+                    | FavoriteChange::IdleCaption(true)
             );
             assert_eq!(flags, [on, on, false]);
             let effects = apply(&mut app, ids[..2].to_vec(), change);

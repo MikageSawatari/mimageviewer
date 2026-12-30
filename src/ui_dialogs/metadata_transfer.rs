@@ -1573,10 +1573,17 @@ fn invalidate_idle_after_import(
     result: &Result<ImportSummary, String>,
 ) {
     if let (Some(hold), Ok(summary)) = (hold, result) {
-        if summary.committed.auto_tags > 0 || !summary.committed.rotation_keys.is_empty() {
-            hold.invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
-                crate::idle_prepare::decision::Kind::AutoTag,
-            ));
+        use crate::idle_prepare::decision::{Kind, KindSet};
+        let rotations = !summary.committed.rotation_keys.is_empty();
+        let mut kinds = KindSet::empty();
+        if summary.committed.auto_tags > 0 || rotations {
+            kinds = kinds.union(KindSet::one(Kind::AutoTag));
+        }
+        if summary.committed.ai_captions > 0 || rotations {
+            kinds = kinds.union(KindSet::one(Kind::Caption));
+        }
+        if !kinds.is_empty() {
+            hold.invalidate_kinds(kinds);
         }
     }
 }
@@ -1925,7 +1932,7 @@ mod tests {
 
     #[test]
     fn idle_prepare_import_invalidates_committed_changes_even_when_cancelled() {
-        for change in ["none", "tag", "rotation", "failed"] {
+        for change in ["none", "tag", "caption", "rotation", "failed"] {
             let mut app = crate::app::setup_app_for_test();
             let (release, exit) = app.start_blocked_idle_prepare_for_test();
             let hold = app.idle_prepare.owner.hold();
@@ -1940,6 +1947,9 @@ mod tests {
             if change == "tag" {
                 summary.committed.auto_tags = 1;
             }
+            if change == "caption" {
+                summary.committed.ai_captions = 1;
+            }
             if change == "rotation" {
                 summary.committed.rotation_keys.insert("fiction.png".into());
             }
@@ -1949,10 +1959,14 @@ mod tests {
                 Ok(summary)
             };
             invalidate_idle_after_import(Some(&hold), &result);
-            assert_eq!(
-                app.idle_prepare.owner.auto_tag_reset_pending_for_test(),
-                matches!(change, "tag" | "rotation")
-            );
+            use crate::idle_prepare::decision::{Kind, KindSet};
+            let expected = match change {
+                "tag" => KindSet::one(Kind::AutoTag),
+                "caption" => KindSet::one(Kind::Caption),
+                "rotation" => KindSet::one(Kind::AutoTag).union(KindSet::one(Kind::Caption)),
+                _ => KindSet::empty(),
+            };
+            assert!(app.idle_prepare.owner.review_pending_for_test(expected));
             assert!(!app.idle_prepare.owner.reset_pending_for_test());
             drop(hold);
             assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);

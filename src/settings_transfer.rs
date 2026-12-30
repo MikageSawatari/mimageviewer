@@ -4919,6 +4919,7 @@ mod tests {
             auto_index_metadata: true,
             auto_index_thumbs: true,
             idle_prepare_auto_tags: false,
+            idle_prepare_captions: true,
             idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: true,
         }];
