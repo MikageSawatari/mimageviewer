@@ -489,6 +489,7 @@ impl Owner {
             selected,
             Some((source, source_failed)),
             plan(config),
+            || false,
         )
     }
     pub(crate) fn prepare_planned(
@@ -499,6 +500,7 @@ impl Owner {
         selected: Option<&HashSet<Uuid>>,
         migration: Option<(Option<&rusqlite::Connection>, bool)>,
         places: Places,
+        shutdown: impl Fn() -> bool,
     ) -> Result<Self, String> {
         for (id, feed) in &feeds {
             if selected.is_some_and(|ids| !ids.contains(id)) {
@@ -694,6 +696,7 @@ impl Owner {
                     &config.ownership,
                     &extensions,
                     |root| fingerprint(root, config, &extensions),
+                    &shutdown,
                 )
             } else {
                 stores.meta.database_path().and_then(|path| {
@@ -704,6 +707,7 @@ impl Owner {
                         &config.ownership,
                         &extensions,
                         |root| fingerprint(root, config, &extensions),
+                        &shutdown,
                     )
                 })
             };
@@ -714,6 +718,11 @@ impl Owner {
                         result.copied
                     ));
                     owner.handoffs = result.handoffs;
+                }
+                Err(rusqlite::Error::SqliteFailure(code, _))
+                    if code.code == rusqlite::ErrorCode::OperationInterrupted && shutdown() =>
+                {
+                    crate::logger::log("file list migration cancelled by shutdown");
                 }
                 Err(e) => {
                     crate::logger::log(format!("file list migration failed; walking instead: {e}"));

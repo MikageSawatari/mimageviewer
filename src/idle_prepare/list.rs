@@ -236,6 +236,7 @@ impl Reader {
             .map_err(|e| self.read_error(e))
     }
 
+    #[cfg(test)]
     pub fn by_key(&self, key: &str) -> Result<Option<Row>, Failure> {
         if !key.contains('/') {
             return Ok(None);

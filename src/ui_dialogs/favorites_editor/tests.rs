@@ -1010,7 +1010,7 @@ fn favorite_editor_list_footer_wraps_whole_legend_groups() {
         assert!(list.bottom() <= footer.top());
         let hint = h.get_by_label("Ctrl / Shift で複数選択").rect();
         assert!(footer.expand(1.0).contains_rect(hint));
-        assert!(hint.height() <= h.ctx.style().spacing.interact_size.y + 1.0);
+        assert!(hint.height() <= h.ctx.global_style().spacing.interact_size.y + 1.0);
         for ((group, mark, text), label) in
             legend
                 .iter()
