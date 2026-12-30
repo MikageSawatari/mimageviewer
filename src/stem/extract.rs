@@ -95,7 +95,10 @@ impl Extractor {
         if rate == 0 || !quantum.is_finite() || quantum <= 0.0 {
             return Err(StemError::other("invalid audio rate or time base"));
         }
-        let downmix = FastDownmixToStereo::new(format, &layout, rate, rate);
+        // Playback mixes surround with its own coefficients only when the device runs at the
+        // source rate; otherwise swresample's (about 4 dB louder) apply. The parts are kept once
+        // for every device, so follow what a 48 kHz device plays.
+        let downmix = FastDownmixToStereo::new(format, &layout, rate, super::opus::OPUS_RATE);
         let (format, layout) = if downmix.is_some() {
             (PACKED, ffmpeg::ChannelLayout::STEREO)
         } else {

@@ -75,8 +75,10 @@ fn stem_1406_extract_rates_mono_and_surround() {
             }
             if channels == 6 {
                 // Default 5.1: FL, FR, FC, LFE, BL, BR.
-                let left = 0.6 * (2000.0 + 0.70710677 * (6000.0 + 10000.0)) / 32768.0;
-                let right = 0.6 * (4000.0 + 0.70710677 * (6000.0 + 12000.0)) / 32768.0;
+                // A 48 kHz source gets playback's own mix, any other rate swresample's.
+                let gain = if rate == 48_000 { 0.6 } else { 1.0 };
+                let left = gain * (2000.0 + 0.70710677 * (6000.0 + 10000.0)) / 32768.0;
+                let right = gain * (4000.0 + 0.70710677 * (6000.0 + 12000.0)) / 32768.0;
                 assert!((center[0] - left).abs() < 1e-4);
                 assert!((center[1] - right).abs() < 1e-4);
             }
@@ -430,13 +432,9 @@ mod gpu_tests {
     #[test]
     #[ignore]
     fn stem_1406_real_model_pcm_dump() {
-        let (Some(model_path), Some(input_path), Some(out_path)) = (
-            std::env::var_os("MIV_STEM_MODEL"),
-            std::env::var_os("MIV_STEM_INPUT"),
-            std::env::var_os("MIV_STEM_OUT"),
-        ) else {
-            return;
-        };
+        let [model_path, input_path, out_path] =
+            ["MIV_STEM_MODEL", "MIV_STEM_INPUT", "MIV_STEM_OUT"]
+                .map(|name| std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")));
         let _lock = crate::data_dir::test_override_lock();
         let scratch = tempfile::tempdir().unwrap();
         crate::data_dir::set_test_override(Some(scratch.path().to_path_buf()));
