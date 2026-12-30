@@ -23736,8 +23736,8 @@ mod tests {
                     || Ok(()),
                     || {
                         if !ready.get() {
-                            startup_elapsed.set(40);
-                            // Consume the startup buffer before starting the EOF scenario.
+                            startup_elapsed.set(startup_elapsed.get() + 40);
+                            // Consume full startup buffers until Ready, then start the EOF scenario.
                             queue.borrow_mut().clear();
                             return Ok(Wake::Audio);
                         }
