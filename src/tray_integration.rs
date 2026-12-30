@@ -352,6 +352,9 @@ impl App {
         );
 
         if hide_window {
+            // A native first maximize has already fulfilled the startup
+            // request. Adopt it before replacing the receipt with Saved.
+            self.consume_native_startup_maximize(ctx);
             // 先に WINDOWPLACEMENT を共有スロットに保存してから hide する。
             // トレイスレッドの復帰処理が ShowWindow より**前**にこれを読み取って
             // SetWindowPlacement することで、表示直後のジャンプや黒フラッシュを抑える。
@@ -448,7 +451,8 @@ impl App {
         self.startup_window_geometry
             .adopt_restore_policy(policy.requests_focus());
         // Native restore may have won the race with publishing its initial
-        // maximize intent. Once adopted, a leftover marker has no owner.
+        // maximize intent. Once adopted, a leftover request has no owner.
+        // A completed native maximize remains for the UI tail to adopt.
         if let Some(slot) = &self.placement_slot {
             let mut placement = slot.lock().unwrap();
             if matches!(*placement, Some(crate::tray::TrayPlacement::MaximizeOnShow)) {

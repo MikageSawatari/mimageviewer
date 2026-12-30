@@ -1615,6 +1615,11 @@ fn tray_start_1417c_exit_restore_table_preserves_normal_size_and_maximize_intent
                             | Case::QuitThenConcurrentOpenWins
                             | Case::AdoptThenQuitBeforeMaximize
                     );
+                if native_max {
+                    app.placement_slot = Some(crate::tray::new_placement_slot());
+                    *app.placement_slot.as_ref().unwrap().lock().unwrap() =
+                        Some(crate::tray::TrayPlacement::MaximizedOnShow);
+                }
                 let adopted_before_quit = matches!(
                     case,
                     Case::OpenThenQuit | Case::AdoptThenQuitBeforeMaximize | Case::PreserveThenQuit
@@ -1623,7 +1628,10 @@ fn tray_start_1417c_exit_restore_table_preserves_normal_size_and_maximize_intent
                 let mut visible_commands = 0;
                 let mut maximize_commands = 0;
                 if adopted_before_quit {
-                    let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                    let mut input = egui::RawInput::default();
+                    let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+                    viewport.maximized = Some(native_max);
+                    let output = ctx.run_pass(input, |ctx| {
                         if case == Case::PreserveThenQuit {
                             app.sync_after_restore_with_policy(
                                 ctx,
@@ -1694,9 +1702,9 @@ fn tray_start_1417c_exit_restore_table_preserves_normal_size_and_maximize_intent
                         egui::vec2(960.0, 640.0)
                     },
                 ));
-                // A waiting maximize can still get a stale false report even with
-                // the native maximized rect. A completed maximize has its report.
-                viewport.maximized = Some(native_max && maximize_before_quit);
+                // The headless fixture supplies the actual native maximize report
+                // at receipt consumption; stale-report tracking has its own test.
+                viewport.maximized = Some(native_max);
                 let output = ctx.run_pass(input, |ctx| {
                     app.startup_window_geometry
                         .begin_frame(ctx.cumulative_frame_nr());
@@ -1718,13 +1726,11 @@ fn tray_start_1417c_exit_restore_table_preserves_normal_size_and_maximize_intent
                 output.drop_without_applying_deltas();
                 assert!(app.window_visible, "{case:?} {maximize} {tray_quit}");
                 assert_eq!(visible_commands, 1, "{case:?} {maximize} {tray_quit}");
-                assert_eq!(
-                    maximize_commands,
-                    (maximize && maximize_before_quit) as usize,
-                    "{case:?} {maximize} {tray_quit}"
-                );
-                if maximize && !maximize_before_quit {
+                assert_eq!(maximize_commands, 0, "{case:?} {maximize} {tray_quit}");
+                if maximize && !native_max {
                     assert!(app.startup_window_geometry.awaiting_maximize());
+                } else {
+                    assert_eq!(app.startup_window_geometry, StartupWindowGeometry::Complete);
                 }
                 app.persist_window_state_and_flush(PersistScope::ProcessIsStopping);
                 assert_eq!(
@@ -1756,6 +1762,175 @@ fn tray_start_1417c_exit_before_root_ui_keeps_maximize_intent() {
     assert!(app.settings.window_maximized);
     assert_eq!(app.settings.window_size, Some([960.0, 640.0]));
     assert!(app.initial_tray_visibility.pending());
+}
+
+#[test]
+fn tray_start_1417c_native_maximize_receipt_preserves_current_geometry() {
+    use crate::startup_window_geometry::{InitialTrayVisibility, StartupWindowGeometry};
+    use crate::tray::TrayPlacement;
+    for (native_maximized, quitting) in [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let mut app = fixture();
+        app.window_visible = false;
+        app.initial_tray_visibility = InitialTrayVisibility::AwaitingNativeShow;
+        app.startup_window_geometry = StartupWindowGeometry::AwaitingVisibleMaximize;
+        app.settings.ui_scale_factor = 1.0;
+        app.last_inner_size = Some([960.0, 640.0]);
+        app.last_window_maximized = true;
+        let slot = crate::tray::new_placement_slot();
+        *slot.lock().unwrap() = Some(TrayPlacement::MaximizedOnShow);
+        app.placement_slot = Some(slot.clone());
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        frame.settle_initial_native_visibility_hidden();
+
+        // App can adopt the visible window before the native restore guard drops.
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.sync_after_restore(ctx);
+            app.commit_startup_maximize_after_native_restore(ctx, &frame, true, false, true, true);
+        });
+        assert!(
+            !output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Maximized(true))
+        );
+        output.drop_without_applying_deltas();
+        assert!(matches!(
+            *slot.lock().unwrap(),
+            Some(TrayPlacement::MaximizedOnShow)
+        ));
+        assert!(app.startup_window_geometry.awaiting_maximize());
+
+        if quitting {
+            app.shutdown_requested
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.maximized = Some(native_maximized);
+        viewport.inner_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            if native_maximized {
+                egui::vec2(1920.0, 1129.0)
+            } else {
+                egui::vec2(1200.0, 800.0)
+            },
+        ));
+        let output = ctx.run_pass(input, |ctx| {
+            // The grid's normal tracking is intentionally omitted here. The
+            // receipt must record the rect even on a frame that only reaches the tail.
+            app.commit_startup_maximize_after_native_restore(ctx, &frame, true, false, false, true);
+        });
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(!commands.contains(&egui::ViewportCommand::Maximized(true)));
+        output.drop_without_applying_deltas();
+        assert!(slot.lock().unwrap().is_none());
+        assert_eq!(app.startup_window_geometry, StartupWindowGeometry::Complete);
+        let normal_size = if native_maximized {
+            [960.0, 640.0]
+        } else {
+            [1200.0, 800.0]
+        };
+        app.persist_window_state_and_flush(if quitting {
+            PersistScope::ProcessIsStopping
+        } else {
+            PersistScope::ProcessKeepsRunning
+        });
+        assert_eq!(app.settings.window_maximized, native_maximized);
+        assert_eq!(app.settings.window_size, Some(normal_size));
+
+        if !quitting && !native_maximized {
+            ctx.run_pass(egui::RawInput::default(), |ctx| app.hide_to_tray(ctx))
+                .drop_without_applying_deltas();
+            assert!(!app.settings.window_maximized);
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                app.sync_after_restore(ctx);
+                app.commit_startup_maximize_after_native_restore(
+                    ctx, &frame, true, false, false, true,
+                );
+            });
+            assert!(
+                !output.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .contains(&egui::ViewportCommand::Maximized(true))
+            );
+            output.drop_without_applying_deltas();
+            assert_eq!(app.startup_window_geometry, StartupWindowGeometry::Complete);
+        }
+    }
+}
+
+#[test]
+fn tray_start_1417c_hide_before_tail_consumes_native_maximize_receipt() {
+    use crate::startup_window_geometry::StartupWindowGeometry;
+    use crate::tray::TrayPlacement;
+    let mut app = fixture();
+    app.window_visible = true;
+    app.startup_window_geometry = StartupWindowGeometry::AwaitingVisibleMaximize;
+    app.last_window_maximized = true;
+    app.settings.ui_scale_factor = 1.0;
+    let slot = crate::tray::new_placement_slot();
+    *slot.lock().unwrap() = Some(TrayPlacement::MaximizedOnShow);
+    app.placement_slot = Some(slot.clone());
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.maximized = Some(false);
+    viewport.inner_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1200.0, 800.0),
+    ));
+    ctx.run_pass(input, |ctx| app.hide_to_tray(ctx))
+        .drop_without_applying_deltas();
+    assert_eq!(app.startup_window_geometry, StartupWindowGeometry::Complete);
+    assert!(slot.lock().unwrap().is_none());
+    assert!(!app.settings.window_maximized);
+    assert_eq!(app.settings.window_size, Some([1200.0, 800.0]));
+    let mut frame = eframe::Frame::_new_kittest();
+    frame.settle_initial_native_visibility_hidden();
+    let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+        app.sync_after_restore(ctx);
+        app.commit_startup_maximize_after_native_restore(ctx, &frame, true, false, false, true);
+    });
+    assert!(
+        !output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Maximized(true))
+    );
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn tray_start_1417c_restore_without_native_maximize_receipt_keeps_deferred_maximize() {
+    use crate::startup_window_geometry::StartupWindowGeometry;
+    use crate::window_activation::MainRestorePolicy;
+    for policy in [
+        MainRestorePolicy::Activate,
+        MainRestorePolicy::PreserveForeground,
+    ] {
+        let mut app = fixture();
+        app.window_visible = false;
+        app.startup_window_geometry = StartupWindowGeometry::AwaitingVisibleMaximize;
+        app.placement_slot = Some(crate::tray::new_placement_slot());
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        frame.settle_initial_native_visibility_hidden();
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.sync_after_restore_with_policy(ctx, policy);
+            app.commit_startup_maximize_after_native_restore(ctx, &frame, true, false, false, true);
+        });
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|c| matches!(c, egui::ViewportCommand::Maximized(true)))
+                .count(),
+            1
+        );
+        assert!(app.startup_window_geometry.maximize_queued());
+        output.drop_without_applying_deltas();
+    }
 }
 
 #[test]

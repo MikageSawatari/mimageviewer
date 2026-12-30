@@ -67,6 +67,7 @@ pub struct SavedWindowPlacement {
 pub enum TrayPlacement {
     Saved(SavedWindowPlacement),
     MaximizeOnShow,
+    MaximizedOnShow,
 }
 
 /// 共有プレースメントスロット。hide 側がセット、show 側が take する。

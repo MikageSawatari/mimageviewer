@@ -104,12 +104,12 @@
 - Windows の「スタートアップ アプリ」で OFF にされた時は Windows の設定が優先される。説明に 1 文書き、mIV からは変えない。
 - アンインストーラは、値がこのインストール先を指す時だけ、**その値だけ**を消す。Run はほかのアプリと共有のキーなので、ブラウザ連携のようにキーごと消さない。
 
-### 5.1 隠れて始めた後の表示と終了 (b5)
+### 5.1 隠れて始めた後の表示と終了 (b5・b6)
 
 - `InitialTrayVisibility` が初回非表示の frame 番号と winit の可視同期を持つ。通常サイズ起動でも可視同期は必要なので、最大化の geometry と独立した enum にこの 2 つの事実を集約する。初回の通常の位置・大きさの命令を出す N では slot を空のままにする。N より後の最初の判定で、未採用・native 非表示・`AwaitingVisibleMaximize` の時だけ `MaximizeOnShow` を置く。早い復帰では従来の `SW_SHOW` と後続の `Maximized(true)` で普通の大きさが先に見えることを割り切る。slot は復帰で take し、採用時にも残った初回最大化の印を消す。通常の退避は従来の保存 placement で上書きする。
-- slot が `MaximizeOnShow` の場合の前面化する復帰では、その時の通常 placement の `showCmd` を `SW_SHOWMAXIMIZED` にして `SetWindowPlacement` する。取得・設定失敗は従来の `SW_SHOW` に戻す。前面化しない復帰は `SW_SHOWNOACTIVATE` で普通の大きさで出し、`AwaitingForegroundMaximize` に留める。
-- 初回非表示から native が見え、復帰操作の数が 0 になった root UI 終端で、一度だけ `Visible(true)` を送る。前面化待ち・普通の大きさ・終了でも同じ。最大化を送る場合はその前に並べる。winit 0.30.13 の `apply_diff` は VISIBLE が無ければ SW_HIDE し、MAXIMIZED が既に立っていても VISIBLE の差分を処理する際に SW_MAXIMIZE を呼ぶ。遅れた WM_SIZE より後に印をそろえる。以後の `Maximized(true)` は差が無ければ何もしないが、native 最大化失敗時と早い復帰のために残す。復帰の間に別の flag の操作が届く場合は既存の重なりとして割り切る。
-- `quit_flag` と `shutdown_requested` は native の終了用表示より前に公開される。可視状態の採用は従来どおり進め、初回最大化コマンドを出す境界で終了の印を読む。最大化待ちの状態は保持し、保存では希望の最大化を残す。最大化待ちで native が `IsZoomed` の時は `MaximizeQueued` と同様に通常の矩形を更新しない。通常の表示や非表示で最大化していない時の矩形追跡は従来どおり。
+- slot が `MaximizeOnShow` の場合の前面化する復帰では、その時の通常 placement の `showCmd` を `SW_SHOWMAXIMIZED` にして `SetWindowPlacement` する。成功時は復帰操作のガードが生きている間に `MaximizedOnShow` を発行し、採用や 2 回目の「開く」では消さない。取得・設定失敗は従来の `SW_SHOW` に戻す。前面化しない復帰は `SW_SHOWNOACTIVATE` で普通の大きさで出し、`AwaitingForegroundMaximize` に留める。
+- 初回非表示から native が見え、復帰操作の数が 0 になった root UI 終端で、一度だけ `Visible(true)` を送る。前面化待ち・普通の大きさ・終了でも同じ。最大化を送る場合はその前に並べる。winit 0.30.13 の `apply_diff` は VISIBLE が無ければ SW_HIDE し、MAXIMIZED が既に立っていても VISIBLE の差分を処理する際に SW_MAXIMIZE を呼ぶ。遅れた WM_SIZE より後に印をそろえる。`MaximizedOnShow` があれば、そのフレームの矩形を記録して受け取り、geometry を `Complete` にする。後続の `Maximized(true)` は失敗時・早い復帰・前面化しない復帰でだけ必要になる。× で再常駐する際も `Saved` で上書きする前に同じ受け取りを行う。先に通常の退避が保存した slot は遅れて戻った native 復帰で上書きしない。復帰の間に別の flag の操作が届く場合は既存の重なりとして割り切る。
+- `quit_flag` と `shutdown_requested` は native の終了用表示より前に公開される。可視状態の採用は従来どおり進め、終了の印を読む前に `MaximizedOnShow` を受け取る。まだ最大化していない場合は初回 MAX を保留し、保存では希望の最大化を残す。native 最大化済みの時は現在の最大化・通常サイズの記録を保存する。最大化待ちで native が `IsZoomed` の時は `MaximizeQueued` と同様に通常の矩形を更新しない。通常の表示や非表示で最大化していない時の矩形追跡は従来どおり。
 
 状態表の「通常サイズ」は前回の通常サイズ（起動時の補正後に採用できた通常矩形）を指す。「MAX」は ROOT の `Maximized(true)` コマンド。初回の slot を置けた時を基本とする。
 
@@ -119,8 +119,8 @@
 | 一度も開かず終了 | 最大 | 合図 | cloak 通常 | 終了時 | 無 | true | 通常サイズ |
 | 一度も開かず終了 | 通常 | トレイ | cloak 通常 | 終了時 | 無 | false | 通常サイズ |
 | 一度も開かず終了 | 通常 | 合図 | cloak 通常 | 終了時 | 無 | false | 通常サイズ |
-| 開いてから終了 | 最大 | トレイ | 最大 | 開いた時 | 終了前に 1 回 | true | 通常サイズ |
-| 開いてから終了 | 最大 | 合図 | 最大 | 開いた時 | 終了前に 1 回 | true | 通常サイズ |
+| 開いてから終了 | 最大 | トレイ | 最大 | 開いた時 | 無 (native 済) | true | 通常サイズ |
+| 開いてから終了 | 最大 | 合図 | 最大 | 開いた時 | 無 (native 済) | true | 通常サイズ |
 | 開いてから終了 | 通常 | トレイ | 通常 | 開いた時 | 無 | false | 通常サイズ |
 | 開いてから終了 | 通常 | 合図 | 通常 | 開いた時 | 無 | false | 通常サイズ |
 | 開く直後に終了 (採用前) | 最大 | トレイ | 最大 | 終了時 | 無 | true | 通常サイズ |
@@ -140,9 +140,11 @@
 | 前面化しない復帰のまま終了 | 通常 | トレイ | 通常 | 開いた時 | 無 | false | 通常サイズ |
 | 前面化しない復帰のまま終了 | 通常 | 合図 | 通常 | 開いた時 | 無 | false | 通常サイズ |
 
-同じ `single_instance` の待ち手上では開く・終了の合図を順に処理し、既に見えている窓を終了側が cloak することはない。トレイと別の待ち手で並行する場合は native の表示順が前後し得る。終了の印の発行後に native 復帰が先行しても App の追加 MAX は抑止される。slot を置く前に開く場合は MAX が届くまで通常の大きさとなる。終了が先なら MAX を送らず希望だけ保存する。表の採用は root UI まで到達した場合で、logic-only の終了で最後の UI が省かれれば可視同期・採用とも不要になる。
+同じ `single_instance` の待ち手上では開く・終了の合図を順に処理し、既に見えている窓を終了側が cloak することはない。トレイと別の待ち手で並行する場合は native の表示順が前後し得る。終了の印の発行後に native 復帰が先行しても App の追加 MAX は抑止される。slot を置く前に開く場合は MAX が届くまで通常の大きさとなる。未完了のまま終了が先なら MAX を送らず希望だけ保存する。native 最大化直後に利用者が通常サイズへ戻した場合は、表の最大化済みの行でも MAX を送らず、最大化=false と現在の通常サイズを保存する。表の採用は root UI まで到達した場合で、logic-only の終了で最後の UI が省かれれば可視同期・採用とも不要になる。
 
 テスト対応: `tray_start_1417c_exit_restore_table_preserves_normal_size_and_maximize_intent` が表の6形態・前回状態・終了元を全て通し、並行して native 復帰が先行した場合も加える。`tray_start_1417c_exit_before_root_ui_keeps_maximize_intent` は最後の UI に入らない終了、`tray_start_1417c_slot_arms_only_after_initial_frame_and_before_adoption` は早い復帰と印の消費、`tray_start_1417c_visible_sync_waits_for_native_restore_even_without_maximize` は前面待ちと通常の大きさの可視同期、`tray_start_1417c_normal_tracking_stays_live_until_native_maximize` は通常矩形の追跡を扱う。native の最大化・通常復帰は `tray_start_1417c_native_initial_placement_maximizes_and_preserves_normal_size` / `tray_start_1417c_native_initial_marker_preserve_foreground_shows_normal`。終了側 native の cloak と実際の WM_CLOSE は §1.1439 取り込み後に `quit_test_window` で補う。
+
+b6 の対照は `tray_start_1417c_native_maximize_receipt_preserves_current_geometry` (手動復元・最大化の維持・採用中の復帰・終了の印・再退避)、`tray_start_1417c_hide_before_tail_consumes_native_maximize_receipt` (終端前の退避)、`tray_start_1417c_restore_without_native_maximize_receipt_keeps_deferred_maximize` と `tray_start_1417c_failed_native_maximize_does_not_publish_receipt` (失敗・非前面化の対照)。
 
 ## 6. 画面
 
@@ -257,3 +259,4 @@ b4 の実装前のコード確認では、初回通常サイズの命令適用�
 - 回帰テスト名は `tray_start_1417b_`。レジストリは差し替えのみ、アンインストーラの判定も文字列だけを使う試験を追加した。コンパイル・自動試験・実機確認は統括側へ引き継ぐ。
 - レビュー対応: 設定 DB 未読込・session-wide の保存抑止では worker を開始せず、Run の文字列長も UTF-16 260 文字を境に検査する。`PreserveForeground` 採用後は `AwaitingForegroundMaximize` に移り、root HWND が `GetForegroundWindow` と一致した時のフレームで最大化する (通常の起動は従来どおり)。ネイティブの現在の前面を使うので古い egui の報告を参照せず、既存の `Focused` イベントで再描画が起きる。最大化希望と通常サイズの保存を維持する。常駐 OFF 時の非同期停止は §12 の理由で保留。自動試験・実機確認はこれから。
 - b5: §5.1 の native 初回最大化と VISIBLE 同期の所有者を実装した。終了の印は初回 MAX を発行する直前に参照し、待ち状態はそのまま保存する。最大化矩形の誤採用は既存の矩形の記録境界で `IsZoomed` を参照して防ぐ。2 か所の native 終了処理には変更を加えず、§1.1439 の取り込み後も同じ印を参照する。表に対応する試験名は `tray_start_1417c_`。自動試験と実機確認は統括側へ引き継ぐ。
+- b6: native 初回最大化の成功を `MaximizedOnShow` で受け取り、終了判定や再退避前に現在の通常矩形・最大化を記録して `Complete` とする。利用者が通常へ戻した後の MAX の再発行を防ぐ。試験は未実行。

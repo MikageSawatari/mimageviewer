@@ -71497,10 +71497,15 @@ impl App {
         }
         // The first WM_SIZE from native restore can still reset winit's
         // maximized flag. The restore's existing repaint will revisit the request.
-        if !self.startup_window_geometry.awaiting_maximize()
-            || restore_in_progress
-            || self.sidecar_restore_root_lifecycle_close_requested()
-        {
+        if !self.startup_window_geometry.awaiting_maximize() || restore_in_progress {
+            return;
+        }
+        // Native success has already fulfilled the initial maximize, even if
+        // the user restored the ordinary size or requested exit since then.
+        if self.consume_native_startup_maximize(ctx) {
+            return;
+        }
+        if self.sidecar_restore_root_lifecycle_close_requested() {
             // Both native quit paths publish their intent before showing the
             // window. Keep the startup maximize request for exit persistence.
             return;
@@ -71515,6 +71520,30 @@ impl App {
             self.startup_window_geometry.foreground_reached();
         }
         self.commit_startup_maximize_for_visibility(ctx, frame, visible, minimized);
+    }
+
+    pub(crate) fn consume_native_startup_maximize(&mut self, ctx: &egui::Context) -> bool {
+        use crate::startup_window_geometry::StartupWindowGeometry;
+        use crate::tray::TrayPlacement;
+        if !self.startup_window_geometry.awaiting_maximize() {
+            return false;
+        }
+        let Some(slot) = self.placement_slot.clone() else {
+            return false;
+        };
+        if !matches!(*slot.lock().unwrap(), Some(TrayPlacement::MaximizedOnShow)) {
+            return false;
+        }
+        // The normal grid tracks this earlier, but overlay-only frames do not.
+        // Keep the awaiting geometry while recording the current native state.
+        self.track_window_rect(ctx);
+        let mut placement = slot.lock().unwrap();
+        if !matches!(*placement, Some(TrayPlacement::MaximizedOnShow)) {
+            return false;
+        }
+        *placement = None;
+        self.startup_window_geometry = StartupWindowGeometry::Complete;
+        true
     }
 
     /// Apply the initial maximize using the visibility sampled at the root UI tail.

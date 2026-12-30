@@ -14,6 +14,7 @@ struct MainWindowRestoreActivity {
 fn restore_tray_window(
     hwnd_raw: isize,
     saved: Option<crate::tray::TrayPlacement>,
+    placement_slot: &crate::tray::PlacementSlot,
     policy: MainRestorePolicy,
     reason: &'static str,
 ) {
@@ -34,13 +35,21 @@ fn restore_tray_window(
         }
         Some(TrayPlacement::MaximizeOnShow) if policy.requests_focus() => {
             match crate::tray::show_maximized_from_current_placement(hwnd_raw) {
-                Ok(()) => return,
+                Ok(()) => {
+                    let mut slot = placement_slot.lock().unwrap();
+                    // A regular hide may have already published its newer
+                    // saved placement while the native call was in flight.
+                    if !matches!(*slot, Some(TrayPlacement::Saved(_))) {
+                        *slot = Some(TrayPlacement::MaximizedOnShow);
+                    }
+                    return;
+                }
                 Err(error) => crate::logger::log(format!(
                     "{reason}: initial maximized placement failed: {error:?}"
                 )),
             }
         }
-        Some(TrayPlacement::MaximizeOnShow) => {}
+        Some(TrayPlacement::MaximizeOnShow | TrayPlacement::MaximizedOnShow) => {}
         None => crate::logger::log(format!("{reason}: hidden window has no saved placement")),
     }
     // A missing/failed placement, or a nonactivating first restore, takes the
@@ -246,14 +255,25 @@ impl MainWindowRestoreActivity {
         let hwnd = HWND(hwnd_raw as *mut _);
         // Win32 can reenter window procedures or wait for the UI thread. Never
         // hold this slot's mutex while invoking any native window operation.
-        let saved = placement_slot.lock().unwrap().take();
+        let saved = {
+            let mut slot = placement_slot.lock().unwrap();
+            // A second activation must leave the completed native maximize
+            // receipt for the App, even if it arrives before the UI tail.
+            if matches!(*slot, Some(crate::tray::TrayPlacement::MaximizedOnShow)) {
+                None
+            } else {
+                slot.take()
+            }
+        };
         let was_hidden = unsafe { !IsWindowVisible(hwnd).as_bool() };
         let state = activation_state(was_hidden, unsafe { IsIconic(hwnd).as_bool() });
         // A hidden HWND becomes visible before its first WM_SIZE is delivered.
         // Keep startup maximize pending until the native restore returns.
         let restore = self.begin();
         match main_restore_action(state, policy) {
-            MainRestoreAction::RestoreTray => restore_tray_window(hwnd_raw, saved, policy, reason),
+            MainRestoreAction::RestoreTray => {
+                restore_tray_window(hwnd_raw, saved, placement_slot, policy, reason)
+            }
             MainRestoreAction::RestoreMinimized => unsafe {
                 let _ = crate::presentation_observer::show_window(
                     hwnd,
@@ -502,10 +522,30 @@ mod tests {
                 super::restore_tray_window(
                     hwnd_raw,
                     Some(crate::tray::TrayPlacement::MaximizeOnShow),
+                    &slot,
                     MainRestorePolicy::Activate,
                     "tray_start_1417c native test",
                 );
+                assert!(matches!(
+                    *slot.lock().unwrap(),
+                    Some(crate::tray::TrayPlacement::MaximizedOnShow)
+                ));
                 drop(restore);
+                // A second open of the visible window may race App's receipt.
+                assert_eq!(
+                    activity.restore_main_window_with_policy(
+                        hwnd_raw,
+                        &slot,
+                        &ctx,
+                        "tray_start_1417c second open",
+                        MainRestorePolicy::PreserveForeground
+                    ),
+                    ActivationState::Visible
+                );
+                assert!(matches!(
+                    *slot.lock().unwrap(),
+                    Some(crate::tray::TrayPlacement::MaximizedOnShow)
+                ));
                 // SetWindowPlacement is allowed to relocate an entirely
                 // offscreen normal rectangle onto a monitor. Its size is the
                 // value we must retain when returning to the ordinary window.
@@ -534,5 +574,22 @@ mod tests {
             }
             assert_eq!(first_visible_maximized, Some(maximized));
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_start_1417c_failed_native_maximize_does_not_publish_receipt() {
+        let slot = crate::tray::new_placement_slot();
+        let activity = super::MainWindowRestoreActivity::default();
+        let _restore = activity.begin();
+        // A null HWND cannot supply a WINDOWPLACEMENT; no real window is used.
+        super::restore_tray_window(
+            0,
+            Some(crate::tray::TrayPlacement::MaximizeOnShow),
+            &slot,
+            super::MainRestorePolicy::Activate,
+            "tray_start_1417c failed native maximize",
+        );
+        assert!(slot.lock().unwrap().is_none());
     }
 }
