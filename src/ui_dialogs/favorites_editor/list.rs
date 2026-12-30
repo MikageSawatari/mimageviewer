@@ -32,8 +32,25 @@ pub(super) fn draw_list(
 ) {
     let width = ui.available_width();
     let height = ui.available_height();
-    let footer_height = if width >= 470.0 { 64.0 } else { 104.0 };
-    let list_height = (height - HEADER - footer_height - 8.0).max(1.0);
+    // Measure the same footer at this frame's actual width, before allocating the list.
+    let measured_height = {
+        let mut measure = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("list_actions_measure")
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .invisible(),
+        );
+        // The measuring widgets occupy no interactive space in the real list.
+        measure.set_clip_rect(egui::Rect::NOTHING);
+        draw_footer(&mut measure, None, order.len(), false);
+        measure.min_rect().height()
+    };
+    let ppp = ui.ctx().pixels_per_point();
+    // Keep the established wide layout; reserve any additional wrapped rows.
+    let footer_height = 64.0_f32.max((measured_height * ppp).ceil() / ppp);
+    let spacing = 8.0_f32.max(2.0 * ui.spacing().item_spacing.y);
+    let list_height = (height - HEADER - footer_height - spacing).max(1.0);
     // Header shares the list's reserved scrollbar width to align the columns.
     let scroll = ui.spacing().scroll;
     let header = fixed_row(ui, HEADER);
@@ -251,13 +268,14 @@ pub(super) fn draw_list(
                     p.mark.paint(ui, cells[5 + i].center());
                 }
                 if response.clicked() {
-                    let (ctrl, shift) = ui.input(|input| {
-                        (
-                            input.modifiers.ctrl || input.modifiers.command,
-                            input.modifiers.shift,
-                        )
-                    });
-                    app.favorites_editor_state.click(order, id, ctrl, shift);
+                    let modifiers =
+                        crate::ui_helpers::click_modifiers(&response, egui::PointerButton::Primary);
+                    app.favorites_editor_state.click(
+                        order,
+                        id,
+                        modifiers.ctrl || modifiers.command,
+                        modifiers.shift,
+                    );
                 }
                 response.on_hover_text(description);
             }
@@ -270,6 +288,39 @@ pub(super) fn draw_list(
     } else {
         None
     };
+    let actions = draw_footer(&mut footer, index, order.len(), !targets.is_empty());
+    if actions.swap.is_some() {
+        *swap = actions.swap;
+    }
+    if actions.delete {
+        app.favorite_delete_confirm = Some(targets);
+    }
+    if actions.select_all {
+        app.favorites_editor_state.select_all(order);
+    }
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("favorite_list_footer_bounds"),
+            (ui.clip_rect(), list_rect, footer_rect, footer.min_rect()),
+        );
+    });
+}
+
+#[derive(Default)]
+struct FooterActions {
+    swap: Option<(usize, usize)>,
+    delete: bool,
+    select_all: bool,
+}
+
+fn draw_footer(
+    footer: &mut egui::Ui,
+    index: Option<usize>,
+    count: usize,
+    has_targets: bool,
+) -> FooterActions {
+    let mut actions = FooterActions::default();
     footer.separator();
     footer.horizontal_wrapped(|ui| {
         if ui
@@ -277,41 +328,69 @@ pub(super) fn draw_list(
             .clicked()
         {
             if let Some(i) = index {
-                *swap = Some((i - 1, i));
+                actions.swap = Some((i - 1, i));
             }
         }
         if ui
-            .add_enabled(
-                index.is_some_and(|i| i + 1 < order.len()),
-                egui::Button::new("↓"),
-            )
+            .add_enabled(index.is_some_and(|i| i + 1 < count), egui::Button::new("↓"))
             .clicked()
         {
             if let Some(i) = index {
-                *swap = Some((i, i + 1));
+                actions.swap = Some((i, i + 1));
             }
         }
-        if ui
-            .add_enabled(!targets.is_empty(), egui::Button::new("削除"))
-            .clicked()
-        {
-            app.favorite_delete_confirm = Some(targets);
-        }
-        if ui
-            .add_enabled(!order.is_empty(), egui::Button::new("すべて選ぶ"))
-            .clicked()
-        {
-            app.favorites_editor_state.select_all(order);
-        }
-        ui.weak(egui::RichText::new("Ctrl / Shift で複数選択").size(DETAIL_TEXT));
+        actions.delete = ui
+            .add_enabled(has_targets, egui::Button::new("削除"))
+            .clicked();
+        actions.select_all = ui
+            .add_enabled(count != 0, egui::Button::new("すべて選ぶ"))
+            .clicked();
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Ctrl / Shift で複数選択")
+                    .size(DETAIL_TEXT)
+                    .weak(),
+            )
+            .wrap_mode(egui::TextWrapMode::Extend),
+        );
     });
+    #[cfg(test)]
+    let mut legend = Vec::new();
     footer.horizontal_wrapped(|ui| {
         for mark in [Mark::On, Mark::Working, Mark::Failed, Mark::Off] {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
-                mark.paint(ui, r.center() - egui::vec2(0.0, TEXT_RISE));
-                ui.weak(egui::RichText::new(mark.text()).size(DETAIL_TEXT));
-            });
+            let label = egui::RichText::new(mark.text()).size(DETAIL_TEXT).weak();
+            let galley = egui::WidgetText::from(label).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::FontSelection::Default,
+            );
+            let size = egui::vec2(
+                12.0 + ui.spacing().item_spacing.x + galley.size().x,
+                ui.spacing().interact_size.y.max(16.0).max(galley.size().y),
+            );
+            let group = ui.allocate_ui_with_layout(
+                size,
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                    mark.paint(ui, rect.center() - egui::vec2(0.0, TEXT_RISE));
+                    let text = ui.add(egui::Label::new(galley));
+                    (rect, text.rect)
+                },
+            );
+            #[cfg(test)]
+            legend.push((group.response.rect, group.inner.0, group.inner.1));
+            #[cfg(not(test))]
+            let _ = group;
         }
     });
+    #[cfg(test)]
+    if footer.is_visible() {
+        footer.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::unique("favorite_list_legend"), legend);
+        });
+    }
+    actions
 }

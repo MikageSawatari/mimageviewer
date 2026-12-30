@@ -4,9 +4,16 @@ use egui_kittest::kittest::{NodeT, Queryable};
 fn editor_harness(
     app: crate::app::AppTestEnvForTest,
 ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+    editor_harness_at_size(app, egui::vec2(1093.0, 614.0))
+}
+
+fn editor_harness_at_size(
+    app: crate::app::AppTestEnvForTest,
+    size: egui::Vec2,
+) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
     crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
-        .with_size(egui::vec2(1093.0, 614.0))
+        .with_size(size)
         .build_ui_state(
             |root_ui, app: &mut crate::app::AppTestEnvForTest| {
                 app.show_favorites_editor_dialog(&root_ui.ctx().clone());
@@ -873,6 +880,163 @@ fn selected(h: &egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>) -> Vec
             .map(|f| f.id)
             .collect::<Vec<_>>(),
     )
+}
+
+fn row_click_with_modifier_events(
+    h: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+    pos: egui::Pos2,
+    modifiers: egui::Modifiers,
+    after: egui::Modifiers,
+    split: bool,
+) {
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    if split {
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+        if split {
+            h.run_steps(1);
+        }
+    }
+    h.event(egui::Event::ModifiersChanged(after));
+    h.run_steps(1);
+}
+
+fn assert_modifier_selection(split: bool) {
+    for (modifiers, select_all, row, expected) in [
+        (
+            egui::Modifiers::CTRL,
+            false,
+            "beta / コンテナ索引",
+            &[0, 1][..],
+        ),
+        (
+            egui::Modifiers::CTRL,
+            true,
+            "beta / コンテナ索引",
+            &[0, 2][..],
+        ),
+        (
+            egui::Modifiers::SHIFT,
+            false,
+            "gamma / コンテナ索引",
+            &[0, 1, 2][..],
+        ),
+    ] {
+        let app = three_favorites();
+        let ids: Vec<_> = app.settings.favorites.iter().map(|f| f.id).collect();
+        let mut h = editor_harness(app);
+        h.run_steps(3);
+        if select_all {
+            h.get_by_label("すべて選ぶ").click();
+            h.run_steps(3);
+            assert_eq!(selected(&h), ids);
+        } else {
+            assert_eq!(selected(&h), [ids[0]]);
+        }
+        let rect = h.get_by_label_contains(row).rect();
+        let pos = egui::pos2(rect.left() + 12.0, rect.center().y);
+        row_click_with_modifier_events(&mut h, pos, modifiers, egui::Modifiers::NONE, split);
+        assert_eq!(
+            selected(&h),
+            expected.iter().map(|&i| ids[i]).collect::<Vec<_>>(),
+            "{modifiers:?}, select_all={select_all}, split={split}"
+        );
+    }
+}
+
+#[test]
+fn favorite_editor_selection_uses_released_modifiers_in_one_frame() {
+    assert_modifier_selection(false);
+}
+
+#[test]
+fn favorite_editor_selection_uses_released_modifiers_across_frames() {
+    assert_modifier_selection(true);
+}
+
+#[test]
+fn favorite_editor_selection_ignores_ctrl_pressed_after_click_release() {
+    let app = three_favorites();
+    let ids: Vec<_> = app.settings.favorites.iter().map(|f| f.id).collect();
+    let mut h = editor_harness(app);
+    h.run_steps(3);
+    h.get_by_label("すべて選ぶ").click();
+    h.run_steps(3);
+    assert_eq!(selected(&h), ids);
+    let rect = h.get_by_label_contains("beta / コンテナ索引").rect();
+    let pos = egui::pos2(rect.left() + 12.0, rect.center().y);
+    row_click_with_modifier_events(
+        &mut h,
+        pos,
+        egui::Modifiers::NONE,
+        egui::Modifiers::CTRL,
+        false,
+    );
+    assert_eq!(selected(&h), [ids[1]]);
+}
+
+#[test]
+fn favorite_editor_list_footer_wraps_whole_legend_groups() {
+    for size in [
+        egui::vec2(656.0, 619.0),
+        egui::vec2(660.0, 619.0),
+        egui::vec2(1093.0, 614.0),
+    ] {
+        let mut h = editor_harness_at_size(three_favorites(), size);
+        h.run_steps(3);
+        let (parent, list, footer, painted) = h.ctx.data(|data| {
+            data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, egui::Rect)>(egui::Id::unique(
+                "favorite_list_footer_bounds",
+            ))
+            .unwrap()
+        });
+        let legend = h.ctx.data(|data| {
+            data.get_temp::<Vec<(egui::Rect, egui::Rect, egui::Rect)>>(egui::Id::unique(
+                "favorite_list_legend",
+            ))
+            .unwrap()
+        });
+        assert_eq!(legend.len(), 4);
+        assert!(parent.expand(1.0).contains_rect(footer));
+        assert!(footer.expand(1.0).contains_rect(painted));
+        assert!(list.bottom() <= footer.top());
+        let hint = h.get_by_label("Ctrl / Shift で複数選択").rect();
+        assert!(footer.expand(1.0).contains_rect(hint));
+        assert!(hint.height() <= h.ctx.style().spacing.interact_size.y + 1.0);
+        for ((group, mark, text), label) in
+            legend
+                .iter()
+                .zip(["オン", "作業中", "失敗・未完了", "オフ"])
+        {
+            assert!(footer.expand(1.0).contains_rect(*group), "{size:?} {label}");
+            assert!(group.expand(1.0).contains_rect(*mark));
+            assert!(group.expand(1.0).contains_rect(*text));
+            assert!(mark.right() <= text.left() + 1.0);
+            assert!(mark.top() < text.bottom() && text.top() < mark.bottom());
+            assert!(text.top() >= list.bottom());
+            assert!(
+                h.get_all_by_label(label)
+                    .any(|node| { footer.expand(1.0).contains_rect(node.rect()) })
+            );
+        }
+        if size.x < 700.0 {
+            assert!(legend.last().unwrap().0.top() > legend[0].0.top());
+        } else {
+            assert!(
+                legend
+                    .iter()
+                    .all(|entry| (entry.0.top() - legend[0].0.top()).abs() <= 1.0)
+            );
+        }
+    }
 }
 
 #[test]
