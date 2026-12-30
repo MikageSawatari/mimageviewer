@@ -9215,10 +9215,14 @@ mod tests {
         let boost_delay = NormalizeBoost::new(rate).latency_frames();
         let old_minimum = rate as usize / 10 + stretch.output_latency() + final_delay - 2;
         for speed in [0.25_f64, 0.5, 0.55, 0.6, 0.65, 0.75, 0.85, 0.9, 1.25, 2.0] {
-            let discard = (stretch.input_latency() as f64 / speed + stretch.output_latency() as f64
-                - 1.0e-9)
-                .ceil() as usize;
-            let trim = final_delay + boost_delay;
+            let stretch_delay =
+                stretch.input_latency() as f64 / speed + stretch.output_latency() as f64;
+            let discard = (stretch_delay - 1.0e-9).ceil() as usize;
+            // Whole discarded frames can overshoot the stretch delay by a fraction,
+            // which the head cut then takes back (rounded per interleaved sample).
+            let overshoot = discard as f64 - stretch_delay;
+            let trim =
+                (((final_delay + boost_delay) as f64 - overshoot) * 2.0).round() as usize / 2;
             let reduction = (stretch.input_latency() as f64 / speed).round() as usize;
             let ready_frames = (rate as usize / 10)
                 .saturating_sub(boost_delay + reduction)
