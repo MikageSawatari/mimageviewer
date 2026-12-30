@@ -8665,6 +8665,8 @@ impl App {
     }
 
     /// Apply an explicit global normalization setting to the current playback.
+    /// Shared by pointer and assigned input, so it never reveals a hidden cursor;
+    /// pointer callers report their own activity.
     #[cfg(windows)]
     pub(crate) fn set_normalize_enabled(
         &mut self,
@@ -8683,7 +8685,7 @@ impl App {
         }
         if !enabled {
             self.disable_normalize_globally();
-            self.mark_native_video_hud_activity(ctx);
+            ctx.request_repaint();
             return;
         }
         use crate::video::normalize_types::NormalizeUiState;
@@ -8738,7 +8740,7 @@ impl App {
                 .expect("live viewer context must mount for global Norm ON");
             }
         }
-        self.mark_native_video_hud_activity(ctx);
+        ctx.request_repaint();
     }
 
     #[cfg(windows)]
@@ -8755,8 +8757,10 @@ impl App {
             return;
         }
         match action {
-            NormPopupAction::Enable => self.set_normalize_enabled(ctx, fs_idx, true),
-            NormPopupAction::Disable => self.set_normalize_enabled(ctx, fs_idx, false),
+            NormPopupAction::Enable | NormPopupAction::Disable => {
+                self.set_normalize_enabled(ctx, fs_idx, action == NormPopupAction::Enable);
+                self.mark_native_video_hud_activity(ctx);
+            }
             NormPopupAction::SetLevel(level) => {
                 let level = level.min(100);
                 if self.settings.audio_normalize_enabled
@@ -14188,6 +14192,7 @@ impl App {
                 KeyAction::VideoPlayPause
                     | KeyAction::VideoMute
                     | KeyAction::VideoAudioEffectsToggle
+                    | KeyAction::VideoNormalizeToggle
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
@@ -22413,12 +22418,19 @@ mod configurable_video_seek_dispatch_tests {
                     };
                     let feedback_count = app.feedback_toasts_for_test.len();
                     let saves = crate::settings::save_attempts_for_test();
+                    app.cursor_last_activity = None;
+                    app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
                     let result = app.execute_video_key_action(
                         &ctx,
                         idx,
                         KeyAction::VideoNormalizeToggle,
                         surface,
                     );
+                    assert!(app.cursor_last_activity.is_none());
+                    assert!(matches!(
+                        app.cursor_hide_reason,
+                        Some(crate::ui_fullscreen::FsCursorHide::Idle)
+                    ));
                     assert_eq!(matches!(result, VideoKeyActionResult::Rejected), modal);
                     assert_eq!(app.settings.audio_normalize_enabled, modal);
                     assert_eq!(app.music_playback_popup, popup);
@@ -22449,6 +22461,19 @@ mod configurable_video_seek_dispatch_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn normalize_toggle_1377_pointer_action_reveals_cursor() {
+        use crate::video::normalize_types::NormPopupAction;
+        let (mut app, idx) = setup_seek_app();
+        app.settings.audio_normalize_enabled = true;
+        app.cursor_last_activity = None;
+        app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+        app.handle_norm_popup_action(&egui::Context::default(), idx, NormPopupAction::Disable);
+        assert!(!app.settings.audio_normalize_enabled);
+        assert!(app.cursor_last_activity.is_some());
+        assert!(app.cursor_hide_reason.is_none());
     }
 
     #[test]
