@@ -2927,3 +2927,36 @@ fn caption_last_image_removed_during_decode_waits_for_missing_drive() {
     assert!(matches!(next(&mut f), Search::MissingDrive(root) if root == f.root));
     assert_eq!(f.db.skipped_count().unwrap(), 0);
 }
+
+#[test]
+fn cpu_auto_tags_keep_the_caption_gpu_wait_without_sampling() {
+    use crate::idle_prepare::gpu::{Counters, GpuGate, Sample};
+    struct Unread;
+    impl Counters for Unread {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            panic!("CPU auto tags must not sample the GPU")
+        }
+    }
+    let mut f = Fixture::new();
+    // The fake runtime reports the CPU backend.
+    f.work
+        .auto_tags
+        .backend
+        .install_fake_model_for_test(|_| None);
+    f.work.gpu = GpuGate::new(Box::new(Unread));
+    let now = Instant::now();
+    let until = now + Duration::from_secs(5);
+    let previous = GpuWait {
+        common: Some((WaitReason::GpuBusy, until)),
+        ..GpuWait::default()
+    };
+    let both = KindSet::one(Kind::AutoTag).union(KindSet::one(Kind::Caption));
+    let wait = f
+        .work
+        .gpu_condition(now, Kind::AutoTag, None, both, &previous);
+    assert_eq!(wait.for_kind(Kind::AutoTag), None);
+    assert_eq!(
+        wait.for_kind(Kind::Caption),
+        Some((WaitReason::GpuBusy, until))
+    );
+}

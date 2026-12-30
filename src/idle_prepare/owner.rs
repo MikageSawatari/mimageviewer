@@ -135,12 +135,15 @@ pub(crate) trait Work: Send + 'static {
         Ok(())
     }
 
+    /// Return the newly observed waits, or preserve the previous waits for
+    /// other kinds when the selected kind bypasses the sample.
     fn gpu_condition(
         &mut self,
         _now: Instant,
         _kind: Kind,
         _retained: Option<Kind>,
         _active: KindSet,
+        _previous: &GpuWait,
     ) -> GpuWait {
         GpuWait::default()
     }
@@ -1135,8 +1138,13 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         if check_kind.is_some() || interrupt_gpu {
             drop(state);
             if let Some(kind) = check_kind {
-                gpu_wait =
-                    work.gpu_condition(now, kind, retained.filter(|kind| kind.is_ai()), gated);
+                gpu_wait = work.gpu_condition(
+                    now,
+                    kind,
+                    retained.filter(|kind| kind.is_ai()),
+                    gated,
+                    &gpu_wait,
+                );
                 gpu_active = true;
             } else {
                 work.interrupt_gpu();
@@ -1163,7 +1171,8 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 continue;
             }
             if check_kind.is_some() {
-                decision = apply_gpu(decision, &state.kinds, &gpu_wait, gated);
+                // Select again from the ordinary priority decision using the new sample.
+                decision = apply_gpu(fresh, &state.kinds, &gpu_wait, gated);
             } else {
                 decision = fresh;
             }

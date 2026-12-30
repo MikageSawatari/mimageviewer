@@ -770,6 +770,7 @@ impl Work for MultiWork {
         _: Kind,
         retained: Option<Kind>,
         active: KindSet,
+        _: &GpuWait,
     ) -> GpuWait {
         self.gpu.as_mut().map_or_else(GpuWait::default, |gpu| {
             gpu.check_for(now, retained, false, active, None)
@@ -1857,7 +1858,14 @@ fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders(
                 drive_problem: None,
             }
         }
-        fn gpu_condition(&mut self, _: Instant, _: Kind, _: Option<Kind>, _: KindSet) -> GpuWait {
+        fn gpu_condition(
+            &mut self,
+            _: Instant,
+            _: Kind,
+            _: Option<Kind>,
+            _: KindSet,
+            _: &GpuWait,
+        ) -> GpuWait {
             if self.retained && self.gpu {
                 self.panic_now();
             }
@@ -2003,7 +2011,10 @@ fn caption_runs_when_auto_tag_has_a_candidate_but_not_enough_memory() {
     h.wait(|reason| *reason == WaitReason::GpuMeasuring);
     for _ in 0..2 {
         let deadline = h.deadlines.recv_timeout(LIMIT).unwrap();
-        *h.clock.now.lock().unwrap() = deadline;
+        let mut now = h.clock.now.lock().unwrap();
+        assert_eq!(deadline.duration_since(*now), Duration::from_secs(5));
+        *now = deadline;
+        drop(now);
         h.owner.condition_waker()();
     }
     let MultiEvent::Create(Kind::Caption, reply) = h.event() else {
@@ -2014,6 +2025,66 @@ fn caption_runs_when_auto_tag_has_a_candidate_but_not_enough_memory() {
     h.release().send(Ok(())).unwrap();
     // The tag still has a candidate, but the memory deadline keeps it asleep.
     h.wait(|reason| *reason == WaitReason::GpuMemory);
+    h.finish();
+}
+
+#[test]
+fn auto_tag_recovers_memory_before_caption_gpu_warmup_finishes() {
+    use super::super::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    use std::sync::atomic::AtomicUsize;
+
+    struct Low(Arc<AtomicUsize>);
+    impl Counters for Low {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            let sample = self.0.fetch_add(1, Ordering::SeqCst);
+            assert!(sample < 3, "unexpected GPU sample");
+            Sample::Valid {
+                utilization: 1.0,
+                video_decode_busy: false,
+                memory: MemoryByKind::auto_tag(if sample == 2 { u64::MAX } else { 0 })
+                    .with_caption(u64::MAX),
+            }
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let h = MultiHarness::with_options(
+        policy(),
+        Kind::PRIORITY,
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Low(reads.clone())))),
+    );
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.search(Kind::Caption).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|reason| *reason == WaitReason::GpuMeasuring);
+    for _ in 0..2 {
+        let deadline = h.deadlines.recv_timeout(LIMIT).unwrap();
+        let mut now = h.clock.now.lock().unwrap();
+        assert_eq!(deadline.duration_since(*now), Duration::from_secs(5));
+        *now = deadline;
+        drop(now);
+        h.owner.condition_waker()();
+    }
+    // The previous sample selected Caption for the next GPU check because
+    // AutoTag was still blocked by memory. With the new sample both can run.
+    let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+        panic!("expected the higher-priority auto tag candidate after memory recovery")
+    };
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    let MultiEvent::Create(Kind::Caption, reply) = h.event() else {
+        panic!("expected the retained caption candidate after tag release")
+    };
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    h.search(Kind::Caption).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.wait(|reason| *reason == WaitReason::NoRemaining);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
     h.finish();
 }
 

@@ -1060,13 +1060,15 @@ impl Work for PrepareWork {
         kind: Kind,
         retained: Option<Kind>,
         active: KindSet,
+        previous: &GpuWait,
     ) -> GpuWait {
         let cpu = self.auto_tags.backend.cpu_only();
         if kind == Kind::AutoTag && cpu {
-            return GpuWait {
-                bypass: KindSet::one(Kind::AutoTag),
-                ..GpuWait::default()
-            };
+            // No sample was taken. Only the CPU tag kind can bypass the
+            // existing GPU conditions; preserve the caption wait.
+            let mut wait = previous.clone();
+            wait.bypass = wait.bypass.union(KindSet::one(Kind::AutoTag));
+            return wait;
         }
         self.gpu.check_for(
             now,
