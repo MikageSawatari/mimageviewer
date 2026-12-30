@@ -39357,7 +39357,10 @@ mod grid_reclick_open_tests {
                     .app
                     .settings
                     .ring_shortcuts
-                    .set_right_drag_mode(crate::ring_shortcut::RightDragContext::Grid, mode);
+                    .set_right_drag_mode(
+                        crate::ring_shortcut::RightDragContext::Grid,
+                        mode.clone(),
+                    );
                 harness.state_mut().app.context_menu_anchor =
                     ContextMenuAnchor::Touch(cell_rect(0).center());
                 harness.hover_at(pos);
