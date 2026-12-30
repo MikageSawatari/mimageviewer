@@ -62,4 +62,4 @@ if __name__ == "__main__":
     failed |= song.state != {"A": "stop", "B": "stop"}
     queue.close()
     print("FAILED" if failed else "all ok")
-    sys.exit(failed)
+    sys.exit(bool(failed))
