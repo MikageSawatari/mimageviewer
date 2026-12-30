@@ -32,6 +32,7 @@ pub mod anime4k_policy;
 pub mod audio;
 pub mod audio_device;
 pub mod audio_diagnostics;
+pub(crate) mod audio_resample_timeline;
 pub mod audio_stretch;
 pub mod audio_track_selection;
 pub mod audio_track_ui;

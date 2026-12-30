@@ -18,6 +18,7 @@
 //! 2 系・4 系では `ChannelLayout` 周りの API が変わっているので、
 //! `cargo check` で型エラーが出たらそこを最初に疑うこと。
 
+use super::audio_resample_timeline::AudioResampleTimeline;
 use super::media_timeline::MediaTimeline;
 use ffmpeg_the_third as ffmpeg;
 
@@ -659,7 +660,9 @@ pub(crate) fn video_frame_timestamp(frame: &ffmpeg_the_third::util::frame::Video
     frame_best_effort_timestamp(raw).or_else(|| frame.pts())
 }
 
-fn audio_frame_timestamp(frame: &ffmpeg_the_third::util::frame::audio::Audio) -> Option<i64> {
+pub(crate) fn audio_frame_timestamp(
+    frame: &ffmpeg_the_third::util::frame::audio::Audio,
+) -> Option<i64> {
     // SAFETY: ffmpeg-the-third exposes the raw AVFrame pointer through an
     // unsafe method; the frame is borrowed and alive for this call.
     let raw = unsafe { frame.as_ptr() };
@@ -7219,77 +7222,6 @@ fn resample_output_buffer_samples(
     (rate_converted + delay_out_samples + safety) as usize
 }
 
-/// One worker-owned sample timeline. Input timestamps describe decoded input,
-/// while output timestamps describe samples already released by swr.
-#[derive(Default)]
-struct AudioResampleTimeline(Option<AudioResamplePosition>);
-
-struct AudioResamplePosition {
-    expected_input_end: f64,
-    next_output: f64,
-}
-
-#[derive(Clone, Copy)]
-struct AudioInputTiming {
-    pts_secs: f64,
-    synthesized: bool,
-    discontinuity: bool,
-}
-
-impl AudioResampleTimeline {
-    fn input_timing(&self, raw: Option<f64>, timestamp_quantum_secs: f64) -> AudioInputTiming {
-        let Some(position) = self.0.as_ref() else {
-            return AudioInputTiming {
-                pts_secs: raw.unwrap_or(0.0),
-                synthesized: raw.is_none(),
-                discontinuity: false,
-            };
-        };
-        // Container timestamps may round each frame to a declared time-base tick.
-        // This tolerance comes from that precision, not an arbitrary wall-time guard.
-        let quantum = timestamp_quantum_secs.abs();
-        let tolerance = quantum + f64::EPSILON * position.expected_input_end.abs().max(1.0) * 4.0;
-        match raw {
-            Some(pts) if pts > position.expected_input_end + tolerance => AudioInputTiming {
-                pts_secs: pts,
-                synthesized: false,
-                discontinuity: true,
-            },
-            Some(pts) if pts >= position.expected_input_end - tolerance => AudioInputTiming {
-                pts_secs: position.expected_input_end,
-                synthesized: false,
-                discontinuity: false,
-            },
-            // WMA Pro can repeat zero timestamps after its first valid frame.
-            _ => AudioInputTiming {
-                pts_secs: position.expected_input_end,
-                synthesized: true,
-                discontinuity: false,
-            },
-        }
-    }
-
-    fn accept_input(&mut self, timing: AudioInputTiming, frames: usize, input_rate: u32) {
-        let position = self.0.get_or_insert(AudioResamplePosition {
-            expected_input_end: timing.pts_secs,
-            next_output: timing.pts_secs,
-        });
-        position.expected_input_end = timing.pts_secs + frames as f64 / input_rate as f64;
-    }
-
-    fn output_pts(&self) -> Option<f64> {
-        self.0.as_ref().map(|position| position.next_output)
-    }
-
-    fn advance_output(&mut self, frames: usize, output_rate: u32) {
-        let position = self
-            .0
-            .as_mut()
-            .expect("output follows accepted audio input");
-        position.next_output += frames as f64 / output_rate as f64;
-    }
-}
-
 fn reset_audio_resampler(setup: &mut AudioSetup) -> Result<(), ffmpeg_the_third::Error> {
     // The audio worker exclusively owns this initialized context. FFmpeg permits
     // close/init with the same configured layouts/rates, discarding sample history.
@@ -7936,7 +7868,7 @@ fn emit_audio_samples(
     true
 }
 
-fn normalize_audio_input_layout(
+pub(crate) fn normalize_audio_input_layout(
     layout: ffmpeg_the_third::ChannelLayout<'_>,
 ) -> (ffmpeg_the_third::ChannelLayout<'static>, bool) {
     // ffmpeg-the-third の `ResampleContext::get2` は入力レイアウトに対して
@@ -8011,14 +7943,14 @@ struct DownmixEntry {
 }
 
 #[derive(Clone, Debug)]
-struct FastDownmixToStereo {
+pub(crate) struct FastDownmixToStereo {
     channels: usize,
     format: ffmpeg_the_third::format::sample::Sample,
     entries: Vec<DownmixEntry>,
 }
 
 impl FastDownmixToStereo {
-    fn new(
+    pub(crate) fn new(
         input_format: ffmpeg_the_third::format::sample::Sample,
         input_layout: &ffmpeg_the_third::ChannelLayout<'_>,
         input_rate: u32,
@@ -8138,7 +8070,10 @@ impl FastDownmixToStereo {
         }
     }
 
-    fn run(&self, frame: &ffmpeg_the_third::util::frame::audio::Audio) -> Option<Vec<f32>> {
+    pub(crate) fn run(
+        &self,
+        frame: &ffmpeg_the_third::util::frame::audio::Audio,
+    ) -> Option<Vec<f32>> {
         // setup 時の channels/format を前提に raw pointer を読む (mix_packed の
         // i*self.channels stride, sample_at の型解釈)。途中で layout / sample format が
         // 変わったフレーム (adaptive / broadcast / 連結 AAC・AC-3・E-AC-3 等) が来ると

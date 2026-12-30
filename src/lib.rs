@@ -249,6 +249,7 @@ pub mod bookmark_browser;
 pub mod books;
 pub(crate) mod embedded_picture;
 pub(crate) mod epub_cover_thumbnail;
+pub(crate) mod stem;
 pub use ui_main::draw_book_manager_snapshot_fixture;
 pub mod cache_maintenance;
 pub mod canonical_image_loader;
