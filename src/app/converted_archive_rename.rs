@@ -134,8 +134,10 @@ impl App {
         &mut self,
         pairs: &[(PathBuf, PathBuf)],
         shell_memory_adopted: bool,
+        logical_rating_matches: &impl Fn(&str) -> bool,
     ) {
         if pairs.is_empty() {
+            self.refresh_sparse_rating_caches_for_contexts(logical_rating_matches);
             return;
         }
         let keys = CacheKeyMappings::new(pairs);
@@ -147,6 +149,12 @@ impl App {
         keys.rewrite_map(&mut self.rating_session_writes);
         #[cfg(test)]
         let rating_visits = keys.visits.get() - presence_visits;
+        // Both sets of path-keyed writes have now been migrated. Adopt all
+        // affected sparse rows with one DB read per context.
+        self.refresh_sparse_rating_caches_for_contexts(&|key| {
+            logical_rating_matches(key)
+                || super::book_structural_op::key_matches_scope(key, &keys.roots)
+        });
         let meter_roots = pairs
             .iter()
             .flat_map(|(old, new)| [old, new])
@@ -230,7 +238,9 @@ impl App {
         if self.zip_enumerate_pending.is_none() {
             self.prepare_page_edits_for_current_virtual_items();
         }
-        self.rating_cache.clear();
+        if !self.rating_cache_miss_is_unrated() {
+            self.refresh_rating_cache_after_path_change(&|key| keys.contains(key));
+        }
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     }
 }
