@@ -1200,14 +1200,19 @@ stale なまま返してしまう** (= 動画切替直後に前動画のフレ�
 提示成功時は旧 `Visible` を retire へ移し、新フレームを唯一の `Visible` にする。source switch /
 close でも同じ state を drain するため、別 source の最近フレームは fallback に残らない。
 
-hidden (`動画→音声モード`) は display clock による pacing を行わない。visible 専用の
-`MAX_NATIVE_SOURCE_QUEUE=8` を適用すると `source.queue` と `video_tx=8` が同時に満杯になり、
-video decoder が demux EOF より前で停止するため、hidden 中は既存 queue と `video_rx` の到着済み
-frame を毎 loop 全件 drain する。seek serial を検証したうえで途中 frame を即時解放し、最後の 1 枚
-だけで `Hidden { frame }` を置換する。これにより映像経路が EOF まで進み、ループ OFF では既存の
-`EofReached` が表示位置を既知 duration に凍結する。映像表示へ戻すときは同じ最新 `Hidden` を
-`Visible` にして即時再提示する。通常の visible playback は従来どおり queue cap と decoder
-back-pressure を使う。
+hidden (動画→音声モード・トレイ格納) かつ `clock.is_playing()` の間は display clock による
+pacing を行わない。`MAX_NATIVE_SOURCE_QUEUE=8` を適用すると `source.queue` と `video_tx=8` が
+同時に満杯になり、video decoder が demux EOF より前で停止するため、既存 queue と `video_rx` の
+到着済み frame を毎 loop 全件 drain する。seek serial を検証したうえで途中 frame を即時解放し、
+最後の 1 枚だけで `Hidden { frame }` を置換する。これにより映像経路が EOF まで進み、ループ OFF では
+既存の `EofReached` が表示位置を既知 duration に凍結する。
+
+停止中 (Seeking / Buffering を含む) は hidden でも visible と同じ queue cap と
+`select_frame_for_present` を使う (K1・K2)。着地の絵だけを hold し、後続 frame を queue に残す。
+各 loop の再生状態を受け取りと選択で共有する。停止中の着地以降は visible と同じ 8ms の待機へ入り、
+hidden 中は resize の再提示を行わない。音声のみの native shell は既存の待機経路を使う。
+再生に戻れば queue に残った frame も全件 drain し、映像表示に戻れば hold した `Hidden` を
+`Visible` として再提示し、同じ queue から時刻順に選ぶ。
 
 可視状態の正本は window-pump thread の typed `WindowHostState` であり、pump は適用済み状態を
 output-lifetime の `NativePresenterVisibility` に publish する。App の show 完了判定と render loop の
@@ -2149,8 +2154,8 @@ fast-swap 連発時 (= 解像度違い動画をホイールで連射) に `wgpu 
 **`source.queue` の back-pressure**: 旧コードは `video_rx.try_recv()` を空になるまで
 drain して queue に積み込んでいたため queue が 23 frame まで肥大化。`MAX_NATIVE_SOURCE_QUEUE`
 で cap し、超えたら drain を停止することで `video_tx` (cap=8) に逆圧をかける。decoder
-側は `try_send` 失敗で古い frame を drop / 待機して自然に pacing する。この cap は visible
-playback のみの規則であり、hidden 中は上記の consume-and-hold 全件 drain を使う。
+側は `try_send` 失敗で古い frame を drop / 待機して自然に pacing する。この cap は visible と
+停止中の hidden に適用し、再生中の hidden は上記の consume-and-hold 全件 drain を使う。
 
 **Paused/Eof 中の GPU 出力前 park** (2026-06-24):
 GPU 経路では `try_gpu_blit_path` 成功後の pacing loop に pause park があるが、この時点では
@@ -2400,7 +2405,7 @@ RemoteHeadless は出力だけの失敗ではエラーにせず、配信用の h
 初回 metadata の採用では同 epoch の readiness latch を残して再評価する。
 warm-up の stream も service が所有し、150ms の保持期限を FIFO の受信待ちで管理するため、待機時間は後続 Open を塞がない。
 
-- EffeTune 適用時の DSP 順序は normalize → ユーザー VST3 → 任意の EffeTune 前段
+- EffeTune 適用時の DSP 順序は normalize → 強弱の持ち上げ (`NormalizeBoost`) → ユーザー VST3 → 任意の EffeTune 前段
   SafetyLimiter → EffeTune → 手動 boost → 常時有効の最終 SafetyLimiter → 出力音量。
   前段は別 instance の ceiling 0 dBFS / lookahead 5 ms / release 100 ms で、
   `effetune_pre_limiter_enabled`（既定 ON）は App の `EffetuneAudioSlot` の atomic に公開し、
@@ -2412,20 +2417,25 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   codec / resampler / timeline / DSP graph は設定切替で reset しない。
   原音を保持した scratch だけを制限するため、EffeTune 失敗時はユーザー VST3 後へ戻り、
   前段・EffeTune の遅延をともに除外する。成功時だけ前段の実サンプル数による遅延を PDC に加算。
-  2 秒 admission は従来どおり plugin のみ（両 limiter と stretch は上限外）。
+  2 秒 admission は従来どおり plugin のみ（強弱の持ち上げ、両 limiter と stretch は上限外）。
   seek / 非適用 / EffeTune 世代変更では前段 delay を reset。Remote 世代ごとの再作成も初期化する。
   最終 limiter はエフェクト・音量・normalize gain に関係なく毎ブロック処理し、実 lookahead
   frames / rate（約 5ms）を常に PDC に加える。前段の非適用・失敗でも最終段は残る。
   HUD ピーク表示は最終 limiter の 1dB 以上の低減のみ。詳細は `effetune-integration-plan.md` §13。
   EOS 排出・完了 wake・Remote の終端予約拡張・最終段常時適用は公開済み v4.3.0 には未収録。
 
-- 通常 EOS は `AudioDspTail` が前段 limiter の保持音声を同じ EffeTune generation へ流し、
+- 通常 EOS は、まず強弱の持ち上げの固定遅延分の無音を速度変更後の通常 DSP 経路に一度流す。
+  VST3 と mIV Sound は最後の実ブロックで適用され、報告遅延（mIV Sound は世代も）が一致する場合だけ通す。
+  手元の再生・Remote ともに、排出ブロックの時刻補正には最後の実ブロックのプラグイン遅延の合計を使う。飛ばした段の排出フレーム数は 0 とし、残音の排出時刻はその補正を引き継ぐ。
+  続いて `AudioDspTail` が前段 limiter の保持音声を同じ EffeTune generation へ流し、
   常時有効の最終 limiter の保持音声も必ず出力する。上流段の排出（前段 lookahead + EffeTune の報告遅延）と、
   最終 limiter に直接無音を入れる排出を分け、最大 10ms 相当のブロックで処理する。
   local は既存の processed cap / permit / trim / seek 確認 / tap / commit を使い、Remote は
-  decoder・resampler drain 後、AAC encoder finish 前に同じ処理を行う。PDC は最後の実ブロックの
-  値を維持し、audible PTS を連続させる。ユーザー VST3 / stretch / 任意長の残響は排出しない。
+  decoder・resampler drain 後、AAC encoder finish 前に同じ処理を行う。通常 DSP 経路を通した
+  最終ブロックの PDC を後続の `AudioDspTail` が引き継ぐ。ユーザー VST3 自体の遅延・stretch・
+  任意長の残響を追加で排出する処理はない。
   seek / cancel / stop / Remote source-limit は保持音声を捨てる。
+  強弱の持ち上げに残る音の排出時刻・速度・トラックは直前の実ブロックから引き継ぐ。
   audio packet EOF は demux serial 付きで stale EOF を拒否し、`AvClock` が所有する `AudioEos` の
   Decoding → Decoded → Draining → Complete を共有する。native / 非 native の EOF・loop 判定は、
   音声 lane がある限り Complete と出力 drain を待つ（lane 喪失は既存の例外）。
@@ -2447,7 +2457,8 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
 - ringbuffer 経由で decoder からのサンプルを取り込み
 - AvClock の audio PTS anchor を更新 (内部は `engine::clock::MasterClock` 経由)
 - audio 出力失敗時はクロックを wall-clock fallback に切替
-- 音声バッファ ≥100ms に達したら `EngineEvent::Audio(AudioEvent::BufferReady)` を発火
+- 処理済み音声バッファが 100ms から持ち上げ段の実遅延を引いた長さに達したら
+  `EngineEvent::Audio(AudioEvent::BufferReady)` を発火
   (Phase 8.K で 500ms から下げた、典型的 audio_buf hover 帯に合わせた)
 - remote headless player も同じ default device、audio pump、cpal callback を起動する。
   remote local mute は `output_volume` だけを 0 にし、Playing 中の processed queue 消費と
@@ -2494,7 +2505,7 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   surface には触れないため、D3D11VA / CPU fallback / native DComp 経路で同じ操作にできる。
 - 前/次フレーム送りはスクショ対象フレームを選ぶための機能なので、`avg_fps` 由来の
   推定秒数をそのまま seek target にせず、メインの動画 decoder に frame-step seek を
-  発行して現在表示 PTS の前後にある実 decoded frame だけを送出させる。D3D11VA が
+  発行して現在表示 PTS の前後にある実 decoded frame を最初に送出させる。D3D11VA が
   有効な動画では探索自体も HW decode 経路で進むため、別 input / SW decode worker は
   使わない。前フレーム探索の demux target は base の約 1.25 frame 前に寄せ、FFmpeg の
   backward seek で target 以前の keyframe に戻ってから base 直前の decoded frame を選ぶ。
@@ -2513,6 +2524,32 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   解除条件を満たさない送りの serial は時計を書かず override だけ解除する分岐を追加した
   （下の「送りの既存の不具合の直し」参照）。上部ボタン長押しは
   UI/overlay 側の 100ms repeat state だけで実現し、decoder 側には通常の seek として流す。
+  §1.1390 案 2 では着地に続くコマも通常の precise seek と同じ pacing / pause park / queue 満杯時の
+  規則で送出する。後ろ送りで `previous` を選んだ時は、境目の元のコマを復号受信 loop の直外の
+  local に移動し、次の受信より先に処理する。bwdif の出力なら filter 出力として処理し、同じコマを
+  bwdif へ再入力しない。先頭で `previous` が無い時は元のコマ自身が着地であり、残りは無い。
+  この local は loop を抜ければ破棄され、新しい seek serial へ渡さない。着地の出力失敗時には
+  `frame_step_abort_discard_serial` で残りも処分する。停止中の後続コマの選択は、native / egui の
+  初回提示規則と停止中 idle 判定で抑止する。
+  §1.1390 案 4 では、precise seek の preroll と前送りの base 以前だけ、packet PTS で
+  同じ切り捨て条件を満たす非参照コマに FFmpeg の `AVDISCARD_NONREF` を指定する。
+  対象は全 SPS が progressive かつ VUI bitstream restriction 付きの avcC H.264 と、
+  progressive・単一 temporal layer を明示し、SPS があり全 NAL が layer 0 の hvcC HEVC に限る。
+  NAL 長が 3 byte の設定は使わない。並べ替え深さが不明な H.264、
+  上位階層が参照し得る HEVC、deinterlace、後ろ送り、判断できない時は全部復号する。
+  decoder の寿命中に frame PTS が無いか best-effort timestamp と異なる出力を一度でも観測したら
+  以後は全部復号する。SW decoder の開き直しでは新しい decoder と一緒に判定する。
+  許可中の全 packet を調べ、NEW_EXTRADATA が初期設定と異なる場合、H.264 の SPS / subset SPS、
+  HEVC の VPS / SPS が初期設定に含まれない場合、または NAL 長を読めない場合も、その packet から
+  decoder の開き直しまで全部復号する。parameter set はバイト列を照合し、毎 packet の再 parse や確保は行わない。
+  インターレース検出済みなら Auto デインターレースのため preroll も全部復号する。
+  途中の interlaced picture flag を初めて検出する前のシークは既定の割り切りとする。
+  壊れた時刻のコマを初めて飛ばしたシークに限り、その近くで着地が 1 コマずれ得る（まれな失敗の既定の割り切り）。
+  `nonref_skip_requested_packets` は seek 世代内の NONREF 指示で受理された packet 数を表し、
+  着地時の計測に記録する。
+  §1.1390 で見つけた「前送りの後、再生の始めの音が 1 コマ手前から始まり、着地の絵が 1 コマ分長く残る」
+  動きは直さない。止まるのは 1 コマ分だけで、音の始まりを着地の時刻へ寄せると音の頭が削れるため
+  (2026-12-30 決定)。
 - §1.1359 / §1.1413: 手動追加と一括登録の同じ位置の判定、および前後移動 (`marker_target`) は
   `src/video_bookmarks.rs` に置き、動画と音楽で共有する。一括登録では追加前の印を秒単位で
   書き出して解析した行と一致する行も飛ばす。規則は `docs/music-integration-plan.md` の §7.5。
@@ -3070,6 +3107,18 @@ prime の提示成功時は GPU の所有だけを更新する。`NativePresentC
 
 再生状態の通知は `publish_native_frame_readiness` を hidden hold とも共有する。hidden hold は既存どおり
 GPU present / timeline 成功 / first present probe を行わず、初回の navigation preview を即時 clear する。
+§1.1390 案 1: 同じ seek serial の最初の絵を提示済みかは、`first_frame_event_last_epoch` (通知済み) と `pending_first_frame_event` (通知待ち) の両方で判定する。
+通常ループ・prime・readiness の初回判定を揃え (K1)、通知待ちでも次の絵は通常の選択規則に従う。
+通知の再送はエンジンへの配送のために続け、停止中の idle 判定より先に行う。
+egui の `VideoPlayer::tick` でも `first_frame_event_last_epoch` で同じ serial の初回を判定し、
+選べる最初の 1 枚を通知・時計更新するまで後続の frame は queue に残す。
+残りがあれば次 tick を予約し、着地後の時計で選び直す (K1・K2)。
+native と egui は `paused_video_selection_idle` を共有し、停止中・seek override なし・初回提示済み
+なら新しい絵の選択を休止する。egui でも受信と古い serial の処分は続ける。遅れて届く
+`SeekCompleted` や長い後ろ送りで、音声 readiness が揃うまで時計が元の基準位置にあっても、
+選んだ絵を維持する。
+`paused_seek_landing_can_clear` も共有し、停止中は音声付きの通常シーク・コマ単位のジャンプでも
+着地の PTS への時計更新と seek override の解除を映像側で行う。
 GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
 
 App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、
@@ -3819,9 +3868,10 @@ D3D11 presenter を破棄せず、`NativeVideoOutputCommand::SetWindowVisible{vi
 `focused=Some(true)` を返した後に presenter の hide を要求する。MainWindow / DetachedWindow
 では表示中の egui surface が既に入力 owner なので直ちに hide を要求する。理由:
 
-- **映像を止めない**。demux / decode は通常どおり回り、hidden presenter は届いたフレームを
+- **再生中は映像を止めない**。demux / decode は通常どおり回り、hidden presenter は届いたフレームを
   consume して `last_displayed_pts_bits` / `displayed_frame_seq` / FirstFrameReady などの
-  bookkeeping を更新する。ただし FirstFrameReady は hidden 音声モードの**再生開始条件ではない**。
+  bookkeeping を更新する。停止中は通常表示と同じ pacing で着地の絵を保持する。
+  ただし FirstFrameReady は hidden 音声モードの**再生開始条件ではない**。
   `EngineActor` は既存 `MediaVisualMode` から `ReadinessRequirements` を導出し、通常の Video 表示
   (`has_audio=true, has_video=true`) では従来どおり FirstFrameReady + BufferReady、Music 表示では
   timed video の有無にかかわらず BufferReady + audio anchor を要求する。これにより音声ファイル単体
@@ -4730,6 +4780,24 @@ lookup の完了通知は開始元の `ViewerContextId` に振り分け、所有
 現在の index を求める。context が閉じられた通知は破棄する。
 測定値は `audio_normalize_track` に保存し、旧 `audio_normalize` の行は既定トラック
 についてのみ後方互換として読む。open 時の同期 lookup と autoplay の一時 false は廃止した。
+
+§1.1377 段 1 では確定測定の LRA (LU) と復号サンプル数による音声長を、同一キーの
+`audio_normalize_range` に基礎行と同じ transaction で保存する。基礎行の `scanned_at` と
+一致する幅だけを使い、幅の無い再測定・測定値消去・ファイル変更時の無効化では幅の行も消す。
+旧 DB の読み取り専用接続でこの表が無ければ幅なしとして扱う。仮ゲインに幅は付かない。
+
+幅なしの確定ゲインを補う `range_fill` は App 全体で 1 件の仕事で、`NormalizeScanState` と独立。
+通常の測定を優先し、poll における開始条件が満たされた時だけ worker が自身の DB 接続で
+幅を取得・条件付き保存する。基礎行が変わっていれば保存しない。結果は開始元の context が
+現在の曲・トラック・表の世代・`scanned_at` を照合してトラック表に添える。
+失敗の印も同じ player のトラック表に保持する。ゲイン・再生・表示の変更は行わない。
+段 2 では App の共有の `NormalizeBoostLevel` を読み、各 player の `AvClock` に同じ値を渡す。
+製品の初期値は 0。各トラックのゲイン・幅・音声長・ピークを同じ表の読み取りで取得する。
+持ち上げは 60 秒以上の測定かつ幅 5 LU 超で有効になり、量は最大 16 dB に制限する。
+遅い段と速い段はそれぞれ floor(0.005 × rate) フレームを先読みし、単調キューでピーク比を求める。
+合計の固定遅延を常に PDC に含め、混ぜ具合 0 では遅延後の元のサンプルをそのまま出力する。
+ローカルの再生開始閾値は従来の 100 ms からこの実遅延を引き、伸縮の端数持ち越しと先頭の切り詰めの丸めを合わせて 2 フレームの余裕を持って比較する。先頭の切り詰め量は世代の最初にフレーム数で決め、遅延の合計・速度の変化、または予想時刻から 2 出力フレーム（速度換算）を超える入力の空きを検出した時に決め直す。許容範囲内の空きが続く間は予想時刻に塊の長さを足して進め、決め直した時にだけ実際の時刻を基準にする。
+Remote は配信開始時の Boost 値を写し、世代ごとのゲイン・幅・ピークの DB 読み込みを共用する。
 
 Norm 全体 OFF は main・F12・ParkedLive を含む各 viewer context の player 表を
 unity に reset し、全 request を epoch で失効させる。全体 ON では操作中の player の

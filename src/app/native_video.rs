@@ -1593,6 +1593,7 @@ pub(super) fn apply_normalize_gain_with_perf(
     stream_index: usize,
     new_gain_linear: f64,
     new_gain_db: f32,
+    measurement: Option<crate::video::normalize_gain::TrackMeasurement>,
     reason: &'static str,
 ) {
     if crate::perf::is_enabled() {
@@ -1630,7 +1631,7 @@ pub(super) fn apply_normalize_gain_with_perf(
     // set_normalize_gain は atomic store だけで buffer は触らないので、
     // 既存 processed (~100ms) は旧 gain で鳴り続け、その後 raw_pending 経由で
     // 新 gain に切り替わる。A/V offset は連続性を保つ。
-    player.set_normalize_gain_for_stream(stream_index, new_gain_linear);
+    player.set_normalize_gain_with_measurement(stream_index, new_gain_linear, measurement);
     if crate::perf::is_enabled() {
         crate::perf::event(
             "video",
@@ -1826,9 +1827,16 @@ impl App {
             #[cfg(windows)]
             let applied = player.applied_audio_stream_index() == Some(key.stream_index);
             match message.result {
-                Ok(Some(result)) => {
+                Ok(Some(cached)) => {
+                    let result = cached.result;
                     let gain = 10.0_f64.powf(result.gain_db as f64 / 20.0);
-                    if player.resolve_normalize_lookup(message.request, gain) {
+                    let measurement = crate::video::normalize_gain::TrackMeasurement::new(
+                        result.target_lufs_milli,
+                        Some(cached.scanned_at),
+                        cached.range,
+                        result.true_peak_db,
+                    );
+                    if player.resolve_normalize_measurement(message.request, gain, measurement) {
                         self.normalize_ui_states.insert(
                             key,
                             NormalizeUiState::OnApplied {
@@ -1871,6 +1879,203 @@ impl App {
                 }
             }
         }
+        self.poll_range_fill(self.normalize_boost_level.get());
+    }
+
+    /// The preparation owner is intentionally centralized for the later Part preparation.
+    fn playback_preparation_is_idle(&self) -> bool {
+        self.normalize_state.is_none()
+    }
+
+    fn range_fill_request(&self, boost: u32) -> Option<crate::app::normalize::RangeFillRequest> {
+        use crate::app::normalize::RangeFillRequest;
+        if boost == 0
+            || !self.settings.audio_normalize_enabled
+            || !self.playback_preparation_is_idle()
+            || self.range_fill.is_some()
+        {
+            return None;
+        }
+        let fs_idx = self.fullscreen_idx?;
+        let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&fs_idx)? else {
+            return None;
+        };
+        let stream_index = player.applied_audio_stream_index()?;
+        let stamp = player.normalize_range_fill_candidate(stream_index)?;
+        if stamp.target_lufs_milli != self.settings.clamped_audio_normalize_target_lufs_milli() {
+            return None;
+        }
+        Some(RangeFillRequest {
+            owner_context_id: self.projected_viewer_context_id(),
+            path: player.path().clone(),
+            stream_index,
+            default_stream_index: player.info()?.default_audio_stream_index,
+            stamp,
+        })
+    }
+
+    fn range_fill_source_is_current_in(
+        &self,
+        owner: crate::app::ViewerContextId,
+        request: &crate::app::normalize::RangeFillRequest,
+    ) -> bool {
+        let matches = |entry: &FsCacheEntry| {
+            matches!(entry, FsCacheEntry::Video { player, .. }
+                if player.path() == &request.path
+                    && player.applied_audio_stream_index() == Some(request.stream_index))
+        };
+        if owner == self.projected_viewer_context_id() {
+            return self
+                .fullscreen_idx
+                .and_then(|idx| self.fs_cache.get(&idx))
+                .is_some_and(matches);
+        }
+        #[cfg(windows)]
+        {
+            self.with_viewer_context_ref(owner, |context| {
+                context
+                    .fullscreen_idx()
+                    .and_then(|idx| context.fs_cache().get(&idx))
+                    .is_some_and(matches)
+            })
+            .unwrap_or(false)
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Closing a player can be announced before its bundle is removed; exclude
+    /// that owner while checking whether another window still uses the source.
+    pub(super) fn cancel_orphaned_range_fill(
+        &mut self,
+        excluding: Option<crate::app::ViewerContextId>,
+    ) {
+        if self.range_fill.as_ref().is_some_and(|job| {
+            !self.viewer_context_ids().into_iter().any(|owner| {
+                Some(owner) != excluding
+                    && self.range_fill_source_is_current_in(owner, &job.request)
+            })
+        }) {
+            self.range_fill.take();
+        }
+    }
+
+    fn finish_range_fill(
+        &mut self,
+        request: &crate::app::normalize::RangeFillRequest,
+        outcome: crate::app::normalize::RangeFillOutcome,
+    ) {
+        use crate::app::normalize::RangeFillOutcome;
+        use crate::video::normalize_gain::TrackRange;
+        if let RangeFillOutcome::Failed(error) = &outcome {
+            crate::logger::log(format!("normalize range_fill failed: {error}"));
+        }
+        if request.owner_context_id != self.projected_viewer_context_id() {
+            return;
+        }
+        let Some(fs_idx) = self.fullscreen_idx else {
+            return;
+        };
+        let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
+            return;
+        };
+        if player.path() != &request.path
+            || player.applied_audio_stream_index() != Some(request.stream_index)
+        {
+            return;
+        }
+        match outcome {
+            RangeFillOutcome::Done(range) => {
+                player.finish_normalize_range_fill(
+                    request.stream_index,
+                    request.stamp,
+                    TrackRange::Available(range),
+                );
+            }
+            RangeFillOutcome::Failed(_) => {
+                player.finish_normalize_range_fill(
+                    request.stream_index,
+                    request.stamp,
+                    TrackRange::Failed,
+                );
+            }
+            RangeFillOutcome::Cancelled => {}
+        }
+    }
+
+    /// The App-owned level stays at its initial zero until stage 3 connects the setting.
+    fn poll_range_fill(&mut self, boost: u32) {
+        self.poll_range_fill_with(boost, |request, cancel, tx, wake| {
+            let db_path = crate::audio_normalize_db::AudioNormalizeDb::db_path();
+            std::thread::Builder::new()
+                .name("normalize-range-fill".into())
+                .spawn(move || {
+                    let outcome = request.run(&db_path, cancel);
+                    let _ = tx.send(outcome);
+                    wake.wake();
+                })
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    /// The worker boundary is injectable for state tests, just like scan result channels.
+    pub(super) fn poll_range_fill_with(
+        &mut self,
+        boost: u32,
+        spawn: impl FnOnce(
+            crate::app::normalize::RangeFillRequest,
+            Arc<AtomicBool>,
+            mpsc::Sender<crate::app::normalize::RangeFillOutcome>,
+            Arc<crate::video::VideoUiWake>,
+        ) -> Result<(), String>,
+    ) {
+        use crate::app::normalize::{RangeFillOutcome, RangeFillState};
+        self.cancel_orphaned_range_fill(None);
+        if let Some(job) = self.range_fill.as_ref() {
+            // Only the originating context can attach a result. If it no longer
+            // has this source, any poll can discard the completed global job.
+            let owns_result = job.request.owner_context_id == self.projected_viewer_context_id();
+            if owns_result
+                || !self.range_fill_source_is_current_in(job.request.owner_context_id, &job.request)
+            {
+                let outcome = match job.rx.try_recv() {
+                    Ok(outcome) => Some(outcome),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(RangeFillOutcome::Failed("worker disconnected".into()))
+                    }
+                };
+                if let Some(outcome) = outcome {
+                    let job = self.range_fill.take().unwrap();
+                    self.finish_range_fill(&job.request, outcome);
+                }
+            }
+        }
+        let Some(request) = self.range_fill_request(boost) else {
+            return;
+        };
+        let player = self.fs_video_player(self.fullscreen_idx.unwrap()).unwrap();
+        let wake = player.ui_wake_handle();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        match spawn(request.clone(), Arc::clone(&cancel), tx, wake) {
+            Ok(()) => {
+                self.range_fill = Some(RangeFillState {
+                    request,
+                    cancel,
+                    rx,
+                })
+            }
+            Err(error) => self.finish_range_fill(&request, RangeFillOutcome::Failed(error)),
+        }
+    }
+
+    #[cfg(windows)]
+    fn cancel_range_fill_for_player(&mut self, fs_idx: usize) {
+        let excluding =
+            (self.fullscreen_idx == Some(fs_idx)).then(|| self.projected_viewer_context_id());
+        self.cancel_orphaned_range_fill(excluding);
     }
 
     pub(crate) fn select_video_audio_track(
@@ -8404,11 +8609,11 @@ impl App {
                     )
                 });
                 if let Some(result) = lookup {
-                    self.apply_normalize_gain_db_to_player(fs_idx, result.gain_db);
+                    self.apply_normalize_gain_db_to_player(fs_idx, result);
                     self.set_normalize_ui_state_for_player(
                         fs_idx,
                         NormalizeUiState::OnApplied {
-                            gain_db: result.gain_db,
+                            gain_db: result.result.gain_db,
                         },
                     );
                 } else {
@@ -8506,6 +8711,7 @@ impl App {
     /// DB エントリは残す (= 次回 ON 復帰で即適用できる)。
     #[cfg(windows)]
     pub(super) fn disable_normalize_globally(&mut self) {
+        self.range_fill.take();
         if let Some(state) = self.normalize_state.take() {
             state.cancel();
             self.emit_normalize_scan_diagnostic(
@@ -8544,7 +8750,15 @@ impl App {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
                 player.reset_normalize_gains(false);
                 if let Some(stream) = player.applied_audio_stream_index() {
-                    apply_normalize_gain_with_perf(player, idx, stream, 1.0, 0.0, "toggle_off");
+                    apply_normalize_gain_with_perf(
+                        player,
+                        idx,
+                        stream,
+                        1.0,
+                        0.0,
+                        None,
+                        "toggle_off",
+                    );
                 }
                 self.set_normalize_ui_state_for_player(idx, NormalizeUiState::Off);
             }
@@ -8609,7 +8823,18 @@ impl App {
     /// 過去に `clear_audio_output_buffer()` を併用していたが、`raw_pending` 5 秒分を
     /// 捨てて A/V offset が永続的にズレるバグの原因だったので 2026-05-11 に削除。
     #[cfg(windows)]
-    pub(super) fn apply_normalize_gain_db_to_player(&mut self, fs_idx: usize, gain_db: f32) {
+    fn apply_normalize_gain_db_to_player(
+        &mut self,
+        fs_idx: usize,
+        cached: crate::audio_normalize_db::CachedNormalizeResult,
+    ) {
+        let gain_db = cached.result.gain_db;
+        let measurement = crate::video::normalize_gain::TrackMeasurement::new(
+            cached.result.target_lufs_milli,
+            Some(cached.scanned_at),
+            cached.range,
+            cached.result.true_peak_db,
+        );
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             let linear = 10.0_f64.powf(gain_db as f64 / 20.0);
             if let Some(stream) = player.applied_audio_stream_index() {
@@ -8619,6 +8844,7 @@ impl App {
                     stream,
                     linear,
                     gain_db,
+                    Some(measurement),
                     "toggle_on",
                 );
             }
@@ -8799,6 +9025,7 @@ impl App {
         };
         let key =
             crate::app::normalize::NormalizeTargetKey::new(fs_idx, path.clone(), stream_index);
+        self.range_fill.take();
         self.normalize_auto_scan_suppressed.remove(&key);
         // 後から開始した scan を優先し、既存 scan の所有 context に復帰処理を行う。
         if let Some(prev) = self.normalize_state.take() {
@@ -8960,6 +9187,7 @@ impl App {
                         stream_index,
                         linear,
                         result.gain_db,
+                        None,
                         "scan_provisional",
                     );
                     if was_playing && player.applied_audio_stream_index() == Some(stream_index) {
@@ -9020,11 +9248,26 @@ impl App {
             state.stream_index,
         );
         match msg {
-            Some(Ok(crate::app::normalize::NormalizeMessage::Done(result))) => {
+            Some(Ok(crate::app::normalize::NormalizeMessage::Done(measured))) => {
+                let result = measured.result;
                 // A completed scan belongs to its exact stream, even after a later selection.
-                if let Some(db) = self.audio_normalize_db.as_ref() {
-                    let _ = db.upsert(&state.file_path, state.stream_index, &result);
-                }
+                let scanned_at = self.audio_normalize_db.as_ref().and_then(|db| {
+                    match db.upsert(&state.file_path, state.stream_index, &measured) {
+                        Ok(scanned_at) => scanned_at,
+                        Err(error) => {
+                            crate::logger::log(format!(
+                                "normalize measurement save failed: {error}"
+                            ));
+                            None
+                        }
+                    }
+                });
+                let measurement = crate::video::normalize_gain::TrackMeasurement::new(
+                    result.target_lufs_milli,
+                    scanned_at,
+                    measured.range,
+                    result.true_peak_db,
+                );
                 self.normalize_auto_scan_suppressed.remove(&key);
                 if still_valid {
                     if let Some(FsCacheEntry::Video { player, .. }) =
@@ -9037,6 +9280,7 @@ impl App {
                             state.stream_index,
                             linear,
                             result.gain_db,
+                            Some(measurement),
                             "scan_done",
                         );
                         if state.was_playing
@@ -9130,6 +9374,10 @@ impl App {
     /// fs_idx 単位の normalize state を cleanup (close_fullscreen / fs_cache evict 時に呼ぶ)。
     #[cfg(windows)]
     pub(super) fn cleanup_normalize_state_for_fs_idx(&mut self, fs_idx: usize) {
+        self.cancel_range_fill_for_player(fs_idx);
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.clear_normalize_range_fill_failures();
+        }
         self.normalize_ui_states
             .retain(|key, _| key.fs_idx != fs_idx);
         self.normalize_auto_scan_suppressed
@@ -9157,6 +9405,7 @@ impl App {
     /// Open installs the Pending default; VideoInfo later starts the stream-specific lookup.
     #[cfg(windows)]
     pub(super) fn init_normalize_state_for_opened_video(&mut self, fs_idx: usize) {
+        self.cancel_range_fill_for_player(fs_idx);
         use crate::video::normalize_types::NormalizeUiState;
         self.normalize_ui_states
             .retain(|key, _| key.fs_idx != fs_idx);
@@ -23410,7 +23659,12 @@ mod configurable_video_seek_dispatch_tests {
             app.fs_video_player(idx).unwrap().set_playing(false);
             match terminal {
                 "done" => {
-                    tx.send(Message::Done(normalize_1229_result())).unwrap();
+                    tx.send(Message::Done(
+                        crate::video::normalize_types::NormalizeMeasurement::without_range(
+                            normalize_1229_result(),
+                        ),
+                    ))
+                    .unwrap();
                     app.poll_normalize_scan(&ctx);
                 }
                 "error" => {
@@ -23478,7 +23732,12 @@ mod configurable_video_seek_dispatch_tests {
                 "cancel" => app.handle_cancel_normalize_scan(&ctx, idx),
                 "off" => app.disable_normalize_globally(),
                 _ => {
-                    tx.send(Message::Done(normalize_1229_result())).unwrap();
+                    tx.send(Message::Done(
+                        crate::video::normalize_types::NormalizeMeasurement::without_range(
+                            normalize_1229_result(),
+                        ),
+                    ))
+                    .unwrap();
                     app.poll_normalize_scan(&ctx);
                 }
             }

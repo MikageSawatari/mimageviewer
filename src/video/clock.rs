@@ -316,6 +316,7 @@ pub struct AvClock {
     /// 状態判定 (Off / OnApplied / OnUnmeasured) は gain 値で行わず、App 側の
     /// `NormalizeUiState` enum で扱う (gain = 1.0 でも測定済みのケースがあるため)。
     normalize_gain_table: super::normalize_gain::NormalizeGainTable,
+    pub(crate) normalize_boost_level: super::normalize_gain::NormalizeBoostLevel,
 }
 
 const SEEK_NONE: u64 = u64::MAX;
@@ -433,6 +434,22 @@ impl AvClock {
         normalize_enabled: bool,
         initial_normalize_gain: f64,
     ) -> Self {
+        Self::new_with_normalize_boost(
+            initial_volume,
+            seek_serial,
+            normalize_enabled,
+            initial_normalize_gain,
+            super::normalize_gain::NormalizeBoostLevel::default(),
+        )
+    }
+
+    pub(crate) fn new_with_normalize_boost(
+        initial_volume: f64,
+        seek_serial: Arc<AtomicU64>,
+        normalize_enabled: bool,
+        initial_normalize_gain: f64,
+        normalize_boost_level: super::normalize_gain::NormalizeBoostLevel,
+    ) -> Self {
         // 初期 anchor は (pts=0.0、wall=now、Frozen)。
         // playing=false / audio_active=false の間は now_secs() が anchor PTS を
         // そのまま返す挙動を再現するため、Frozen で開始するのが等価。
@@ -492,6 +509,7 @@ impl AvClock {
             remote_local_mute_owner: AtomicU64::new(0),
             next_remote_local_mute_owner: AtomicU64::new(1),
             limiter_ceiling_hit_seq: AtomicU64::new(0),
+            normalize_boost_level,
             normalize_gain_table: super::normalize_gain::NormalizeGainTable::new(
                 normalize_enabled,
                 initial_normalize_gain,

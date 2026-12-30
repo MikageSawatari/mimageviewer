@@ -369,9 +369,9 @@ fn scan_one(idx: usize, worker_id: usize, path: PathBuf, target_milli: i32) -> B
             duration_ms,
             pts_processed_ms,
             ok: true,
-            gain_db: Some(r.gain_db),
-            integrated_lufs: Some(r.integrated_lufs),
-            true_peak_db: Some(r.true_peak_db),
+            gain_db: Some(r.result.gain_db),
+            integrated_lufs: Some(r.result.integrated_lufs),
+            true_peak_db: Some(r.result.true_peak_db),
             error: None,
         },
         Err(e) => BenchResult {

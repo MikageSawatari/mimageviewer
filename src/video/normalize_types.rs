@@ -76,7 +76,7 @@ pub struct NormalizeOverlayState {
     pub progress: Option<NormalizeProgressSnapshot>,
 }
 
-/// scanner が返す測定値。DB に保存する基本単位。
+/// 最終値と仮値に共通するゲイン測定値。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NormalizeResult {
     /// 適用すべきゲイン (dB)。`±24dB` にクランプ済み + true_peak 制限済み。
@@ -88,4 +88,26 @@ pub struct NormalizeResult {
     /// スキャン時のターゲット (LUFS の千分の一単位、整数)。
     /// DB の主キー条件に含まれるため、Settings 経由で値を変えると別エントリ扱いになる。
     pub target_lufs_milli: i32,
+}
+
+/// Completed loudness scan only. Provisional gains use NormalizeResult alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NormalizeMeasurement {
+    pub result: NormalizeResult,
+    pub range: Option<NormalizeRange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NormalizeRange {
+    pub lra_lu: f64,
+    pub audio_duration_secs: f64,
+}
+
+impl NormalizeMeasurement {
+    pub fn without_range(result: NormalizeResult) -> Self {
+        Self {
+            result,
+            range: None,
+        }
+    }
 }

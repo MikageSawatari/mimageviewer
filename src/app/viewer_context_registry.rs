@@ -7174,6 +7174,7 @@ impl App {
         self.viewer_contexts.table.finish_abort_build();
         self.publish_mounted_context_rating_writes_at_boundary("abort_incoming");
         self.normalize_lookup_pending.remove(&abandoned);
+        self.cancel_orphaned_range_fill(Some(abandoned));
         if self
             .normalize_state
             .as_ref()
@@ -7333,6 +7334,7 @@ impl App {
                 self.normalize_state.as_mut().unwrap().owner_context_id = id;
             }
         }
+        self.cancel_orphaned_range_fill(None);
         id
     }
 
@@ -7468,6 +7470,7 @@ impl App {
         self.execute_viewer_context_ops(ops, None);
         self.viewer_contexts.table.finish_retire();
         self.normalize_lookup_pending.remove(&id);
+        self.cancel_orphaned_range_fill(Some(id));
         if self
             .music_analysis_source
             .as_ref()

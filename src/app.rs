@@ -19797,6 +19797,9 @@ pub struct App {
     pub(crate) audio_normalize_db: Option<crate::audio_normalize_db::AudioNormalizeDb>,
     /// 進行中スキャン (= App 全体で同時 1 つのみ。新規スキャンは前のを cancel + take してから)。
     pub(crate) normalize_state: Option<crate::app::normalize::NormalizeScanState>,
+    /// 全 viewer 共通の幅だけの測定。通常測定・再生状態とは独立。
+    pub(crate) range_fill: Option<crate::app::normalize::RangeFillState>,
+    pub(crate) normalize_boost_level: crate::video::normalize_gain::NormalizeBoostLevel,
     /// fs_idx 単位のボタン UI 状態。動画 open / トグル / スキャン完了で更新する。
     /// stale 防止のため close_fullscreen / fs_cache evict / フォルダ再ロードで cleanup する。
     pub(crate) normalize_ui_states: std::collections::HashMap<
@@ -22171,6 +22174,7 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.range_fill.take();
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
 
         self.ref_board_service.retire();
@@ -23679,6 +23683,8 @@ impl App {
             spread_display_units_cache: crate::ui_fullscreen::SpreadDisplayUnitsCache::default(),
             audio_normalize_db,
             normalize_state: None,
+            range_fill: None,
+            normalize_boost_level: Default::default(),
             normalize_ui_states: std::collections::HashMap::new(),
             normalize_auto_scan_suppressed: std::collections::HashSet::new(),
             normalize_lookup_tx,
@@ -56157,6 +56163,11 @@ impl App {
         // parked bundle の close は `cleanup_normalize_state_for_fs_idx` を通らないため、
         // 削除対象をスキャン中なら path 一致で cancel する (Sol 角度④検収 P2 その2。
         // fs_idx は文脈依存なので使わない)。
+        if self.range_fill.as_ref().is_some_and(|job| {
+            matches_key(&crate::adjustment_db::normalize_path(&job.request.path))
+        }) {
+            self.range_fill.take();
+        }
         if self
             .normalize_state
             .as_ref()
@@ -75852,6 +75863,7 @@ impl App {
         plans: &[ViewerContextMediaTeardownPlan],
         reason: &'static str,
     ) {
+        self.cancel_orphaned_range_fill(None);
         let matches = self.normalize_state.as_ref().is_some_and(|state| {
             plans.iter().any(|plan| {
                 plan.owner_context_id == state.owner_context_id
@@ -90381,6 +90393,7 @@ impl App {
             vol,
             1.0,
             self.settings.audio_normalize_enabled,
+            self.normalize_boost_level.clone(),
             false,
             autoplay,
             resume,
@@ -90968,6 +90981,7 @@ impl App {
             vol,
             1.0,
             self.settings.audio_normalize_enabled,
+            self.normalize_boost_level.clone(),
             false,
             autoplay,
             resume, // 音声 resume 設定に従う (既定=最初から)
