@@ -37,3 +37,5 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | `speech-lines.ps1` / `speech-lines.txt` | セリフの試験音。Windows に入っている日本語の声で、自作の文を読み上げてファイルに書く |
 | `original_kim.py` | 参照した Kim 版の元のコードを、書き換えずに本物の重みで動かす (足りないパッケージは小さな代わりで補う) |
 | `check_speech.py` | セリフだけの部分に A の声が残る理由の切り分け。`make` → `dml` (GPU) → `torch` (CPU) → `report` の順 |
+| `opus-check/` | 分けた音を Opus 160 kbps にした時の大きさ・差・位置のずれ・シーク。`build.ps1` で `opuscheck.exe` を作り、`measure.py` が数値を出す。`kit-run.ps1` はサブ PC で時間を測る |
+| `mockups.py` | 設計書の見本の画像。製品の画面のスナップショットにボタンと小窓を描き足す |

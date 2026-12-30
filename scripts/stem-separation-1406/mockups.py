@@ -18,7 +18,7 @@ STATES = {
     "voice": (True, "A", (100, 100), READY, "100% に戻す"),
     "karaoke": (True, "A", (0, 100), READY, "100% に戻す"),
     "four": (True, "B", (100, 60, 100, 35), READY, "100% に戻す"),
-    "bass": (True, "B", (0, 0, 100, 0), READY, "100% に戻す"),
+    "bass": (True, "B", (100, 60, 100, 35), READY, "100% に戻す"),
     "off": (False, "B", (100, 60, 100, 35), "オフ: もとの音のまま", None),
     "stopped": (True, "A", (0, 100), "準備を中止: もとの音で再生中", "準備する"),
     "long": (True, "A", (0, 100), "10 分より長い{0}: もとの音で再生中", "準備する"),
@@ -98,17 +98,19 @@ def popup(im, x, y, state, kind="曲"):
     left = p.button(x + W - 12, y + 18, "4 パート", 11, mode == "B")
     p.button(left + 1, y + 18, "歌だけ", 11, mode == "A")
     p.line(x + 12, y + 34, x + W - 12, y + 34, fill=(62, 62, 62))
-    a, b = x + 64, x + W - 100
+    a, b = x + 64, x + W - 126
     for i, (name, v) in enumerate(zip(FOUR if mode == "B" else VOICE, values)):
         cy = y + 51 + 27 * i
+        muted, only = state == "bass" and i != 2, state == "bass" and i == 2  # sliders stay where they were
+        ink = INK if on and not muted else OFF
         p.text(x + 12, cy, name, 12.5, ink)
         p.box(a, cy - 2.5, b, cy + 2.5, 2, fill=(74, 74, 74))
         kx = a + (b - a) * v / 100
         if v and on:
-            p.box(a, cy - 2.5, kx, cy + 2.5, 2, fill=ACCENT if foot == READY else (140, 140, 140))  # yellow only while it does something
-        p.d.ellipse([round(q * K) for q in (kx - 6.5, cy - 6.5, kx + 6.5, cy + 6.5)], fill=INK if on else (120, 120, 120))
-        p.text(b + 46, cy, f"{v}%", 12, ink, "rm")
-        p.button(x + W - 12, cy, "だけ", 11, enabled=on)
+            p.box(a, cy - 2.5, kx, cy + 2.5, 2, fill=ACCENT if foot == READY and not muted else (140, 140, 140))  # yellow only while it does something
+        p.d.ellipse([round(q * K) for q in (kx - 6.5, cy - 6.5, kx + 6.5, cy + 6.5)], fill=ink)
+        p.text(b + 48, cy, "消音中" if muted else f"{v}%", 12, ink, "rm")
+        p.button(x + W - 12, cy, "これだけ", 11, only, enabled=on)
     cy = y + height(state) - 18
     p.text(x + 12, cy, foot.format(kind), 11.5, (205, 205, 205) if on else OFF)
     edge = p.button(x + W - 12, cy, button) if button else x + W - 12
@@ -245,7 +247,7 @@ def download(theme):
         "処理時間の目安: 3 分の曲で約 31 秒 (RTX 4060 Ti 16 GB)",
         "~目安は GPU と曲の長さで変わります。初めの準備の時間は含みません。",
         "ライセンス: MIT License (著作権表示 2 件を同時に取得)",
-        "取得元: mImageViewer の GitHub Releases (stem-model-v1)",
+        "取得元: mImageViewer の GitHub Releases (stem-four-model-v1)",
         "曲や分けた音は PC の外へ出ません。",
         "保存先: …\\mimageviewer\\addons\\stem-four"], ["ダウンロード", "今はしない"], 520, 316)
 
@@ -326,7 +328,7 @@ def main():
     sheet("3-narrow.png", "狭い窓: 「…」の板の中の Part を押した時", [("バーに入りきらない時も同じ小窓", narrow("four"))])
     sheet("4-states.png", "小窓の状態", [("", grid([
         ("まだモデルが無い時: 使う方を選んで取得", "choose"), ("GPU メモリが足りない PC", "weak"), ("歌だけ", "voice"), ("カラオケ (歌を 0%)", "karaoke"),
-        ("4 パート", "four"), ("ベースの「だけ」を押した時", "bass"), ("オフ", "off"), ("× で待つのをやめた時", "stopped"),
+        ("4 パート", "four"), ("ベースの「これだけ」(もう一度で戻る)", "bass"), ("オフ", "off"), ("× で待つのをやめた時", "stopped"),
         ("10 分より長い時は、自動では準備しない", "long"), ("失敗した時", "failed")]))])
     sheet("5-waiting.png", "再生の前の準備 (ノーマライズと同じ板)", [
         ("Norm もオンで未測定なら、先に音量を測る", waiting("音量ノーマライズ中…", 62, "")), ("続けてパートに分ける", waiting("パートに分けています…", 38, "・残り 約 20 秒")),
