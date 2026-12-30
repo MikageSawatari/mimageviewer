@@ -71208,6 +71208,11 @@ mod music_full_width_hud_tests {
         assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
         assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 0.5);
         assert_eq!(crate::settings::Settings::load().video_playback_speed, 0.5);
+        // Let the click on the choice expire (0.3 s): egui counts a third quick click
+        // as a triple click, not as a new double click.
+        for _ in 0..24 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
         let bar = frame(&mut app, &ctx, size, vec![]).speed.center();
         for _ in 0..2 {
             for pressed in [true, false] {
