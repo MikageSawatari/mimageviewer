@@ -5317,6 +5317,14 @@ enum NativeVideoLoopAction {
     RefreshSettledResizeThenIdle,
 }
 
+fn paused_video_selection_idle(
+    is_playing: bool,
+    is_seeking: bool,
+    waiting_for_first_frame: bool,
+) -> bool {
+    !is_playing && !is_seeking && !waiting_for_first_frame
+}
+
 #[cfg(any(windows, test))]
 fn native_video_loop_action(
     presenter_hidden: bool,
@@ -5326,7 +5334,9 @@ fn native_video_loop_action(
     waiting_for_first_frame: bool,
 ) -> NativeVideoLoopAction {
     // Keep the hidden audio-only shell's existing no-frame wait path.
-    if !(presenter_hidden && audio_only) && !is_playing && !is_seeking && !waiting_for_first_frame {
+    if !(presenter_hidden && audio_only)
+        && paused_video_selection_idle(is_playing, is_seeking, waiting_for_first_frame)
+    {
         NativeVideoLoopAction::RefreshSettledResizeThenIdle
     } else {
         NativeVideoLoopAction::ProcessFrames
@@ -7201,6 +7211,62 @@ mod native_initial_startup_tests {
         assert_seek_landing_held(&mut source, 5.02, 2);
         assert_first_frame_ready_delivered(&mut source, &events, 5.02, true);
         assert_seek_landing_held(&mut source, 5.02, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn frame_step_and_jump_resume_queued_pictures_in_order_1390() {
+        for route in ["back", "forward", "jump"] {
+            for full in [false, true] {
+                let (mut source, tx, events) = source_fixture();
+                let events = if full {
+                    full_first_frame_event_lane(&mut source)
+                } else {
+                    events
+                };
+                source.clock.set_paused_position(10.0);
+                let pts = if route == "jump" {
+                    source.clock.request_seek(10.4);
+                    10.4
+                } else {
+                    let direction = if route == "back" { -1 } else { 1 };
+                    source.frame_step_active.store(true, Ordering::Release);
+                    source.clock.request_frame_step_seek(0.0, 10.0, direction);
+                    10.0 + 0.04 * f64::from(direction)
+                };
+                let serial = source.clock.current_seek_serial();
+                for pts in [pts, pts + 0.04, pts + 0.08] {
+                    tx.send(frame(serial, pts)).unwrap();
+                }
+                let mut output = NativeFrameOutputContext::new();
+                let first = AtomicBool::new(false);
+                assert_eq!(
+                    native_visibility_tick_for_test(&mut source, false, &mut output, &first),
+                    Some(pts)
+                );
+                assert_eq!(
+                    native_visibility_tick_for_test(&mut source, false, &mut output, &first),
+                    None
+                );
+                assert_eq!(output.frame().unwrap().pts_secs, pts);
+                assert_eq!(source.queue.len(), 2);
+                assert_eq!(source.clock.now_secs(), pts);
+                assert_first_frame_ready_delivered(&mut source, &events, pts, full);
+                source.frame_step_active.store(false, Ordering::Release);
+                source.clock.set_playing(true);
+                for next in [pts + 0.04, pts + 0.08] {
+                    source.clock.set_paused_position(next);
+                    assert_eq!(
+                        native_visibility_tick_for_test(&mut source, false, &mut output, &first),
+                        Some(next)
+                    );
+                    assert_eq!(output.frame().unwrap().pts_secs, next);
+                    assert_eq!(output.frame().unwrap().seek_serial, serial);
+                }
+                assert!(source.queue.is_empty());
+                assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 3);
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -17596,6 +17662,11 @@ impl VideoPlayer {
         }
 
         // Step 2: 先頭から displayable なものを順に取る
+        let selection_idle = paused_video_selection_idle(
+            self.clock.is_playing(),
+            seek_in_flight_for_display,
+            waiting_for_first_frame,
+        );
         while let Some(front) = self.future_frames.front() {
             if front.seek_serial < clock_serial {
                 if let Some(frame) = self.future_frames.pop_front() {
@@ -17603,6 +17674,9 @@ impl VideoPlayer {
                 }
                 dropped_old_serial += 1;
                 continue;
+            }
+            if selection_idle {
+                break;
             }
             // post-seek 第一フレームは override target で now が凍結するため
             // pts チェックを免除して強制表示する。audio active 時の override 解除は
@@ -18286,6 +18360,92 @@ mod tests {
             assert_eq!(player.position(), pts);
             assert_eq!(player.future_frames.len(), 2);
         }
+    }
+
+    fn assert_egui_reverse_held_until_audio_ready(landing: f64, late_seek_completed: bool) {
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("step-tick-audio.mp4".into());
+        #[cfg(windows)]
+        {
+            player.native_output = None;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(4);
+        player.decode.video_rx = rx;
+        player.engine.lock().unwrap().handle_decoder_event(
+            super::engine::state::DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: 30.0,
+                has_audio: true,
+                has_video: true,
+            },
+        );
+        player.set_position_for_test(10.0);
+        player.set_last_displayed_pts_for_test(10.0);
+        player.step_frame(-1);
+        let epoch = player.current_seek_serial();
+        let seek_completed = || {
+            super::EngineEvent::Decoder(super::engine::state::DecoderEvent::SeekCompleted {
+                epoch,
+                actual_pts: 10.0,
+            })
+        };
+        if !late_seek_completed {
+            player.engine_event_tx.try_send(seek_completed()).unwrap();
+        }
+        for pts in [landing, 10.0, 10.04] {
+            tx.send(test_video_frame(epoch, pts)).unwrap();
+        }
+        let ctx = egui::Context::default();
+        player.tick(&ctx);
+        assert_eq!(player.last_displayed_pts_secs(), Some(landing));
+        assert!(!player.clock.is_seeking());
+        assert_eq!(player.future_frames.len(), 2);
+        if late_seek_completed {
+            assert_eq!(player.position(), landing);
+            player.engine_event_tx.try_send(seek_completed()).unwrap();
+        }
+        for _ in 0..2 {
+            player.tick(&ctx);
+            assert_eq!(player.engine_state_name(), "Buffering");
+            assert_eq!(player.position(), 10.0);
+            assert_eq!(player.last_displayed_pts_secs(), Some(landing));
+            assert_eq!(player.future_frames.len(), 2);
+        }
+        player
+            .engine_event_tx
+            .try_send(super::EngineEvent::Audio(
+                super::engine::state::AudioEvent::BufferReady {
+                    epoch,
+                    pts: 10.0,
+                    wall_now: std::time::Instant::now(),
+                },
+            ))
+            .unwrap();
+        player.tick(&ctx);
+        assert_eq!(player.engine_state_name(), "Paused");
+        assert_eq!(player.position(), landing);
+        assert_eq!(player.last_displayed_pts_secs(), Some(landing));
+        assert_eq!(player.future_frames.len(), 2);
+
+        player.set_playing(true);
+        assert_eq!(player.engine_state_name(), "Playing");
+        for next in [10.0, 10.04] {
+            player.clock.set_paused_position(next);
+            player.tick(&ctx);
+            assert_eq!(player.last_displayed_pts_secs(), Some(next));
+        }
+        assert!(player.future_frames.is_empty());
+        assert_eq!(player.skipped_frame_count(), 0);
+    }
+
+    #[test]
+    fn egui_reverse_holds_picture_during_late_seek_completion_1390() {
+        assert_egui_reverse_held_until_audio_ready(9.96, true);
+    }
+
+    #[test]
+    fn egui_long_reverse_holds_picture_during_buffering_1390() {
+        assert_egui_reverse_held_until_audio_ready(8.0, false);
     }
 
     #[test]

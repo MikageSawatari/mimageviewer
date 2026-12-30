@@ -2499,7 +2499,7 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   surface には触れないため、D3D11VA / CPU fallback / native DComp 経路で同じ操作にできる。
 - 前/次フレーム送りはスクショ対象フレームを選ぶための機能なので、`avg_fps` 由来の
   推定秒数をそのまま seek target にせず、メインの動画 decoder に frame-step seek を
-  発行して現在表示 PTS の前後にある実 decoded frame だけを送出させる。D3D11VA が
+  発行して現在表示 PTS の前後にある実 decoded frame を最初に送出させる。D3D11VA が
   有効な動画では探索自体も HW decode 経路で進むため、別 input / SW decode worker は
   使わない。前フレーム探索の demux target は base の約 1.25 frame 前に寄せ、FFmpeg の
   backward seek で target 以前の keyframe に戻ってから base 直前の decoded frame を選ぶ。
@@ -2518,6 +2518,13 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   解除条件を満たさない送りの serial は時計を書かず override だけ解除する分岐を追加した
   （下の「送りの既存の不具合の直し」参照）。上部ボタン長押しは
   UI/overlay 側の 100ms repeat state だけで実現し、decoder 側には通常の seek として流す。
+  §1.1390 案 2 では着地に続くコマも通常の precise seek と同じ pacing / pause park / queue 満杯時の
+  規則で送出する。後ろ送りで `previous` を選んだ時は、境目の元のコマを復号受信 loop の直外の
+  local に移動し、次の受信より先に処理する。bwdif の出力なら filter 出力として処理し、同じコマを
+  bwdif へ再入力しない。先頭で `previous` が無い時は元のコマ自身が着地であり、残りは無い。
+  この local は loop を抜ければ破棄され、新しい seek serial へ渡さない。着地の出力失敗時には
+  `frame_step_abort_discard_serial` で残りも処分する。停止中の後続コマの選択は、native / egui の
+  初回提示規則と停止中 idle 判定で抑止する。
 - §1.1359 / §1.1413: 手動追加と一括登録の同じ位置の判定、および前後移動 (`marker_target`) は
   `src/video_bookmarks.rs` に置き、動画と音楽で共有する。一括登録では追加前の印を秒単位で
   書き出して解析した行と一致する行も飛ばす。規則は `docs/music-integration-plan.md` の §7.5。
@@ -3081,6 +3088,10 @@ GPU present / timeline 成功 / first present probe を行わず、初回の nav
 egui の `VideoPlayer::tick` でも `first_frame_event_last_epoch` で同じ serial の初回を判定し、
 選べる最初の 1 枚を通知・時計更新するまで後続の frame は queue に残す。
 残りがあれば次 tick を予約し、着地後の時計で選び直す (K1・K2)。
+native と egui は `paused_video_selection_idle` を共有し、停止中・seek override なし・初回提示済み
+なら新しい絵の選択を休止する。egui でも受信と古い serial の処分は続ける。遅れて届く
+`SeekCompleted` や長い後ろ送りで、音声 readiness が揃うまで時計が元の基準位置にあっても、
+選んだ絵を維持する。
 GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
 
 App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、

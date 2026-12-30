@@ -743,8 +743,23 @@ struct FrameStepDecodeState {
 }
 
 enum FrameStepSelection {
-    Selected(f64),
+    Selected(f64, Option<ffmpeg_the_third::util::frame::video::Video>),
     Skip,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoReceiveOrigin {
+    Decoded,
+    FilterDrain,
+    RetainedFilterOutput,
+}
+
+fn discard_aborted_frame_step_output(
+    frame: ffmpeg_the_third::util::frame::video::Video,
+    discard_serial: Option<u64>,
+    current_serial: u64,
+) -> Option<ffmpeg_the_third::util::frame::video::Video> {
+    (discard_serial != Some(current_serial)).then_some(frame)
 }
 
 #[derive(Clone, Copy)]
@@ -773,7 +788,7 @@ fn select_frame_step_output(
     let step = state.as_mut().expect("frame-step selection owner");
     let base = step.base_secs;
     let selection = step.select(frame, pts);
-    if matches!(selection, FrameStepSelection::Selected(_)) {
+    if matches!(selection, FrameStepSelection::Selected(..)) {
         *base_for_output = base;
         *state = None;
     }
@@ -790,7 +805,6 @@ fn run_frame_step_gpu_output<T, E>(
     clock: &AvClock,
     serial: u64,
     discard: &mut Option<u64>,
-    pending_clear: &mut bool,
     post_seek_sent: &mut bool,
     cancel: &AtomicBool,
     events: &crate::video::EngineEventSender,
@@ -809,7 +823,6 @@ fn run_frame_step_gpu_output<T, E>(
             cancel,
             events,
         );
-        *pending_clear = false;
         *post_seek_sent = true;
     }
     result
@@ -822,7 +835,6 @@ fn run_frame_step_copy_props(
     clock: &AvClock,
     serial: u64,
     discard: &mut Option<u64>,
-    pending_clear: &mut bool,
     post_seek_sent: &mut bool,
     cancel: &AtomicBool,
     events: &crate::video::EngineEventSender,
@@ -838,7 +850,6 @@ fn run_frame_step_copy_props(
             cancel,
             events,
         );
-        *pending_clear = false;
         *post_seek_sent = true;
     }
     result
@@ -1105,16 +1116,16 @@ impl FrameStepDecodeState {
                 return FrameStepSelection::Skip;
             }
             if let Some((prev, prev_pts)) = self.previous.take() {
-                *frame = prev;
-                return FrameStepSelection::Selected(prev_pts);
+                let following = std::mem::replace(frame, prev);
+                return FrameStepSelection::Selected(prev_pts, Some(following));
             }
-            return FrameStepSelection::Selected(pts_secs);
+            return FrameStepSelection::Selected(pts_secs, None);
         }
 
         if pts_secs <= self.base_secs + VIDEO_PREROLL_TRIM_TOLERANCE_SECS {
             return FrameStepSelection::Skip;
         }
-        FrameStepSelection::Selected(pts_secs)
+        FrameStepSelection::Selected(pts_secs, None)
     }
 }
 
@@ -4719,7 +4730,6 @@ fn run_video_decode(
     let mut pause_park_last_log: Option<std::time::Instant> = None;
     let mut post_seek_tx_full_last_log: Option<std::time::Instant> = None;
     let mut frame_step_decode: Option<FrameStepDecodeState> = None;
-    let mut frame_step_selected_pending_clear = false;
     let mut frame_step_abort_discard_serial: Option<u64> = None;
     // `send_packet` 連続失敗カウンタ (Codex 解析 2026-05-15)。
     // GPU resource pressure で D3D11 surface 取得が失敗した場合などに
@@ -4919,7 +4929,6 @@ fn run_video_decode(
                     }
                     drop_before_secs = trim_before_secs;
                     frame_step_decode = frame_step.map(FrameStepDecodeState::new);
-                    frame_step_selected_pending_clear = false;
                     frame_step_abort_discard_serial = None;
                     first_packet_logged_for_serial = None;
                     preroll_drop_count = 0;
@@ -5321,13 +5330,18 @@ fn run_video_decode(
             ));
         }
         let mut draining_filter = false;
+        // A backward step returns its crossing frame to this receive loop only.
+        let mut following_frame: Option<(Video, VideoReceiveOrigin)> = None;
         loop {
             let mut frame = Video::empty();
-            let filter_output = if draining_filter {
+            let receive_origin = if let Some((following, origin)) = following_frame.take() {
+                frame = following;
+                origin
+            } else if draining_filter {
                 match deinterlacer.as_mut().map(BwdifFilter::receive) {
                     Some(Ok(Some(output))) => {
                         frame = output;
-                        true
+                        VideoReceiveOrigin::FilterDrain
                     }
                     Some(Err(error)) => {
                         crate::logger::log(format!("video deinterlace: EOF drain failed: {error}"));
@@ -5372,8 +5386,9 @@ fn run_video_decode(
                     }
                     break;
                 }
-                false
+                VideoReceiveOrigin::Decoded
             };
+            let filter_output = receive_origin != VideoReceiveOrigin::Decoded;
             if let Some(status) = reconcile_deinterlace_mode(
                 &mut deinterlace,
                 deinterlace_control.mode(),
@@ -5413,17 +5428,13 @@ fn run_video_decode(
                 }
                 None => 0.0,
             };
-            if frame_step_abort_discard_serial == Some(current_seek_serial) {
-                frame = Video::empty();
+            let Some(mut frame) = discard_aborted_frame_step_output(
+                frame,
+                frame_step_abort_discard_serial,
+                current_seek_serial,
+            ) else {
                 continue;
-            }
-            if frame_step_selected_pending_clear {
-                if clock.is_seeking() {
-                    frame = Video::empty();
-                    continue;
-                }
-                frame_step_selected_pending_clear = false;
-            }
+            };
             let mut frame_step_selected_this_frame = false;
             let mut frame_step_base_this_frame = 0.0;
             if !select_after_filter && frame_step_decode.is_some() {
@@ -5434,9 +5445,16 @@ fn run_video_decode(
                     &mut frame_step_base_this_frame,
                 );
                 match selection {
-                    FrameStepSelection::Selected(selected_pts) => {
+                    FrameStepSelection::Selected(selected_pts, following) => {
+                        following_frame = following.map(|frame| {
+                            let origin = if filter_output {
+                                VideoReceiveOrigin::RetainedFilterOutput
+                            } else {
+                                VideoReceiveOrigin::Decoded
+                            };
+                            (frame, origin)
+                        });
                         pts_secs = selected_pts;
-                        frame_step_selected_pending_clear = true;
                         frame_step_selected_this_frame = true;
                         crate::logger::log(format!(
                             "[video-decode] frame-step selected: serial={current_seek_serial} pts={pts_secs:.6}"
@@ -5524,7 +5542,9 @@ fn run_video_decode(
             // SW frames use a shallow AVFrame ref. Stream-resolution swscale and encoding remain
             // in `stream::video_tap::VideoStreamEncoder`. With no active tap this returns before
             // cloning, readback, or allocation and the existing presentation path is intact.
-            if !filter_output && (!select_after_filter || frame_step_decode.is_none()) {
+            if receive_origin == VideoReceiveOrigin::RetainedFilterOutput
+                || (!filter_output && (!select_after_filter || frame_step_decode.is_none()))
+            {
                 video_tap.try_publish(&frame, pts_secs, current_seek_serial);
             }
 
@@ -5643,7 +5663,6 @@ fn run_video_decode(
                         &clock,
                         current_seek_serial,
                         &mut frame_step_abort_discard_serial,
-                        &mut frame_step_selected_pending_clear,
                         &mut post_seek_frame_sent,
                         &cancel,
                         &engine_event_tx,
@@ -6016,7 +6035,6 @@ fn run_video_decode(
                                     &cancel,
                                     &engine_event_tx,
                                 );
-                                frame_step_selected_pending_clear = false;
                                 post_seek_frame_sent = true;
                             }
                             if send_disconnected {
@@ -6127,7 +6145,6 @@ fn run_video_decode(
                                     &cancel,
                                     &engine_event_tx,
                                 );
-                                frame_step_selected_pending_clear = false;
                                 post_seek_frame_sent = true;
                             }
                             continue;
@@ -6141,7 +6158,6 @@ fn run_video_decode(
                             &clock,
                             current_seek_serial,
                             &mut frame_step_abort_discard_serial,
-                            &mut frame_step_selected_pending_clear,
                             &mut post_seek_frame_sent,
                             &cancel,
                             &engine_event_tx,
@@ -6261,9 +6277,10 @@ fn run_video_decode(
                         &mut frame_step_base_this_frame,
                     );
                     match selection {
-                        FrameStepSelection::Selected(selected_pts) => {
+                        FrameStepSelection::Selected(selected_pts, following) => {
+                            following_frame = following
+                                .map(|frame| (frame, VideoReceiveOrigin::RetainedFilterOutput));
                             pts_secs_for_output = selected_pts;
-                            frame_step_selected_pending_clear = true;
                             frame_step_selected_this_frame = true;
                             crate::logger::log(format!(
                                 "[video-decode] frame-step selected after bwdif: serial={current_seek_serial} pts={selected_pts:.6}"
@@ -6356,7 +6373,6 @@ fn run_video_decode(
                             &cancel,
                             &engine_event_tx,
                         );
-                        frame_step_selected_pending_clear = false;
                         post_seek_frame_sent = true;
                     }
                     continue;
@@ -6387,7 +6403,6 @@ fn run_video_decode(
                                 &cancel,
                                 &engine_event_tx,
                             );
-                            frame_step_selected_pending_clear = false;
                             post_seek_frame_sent = true;
                         }
                         continue;
@@ -6408,7 +6423,6 @@ fn run_video_decode(
                         &cancel,
                         &engine_event_tx,
                     );
-                    frame_step_selected_pending_clear = false;
                     post_seek_frame_sent = true;
                 }
                 continue;
@@ -6653,7 +6667,6 @@ fn run_video_decode(
                     &cancel,
                     &engine_event_tx,
                 );
-                frame_step_selected_pending_clear = false;
                 post_seek_frame_sent = true;
             }
             if crate::perf::is_enabled() {
@@ -12915,17 +12928,26 @@ mod deinterlace_fixture_tests {
         }
     }
 
-    fn start(step: Option<(f64, i32)>) -> (DecodeHandles, Arc<AvClock>, CancelOnDrop) {
+    fn start(
+        step: Option<(f64, i32)>,
+        mode: VideoDeinterlaceMode,
+    ) -> (DecodeHandles, Arc<AvClock>, Arc<AtomicU8>, CancelOnDrop) {
         ffmpeg_the_third::init().unwrap();
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
         clock.set_playing(true);
         // Keep this noninteractive decoder test independent of wall-clock pacing.
         clock.set_audio_pts_jump(3.0);
         if let Some((base, direction)) = step {
+            clock.set_playing(false);
             clock.request_frame_step_seek(0.0, base, direction);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, _rx) = bounded(64);
+        let engine_state = Arc::new(AtomicU8::new(if step.is_some() {
+            state_code::PAUSED
+        } else {
+            state_code::PLAYING
+        }));
         let handles = spawn(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("testdata/video-deinterlace/interlaced-six.mkv"),
@@ -12933,14 +12955,10 @@ mod deinterlace_fixture_tests {
             Arc::clone(&cancel),
             48_000,
             false,
-            VideoDeinterlaceMode::On,
+            mode,
             #[cfg(windows)]
             None,
-            Arc::new(AtomicU8::new(if step.is_some() {
-                state_code::SEEKING
-            } else {
-                state_code::PLAYING
-            })),
+            Arc::clone(&engine_state),
             EngineEventSender::new(tx, Arc::new(VideoUiWake::default())),
             Arc::new(AtomicU64::new(0)),
             Arc::new(VideoDynamicState::default()),
@@ -12953,7 +12971,7 @@ mod deinterlace_fixture_tests {
         assert!(info.has_video);
         assert!(!info.has_audio);
         assert!(info.dynamic.interlace_detected.load(Ordering::Acquire));
-        (handles, clock, CancelOnDrop(cancel))
+        (handles, clock, engine_state, CancelOnDrop(cancel))
     }
 
     #[test]
@@ -13060,14 +13078,14 @@ mod deinterlace_fixture_tests {
                     / tb.denominator() as f64;
                 assert!((pts_secs - index as f64 * 0.2).abs() < 0.001);
                 if selected_forward.is_none() {
-                    if let FrameStepSelection::Selected(pts) =
+                    if let FrameStepSelection::Selected(pts, _) =
                         forward.select(&mut frame.clone(), pts_secs)
                     {
                         selected_forward = Some(pts);
                     }
                 }
                 if selected_backward.is_none() {
-                    if let FrameStepSelection::Selected(pts) =
+                    if let FrameStepSelection::Selected(pts, _) =
                         backward.select(&mut frame.clone(), pts_secs)
                     {
                         selected_backward = Some(pts);
@@ -13081,7 +13099,7 @@ mod deinterlace_fixture_tests {
 
     #[test]
     fn bwdif_real_decode_drains_codec_and_filter_last_frame() {
-        let (handles, clock, _cancel) = start(None);
+        let (handles, clock, _state, _cancel) = start(None, VideoDeinterlaceMode::On);
         for index in 0..6 {
             let frame = handles
                 .video_rx
@@ -13116,25 +13134,107 @@ mod deinterlace_fixture_tests {
         );
     }
 
+    fn receive_step_sequence(
+        handles: &DecodeHandles,
+        clock: &AvClock,
+        state: &AtomicU8,
+        expected_index: usize,
+    ) {
+        let serial = clock.current_seek_serial();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        for index in expected_index..6 {
+            let frame = handles
+                .video_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|error| panic!("missing frame {index}: {error}"));
+            assert_eq!(frame.seek_serial, serial);
+            assert!(
+                (frame.pts_secs - index as f64 * 0.2).abs() < 0.001,
+                "frame {index} PTS {}",
+                frame.pts_secs
+            );
+            if index == expected_index {
+                // First output bypasses pause park. Resume only after observing it.
+                clock.clear_seek_target_override(serial);
+                clock.set_playing(true);
+                clock.set_paused_position(3.0);
+                state.store(state_code::PLAYING, Ordering::Release);
+            }
+        }
+        while !clock.video_decoded_eos(serial) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing EOF acknowledgement"
+            );
+            match handles.video_rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(frame) => panic!("duplicate or extra frame: {}", frame.pts_secs),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(error) => panic!("video output disconnected: {error}"),
+            }
+        }
+        assert!(handles.video_rx.is_empty());
+    }
+
     #[test]
     fn bwdif_real_decode_frame_step_uses_filtered_pts_and_reaches_last_frame() {
-        for (base, direction, expected) in
-            [(0.0, 1, 0.2), (0.2, 1, 0.4), (0.6, -1, 0.4), (0.8, 1, 1.0)]
+        for (base, direction, expected_index) in [
+            (0.0, 1, 1),
+            (0.2, 1, 2),
+            (0.6, -1, 2),
+            (0.8, 1, 5),
+            (1.0, -1, 4),
+            (0.0, -1, 0),
+        ] {
+            let (handles, clock, state, _cancel) =
+                start(Some((base, direction)), VideoDeinterlaceMode::On);
+            receive_step_sequence(&handles, &clock, &state, expected_index);
+        }
+    }
+
+    #[test]
+    fn unfiltered_real_decode_frame_step_retains_crossing_and_following_frames() {
+        for (base, direction, expected_index) in
+            [(0.2, 1, 2), (0.6, -1, 2), (1.0, -1, 4), (0.0, -1, 0)]
         {
-            let (handles, clock, _cancel) = start(Some((base, direction)));
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            let selected = loop {
-                let frame = handles.video_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .unwrap_or_else(|error| panic!("bwdif step from {base} direction {direction} produced no output: {error}"));
-                if frame.seek_serial == clock.current_seek_serial() {
-                    break frame;
-                }
-            };
-            assert!(
-                (selected.pts_secs - expected).abs() < 0.001,
-                "step from {base} direction {direction}: {} != {expected}",
-                selected.pts_secs
-            );
+            let (handles, clock, state, _cancel) =
+                start(Some((base, direction)), VideoDeinterlaceMode::Off);
+            receive_step_sequence(&handles, &clock, &state, expected_index);
+        }
+    }
+
+    #[test]
+    fn frame_step_real_decode_following_frame_does_not_survive_new_seek() {
+        for mode in [VideoDeinterlaceMode::On, VideoDeinterlaceMode::Off] {
+            for next in ["precise", "step", "loop"] {
+                let (handles, clock, state, _cancel) = start(Some((0.6, -1)), mode);
+                let selected = handles
+                    .video_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                let old_serial = clock.current_seek_serial();
+                assert_eq!(selected.seek_serial, old_serial);
+                assert!((selected.pts_secs - 0.4).abs() < 0.001);
+                clock.clear_seek_target_override(old_serial);
+                // The crossing frame is either about to park or already parked.
+                // The next generation must retire it before any more output.
+                let expected_index = match next {
+                    "step" => {
+                        clock.request_frame_step_seek(0.0, 0.4, 1);
+                        3
+                    }
+                    "precise" => {
+                        clock.request_seek(0.8);
+                        4
+                    }
+                    _ => {
+                        // A-B loop return uses the same precise request with a new serial.
+                        clock.request_seek(0.0);
+                        0
+                    }
+                };
+                assert_eq!(clock.current_seek_serial(), old_serial + 1);
+                receive_step_sequence(&handles, &clock, &state, expected_index);
+            }
         }
     }
 }
@@ -13216,7 +13316,8 @@ mod decoder_candidate_tests {
         bwdif_force_all_frames, candidate_allows_sw_decode, field_order_is_interlaced,
         is_recoverable_send_packet_invalid_data, normalize_audio_input_layout, normalize_sar,
         preferred_video_decoders, recv_audio_decode_input, recv_video_decode_input_with_timeout,
-        selected_video_rate, should_bypass_pacing_for_startup_first_frame,
+        select_frame_step_output, selected_video_rate,
+        should_bypass_pacing_for_startup_first_frame,
         should_bypass_pause_park_for_post_seek_first_frame,
         should_retry_sw_after_hw_format_refusal, should_try_deinterlace,
     };
@@ -13274,7 +13375,7 @@ mod decoder_candidate_tests {
     fn select_frame_step_pts(state: &mut FrameStepDecodeState, pts_secs: f64) -> Option<f64> {
         let mut frame = Video::empty();
         match state.select(&mut frame, pts_secs) {
-            FrameStepSelection::Selected(pts) => Some(pts),
+            FrameStepSelection::Selected(pts, _) => Some(pts),
             FrameStepSelection::Skip => None,
         }
     }
@@ -13340,11 +13441,50 @@ mod decoder_candidate_tests {
         let mut crossing = Video::empty();
         let crossing_ptr = unsafe { crossing.as_ptr() };
         assert_ne!(previous_ptr, crossing_ptr);
-        assert!(matches!(
-            state.select(&mut crossing, 5.03),
-            FrameStepSelection::Selected(pts) if (pts - 4.97).abs() < 1.0e-9
-        ));
+        let FrameStepSelection::Selected(pts, Some(following)) = state.select(&mut crossing, 5.03)
+        else {
+            panic!("expected previous and crossing frame");
+        };
+        assert!((pts - 4.97).abs() < 1.0e-9);
         assert_eq!(unsafe { crossing.as_ptr() }, previous_ptr);
+        assert_eq!(unsafe { following.as_ptr() }, crossing_ptr);
+    }
+
+    #[test]
+    fn frame_step_output_handoff_retains_only_backward_crossing() {
+        for (base, direction, input, expected) in [
+            (5.0, 1, 5.03, 5.03),
+            (0.0, -1, 0.0, 0.0),
+            (5.0, -1, 5.03, 4.97),
+        ] {
+            let mut state = Some(FrameStepDecodeState::new(FrameStepDecodeSpec {
+                base_secs: base,
+                direction,
+            }));
+            let mut frame = Video::empty();
+            let mut base_for_output = f64::NAN;
+            if base == 5.0 && direction < 0 {
+                assert!(matches!(
+                    select_frame_step_output(&mut state, &mut frame, 4.97, &mut base_for_output),
+                    FrameStepSelection::Skip
+                ));
+            }
+            let crossing = unsafe { frame.as_ptr() };
+            let FrameStepSelection::Selected(pts, following) =
+                select_frame_step_output(&mut state, &mut frame, input, &mut base_for_output)
+            else {
+                panic!("expected selection");
+            };
+            assert_eq!(pts, expected);
+            assert_eq!(base_for_output, base);
+            assert!(state.is_none());
+            if base == 5.0 && direction < 0 {
+                assert_eq!(unsafe { following.unwrap().as_ptr() }, crossing);
+            } else {
+                assert!(following.is_none());
+                assert_eq!(unsafe { frame.as_ptr() }, crossing);
+            }
+        }
     }
 
     #[test]
@@ -14028,10 +14168,10 @@ mod frame_step_unresolved_tests {
                 step.select(&mut frame, 8.0),
                 FrameStepSelection::Skip
             ));
-            assert!(matches!(
-                step.select(&mut frame, 10.0),
-                FrameStepSelection::Selected(8.0)
-            ));
+            let FrameStepSelection::Selected(8.0, Some(following)) = step.select(&mut frame, 10.0)
+            else {
+                panic!("expected crossing frame");
+            };
             let base = step.base_secs;
             drop(step);
             let (tx, rx) = bounded(1);
@@ -14062,10 +14202,9 @@ mod frame_step_unresolved_tests {
             assert!(
                 matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), EngineEvent::Decoder(DecoderEvent::FrameStepUnresolved { epoch, base: 10.0 }) if epoch == serial)
             );
-            assert_eq!(
-                done_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                Some(serial)
-            );
+            let discard = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(discard, Some(serial));
+            assert!(discard_aborted_frame_step_output(following, discard, serial).is_none());
             worker.join().unwrap();
             assert!(!clock.is_seeking());
             assert_eq!(clock.now_secs(), 7.0);
@@ -14118,13 +14257,14 @@ mod frame_step_unresolved_tests {
             // The same handoff is used before GPU output and after filtering.
             // 10.2 keeps base (10.0), the selected PTS (8.0) and the input PTS apart.
             let selection = select_frame_step_output(&mut state, &mut frame, 10.2, &mut base);
-            assert!(matches!(selection, FrameStepSelection::Selected(8.0)));
+            let FrameStepSelection::Selected(8.0, Some(following)) = selection else {
+                panic!("expected crossing frame");
+            };
             assert!(state.is_none());
-            let selected = matches!(selection, FrameStepSelection::Selected(_));
+            let selected = true;
             let (tx, rx) = bounded(1);
             let events = EngineEventSender::new(tx, Arc::new(VideoUiWake::default()));
             let mut discard = None;
-            let mut pending_clear = true;
             let mut post_seek_sent = false;
             // Inject operation results through the production operation wrappers;
             // no D3D11 resource exhaustion or FFmpeg allocation failure is needed.
@@ -14138,7 +14278,6 @@ mod frame_step_unresolved_tests {
                         &clock,
                         serial,
                         &mut discard,
-                        &mut pending_clear,
                         &mut post_seek_sent,
                         &AtomicBool::new(false),
                         &events
@@ -14154,7 +14293,6 @@ mod frame_step_unresolved_tests {
                         &clock,
                         serial,
                         &mut discard,
-                        &mut pending_clear,
                         &mut post_seek_sent,
                         &AtomicBool::new(false),
                         &events
@@ -14168,7 +14306,7 @@ mod frame_step_unresolved_tests {
             assert!(!clock.is_seeking());
             assert_eq!(clock.now_secs(), 7.0);
             assert_eq!(discard, Some(serial));
-            assert!(!pending_clear);
+            assert!(discard_aborted_frame_step_output(following, discard, serial).is_none());
             assert!(post_seek_sent);
             assert!(clock.seek_was_interrupted(serial));
         }
