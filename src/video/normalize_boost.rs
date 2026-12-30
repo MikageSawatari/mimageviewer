@@ -214,7 +214,6 @@ pub(crate) struct BoostBlock {
     pub stream: usize,
     pub pts: f64,
     pub source_rate: f64,
-    pub stretch_latency: f64,
     pub source: BoostSource,
     pub level: u32,
 }
@@ -420,7 +419,6 @@ pub(crate) mod tests {
             stream: 0,
             pts: 0.0,
             source_rate: 1.0,
-            stretch_latency: 0.0,
             source,
             level,
         }

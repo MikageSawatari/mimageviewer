@@ -1,41 +1,208 @@
 //! Pitch-preserving time stretching for video playback speed.
 //!
 //! This wrapper keeps the `signalsmith-stretch` API out of the pump loop and
-//! centralizes the 1.0x bypass/reset policy.
+//! owns the original audio needed at the 1.0x boundary.
 
-use crate::video::clock::clamp_playback_speed;
+use std::collections::VecDeque;
+
+use crate::video::clock::{MAX_PLAYBACK_SPEED, clamp_playback_speed};
 
 const CHANNELS: usize = 2;
 const BYPASS_EPSILON: f64 = 1.0e-6;
+const WARM_HISTORY_SECS: f64 = 0.150;
+const WARM_OUTPUT_SECS: f64 = 0.120;
+const SEAM_FADE_SECS: f64 = 0.005;
+const UNITY_CATCH_UP_FRAMES: usize = 2048;
 
 #[derive(Debug)]
 pub(crate) struct StretchedAudio {
     pub samples: Vec<f32>,
     pub source_secs_per_output_sec: f64,
-    pub stretcher_latency_output_secs: f64,
+    /// Source time of the first output, relative to the current input block.
+    pub source_offset_secs: f64,
+}
+
+#[derive(Clone, Copy)]
+enum StretchMode {
+    Unity {
+        unheard_frames: usize,
+    },
+    Stretching {
+        speed: f64,
+        discard_remaining: usize,
+        unheard_frames: f64,
+    },
 }
 
 pub(crate) struct TimeStretcher {
     inner: signalsmith_stretch::Stretch,
     sample_rate: u32,
     output_frame_remainder: f64,
-    was_bypassing: bool,
+    mode: StretchMode,
+    history: VecDeque<[f32; CHANNELS]>,
+    history_frames: usize,
+    fade_from: Vec<[f32; CHANNELS]>,
+    faded_frames: usize,
 }
 
 impl TimeStretcher {
     pub fn new(sample_rate: u32) -> Self {
+        let inner = signalsmith_stretch::Stretch::preset_default(CHANNELS as u32, sample_rate);
+        // The warm-up needs block + interval, 120 ms of output at maximum speed,
+        // and the largest unheard source interval, with room for frame rounding.
+        let history_frames = ((WARM_HISTORY_SECS + WARM_OUTPUT_SECS * MAX_PLAYBACK_SPEED)
+            * sample_rate as f64
+            + inner.input_latency() as f64
+            + inner.output_latency() as f64 * MAX_PLAYBACK_SPEED)
+            .ceil() as usize
+            + MAX_PLAYBACK_SPEED.ceil() as usize
+            + 1;
         Self {
-            inner: signalsmith_stretch::Stretch::preset_default(CHANNELS as u32, sample_rate),
+            inner,
             sample_rate,
             output_frame_remainder: 0.0,
-            was_bypassing: true,
+            mode: StretchMode::Unity { unheard_frames: 0 },
+            history: VecDeque::with_capacity(history_frames),
+            history_frames,
+            fade_from: Vec::new(),
+            faded_frames: 0,
         }
     }
 
     pub fn reset(&mut self) {
         self.inner.reset();
         self.output_frame_remainder = 0.0;
-        self.was_bypassing = true;
+        self.mode = StretchMode::Unity { unheard_frames: 0 };
+        self.history.clear();
+        self.fade_from.clear();
+        self.faded_frames = 0;
+    }
+
+    pub(crate) fn input_delay_output_secs(&self, speed: f64) -> f64 {
+        if (speed - 1.0).abs() <= BYPASS_EPSILON {
+            0.0
+        } else {
+            self.inner.input_latency() as f64 / self.sample_rate as f64 / speed
+        }
+    }
+
+    fn fade_frames(&self) -> usize {
+        ((SEAM_FADE_SECS * self.sample_rate as f64).round() as usize).max(1)
+    }
+
+    fn remember(&mut self, input: &[f32]) {
+        for frame in input.chunks_exact(CHANNELS) {
+            if self.history.len() == self.history_frames {
+                self.history.pop_front();
+            }
+            self.history.push_back([frame[0], frame[1]]);
+        }
+    }
+
+    fn unheard_samples(&self, frames: usize) -> Vec<f32> {
+        debug_assert!(frames <= self.history.len());
+        self.history
+            .iter()
+            .skip(self.history.len().saturating_sub(frames))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    fn stretch_frames(&mut self, input: &[f32], speed: f64) -> Vec<f32> {
+        let exact_frames = (input.len() / CHANNELS) as f64 / speed + self.output_frame_remainder;
+        // Avoid losing an integral frame to accumulated floating-point error.
+        let output_frames = (exact_frames + 1.0e-9).floor() as usize;
+        self.output_frame_remainder = (exact_frames - output_frames as f64).max(0.0);
+        let mut output = vec![0.0; output_frames * CHANNELS];
+        self.inner.process(input, &mut output);
+        output
+    }
+
+    fn warm_up(&mut self, unheard_frames: usize, speed: f64) {
+        let audible_history_frames = self.history.len().saturating_sub(unheard_frames);
+        let warm_frames = ((WARM_OUTPUT_SECS * self.sample_rate as f64 * speed).round() as usize)
+            .min(audible_history_frames);
+        let seek_frames = audible_history_frames - warm_frames;
+        let seek_input: Vec<f32> = self
+            .history
+            .iter()
+            .take(seek_frames)
+            .flatten()
+            .copied()
+            .collect();
+        let warm_input: Vec<f32> = self
+            .history
+            .iter()
+            .skip(seek_frames)
+            .take(warm_frames)
+            .flatten()
+            .copied()
+            .collect();
+        self.inner.reset();
+        self.output_frame_remainder = 0.0;
+        self.inner.seek(seek_input, speed);
+        if !warm_input.is_empty() {
+            let _ = self.stretch_frames(&warm_input, speed);
+        }
+        // The warm-up was already heard and must not affect audible frame accounting.
+        self.output_frame_remainder = 0.0;
+        self.fade_from.clear();
+        self.faded_frames = 0;
+    }
+
+    fn process_unity(&mut self, input: &[f32]) -> StretchedAudio {
+        let (unheard_frames, mix_stretched_tail) = match self.mode {
+            StretchMode::Unity { unheard_frames } => (unheard_frames, false),
+            StretchMode::Stretching { unheard_frames, .. } => (
+                // Start at the first whole source frame after the stretched
+                // output. Rounding up the lag could repeat a fractional frame.
+                (unheard_frames + 1.0e-9).floor() as usize,
+                self.faded_frames > 0,
+            ),
+        };
+        let input_frames = input.len() / CHANNELS;
+        let catch_up = unheard_frames.min(UNITY_CATCH_UP_FRAMES);
+        let mut output = if unheard_frames == 0 {
+            input.to_vec()
+        } else {
+            let mut output = self.unheard_samples(unheard_frames);
+            output.extend_from_slice(input);
+            output.truncate((input_frames + catch_up) * CHANNELS);
+            output
+        };
+        if mix_stretched_tail {
+            let frames = self
+                .fade_frames()
+                .min(unheard_frames)
+                .min(output.len() / CHANNELS);
+            if frames > 0 {
+                let mut tail = vec![0.0; frames * CHANNELS];
+                self.inner.flush(&mut tail);
+                for (index, (dst, src)) in output
+                    .chunks_exact_mut(CHANNELS)
+                    .zip(tail.chunks_exact(CHANNELS))
+                    .enumerate()
+                {
+                    let weight = (index as f32 + 0.5) / frames as f32;
+                    for channel in 0..CHANNELS {
+                        dst[channel] = src[channel] * (1.0 - weight) + dst[channel] * weight;
+                    }
+                }
+            }
+        }
+        self.mode = StretchMode::Unity {
+            unheard_frames: unheard_frames - catch_up,
+        };
+        StretchedAudio {
+            samples: output,
+            source_secs_per_output_sec: 1.0,
+            source_offset_secs: if unheard_frames == 0 {
+                0.0
+            } else {
+                -(unheard_frames as f64) / self.sample_rate as f64
+            },
+        }
     }
 
     pub fn process(
@@ -49,27 +216,14 @@ impl TimeStretcher {
             return StretchedAudio {
                 samples: Vec::new(),
                 source_secs_per_output_sec: speed,
-                stretcher_latency_output_secs: 0.0,
+                source_offset_secs: 0.0,
             };
         }
 
         if (speed - 1.0).abs() <= BYPASS_EPSILON {
-            if !self.was_bypassing {
-                self.inner.reset();
-                self.output_frame_remainder = 0.0;
-            }
-            self.was_bypassing = true;
-            return StretchedAudio {
-                samples: input.to_vec(),
-                source_secs_per_output_sec: 1.0,
-                stretcher_latency_output_secs: 0.0,
-            };
-        }
-
-        if self.was_bypassing {
-            self.inner.reset();
-            self.output_frame_remainder = 0.0;
-            self.was_bypassing = false;
+            let output = self.process_unity(input);
+            self.remember(input);
+            return output;
         }
 
         let input_frames = input.len() / CHANNELS;
@@ -77,20 +231,81 @@ impl TimeStretcher {
             return StretchedAudio {
                 samples: Vec::new(),
                 source_secs_per_output_sec: speed,
-                stretcher_latency_output_secs: 0.0,
+                source_offset_secs: 0.0,
             };
         }
 
-        let exact_output_frames = input_frames as f64 / speed + self.output_frame_remainder;
-        let mut output_frames = exact_output_frames.floor() as usize;
-        self.output_frame_remainder = exact_output_frames - output_frames as f64;
-        if output_frames == 0 {
-            output_frames = 1;
-        }
-
-        let mut output = vec![0.0_f32; output_frames * CHANNELS];
         let process_t0 = std::time::Instant::now();
-        self.inner.process(input, output.as_mut_slice());
+        let full_delay =
+            self.inner.input_latency() as f64 + self.inner.output_latency() as f64 * speed;
+        let (restart, unheard_frames, mut discard_remaining) = match self.mode {
+            StretchMode::Unity { unheard_frames } => (true, unheard_frames as f64, 0),
+            StretchMode::Stretching {
+                speed: previous_speed,
+                discard_remaining,
+                unheard_frames,
+            } => (
+                self.faded_frames == 0 && previous_speed != speed,
+                unheard_frames,
+                discard_remaining,
+            ),
+        };
+        let pending;
+        let feed = if restart {
+            let unheard = unheard_frames.round() as usize;
+            self.warm_up(unheard, speed);
+            // A fractional output frame must not put the first audible sample
+            // before the source interval that has already been heard.
+            discard_remaining = (full_delay / speed - 1.0e-9).ceil() as usize;
+            let mut samples = self.unheard_samples(unheard);
+            samples.extend_from_slice(input);
+            pending = samples;
+            pending.as_slice()
+        } else {
+            input
+        };
+        // Retain the sub-frame source offset when output length is rounded, including
+        // calls that produce no output yet. This avoids per-block PTS sawtooth.
+        let mut source_offset_frames = -full_delay - self.output_frame_remainder * speed;
+        if restart {
+            source_offset_frames -= unheard_frames.round();
+        }
+        let fade_frames = self.fade_frames();
+        if self.fade_from.len() < fade_frames {
+            self.fade_from.extend(
+                feed.chunks_exact(CHANNELS)
+                    .take(fade_frames - self.fade_from.len())
+                    .map(|f| [f[0], f[1]]),
+            );
+        }
+        let mut output = self.stretch_frames(feed, speed);
+        let discarded = discard_remaining.min(output.len() / CHANNELS);
+        output.drain(..discarded * CHANNELS);
+        discard_remaining -= discarded;
+        source_offset_frames += discarded as f64 * speed;
+        for frame in output.chunks_exact_mut(CHANNELS) {
+            if self.faded_frames >= self.fade_from.len() {
+                break;
+            }
+            let weight = (self.faded_frames as f32 + 0.5) / fade_frames as f32;
+            for channel in 0..CHANNELS {
+                frame[channel] = self.fade_from[self.faded_frames][channel] * (1.0 - weight)
+                    + frame[channel] * weight;
+            }
+            self.faded_frames += 1;
+        }
+        let output_frames = output.len() / CHANNELS;
+        let unheard_frames = if self.faded_frames == 0 {
+            unheard_frames + input_frames as f64
+        } else {
+            input_frames as f64 - source_offset_frames - output_frames as f64 * speed
+        };
+        self.mode = StretchMode::Stretching {
+            speed,
+            discard_remaining,
+            unheard_frames,
+        };
+        self.remember(input);
         let stretch_ms = process_t0.elapsed().as_secs_f64() * 1000.0;
         let output_latency_samples = self.inner.output_latency();
 
@@ -120,12 +335,10 @@ impl TimeStretcher {
         // rate from rounded output length can turn tiny tail/seek chunks into
         // short 4x+ PTS bursts (e.g. 4 input frames at 3x -> 1 output frame).
         let source_secs_per_output_sec = speed;
-        let latency_output_secs = output_latency_samples as f64 / self.sample_rate as f64;
-
         StretchedAudio {
             samples: output,
             source_secs_per_output_sec,
-            stretcher_latency_output_secs: latency_output_secs,
+            source_offset_secs: source_offset_frames / self.sample_rate as f64,
         }
     }
 }
@@ -146,10 +359,12 @@ mod tests {
     #[test]
     fn double_speed_shortens_output() {
         let mut stretcher = TimeStretcher::new(48_000);
-        let input = vec![0.0_f32; 960 * CHANNELS];
-        let out = stretcher.process(&input, 0.020, 2.0);
-        assert_eq!(out.samples.len(), 480 * CHANNELS);
+        let input = vec![0.0_f32; 12_000 * CHANNELS];
+        let out = stretcher.process(&input, 0.250, 2.0);
+        assert_eq!(out.samples.len(), (6000 - 4320) * CHANNELS);
         assert!((out.source_secs_per_output_sec - 2.0).abs() < 0.01);
+        let out = stretcher.process(&input, 0.250, 2.0);
+        assert_eq!(out.samples.len(), 6000 * CHANNELS);
     }
 
     #[test]
@@ -157,7 +372,7 @@ mod tests {
         let mut stretcher = TimeStretcher::new(48_000);
         let input = vec![0.0_f32; 4 * CHANNELS];
         let out = stretcher.process(&input, 4.0 / 48_000.0, 3.0);
-        assert_eq!(out.samples.len(), CHANNELS);
+        assert!(out.samples.is_empty());
         assert!((out.source_secs_per_output_sec - 3.0).abs() < 1.0e-9);
     }
 
@@ -166,7 +381,276 @@ mod tests {
         let mut stretcher = TimeStretcher::new(48_000);
         let input = vec![0.0_f32; CHANNELS];
         let out = stretcher.process(&input, 1.0 / 48_000.0, 3.0);
-        assert_eq!(out.samples.len(), CHANNELS);
+        assert!(out.samples.is_empty());
         assert!((out.source_secs_per_output_sec - 3.0).abs() < 1.0e-9);
+    }
+
+    fn noise(index: usize) -> f32 {
+        let mut z = (index as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0x5DEECE66D;
+        z ^= z >> 30;
+        z = z.wrapping_mul(0xBF58476D1CE4E5B9);
+        z ^= z >> 27;
+        z = z.wrapping_mul(0x94D049BB133111EB);
+        z ^= z >> 31;
+        ((z >> 40) as f32 / 8_388_608.0 - 1.0) * 0.3
+    }
+
+    fn noise_block(start: usize, frames: usize) -> Vec<f32> {
+        (start..start + frames)
+            .flat_map(|i| [noise(i), noise(i)])
+            .collect()
+    }
+
+    // Check the actual reported source positions, including across empty outputs.
+    fn check_positions(
+        previous: &mut Option<(f64, f64)>,
+        output: &StretchedAudio,
+        input_start: usize,
+        rate: u32,
+    ) {
+        let speed = output.source_secs_per_output_sec;
+        let start = input_start as f64 + output.source_offset_secs * rate as f64;
+        for i in 0..output.samples.len() / CHANNELS {
+            let pos = start + i as f64 * speed;
+            if let Some((last, previous_speed)) = *previous {
+                let step = pos - last;
+                assert!(
+                    step >= -1e-6 && step <= speed.max(previous_speed) + 1.0 + 1e-6,
+                    "source gap {step} at {pos}, rate {speed}, previous rate {previous_speed}"
+                );
+            }
+            *previous = Some((pos, speed));
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_unity_is_bit_exact_and_catches_up_with_bounded_output() {
+        for rate in [48_000, 44_100] {
+            for speed in [0.25, 0.5, 0.75, 1.05, 1.25, 2.0, 3.0, 4.0] {
+                let mut stretcher = TimeStretcher::new(rate);
+                let block = 1024;
+                let mut pos = 0;
+                let mut total = 0;
+                let mut previous = None;
+                for _ in 0..64 {
+                    let input = noise_block(pos, block);
+                    let out = stretcher.process(&input, block as f64 / rate as f64, 1.0);
+                    assert_eq!(out.source_offset_secs, 0.0);
+                    assert_eq!(
+                        out.samples.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        input.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                    );
+                    check_positions(&mut previous, &out, pos, rate);
+                    pos += block;
+                    total += block;
+                }
+                let stretch_frames = 96 * block;
+                let delay = stretcher.inner.input_latency() as f64
+                    + stretcher.inner.output_latency() as f64 * speed;
+                let discard = (delay / speed - 1.0e-9).ceil() as usize;
+                let expected_stretched = (stretch_frames as f64 / speed).floor() as usize - discard;
+                let before = total;
+                for _ in 0..96 {
+                    let out = stretcher.process(
+                        &noise_block(pos, block),
+                        block as f64 / rate as f64,
+                        speed,
+                    );
+                    check_positions(&mut previous, &out, pos, rate);
+                    pos += block;
+                    total += out.samples.len() / CHANNELS;
+                }
+                assert_eq!(total - before, expected_stretched);
+                let expected_pending =
+                    (delay + (stretch_frames as f64 / speed).fract() * speed + 1.0e-9).floor()
+                        as usize;
+                let before = total;
+                let mut remaining = expected_pending;
+                for i in 0..16 {
+                    let input = noise_block(pos, block);
+                    let out = stretcher.process(&input, block as f64 / rate as f64, 1.0);
+                    assert_eq!(
+                        out.samples.len() / CHANNELS,
+                        block + remaining.min(UNITY_CATCH_UP_FRAMES)
+                    );
+                    assert_eq!(out.source_offset_secs, -(remaining as f64) / rate as f64);
+                    let first = pos - remaining;
+                    for (j, frame) in out.samples.chunks_exact(CHANNELS).enumerate() {
+                        if i > 0 || j >= stretcher.fade_frames() {
+                            assert_eq!(frame[0].to_bits(), noise(first + j).to_bits());
+                            assert_eq!(frame[1].to_bits(), noise(first + j).to_bits());
+                        }
+                    }
+                    check_positions(&mut previous, &out, pos, rate);
+                    remaining = remaining.saturating_sub(UNITY_CATCH_UP_FRAMES);
+                    pos += block;
+                    total += out.samples.len() / CHANNELS;
+                }
+                assert_eq!(remaining, 0);
+                assert_eq!(total - before, 16 * block + expected_pending);
+                assert!((previous.unwrap().0 + 1.0 - pos as f64).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_noise_has_no_silent_seams() {
+        let rate = 48_000;
+        let block = 1024;
+        for speed in [0.5, 0.75, 1.05, 1.25, 2.0, 3.0] {
+            let mut stretcher = TimeStretcher::new(rate);
+            let mut output = Vec::new();
+            for i in 0..240 {
+                let s = if (60..160).contains(&i) { speed } else { 1.0 };
+                let out = stretcher.process(
+                    &noise_block(i * block, block),
+                    block as f64 / rate as f64,
+                    s,
+                );
+                output.extend(out.samples.chunks_exact(CHANNELS).map(|f| f[0]));
+            }
+            let mut rms: Vec<_> = output
+                .chunks_exact(480)
+                .map(|frames| (frames.iter().map(|v| v * v).sum::<f32>() / 480.0).sqrt())
+                .collect();
+            rms.sort_by(f32::total_cmp);
+            assert!(
+                rms[0] >= 0.5 * rms[rms.len() / 2],
+                "speed {speed}: minimum RMS {}",
+                rms[0]
+            );
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_burst_positions_include_input_latency() {
+        let rate = 48_000;
+        let block = 1024;
+        for speed in [0.5, 0.75, 1.25, 1.5, 2.0] {
+            let mut stretcher = TimeStretcher::new(rate);
+            let mut energy = vec![(0.0, 0.0); 110];
+            for i in 0..500 {
+                let pos = i * block;
+                let input: Vec<f32> = (pos..pos + block)
+                    .flat_map(|index| {
+                        let p = index % 4800;
+                        let v = if p < 480 {
+                            let w = (std::f64::consts::PI * p as f64 / 480.0).sin().powi(2);
+                            (w * (p as f64 * 2000.0 * std::f64::consts::TAU / rate as f64).sin()
+                                * 0.8) as f32
+                        } else {
+                            0.0
+                        };
+                        [v, v]
+                    })
+                    .collect();
+                let out = stretcher.process(
+                    &input,
+                    block as f64 / rate as f64,
+                    if i < 40 { 1.0 } else { speed },
+                );
+                for (j, frame) in out.samples.chunks_exact(CHANNELS).enumerate() {
+                    let p = pos as f64
+                        + out.source_offset_secs * rate as f64
+                        + j as f64 * out.source_secs_per_output_sec
+                        - 240.0;
+                    let burst = (p / 4800.0).round() as isize;
+                    if (0..energy.len() as isize).contains(&burst) {
+                        let weight = f64::from(frame[0]).powi(2);
+                        energy[burst as usize].0 += weight * (p - burst as f64 * 4800.0);
+                        energy[burst as usize].1 += weight;
+                    }
+                }
+            }
+            let centres: Vec<_> = energy[14..90]
+                .iter()
+                .filter(|x| x.1 > 0.0)
+                .map(|(sum, weight)| sum / weight / 48.0)
+                .collect();
+            assert_eq!(centres.len(), 76);
+            let mean_ms = centres.iter().sum::<f64>() / centres.len() as f64;
+            assert!(
+                mean_ms.abs() <= 3.0,
+                "speed {speed}: mean position error {mean_ms} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_tiny_chunks_restart_during_discard_and_catch_up() {
+        let rate = 48_000;
+        for block in [1, 4, 64] {
+            let mut stretcher = TimeStretcher::new(rate);
+            let mut previous = None;
+            let mut pos = 0;
+            let mut previous_speed = 1.0;
+            let mut emit = |stretcher: &mut TimeStretcher, frames: usize, speed: f64| {
+                let out = stretcher.process(
+                    &noise_block(pos, frames),
+                    frames as f64 / rate as f64,
+                    speed,
+                );
+                check_positions(&mut previous, &out, pos, rate);
+                if speed == 1.0 {
+                    assert!(out.samples.len() / CHANNELS <= frames + UNITY_CATCH_UP_FRAMES);
+                    let first =
+                        (pos as f64 + out.source_offset_secs * rate as f64).round() as usize;
+                    let skip = if previous_speed == 1.0 {
+                        0
+                    } else {
+                        stretcher.fade_frames()
+                    };
+                    for (i, frame) in out.samples.chunks_exact(CHANNELS).enumerate().skip(skip) {
+                        assert_eq!(frame[0].to_bits(), noise(first + i).to_bits());
+                        assert_eq!(frame[1].to_bits(), noise(first + i).to_bits());
+                    }
+                }
+                previous_speed = speed;
+                pos += frames;
+                out
+            };
+            emit(&mut stretcher, 32_768, 1.0);
+            for _ in 0..2 {
+                assert!(emit(&mut stretcher, block, 3.0).samples.is_empty());
+            }
+            for _ in 0..2 {
+                assert!(emit(&mut stretcher, block, 0.5).samples.is_empty());
+            }
+            let out = emit(&mut stretcher, block, 1.0);
+            assert_eq!(out.samples.len() / CHANNELS, block * 5);
+            assert_eq!(out.samples, noise_block(32_768, block * 5));
+            // Long enough to start stretching, then resume stretching during unity catch-up.
+            for _ in 0..(13_312 / block) {
+                emit(&mut stretcher, block, 3.0);
+            }
+            for _ in 0..2 {
+                emit(&mut stretcher, block, 1.0);
+            }
+            for _ in 0..2 {
+                emit(&mut stretcher, block, 0.5);
+            }
+            for _ in 0..16 {
+                emit(&mut stretcher, block, 1.0);
+            }
+            let final_output = emit(&mut stretcher, block, 1.0);
+            assert_eq!(final_output.source_offset_secs, 0.0);
+            assert_eq!(final_output.samples, noise_block(pos - block, block));
+            assert!((previous.unwrap().0 + 1.0 - pos as f64).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_reset_clears_previous_track_history() {
+        let mut stretcher = TimeStretcher::new(44_100);
+        let nonzero = vec![0.5; 32_768 * CHANNELS];
+        stretcher.process(&nonzero, 32_768.0 / 44_100.0, 1.0);
+        stretcher.process(&nonzero, 32_768.0 / 44_100.0, 2.0);
+        stretcher.reset();
+        let zero = vec![0.0; 32_768 * CHANNELS];
+        let out = stretcher.process(&zero, 32_768.0 / 44_100.0, 0.75);
+        assert!(!out.samples.is_empty());
+        assert!(out.samples.iter().all(|v| *v == 0.0));
+        let out = stretcher.process(&zero, 32_768.0 / 44_100.0, 1.0);
+        assert!(out.samples.iter().all(|v| *v == 0.0));
     }
 }

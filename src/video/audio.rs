@@ -792,7 +792,8 @@ pub(crate) struct ProcessedChunk {
     pub(crate) source_secs_per_output_sec: f64,
     /// この chunk がどの seek 世代で生成されたか (= stale 判定用)。
     pub(crate) seek_serial: u64,
-    /// VST / safety limiter / stretcher を含む処理時点の合計 latency (source 秒)。
+    /// VST / boost / limiter を含む処理時点の合計 latency (source 秒)。
+    /// 伸縮の入口・出口のずれは入力 PTS に反映済みであり、この値には含めない。
     /// 後続 chunk と差があれば video clock jump で吸収
     /// (旧 `pdc_latency_secs_applied` 比較ロジックを chunk 単位に分離)。
     /// mIV Remote は latency 変化時に sample/PTS を補正してもこの処理時点の値を保ち、
@@ -1564,7 +1565,7 @@ fn normalize_db_to_linear(db: f32) -> f32 {
 }
 
 /// output/wall 秒で測った DSP latency を source timeline 秒へ写し、先頭 sample の
-/// audible PTS を返す。time stretch、VST PDC、safety limiter の latency はすべて
+/// audible PTS を返す。VST PDC、boost、safety limiter の latency はすべて
 /// output 側で加算されるため、変速率を掛けてから source PTS から引く。
 /// 負の PTS も pre-target trim まで保持し、0 秒開始時の delay-line silence を除く。
 fn audible_pts_after_latency(
@@ -2474,8 +2475,7 @@ fn run_pump(
                 dsp_tail = AudioDspTail::Empty;
                 #[cfg(windows)]
                 effetune_input_limiter.reset();
-                // AV seek ではここで reset。1.0x bypass 境界の reset は
-                // TimeStretcher::process 内で自動的に行う。
+                // AV seek では履歴も reset。1.0x との境界は TimeStretcher 内でつなぐ。
                 time_stretcher.reset();
                 // PDC trim 用 seek_target は実際に emit された最初の audio frame PTS。
                 // audio decode 側は target まで trim 済みなので通常は target 近傍。
@@ -2818,9 +2818,8 @@ fn run_pump(
                 let block = BoostBlock {
                     serial: raw.seek_serial,
                     stream: raw.stream_index,
-                    pts: raw.pts_secs,
+                    pts: raw.pts_secs + stretched.source_offset_secs,
                     source_rate: stretched.source_secs_per_output_sec,
-                    stretch_latency: stretched.stretcher_latency_output_secs,
                     source: normalize.boost,
                     level: clock.normalize_boost_level.get(),
                 };
@@ -2833,7 +2832,7 @@ fn run_pump(
                         StretchedAudio {
                             samples: vec![0.0; normalize_boost.latency_frames() * 2],
                             source_secs_per_output_sec: block.source_rate,
-                            stretcher_latency_output_secs: block.stretch_latency,
+                            source_offset_secs: 0.0,
                         },
                         block,
                         false,
@@ -3007,9 +3006,7 @@ fn run_pump(
                     1,
                     &output_samples,
                     block.pts
-                        - (current_pdc_latency_secs
-                            + stretched.stretcher_latency_output_secs
-                            + normalize_boost.latency_secs())
+                        - (current_pdc_latency_secs + normalize_boost.latency_secs())
                             * stretched.source_secs_per_output_sec,
                     stretched.source_secs_per_output_sec,
                     sample_rate,
@@ -3141,9 +3138,7 @@ fn run_pump(
                     2,
                     &output_samples,
                     block.pts
-                        - (current_pdc_latency_secs
-                            + stretched.stretcher_latency_output_secs
-                            + normalize_boost.latency_secs())
+                        - (current_pdc_latency_secs + normalize_boost.latency_secs())
                             * stretched.source_secs_per_output_sec,
                     stretched.source_secs_per_output_sec,
                     sample_rate,
@@ -3170,7 +3165,6 @@ fn run_pump(
                 } else {
                     block.source_rate
                 };
-                current_pdc_latency_secs += stretched.stretcher_latency_output_secs;
                 let (audible_pts_secs, current_latency_source_secs) = audible_pts_after_latency(
                     block.pts,
                     current_pdc_latency_secs,
@@ -3505,8 +3499,12 @@ fn run_pump(
         // 関わらず readiness を通知する (review-v2.3.0 P2-6)。post-seek で末尾間際に
         // 到達した場合も同様 (残り実データが閾値未満でも開始してよい)。
         if !pending_at_head
-            && (audio_ready_with_boost(processed_secs, sample_rate, normalize_boost.latency_secs())
-                || clock.is_demux_exhausted())
+            && (audio_ready_with_boost(
+                processed_secs,
+                sample_rate,
+                normalize_boost.latency_secs(),
+                time_stretcher.input_delay_output_secs(clock.playback_speed()),
+            ) || clock.is_demux_exhausted())
         {
             // T15 (Codex R-VENG-001): BufferReady を **engine が待っている state でのみ** 送る。
             // 旧コードは Playing 中も pump loop ごと (audio frame rate ≈ 100-200Hz) に
@@ -4056,9 +4054,18 @@ fn processed_chunk_matches_live_seek(
 }
 
 // Fractional stretch carry (<1 frame) plus trim rounding (<=1 frame).
-fn audio_ready_with_boost(processed: f64, rate: u32, boost_delay: f64) -> bool {
+fn audio_ready_with_boost(
+    processed: f64,
+    rate: u32,
+    boost_delay: f64,
+    stretch_input_delay: f64,
+) -> bool {
     let rate = rate as f64;
-    (processed * rate).round() + 2.0 >= READY_THRESHOLD_SECS * rate - (boost_delay * rate).round()
+    let frames = (processed * rate).round();
+    let threshold = READY_THRESHOLD_SECS * rate
+        - (boost_delay * rate).round()
+        - (stretch_input_delay * rate).round();
+    frames >= 1.0 && frames + 2.0 >= threshold.max(1.0)
 }
 
 /// pre-target trim (Codex P1-1: 遅延の大きい plugin で早すぎる BufferReady を防ぐ)。
@@ -8651,6 +8658,9 @@ mod tests {
             {
                 break;
             }
+            if expected_frames == 0 && processed == 0 && pending == 0 && audio_tx.is_empty() {
+                break;
+            }
             assert!(
                 Instant::now() < deadline,
                 "state={state} processed={processed} raw_pending={pending}, expected total {expected_frames}"
@@ -8663,8 +8673,11 @@ mod tests {
                     event_rx.recv_timeout(Duration::from_millis(200)),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout)
                 ),
-                "90 ms head audio must not publish BufferReady without EOF"
+                "short head audio must not publish BufferReady without EOF"
             );
+            if expected_frames == 0 {
+                assert!(pump.buffer.lock().unwrap().processed.is_empty());
+            }
         }
         assert!(!clock.is_demux_exhausted());
         assert!(!clock.audio_decoded_eos(serial));
@@ -9043,14 +9056,14 @@ mod tests {
     #[test]
     fn short_head_audio_1377_double_speed_fractional_stretch_and_trim() {
         let rate = 48_000;
-        let stretched =
-            TimeStretcher::new(rate).process(&vec![0.1; 2048], 1024.0 / rate as f64, 2.0);
-        let d = (stretched.stretcher_latency_output_secs * rate as f64).round() as usize
-            + SafetyLimiter::new(rate, 2).lookahead_frames;
+        let stretch = signalsmith_stretch::Stretch::preset_default(2, rate);
+        let d = stretch.output_latency() + SafetyLimiter::new(rate, 2).lookahead_frames;
         let chunks = [2 * d - 199, 677, 9120];
-        let expected =
-            chunks.iter().sum::<usize>() / 2 - d - NormalizeBoost::new(rate).latency_frames();
-        assert_eq!(expected, 4319);
+        let expected = chunks.iter().sum::<usize>() / 2
+            - d
+            - NormalizeBoost::new(rate).latency_frames()
+            - (stretch.input_latency() as f64 / 2.0).round() as usize;
+        assert_eq!(expected, 2879);
         short_head_audio_1377_check_ready(
             state_code::LOADING,
             rate,
@@ -9060,6 +9073,143 @@ mod tests {
             expected,
             true,
         );
+    }
+
+    #[test]
+    fn speed_seam_1438_head_ready_at_old_minimum_or_first_audible_frame() {
+        let rate = 48_000;
+        let stretch = signalsmith_stretch::Stretch::preset_default(2, rate);
+        let final_delay = SafetyLimiter::new(rate, 2).lookahead_frames;
+        let boost_delay = NormalizeBoost::new(rate).latency_frames();
+        let old_minimum = rate as usize / 10 + stretch.output_latency() + final_delay - 2;
+        for speed in [0.25_f64, 0.5, 0.75, 1.25, 2.0] {
+            let discard = (stretch.input_latency() as f64 / speed + stretch.output_latency() as f64
+                - 1.0e-9)
+                .ceil() as usize;
+            let trim = final_delay + boost_delay;
+            let first_audible = ((discard + trim + 1) as f64 * speed).ceil() as usize;
+            let old_input = (old_minimum as f64 * speed).ceil() as usize;
+            let input = first_audible.max(old_input);
+            assert_eq!(
+                input,
+                if speed <= 0.5 {
+                    first_audible
+                } else {
+                    old_input
+                }
+            );
+            for after_seek in [false, true] {
+                let state = if after_seek {
+                    state_code::BUFFERING
+                } else {
+                    state_code::LOADING
+                };
+                for (frames, ready) in [(input, true), (input - 2, false)] {
+                    let expected =
+                        ((frames as f64 / speed).floor() as usize).saturating_sub(discard + trim);
+                    let chunks: Vec<_> = (0..frames)
+                        .step_by(1024)
+                        .map(|start| (frames - start).min(1024))
+                        .collect();
+                    short_head_audio_1377_check_ready(
+                        state, rate, speed, after_seek, &chunks, expected, ready,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_pump_continues_audio_and_pts_across_unity_boundaries() {
+        let rate = 48_000;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (tx, rx) = bounded(8);
+        let (events, _events_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start(
+            rx,
+            Arc::clone(&clock),
+            Arc::new(AtomicBool::new(false)),
+            playing_state(),
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+        );
+        let mut input_start = 0;
+        let mut previous: Option<ProcessedChunk> = None;
+        for (speed, frames) in [(1.0, 4800), (1.25, 10240), (1.0, 1024), (1.0, 1024)] {
+            clock.set_playback_speed(speed);
+            let samples = (input_start..input_start + frames)
+                .flat_map(|index| {
+                    let v = (0.2
+                        * (index as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin())
+                        as f32;
+                    [v, v]
+                })
+                .collect();
+            tx.send(AudioFrame {
+                samples,
+                pts_secs: input_start as f64 / rate as f64,
+                duration_secs: frames as f64 / rate as f64,
+                seek_serial: clock.current_seek_serial(),
+                stream_index: 0,
+                queued_wall_secs: 0.0,
+                audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
+                seek_target_secs: None,
+            })
+            .unwrap();
+            assert!(processed_reaches(&pump.buffer, 1));
+            let chunk = pump.buffer.lock().unwrap().processed.pop_front().unwrap();
+            assert!((chunk.pdc_latency_secs_at_process - 0.015 * speed).abs() < 1e-9);
+            assert!(
+                chunk
+                    .samples
+                    .chunks(960)
+                    .all(|samples| samples.iter().any(|v| v.abs() > 1e-5))
+            );
+            if let Some(previous) = previous.as_ref() {
+                // Fixed downstream delay is still expressed at each block's source rate.
+                // Its rate-dependent change is the only allowed difference at the boundary.
+                let previous_end = previous.audible_pts_secs
+                    + previous.duration_secs * previous.source_secs_per_output_sec;
+                let pdc_delta =
+                    previous.pdc_latency_secs_at_process - chunk.pdc_latency_secs_at_process;
+                assert!(
+                    (chunk.audible_pts_secs - previous_end - pdc_delta).abs() <= 1.0 / rate as f64
+                );
+                assert!(chunk.audible_pts_secs > previous.audible_pts_secs);
+            } else {
+                assert!(chunk.audible_pts_secs.abs() <= 1.0 / rate as f64);
+            }
+            previous = Some(chunk);
+            input_start += frames;
+        }
+        // The boost and final limiter still drain from the last real block's end.
+        let previous = previous.unwrap();
+        let mut end = previous.audible_pts_secs + previous.duration_secs;
+        let mut tail_frames = 0;
+        clock.note_audio_decoded_eos(clock.current_seek_serial());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let complete = clock.audio_tail_complete();
+            for chunk in pump.buffer.lock().unwrap().processed.drain(..) {
+                assert!((chunk.audible_pts_secs - end).abs() <= 1.0 / rate as f64);
+                assert_eq!(chunk.source_secs_per_output_sec, 1.0);
+                end += chunk.duration_secs;
+                tail_frames += chunk.samples.len() / 2;
+            }
+            if complete {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(
+            tail_frames,
+            NormalizeBoost::new(rate).latency_frames()
+                + SafetyLimiter::new(rate, 2).lookahead_frames
+        );
+        pump.finish();
     }
 
     #[test]

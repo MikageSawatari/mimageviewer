@@ -1782,7 +1782,6 @@ impl ClocklessAudioProcessor {
                     stream: self.boost_stream,
                     pts: chunk.audible_pts_secs,
                     source_rate: chunk.source_secs_per_output_sec,
-                    stretch_latency: 0.0,
                     source: self.boost_source,
                     level: self.boost_level,
                 },
