@@ -4424,6 +4424,9 @@ fn fill_output_locked(
     }
     if real_consumed == 0 {
         publish_buffer_secs(&buf, clock);
+        if buf.pump_seek_serial >= clock.current_seek_serial() && !clock.is_seeking() {
+            clock.use_setting_speed_without_audio();
+        }
         // PLAYING drain path の full underrun 出口。silence_samples = want。
         finalize_fill_output(diagnostics, want, written);
         return;
@@ -9461,6 +9464,182 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn speed_seam_1438_assert_empty_callback_keeps_anchor(
+        clock: &Arc<AvClock>,
+        buffer: &Arc<Mutex<AudioBuffer>>,
+        state: &Arc<AtomicU8>,
+        diag: &Arc<AudioDiagnostics>,
+        wall: std::time::Instant,
+    ) {
+        use super::super::clock::with_audio_output_wall_for_test;
+        let before = clock.anchor_for_test();
+        let mut out = [1.0; 960];
+        with_audio_output_wall_for_test(wall, || {
+            fill_output(&mut out, buffer, clock, state, diag, None);
+        });
+        assert!(out.iter().all(|&sample| sample == 0.0));
+        let after = clock.anchor_for_test();
+        assert_eq!(after.source, before.source);
+        assert_eq!(after.pts_secs, before.pts_secs);
+        assert_eq!(after.wall_at_anchor, before.wall_at_anchor);
+        assert_eq!(after.speed, before.speed);
+    }
+
+    #[test]
+    fn speed_seam_1438_clock_uses_setting_after_audio_drains_without_jumping() {
+        use super::super::clock::with_audio_output_wall_for_test;
+        use std::time::{Duration, Instant};
+        for (old, new, ended) in [(1.0, 2.0, true), (2.0, 0.5, false)] {
+            let clock = make_clock();
+            let buffer = make_buffer(48_000);
+            let state = playing_state();
+            let diag = make_diag();
+            clock.set_playback_speed(old);
+            let mut chunk = make_chunk(vec![0.25; 960], 10.0, 96_000.0);
+            chunk.source_secs_per_output_sec = old;
+            buffer.lock().unwrap().processed.push_back(chunk);
+            let last_wall = Instant::now() - Duration::from_millis(200);
+            let mut out = [0.0; 960];
+            with_audio_output_wall_for_test(last_wall, || {
+                fill_output(&mut out, &buffer, &clock, &state, &diag, None);
+            });
+            let last_pts = 10.0 + 0.01 * old;
+            assert!(buffer.lock().unwrap().processed.is_empty());
+            if ended {
+                clock.note_audio_decoded_eos(clock.current_seek_serial());
+            }
+            clock.set_playback_speed(new);
+            assert_eq!(clock.playback_speed(), new);
+            speed_seam_1438_assert_clock_at(&clock, last_pts, last_wall, old);
+
+            let wall = last_wall + Duration::from_millis(10);
+            with_audio_output_wall_for_test(wall, || {
+                fill_output(&mut out, &buffer, &clock, &state, &diag, None);
+            });
+            assert!(out.iter().all(|&sample| sample == 0.0));
+            let pts = last_pts + 0.01 * old;
+            speed_seam_1438_assert_clock_at(&clock, pts, wall, new);
+            assert_eq!(
+                clock.anchor_for_test().source,
+                crate::video::engine::clock::ClockSource::Audio
+            );
+            // Subsequent empty callbacks at the same speed must not reanchor.
+            speed_seam_1438_assert_empty_callback_keeps_anchor(
+                &clock,
+                &buffer,
+                &state,
+                &diag,
+                wall + Duration::from_millis(10),
+            );
+            assert!((buffer.lock().unwrap().next_pts_secs - last_pts).abs() < 1e-8);
+            assert_eq!(diag.output_frames_total.load(Ordering::Acquire), 480);
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_clock_uses_latest_setting_when_old_speed_audio_ends() {
+        use super::super::clock::with_audio_output_wall_for_test;
+        use std::time::{Duration, Instant};
+        let clock = make_clock();
+        let buffer = make_buffer(48_000);
+        let state = playing_state();
+        let diag = make_diag();
+        // The requested speed already changed, but the last queued audio is 3x.
+        clock.set_playback_speed(0.5);
+        let mut chunk = make_chunk(vec![0.25; 960], 10.0, 96_000.0);
+        chunk.source_secs_per_output_sec = 3.0;
+        buffer.lock().unwrap().processed.push_back(chunk);
+        let last_wall = Instant::now() - Duration::from_millis(200);
+        let mut out = [0.0; 1920];
+        with_audio_output_wall_for_test(last_wall, || {
+            fill_output(&mut out, &buffer, &clock, &state, &diag, None);
+        });
+        assert!(out[..960].iter().any(|&sample| sample != 0.0));
+        assert!(out[960..].iter().all(|&sample| sample == 0.0));
+        // Even a partial underrun retains the speed of the consumed audio.
+        let last_pts = 10.03;
+        speed_seam_1438_assert_clock_at(&clock, last_pts, last_wall, 3.0);
+        clock.note_audio_decoded_eos(clock.current_seek_serial());
+
+        let wall = last_wall + Duration::from_millis(20);
+        with_audio_output_wall_for_test(wall, || {
+            fill_output(&mut out, &buffer, &clock, &state, &diag, None);
+        });
+        assert!(out.iter().all(|&sample| sample == 0.0));
+        speed_seam_1438_assert_clock_at(&clock, last_pts + 0.020 * 3.0, wall, 0.5);
+        assert_eq!(clock.playback_speed(), 0.5);
+    }
+
+    #[test]
+    fn speed_seam_1438_silent_callback_keeps_wall_and_frozen_anchors() {
+        use crate::video::engine::clock::{ClockAnchor, ClockSource};
+        use std::time::{Duration, Instant};
+        let clock = make_clock();
+        let buffer = make_buffer(48_000);
+        let state = playing_state();
+        let diag = make_diag();
+        clock.mark_audio_inactive();
+        clock.set_playback_speed(2.0);
+        let start = Instant::now() - Duration::from_millis(200);
+        clock.engine_start_playing(ClockAnchor::wall(5.0, start));
+        assert_eq!(clock.anchor_for_test().source, ClockSource::Wall);
+        speed_seam_1438_assert_empty_callback_keeps_anchor(
+            &clock,
+            &buffer,
+            &state,
+            &diag,
+            start + Duration::from_millis(10),
+        );
+        speed_seam_1438_assert_clock_at(&clock, 5.0, start, 2.0);
+
+        clock.engine_freeze_at(6.0);
+        clock.set_playback_speed(0.5);
+        state.store(state_code::PAUSED, Ordering::Release);
+        assert_eq!(clock.anchor_for_test().source, ClockSource::Frozen);
+        speed_seam_1438_assert_empty_callback_keeps_anchor(
+            &clock,
+            &buffer,
+            &state,
+            &diag,
+            Instant::now(),
+        );
+        assert_eq!(clock.now_secs(), 6.0);
+    }
+
+    #[test]
+    fn speed_seam_1438_blocked_silent_callback_keeps_audio_anchor() {
+        use super::super::clock::with_audio_output_wall_for_test;
+        use std::time::{Duration, Instant};
+        let clock = make_clock();
+        let buffer = make_buffer(48_000);
+        let state = playing_state();
+        let diag = make_diag();
+        let start = Instant::now() - Duration::from_millis(200);
+        with_audio_output_wall_for_test(start, || clock.set_audio_pts_jump(10.0, 1.0));
+        clock.set_playback_speed(2.0);
+        let wall = start + Duration::from_millis(10);
+
+        // State gates precede the drain path even if an Audio anchor survives
+        // briefly during a transition.
+        for code in [state_code::PAUSED, state_code::SEEKING] {
+            state.store(code, Ordering::Release);
+            speed_seam_1438_assert_empty_callback_keeps_anchor(
+                &clock, &buffer, &state, &diag, wall,
+            );
+        }
+        state.store(state_code::PLAYING, Ordering::Release);
+        clock.set_audio_preroll_suspended(true);
+        speed_seam_1438_assert_empty_callback_keeps_anchor(&clock, &buffer, &state, &diag, wall);
+        clock.set_audio_preroll_suspended(false);
+
+        clock.request_seek(20.0);
+        // First discard the old generation, then model a new generation whose
+        // first sample has not arrived yet and whose seek override is still set.
+        speed_seam_1438_assert_empty_callback_keeps_anchor(&clock, &buffer, &state, &diag, wall);
+        buffer.lock().unwrap().pump_seek_serial = clock.current_seek_serial();
+        speed_seam_1438_assert_empty_callback_keeps_anchor(&clock, &buffer, &state, &diag, wall);
     }
 
     #[test]

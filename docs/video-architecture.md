@@ -2681,6 +2681,7 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
     残してあるので、定常時の遅刻追従挙動は不変。
 - `playback_speed` は設定の速度として直ちに更新し、Wall / Frozen の anchor は現在 PTS で張り直す。
   Audio の anchor は callback が最後に出した塊の速度で補間し、設定変更時もその anchor を保持する。
+  再生中の callback が音声を一切消費しなかった場合は、Audio の anchor の現在位置を保ったまま設定速度で進める。
   `audio_tx_accounting_epoch` を進めて旧速度で enqueue 済みの tx 会計を無効化する。
   epoch は偶数を安定状態、奇数を速度変更中として使い、decoder の enqueue 会計 snapshot は
   安定状態だけを採用する。

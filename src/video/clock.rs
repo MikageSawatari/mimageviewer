@@ -782,6 +782,13 @@ impl AvClock {
         self.write_audio_anchor_at(monotonic, wall, last_speed);
     }
 
+    /// A playing callback consumed no samples (underrun or audio ended).
+    /// Follow the setting until another callback reports actual audio.
+    pub(crate) fn use_setting_speed_without_audio(&self) {
+        self.master_clock
+            .set_audio_speed_preserving_position(self.playback_speed(), audio_output_wall_now);
+    }
+
     /// **Wall** anchor で全置換する内部ヘルパ。
     /// 用途: 音声無し (audio_active=false) の場合の wall extrapolation 起点設定。
     /// `set_fallback_anchor` から呼ばれる。`notify_seek_completed` の audio_active=false
@@ -848,7 +855,12 @@ impl AvClock {
 
     #[cfg(test)]
     pub(super) fn anchor_pts_for_test(&self) -> f64 {
-        self.master_clock.anchor().pts_secs
+        self.anchor_for_test().pts_secs
+    }
+
+    #[cfg(test)]
+    pub(super) fn anchor_for_test(&self) -> ClockAnchor {
+        self.master_clock.anchor()
     }
 
     #[cfg(test)]
