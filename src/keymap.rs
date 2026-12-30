@@ -2112,6 +2112,7 @@ pub enum KeyAction {
     VideoPrevFile,
     VideoMute,
     VideoAudioEffectsToggle,
+    VideoNormalizeToggle,
     VideoLoop,
     VideoAbRepeat,
     VideoAbRepeatSetStart,
@@ -2890,6 +2891,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoPrevFile,
     KeyAction::VideoMute,
     KeyAction::VideoAudioEffectsToggle,
+    KeyAction::VideoNormalizeToggle,
     KeyAction::VideoLoop,
     KeyAction::VideoAbRepeat,
     KeyAction::VideoAbRepeatSetStart,
@@ -4813,6 +4815,7 @@ impl KeyAction {
             | VideoVolumeDown
             | VideoMute
             | VideoAudioEffectsToggle
+            | VideoNormalizeToggle
             | VideoLoop
             | VideoAbRepeat
             | VideoAbRepeatSetEnd
@@ -6142,6 +6145,7 @@ impl KeyAction {
             VideoPrevFile => "VideoPrevFile",
             VideoMute => "VideoMute",
             VideoAudioEffectsToggle => "VideoAudioEffectsToggle",
+            VideoNormalizeToggle => "VideoNormalizeToggle",
             VideoLoop => "VideoLoop",
             VideoAbRepeat => "VideoAbRepeat",
             VideoAbRepeatSetStart => "VideoAbRepeatSetStart",
@@ -7083,6 +7087,7 @@ impl KeyAction {
             VideoPrevFile => "前のファイルへ移動する",
             VideoMute => "動画のミュートを切り替える",
             VideoAudioEffectsToggle => "音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする",
+            VideoNormalizeToggle => "音量ノーマライズをオン・オフする",
             VideoLoop => "動画のループ方式を順に切り替える",
             VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
             VideoAbRepeatSetStart => "A-B リピートの始点 (A) を今の位置にする",
@@ -7812,6 +7817,7 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoAudioEffectsToggle
+            | VideoNormalizeToggle
             | VideoLoop
             | VideoAbRepeat
             | VideoAbRepeatSetStart
@@ -8536,6 +8542,7 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoAudioEffectsToggle
+            | VideoNormalizeToggle
             | VideoLoop
             | VideoAbRepeat
             | VideoAbRepeatSetStart
@@ -9277,6 +9284,7 @@ impl KeyAction {
             VideoPrevFile => ChordList::one(Chord::key(Up)),
             VideoMute => ChordList::one(Chord::key(M)),
             VideoAudioEffectsToggle => ChordList::one(Chord::shift(M)),
+            VideoNormalizeToggle => ChordList::EMPTY,
             VideoLoop => ChordList::one(Chord::key(L)),
             VideoAbRepeat => ChordList::one(Chord::shift(L)),
             VideoAbRepeatSetStart | VideoAbRepeatSetEnd | VideoAbRepeatClear => ChordList::EMPTY,
@@ -13649,6 +13657,23 @@ mod tests {
             restored.effective_chords(KeyAction::VideoRotateCcw),
             vec![Chord::key(KeyName::F17)]
         );
+    }
+
+    #[test]
+    fn normalize_toggle_1377_default_binding_and_publication() {
+        let action = KeyAction::VideoNormalizeToggle;
+        assert!(ALL_ACTIONS.contains(&action));
+        assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsVideo);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(action.default_chords().iter().count(), 0);
+        assert!(Keymap::default().ui_chord_label(action).is_none());
+        assert!(native_video_shortcut_action(action));
+        let reference = format!("# {} = none ; {}", action.ini_name(), action.description());
+        assert!(include_str!("../docs/keymap.ini.default").contains(&reference));
+        assert!(Keymap::default_reference_ini().contains(&reference));
+        let keymap = Keymap::from_ini_str("[FsVideo]\nVideoNormalizeToggle = F16\n");
+        assert_eq!(keymap.ui_chord_label(action).as_deref(), Some("F16"));
     }
 
     #[test]

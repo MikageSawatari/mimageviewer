@@ -8632,6 +8632,38 @@ impl App {
         )
     }
 
+    /// Toggle from the current global setting and acknowledge only an applied change.
+    #[cfg(windows)]
+    fn toggle_normalize_enabled(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        surface: VideoKeyActionSurface,
+    ) -> bool {
+        let enabled = !self.settings.audio_normalize_enabled;
+        self.set_normalize_enabled(ctx, fs_idx, enabled);
+        if self.settings.audio_normalize_enabled != enabled {
+            return false;
+        }
+        let text = if enabled {
+            "ノーマライズ: オン"
+        } else {
+            "ノーマライズ: オフ"
+        }
+        .to_owned();
+        if surface == VideoKeyActionSurface::Native {
+            self.show_native_video_feedback(
+                text,
+                false,
+                crate::feedback::FeedbackKind::Info,
+                crate::feedback::FeedbackTiming::Text,
+            );
+        } else {
+            self.show_music_feedback(Some(fs_idx), text, crate::feedback::FeedbackKind::Info);
+        }
+        true
+    }
+
     /// Apply an explicit global normalization setting to the current playback.
     #[cfg(windows)]
     pub(crate) fn set_normalize_enabled(
@@ -10184,6 +10216,7 @@ impl App {
             audio_effects: self
                 .keymap
                 .ui_chord_label(KeyAction::VideoAudioEffectsToggle),
+            normalize: self.keymap.ui_chord_label(KeyAction::VideoNormalizeToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
             ab_repeat: self.keymap.ui_chord_label(KeyAction::VideoAbRepeat),
             speed_up: self.keymap.ui_chord_label(KeyAction::VideoSpeedUp),
@@ -14481,6 +14514,11 @@ impl App {
             KeyAction::VideoAudioEffectsToggle => {
                 self.toggle_audio_effects_bypass(ctx, surface);
             }
+            KeyAction::VideoNormalizeToggle => {
+                if !self.toggle_normalize_enabled(ctx, fs_idx, surface) {
+                    return rejected();
+                }
+            }
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
                     self.request_native_video_hud_repaint(ctx);
@@ -14701,6 +14739,7 @@ impl App {
                 KeyAction::VideoVolumeUp,
                 KeyAction::VideoVolumeDown,
                 KeyAction::VideoAudioEffectsToggle,
+                KeyAction::VideoNormalizeToggle,
                 KeyAction::VideoMute,
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
@@ -14797,7 +14836,7 @@ impl App {
             }
         }
         // 音声 VST シェル (Inc 6 ②-3): Escape はモード離脱、他キーは動画専用 (tile / frame step 等)
-        // が多く audio に不適なので無視する。FX のキーだけは共通の操作として許可する。
+        // が多く audio に不適なので無視する。FX と Norm のキーは共通の操作として許可する。
         if self
             .music_vst_shell
             .as_ref()
@@ -14814,20 +14853,24 @@ impl App {
                 );
             }
             if !key.repeat
-                && self
-                    .keymap
-                    .matches_vk_action(KeyAction::VideoAudioEffectsToggle, &key)
                 && !self.native_video_script_input_blocked()
                 && !self.normalize_scan_is_modal_for_current_player(fs_idx)
                 && self.fs_context_menu_idx.is_none()
             {
-                self.execute_video_key_action(
-                    ctx,
-                    fs_idx,
+                for action in [
                     KeyAction::VideoAudioEffectsToggle,
-                    VideoKeyActionSurface::Native,
-                );
-                return NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle);
+                    KeyAction::VideoNormalizeToggle,
+                ] {
+                    if self.keymap.matches_vk_action(action, &key) {
+                        self.execute_video_key_action(
+                            ctx,
+                            fs_idx,
+                            action,
+                            VideoKeyActionSurface::Native,
+                        );
+                        return NativeVideoKeyOutcome::Action(action);
+                    }
+                }
             }
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell);
         }
@@ -15469,6 +15512,20 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoAudioEffectsToggle,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoNormalizeToggle, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoNormalizeToggle,
                     close_owner,
                     &mut hud_activity,
                 )
@@ -22272,6 +22329,193 @@ mod configurable_video_seek_dispatch_tests {
             } else {
                 assert_eq!(probe.drain_toasts().len(), 1);
                 assert!(app.fs_feedback_toast.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_toggle_1377_native_shortcut_labels_follow_keymap() {
+        let (mut app, _) = setup_seek_app();
+        assert!(app.native_overlay_shortcut_labels().normalize.is_none());
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoNormalizeToggle = Ctrl+Alt+Left\n",
+        );
+        assert_eq!(
+            app.native_overlay_shortcut_labels().normalize,
+            app.keymap.ui_chord_label(KeyAction::VideoNormalizeToggle),
+        );
+        assert!(app.native_overlay_shortcut_labels().normalize.is_some());
+    }
+
+    #[test]
+    fn normalize_toggle_1377_off_modal_feedback_and_popup_state() {
+        use crate::video::normalize_types::NormalizeUiState;
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        use VideoKeyActionSurface::{EguiMusic, EguiVideo, Native};
+
+        for surface in [Native, EguiVideo, EguiMusic] {
+            for state in [
+                NormalizeUiState::Off,
+                NormalizeUiState::OnUnmeasured,
+                NormalizeUiState::OnApplied { gain_db: -1.9 },
+                NormalizeUiState::ProvisionalApplied { gain_db: -1.9 },
+                NormalizeUiState::Scanning,
+            ] {
+                for popup in [
+                    PlaybackPopup::Closed,
+                    PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Bar),
+                    PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Panel),
+                ] {
+                    let (mut app, idx) = setup_seek_app();
+                    let ctx = egui::Context::default();
+                    if surface == EguiMusic {
+                        app.video_audio_mode = Some(idx);
+                    }
+                    app.settings.audio_normalize_enabled = true;
+                    app.music_playback_popup = popup;
+                    app.set_normalize_ui_state_for_player(idx, state);
+                    let mut scan_cancel = None;
+                    if matches!(
+                        state,
+                        NormalizeUiState::Scanning | NormalizeUiState::ProvisionalApplied { .. }
+                    ) {
+                        let key = app.normalize_key_for_player(idx).unwrap();
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                            owner_context_id: app.projected_viewer_context_id(),
+                            fs_idx: idx,
+                            stream_index: key.stream_index,
+                            cancel: cancel.clone(),
+                            progress: Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: mpsc::channel().1,
+                            was_playing: false,
+                            file_path: key.file_path,
+                            target_lufs_milli: app
+                                .settings
+                                .clamped_audio_normalize_target_lufs_milli(),
+                            provisional_applied: state != NormalizeUiState::Scanning,
+                            provisional_result: None,
+                            _join: std::thread::spawn(|| {}),
+                        });
+                        scan_cancel = Some(cancel);
+                    }
+                    let modal = state == NormalizeUiState::Scanning;
+                    assert_eq!(app.normalize_scan_is_modal_for_current_player(idx), modal);
+                    let probe = match app.fs_cache.get_mut(&idx).unwrap() {
+                        FsCacheEntry::Video { player, .. } => {
+                            player.install_native_ui_probe_for_test()
+                        }
+                        _ => unreachable!(),
+                    };
+                    let feedback_count = app.feedback_toasts_for_test.len();
+                    let saves = crate::settings::save_attempts_for_test();
+                    let result = app.execute_video_key_action(
+                        &ctx,
+                        idx,
+                        KeyAction::VideoNormalizeToggle,
+                        surface,
+                    );
+                    assert_eq!(matches!(result, VideoKeyActionResult::Rejected), modal);
+                    assert_eq!(app.settings.audio_normalize_enabled, modal);
+                    assert_eq!(app.music_playback_popup, popup);
+                    assert_eq!(app.normalize_state.is_some(), modal);
+                    if let Some(cancel) = scan_cancel {
+                        assert_eq!(cancel.load(Ordering::Acquire), !modal);
+                    }
+                    let native = probe.drain_toasts();
+                    let egui = &app.feedback_toasts_for_test[feedback_count..];
+                    if modal {
+                        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+                        assert!(native.is_empty());
+                        assert!(egui.is_empty());
+                    } else if surface == Native {
+                        assert_eq!(native.len(), 1);
+                        assert_eq!(native[0].0, "ノーマライズ: オフ");
+                        assert!(egui.is_empty());
+                    } else {
+                        assert!(native.is_empty());
+                        assert_eq!(
+                            egui,
+                            &[(
+                                "ノーマライズ: オフ".to_owned(),
+                                crate::feedback::FeedbackKind::Info
+                            )]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_toggle_1377_uncached_enable_notifies_and_keeps_popup() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        use VideoKeyActionSurface::{EguiMusic, EguiVideo, Native};
+
+        for surface in [Native, EguiVideo, EguiMusic] {
+            for popup in [
+                PlaybackPopup::Closed,
+                PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Bar),
+            ] {
+                let (mut app, idx) = setup_seek_app();
+                let ctx = egui::Context::default();
+                if surface == EguiMusic {
+                    app.video_audio_mode = Some(idx);
+                }
+                app.settings.audio_normalize_enabled = false;
+                app.music_playback_popup = popup;
+                app.audio_normalize_db = None;
+                let path = app.tmp.path().join("unmeasured.mp4");
+                app.items[idx] = GridItem::Video(path.clone());
+                app.fs_cache.insert(
+                    idx,
+                    FsCacheEntry::Video {
+                        player: Box::new(
+                            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                        ),
+                        load_seq: 0,
+                    },
+                );
+                let probe = match app.fs_cache.get_mut(&idx).unwrap() {
+                    FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
+                    _ => unreachable!(),
+                };
+                let feedback_count = app.feedback_toasts_for_test.len();
+                assert!(matches!(
+                    app.execute_video_key_action(
+                        &ctx,
+                        idx,
+                        KeyAction::VideoNormalizeToggle,
+                        surface
+                    ),
+                    VideoKeyActionResult::Accepted(_)
+                ));
+                assert!(app.settings.audio_normalize_enabled);
+                assert!(app.normalize_scan_is_modal_for_current_player(idx));
+                assert_eq!(app.music_playback_popup, popup);
+                let native = probe.drain_toasts();
+                let egui = &app.feedback_toasts_for_test[feedback_count..];
+                if surface == Native {
+                    assert_eq!(native.len(), 1);
+                    assert_eq!(native[0].0, "ノーマライズ: オン");
+                    assert!(egui.is_empty());
+                } else {
+                    assert!(native.is_empty());
+                    assert_eq!(
+                        egui,
+                        &[(
+                            "ノーマライズ: オン".to_owned(),
+                            crate::feedback::FeedbackKind::Info
+                        )]
+                    );
+                }
+                app.handle_cancel_normalize_scan(&ctx, idx);
             }
         }
     }

@@ -41461,6 +41461,24 @@ impl App {
             && !self.ime_input_active(ctx)
             && !ctx.egui_wants_keyboard_input()
             && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoNormalizeToggle)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoNormalizeToggle,
+                VideoKeyActionSurface::EguiMusic,
+            );
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
             && self.keymap.consume_action(ctx, KeyAction::VideoMute)
         {
             #[cfg(windows)]
@@ -69311,6 +69329,9 @@ impl App {
         let effects_key = self
             .keymap
             .consume_action_no_repeat(ctx, KeyAction::VideoAudioEffectsToggle);
+        let normalize_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoNormalizeToggle);
         let mute_key = self.keymap.consume_action(ctx, KeyAction::VideoMute);
         let loop_key = self.keymap.consume_action(ctx, KeyAction::VideoLoop);
         let ab_repeat_key = self
@@ -69646,6 +69667,15 @@ impl App {
                 ctx,
                 fs_idx,
                 KeyAction::VideoAudioEffectsToggle,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if normalize_key {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoNormalizeToggle,
                 VideoKeyActionSurface::EguiVideo,
             );
         }

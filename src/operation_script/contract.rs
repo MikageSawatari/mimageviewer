@@ -597,12 +597,27 @@ mod tests {
             "GridScriptSlot1",
             "FsImageScriptSlot1",
             "FsVideoScriptSlot1",
+            "VideoNormalizeToggle",
         ] {
             assert!(matches!(
                 validate_output(output(&[name]), scope(ScriptContext::Grid)),
                 Err(ValidationError::NotAllowed { .. })
             ));
         }
+    }
+
+    #[test]
+    fn normalize_toggle_1377_is_not_a_script_operation() {
+        let action = KeyAction::VideoNormalizeToggle;
+        // Enabling normalization can open a modal measurement screen mid-script.
+        assert!(!ALLOWED_OPERATIONS.iter().any(|op| op.action == action));
+        assert_eq!(
+            validate_output(output(&[action.ini_name()]), scope(ScriptContext::FsVideo)),
+            Err(ValidationError::NotAllowed {
+                index: 0,
+                name: action.ini_name().to_owned(),
+            })
+        );
     }
 
     #[test]

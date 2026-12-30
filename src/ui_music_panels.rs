@@ -4423,8 +4423,13 @@ fn draw_music_falling_control(
                 }
             }
             if !open {
-                let _ = norm_resp
-                    .hover_tip_dark(chrome.norm_popup.button_tooltip(norm_ui_state, false));
+                let shortcut =
+                    keymap.ui_chord_label(crate::keymap::KeyAction::VideoNormalizeToggle);
+                let _ = norm_resp.hover_tip_dark(chrome.norm_popup.button_tooltip(
+                    norm_ui_state,
+                    false,
+                    shortcut.as_deref(),
+                ));
             } else {
                 let id = music_control_id(bar_scope, fs_idx, item, place).with("popup");
                 norm_action = draw_norm_popup(

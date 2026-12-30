@@ -84,6 +84,7 @@ impl App {
                 | FsZoomModeToggle
                 | FsDisplayMirrorToggle
                 | VideoAudioEffectsToggle
+                | VideoNormalizeToggle
                 | VideoAbRepeat
                 | VideoAbRepeatSetStart
                 | VideoAbRepeatSetEnd
@@ -450,6 +451,7 @@ impl App {
                     | VideoVolumeUp
                     | VideoVolumeDown
                     | VideoAudioEffectsToggle
+                    | VideoNormalizeToggle
                     | VideoMute
                     | VideoLoop
                     | VideoAbRepeat

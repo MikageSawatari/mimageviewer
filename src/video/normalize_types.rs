@@ -109,7 +109,12 @@ pub enum NormPopupAction {
 
 impl NormPopupState {
     /// Button description follows the setting even while a lookup is pending.
-    pub(crate) fn button_tooltip(self, state: NormalizeUiState, video: bool) -> String {
+    pub(crate) fn button_tooltip(
+        self,
+        state: NormalizeUiState,
+        video: bool,
+        shortcut: Option<&str>,
+    ) -> String {
         let mut text = if !self.enabled {
             "音量ノーマライズ オフ。クリックでオンにして設定".to_owned()
         } else {
@@ -128,7 +133,7 @@ impl NormPopupState {
         if video && self.enabled {
             text.push_str("。右クリックでオフ");
         }
-        text
+        crate::keymap::format_shortcut_label(&text, shortcut)
     }
 }
 
@@ -137,32 +142,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normalize_toggle_1377_tooltip_follows_binding_on_both_huds() {
+        let action = crate::keymap::KeyAction::VideoNormalizeToggle;
+        let assigned = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoNormalizeToggle = Ctrl+Alt+Left\n",
+        );
+        let unassigned =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoNormalizeToggle = none\n");
+        for video in [false, true] {
+            for enabled in [false, true] {
+                let popup = NormPopupState {
+                    enabled,
+                    ..Default::default()
+                };
+                let state = NormalizeUiState::OnApplied { gain_db: -1.9 };
+                let expected = match (enabled, video) {
+                    (false, _) => "音量ノーマライズ オフ。クリックでオンにして設定",
+                    (true, false) => "音量ノーマライズ オン (−1.9 dB)。クリックで設定",
+                    (true, true) => {
+                        "音量ノーマライズ オン (−1.9 dB)。クリックで設定。右クリックでオフ"
+                    }
+                };
+                assert_eq!(
+                    popup.button_tooltip(
+                        state,
+                        video,
+                        unassigned.ui_chord_label(action).as_deref(),
+                    ),
+                    expected,
+                );
+                let shortcut = assigned.ui_chord_label(action).unwrap();
+                assert_eq!(
+                    popup.button_tooltip(state, video, Some(&shortcut)),
+                    crate::keymap::format_shortcut_label(expected, Some(&shortcut)),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn norm_popup_1377_tooltip_uses_setting_while_lookup_is_pending() {
         let state = NormPopupState {
             enabled: true,
             ..Default::default()
         };
         assert_eq!(
-            state.button_tooltip(NormalizeUiState::Off, false),
+            state.button_tooltip(NormalizeUiState::Off, false, None),
             "音量ノーマライズ オン (未測定)。クリックで設定"
         );
         assert_eq!(
-            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: -1.9 }, false),
+            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: -1.9 }, false, None),
             "音量ノーマライズ オン (−1.9 dB)。クリックで設定"
         );
         assert_eq!(
             state.button_tooltip(
                 NormalizeUiState::ProvisionalApplied { gain_db: -1.9 },
-                false
+                false,
+                None,
             ),
             "音量ノーマライズ オン (仮の値 −1.9 dB)。クリックで設定"
         );
         assert_eq!(
-            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: 0.5 }, true),
+            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: 0.5 }, true, None),
             "音量ノーマライズ オン (+0.5 dB)。クリックで設定。右クリックでオフ"
         );
         assert_eq!(
-            NormPopupState::default().button_tooltip(NormalizeUiState::Off, true),
+            NormPopupState::default().button_tooltip(NormalizeUiState::Off, true, None),
             "音量ノーマライズ オフ。クリックでオンにして設定"
         );
     }

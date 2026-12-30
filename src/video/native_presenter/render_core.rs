@@ -5967,6 +5967,7 @@ pub struct NativeOverlayShortcutLabels {
     pub prev_file: Option<String>,
     pub mute: Option<String>,
     pub audio_effects: Option<String>,
+    pub normalize: Option<String>,
     pub loop_mode: Option<String>,
     pub ab_repeat: Option<String>,
     pub speed_up: Option<String>,
@@ -21045,8 +21046,11 @@ fn draw_native_falling_control(
                 }
             }
             if !open {
-                let _ =
-                    norm_resp.hover_tip_dark(view.norm_popup.button_tooltip(norm_ui_state, true));
+                let _ = norm_resp.hover_tip_dark(view.norm_popup.button_tooltip(
+                    norm_ui_state,
+                    true,
+                    shortcut_labels.and_then(|labels| labels.normalize.as_deref()),
+                ));
             } else if let Some(action) = draw_norm_popup(
                 &ctx,
                 native_norm_popup_id(place),
@@ -21803,6 +21807,46 @@ mod chrome_suppression_interaction_tests {
             state.resize_dimensions(2000, 720);
             frame(&mut state);
             assert_eq!(state.playback_popup, PlaybackPopup::Closed);
+        }
+
+        #[test]
+        fn normalize_toggle_1377_native_popup_survives_setting_updates() {
+            use crate::video::normalize_types::{
+                NormPopupState, NormTrackState, NormalizeOverlayState, NormalizeUiState,
+            };
+            for popup in [
+                PlaybackPopup::Closed,
+                PlaybackPopup::child(PlaybackChildKind::Norm, NativeControlPlace::Bar),
+                PlaybackPopup::child(PlaybackChildKind::Norm, NativeControlPlace::Panel),
+            ] {
+                let mut state = narrow();
+                state.playback_popup = popup;
+                for (enabled, ui_state) in [
+                    (true, NormalizeUiState::OnApplied { gain_db: -1.9 }),
+                    (false, NormalizeUiState::Off),
+                    (true, NormalizeUiState::Scanning),
+                    (true, NormalizeUiState::OnUnmeasured),
+                ] {
+                    state.set_normalize_state(NormalizeOverlayState {
+                        ui_state,
+                        popup: NormPopupState {
+                            enabled,
+                            track: NormTrackState::Unmeasured,
+                            ..Default::default()
+                        },
+                        progress: None,
+                    });
+                    assert_eq!(state.playback_popup, popup);
+                    assert_eq!(
+                        state.visible_playback_popup(),
+                        if ui_state.modal_active() {
+                            PlaybackPopup::Closed
+                        } else {
+                            popup
+                        },
+                    );
+                }
+            }
         }
 
         #[test]

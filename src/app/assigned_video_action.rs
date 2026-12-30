@@ -303,16 +303,16 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoVolumeDown)
             }
-            KeyAction::VideoAudioEffectsToggle => {
+            KeyAction::VideoAudioEffectsToggle | KeyAction::VideoNormalizeToggle => {
                 let result = self.execute_video_key_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoAudioEffectsToggle,
+                    action,
                     VideoKeyActionSurface::Native,
                 );
                 accepted = matches!(result, VideoKeyActionResult::Accepted(_));
                 *hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle)
+                NativeVideoKeyOutcome::Action(action)
             }
             KeyAction::VideoMute => {
                 let result = self.execute_video_key_action(
@@ -763,7 +763,9 @@ impl App {
             && (self.music_vst_shell_returning()
                 || !matches!(
                     action,
-                    KeyAction::VideoAudioEffectsToggle | KeyAction::HelpShowContextShortcuts
+                    KeyAction::VideoAudioEffectsToggle
+                        | KeyAction::VideoNormalizeToggle
+                        | KeyAction::HelpShowContextShortcuts
                 )
                 || (action != KeyAction::HelpShowContextShortcuts
                     && self.fs_context_menu_idx.is_some())

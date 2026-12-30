@@ -73294,6 +73294,38 @@ mod still_window_mode_key_tests {
 
     #[test]
     #[cfg(windows)]
+    fn normalize_toggle_1377_disables_during_background_range_fill() {
+        use crate::app::VideoKeyActionResult;
+        use crate::app::VideoKeyActionSurface::{EguiMusic, EguiVideo, Native};
+        for surface in [Native, EguiVideo, EguiMusic] {
+            let mut app = setup_app();
+            let path = app.tmp.path().join("range-toggle.wav");
+            let key = norm_range_1377_install_measured(&mut app, path, 100);
+            app.settings.audio_normalize_boost_level = 50;
+            if surface == EguiMusic {
+                app.video_audio_mode = Some(key.fs_idx);
+            }
+            let _sender = norm_range_1377_start_fake(&mut app);
+            assert!(app.range_fill.is_some());
+            assert!(!app.normalize_scan_is_modal_for_current_player(key.fs_idx));
+            let ctx = egui::Context::default();
+            assert!(matches!(
+                app.execute_video_key_action(
+                    &ctx,
+                    key.fs_idx,
+                    crate::keymap::KeyAction::VideoNormalizeToggle,
+                    surface,
+                ),
+                VideoKeyActionResult::Accepted(_)
+            ));
+            assert!(!app.settings.audio_normalize_enabled);
+            assert!(app.range_fill.is_none());
+            assert!(app.fs_video_player(key.fs_idx).unwrap().intent_playing());
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn norm_range_1377_failure_is_suppressed_but_cancelled_is_not() {
         use crate::app::normalize::RangeFillOutcome;
         use crate::video::normalize_gain::TrackRange;
