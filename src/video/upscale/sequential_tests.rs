@@ -496,17 +496,36 @@ fn image_hash(image: &DynamicImage) -> String {
 
 fn nearest_upscale(image: &DynamicImage, _: &Arc<AtomicBool>) -> Result<egui::ColorImage, String> {
     // Production AI returns 4x. The existing X2 output path downsamples it.
-    let enlarged = image
-        .resize_exact(
-            image.width() * 4,
-            image.height() * 4,
-            image::imageops::FilterType::Nearest,
-        )
+    // Repeat whole pixels and rows: the image crate's generic resize took most of
+    // these tests' time in unoptimized builds.
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let source =
+        egui::ColorImage::from_rgba_unmultiplied([width, height], image.to_rgba8().as_raw());
+    let mut pixels = Vec::with_capacity(width * height * 16);
+    for row in source.pixels.chunks_exact(width) {
+        let start = pixels.len();
+        for &pixel in row {
+            pixels.extend_from_slice(&[pixel; 4]);
+        }
+        for _ in 1..4 {
+            pixels.extend_from_within(start..start + width * 4);
+        }
+    }
+    Ok(egui::ColorImage::new([width * 4, height * 4], pixels))
+}
+
+#[test]
+fn nearest_upscale_matches_image_crate_nearest() {
+    let image = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(7, 5, |x, y| {
+        image::Rgba([(x * 31) as u8, (y * 47) as u8, (x * y * 5) as u8, 255])
+    }));
+    let expected = image
+        .resize_exact(28, 20, image::imageops::FilterType::Nearest)
         .to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [enlarged.width() as usize, enlarged.height() as usize],
-        enlarged.as_raw(),
-    ))
+    let expected = egui::ColorImage::from_rgba_unmultiplied([28, 20], expected.as_raw());
+    let actual = nearest_upscale(&image, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(actual.size, expected.size);
+    assert_eq!(actual.pixels, expected.pixels);
 }
 
 fn run_with(
