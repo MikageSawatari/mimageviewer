@@ -71438,6 +71438,28 @@ impl App {
         };
         #[cfg(not(windows))]
         let visible = self.window_visible;
+        self.commit_startup_maximize_after_native_restore(
+            ctx,
+            frame,
+            visible,
+            minimized,
+            crate::window_activation::main_window_restore_in_progress(),
+        );
+    }
+
+    fn commit_startup_maximize_after_native_restore(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        visible: bool,
+        minimized: bool,
+        restore_in_progress: bool,
+    ) {
+        // The first WM_SIZE from native restore can still reset winit's
+        // maximized flag. The restore's existing repaint will revisit the request.
+        if restore_in_progress {
+            return;
+        }
         self.commit_startup_maximize_for_visibility(ctx, frame, visible, minimized);
     }
 

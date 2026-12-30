@@ -1221,6 +1221,55 @@ fn tray_start_1417_restore_root_visible_precedes_startup_maximize_once() {
 }
 
 #[test]
+fn tray_start_1417_startup_maximize_waits_for_native_restore_once() {
+    use crate::startup_window_geometry::StartupWindowGeometry;
+
+    let mut app = fixture();
+    app.window_visible = true;
+    app.startup_window_geometry = StartupWindowGeometry::AwaitingVisibleMaximize;
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    frame.settle_initial_native_visibility_hidden();
+
+    // Sample the same three native facts as the root UI tail, without borrowing
+    // the process-wide restore counter or creating a window in the App fixture.
+    for (visible, minimized, restoring, expected_commands) in [
+        (true, false, true, 0),
+        (false, false, false, 0),
+        (true, true, false, 0),
+        (true, false, false, 1),
+        (true, false, false, 0),
+    ] {
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.startup_window_geometry
+                .begin_frame(ctx.cumulative_frame_nr());
+            app.commit_startup_maximize_after_native_restore(
+                ctx, &frame, visible, minimized, restoring,
+            );
+        });
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|command| matches!(command, egui::ViewportCommand::Maximized(true)))
+                .count(),
+            expected_commands,
+        );
+        if restoring || !visible || minimized {
+            assert_eq!(
+                app.startup_window_geometry,
+                StartupWindowGeometry::AwaitingVisibleMaximize
+            );
+        } else if expected_commands == 1 {
+            assert!(app.startup_window_geometry.maximize_queued());
+        } else {
+            assert_eq!(app.startup_window_geometry, StartupWindowGeometry::Complete);
+        }
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn tray_start_1417_process_exit_before_open_keeps_list_restore_and_cursor() {
     let mut app = fixture();
     let target = folder(&app, "exit-before-open");
