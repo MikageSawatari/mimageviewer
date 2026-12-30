@@ -19803,8 +19803,9 @@ pub struct App {
         crate::app::normalize::NormalizeTargetKey,
         crate::video::normalize_types::NormalizeUiState,
     >,
-    /// ユーザーキャンセル / スキャン失敗後に、同じ fullscreen セッションで自動スキャンを
-    /// 即再発火させないための fs_idx 集合。手動 Norm クリックでは再試行できる。
+    /// ユーザーキャンセル / スキャン失敗 / 再生中に別の窓へ測定を譲った後に、同じ fullscreen
+    /// セッションで自動スキャンを即再発火させないための対象 (fs_idx・path・stream) の集合。
+    /// OnUnmeasured の対象は手動 Norm クリックで再試行できる。
     pub(crate) normalize_auto_scan_suppressed:
         std::collections::HashSet<crate::app::normalize::NormalizeTargetKey>,
     pub(crate) normalize_lookup_tx:

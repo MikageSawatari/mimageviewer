@@ -20942,7 +20942,7 @@ fn draw_native_falling_control(
                     format!("音量ノーマライズ ON ({gain_db:+.1}dB / -14 LUFS)。クリックで OFF")
                 }
                 NormalizeUiState::ProvisionalApplied { gain_db } => {
-                    format!("音量ノーマライズ ON (仮 {gain_db:+.1}dB / 確定測定中)。クリックで OFF")
+                    format!("音量ノーマライズ ON (仮の値 {gain_db:+.1}dB)。クリックで OFF")
                 }
                 NormalizeUiState::OnUnmeasured => {
                     "音量ノーマライズが有効です。クリックして測定 / 右クリックで OFF".to_string()

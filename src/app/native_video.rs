@@ -1555,6 +1555,13 @@ pub(crate) struct VideoResumePreviewCacheEntry {
 #[cfg(windows)]
 const VIDEO_RESUME_PREVIEW_SESSION_CACHE_CAP: usize = 8;
 
+#[cfg(windows)]
+enum NormalizeScanReleaseReason {
+    SupersededByOtherContext,
+    SupersededInSameContext,
+    Disabled,
+}
+
 /// Norm 操作 (toggle ON / OFF / scan 完了) を 1 セットで適用するヘルパー。
 ///
 /// 3 箇所 (`disable_normalize_globally` / `apply_normalize_gain_db_to_player` /
@@ -8524,7 +8531,10 @@ impl App {
                 "normalize_disabled",
                 state.provisional_result.map(|result| result.gain_db),
             );
-            self.resume_cancelled_normalize_scan_owner(&state);
+            self.resume_cancelled_normalize_scan_owner(
+                &state,
+                NormalizeScanReleaseReason::Disabled,
+            );
         }
         self.settings.audio_normalize_enabled = false;
         self.settings.save();
@@ -8561,10 +8571,19 @@ impl App {
     fn resume_cancelled_normalize_scan_owner(
         &mut self,
         state: &crate::app::normalize::NormalizeScanState,
+        reason: NormalizeScanReleaseReason,
     ) {
+        use crate::app::normalize::NormalizeTargetKey;
+        use crate::video::normalize_types::NormalizeUiState;
         let resume = |owner: &mut Self| {
             if let Some(FsCacheEntry::Video { player, .. }) = owner.fs_cache.get(&state.fs_idx) {
                 if player.path() == state.file_path.as_path() {
+                    let yielded =
+                        matches!(reason, NormalizeScanReleaseReason::SupersededByOtherContext)
+                            && player.applied_audio_stream_index() == Some(state.stream_index);
+                    // Capture playback debt or intent before restoring playback.
+                    let suppress_auto_scan =
+                        yielded && (state.was_playing || player.intent_playing());
                     if state.was_playing {
                         player.set_playing_internal(
                             true,
@@ -8572,14 +8591,21 @@ impl App {
                         );
                     }
                     player.set_audio_preroll_suspended(false);
-                    owner.normalize_ui_states.insert(
-                        crate::app::normalize::NormalizeTargetKey::new(
-                            state.fs_idx,
-                            state.file_path.clone(),
-                            state.stream_index,
-                        ),
-                        crate::video::normalize_types::NormalizeUiState::OnUnmeasured,
+                    let key = NormalizeTargetKey::new(
+                        state.fs_idx,
+                        state.file_path.clone(),
+                        state.stream_index,
                     );
+                    let ui_state = match (yielded, state.provisional_result) {
+                        (true, Some(result)) => NormalizeUiState::ProvisionalApplied {
+                            gain_db: result.gain_db,
+                        },
+                        _ => NormalizeUiState::OnUnmeasured,
+                    };
+                    if suppress_auto_scan {
+                        owner.normalize_auto_scan_suppressed.insert(key.clone());
+                    }
+                    owner.normalize_ui_states.insert(key, ui_state);
                 }
             }
         };
@@ -8640,8 +8666,8 @@ impl App {
     /// ノーマライズ ON + 未測定 + 再生 intent が立っている動画だけ、自動スキャンを開始する。
     ///
     /// 再生中の seek / play toggle / open 直後など複数経路から呼ぶため、ここで冪等性を
-    /// 一元的に守る。ユーザーキャンセルやスキャン失敗後は、この fullscreen セッション中の
-    /// 自動再発火を抑止し、手動 Norm クリックだけで再試行できるようにする。
+    /// 一元的に守る。ユーザーキャンセル、スキャン失敗、再生中に別 context へ測定を譲った後は、
+    /// この fullscreen セッション中の自動再発火を抑止する。
     #[cfg(windows)]
     pub(super) fn maybe_start_normalize_scan_for_play_intent(&mut self, fs_idx: usize) -> bool {
         let should_scan = match self.fs_cache.get(&fs_idx) {
@@ -8790,10 +8816,15 @@ impl App {
         let key =
             crate::app::normalize::NormalizeTargetKey::new(fs_idx, path.clone(), stream_index);
         self.normalize_auto_scan_suppressed.remove(&key);
-        // 既存 state を捨てる (cancel を立てておく) — 通常は is_some() で弾かれているが defensive
+        // 後から開始した scan を優先し、既存 scan の所有 context に復帰処理を行う。
         if let Some(prev) = self.normalize_state.take() {
             prev.cancel();
-            self.resume_cancelled_normalize_scan_owner(&prev);
+            let reason = if prev.owner_context_id == self.projected_viewer_context_id() {
+                NormalizeScanReleaseReason::SupersededInSameContext
+            } else {
+                NormalizeScanReleaseReason::SupersededByOtherContext
+            };
+            self.resume_cancelled_normalize_scan_owner(&prev, reason);
             self.emit_normalize_scan_diagnostic(
                 prev.fs_idx,
                 &prev.file_path,
@@ -23761,7 +23792,10 @@ mod configurable_video_seek_dispatch_tests {
                     // The superseding scan's owner-release boundary, without starting a scanner.
                     let previous = app.normalize_state.take().unwrap();
                     previous.cancel();
-                    app.resume_cancelled_normalize_scan_owner(&previous);
+                    app.resume_cancelled_normalize_scan_owner(
+                        &previous,
+                        NormalizeScanReleaseReason::SupersededInSameContext,
+                    );
                     let other = idx + 1;
                     app.fs_cache.insert(
                         other,
