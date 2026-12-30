@@ -207,7 +207,7 @@ fn stem_1406_log_mel_reference_and_reuse() {
 
 #[test]
 fn stem_1406_four_part_streaming_sum_and_gains() {
-    let gains = [0.5, 0.3, 0.1, 0.1];
+    let gains = [0.4, 0.3, 0.2, 0.1];
     let masks: Vec<_> = gains[..3]
         .iter()
         .map(|&gain| vec![Complex32::new(gain, 0.0); 2 * PLANE])
