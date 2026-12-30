@@ -1234,20 +1234,24 @@ mod tests {
     #[test]
     fn polled_padding_and_device_write_failures_exit_without_retry() {
         use std::cell::Cell;
-        for (fail, after_ready) in [
-            ("padding", false),
-            ("write", false),
-            ("padding", true),
-            ("write", true),
+        // 1-based call that fails (0 = never). Write 1 is the prefill, write 2 refills the
+        // ignored first consumption, and only a successful write 3 completes startup.
+        for (fail_write, fail_padding, expect_ready, expect_writes) in [
+            (0, 1, false, 1),
+            (0, 3, true, 3),
+            (2, 0, false, 2),
+            (3, 0, false, 3),
+            (4, 0, true, 4),
         ] {
             let writes = Cell::new(0);
-            let started = Cell::new(false);
+            let paddings = Cell::new(0);
             let ready = Cell::new(false);
             let result = render_loop(
                 100,
                 Duration::from_millis(220),
                 || {
-                    if fail == "padding" && (!after_ready || ready.get()) {
+                    paddings.set(paddings.get() + 1);
+                    if paddings.get() == fail_padding {
                         Err("device lost")
                     } else {
                         Ok(0)
@@ -1255,16 +1259,13 @@ mod tests {
                 },
                 |_| {
                     writes.set(writes.get() + 1);
-                    if started.get() && fail == "write" && (!after_ready || ready.get()) {
+                    if writes.get() == fail_write {
                         Err("device lost")
                     } else {
                         Ok(())
                     }
                 },
-                || {
-                    started.set(true);
-                    Ok(Instant::now())
-                },
+                || Ok(Instant::now()),
                 |_| ready.set(true),
                 || Ok(()),
                 || Ok(Wake::Audio),
@@ -1273,11 +1274,8 @@ mod tests {
                 || "full timeout",
             );
             assert_eq!(result, Err("device lost"));
-            assert_eq!(ready.get(), after_ready);
-            assert_eq!(
-                writes.get(),
-                1 + usize::from(fail == "write") + 2 * usize::from(after_ready)
-            );
+            assert_eq!(ready.get(), expect_ready);
+            assert_eq!(writes.get(), expect_writes);
         }
     }
 }
