@@ -27,7 +27,7 @@ fn available(source: BoostSource) -> Option<(f64, f64)> {
             && true_peak_db.is_finite() =>
         {
             Some((
-                (rounded_range(range.lra_lu as f64) - 5.0).clamp(0.0, 16.0),
+                (rounded_range(range.lra_lu) - 5.0).clamp(0.0, 16.0),
                 true_peak_db as f64,
             ))
         }
@@ -404,7 +404,7 @@ pub(crate) mod tests {
         samples
     }
 
-    pub(crate) fn measured(width: f32) -> BoostSource {
+    pub(crate) fn measured(width: f64) -> BoostSource {
         BoostSource::Measured {
             range: NormalizeRange {
                 lra_lu: width,
@@ -441,7 +441,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn reference_output(width: f32, level: u32) -> Vec<f32> {
+    pub(crate) fn reference_output(width: f64, level: u32) -> Vec<f32> {
         let mut boost = NormalizeBoost::new(RATE);
         let mut input = input_frames();
         let block = block(measured(width), level);
@@ -481,6 +481,15 @@ pub(crate) mod tests {
         }
         assert_eq!(available(measured(24.0)).unwrap().0, 16.0);
         assert_eq!(available(measured(5.0)).unwrap().0, 0.0);
+    }
+
+    #[test]
+    fn norm_boost_1377_metadata_decimal_width_preserves_rounding_boundary() {
+        for (text, expected) in [("5.050", 0.0), ("5.051", 0.1), ("5.150", 0.2)] {
+            let width = crate::video::normalize_scanner::parse_lra(text).unwrap();
+            assert!((available(measured(width)).unwrap().0 - expected).abs() < 1e-12);
+        }
+        assert_eq!(crate::video::normalize_scanner::parse_lra("NaN"), None);
     }
 
     #[test]

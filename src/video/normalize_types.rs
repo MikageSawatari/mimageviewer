@@ -99,7 +99,7 @@ pub struct NormalizeMeasurement {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NormalizeRange {
-    pub lra_lu: f32,
+    pub lra_lu: f64,
     pub audio_duration_secs: f64,
 }
 

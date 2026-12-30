@@ -1406,6 +1406,7 @@ impl AudioPath {
 struct ClocklessAudioProcessor {
     normalize_gain: f32,
     boost: super::normalize_boost::NormalizeBoost,
+    last_real_stages: super::audio::AppliedAudioStages,
     boost_source: super::normalize_gain::BoostSource,
     boost_level: u32,
     boost_stream: usize,
@@ -1714,6 +1715,7 @@ impl ClocklessAudioProcessor {
         Ok(Self {
             normalize_gain: config.normalize_gain as f32,
             boost: super::normalize_boost::NormalizeBoost::new(sample_rate),
+            last_real_stages: Default::default(),
             boost_source: config.boost_source,
             boost_level: config.boost_level,
             boost_stream: config.boost_stream,
@@ -1790,17 +1792,18 @@ impl ClocklessAudioProcessor {
         self.boost.process(&mut chunk.samples, &[db], block, real);
 
         let mut latency_secs = 0.0;
+        let mut user_applied = false;
+        let user_allowed = real || self.last_real_stages.user;
         if let Some(chain) = self.vst3.as_ref()
+            && user_allowed
             && !chain.processor.available()
             && !chain.failed.swap(true, Ordering::AcqRel)
         {
             chain.status.mark_unavailable();
         }
-        if let Some(chain) = self
-            .vst3
-            .as_ref()
-            .filter(|chain| !chain.failed.load(Ordering::Acquire) && chain.processor.available())
-        {
+        if let Some(chain) = self.vst3.as_ref().filter(|chain| {
+            user_allowed && !chain.failed.load(Ordering::Acquire) && chain.processor.available()
+        }) {
             if chain.processor.sample_rate() != self.sample_rate {
                 if !chain.failed.swap(true, Ordering::AcqRel) {
                     chain.status.mark_rate_mismatch(
@@ -1816,6 +1819,7 @@ impl ClocklessAudioProcessor {
                     .process_if_available(&chunk.samples, &mut self.vst3_output)
                 {
                     Ok(true) => {
+                        user_applied = true;
                         self.vst3_health.succeeded();
                         std::mem::swap(&mut chunk.samples, &mut self.vst3_output);
                         latency_secs += chain.processor.total_latency_samples() as f64
@@ -1838,17 +1842,19 @@ impl ClocklessAudioProcessor {
         let user_latency_secs = latency_secs;
         let mut effetune_applied = false;
         let mut effetune_latency_secs = 0.0;
+        // The Remote worker owns one fixed Sound generation.
+        let sound_allowed =
+            real || (self.last_real_stages.sound.is_some() && !self.effetune_slot.is_stale());
         if let Some(chain) = self.effetune.as_ref()
+            && sound_allowed
             && !chain.processor.available()
             && !chain.failed.swap(true, Ordering::AcqRel)
         {
             chain.status.mark_unavailable();
         }
-        if let Some(chain) = self
-            .effetune
-            .as_ref()
-            .filter(|chain| !chain.failed.load(Ordering::Acquire) && chain.processor.available())
-        {
+        if let Some(chain) = self.effetune.as_ref().filter(|chain| {
+            sound_allowed && !chain.failed.load(Ordering::Acquire) && chain.processor.available()
+        }) {
             if chain.processor.sample_rate() != self.sample_rate {
                 if !chain.failed.swap(true, Ordering::AcqRel) {
                     chain.status.mark_rate_mismatch(
@@ -1906,6 +1912,12 @@ impl ClocklessAudioProcessor {
                     }
                 }
             }
+        }
+        if real {
+            self.last_real_stages = super::audio::AppliedAudioStages {
+                user: user_applied,
+                sound: effetune_applied.then_some(0),
+            };
         }
         if !effetune_applied {
             self.effetune_input_limiter.reset();
@@ -3264,8 +3276,8 @@ mod tests {
         let mut chunk = audio_chunk(vec![0.6; 40]);
         chunk.duration_secs = 0.02;
         processor.process(chunk).unwrap();
-        effect.fail.store(true, Ordering::Release);
         let boost_tail = processor.flush_boost_tail().unwrap();
+        effect.fail.store(true, Ordering::Release);
         assert!(boost_tail.samples.contains(&0.6));
         processor.start_tail();
         let tail = processor.process_tail().unwrap();
@@ -3356,6 +3368,86 @@ mod tests {
             available: AtomicBool::new(true),
             calls: AtomicUsize::new(0),
         })
+    }
+
+    struct TailEnabledProcessor {
+        enabled: AtomicBool,
+        calls: AtomicUsize,
+    }
+
+    impl ClocklessVstProcessor for TailEnabledProcessor {
+        fn sample_rate(&self) -> u32 {
+            1_000
+        }
+        fn prepare(&self) -> ClocklessVstPrepareResult {
+            ClocklessVstPrepareResult {
+                active_slots: 1,
+                warning: None,
+            }
+        }
+        fn reset(&self) {}
+        fn total_latency_samples(&self) -> u32 {
+            4
+        }
+        fn process_block(&self, src: &[f32], dst: &mut [f32]) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            dst.copy_from_slice(src);
+            Ok(())
+        }
+        fn process_if_available(&self, src: &[f32], dst: &mut [f32]) -> Result<bool, String> {
+            if !self.enabled.load(Ordering::Acquire) {
+                return Ok(false);
+            }
+            self.process_block(src, dst).map(|()| true)
+        }
+    }
+
+    #[test]
+    fn norm_boost_1377_remote_eos_skips_newly_enabled_stages() {
+        // Remote snapshots FX at generation creation; a live host can still
+        // become applicable between its last real block and EOS.
+        for (enable_user, enable_sound) in [(true, true), (false, true), (true, false)] {
+            let make_stage = || {
+                Arc::new(TailEnabledProcessor {
+                    enabled: AtomicBool::new(false),
+                    calls: AtomicUsize::new(0),
+                })
+            };
+            let user = make_stage();
+            let sound = make_stage();
+            let config = with_unlimited_fake_effetune(
+                ClocklessAudioProcessing::with_vst3(1.0, user.clone(), 1, None),
+                sound.clone(),
+            );
+            let mut processor = ClocklessAudioProcessor::new(config, 1_000).unwrap();
+            let input = vec![0.25; 60];
+            let mut real = audio_chunk(input.clone());
+            real.duration_secs = 0.030;
+            let first = processor.process(real).unwrap();
+            assert_eq!(first.pdc_latency_secs_at_process, 0.015);
+            let mut output = first.samples;
+            let mut end = first.audible_pts_secs + first.duration_secs;
+            user.enabled.store(enable_user, Ordering::Release);
+            sound.enabled.store(enable_sound, Ordering::Release);
+            let boost_tail = processor.flush_boost_tail().unwrap();
+            assert_eq!(boost_tail.pdc_latency_secs_at_process, 0.015);
+            assert!((boost_tail.audible_pts_secs - end).abs() < 1e-9);
+            end += boost_tail.duration_secs;
+            output.extend(boost_tail.samples);
+            processor.start_tail();
+            while !processor.tail_complete() {
+                if let Some(chunk) = processor.process_tail() {
+                    assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                    end += chunk.duration_secs;
+                    output.extend(chunk.samples);
+                }
+            }
+            assert_eq!(user.calls.load(Ordering::Acquire), 0);
+            assert_eq!(sound.calls.load(Ordering::Acquire), 0);
+            assert_eq!(&output[..30], &[0.0; 30]);
+            assert_eq!(&output[30..], input.as_slice());
+            assert!((end - 10.030).abs() < 1e-9);
+        }
     }
 
     fn changing_latency_processor(
@@ -4158,8 +4250,8 @@ mod tests {
                 assert_eq!(effect.reset_count.load(Ordering::Acquire), resets);
             }
             // EOS uses the same live owner, not the last block's preference.
-            slot.set_pre_limiter_enabled(false);
             let _ = processor.flush_boost_tail();
+            slot.set_pre_limiter_enabled(false);
             processor.start_tail();
             processor.process_tail().unwrap();
             let inputs = effect.inputs.lock().unwrap();

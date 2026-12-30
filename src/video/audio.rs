@@ -2073,6 +2073,7 @@ fn boost_audio_pump_priority() {
 #[derive(Clone, Copy)]
 enum EffectsPumpTestPoint {
     Raw,
+    BoostTail,
     TailStarted,
 }
 #[cfg(all(test, windows))]
@@ -2258,11 +2259,12 @@ fn run_pump(
     #[cfg(windows)]
     let mut effects_history: Option<(u64, bool)> = None;
     #[cfg(windows)]
-    // The last ordinary DSP block (including the boost drain with held audio)
-    // decides whether the legacy shutdown flush is needed.
+    // The last real block decides whether the legacy shutdown flush is needed.
     let mut last_block_effects_bypassed = false;
     #[cfg(windows)]
-    let mut tail_effects_bypassed = false;
+    let mut tail_effects_bypassed = None;
+    #[cfg(windows)]
+    let mut last_real_stages = AppliedAudioStages::default();
     let mut epoch_trace = AudioEpochTrace::default();
     let mut logged_first_output_serial = u64::MAX;
     let mut time_stretcher = TimeStretcher::new(sample_rate);
@@ -2310,7 +2312,7 @@ fn run_pump(
     // このシーク世代の seek_target (= 最初の post-seek フレームの input PTS)。
     // PDC 適用後の chunk が `audible_pts < seek_target` だと「pre-target silence」と
     // 判定して push せずに drop する (= Codex P1-1: 早すぎる BufferReady 防止)。
-    // 新 seek 世代の最初のフレームで Some(pts_secs) に set。
+    // 新 seek 世代の最初のフレームで target を set し、切る総フレーム数を一度決める。
     // 「最初の post-target chunk が processed に届いた」時点で None にすると、その後の
     // chunk は無条件 push でいい。
     //
@@ -2319,7 +2321,7 @@ fn run_pump(
     // target まで trim 済みなので通常は target 近傍になる。
     // BufferReady audio_anchor 用の **user-requested target** とは別管理
     // (= `pump_anchor_target_secs` 参照)。
-    let mut seek_target_secs: Option<f64> = None;
+    let mut pre_target_trim = PreTargetTrim::None;
     // **Codex P1 (2026-05-01)**: BufferReady の audio_anchor pts として報告する
     // **user-requested seek target**。
     // demux Flush 経由で全 AudioFrame に焼き付けられている `frame.seek_target_secs`
@@ -2477,8 +2479,15 @@ fn run_pump(
                 time_stretcher.reset();
                 // PDC trim 用 seek_target は実際に emit された最初の audio frame PTS。
                 // audio decode 側は target まで trim 済みなので通常は target 近傍。
-                // 詳細は seek_target_secs の宣言コメント参照。
-                seek_target_secs = Some(frame.pts_secs);
+                // 詳細は pre_target_trim の宣言コメント参照。
+                pre_target_trim = PreTargetTrim::Undecided {
+                    target: frame.pts_secs,
+                };
+                #[cfg(windows)]
+                {
+                    tail_effects_bypassed = None;
+                    last_real_stages = AppliedAudioStages::default();
+                }
                 // BufferReady anchor 用 target は demux Flush 経由で焼き付けられた
                 // user-requested target。
                 // None フォールバック: 失敗 seek / 初期 open など、target が無い場合は
@@ -2629,7 +2638,12 @@ fn run_pump(
                 safety_limiter.reset();
                 effetune_input_limiter.reset();
                 dsp_tail = AudioDspTail::Empty;
-                seek_target_secs = None;
+                pre_target_trim = PreTargetTrim::None;
+                #[cfg(windows)]
+                {
+                    tail_effects_bypassed = None;
+                    last_real_stages = AppliedAudioStages::default();
+                }
                 pump_anchor_target_secs = None;
                 activated = false;
 
@@ -2771,7 +2785,9 @@ fn run_pump(
                     None
                 };
             #[cfg(windows)]
-            let block_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+            let raw_effects_bypassed = raw_chunk_opt
+                .as_ref()
+                .map(|_| effects_bypass.load(Ordering::Acquire));
             let prepared = if let Some((raw, normalize)) = raw_chunk_opt {
                 #[cfg(all(test, windows))]
                 effects_pump_test_point(EffectsPumpTestPoint::Raw);
@@ -2830,14 +2846,28 @@ fn run_pump(
                 if stretched.samples.is_empty() {
                     continue;
                 }
+                #[cfg(windows)]
+                let block_effects_bypassed = if real {
+                    raw_effects_bypassed.unwrap()
+                } else {
+                    let live_bypassed = effects_bypass.load(Ordering::Acquire);
+                    let bypassed = live_bypassed || last_block_effects_bypassed;
+                    tail_effects_bypassed = Some(bypassed);
+                    bypassed
+                };
+                #[cfg(all(test, windows))]
+                if !real {
+                    effects_pump_test_point(EffectsPumpTestPoint::BoostTail);
+                }
                 normalize_boost.process(&mut stretched.samples, &normalize_frame_db, block, real);
                 #[cfg(windows)]
                 {
-                    let restoring = effects_restore_needed(
-                        &mut effects_history,
-                        block.serial,
-                        block_effects_bypassed,
-                    );
+                    let restoring = real
+                        && effects_restore_needed(
+                            &mut effects_history,
+                            block.serial,
+                            block_effects_bypassed,
+                        );
                     if restoring
                         && !cancel.load(Ordering::Acquire)
                         && let Some(crate::video::dsp::coordinator::LocalBlockMode::Dsp(permit)) =
@@ -2868,8 +2898,12 @@ fn run_pump(
                         }
                         effetune_input_limiter.reset();
                     }
-                    last_block_effects_bypassed = block_effects_bypassed;
+                    if real {
+                        last_block_effects_bypassed = block_effects_bypassed;
+                    }
                 }
+                #[cfg(windows)]
+                let mut user_applied = false;
                 #[cfg(windows)]
                 let (output_samples, mut current_pdc_latency_secs): (
                     Vec<f32>,
@@ -2877,6 +2911,7 @@ fn run_pump(
                 ) = if let Some(b) = &dsp_bridge {
                     if dsp_allowed
                         && !block_effects_bypassed
+                        && (real || last_real_stages.user)
                         && b.is_enabled()
                         && b.active_slot_count() > 0
                     {
@@ -2884,6 +2919,7 @@ fn run_pump(
                         let process_result = b.process_block(&stretched.samples, &mut fx_out);
                         let success = process_result.is_ok();
                         if success {
+                            user_applied = true;
                             // 連続成功カウンタを進め、`HEALTHY_RESET` 回連続成功でようやく
                             // 失敗カウンタをリセット (= partial desync 中の偶発 Ok で counter が
                             // 不当にゼロ戻りするのを防ぐ)
@@ -2993,12 +3029,15 @@ fn run_pump(
                     && let Some(slot) = effetune_slot.as_ref()
                 {
                     if let Some((generation, bridge)) = slot.snapshot() {
-                        if effetune_reset_failed_serial != Some(block.serial) {
+                        if effetune_reset_failed_serial != Some(block.serial)
+                            && (real
+                                || (last_real_stages.sound == Some(generation) && !slot.is_stale()))
+                        {
                             let mut effetune_latency_secs =
                                 bridge.total_latency_samples() as f64 / sample_rate as f64;
                             let mut admission =
                                 slot.admit(current_pdc_latency_secs, effetune_latency_secs);
-                            let recovering = admission.is_ok() && slot.is_stale();
+                            let recovering = real && admission.is_ok() && slot.is_stale();
                             let recovery = if recovering {
                                 slot.reset_if_admitted(
                                     current_pdc_latency_secs,
@@ -3070,6 +3109,13 @@ fn run_pump(
                     }
                 }
 
+                #[cfg(windows)]
+                if real {
+                    last_real_stages = AppliedAudioStages {
+                        user: user_applied,
+                        sound: effetune_generation,
+                    };
+                }
                 #[cfg(windows)]
                 if !effetune_applied && !block_effects_bypassed {
                     effetune_input_limiter.reset();
@@ -3179,8 +3225,9 @@ fn run_pump(
                     if clock.begin_audio_tail(eos_serial) {
                         #[cfg(windows)]
                         {
-                            tail_effects_bypassed = effects_bypass.load(Ordering::Acquire);
-                            dsp_tail.start_local(eos_serial, tail_effects_bypassed);
+                            let bypassed = *tail_effects_bypassed
+                                .get_or_insert_with(|| effects_bypass.load(Ordering::Acquire));
+                            dsp_tail.start_local(eos_serial, bypassed);
                             #[cfg(test)]
                             effects_pump_test_point(EffectsPumpTestPoint::TailStarted);
                         }
@@ -3212,7 +3259,7 @@ fn run_pump(
                     |generation, latency_frames, input, output| {
                         #[cfg(windows)]
                         {
-                            if tail_effects_bypassed
+                            if tail_effects_bypassed.unwrap_or(false)
                                 || !local_tail_dsp_allowed(dsp_allowed, eos_serial, &clock, &cancel)
                             {
                                 return false;
@@ -3288,48 +3335,16 @@ fn run_pump(
                 chunk
             };
             let current_latency_source_secs = untrimmed.pdc_latency_secs_at_process;
-            let audible_pts_secs = untrimmed.audible_pts_secs;
-            let duration_secs = untrimmed.duration_secs;
             let source_secs_per_output_sec = untrimmed.source_secs_per_output_sec;
-
-            // ── pre-target trim (Codex P1-1: PDC plugin で早すぎる BufferReady 防止) ──
-            //
-            // PDC=N の plugin では post-VST output 最初の N 秒分は delay-line silence
-            // (= flush_with_silence で埋めた silence)。これを processed に push すると
-            // BufferReady が pre-target silence で fire し、Playing 入場直後に無音 +
-            // wrong clock anchor になる。
-            //
-            // 対策: pre_target_trim_decision で DropAll / TrimFront / KeepAll を判定。
-            // 最初の post-target chunk (= TrimFront or KeepAll で push 成功) が
-            // 出来た時点で seek_target_secs を None にする (= 以降は無条件 push)。
             let mut samples = untrimmed.samples;
-            let mut chunk_audible_pts = audible_pts_secs;
-            if let Some(target) = seek_target_secs {
-                match pre_target_trim_decision(
-                    audible_pts_secs,
-                    duration_secs,
-                    source_secs_per_output_sec,
-                    target,
-                    samples_per_sec,
-                    2,
-                ) {
-                    TrimResult::DropAll => continue,
-                    TrimResult::TrimFront {
-                        trim_samples,
-                        new_audible_pts,
-                    } => {
-                        if trim_samples >= samples.len() {
-                            continue;
-                        }
-                        samples.drain(..trim_samples);
-                        chunk_audible_pts = new_audible_pts;
-                        seek_target_secs = None;
-                    }
-                    TrimResult::KeepAll => {
-                        seek_target_secs = None;
-                    }
-                }
-            }
+            let (trim_frames, chunk_audible_pts) = pre_target_trim.trim(
+                samples.len() / 2,
+                untrimmed.audible_pts_secs,
+                current_latency_source_secs,
+                source_secs_per_output_sec,
+                sample_rate,
+            );
+            samples.drain(..trim_frames * 2);
             if samples.is_empty() {
                 continue; // 全 trim で空になった (= 通常ありえないが防御)
             }
@@ -3490,8 +3505,7 @@ fn run_pump(
         // 関わらず readiness を通知する (review-v2.3.0 P2-6)。post-seek で末尾間際に
         // 到達した場合も同様 (残り実データが閾値未満でも開始してよい)。
         if !pending_at_head
-            && (processed_secs + 0.5 / sample_rate as f64
-                >= READY_THRESHOLD_SECS - normalize_boost.latency_secs()
+            && (audio_ready_with_boost(processed_secs, sample_rate, normalize_boost.latency_secs())
                 || clock.is_demux_exhausted())
         {
             // T15 (Codex R-VENG-001): BufferReady を **engine が待っている state でのみ** 送る。
@@ -4041,57 +4055,91 @@ fn processed_chunk_matches_live_seek(
     chunk_serial == dequeued_serial && chunk_serial == pump_serial && chunk_serial == clock_serial
 }
 
-/// pre-target trim 結果。
-enum TrimResult {
-    /// chunk 全体が target 前 (= drop)
-    DropAll,
-    /// chunk 全体が target 以降 (= 無加工で push、`audible_pts` を返す)
-    KeepAll,
-    /// chunk が target を跨ぐ (= 先頭を sample-level trim、新 `audible_pts` を返す)
-    TrimFront {
-        /// 先頭から drop する sample 数 (= channel-aligned)
-        trim_samples: usize,
-        /// trim 後の chunk 先頭の audible PTS
-        new_audible_pts: f64,
+// Fractional stretch carry (<1 frame) plus trim rounding (<=1 frame).
+fn audio_ready_with_boost(processed: f64, rate: u32, boost_delay: f64) -> bool {
+    let rate = rate as f64;
+    (processed * rate).round() + 2.0 >= READY_THRESHOLD_SECS * rate - (boost_delay * rate).round()
+}
+
+/// pre-target trim (Codex P1-1: 遅延の大きい plugin で早すぎる BufferReady を防ぐ)。
+///
+/// 遅延 N の経路では、最初の N 秒分の出力は delay line の無音になる。そのまま push すると
+/// 無音で BufferReady が出て、時計の anchor も誤る。target より前の出力を先頭から捨てる。
+///
+/// 捨てる量は世代の最初のブロックで総フレーム数として 1 回決め、以後は残りを数える。
+/// PTS と実フレーム数には 1 フレーム未満の差があり、ブロックごとに PTS から計算し直すと、
+/// 切り終わりが次のブロックへ移っただけで 1 フレームずれる (§1.1377)。
+/// 決め直すのは、遅延の合計か速さが変わった時だけ。
+#[derive(Clone, Copy)]
+enum PreTargetTrim {
+    None,
+    Undecided {
+        target: f64,
+    },
+    Remaining {
+        target: f64,
+        latency_frames: usize,
+        speed: f64,
+        frames: usize,
     },
 }
 
-/// PDC 有効時の pre-target trim 判定 (Codex P1-1 反映)。
-///
-/// chunk の audible 範囲 [audible_pts, audible_pts + duration) と target を比較:
-/// - `audible_end <= target`: chunk 全体が pre-target → DropAll
-/// - `audible_pts >= target`: chunk 全体が post-target → KeepAll
-/// - 跨ぎ: TrimFront で先頭を `target` 秒 sample-level trim
-///
-/// 戻り値の `trim_samples` は **interleaved stereo の sample 数** (= channels=2 単位
-/// に丸めた値)。呼出側はこの値で `samples.drain(..trim_samples)` する。
-fn pre_target_trim_decision(
-    audible_pts_secs: f64,
-    output_duration_secs: f64,
-    source_secs_per_output_sec: f64,
-    target_secs: f64,
+fn pre_target_frames(
+    audible_pts: f64,
+    target: f64,
+    speed: f64,
     samples_per_sec: f64,
     channels: usize,
-) -> TrimResult {
-    let source_rate = source_secs_per_output_sec.max(1.0e-6);
-    let audible_end = audible_pts_secs + output_duration_secs * source_rate;
-    if audible_end <= target_secs - 1e-6 {
-        TrimResult::DropAll
-    } else if audible_pts_secs >= target_secs - 1e-6 {
-        TrimResult::KeepAll
-    } else {
-        let trim_source_secs = target_secs - audible_pts_secs;
-        let trim_output_secs = trim_source_secs / source_rate;
-        let trim_samples_raw = (trim_output_secs * samples_per_sec).round() as usize;
-        // channel-aligned (= interleaved stereo は 2 単位)
-        let trim_samples = (trim_samples_raw / channels) * channels;
-        let new_audible_pts =
-            audible_pts_secs + (trim_samples as f64 / samples_per_sec) * source_rate;
-        TrimResult::TrimFront {
-            trim_samples,
-            new_audible_pts,
-        }
+) -> usize {
+    if audible_pts >= target - 1e-6 {
+        return 0;
     }
+    // Preserve the old interleaved-sample rounding before stereo alignment.
+    (((target - audible_pts) / speed.max(1e-6) * samples_per_sec).round() as usize) / channels
+}
+
+impl PreTargetTrim {
+    fn trim(
+        &mut self,
+        block_frames: usize,
+        audible_pts: f64,
+        latency_source_secs: f64,
+        speed: f64,
+        rate: u32,
+    ) -> (usize, f64) {
+        let latency_frames = (latency_source_secs / speed.max(1e-6) * rate as f64).round() as usize;
+        let (target, remaining) = match *self {
+            Self::None => return (0, audible_pts),
+            Self::Remaining {
+                target,
+                latency_frames: previous,
+                speed: previous_speed,
+                frames,
+            } if previous == latency_frames && previous_speed == speed => (target, frames),
+            Self::Undecided { target } | Self::Remaining { target, .. } => (
+                target,
+                pre_target_frames(audible_pts, target, speed, rate as f64 * 2.0, 2),
+            ),
+        };
+        let cut = remaining.min(block_frames);
+        *self = if cut < block_frames {
+            Self::None
+        } else {
+            Self::Remaining {
+                target,
+                latency_frames,
+                speed,
+                frames: remaining - cut,
+            }
+        };
+        (cut, audible_pts + cut as f64 / rate as f64 * speed)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct AppliedAudioStages {
+    pub user: bool,
+    pub sound: Option<u64>,
 }
 
 fn remaining_first_chunk_secs(buf: &AudioBuffer) -> f64 {
@@ -5158,6 +5206,16 @@ mod tests {
             latency: u32,
             hook: impl FnOnce(AudioDspChain, Arc<AvClock>) -> Box<dyn Fn(EffectsPumpTestPoint) + Send>,
         ) -> Self {
+            Self::with_stages(bypassed, latency, true, true, hook)
+        }
+
+        fn with_stages(
+            bypassed: bool,
+            latency: u32,
+            user_enabled: bool,
+            sound_enabled: bool,
+            hook: impl FnOnce(AudioDspChain, Arc<AvClock>) -> Box<dyn Fn(EffectsPumpTestPoint) + Send>,
+        ) -> Self {
             use crate::video::dsp::{
                 DspBridge,
                 coordinator::{DspOwner, DspProcessingCoordinator},
@@ -5176,11 +5234,15 @@ mod tests {
                 ..Default::default()
             });
             let bridge = DspBridge::new();
-            bridge.install_audio_processor_for_test(user.clone());
+            if user_enabled {
+                bridge.install_audio_processor_for_test(user.clone());
+            }
             chain.user = Some(bridge);
-            let bridge = DspBridge::new();
-            bridge.install_audio_processor_for_test(sound.clone());
-            chain.effetune.publish_audio_for_test(7, bridge);
+            if sound_enabled {
+                let bridge = DspBridge::new();
+                bridge.install_audio_processor_for_test(sound.clone());
+                chain.effetune.publish_audio_for_test(7, bridge);
+            }
             let request = coordinator
                 .reserve(DspOwner::Local {
                     pump_instance: 1142,
@@ -5363,7 +5425,7 @@ mod tests {
         for (last_bypassed, tail_bypassed) in [(false, true), (false, false), (true, false)] {
             let mut fixture = EffectsPumpFixture::new(last_bypassed, 4800, |chain, _| {
                 Box::new(move |point| {
-                    if matches!(point, EffectsPumpTestPoint::TailStarted) {
+                    if matches!(point, EffectsPumpTestPoint::BoostTail) {
                         chain
                             .effects_bypass
                             .store(!tail_bypassed, Ordering::Release);
@@ -5418,7 +5480,7 @@ mod tests {
                     .sum::<usize>();
                 fixture.clock.audio_tail_complete()
             });
-            let upstream_frames = if tail_bypassed {
+            let upstream_frames = if last_bypassed || tail_bypassed {
                 0
             } else {
                 fixture.sound.latency as usize + limiter_frames
@@ -5435,7 +5497,7 @@ mod tests {
             );
             assert!(!fixture.clock.begin_audio_tail(0));
             let tail_calls = fixture.sound.calls.load(Ordering::Acquire) - before;
-            if tail_bypassed {
+            if last_bypassed || tail_bypassed {
                 assert_eq!(tail_calls, 0);
             } else {
                 let tail_block_frames = (sample_rate as usize / 100).max(1);
@@ -5444,6 +5506,98 @@ mod tests {
                     1 + upstream_frames.div_ceil(tail_block_frames) as u64
                 );
             }
+            fixture.finish();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn norm_boost_1377_local_eos_skips_newly_enabled_stages() {
+        for case in 0..3 {
+            let bypassed = case == 0;
+            let mut fixture =
+                EffectsPumpFixture::with_stages(bypassed, 4, bypassed, bypassed, |_, _| {
+                    Box::new(|_| {})
+                });
+            fixture.send(1.0);
+            assert!(processed_reaches(&fixture.buffer, 1));
+            assert_eq!(fixture.user.calls.load(Ordering::Acquire), 0);
+            assert_eq!(fixture.sound.calls.load(Ordering::Acquire), 0);
+            let user_resets = fixture.user.resets.load(Ordering::Acquire);
+            let sound_resets = fixture.sound.resets.load(Ordering::Acquire);
+            match case {
+                0 => fixture.chain.effects_bypass.store(false, Ordering::Release),
+                1 => {
+                    let bridge = crate::video::dsp::DspBridge::new();
+                    bridge.install_audio_processor_for_test(fixture.sound.clone());
+                    fixture.chain.effetune.publish_audio_for_test(7, bridge);
+                }
+                _ => fixture
+                    .chain
+                    .user
+                    .as_ref()
+                    .unwrap()
+                    .install_audio_processor_for_test(fixture.user.clone()),
+            }
+            fixture.clock.note_audio_decoded_eos(0);
+            wait_effects_test(|| fixture.clock.audio_tail_complete());
+            let buffer = fixture.buffer.lock().unwrap();
+            let mut pts = 1.0;
+            let mut output = Vec::new();
+            for chunk in &buffer.processed {
+                assert!((chunk.audible_pts_secs - pts).abs() < 1e-9);
+                pts += chunk.duration_secs;
+                output.extend_from_slice(&chunk.samples);
+            }
+            assert_eq!(output, vec![0.25; 2880]);
+            assert_eq!(fixture.user.calls.load(Ordering::Acquire), 0);
+            assert_eq!(fixture.sound.calls.load(Ordering::Acquire), 0);
+            assert_eq!(fixture.user.resets.load(Ordering::Acquire), user_resets);
+            assert_eq!(fixture.sound.resets.load(Ordering::Acquire), sound_resets);
+            drop(buffer);
+            fixture.finish();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn norm_boost_1377_local_eos_skips_recovered_or_replaced_sound() {
+        for replaced in [false, true] {
+            let mut fixture = latency_fixture();
+            if !replaced {
+                fixture.exceed_sound_latency();
+                fixture.latency_block(1.03);
+                fixture.restore_sound_latency();
+            }
+            let sound_calls = fixture.sound.calls.load(Ordering::Acquire);
+            let sound_resets = fixture.sound.resets.load(Ordering::Acquire);
+            let new_sound = Arc::new(EffectsTestProcessor::default());
+            if replaced {
+                let bridge = crate::video::dsp::DspBridge::new();
+                bridge.install_audio_processor_for_test(new_sound.clone());
+                fixture.chain.effetune.publish_audio_for_test(8, bridge);
+            }
+            fixture.clock.note_audio_decoded_eos(0);
+            wait_effects_test(|| fixture.clock.audio_tail_complete());
+            let buffer = fixture.buffer.lock().unwrap();
+            let emitted: usize = buffer
+                .processed
+                .iter()
+                .map(|chunk| chunk.samples.len() / 2)
+                .sum();
+            assert_eq!(emitted, 720);
+            assert!(
+                buffer
+                    .processed
+                    .iter()
+                    .flat_map(|chunk| &chunk.samples)
+                    .any(|sample| sample.abs() > 1e-6)
+            );
+            assert_eq!(fixture.sound.calls.load(Ordering::Acquire), sound_calls);
+            assert_eq!(fixture.sound.resets.load(Ordering::Acquire), sound_resets);
+            assert_eq!(new_sound.calls.load(Ordering::Acquire), 0);
+            assert_eq!(new_sound.resets.load(Ordering::Acquire), 0);
+            drop(buffer);
             fixture.finish();
         }
     }
@@ -5698,14 +5852,26 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn latency_limit_local_eos_skips_sound_tail_and_preserves_final_limiter_drain() {
-        let fixture = latency_fixture();
+        let owner = Arc::new(Mutex::new(None::<Arc<EffectsTestProcessor>>));
+        let hook_owner = owner.clone();
+        let fixture = EffectsPumpFixture::new(false, 4, move |_, _| {
+            Box::new(move |point| {
+                if matches!(point, EffectsPumpTestPoint::TailStarted) {
+                    hook_owner
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .reported_latency
+                        .store(96_000, Ordering::Release);
+                }
+            })
+        });
+        *owner.lock().unwrap() = Some(fixture.user.clone());
+        *fixture.sound.gain.lock().unwrap() = 2.0;
+        fixture.latency_block(1.0);
         let before = fixture.sound.calls.load(Ordering::Acquire);
-        // Keep Sound's own latency equal to the armed tail plan. Only the
-        // combined admission changes; the old latency-equality guard cannot help.
-        fixture
-            .user
-            .reported_latency
-            .store(96_000, Ordering::Release);
+        // Change only the combined admission after the boost block has passed.
         fixture.clock.note_audio_decoded_eos(0);
         let mut samples = Vec::new();
         wait_effects_test(|| {
@@ -5718,7 +5884,7 @@ mod tests {
         for chunk in fixture.buffer.lock().unwrap().processed.drain(..) {
             samples.extend(chunk.samples);
         }
-        assert_eq!(fixture.sound.calls.load(Ordering::Acquire), before);
+        assert_eq!(fixture.sound.calls.load(Ordering::Acquire), before + 1);
         assert_eq!(
             samples.len(),
             (SafetyLimiter::new(48_000, 2).lookahead_frames
@@ -8332,7 +8498,18 @@ mod tests {
             engine_state: Arc<AtomicU8>,
             event_tx: crate::video::EngineEventSender,
         ) -> Self {
-            let buffer = make_buffer(48_000);
+            Self::start_at_rate(48_000, audio_rx, clock, cancel, engine_state, event_tx)
+        }
+
+        fn start_at_rate(
+            rate: u32,
+            audio_rx: Receiver<AudioFrame>,
+            clock: Arc<AvClock>,
+            cancel: Arc<AtomicBool>,
+            engine_state: Arc<AtomicU8>,
+            event_tx: crate::video::EngineEventSender,
+        ) -> Self {
+            let buffer = make_buffer(rate);
             let (shutdown, shutdown_rx) = bounded(1);
             let worker_buffer = Arc::clone(&buffer);
             let worker_cancel = Arc::clone(&cancel);
@@ -8377,18 +8554,34 @@ mod tests {
         }
     }
 
-    // 240 frames of final limiter latency + 480 frames of boost latency at 48 kHz.
     const SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES: usize = 720;
 
-    fn short_head_audio_1377_check_ready(state: u8, frames: usize, expect_ready: bool) {
+    fn short_head_audio_1377_check_ready(
+        state: u8,
+        rate: u32,
+        speed: f64,
+        after_seek: bool,
+        chunks: &[usize],
+        expected_frames: usize,
+        expect_ready: bool,
+    ) {
         use crate::video::engine::{EngineEvent, state::AudioEvent};
         use std::time::{Duration, Instant};
 
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        clock.set_playback_speed(speed);
+        let target = if after_seek { 59.0 } else { 0.0 };
+        if after_seek {
+            clock.request_seek(target);
+            clock.notify_seek_completed(target);
+            clock.clear_seek_target_override(clock.current_seek_serial());
+        }
+        let serial = clock.current_seek_serial();
         let cancel = Arc::new(AtomicBool::new(false));
         let (audio_tx, audio_rx) = bounded(8);
         let (raw_event_tx, event_rx) = bounded(16);
-        let pump = ShortHeadAudioPumpForTest::start(
+        let pump = ShortHeadAudioPumpForTest::start_at_rate(
+            rate,
             audio_rx,
             Arc::clone(&clock),
             cancel,
@@ -8399,12 +8592,12 @@ mod tests {
             ),
         );
 
-        const RATE: f64 = 48_000.0;
-        for start in (0..frames).step_by(1024) {
-            let count = (frames - start).min(1024);
+        let mut start = 0;
+        let rate_f64 = rate as f64;
+        for &count in chunks {
             let samples = (start..start + count)
                 .flat_map(|frame| {
-                    let phase = std::f64::consts::TAU * 440.0 * frame as f64 / RATE;
+                    let phase = std::f64::consts::TAU * 440.0 * frame as f64 / rate_f64;
                     let sample = (0.1 * phase.sin()) as f32;
                     [sample, sample]
                 })
@@ -8412,15 +8605,16 @@ mod tests {
             audio_tx
                 .send(AudioFrame {
                     samples,
-                    pts_secs: start as f64 / RATE,
-                    seek_serial: 0,
+                    pts_secs: target + start as f64 / rate_f64,
+                    seek_serial: serial,
                     stream_index: 0,
-                    duration_secs: count as f64 / RATE,
+                    duration_secs: count as f64 / rate_f64,
                     queued_wall_secs: 0.0,
-                    audio_tx_accounting_epoch: 0,
-                    seek_target_secs: None,
+                    audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
+                    seek_target_secs: after_seek.then_some(target),
                 })
                 .unwrap();
+            start += count;
         }
         // Keep audio_tx connected and leave both demux and audio decoder EOS unset.
         if expect_ready {
@@ -8429,13 +8623,12 @@ mod tests {
                 .expect("110 ms head audio must publish BufferReady without EOF");
             assert!(matches!(
                 event,
-                EngineEvent::Audio(AudioEvent::BufferReady { epoch: 0, .. })
+                EngineEvent::Audio(AudioEvent::BufferReady { epoch, .. }) if epoch == serial
             ));
         }
 
         // The processed cap can leave the final chunk in raw_pending. Count both
         // queues after the initial trim, without fixing their individual lengths.
-        let expected_frames = frames - SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES;
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let (processed, pending) = {
@@ -8453,7 +8646,9 @@ mod tests {
                         .sum::<usize>(),
                 )
             };
-            if processed > 0 && processed + pending == expected_frames {
+            if processed > 0
+                && processed + (pending as f64 / speed).floor() as usize == expected_frames
+            {
                 break;
             }
             assert!(
@@ -8472,7 +8667,7 @@ mod tests {
             );
         }
         assert!(!clock.is_demux_exhausted());
-        assert!(!clock.audio_decoded_eos(0));
+        assert!(!clock.audio_decoded_eos(serial));
         assert!(!clock.audio_tail_complete());
         pump.finish();
         drop(audio_tx);
@@ -8732,18 +8927,23 @@ mod tests {
 
     #[test]
     fn norm_boost_1377_gain_ramp_reports_unchanged_actual_frame_gain() {
-        let mut original = NormalizeGainRamp::new(1000, 2);
+        let mut expected_db = 0.0_f32;
+        let target_db = 20.0_f32 * 2.0_f32.log10();
+        let step = target_db / 4000.0;
         let mut observed = NormalizeGainRamp::new(1000, 2);
         let mut boost = NormalizeBoost::new(1000);
         let mut db = Vec::new();
         for (index, level) in [0, 70, 100, 5].into_iter().enumerate() {
-            let mut a = vec![0.1; 2000];
-            let mut b = a.clone();
-            original.apply_to_samples(&mut a, 2.0);
+            let mut b = vec![0.1; 2000];
             observed.apply_to_samples_with_db(&mut b, 2.0, &mut db);
-            assert_eq!(a, b);
-            for (frame, gain_db) in b.chunks_exact(2).zip(&db) {
-                assert!((frame[0] - 0.1 * normalize_db_to_linear(*gain_db)).abs() < 1e-7);
+            for (i, (frame, gain_db)) in b.chunks_exact(2).zip(&db).enumerate() {
+                expected_db += step;
+                if index == 3 && i == 999 {
+                    expected_db = target_db;
+                }
+                let expected_sample = 0.1 * 10.0_f32.powf(expected_db / 20.0);
+                assert_eq!(*gain_db, expected_db);
+                assert_eq!(frame, &[expected_sample; 2]);
             }
             let mut block = super::super::normalize_boost::tests::block(
                 super::super::normalize_boost::tests::measured(15.6),
@@ -8752,22 +8952,309 @@ mod tests {
             block.pts = index as f64;
             boost.process(&mut b, &db, block, true);
         }
-        assert_eq!(original.remaining_frames(), observed.remaining_frames());
-        assert_eq!(original.current_db, observed.current_db);
+        assert_eq!(observed.remaining_frames(), 0);
+        assert_eq!(observed.current_db, target_db);
     }
 
     #[test]
     fn short_head_audio_1377_110ms_ready_in_loading_and_buffering() {
         for state in [state_code::LOADING, state_code::BUFFERING] {
-            short_head_audio_1377_check_ready(state, 5280, true);
+            short_head_audio_1377_check_ready(
+                state,
+                48_000,
+                1.0,
+                false,
+                &[1024, 1024, 1024, 1024, 1024, 160],
+                5280 - SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES,
+                true,
+            );
         }
     }
 
     #[test]
     fn short_head_audio_1377_90ms_not_ready_in_loading_and_buffering() {
         for state in [state_code::LOADING, state_code::BUFFERING] {
-            short_head_audio_1377_check_ready(state, 4320, false);
+            short_head_audio_1377_check_ready(
+                state,
+                48_000,
+                1.0,
+                false,
+                &[1024, 1024, 1024, 1024, 224],
+                4320 - SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES,
+                false,
+            );
         }
+    }
+
+    #[test]
+    fn short_head_audio_1377_old_minimum_and_three_frames_shorter() {
+        for rate in [48_000_u32, 44_100] {
+            let old_delay = SafetyLimiter::new(rate, 2).lookahead_frames;
+            let input_frames = rate as usize / 10 + old_delay;
+            let delay = old_delay + NormalizeBoost::new(rate).latency_frames();
+            for state in [state_code::LOADING, state_code::BUFFERING] {
+                for (frames, ready) in [
+                    (input_frames, true),
+                    (input_frames - 2, true),
+                    (input_frames - 3, false),
+                ] {
+                    let chunks: Vec<_> = (0..frames)
+                        .step_by(1024)
+                        .map(|i| (frames - i).min(1024))
+                        .collect();
+                    short_head_audio_1377_check_ready(
+                        state,
+                        rate,
+                        1.0,
+                        false,
+                        &chunks,
+                        frames - delay,
+                        ready,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_head_audio_1377_seek_with_105_and_115ms_remaining() {
+        for rate in [48_000_u32, 44_100] {
+            let delay = SafetyLimiter::new(rate, 2).lookahead_frames
+                + NormalizeBoost::new(rate).latency_frames();
+            for ms in [105, 115] {
+                let frames = (rate as f64 * ms as f64 / 1000.0).round() as usize;
+                let chunks: Vec<_> = (0..frames)
+                    .step_by(1024)
+                    .map(|i| (frames - i).min(1024))
+                    .collect();
+                short_head_audio_1377_check_ready(
+                    state_code::BUFFERING,
+                    rate,
+                    1.0,
+                    true,
+                    &chunks,
+                    frames - delay,
+                    true,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_head_audio_1377_double_speed_fractional_stretch_and_trim() {
+        let rate = 48_000;
+        let stretched =
+            TimeStretcher::new(rate).process(&vec![0.1; 2048], 1024.0 / rate as f64, 2.0);
+        let d = (stretched.stretcher_latency_output_secs * rate as f64).round() as usize
+            + SafetyLimiter::new(rate, 2).lookahead_frames;
+        let chunks = [2 * d - 199, 677, 9120];
+        let expected =
+            chunks.iter().sum::<usize>() / 2 - d - NormalizeBoost::new(rate).latency_frames();
+        assert_eq!(expected, 4319);
+        short_head_audio_1377_check_ready(
+            state_code::LOADING,
+            rate,
+            2.0,
+            false,
+            &chunks,
+            expected,
+            true,
+        );
+    }
+
+    #[test]
+    fn norm_boost_1377_trim_counts_frames_across_fractional_pts_and_replans_latency() {
+        let rate = 44_100;
+        let latency = 661.0 / rate as f64;
+        let second_pts = 441.5 / rate as f64 - latency;
+        let mut trim = PreTargetTrim::Undecided { target: 0.0 };
+        let (first, _) = trim.trim(441, -latency, latency, 1.0, rate);
+        let (second, pts) = trim.trim(441, second_pts, latency, 1.0, rate);
+        assert_eq!((first, second), (441, 220));
+        assert!((pts - 0.5 / rate as f64).abs() < 1e-12);
+        assert_eq!(trim.trim(441, 0.1, latency, 1.0, rate).0, 0);
+
+        let mut trim = PreTargetTrim::Undecided { target: 0.0 };
+        assert_eq!(trim.trim(441, -latency, latency, 1.0, rate).0, 441);
+        let changed = 700.0 / rate as f64;
+        let second_pts = 441.5 / rate as f64 - changed;
+        assert_eq!(trim.trim(441, second_pts, changed, 1.0, rate).0, 258);
+
+        let mut trim = PreTargetTrim::Undecided { target: 0.0 };
+        assert_eq!(trim.trim(441, -latency, latency, 1.0, rate).0, 441);
+        assert_eq!(
+            trim.trim(441, -100.0 / rate as f64, latency * 2.0, 2.0, rate)
+                .0,
+            50
+        );
+    }
+
+    #[test]
+    fn norm_boost_1377_fractional_seek_pts_preserves_every_sample() {
+        let rate = 44_100;
+        let target = 10.0;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        clock.request_seek(target);
+        let serial = clock.current_seek_serial();
+        clock.notify_seek_completed(target);
+        clock.clear_seek_target_override(serial);
+        let (tx, rx) = bounded(8);
+        let (events, _event_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start_at_rate(
+            rate,
+            rx,
+            clock.clone(),
+            Arc::new(AtomicBool::new(false)),
+            playing_state(),
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+        );
+        let input: Vec<f32> = (0..882 * 2).map(|i| (i as f32 - 882.0) / 4096.0).collect();
+        for (index, samples) in input.chunks(882).enumerate() {
+            tx.send(AudioFrame {
+                samples: samples.to_vec(),
+                pts_secs: target + index as f64 * 441.5 / rate as f64,
+                duration_secs: 441.0 / rate as f64,
+                seek_serial: serial,
+                stream_index: 0,
+                queued_wall_secs: 0.0,
+                audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
+                seek_target_secs: Some(target),
+            })
+            .unwrap();
+        }
+        clock.note_audio_decoded_eos(serial);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !clock.audio_tail_complete() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let buffer = pump.buffer.lock().unwrap();
+        let output: Vec<_> = buffer
+            .processed
+            .iter()
+            .flat_map(|chunk| chunk.samples.iter().map(|s| s.to_bits()))
+            .collect();
+        assert_eq!(
+            output,
+            input.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+        );
+        assert!(
+            (buffer.processed.front().unwrap().audible_pts_secs - target - 0.5 / rate as f64).abs()
+                < 1e-9
+        );
+        drop(buffer);
+        pump.finish();
+    }
+
+    #[test]
+    fn norm_boost_1377_pending_remeasurement_keeps_boost_history() {
+        use super::super::normalize_boost::tests::{block, measured};
+        use super::super::normalize_gain::{NormalizeBoostLevel, TrackMeasurement};
+        use super::super::normalize_types::NormalizeRange;
+        let rate = 48_000;
+        let level = NormalizeBoostLevel::default();
+        level.set(100);
+        let clock = Arc::new(AvClock::new_with_normalize_boost(
+            1.0,
+            Arc::new(AtomicU64::new(0)),
+            true,
+            1.0,
+            level,
+        ));
+        let measurement = |width| {
+            Some(TrackMeasurement::new(
+                -14000,
+                Some(1),
+                Some(NormalizeRange {
+                    lra_lu: width,
+                    audio_duration_secs: 120.0,
+                }),
+                -4.0,
+            ))
+        };
+        let table = clock.normalize_gain_table();
+        table.set_gain_with_measurement(0, 1.0, measurement(15.6));
+        let (tx, rx) = bounded(8);
+        let (events, _event_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start(
+            rx,
+            clock.clone(),
+            Arc::new(AtomicBool::new(false)),
+            playing_state(),
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+        );
+        let first = vec![0.4; 2048];
+        let second = vec![0.02; 2048];
+        let send = |samples: Vec<f32>, pts| {
+            tx.send(AudioFrame {
+                duration_secs: samples.len() as f64 / (rate as f64 * 2.0),
+                samples,
+                pts_secs: pts,
+                seek_serial: 0,
+                stream_index: 0,
+                queued_wall_secs: 0.0,
+                seek_target_secs: None,
+                audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
+            })
+            .unwrap()
+        };
+        send(first.clone(), 0.0);
+        assert!(processed_reaches(&pump.buffer, 1));
+        table.reset(true);
+        let request = table.begin_lookup(0, -14000).unwrap();
+        send(second.clone(), 1024.0 / rate as f64);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while clock.audio_raw_pending_secs() < 0.02 {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(pump.buffer.lock().unwrap().processed.len(), 1);
+        assert!(table.resolve_with_measurement(request, 0.5, measurement(24.0)));
+        clock.note_audio_decoded_eos(0);
+        while !clock.audio_tail_complete() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let buffer = pump.buffer.lock().unwrap();
+        let mut output = Vec::new();
+        let mut pts = 0.0;
+        for chunk in &buffer.processed {
+            assert_eq!(chunk.seek_serial, 0);
+            assert!((chunk.audible_pts_secs - pts).abs() < 1e-9);
+            pts += chunk.duration_secs;
+            output.extend_from_slice(&chunk.samples);
+        }
+        drop(buffer);
+        let mut reference = NormalizeBoost::new(rate);
+        let mut expected = first;
+        reference.process(&mut expected, &[0.0], block(measured(15.6), 100), true);
+        let mut next = second;
+        let db = 20.0_f32 * 0.5_f32.log10();
+        for sample in &mut next {
+            *sample *= 10.0_f32.powf(db / 20.0);
+        }
+        reference.process(&mut next, &[db], block(measured(24.0), 100), true);
+        expected.extend(next);
+        let (tail, db) = reference.take_tail(0).unwrap();
+        let mut zeros = vec![0.0; reference.latency_frames() * 2];
+        reference.process(&mut zeros, &[db], tail, false);
+        expected.extend(zeros);
+        assert_eq!(
+            output.as_slice(),
+            &expected[reference.latency_frames() * 2..]
+        );
+        assert!(
+            output.iter().all(|sample| *sample > 0.0),
+            "remeasurement must not introduce silence"
+        );
+        assert_eq!(clock.current_seek_serial(), 0);
+        pump.finish();
     }
 
     #[test]
@@ -9928,96 +10415,49 @@ mod tests {
         assert_eq!(diagnostics.lyrics_trial_lead.read(), Some(sample));
     }
 
-    /// PDC pre-target trim: chunk 全体が target 前なら DropAll。
+    /// ブロック全体が target 前なら全部捨て、target 以降なら 1 フレームも捨てない。
     #[test]
-    fn pre_target_trim_drops_chunk_fully_before_target() {
-        // PDC = 1.0 sec、input pts = 5.0、duration = 0.023 (= 1 frame)
-        // audible_pts = 5.0 - 1.0 = 4.0、audible_end = 4.023
-        // target = 5.0 → audible_end < target → DropAll
-        let result = pre_target_trim_decision(4.0, 0.023, 1.0, 5.0, 96000.0, 2);
-        assert!(matches!(result, TrimResult::DropAll));
+    fn pre_target_trim_drops_before_target_and_keeps_after() {
+        let rate = 48_000;
+        let mut trim = PreTargetTrim::Undecided { target: 5.0 };
+        assert_eq!(trim.trim(1104, 4.0, 1.0, 1.0, rate).0, 1104);
+        assert!(matches!(
+            trim,
+            PreTargetTrim::Remaining { frames: 46_896, .. }
+        ));
+
+        let mut trim = PreTargetTrim::Undecided { target: 5.0 };
+        assert_eq!(trim.trim(1104, 5.5, 0.0, 1.0, rate), (0, 5.5));
+        assert!(matches!(trim, PreTargetTrim::None));
     }
 
-    /// PDC pre-target trim: chunk 全体が target 以降なら KeepAll。
+    /// target を跨ぐブロックは先頭だけを捨て、PTS を target に合わせる。2 倍速では半分の量。
     #[test]
-    fn pre_target_trim_keeps_chunk_fully_after_target() {
-        // input pts = 5.5、PDC = 0.0、audible_pts = 5.5
-        // target = 5.0 → audible_pts >= target → KeepAll
-        let result = pre_target_trim_decision(5.5, 0.023, 1.0, 5.0, 96000.0, 2);
-        assert!(matches!(result, TrimResult::KeepAll));
-    }
-
-    /// PDC pre-target trim: chunk が target を跨ぐ → TrimFront。
-    #[test]
-    fn pre_target_trim_splits_chunk_crossing_target() {
-        // PDC = 0.5、input pts = 5.5、duration = 1.0、audible_pts = 5.0
-        // target = 5.5 → 跨ぐ → 先頭 0.5 sec trim、new_audible = 5.5
-        // sample_per_sec = 96000、trim = 0.5 * 96000 = 48000 samples (channel-aligned)
-        let result = pre_target_trim_decision(5.0, 1.0, 1.0, 5.5, 96000.0, 2);
-        match result {
-            TrimResult::TrimFront {
-                trim_samples,
-                new_audible_pts,
-            } => {
-                assert_eq!(trim_samples, 48000);
-                assert!((new_audible_pts - 5.5).abs() < 1e-6);
-            }
-            _ => panic!("expected TrimFront"),
+    fn pre_target_trim_splits_the_crossing_block_at_each_speed() {
+        for (audible, target, speed, frames) in [(5.0, 5.5, 1.0, 24_000), (4.0, 4.5, 2.0, 12_000)] {
+            let mut trim = PreTargetTrim::Undecided { target };
+            let (cut, pts) = trim.trim(48_000, audible, 0.5, speed, 48_000);
+            assert_eq!(cut, frames);
+            assert!((pts - target).abs() < 1e-6);
+            assert!(matches!(trim, PreTargetTrim::None));
         }
     }
 
-    /// PDC pre-target trim: 2.0x では output 0.25s が source 0.5s に相当する。
+    /// 遅延 1 秒 + 10 秒へのシーク。合計でちょうど 1 秒分を捨て、その後は捨てない。
     #[test]
-    fn pre_target_trim_handles_double_speed() {
-        // audible_pts=4.0、output_duration=0.5、source_rate=2.0 → audible_end=5.0
-        // target=4.5 → source 0.5s 分だけ trim。output では 0.25s。
-        let result = pre_target_trim_decision(4.0, 0.5, 2.0, 4.5, 96000.0, 2);
-        match result {
-            TrimResult::TrimFront {
-                trim_samples,
-                new_audible_pts,
-            } => {
-                assert_eq!(trim_samples, 24000);
-                assert!((new_audible_pts - 4.5).abs() < 1e-6);
+    fn pre_target_trim_drops_exactly_one_second_of_latency() {
+        let (rate, block) = (48_000, 1104);
+        let mut trim = PreTargetTrim::Undecided { target: 10.0 };
+        let mut total = 0;
+        for index in 0..50 {
+            let audible = 9.0 + (index * block) as f64 / rate as f64;
+            let (cut, pts) = trim.trim(block, audible, 1.0, 1.0, rate);
+            total += cut;
+            if cut < block {
+                assert!(pts >= 10.0 - 1e-6);
             }
-            _ => panic!("expected TrimFront"),
         }
-    }
-
-    /// PDC pre-target trim: PDC=1s + seek_target=10 のシナリオ。
-    /// pump push 結果として最初の 1 秒は drop、2 秒目以降が processed に入るかの確認。
-    #[test]
-    fn pre_target_trim_pdc_one_second_seek_to_ten() {
-        let target = 10.0;
-        let pdc = 1.0;
-        let frame_duration = 0.023;
-        let sps = 96000.0;
-
-        // input pts は target..target+pdc..target+pdc+0.1 まで増えていく。
-        // audible_pts は (target-pdc)..target..target+0.1 と進む。
-        // 各 frame の判定:
-        //   audible_end <= target - eps: DropAll
-        //   audible_pts >= target - eps: KeepAll (= 完全 post-target)
-        //   それ以外: TrimFront (= 跨ぎ)
-        // PDC=1s なので「最初の ~43 frame は DropAll」「~44 frame目で跨ぎ TrimFront」
-        // 「45 frame目以降は KeepAll」になる想定。これを構造的に検証:
-        let mut input_pts = target;
-        let mut saw_drop_all = false;
-        let mut saw_trim_front = false;
-        let mut saw_keep_all = false;
-        for _ in 0..50 {
-            let audible_pts = input_pts - pdc;
-            let result = pre_target_trim_decision(audible_pts, frame_duration, 1.0, target, sps, 2);
-            match result {
-                TrimResult::DropAll => saw_drop_all = true,
-                TrimResult::TrimFront { .. } => saw_trim_front = true,
-                TrimResult::KeepAll => saw_keep_all = true,
-            }
-            input_pts += frame_duration;
-        }
-        assert!(saw_drop_all, "early frames should be DropAll");
-        assert!(saw_trim_front, "transitional frame should be TrimFront");
-        assert!(saw_keep_all, "later frames should be KeepAll");
+        assert_eq!(total, 48_000);
     }
 
     /// chunk の audible_pts ベースで clock が更新される (Codex P1-1 修正の検証)。

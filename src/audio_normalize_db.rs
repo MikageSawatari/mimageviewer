@@ -241,7 +241,7 @@ impl AudioNormalizeDb {
                         ],
                         |row| {
                             Ok(NormalizeRange {
-                                lra_lu: row.get::<_, f64>(0)? as f32,
+                                lra_lu: row.get::<_, f64>(0)?,
                                 audio_duration_secs: row.get(1)?,
                             })
                         },
@@ -319,7 +319,7 @@ impl AudioNormalizeDb {
                     key.target_lufs_milli,
                     key.stream_index as i64,
                     scanned_at,
-                    range.lra_lu as f64,
+                    range.lra_lu,
                     range.audio_duration_secs
                 ],
             )?;
@@ -364,7 +364,7 @@ impl AudioNormalizeDb {
                 key.target_lufs_milli,
                 key.stream_index as i64,
                 base.scanned_at,
-                range.lra_lu as f64,
+                range.lra_lu,
                 range.audio_duration_secs,
                 base.legacy
             ],
@@ -458,6 +458,22 @@ mod tests {
         NormalizeMeasurement {
             result: sample_result(-14000),
             range: Some(norm_range_1377_range()),
+        }
+    }
+
+    #[test]
+    fn norm_boost_1377_range_db_preserves_metadata_precision() {
+        let (db, dir) = temp_db();
+        let path = dir.path().join("range.wav");
+        std::fs::write(&path, b"audio").unwrap();
+        let mut measured = norm_range_1377_measurement();
+        for lra_lu in [5.050, 5.051] {
+            measured.range.as_mut().unwrap().lra_lu = lra_lu;
+            db.upsert(&path, 1, &measured).unwrap();
+            assert_eq!(
+                db.lookup(&path, -14000, 1, Some(1)).unwrap().range,
+                measured.range
+            );
         }
     }
 

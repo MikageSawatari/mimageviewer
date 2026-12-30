@@ -505,12 +505,16 @@ fn push_frame_to_graph(
         .map_err(|e| NormalizeScanError::Ffmpeg(format!("graph source.add: {e}")))
 }
 
+pub(super) fn parse_lra(value: &str) -> Option<f64> {
+    value.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 fn pull_frames_and_update_metadata(
     graph: &mut ffmpeg::filter::Graph,
     last_integrated_lufs: &mut f32,
     last_true_peak_linear: &mut f32,
     max_momentary_lufs: &mut f32,
-    last_lra: &mut Option<f32>,
+    last_lra: &mut Option<f64>,
 ) -> Result<(), NormalizeScanError> {
     loop {
         let mut out = Audio::empty();
@@ -521,7 +525,7 @@ fn pull_frames_and_update_metadata(
             Ok(()) => {
                 let md = out.metadata();
                 if let Some(s) = md.get("lavfi.r128.LRA") {
-                    *last_lra = s.parse::<f32>().ok().filter(|v| v.is_finite());
+                    *last_lra = parse_lra(s);
                 }
                 if let Some(s) = md.get("lavfi.r128.I") {
                     if let Ok(v) = s.parse::<f32>() {
