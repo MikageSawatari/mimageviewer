@@ -3539,7 +3539,7 @@ mod tests {
         let (mut actor, av_clock) = fresh_actor_with_av_clock(OpenOptions::default());
         actor.has_audio = true;
         actor.transition_to_playing(ClockAnchor::audio(0.0, Instant::now()));
-        av_clock.set_audio_pts_jump(5.0); // audio が pts=5s に到達した状態
+        av_clock.set_audio_pts_jump(5.0, 1.0); // audio が pts=5s に到達した状態
 
         // handle_pause が AvClock を読むことの検証: freeze pts ≒ 5.0 になる。
         // もし self.clock.now_secs() を読んでいたら、内部 anchor (0.0) + 経過 wall (<1ms)
@@ -3563,7 +3563,7 @@ mod tests {
         let (mut actor, av_clock) = fresh_actor_with_av_clock(OpenOptions::default());
         actor.has_audio = true;
         actor.transition_to_playing(ClockAnchor::audio(0.0, Instant::now()));
-        av_clock.set_audio_pts_jump(10.0); // audio が pts=10s に到達した状態
+        av_clock.set_audio_pts_jump(10.0, 1.0); // audio が pts=10s に到達した状態
         actor.apply_command(TransportCommand::SeekRelative { delta_secs: 3.0 });
         // target ≒ 13.0 で seek されているはず。
         match actor.state {
@@ -3584,7 +3584,7 @@ mod tests {
         let (mut actor, av_clock) = fresh_actor_with_av_clock(OpenOptions::default());
         actor.has_audio = true;
         actor.transition_to_playing(ClockAnchor::audio(0.0, Instant::now()));
-        av_clock.set_audio_pts_jump(7.5);
+        av_clock.set_audio_pts_jump(7.5, 1.0);
 
         actor.handle_audio_event(AudioEvent::BufferStarved {
             epoch: actor.current_seek_epoch(),

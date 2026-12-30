@@ -20775,7 +20775,7 @@ mod tests {
             }
             actor.apply_command(super::engine::actor::TransportCommand::Play);
         }
-        player.clock.set_audio_pts_jump(position);
+        player.clock.set_audio_pts_jump(position, 1.0);
         player.clock.notify_demux_exhausted();
         player
     }
@@ -20870,7 +20870,7 @@ mod tests {
     fn real_short_stream_demux_exhausted_pause_resume_keeps_output_position() {
         let player = selection_player_with_demux_at_eof();
         for position in [2.9, 3.8] {
-            player.clock.set_audio_pts_jump(position);
+            player.clock.set_audio_pts_jump(position, 1.0);
             player.toggle_play();
             let paused = player.position();
             player.toggle_play();
@@ -21132,7 +21132,7 @@ mod tests {
         // wall-clock playback. The displayed PTS stays on the initial frame.
         player
             .clock
-            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs);
+            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs, 1.0);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !player.clock.is_demux_exhausted() && std::time::Instant::now() < deadline {
             let _ = player
@@ -21531,7 +21531,7 @@ mod tests {
         player
             .last_displayed_pts_bits
             .store(f64::NAN.to_bits(), Ordering::Release);
-        player.clock.set_audio_pts_jump(4.0);
+        player.clock.set_audio_pts_jump(4.0, 1.0);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         assert!((player.clock.take_seek_request().unwrap().target_secs - 4.0).abs() < 0.1);
     }
@@ -21563,7 +21563,7 @@ mod tests {
         player
             .last_displayed_pts_bits
             .store(f64::NAN.to_bits(), Ordering::Release);
-        player.clock.set_audio_pts_jump(4.0);
+        player.clock.set_audio_pts_jump(4.0, 1.0);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         let first = player.clock.take_seek_request().unwrap();
         assert!(
@@ -21573,7 +21573,7 @@ mod tests {
         );
         player.apply_desired_audio_track_for_test();
         player.clock.clear_seek_target_override(first.serial);
-        player.clock.set_audio_pts_jump(4.5);
+        player.clock.set_audio_pts_jump(4.5, 1.0);
         assert_eq!(player.select_audio_track(1).outcome, Outcome::Requested);
         let second = player.clock.take_seek_request().unwrap();
         assert!(
@@ -21619,7 +21619,7 @@ mod tests {
         use super::AudioTrackSelectOutcome as Outcome;
         let player = selection_player(true);
         player.set_last_displayed_pts_for_test(5.0);
-        player.clock.set_audio_pts_jump(8.0);
+        player.clock.set_audio_pts_jump(8.0, 1.0);
         assert!(player.position() > 7.9);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         assert!((player.clock.take_seek_request().unwrap().target_secs - 5.0).abs() < 1e-9);
@@ -21731,7 +21731,7 @@ mod tests {
         player.set_last_displayed_pts_for_test(displayed_pts);
         player
             .clock
-            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs);
+            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs, 1.0);
         assert!(player.position() > displayed_pts);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         assert_eq!(
@@ -21873,7 +21873,7 @@ mod tests {
             player.engine_event_tx.clone(),
             std::sync::Arc::clone(&player.engine_state_atomic),
         ));
-        player.clock.set_audio_pts_jump(5.4);
+        player.clock.set_audio_pts_jump(5.4, 1.0);
         assert_eq!(player.select_audio_track(0).outcome, Outcome::Requested);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
         let ctx = egui::Context::default();

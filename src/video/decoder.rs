@@ -10194,7 +10194,7 @@ mod audio_tail_seek_fixture_tests {
                     // This test isolates decoder output. Its consumer acknowledges source
                     // progress directly instead of opening an audio device or presenter.
                     self.clock
-                        .set_audio_pts_jump(frame.pts_secs + frame.duration_secs);
+                        .set_audio_pts_jump(frame.pts_secs + frame.duration_secs, 1.0);
                     samples.extend(frame.samples);
                 }
                 if self.clock.audio_decoded_eos(serial) && self.handles.audio_rx.is_empty() {
@@ -13280,7 +13280,7 @@ mod deinterlace_fixture_tests {
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
         clock.set_playing(true);
         // Keep this noninteractive decoder test independent of wall-clock pacing.
-        clock.set_audio_pts_jump(3.0);
+        clock.set_audio_pts_jump(3.0, 1.0);
         if let Some((base, direction)) = step {
             clock.set_playing(false);
             clock.request_frame_step_seek(0.0, base, direction);

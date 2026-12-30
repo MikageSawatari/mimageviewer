@@ -645,11 +645,18 @@ impl AvClock {
             return;
         }
 
-        let pts_now = self.now_secs();
-        let mut anchor = self.master_clock.anchor();
-        anchor.pts_secs = pts_now;
-        anchor.wall_at_anchor = Instant::now();
-        anchor.speed = speed;
+        let anchor = self.master_clock.anchor();
+        let anchor = if anchor.source == ClockSource::Audio {
+            // Keep the last callback's PTS, wall time and actual output speed.
+            None
+        } else {
+            Some(ClockAnchor {
+                pts_secs: self.now_secs(),
+                wall_at_anchor: Instant::now(),
+                speed,
+                ..anchor
+            })
+        };
         if self.audio_tx_accounting_epoch() % 2 != 0 {
             self.audio_tx_accounting_epoch
                 .fetch_add(1, Ordering::AcqRel);
@@ -661,7 +668,9 @@ impl AvClock {
         let _epoch_guard = AudioTxAccountingEpochGuard {
             epoch: &self.audio_tx_accounting_epoch,
         };
-        self.master_clock.set_anchor(anchor);
+        if let Some(anchor) = anchor {
+            self.master_clock.set_anchor_unless_audio(anchor);
+        }
         self.playback_speed_bits
             .store(speed.to_bits(), Ordering::Release);
         // Frames already in audio_tx were accounted with the previous speed.
@@ -740,7 +749,9 @@ impl AvClock {
     ///
     /// 実機 perf-log smoke で「pace/wall ≈ 1.0 (= cap 無発動)」を確認できた段階で、
     /// 次のリファクタ機会に cap 撤去を再検討する。
-    pub fn set_audio_pts(&self, pts_secs: f64) {
+    /// `last_speed` is the rate of the final consumed chunk; `max_speed` is the
+    /// largest rate consumed during this callback, used for the wall-rate cap.
+    pub fn set_audio_pts(&self, pts_secs: f64, last_speed: f64, max_speed: f64) {
         let prev = self.master_clock.anchor();
         let wall = audio_output_wall_now();
         let prev_audio_pts = if matches!(prev.source, ClockSource::Audio) {
@@ -759,9 +770,8 @@ impl AvClock {
             let wall_dt = wall
                 .saturating_duration_since(prev.wall_at_anchor)
                 .as_secs_f64();
-            let speed = self.playback_speed();
-            let max_audio_clock_rate = if speed < 1.0 { 1.10 } else { 1.02 };
-            let max_advance = wall_dt * max_audio_clock_rate * speed;
+            let max_audio_clock_rate = if max_speed < 1.0 { 1.10 } else { 1.02 };
+            let max_advance = wall_dt * max_audio_clock_rate * max_speed;
             (pts_secs - prev.pts_secs).min(max_advance).max(0.0) + prev.pts_secs
         } else {
             // 前回 Wall/Frozen → audio 起動直後 / seek 直後の起点。cap 無効化
@@ -769,7 +779,7 @@ impl AvClock {
             pts_secs
         };
         let monotonic = capped.max(prev_audio_pts);
-        self.write_audio_anchor_at(monotonic, wall);
+        self.write_audio_anchor_at(monotonic, wall, last_speed);
     }
 
     /// **Wall** anchor で全置換する内部ヘルパ。
@@ -790,9 +800,9 @@ impl AvClock {
     /// **Audio** anchor で全置換する内部ヘルパ。
     /// 用途: audio actor (cpal callback / pump) が報告した実 audio PTS を anchor 化する。
     /// Phase 2b: MasterClock に Audio source で書く。
-    fn write_audio_anchor_at(&self, pts: f64, wall: Instant) {
+    fn write_audio_anchor_at(&self, pts: f64, wall: Instant, speed: f64) {
         self.master_clock
-            .set_anchor(ClockAnchor::audio(pts, wall).with_speed(self.playback_speed()));
+            .set_anchor(ClockAnchor::audio(pts, wall).with_speed(speed));
     }
 
     /// **PDC latency 変化時専用** の anchor 強制再設定。
@@ -810,10 +820,10 @@ impl AvClock {
     /// - 短時間の audio バッファ ~300ms 分は古い latency で処理されているが、
     ///   その間は新 latency 基準で映像位置が表示される (= 厳密には 300ms 以内
     ///   ずれる可能性あり、許容)
-    pub fn set_audio_pts_jump(&self, pts_secs: f64) {
+    pub fn set_audio_pts_jump(&self, pts_secs: f64, last_speed: f64) {
         let wall = audio_output_wall_now();
         let pts = pts_secs.max(0.0);
-        self.write_audio_anchor_at(pts, wall);
+        self.write_audio_anchor_at(pts, wall, last_speed);
     }
 
     /// EOF 時に再生位置を duration に進めたいが、audio_active 状態は変えたくない
@@ -1491,7 +1501,7 @@ impl AvClock {
         // の単一 anchor write に統合。audio_active に応じて Audio/Wall を選ぶ。
         let wall = Instant::now();
         if self.audio_active.load(Ordering::Acquire) {
-            self.write_audio_anchor_at(new_pts, wall);
+            self.write_audio_anchor_at(new_pts, wall, self.playback_speed());
         } else {
             self.write_fallback_anchor_at(new_pts, wall);
         }
@@ -1915,7 +1925,7 @@ mod tests {
                 let elapsed = std::time::Duration::from_millis(millis);
                 let audio_pts = 10.0 + elapsed.as_secs_f64();
                 with_audio_output_wall_for_test(initial.wall_at_anchor + elapsed, || {
-                    clock.set_audio_pts(audio_pts);
+                    clock.set_audio_pts(audio_pts, 1.0, 1.0);
                 });
                 let anchor = clock.master_clock.anchor();
                 // Check anchor PTS, not now_secs(): the latter extrapolates
@@ -2022,6 +2032,24 @@ mod tests {
         clock.request_frame_step_seek(0.0, 1.0, 1);
         clock.complete_audio_tail(1);
         assert!(!clock.audio_tail_complete());
+    }
+
+    #[test]
+    fn speed_seam_1438_wall_and_frozen_anchors_use_setting_speed() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.engine_start_playing(ClockAnchor::wall(5.0, Instant::now()));
+        let before = clock.now_secs();
+        clock.set_playback_speed(2.0);
+        let anchor = clock.master_clock.anchor();
+        assert_eq!(anchor.source, ClockSource::Wall);
+        assert_eq!(anchor.speed, 2.0);
+        assert!(anchor.pts_secs >= before);
+        clock.engine_freeze_at(6.0);
+        clock.set_playback_speed(0.5);
+        let anchor = clock.master_clock.anchor();
+        assert_eq!(anchor.source, ClockSource::Frozen);
+        assert_eq!(anchor.speed, 0.5);
+        assert_eq!(clock.now_secs(), 6.0);
     }
 
     #[test]

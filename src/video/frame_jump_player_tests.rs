@@ -61,7 +61,7 @@ fn begin(
 #[test]
 fn frame_jump_1354_pending_is_inert_and_repeat_is_dropped() {
     let player = player();
-    player.clock.set_audio_pts(9.5);
+    player.clock.set_audio_pts(9.5, 1.0, 1.0);
     let epoch = player.current_seek_serial();
     let position = player.position();
     let audio = player.clock.anchor_pts_for_test();

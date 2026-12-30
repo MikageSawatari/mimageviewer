@@ -4350,6 +4350,8 @@ fn fill_output_locked(
     // 最後に drain したサンプル「直後」の audible PTS (= 次に drain される予定の PTS)。
     // chunk が pop_front されても、その chunk の最終 audible PTS を保持し続ける。
     let mut next_audible_pts: Option<f64> = None;
+    let mut last_source_rate = 1.0;
+    let mut max_source_rate = 0.0_f64;
     // drain 中に chunk が切り替わったか (= PDC latency が変化した可能性)
     let mut chunk_pdc_latency_at_drain: Option<f64> = None;
 
@@ -4374,6 +4376,8 @@ fn fill_output_locked(
         let chunk_audible_pts = first.audible_pts_secs;
         let chunk_latency = first.pdc_latency_secs_at_process;
         let chunk_source_rate = first.source_secs_per_output_sec;
+        last_source_rate = chunk_source_rate;
+        max_source_rate = max_source_rate.max(chunk_source_rate);
         chunk_pdc_latency_at_drain = Some(chunk_latency);
 
         for i in 0..take {
@@ -4470,9 +4474,9 @@ fn fill_output_locked(
         let prev_now = clock.now_secs();
         let requested = pts_for_video;
         if latency_jumped {
-            clock.set_audio_pts_jump(pts_for_video);
+            clock.set_audio_pts_jump(pts_for_video, last_source_rate);
         } else {
-            clock.set_audio_pts(pts_for_video);
+            clock.set_audio_pts(pts_for_video, last_source_rate, max_source_rate);
         }
         let after_now = clock.now_secs();
         let req_delta_ms = (requested - prev_now) * 1000.0;
@@ -9407,6 +9411,339 @@ mod tests {
                 + SafetyLimiter::new(rate, 2).lookahead_frames
         );
         pump.finish();
+    }
+
+    fn speed_seam_1438_assert_clock_at(
+        clock: &AvClock,
+        pts: f64,
+        wall: std::time::Instant,
+        speed: f64,
+    ) {
+        assert!((clock.anchor_pts_for_test() - pts).abs() < 1e-8);
+        let before = std::time::Instant::now();
+        let now = clock.now_secs();
+        let after = std::time::Instant::now();
+        let low = pts + before.saturating_duration_since(wall).as_secs_f64() * speed;
+        let high = pts + after.saturating_duration_since(wall).as_secs_f64() * speed;
+        assert!(
+            (low - 1e-8..=high + 1e-8).contains(&now),
+            "clock {now}, expected {low}..{high} (rate {speed})"
+        );
+    }
+
+    #[test]
+    fn speed_seam_1438_clock_uses_consumed_speed_after_setting_change() {
+        use super::super::clock::with_audio_output_wall_for_test;
+        for (old, new) in [(1.0, 0.5), (2.0, 1.0), (0.5, 2.0)] {
+            let clock = make_clock();
+            let buffer = make_buffer(48_000);
+            let state = playing_state();
+            let diag = make_diag();
+            clock.set_playback_speed(old);
+            let mut chunk = make_chunk(vec![0.25; 480 * 2 * 10], 10.0, 96_000.0);
+            chunk.source_secs_per_output_sec = old;
+            buffer.lock().unwrap().processed.push_back(chunk);
+            let start = std::time::Instant::now() - std::time::Duration::from_millis(200);
+            for i in 1..=10 {
+                let wall = start + std::time::Duration::from_millis(10 * i);
+                let mut out = [0.0; 960];
+                with_audio_output_wall_for_test(wall, || {
+                    fill_output(&mut out, &buffer, &clock, &state, &diag, None);
+                });
+                let pts = 10.0 + i as f64 * 0.01 * old;
+                speed_seam_1438_assert_clock_at(&clock, pts, wall, old);
+                if i == 1 {
+                    clock.set_playback_speed(new);
+                    assert_eq!(clock.playback_speed(), new);
+                    speed_seam_1438_assert_clock_at(&clock, pts, wall, old);
+                } else {
+                    assert_eq!(clock.playback_speed(), new);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_mixed_callback_cap_and_jump_use_consumed_rates() {
+        use super::super::clock::with_audio_output_wall_for_test;
+        for (first_rate, last_rate, multiplier) in [(2.0, 0.5, 1.02), (0.75, 0.5, 1.10)] {
+            let clock = make_clock();
+            let buffer = make_buffer(48_000);
+            let state = playing_state();
+            let diag = make_diag();
+            clock.set_playback_speed(0.25);
+            let start = std::time::Instant::now() - std::time::Duration::from_millis(200);
+            with_audio_output_wall_for_test(start, || clock.set_audio_pts_jump(10.0, first_rate));
+            // Feed a large PTS advance to exercise the cap. Both rates occur in one callback.
+            for (pts, speed) in [(10.0, first_rate), (11.0, last_rate)] {
+                let mut chunk = make_chunk(vec![0.25; 960], pts, 96_000.0);
+                chunk.source_secs_per_output_sec = speed;
+                buffer.lock().unwrap().processed.push_back(chunk);
+            }
+            let mut out = [0.0; 1920];
+            let wall = start + std::time::Duration::from_millis(20);
+            with_audio_output_wall_for_test(wall, || {
+                fill_output(&mut out, &buffer, &clock, &state, &diag, None);
+            });
+            let capped = 10.0 + 0.020 * first_rate * multiplier;
+            speed_seam_1438_assert_clock_at(&clock, capped, wall, last_rate);
+
+            let mut chunk = make_chunk(vec![0.25; 960], 12.0, 96_000.0);
+            chunk.source_secs_per_output_sec = 0.75;
+            chunk.pdc_latency_secs_at_process = 0.2;
+            buffer.lock().unwrap().processed.push_back(chunk);
+            let wall = wall + std::time::Duration::from_millis(10);
+            with_audio_output_wall_for_test(wall, || {
+                fill_output(&mut out[..960], &buffer, &clock, &state, &diag, None);
+            });
+            speed_seam_1438_assert_clock_at(&clock, 12.0 + 0.010 * 0.75, wall, 0.75);
+            assert_eq!(diag.pdc_change_seq.load(Ordering::Acquire), 1);
+        }
+    }
+
+    struct SpeedSeamClockPump {
+        pump: ShortHeadAudioPumpForTest,
+        tx: Sender<AudioFrame>,
+        _events: Receiver<crate::video::engine::EngineEvent>,
+        clock: Arc<AvClock>,
+        state: Arc<AtomicU8>,
+        diag: Arc<AudioDiagnostics>,
+        input_pos: usize,
+        wall: std::time::Instant,
+    }
+
+    impl SpeedSeamClockPump {
+        fn new() -> Self {
+            let clock = make_clock();
+            clock.set_playback_speed(3.0);
+            let state = playing_state();
+            let (tx, rx) = bounded(8);
+            let (events, events_rx) = bounded(16);
+            let pump = ShortHeadAudioPumpForTest::start(
+                rx,
+                Arc::clone(&clock),
+                Arc::new(AtomicBool::new(false)),
+                Arc::clone(&state),
+                crate::video::EngineEventSender::new(
+                    events,
+                    Arc::new(crate::video::VideoUiWake::default()),
+                ),
+            );
+            Self {
+                pump,
+                tx,
+                _events: events_rx,
+                clock,
+                state,
+                diag: make_diag(),
+                input_pos: 0,
+                wall: std::time::Instant::now(),
+            }
+        }
+
+        fn push(&mut self, blocks: usize, stream_index: usize) {
+            for _ in 0..blocks {
+                let samples = (self.input_pos..self.input_pos + 1024)
+                    .flat_map(|i| {
+                        let v = (0.2 * (i as f64 * std::f64::consts::TAU * 440.0 / 48_000.0).sin())
+                            as f32;
+                        [v, v]
+                    })
+                    .collect();
+                self.tx
+                    .send(AudioFrame {
+                        samples,
+                        pts_secs: self.input_pos as f64 / 48_000.0,
+                        duration_secs: 1024.0 / 48_000.0,
+                        seek_serial: self.clock.current_seek_serial(),
+                        stream_index,
+                        queued_wall_secs: 0.0,
+                        audio_tx_accounting_epoch: self.clock.audio_tx_accounting_snapshot().1,
+                        seek_target_secs: None,
+                    })
+                    .unwrap();
+                self.input_pos += 1024;
+            }
+        }
+
+        fn wait_frames(&self, expected: usize) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                let buffered = {
+                    let buf = self.pump.buffer.lock().unwrap();
+                    (buf.processed.iter().map(|c| c.samples.len()).sum::<usize>()
+                        - buf.drain_offset_in_first)
+                        / 2
+                };
+                if buffered == expected {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "processed {buffered}, expected {expected}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+
+        fn drain(&mut self, frames: usize, last_speed: f64) {
+            use super::super::clock::with_audio_output_wall_for_test;
+            let (pts, speed) = {
+                let buf = self.pump.buffer.lock().unwrap();
+                let mut remaining = frames * 2 + buf.drain_offset_in_first;
+                let mut end = None;
+                for chunk in &buf.processed {
+                    if remaining <= chunk.samples.len() {
+                        end = Some((
+                            chunk.audible_pts_secs
+                                + remaining as f64 / 96_000.0 * chunk.source_secs_per_output_sec,
+                            chunk.source_secs_per_output_sec,
+                        ));
+                        break;
+                    }
+                    remaining -= chunk.samples.len();
+                }
+                end.expect("enough processed audio")
+            };
+            assert_eq!(speed, last_speed);
+            let previous = self.clock.anchor_pts_for_test();
+            self.wall += std::time::Duration::from_secs_f64(frames as f64 / 48_000.0);
+            let mut out = vec![0.0; frames * 2];
+            with_audio_output_wall_for_test(self.wall, || {
+                fill_output(
+                    &mut out,
+                    &self.pump.buffer,
+                    &self.clock,
+                    &self.state,
+                    &self.diag,
+                    None,
+                );
+            });
+            assert!(out.iter().any(|v| v.abs() > 1e-5));
+            speed_seam_1438_assert_clock_at(&self.clock, pts, self.wall, speed);
+            assert!(self.clock.anchor_pts_for_test() >= previous);
+        }
+
+        fn start_unity(&mut self) {
+            self.push(20, 0);
+            // 20,480 source frames at 3x, less the initial stretch discard and DSP trim.
+            self.wait_frames(2266);
+            self.drain(480, 3.0);
+            self.clock.set_playback_speed(1.0);
+            self.push(1, 0);
+            self.wait_frames(2266 - 480 + 3072);
+            // One callback crosses the 3x/1x boundary, including the PDC timestamp change.
+            self.drain(2266 - 480 + 3072, 1.0);
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_pump_clock_follows_unity_catch_up_and_latest_request() {
+        for pause in [false, true] {
+            let mut seam = SpeedSeamClockPump::new();
+            seam.start_unity();
+            seam.clock.set_playback_speed(0.5);
+            // I + O * 3 plus the two source frames of fractional carry.
+            let mut unheard = 11_522 - 2048;
+            for i in 0..5 {
+                let catch_up = unheard.min(2048);
+                let frames = 1024 + catch_up;
+                seam.push(1, 0);
+                seam.wait_frames(frames);
+                assert_eq!(
+                    seam.pump
+                        .buffer
+                        .lock()
+                        .unwrap()
+                        .processed
+                        .front()
+                        .unwrap()
+                        .source_secs_per_output_sec,
+                    1.0
+                );
+                if pause && i == 0 {
+                    let pts = seam.clock.anchor_pts_for_test();
+                    seam.clock.engine_freeze_at(pts);
+                    seam.state.store(state_code::PAUSED, Ordering::Release);
+                    for speed in [2.0, 0.75, 0.5] {
+                        seam.clock.set_playback_speed(speed);
+                        assert_eq!(seam.clock.playback_speed(), speed);
+                        assert_eq!(seam.clock.now_secs(), pts);
+                    }
+                    let mut out = [1.0; 960];
+                    fill_output(
+                        &mut out,
+                        &seam.pump.buffer,
+                        &seam.clock,
+                        &seam.state,
+                        &seam.diag,
+                        None,
+                    );
+                    assert!(out.iter().all(|&v| v == 0.0));
+                    seam.wait_frames(frames);
+                    seam.wall = std::time::Instant::now();
+                    seam.clock.engine_start_playing(
+                        crate::video::engine::clock::ClockAnchor::audio(pts, seam.wall),
+                    );
+                    seam.state.store(state_code::PLAYING, Ordering::Release);
+                }
+                unheard -= catch_up;
+                if unheard != 0 {
+                    seam.drain(frames, 1.0);
+                } else {
+                    // Leave the last unity chunk for a mixed callback with the first slow output.
+                    seam.push(5, 0);
+                    seam.wait_frames(frames + 1600);
+                    assert_eq!(seam.clock.playback_speed(), 0.5);
+                    seam.drain(frames + 1600, 0.5);
+                }
+            }
+            assert_eq!(unheard, 0);
+            seam.pump.finish();
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_seek_and_track_change_clear_waiting_transition() {
+        for stream in [0, 2] {
+            let mut seam = SpeedSeamClockPump::new();
+            seam.start_unity();
+            seam.clock.set_playback_speed(0.5);
+            let previous_serial = seam.clock.current_seek_serial();
+            // Both seeking and a track switch issue a new seek serial before decoded frames arrive.
+            seam.clock.request_seek(5.0);
+            assert!(seam.clock.current_seek_serial() > previous_serial);
+            seam.clock.notify_seek_completed(5.0);
+            seam.input_pos = 5 * 48_000;
+            seam.push(5, stream);
+            seam.wait_frames(880); // The first 1,600 slow frames, less the DSP head trim.
+            let buf = seam.pump.buffer.lock().unwrap();
+            assert_eq!(buf.pump_seek_serial, seam.clock.current_seek_serial());
+            assert!(!buf.processed.is_empty());
+            assert!(
+                buf.processed
+                    .iter()
+                    .all(|chunk| chunk.source_secs_per_output_sec == 0.5
+                        && chunk.seek_serial == seam.clock.current_seek_serial())
+            );
+            drop(buf);
+            seam.pump.finish();
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_cancel_ends_pump_during_waiting_transition() {
+        let mut seam = SpeedSeamClockPump::new();
+        seam.start_unity();
+        seam.clock.set_playback_speed(0.5);
+        seam.pump.cancel.store(true, Ordering::Release);
+        let _ = seam.pump.shutdown.try_send(());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !seam.pump.worker.as_ref().unwrap().is_finished() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        seam.pump.finish();
     }
 
     #[test]

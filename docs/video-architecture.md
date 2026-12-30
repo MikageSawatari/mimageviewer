@@ -2679,15 +2679,15 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   - 現在は presenter が 1 frame 取り出すたびに decoder が 1 frame push する直列化が
     成立し、起動直後でもフレーム列が連続性を保つ。Playing 中の drop 経路はそのまま
     残してあるので、定常時の遅刻追従挙動は不変。
-- `playback_speed` は AvClock と EngineActor の anchor speed に伝搬し、`now_secs()` は
-  source timeline を `speed` 倍で進める。速度変更時は現在 PTS で anchor を張り直し、
+- `playback_speed` は設定の速度として直ちに更新し、Wall / Frozen の anchor は現在 PTS で張り直す。
+  Audio の anchor は callback が最後に出した塊の速度で補間し、設定変更時もその anchor を保持する。
   `audio_tx_accounting_epoch` を進めて旧速度で enqueue 済みの tx 会計を無効化する。
   epoch は偶数を安定状態、奇数を速度変更中として使い、decoder の enqueue 会計 snapshot は
   安定状態だけを採用する。
 - `set_audio_pts` の wall-rate cap: defensive safety net として保持。bookkeeping は
   上流 (`fill_output`) で `source_secs_per_output_sec` により正確化済だが、buffer 非空での
   pre-fill burst (= callback 連続 pop が wall 進行を超える) シナリオへの保険として
-  `wall_dt * playback_speed` を基準に頭打ちにする。0.5x など低速時は callback jitter で
+  `wall_dt * callback 内で消費した塊の最大速度` を基準に頭打ちにする。0.5x など低速時は callback jitter で
   過剰発火しないよう、speed<1.0 の cap だけ少し広めに取る。
 - ⚠️ **新規コードからは AvClock を直接呼び出さない**。新しい状態を扱う処理は必ず
   `EngineActor` 経由 (= `apply_command` / `handle_seek_request` / イベント送信) で書く。
