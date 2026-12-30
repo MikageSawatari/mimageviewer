@@ -42,9 +42,19 @@ struct Pump {
 
 impl Pump {
     fn new(rate: u32, enabled: bool, norm: bool, hook: Hook, chain: Option<AudioDspChain>) -> Self {
-        use crate::video::dsp::coordinator::DspOwner;
         let levels = Arc::new(StemMixLevels::default());
         levels.set(enabled, [1.0; 4]);
+        Self::with_levels(rate, levels, norm, hook, chain)
+    }
+
+    fn with_levels(
+        rate: u32,
+        levels: Arc<StemMixLevels>,
+        norm: bool,
+        hook: Hook,
+        chain: Option<AudioDspChain>,
+    ) -> Self {
+        use crate::video::dsp::coordinator::DspOwner;
         let clock = Arc::new(AvClock::new_with_audio_levels(
             1.0,
             Arc::new(AtomicU64::new(0)),
@@ -203,7 +213,7 @@ impl Pump {
             !self
                 .events
                 .try_iter()
-                .any(|e| matches!(e, EngineEvent::Audio(AudioEvent::BufferReady { .. })))
+                .any(|e| matches!(e, EngineEvent::Audio(AudioEvent::BufferReady { epoch, .. }) if epoch == self.clock.current_seek_serial()))
         );
     }
     fn wait_ready(&self) {
@@ -281,6 +291,8 @@ fn premix(
     enabled: bool,
     gains: [f32; 4],
 ) {
+    let settings = StemMixLevels::default();
+    settings.set(enabled, gains);
     mixer
         .process(
             samples,
@@ -293,7 +305,7 @@ fn premix(
                 } else {
                     StemBlockSource::Original
                 },
-                levels: StemMixSnapshot { enabled, gains },
+                levels: settings.snapshot(),
             },
         )
         .unwrap();
@@ -422,28 +434,197 @@ fn stem_1406_pump_shared_levels_independent_tables() {
         &second.stem_playback.levels
     ));
     first.stem_playback.table.set(0, ready(&data()));
-    let mut snapshot = StemMixSnapshot::default();
     assert!(matches!(
-        first.stem_playback.decide(0, &mut snapshot),
+        first.stem_playback.decide(0, StemBlock::from_source),
         StemDecision::Proceed(StemBlock {
             source: StemBlockSource::Mix(_),
             ..
         })
     ));
     assert!(matches!(
-        second.stem_playback.decide(0, &mut snapshot),
+        second.stem_playback.decide(0, |_, _| ()),
         StemDecision::Wait
     ));
     levels.set(false, [0.5; 4]);
     for clock in [&first, &second] {
         assert!(matches!(
-            clock.stem_playback.decide(0, &mut snapshot),
+            clock.stem_playback.decide(0, StemBlock::from_source),
             StemDecision::Proceed(StemBlock {
                 source: StemBlockSource::Original,
                 ..
             })
         ));
-        assert_eq!(snapshot.gains, [0.5; 4]);
+        for gain in clock.stem_playback.levels.snapshot().gains {
+            assert!((gain - 0.5).abs() <= 1.0 / 32767.0);
+        }
+    }
+}
+
+#[test]
+fn stem_1406_pump_first_snapshot_during_gain_publication() {
+    let data = data();
+    for lookup in [true, false] {
+        let levels = Arc::new(StemMixLevels::default());
+        levels.set(true, [0.0; 4]);
+        std::thread::scope(|scope| {
+            let (stop, stop_rx) = bounded::<()>(1);
+            let (started, running) = bounded(1);
+            let updates = Arc::new(AtomicU64::new(0));
+            let count = updates.clone();
+            let writer_levels = levels.clone();
+            let writer = scope.spawn(move || {
+                let mut first = true;
+                while matches!(
+                    stop_rx.try_recv(),
+                    Err(crossbeam_channel::TryRecvError::Empty)
+                ) {
+                    let n = count.fetch_add(1, Ordering::Relaxed);
+                    // For Ready, both values encode as exactly zero. The producer
+                    // still publishes while the first pump snapshot is taken.
+                    let gain = if n % 2 == 0 {
+                        0.0
+                    } else if lookup {
+                        0.75
+                    } else {
+                        0.25 / 32767.0
+                    };
+                    writer_levels.set(true, [gain; 4]);
+                    if first {
+                        started.send(()).unwrap();
+                        first = false;
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            running.recv_timeout(TIMEOUT).unwrap();
+            for _ in 0..8 {
+                let before = updates.load(Ordering::Relaxed);
+                let pump = Pump::with_levels(RATE, levels.clone(), false, Box::new(|_| {}), None);
+                if lookup {
+                    pump.state.store(state_code::BUFFERING, Ordering::Release);
+                    pump.send(0.0, 0, vec![0.25; BLOCK * 2]);
+                    pump.wait_pending(1);
+                    assert!(pump.buffer.lock().unwrap().processed.is_empty());
+                    pump.assert_no_ready();
+                } else {
+                    pump.source(0, ready(&data));
+                    let mut output = Vec::new();
+                    pump.step(0.0, 0, vec![0.25; BLOCK * 2], &mut output);
+                    pump.finish_epoch(&mut output);
+                    assert!(!output.is_empty());
+                    assert!(pcm(&output).into_iter().all(|sample| sample == 0.0));
+                }
+                wait(|| updates.load(Ordering::Relaxed) > before);
+            }
+            drop(stop);
+            writer.join().unwrap();
+        });
+    }
+}
+
+#[test]
+fn stem_1406_pump_demux_eof_before_audio_decode() {
+    let data = data();
+    for enabled in [true, false] {
+        let pump = Pump::plain(RATE, enabled);
+        pump.state.store(state_code::BUFFERING, Ordering::Release);
+        // No AudioFrame has arrived yet, and the decoder has not finished.
+        pump.clock.notify_demux_exhausted();
+        pump.wait_pending(0);
+        if !enabled {
+            pump.wait_ready();
+            continue;
+        }
+        pump.assert_no_ready();
+        pump.send(0.0, 0, vec![0.25; BLOCK * 2]);
+        pump.clock.note_audio_decoded_eos(0);
+        pump.wait_pending(1);
+        pump.assert_no_ready();
+        pump.source(0, ready(&data));
+        pump.wait_ready();
+        let mut output = Vec::new();
+        pump.finish_epoch(&mut output);
+        assert!(!output.is_empty());
+    }
+
+    // Empty audio, both at open and at a fresh seek generation.
+    let pump = Pump::plain(RATE, true);
+    for serial in 0..=1 {
+        if serial != 0 {
+            pump.begin_seek(1.0);
+            pump.complete_seek(1.0);
+        }
+        pump.state.store(state_code::BUFFERING, Ordering::Release);
+        pump.clock.notify_demux_exhausted();
+        pump.wait_pending(0);
+        pump.assert_no_ready();
+        pump.clock.note_audio_decoded_eos(serial);
+        pump.wait_ready();
+        assert!(pump.buffer.lock().unwrap().processed.is_empty());
+        pump.state.store(state_code::PLAYING, Ordering::Release);
+        pump.events.try_iter().for_each(drop);
+    }
+}
+
+#[test]
+fn stem_1406_pump_muted_all_samples_after_open_seek_ab_and_lookup() {
+    let data = data();
+    for speed in [1.0, 0.75] {
+        let live = Pump::plain(RATE, true);
+        let dry = Pump::plain(RATE, false);
+        live.levels(true, [0.0; 4]);
+        live.source(0, ready(&data));
+        for pump in [&live, &dry] {
+            pump.clock.set_playback_speed(speed);
+        }
+
+        // Open, a precise seek, twenty A-B returns, and a Lookup resolution.
+        for round in 0..=22 {
+            let start = if round == 0 { 0.0 } else { 0.5 };
+            if round != 0 {
+                for pump in [&live, &dry] {
+                    pump.begin_seek(start);
+                    pump.complete_seek(start);
+                }
+            }
+            if round == 22 {
+                live.source(0, StemTrackSource::Lookup(None));
+            }
+            let mut actual = Vec::new();
+            let mut baseline = Vec::new();
+            for offset in (0..RATE as usize / 4).step_by(BLOCK) {
+                let pts = start + offset as f64 / RATE as f64;
+                let samples = vec![0.25; 2 * BLOCK.min(RATE as usize / 4 - offset)];
+                dry.step(pts, 0, samples.clone(), &mut baseline);
+                if round == 22 && offset == 0 {
+                    let before = live.blocks.load(Ordering::Acquire);
+                    live.send(pts, 0, samples);
+                    live.wait_pending(1);
+                    assert!(live.buffer.lock().unwrap().processed.is_empty());
+                    live.source(0, ready(&data));
+                    wait(|| {
+                        live.drain(&mut actual);
+                        live.blocks.load(Ordering::Acquire) > before
+                    });
+                    live.drain(&mut actual);
+                } else {
+                    live.step(pts, 0, samples, &mut actual);
+                }
+            }
+            if round == 0 || round == 22 {
+                live.finish_epoch(&mut actual);
+                dry.finish_epoch(&mut baseline);
+            }
+            assert!(!actual.is_empty(), "round {round}, speed {speed}");
+            assert_eq!(metadata(&actual), metadata(&baseline));
+            assert!(pcm(&baseline).into_iter().any(|sample| sample != 0.0));
+            assert!(
+                pcm(&actual).into_iter().all(|sample| sample == 0.0),
+                "nonzero sample at round {round}, speed {speed}"
+            );
+            live.events.try_iter().for_each(drop);
+            dry.events.try_iter().for_each(drop);
+        }
     }
 }
 
@@ -941,37 +1122,42 @@ fn real_chain(
     vst: Option<&str>,
     sound: Option<&str>,
     directory: &std::path::Path,
-) -> Option<AudioDspChain> {
+) -> Result<Option<AudioDspChain>, &'static str> {
     use crate::video::dsp::DspBridge;
     if vst.is_none() && sound.is_none() {
-        return None;
+        return Ok(None);
     }
     let mut chain = tests::test_chain(Arc::default());
-    let load = |bridge: &Arc<DspBridge>, path: &str| {
-        bridge.enable().unwrap();
+    let load = |bridge: &Arc<DspBridge>, path: &str, stage: &'static str| {
+        bridge.enable().map_err(|_| stage)?;
         bridge
             .add_plugin(path, rate, 2048, false, true, None, None, None)
-            .unwrap();
-        assert!(bridge.active_slot_count() > 0);
+            .map_err(|_| stage)?;
+        if bridge.active_slot_count() == 0 {
+            return Err(stage);
+        }
         bridge.reset_plugins_sync();
+        Ok(())
     };
     if let Some(path) = vst {
         // Kept apart from the profile of the installed mIV Sound, which may stand in here.
         let bridge = DspBridge::new_for_miv_sound(directory.join("user"));
-        load(&bridge, path);
+        load(&bridge, path, "user VST3")?;
         chain.user = Some(bridge);
     }
     if let Some(path) = sound {
         let bridge = DspBridge::new_for_miv_sound(directory.join("sound"));
-        load(&bridge, path);
+        load(&bridge, path, "mIV Sound")?;
         chain.effetune.publish_audio_for_test(1, bridge);
     }
-    Some(chain)
+    Ok(Some(chain))
 }
 
-fn buffered_seconds(buffer: &Arc<Mutex<AudioBuffer>>) -> f64 {
-    let buf = buffer.lock().unwrap();
-    buf.processed.iter().map(|c| c.duration_secs).sum::<f64>() + remaining_first_chunk_secs(&buf)
+#[derive(Default)]
+struct LoadStages {
+    total: u64,
+    user: u64,
+    sound: u64,
 }
 
 // Each callback is scheduled against an absolute deadline. If a callback runs
@@ -984,16 +1170,30 @@ fn run_load(
 ) -> serde_json::Value {
     let times = Arc::new(Mutex::new(Vec::<(Duration, u64)>::new()));
     let observed = times.clone();
+    let stages = Arc::new(Mutex::new(LoadStages::default()));
+    let observed_stages = stages.clone();
+    let measuring = Arc::new(AtomicBool::new(true));
+    let measuring_hook = measuring.clone();
     let enabled = condition.enabled;
-    let pump = Pump::new(
+    let mut pump = Pump::new(
         condition.rate,
         enabled,
         false,
         Box::new(move |point| {
-            if let EffectsPumpTestPoint::StemMixed { elapsed, serial } = point {
-                if enabled {
+            if !measuring_hook.load(Ordering::Acquire) {
+                return;
+            }
+            match point {
+                EffectsPumpTestPoint::StemMixed { elapsed, serial } if enabled => {
                     observed.lock().unwrap().push((elapsed, serial));
                 }
+                EffectsPumpTestPoint::DspStages { user, sound } => {
+                    let mut counts = observed_stages.lock().unwrap();
+                    counts.total += 1;
+                    counts.user += u64::from(user);
+                    counts.sound += u64::from(sound);
+                }
+                _ => {}
             }
         }),
         chain.clone(),
@@ -1034,7 +1234,9 @@ fn run_load(
                     match pump.tx.send_timeout(frame, Duration::from_millis(10)) {
                         Ok(()) => {
                             if offset == 0 {
-                                first.send_timeout(serial, TIMEOUT).unwrap();
+                                if first.send_timeout(serial, TIMEOUT).is_err() {
+                                    return false;
+                                }
                             }
                             offset += BLOCK;
                         }
@@ -1043,91 +1245,189 @@ fn run_load(
                                 .add_audio_tx_queued_secs_for_epoch(-queued_wall_secs, epoch);
                             if matches!(error, crossbeam_channel::SendTimeoutError::Disconnected(_))
                             {
-                                return;
+                                return stopped.load(Ordering::Acquire);
                             }
                         }
                     }
                 }
             }
+            true
         });
-        let callback=scope.spawn(|| {
-            let start_pts=0.5;
-            command.send((0,start_pts)).unwrap();
-            assert_eq!(first_received.recv_timeout(TIMEOUT).unwrap(),0);
-            let mut pending_seek: Option<Instant>=None;
-            let mut waits=Vec::<Duration>::new();
-            let mut min_buffer=f64::INFINITY;
-            let mut actual_samples=0u64;
-            let mut callback_samples=0u64;
-            let mut underrun_calls=0u64;
-            let mut segment_frames=0u64;
-            let mut out=vec![0.0;condition.rate as usize/100*2];
-            let period=Duration::from_millis(10);
-            // Start the measurement after initial preroll so the requested
-            // duration includes real playback (but subsequent seek waits count).
-            wait(|| buffered_seconds(&pump.buffer)>=0.10);
-            pump.clock.set_playing(true);
-            pump.state.store(state_code::PLAYING,Ordering::Release);
-            let started=Instant::now();
-            for tick in 0..seconds*100 {
-                let scheduled=started+period.mul_f64((tick+1) as f64);
-                if let Some(delay)=scheduled.checked_duration_since(Instant::now()) {
+        let callback = scope.spawn(|| {
+            let start_pts = 0.5;
+            let mut producer_ok = command.try_send((0, start_pts)).is_ok();
+            let mut pending_ack = Some(0);
+            let mut initial_ready = false;
+            let mut pending_seek: Option<Instant> = None;
+            let mut seeks_requested = 0u64;
+            let mut waits = Vec::<Duration>::new();
+            let mut minimum: Option<(f64, u64, u64)> = None;
+            let mut callbacks_since_seek = 0u64;
+            let mut actual_samples = 0u64;
+            let mut callback_samples = 0u64;
+            let mut underrun_calls = 0u64;
+            let mut segment_frames = 0u64;
+            let mut out = vec![0.0; condition.rate as usize / 100 * 2];
+            let period = Duration::from_millis(10);
+            let mut lateness_sum = Duration::ZERO;
+            let mut lateness_max = Duration::ZERO;
+            let mut pump_stopped = false;
+
+            // Initial preroll and every subsequent seek use the real event.
+            // Include initial buffering in the wall-time measurement.
+            let started = Instant::now();
+            for tick in 0..seconds * 100 {
+                let scheduled = started + period.mul_f64((tick + 1) as f64);
+                if let Some(delay) = scheduled.checked_duration_since(Instant::now()) {
                     std::thread::sleep(delay);
                 }
-                if pending_seek.is_some() && buffered_seconds(&pump.buffer)>=0.10 {
+                pump_stopped |= pump.worker.as_ref().is_some_and(|worker| worker.is_finished());
+
+                if let Some(serial) = pending_ack {
+                    match first_received.try_recv() {
+                        Ok(ack) if ack == serial => {
+                            pending_ack = None;
+                            if serial != 0 {
+                                pump.clock.notify_seek_completed(start_pts);
+                                pump.state.store(state_code::BUFFERING, Ordering::Release);
+                            }
+                        }
+                        Ok(_) | Err(crossbeam_channel::TryRecvError::Disconnected) => producer_ok = false,
+                        Err(crossbeam_channel::TryRecvError::Empty) => {}
+                    }
+                }
+                let serial = pump.clock.current_seek_serial();
+                let ready = pump.events.try_iter().any(|event| matches!(
+                    event, EngineEvent::Audio(AudioEvent::BufferReady { epoch, .. }) if epoch == serial
+                ));
+                if ready && pending_ack.is_none() && pump.state.load(Ordering::Acquire) == state_code::BUFFERING {
+                    initial_ready = true;
                     pump.clock.set_playing(true);
-                    pump.state.store(state_code::PLAYING,Ordering::Release);
+                    pump.state.store(state_code::PLAYING, Ordering::Release);
                 }
-                if pump.state.load(Ordering::Acquire)==state_code::PLAYING {
-                    min_buffer=min_buffer.min(buffered_seconds(&pump.buffer));
+
+                let playing = pump.state.load(Ordering::Acquire) == state_code::PLAYING;
+                let before = pump.diag.output_frames_total.load(Ordering::Acquire);
+                let silence = pump.diag.audio_silence_samples_total.load(Ordering::Acquire);
+                callbacks_since_seek += 1;
+                let callback_start = Instant::now();
+                let lateness = callback_start.saturating_duration_since(scheduled);
+                lateness_sum += lateness;
+                lateness_max = lateness_max.max(lateness);
+                if let Ok(mut buffer) = pump.buffer.lock() {
+                    fill_output_locked(
+                        &mut out, &mut buffer, &pump.clock, &pump.state, &pump.diag,
+                        Some(callback_start), serial, Some(callback_start),
+                    );
+                    if playing {
+                        let remaining = (buffer.processed.iter().map(|c| c.duration_secs).sum::<f64>()
+                            + remaining_first_chunk_secs(&buffer)).max(0.0);
+                        if minimum.is_none_or(|(previous, _, _)| remaining < previous) {
+                            minimum = Some((remaining, serial, callbacks_since_seek));
+                        }
+                    }
+                } else {
+                    pump_stopped = true;
+                    out.fill(0.0);
                 }
-                let before=pump.diag.output_frames_total.load(Ordering::Acquire);
-                let silence=pump.diag.audio_silence_samples_total.load(Ordering::Acquire);
-                let playing=pump.state.load(Ordering::Acquire)==state_code::PLAYING;
-                fill_output(&mut out,&pump.buffer,&pump.clock,&pump.state,&pump.diag,Some(Instant::now()));
-                let consumed=pump.diag.output_frames_total.load(Ordering::Acquire)-before;
-                callback_samples+=out.len() as u64;
-                actual_samples+=consumed*2;
-                segment_frames+=consumed;
-                if playing && pump.diag.audio_silence_samples_total.load(Ordering::Acquire)>silence {
-                    underrun_calls+=1;
+                let consumed = pump.diag.output_frames_total.load(Ordering::Acquire) - before;
+                callback_samples += out.len() as u64;
+                actual_samples += consumed * 2;
+                segment_frames += consumed;
+                if playing && pump.diag.audio_silence_samples_total.load(Ordering::Acquire) > silence {
+                    underrun_calls += 1;
                 }
-                if consumed>0 {
-                    if let Some(when)=pending_seek.take() {
+                if consumed > 0 {
+                    if let Some(when) = pending_seek.take() {
                         waits.push(Instant::now().duration_since(when));
                     }
                 }
-                if pending_seek.is_none() && condition.ab_seconds.is_some_and(|ab|
-                    segment_frames as f64/condition.rate as f64*condition.speed>=ab) {
-                    let when=Instant::now();
+
+                if producer_ok && !pump_stopped && playing && pending_seek.is_none()
+                    && condition.ab_seconds.is_some_and(|ab| segment_frames as f64 / condition.rate as f64 * condition.speed >= ab)
+                {
+                    let when = Instant::now();
                     pump.begin_seek(start_pts);
-                    let serial=pump.clock.current_seek_serial();
-                    command.send_timeout((serial,start_pts),TIMEOUT).unwrap();
-                    assert_eq!(first_received.recv_timeout(TIMEOUT).unwrap(),serial);
-                    pump.clock.notify_seek_completed(start_pts);
-                    pending_seek=Some(when);
-                    segment_frames=0;
+                    pump.state.store(state_code::SEEKING, Ordering::Release);
+                    let serial = pump.clock.current_seek_serial();
+                    seeks_requested += 1;
+                    pending_seek = Some(when);
+                    pending_ack = Some(serial);
+                    producer_ok = command.try_send((serial, start_pts)).is_ok();
+                    segment_frames = 0;
+                    callbacks_since_seek = 0;
                 }
             }
-            let ms=|d:Duration| d.as_secs_f64()*1000.0;
-            let seek_mean=if waits.is_empty(){0.0}else{waits.iter().map(|d|ms(*d)).sum::<f64>()/waits.len() as f64};
+            measuring.store(false, Ordering::Release);
+            pump_stopped |= pump.worker.as_ref().is_some_and(|worker| worker.is_finished());
+            let ended = Instant::now();
+            let pending_wait = pending_seek.map(|when| ended.duration_since(when));
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            let seek_mean = if waits.is_empty() { 0.0 } else {
+                waits.iter().map(|d| ms(*d)).sum::<f64>() / waits.len() as f64
+            };
+            let minimum_seeks = condition.ab_seconds.map_or(0, |ab| {
+                (seconds as f64 / (ab / condition.speed + 0.5) / 2.0).ceil().max(1.0) as u64
+            });
+            let seek_ok = waits.len() as u64 >= minimum_seeks
+                && pending_wait.is_none_or(|age| age <= Duration::from_millis(500));
+            let valid = initial_ready && actual_samples > 0 && producer_ok && !pump_stopped && seek_ok;
+
             serde_json::json!({
-                "sample_rate":condition.rate,"ab_seconds":condition.ab_seconds,
-                "effects":condition.effects,"enabled":condition.enabled,
-                "minimum_buffer_ms":if min_buffer.is_finite(){min_buffer*1000.0}else{0.0},
-                "underrun_callbacks":underrun_calls,
-                "underrun_events":pump.diag.audio_underrun_begin_seq.load(Ordering::Acquire),
-                "underrun_ms":pump.diag.audio_silence_samples_total.load(Ordering::Acquire) as f64/(2.0*condition.rate as f64)*1000.0,
-                "seek_count":waits.len(),"seek_mean_ms":seek_mean,
-                "seek_max_ms":waits.iter().copied().max().map(ms).unwrap_or(0.0),
-                "callback_samples":callback_samples,"consumed_samples":actual_samples,
+                "sample_rate": condition.rate, "ab_seconds": condition.ab_seconds,
+                "effects": condition.effects, "enabled": condition.enabled,
+                "effects_load_failed": serde_json::Value::Null,
+                "minimum_buffer_ms": minimum.map(|(secs, _, _)| secs * 1000.0),
+                "minimum_buffer_seek_serial": minimum.map(|(_, serial, _)| serial),
+                "minimum_buffer_callback_after_seek": minimum.map(|(_, _, callback)| callback),
+                "underrun_callbacks": underrun_calls,
+                "underrun_events": pump.diag.audio_underrun_begin_seq.load(Ordering::Acquire),
+                "underrun_ms": pump.diag.audio_silence_samples_total.load(Ordering::Acquire) as f64
+                    / (2.0 * condition.rate as f64) * 1000.0,
+                "seek_count": waits.len(),
+                "seek_requested": seeks_requested,
+                "seek_started": waits.len(),
+                "seek_required": minimum_seeks,
+                "seek_pending_ms": pending_wait.map(ms),
+                "seek_mean_ms": seek_mean,
+                "seek_max_ms": waits.iter().copied().max().map(ms).unwrap_or(0.0),
+                "callback_samples": callback_samples, "consumed_samples": actual_samples,
+                "consumed_seconds": actual_samples as f64 / (2.0 * condition.rate as f64),
+                "callback_late_mean_ms": ms(lateness_sum) / (seconds * 100) as f64,
+                "callback_late_max_ms": ms(lateness_max),
+                "initial_ready": initial_ready,
+                "pump_stopped": pump_stopped,
+                "producer_ok": producer_ok,
+                "valid": valid,
             })
         });
         let result = callback.join();
         stopped.store(true, Ordering::Release);
-        producer.join().unwrap();
-        result.unwrap()
+        let producer_ok = producer.join().unwrap_or(false);
+        let mut result = result.unwrap();
+        if !producer_ok {
+            result["producer_ok"] = serde_json::json!(false);
+            result["valid"] = serde_json::json!(false);
+        }
+        result
     });
+    // A failed/stopped pump must invalidate this row, not prevent writing
+    // the remaining conditions. Only after observing its state request shutdown.
+    let mut result = result;
+    let stopped_early = pump
+        .worker
+        .as_ref()
+        .is_some_and(|worker| worker.is_finished());
+    pump.cancel.store(true, Ordering::Release);
+    let _ = pump.stop.try_send(());
+    let panicked = pump
+        .worker
+        .take()
+        .is_some_and(|worker| worker.join().is_err());
+    if stopped_early || panicked {
+        result["pump_stopped"] = serde_json::json!(true);
+        result["valid"] = serde_json::json!(false);
+    }
     drop(pump);
     if let Some(chain) = chain {
         if let Some(bridge) = chain.user {
@@ -1142,7 +1442,15 @@ fn run_load(
     let mut sorted = times.iter().map(|(d, _)| *d).collect::<Vec<_>>();
     sorted.sort_unstable();
     let worst = times.iter().enumerate().max_by_key(|(_, v)| v.0);
-    let mut result = result;
+    let counts = stages.lock().unwrap();
+    result["dsp_blocks"] = serde_json::json!(counts.total);
+    result["vst3_blocks"] = serde_json::json!(counts.user);
+    result["sound_blocks"] = serde_json::json!(counts.sound);
+    if condition.effects
+        && (counts.total == 0 || counts.user != counts.total || counts.sound != counts.total)
+    {
+        result["valid"] = serde_json::json!(false);
+    }
     result["mix_blocks"] = serde_json::json!(times.len());
     result["mix_mean_ms"] = serde_json::json!(if sorted.is_empty() {
         0.0
@@ -1182,16 +1490,33 @@ fn stem_1406_pump_load_json_smoke() {
             "sample_rate",
             "ab_seconds",
             "effects",
+            "effects_load_failed",
             "enabled",
             "minimum_buffer_ms",
+            "minimum_buffer_seek_serial",
+            "minimum_buffer_callback_after_seek",
             "underrun_callbacks",
             "underrun_events",
             "underrun_ms",
             "seek_count",
+            "seek_requested",
+            "seek_started",
+            "seek_required",
+            "seek_pending_ms",
             "seek_mean_ms",
             "seek_max_ms",
             "callback_samples",
             "consumed_samples",
+            "consumed_seconds",
+            "callback_late_mean_ms",
+            "callback_late_max_ms",
+            "initial_ready",
+            "pump_stopped",
+            "producer_ok",
+            "dsp_blocks",
+            "vst3_blocks",
+            "sound_blocks",
+            "valid",
             "mix_blocks",
             "mix_mean_ms",
             "mix_p99_ms",
@@ -1207,7 +1532,7 @@ fn stem_1406_pump_load_json_smoke() {
         );
         let consumed = report["consumed_samples"].as_u64().unwrap();
         assert_eq!(consumed % 2, 0);
-        assert!(consumed > 0 && consumed <= u64::from(rate) * 2);
+        assert!(consumed <= u64::from(rate) * 2);
     }
 }
 
@@ -1235,10 +1560,14 @@ fn stem_1406_pump_load() {
             for rate in [48_000, 44_100] {
                 for ab_seconds in [None, Some(0.25), Some(0.5), Some(4.0)] {
                     for enabled in [false, true] {
-                        let chain = if effects {
-                            real_chain(rate, vst.as_deref(), sound.as_deref(), profile.path())
+                        let (chain, load_failed) = if effects {
+                            match real_chain(rate, vst.as_deref(), sound.as_deref(), profile.path())
+                            {
+                                Ok(chain) => (chain, None),
+                                Err(stage) => (None, Some(stage)),
+                            }
                         } else {
-                            None
+                            (None, None)
                         };
                         let mut report = run_load(
                             LoadCondition {
@@ -1253,6 +1582,10 @@ fn stem_1406_pump_load() {
                             chain,
                         );
                         report["speed"] = serde_json::json!(speed);
+                        report["effects_load_failed"] = serde_json::json!(load_failed);
+                        if load_failed.is_some() {
+                            report["valid"] = serde_json::json!(false);
+                        }
                         reports.push(report);
                         // After every condition, so that a stopped run still leaves its rows.
                         std::fs::write(&output, serde_json::to_vec_pretty(&reports).unwrap())
@@ -1262,4 +1595,13 @@ fn stem_1406_pump_load() {
             }
         }
     }
+    let invalid = reports
+        .iter()
+        .filter(|report| report["valid"].as_bool() != Some(true))
+        .collect::<Vec<_>>();
+    assert!(
+        invalid.is_empty(),
+        "invalid load conditions: {}",
+        serde_json::to_string_pretty(&invalid).unwrap()
+    );
 }

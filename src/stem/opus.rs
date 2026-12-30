@@ -31,7 +31,7 @@ impl OpusPart {
                     .last()
                     .unwrap()
                     .checked_add(len as usize)
-                    .ok_or(StemError::other("Opus size overflow"))?,
+                    .ok_or_else(|| StemError::other("Opus size overflow"))?,
             );
         }
         if offsets.last().copied() != Some(data.len()) {
@@ -221,7 +221,7 @@ impl OpusReader {
         }
         crate::audio_decode::ensure_ffmpeg_init();
         let codec = ffmpeg::codec::decoder::find_by_name("opus")
-            .ok_or(StemError::other("Opus decoder missing"))?;
+            .ok_or_else(|| StemError::other("Opus decoder missing"))?;
         let mut ctx = ffmpeg::codec::context::Context::new_with_codec(codec);
         unsafe {
             let raw = ctx.as_mut_ptr();

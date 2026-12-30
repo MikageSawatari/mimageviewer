@@ -2481,6 +2481,8 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   取り出さず、EOF でも `BufferReady` を出さない。`Ready` の読み手と音量の写しを持ち出し、
   buffer と表の lock を放してから `StemMixer` で PCM だけを差し替える。速度変更・Norm・VST3
   より前で、サンプル数と時刻は維持する。オフの定常再生は元の PCM のまま。
+  オンと4パートの音量は、オン1 bit と各15 bit を収めた一つの atomic 値で公開・取得する。
+  オン時の demux EOF による `BufferReady` は、同じ seek 世代の音声展開終了と受信待ちの空も条件とする。
   段階 1b-2 では再生側だけを接続し、製品からオンにする操作は段階 1c で接続する。
 - 再生速度が 1.0x 以外の場合は、VST3 plugin chain の前段で
   `audio_stretch.rs` の Signalsmith Stretch wrapper を通し、pitch を維持したまま

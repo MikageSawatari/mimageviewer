@@ -2079,6 +2079,10 @@ pub(super) enum EffectsPumpTestPoint {
         elapsed: std::time::Duration,
         serial: u64,
     },
+    DspStages {
+        user: bool,
+        sound: bool,
+    },
     BoostTail,
     TailStarted,
 }
@@ -2185,26 +2189,23 @@ fn reset_local_audio_effects(
     (user_error, None)
 }
 
-enum PumpHead {
+enum PumpHead<T> {
     WaitNormalize,
     WaitStem,
-    Proceed(
-        super::normalize_gain::NormalizeInput,
-        super::stem_source::StemBlock,
-    ),
+    Proceed(super::normalize_gain::NormalizeInput, T),
 }
 
 /// The same head decision gates both dequeue and BufferReady. Call under the
-/// buffer lock; the stem table only lives locked long enough to clone its Arc.
-fn pump_head(
+/// buffer lock; only dequeue clones the Arc, readiness uses the same rule.
+fn pump_head<T>(
     clock: &AvClock,
     stream: usize,
-    snapshot: &mut super::stem_source::StemMixSnapshot,
-) -> PumpHead {
+    proceed: impl FnOnce(Option<&Arc<crate::stem::StemData>>, super::stem_source::StemMixSnapshot) -> T,
+) -> PumpHead<T> {
     let Some(normalize) = clock.normalize_gain_table().input(stream) else {
         return PumpHead::WaitNormalize;
     };
-    match clock.stem_playback.decide(stream, snapshot) {
+    match clock.stem_playback.decide(stream, proceed) {
         super::stem_source::StemDecision::Wait => PumpHead::WaitStem,
         super::stem_source::StemDecision::Proceed(block) => PumpHead::Proceed(normalize, block),
     }
@@ -2300,7 +2301,6 @@ fn run_pump(
     let mut logged_first_output_serial = u64::MAX;
     let mut time_stretcher = TimeStretcher::new(sample_rate);
     let mut stem_mixer = super::stem_mix::StemMixer::new(sample_rate);
-    let mut stem_snapshot = super::stem_source::StemMixSnapshot::default();
     let mut normalize_gain_ramp = NormalizeGainRamp::new(sample_rate, 2);
     let mut normalize_boost = NormalizeBoost::new(sample_rate);
     let mut normalize_frame_db = Vec::new();
@@ -2787,7 +2787,11 @@ fn run_pump(
                 if cur_secs >= TARGET_PROCESSED_SECS {
                     (cur_secs, None, buf.pump_seek_serial)
                 } else if let Some(raw) = buf.raw_pending.front() {
-                    match pump_head(&clock, raw.stream_index, &mut stem_snapshot) {
+                    match pump_head(
+                        &clock,
+                        raw.stream_index,
+                        super::stem_source::StemBlock::from_source,
+                    ) {
                         PumpHead::Proceed(normalize, stem) => {
                             let raw = buf.raw_pending.pop_front().unwrap();
                             (cur_secs, Some((raw, normalize, stem)), buf.pump_seek_serial)
@@ -3083,6 +3087,8 @@ fn run_pump(
 
                 #[cfg(windows)]
                 let mut sound_applied = None;
+                #[cfg(all(test, windows))]
+                let mut sound_processed_for_test = false;
                 #[cfg(windows)]
                 let user_latency_secs = current_pdc_latency_secs;
                 #[cfg(windows)]
@@ -3144,6 +3150,11 @@ fn run_pump(
                                         );
                                     match bridge.process_block(input, &mut effetune_out) {
                                         Ok(()) => {
+                                            #[cfg(test)]
+                                            {
+                                                sound_processed_for_test = bridge.is_enabled()
+                                                    && bridge.active_slot_count() > 0;
+                                            }
                                             sound_applied =
                                                 Some((generation, sound_latency_samples));
                                             effetune_health.succeeded();
@@ -3177,6 +3188,11 @@ fn run_pump(
                     }
                 }
 
+                #[cfg(all(test, windows))]
+                effects_pump_test_point(EffectsPumpTestPoint::DspStages {
+                    user: user_applied.is_some(),
+                    sound: sound_processed_for_test,
+                });
                 #[cfg(windows)]
                 let effetune_applied = sound_applied.is_some();
                 #[cfg(windows)]
@@ -3554,7 +3570,7 @@ fn run_pump(
         if publication_guard.revoked {
             break;
         }
-        let (processed_secs, cur_audible_pts, cur_serial, pending_at_head) = {
+        let (processed_secs, cur_audible_pts, cur_serial, pending_at_head, stem_enabled) = {
             let buf = &*publication_guard;
             publish_buffer_secs(&buf, &clock);
             let secs: f64 = buf.processed.iter().map(|c| c.duration_secs).sum::<f64>()
@@ -3566,13 +3582,21 @@ fn run_pump(
             } else {
                 buf.next_pts_secs
             };
-            let pending_at_head = buf.raw_pending.front().is_some_and(|raw| {
-                !matches!(
-                    pump_head(&clock, raw.stream_index, &mut stem_snapshot),
-                    PumpHead::Proceed(..)
-                )
-            });
-            (secs, audible, buf.pump_seek_serial, pending_at_head)
+            let (pending_at_head, stem_enabled) = if let Some(raw) = buf.raw_pending.front() {
+                match pump_head(&clock, raw.stream_index, |_, levels| levels.enabled) {
+                    PumpHead::Proceed(_, enabled) => (false, enabled),
+                    PumpHead::WaitNormalize | PumpHead::WaitStem => (true, false),
+                }
+            } else {
+                (false, clock.stem_playback.levels.snapshot().enabled)
+            };
+            (
+                secs,
+                audible,
+                buf.pump_seek_serial,
+                pending_at_head,
+                stem_enabled,
+            )
         };
         // 音声実長が閾値未満のファイル (0.1 秒未満の SFX 等 / 極短音声トラックの動画) は
         // processed がこの閾値に永久に届かず、BufferReady が一度も emit されないまま
@@ -3582,7 +3606,11 @@ fn run_pump(
         // 到達した場合も同様 (残り実データが閾値未満でも開始してよい)。
         if !pending_at_head
             && (audio_ready_with_boost(processed_secs, sample_rate, normalize_boost.latency_secs())
-                || clock.is_demux_exhausted())
+                || (clock.is_demux_exhausted()
+                    && (!stem_enabled
+                        || (clock.audio_decode_finished(cur_serial)
+                            && rx.is_empty()
+                            && deferred_frame.is_none()))))
         {
             // T15 (Codex R-VENG-001): BufferReady を **engine が待っている state でのみ** 送る。
             // 旧コードは Playing 中も pump loop ごと (audio frame rate ≈ 100-200Hz) に

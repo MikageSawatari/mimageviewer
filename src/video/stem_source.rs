@@ -2,7 +2,7 @@
 
 use crate::stem::StemData;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +67,10 @@ impl StemSourceTable {
     pub fn reset(&self, enabled: bool) {
         let mut inner = self.0.lock().unwrap();
         inner.epoch = NEXT_TABLE_EPOCH.fetch_add(1, SeqCst);
-        inner.default = initial(enabled);
-        inner.explicit.clear();
+        let old_default = std::mem::replace(&mut inner.default, initial(enabled));
+        let old_explicit = std::mem::take(&mut inner.explicit);
+        drop(inner);
+        drop((old_default, old_explicit));
     }
     pub fn fail_if_current(&self, stream_index: usize, failed: &Arc<StemData>) -> bool {
         let mut inner = self.0.lock().unwrap();
@@ -77,13 +79,16 @@ impl StemSourceTable {
         {
             return false;
         }
-        inner.explicit.insert(
+        let old = inner.explicit.insert(
             stream_index,
             StemTrackSource::Original(StemOriginalReason::Failed),
         );
+        drop(inner);
+        drop(old);
         true
     }
 
+    #[allow(dead_code)] // Control-side observation is wired in stage 1c.
     pub fn get(&self, stream_index: usize) -> StemTrackSource {
         let inner = self.0.lock().unwrap();
         inner
@@ -121,13 +126,18 @@ impl StemSourceTable {
         {
             return false;
         }
-        inner.explicit.insert(request.stream_index, value);
+        let old = inner.explicit.insert(request.stream_index, value);
+        drop(inner);
+        drop(old);
         true
     }
     #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn set(&self, stream_index: usize, value: StemTrackSource) {
         assert!(!matches!(value, StemTrackSource::Lookup(Some(_))));
-        self.0.lock().unwrap().explicit.insert(stream_index, value);
+        let mut inner = self.0.lock().unwrap();
+        let old = inner.explicit.insert(stream_index, value);
+        drop(inner);
+        drop(old);
     }
     #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn rearm_pending_after_context_transfer(&self) -> Vec<usize> {
@@ -156,15 +166,6 @@ pub(crate) struct StemMixSnapshot {
     pub enabled: bool,
     pub gains: [f32; 4],
 }
-impl Default for StemMixSnapshot {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            gains: [1.0; 4],
-        }
-    }
-}
-
 fn clamp_gain(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
@@ -194,58 +195,37 @@ pub(crate) fn effective_levels(knobs: [f32; 4], states: [StemPartState; 4]) -> [
     })
 }
 
-/// One published operation includes on/off and every effective part gain. Writers
-/// serialize via the generation; readers try exactly once and retain the last
-/// coherent snapshot if a concurrent publication is in progress.
-pub(crate) struct StemMixLevels {
-    generation: AtomicU64,
-    enabled: AtomicBool,
-    gains: [AtomicU32; 4],
-}
+const GAIN_BITS: u32 = 15;
+const GAIN_MAX: u64 = (1 << GAIN_BITS) - 1;
+const ENABLED_BIT: u64 = 1 << (4 * GAIN_BITS);
+
+/// One atomic word publishes the enabled flag and all four effective gains.
+pub(crate) struct StemMixLevels(AtomicU64);
+
 impl Default for StemMixLevels {
     fn default() -> Self {
-        Self {
-            generation: AtomicU64::new(0),
-            enabled: AtomicBool::new(false),
-            gains: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
-        }
+        Self(AtomicU64::new(ENABLED_BIT - 1))
     }
 }
+
 impl StemMixLevels {
     #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn set(&self, enabled: bool, gains: [f32; 4]) {
-        // Only control-side callers publish; the audio-side never spins or waits.
-        let generation = loop {
-            let generation = self.generation.load(SeqCst);
-            if generation % 2 == 0
-                && self
-                    .generation
-                    .compare_exchange(generation, generation.wrapping_add(1), SeqCst, SeqCst)
-                    .is_ok()
-            {
-                break generation;
-            }
-            std::hint::spin_loop();
-        };
-        self.enabled.store(enabled, SeqCst);
-        for (dst, gain) in self.gains.iter().zip(gains) {
-            dst.store(clamp_gain(gain).to_bits(), SeqCst);
+        let mut packed = if enabled { ENABLED_BIT } else { 0 };
+        for (i, gain) in gains.into_iter().enumerate() {
+            let quantized = (clamp_gain(gain) * GAIN_MAX as f32).round() as u64;
+            packed |= quantized << (i as u32 * GAIN_BITS);
         }
-        self.generation.store(generation.wrapping_add(2), SeqCst);
+        self.0.store(packed, SeqCst);
     }
-    pub fn snapshot(&self, previous: StemMixSnapshot) -> StemMixSnapshot {
-        let generation = self.generation.load(SeqCst);
-        if generation % 2 != 0 {
-            return previous;
-        }
-        let snapshot = StemMixSnapshot {
-            enabled: self.enabled.load(SeqCst),
-            gains: std::array::from_fn(|i| f32::from_bits(self.gains[i].load(SeqCst))),
-        };
-        if self.generation.load(SeqCst) == generation {
-            snapshot
-        } else {
-            previous
+
+    pub fn snapshot(&self) -> StemMixSnapshot {
+        let packed = self.0.load(SeqCst);
+        StemMixSnapshot {
+            enabled: packed & ENABLED_BIT != 0,
+            gains: std::array::from_fn(|i| {
+                ((packed >> (i as u32 * GAIN_BITS)) & GAIN_MAX) as f32 / GAIN_MAX as f32
+            }),
         }
     }
 }
@@ -261,9 +241,20 @@ pub(crate) struct StemBlock {
     pub levels: StemMixSnapshot,
 }
 
-pub(crate) enum StemDecision {
+impl StemBlock {
+    pub fn from_source(data: Option<&Arc<StemData>>, levels: StemMixSnapshot) -> Self {
+        Self {
+            source: data.map_or(StemBlockSource::Original, |data| {
+                StemBlockSource::Mix(data.clone())
+            }),
+            levels,
+        }
+    }
+}
+
+pub(crate) enum StemDecision<T> {
     Wait,
-    Proceed(StemBlock),
+    Proceed(T),
 }
 
 pub(crate) struct StemPlayback {
@@ -273,29 +264,30 @@ pub(crate) struct StemPlayback {
 
 impl StemPlayback {
     pub fn new(levels: Arc<StemMixLevels>) -> Self {
-        let enabled = levels.snapshot(StemMixSnapshot::default()).enabled;
+        let enabled = levels.snapshot().enabled;
         Self {
             table: StemSourceTable::new(enabled),
             levels,
         }
     }
 
-    /// The pump keeps the last coherent atomic snapshot. Off never locks the table.
-    pub fn decide(&self, stream_index: usize, previous: &mut StemMixSnapshot) -> StemDecision {
-        *previous = self.levels.snapshot(*previous);
-        let source = if previous.enabled {
-            match self.table.get(stream_index) {
-                StemTrackSource::Lookup(_) => return StemDecision::Wait,
-                StemTrackSource::Ready(data) => StemBlockSource::Mix(data),
-                StemTrackSource::Original(_) => StemBlockSource::Original,
-            }
-        } else {
-            StemBlockSource::Original
-        };
-        StemDecision::Proceed(StemBlock {
-            source,
-            levels: *previous,
-        })
+    /// The dequeue maps a ready source to an owned block; readiness only maps
+    /// it to (). The short callback runs under the table lock and off skips it.
+    pub fn decide<T>(
+        &self,
+        stream_index: usize,
+        proceed: impl FnOnce(Option<&Arc<StemData>>, StemMixSnapshot) -> T,
+    ) -> StemDecision<T> {
+        let levels = self.levels.snapshot();
+        if !levels.enabled {
+            return StemDecision::Proceed(proceed(None, levels));
+        }
+        let inner = self.table.0.lock().unwrap();
+        match inner.explicit.get(&stream_index).unwrap_or(&inner.default) {
+            StemTrackSource::Lookup(_) => StemDecision::Wait,
+            StemTrackSource::Ready(data) => StemDecision::Proceed(proceed(Some(data), levels)),
+            StemTrackSource::Original(_) => StemDecision::Proceed(proceed(None, levels)),
+        }
     }
 }
 
@@ -329,7 +321,7 @@ mod tests {
         assert!(!table.resolve(old, StemTrackSource::Original(StemOriginalReason::Failed)));
     }
     #[test]
-    fn stem_1406_levels_solo_and_coherent_snapshot() {
+    fn stem_1406_levels_solo_and_mute() {
         assert_eq!(
             effective_levels(
                 [0.5, 0.3, 0.2, 1.0],
@@ -358,20 +350,32 @@ mod tests {
             ),
             [0.5, 0.0, 0.2, 0.0]
         );
+    }
+
+    #[test]
+    fn stem_1406_pump_levels_quantization() {
         let levels = StemMixLevels::default();
-        let old = levels.snapshot(StemMixSnapshot::default());
-        assert!(!old.enabled);
-        levels.generation.store(1, SeqCst);
-        levels.enabled.store(true, SeqCst);
-        assert_eq!(levels.snapshot(old), old);
-        levels.generation.store(2, SeqCst);
-        levels.set(true, [0.25; 4]);
         assert_eq!(
-            levels.snapshot(old),
+            levels.snapshot(),
             StemMixSnapshot {
-                enabled: true,
-                gains: [0.25; 4]
+                enabled: false,
+                gains: [1.0; 4]
             }
         );
+        for i in 0..=1000 {
+            let gains = [0.0, 1.0, i as f32 / 1000.0, 1.0 - i as f32 / 1000.0];
+            for enabled in [false, true] {
+                levels.set(enabled, gains);
+                let snapshot = levels.snapshot();
+                assert_eq!(snapshot.enabled, enabled);
+                assert_eq!(snapshot.gains[0], 0.0);
+                assert_eq!(snapshot.gains[1], 1.0);
+                for (actual, expected) in snapshot.gains.into_iter().zip(gains) {
+                    assert!((actual - expected).abs() <= 1.0 / GAIN_MAX as f32);
+                }
+            }
+        }
+        levels.set(true, [-1.0, 2.0, f32::NAN, f32::INFINITY]);
+        assert_eq!(levels.snapshot().gains, [0.0, 1.0, 0.0, 0.0]);
     }
 }

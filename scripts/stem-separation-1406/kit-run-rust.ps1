@@ -77,7 +77,8 @@ if (Test-Path -LiteralPath $env:MIV_STEM_OUT) {
     $rows = @(Get-Content -Raw -LiteralPath $env:MIV_STEM_OUT | ConvertFrom-Json | ForEach-Object { $_ })
     Write-Line "pump  conditions=$($rows.Count)"
     foreach ($r in $rows) {
-        Write-Line ("pump  speed={0} rate={1} ab={2} fx={3} on={4} | buffer_min={5:n1}ms underruns={6} ({7:n1}ms) | seeks={8} mean={9:n1} max={10:n1}ms | mix mean={11:n3} p99={12:n3} max={13:n3}ms block={14}/{15} after_seek={16}" -f $r.speed, $r.sample_rate, $r.ab_seconds, $r.effects, $r.enabled, $r.minimum_buffer_ms, $r.underrun_callbacks, $r.underrun_ms, $r.seek_count, $r.seek_mean_ms, $r.seek_max_ms, $r.mix_mean_ms, $r.mix_p99_ms, $r.mix_max_ms, $r.mix_max_block, $r.mix_blocks, $r.mix_max_post_seek)
+        Write-Line ("pump  valid={0} speed={1} rate={2} ab={3} fx={4} on={5} | after_use_min={6}ms at_callback={7} underruns={8} ({9:n1}ms) | seeks={10}/{11} need={12} mean={13:n1} max={14:n1}ms | late mean={15:n2} max={16:n2}ms | dsp={17}/{18}/{19}" -f $r.valid, $r.speed, $r.sample_rate, $r.ab_seconds, $r.effects, $r.enabled, $r.minimum_buffer_ms, $r.minimum_buffer_callback_after_seek, $r.underrun_callbacks, $r.underrun_ms, $r.seek_started, $r.seek_requested, $r.seek_required, $r.seek_mean_ms, $r.seek_max_ms, $r.callback_late_mean_ms, $r.callback_late_max_ms, $r.vst3_blocks, $r.sound_blocks, $r.dsp_blocks)
+        Write-Line ("pump     mix mean={0:n3} p99={1:n3} max={2:n3}ms block={3}/{4} after_seek={5}" -f $r.mix_mean_ms, $r.mix_p99_ms, $r.mix_max_ms, $r.mix_max_block, $r.mix_blocks, $r.mix_max_post_seek)
     }
 }
 "finished -> $log"

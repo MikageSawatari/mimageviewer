@@ -1,6 +1,6 @@
 use super::super::stem_source::{
-    StemDecision, StemMixLevels, StemMixSnapshot, StemOriginalReason, StemPartState, StemPlayback,
-    StemTrackSource, effective_levels,
+    StemDecision, StemMixLevels, StemOriginalReason, StemPartState, StemPlayback, StemTrackSource,
+    effective_levels,
 };
 use super::*;
 use crate::stem::{StemMode, opus::OpusPart, test_support};
@@ -12,7 +12,7 @@ fn levels(enabled: bool, gains: [f32; 4]) -> StemMixLevels {
     levels
 }
 fn decision(source: &StemTrackSource, settings: &StemMixLevels) -> StemBlock {
-    let levels = settings.snapshot(StemMixSnapshot::default());
+    let levels = settings.snapshot();
     assert!(!levels.enabled || !matches!(source, StemTrackSource::Lookup(_)));
     let source = match source {
         StemTrackSource::Ready(data) if levels.enabled => StemBlockSource::Mix(data.clone()),
@@ -635,10 +635,7 @@ fn stem_1406_mix_repeated_tiny_gaps_do_not_add_up() {
 fn stem_1406_mix_lookup_is_wait_decision() {
     let levels = Arc::new(levels(true, [1.0; 4]));
     let playback = StemPlayback::new(levels);
-    assert!(matches!(
-        playback.decide(0, &mut StemMixSnapshot::default()),
-        StemDecision::Wait
-    ));
+    assert!(matches!(playback.decide(0, |_, _| ()), StemDecision::Wait));
 }
 
 #[test]

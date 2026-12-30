@@ -1140,6 +1140,13 @@ impl AvClock {
         }
     }
 
+    /// True once this generation cannot emit any further decoded frames.
+    pub(super) fn audio_decode_finished(&self, serial: u64) -> bool {
+        let state = self.audio_eos.lock().unwrap();
+        serial == self.current_seek_serial()
+            && matches!(*state, AudioEos::Decoded(s) | AudioEos::Draining(s) | AudioEos::Complete(s) if s == serial)
+    }
+
     pub(super) fn audio_decoded_eos(&self, serial: u64) -> bool {
         let state = self.audio_eos.lock().unwrap();
         serial == self.current_seek_serial() && *state == AudioEos::Decoded(serial)

@@ -419,7 +419,7 @@ impl StemMixer {
         let reading = self
             .reading
             .as_mut()
-            .ok_or(StemError::other("missing stem reader"))?;
+            .ok_or_else(|| StemError::other("missing stem reader"))?;
         // Always from the anchor: small gaps must not add up unnoticed.
         let expected = reading.anchor_pts + reading.output_frames as f64 / self.rate as f64;
         if !((expected - pts).abs() < CONTINUITY_TOLERANCE_SAMPLES / self.rate as f64) {
