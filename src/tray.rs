@@ -20,8 +20,8 @@
 //! - **一時停止**: `Arc<ActivityGate>` と `Arc<GlobalIoSemaphore>` をトレイスレッドに
 //!   共有してあり、クリック即座に状態反転する。App 側は設定保存 + ツールチップ更新用に
 //!   イベントも受信する (遅延反映でも OK)。
-//! - **終了**: `quit_flag` を立てた後 `ShowWindow(SW_SHOW)` (update 再開保証) +
-//!   `PostMessageW(hwnd, WM_CLOSE)`。winit が `CloseRequested` を発火 → `maybe_intercept_close`
+//! - **終了**: `quit_flag` を立てた後、非表示なら DWM cloak + `ShowWindow(SW_SHOWNA)`、
+//!   続いて `PostMessageW(hwnd, WM_CLOSE)`。winit が `CloseRequested` を発火 → `maybe_intercept_close`
 //!   が `quit_flag=true` を見て interception をスキップ → 通常の close flow で `on_exit` 実行。
 //! - **常駐中の再生**: App が既存 media owner から「再生 intent または連続 EOF 遷移中」を
 //!   projection している間だけ、トレイスレッドの既存 50ms pump が hidden main HWND へ
@@ -453,6 +453,22 @@ fn sync_ref_board_bring_menu(
 }
 
 #[cfg(windows)]
+fn request_tray_quit(
+    hwnd_raw: isize,
+    quit_flag: &AtomicBool,
+    ref_board_service: &RefBoardService,
+    event_tx: &Sender<TrayEvent>,
+    ctx: &eframe::egui::Context,
+) {
+    ref_board_service.cancel_open_main_request();
+    quit_flag.store(true, Ordering::SeqCst);
+    crate::window_activation::post_main_window_close(hwnd_raw, "tray::quit");
+    let _ = event_tx.try_send(TrayEvent::QuitRequested);
+    ctx.request_repaint();
+    crate::logger::log("tray: Quit → WM_CLOSE (hidden: DWM cloak + SW_SHOWNA first)");
+}
+
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn run_tray_thread(
     icon_rgba: Vec<u8>,
@@ -477,7 +493,7 @@ fn run_tray_thread(
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-        SW_SHOWNOACTIVATE, TranslateMessage, WM_CLOSE, WM_PAINT,
+        TranslateMessage, WM_PAINT,
     };
 
     // HWND (`*mut c_void`) は Send/Sync ではないので、クロージャでキャプチャするときは
@@ -569,48 +585,7 @@ fn run_tray_thread(
         let event_tx = event_tx.clone();
         let ctx = egui_ctx.clone();
         move || {
-            ref_board_service.cancel_open_main_request();
-            quit_flag.store(true, Ordering::SeqCst);
-            let hwnd = make_hwnd(hwnd_raw);
-            // 常に eframe の通常 close 経路を通って on_exit / Drop を走らせる。
-            // 非表示状態では winit が hidden window に対して `update` を回さないため
-            // close_requested が処理されない。そこで以下の手順で「winit は可視と見るが
-            // 画面には出ない」状態に持っていく:
-            //   1. DWM の DWMWA_CLOAK を有効化 → コンポジットされないので画面に出ない
-            //   2. ShowWindow(SW_SHOWNOACTIVATE) → Win32 的に可視に (winit が update を回す)
-            //   3. PostMessage(WM_CLOSE) → 通常の close フロー
-            // 結果として黒フラッシュ / 復元アニメーションを完全に抑制しつつ、インデクサや
-            // tag writer 等の graceful shutdown を保証できる。
-            unsafe {
-                use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-                if !IsWindowVisible(hwnd).as_bool() {
-                    let cloak_true: i32 = 1;
-                    let cloak_ok = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_CLOAK,
-                        &cloak_true as *const _ as *const _,
-                        std::mem::size_of::<i32>() as u32,
-                    )
-                    .is_ok();
-                    crate::presentation_observer::observe_dwm_cloak(
-                        hwnd,
-                        crate::presentation_observer::WindowRole::Main,
-                        true,
-                        "tray::quit",
-                        cloak_ok,
-                    );
-                    let _ = crate::presentation_observer::show_window(
-                        hwnd,
-                        SW_SHOWNOACTIVATE,
-                        crate::presentation_observer::WindowRole::Main,
-                        "tray::quit",
-                    );
-                }
-                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            let _ = event_tx.try_send(TrayEvent::QuitRequested);
-            ctx.request_repaint();
-            crate::logger::log("tray: Quit → DWM cloak + SW_SHOWNOACTIVATE + WM_CLOSE");
+            request_tray_quit(hwnd_raw, &quit_flag, &ref_board_service, &event_tx, &ctx);
         }
     };
 
@@ -798,6 +773,27 @@ fn run_tray_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn quit_maximized_1439_tray_quit_posts_close_and_event() {
+        use crate::window_activation::quit_test_window::QuitWindow;
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_MAXIMIZE};
+
+        let window = QuitWindow::new();
+        let normal = window.normal_rect();
+        window.show(SW_MAXIMIZE);
+        window.show(SW_HIDE);
+        window.clear_messages();
+        let quit_flag = AtomicBool::new(false);
+        let (event_tx, event_rx) = bounded(1);
+        let service = RefBoardService::inert();
+        let ctx = eframe::egui::Context::default();
+        request_tray_quit(window.raw(), &quit_flag, &service, &event_tx, &ctx);
+        assert!(quit_flag.load(Ordering::SeqCst));
+        assert!(matches!(event_rx.try_recv(), Ok(TrayEvent::QuitRequested)));
+        window.assert_maximized_and_cloaked(normal);
+    }
 
     #[cfg(windows)]
     #[test]

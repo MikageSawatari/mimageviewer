@@ -2486,7 +2486,7 @@ ProductDiagnostics は依存ライブラリ向けのままで filter を変更�
 | メイン窓を隠す経路 | 取消の位置 |
 | --- | --- |
 | `tray_integration.rs::hide_to_tray` (通常 close のトレイ退避、保持済み close の継続、test-script の HideToTray) | SW_HIDE の直後。App が既に非表示と判断している早期 return でも取り消す |
-| `tray.rs` の `do_quit` (終了用の DWM cloak → SW_SHOWNOACTIVATE → WM_CLOSE) | 終了要求の入口で取り消す |
+| `tray.rs` の `do_quit` (終了用の DWM cloak → SW_SHOWNA → WM_CLOSE、§1.1439) | 終了要求の入口で取り消す |
 | `single_instance.rs::spawn_activation_listener` の shutdown event (インストーラからの終了用 cloak) | shutdown の入口で取り消す。App の登録側から同じ service を渡す |
 
 main HWND・PlacementSlot・Context の service 登録は最初の App フレームで行い、eframe の初回表示完了より先になり得る。
