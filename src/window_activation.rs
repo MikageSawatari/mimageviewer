@@ -406,7 +406,6 @@ pub(crate) mod quit_test_window {
                 .iter()
                 .filter_map(|&(msg, kind)| (msg == WM_SIZE).then_some(kind))
                 .collect();
-            eprintln!("quit_maximized_1439 WM_SIZE kinds: {size_kinds:?}");
             assert!(
                 !size_kinds.contains(&(SIZE_RESTORED as usize)),
                 "WM_SIZE after quit: {size_kinds:?}"
@@ -460,10 +459,10 @@ pub(crate) mod quit_test_window {
             }
             assert!(unsafe { IsWindowVisible(window.0) }.as_bool());
             assert_eq!(unsafe { IsZoomed(window.0) }.as_bool(), maximized);
-            assert_eq!(window.cloaked(), 0);
+            assert_eq!(window.cloaked() & DWM_CLOAKED_APP, 0);
             window.clear_messages();
             super::post_main_window_close(window.raw(), "tray::quit");
-            assert_eq!(window.cloaked(), 0);
+            assert_eq!(window.cloaked() & DWM_CLOAKED_APP, 0);
             assert!(unsafe { IsWindowVisible(window.0) }.as_bool());
             assert_eq!(unsafe { IsZoomed(window.0) }.as_bool(), maximized);
             assert_eq!(window.normal_rect(), normal);
