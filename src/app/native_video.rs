@@ -1704,7 +1704,12 @@ impl App {
                 fill.request.path == key.file_path && fill.request.stream_index == key.stream_index
             });
             let player = self.fs_video_player(fs_idx).unwrap();
-            let ui_state = self.normalize_ui_state_for_player(fs_idx);
+            // The applied track can change under this call; use one key.
+            let ui_state = self
+                .normalize_ui_states
+                .get(&key)
+                .copied()
+                .unwrap_or(NormalizeUiState::Off);
             if scan_active || fill_active {
                 NormTrackState::Measuring
             } else if matches!(

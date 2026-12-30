@@ -3166,13 +3166,14 @@ fn draw_music_overflow_controls(
                 actions.set_vol = Some(v);
                 actions.vol_persist = true;
             }
-            for kind in PlaybackChildKind::ALL {
-                if music_child_item(kind) == item {
-                    popup.reconcile_child_place(kind, places[index], more.is_some());
-                }
-            }
             if matches!(item, Speed) {
                 clear_music_speed_remainder(remainder);
+            }
+        }
+        // Compare with the place itself: see draw_native_falling_controls.
+        for kind in PlaybackChildKind::ALL {
+            if music_child_item(kind) == item {
+                popup.reconcile_child_place(kind, places[index], more.is_some());
             }
         }
     }

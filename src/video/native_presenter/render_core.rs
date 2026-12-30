@@ -18098,6 +18098,7 @@ impl NativeEguiOverlayState {
                                     limiter_ceiling_hit,
                                     normalize_ui_state: normalize_state_snap.ui_state,
                                     norm_popup: normalize_state_snap.popup,
+                                    audio_only,
                                     bottom_lock,
                                     effective_bottom_lock: resolved_chrome.bottom_lock,
                                     seek_strip_view: seek_strip.as_ref().map_or(
@@ -19952,6 +19953,7 @@ struct NativeBottomControls<'a> {
     limiter_ceiling_hit: bool,
     normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
     norm_popup: crate::video::normalize_types::NormPopupState,
+    audio_only: bool,
     bottom_lock: BottomBarLock,
     effective_bottom_lock: BottomBarLock,
     seek_strip_view: crate::video::seek_strip_layout::SeekStripView,
@@ -20060,6 +20062,7 @@ fn draw_native_bottom_controls(
         limiter_ceiling_hit: _,
         normalize_ui_state,
         norm_popup: _,
+        audio_only: _,
         bottom_lock,
         effective_bottom_lock,
         seek_strip_view,
@@ -20429,10 +20432,12 @@ fn draw_native_falling_controls(
                 PrevFrame | NextFrame => *frame_step_hold = None,
                 _ => {}
             }
-            for kind in PlaybackChildKind::ALL {
-                if native_child_item(kind) as usize == index {
-                    popup.reconcile_child_place(kind, next_places[index], more.is_some());
-                }
+        }
+        // A child kept through a measurement can meet a layout that already
+        // changed behind it, so compare it with the place, not with the change.
+        for kind in PlaybackChildKind::ALL {
+            if native_child_item(kind) as usize == index {
+                popup.reconcile_child_place(kind, next_places[index], more.is_some());
             }
         }
     }
@@ -21051,7 +21056,7 @@ fn draw_native_falling_control(
                 view.hud_rect.top(),
                 popup_top,
                 view.norm_popup,
-                true,
+                !view.audio_only,
                 last_drawn_child_popup_rect,
             ) {
                 commands.push(NativeOverlayCommand::NormPopup(action));
@@ -21582,6 +21587,7 @@ fn draw_native_bottom_snapshot_with_popup_background(
             muted: false,
             limiter_ceiling_hit: false,
             norm_popup: norm_state,
+            audio_only: false,
             normalize_ui_state: if scan {
                 NormalizeUiState::Scanning
             } else if norm {
@@ -21927,6 +21933,90 @@ mod chrome_suppression_interaction_tests {
                     state.set_normalize_state(NormalizeOverlayState::default());
                     assert_eq!(state.visible_playback_popup(), PlaybackPopup::Closed);
                 }
+            }
+        }
+
+        #[test]
+        fn norm_popup_1377_layout_change_behind_scan_moves_retained_child() {
+            use crate::video::normalize_types::{NormalizeOverlayState, NormalizeUiState};
+            let settle = |state: &mut NativeEguiOverlayState| {
+                for _ in 0..4 {
+                    frame(state);
+                }
+            };
+            let has_more = |state: &NativeEguiOverlayState| {
+                state
+                    .egui_ctx
+                    .read_response(egui::Id::unique("native_video_bottom_more"))
+                    .is_some()
+            };
+            // The first width that puts Norm on the bar and still keeps "more".
+            let wide = (560..1400)
+                .step_by(10)
+                .find(|&width| {
+                    let mut probe = narrow();
+                    probe.resize_dimensions(width, 720);
+                    settle(&mut probe);
+                    probe.bottom_control_placements.places[Item::Norm as usize]
+                        == Some(NativeControlPlace::Bar)
+                        && has_more(&probe)
+                })
+                .expect("Norm returns to the bar before the last item");
+            for (from, to, place, expected) in [
+                (
+                    543,
+                    wide,
+                    NativeControlPlace::Panel,
+                    PlaybackPopup::Overflow,
+                ),
+                (543, 1400, NativeControlPlace::Panel, PlaybackPopup::Closed),
+                (1400, 543, NativeControlPlace::Bar, PlaybackPopup::Closed),
+            ] {
+                let mut state = narrow();
+                state.resize_dimensions(from, 720);
+                state.bottom_lock = BottomBarLock::BarOnly;
+                settle(&mut state);
+                if place == NativeControlPlace::Panel {
+                    open_panel(&mut state);
+                }
+                let norm = control(&state, Item::Norm, place);
+                click(&mut state, norm);
+                let retained = PlaybackPopup::child(PlaybackChildKind::Norm, place);
+                assert_eq!(state.playback_popup, retained);
+                state.set_normalize_state(NormalizeOverlayState {
+                    ui_state: NormalizeUiState::Scanning,
+                    progress: Some(Default::default()),
+                    ..Default::default()
+                });
+                state.resize_dimensions(to, 720);
+                settle(&mut state);
+                assert_eq!(state.playback_popup, retained);
+                state.set_normalize_state(NormalizeOverlayState::default());
+                settle(&mut state);
+                assert_eq!(state.playback_popup, expected, "{from} -> {to}");
+                assert!(state.last_drawn_child_popup_rect.is_none());
+            }
+        }
+
+        #[test]
+        fn norm_popup_1377_native_text_names_song_without_video() {
+            for (audio_only, expected) in [(false, "この動画: "), (true, "この曲: ")] {
+                let mut state = narrow();
+                state.set_audio_only(audio_only);
+                state.resize_dimensions(1400, 720);
+                for _ in 0..4 {
+                    frame(&mut state);
+                }
+                let norm = control(&state, Item::Norm, NativeControlPlace::Bar);
+                click(&mut state, norm);
+                for _ in 0..3 {
+                    frame(&mut state);
+                }
+                let output = frame(&mut state);
+                assert!(output.full_output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Text(text) if text.galley.text().starts_with(expected)
+                )));
             }
         }
 
