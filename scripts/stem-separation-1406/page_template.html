@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>パート分けの聴き比べ (1.1406)</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1c2230;--sub:#5a6375;--line:#d5dae3;--on:#1f6feb;--onink:#fff;--mute:#b3372f;--solo:#a86a00}
+@media(prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1e232c;--ink:#e8ebf1;--sub:#a4adbd;--line:#363d4a;--on:#4c8dff;--onink:#0b1220;--mute:#ff7b72;--solo:#e3b341}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI","Yu Gothic UI",sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 60px}h1{font-size:22px;margin:0 0 4px}p{margin:6px 0}.sub{color:var(--sub);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-top:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.row+.row{margin-top:12px}.name{min-width:92px;font-weight:600}
+button,select{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:6px 14px;min-height:38px;cursor:pointer}
+select{background:var(--card);max-width:100%}button:hover{border-color:var(--on)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+button[aria-pressed=true]{background:var(--on);border-color:var(--on);color:var(--onink)}
+.strip{display:grid;grid-template-columns:92px 104px 74px 1fr 56px;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}.strip:first-child{border-top:0}
+.strip .m[aria-pressed=true]{background:var(--mute);border-color:var(--mute)}.strip .s[aria-pressed=true]{background:var(--solo);border-color:var(--solo)}
+.strip.off .name,.strip.off output{color:var(--sub);text-decoration:line-through}input[type=range]{width:100%;accent-color:var(--on)}output{font-variant-numeric:tabular-nums;text-align:right}
+#seek,#vvol{flex:1 1 260px}#vvol{width:auto}#play{min-width:96px}#state{min-height:1.6em}.faded{opacity:.45}[hidden]{display:none!important}
+@media(max-width:600px){.strip{grid-template-columns:1fr 104px 74px}.strip input{grid-column:1/3}}
+</style></head><body><main>
+<h1>パート分けの聴き比べ</h1>
+<p class="sub">曲を AI でパートに分けた試作です。再生中に、分け方・元の音・つまみを切り替えられます。</p>
+<div class="card">
+ <div class="row"><label class="name" for="song">曲</label><select id="song"></select></div>
+ <div class="row"><label class="name" for="set">分け方</label><select id="set"></select></div>
+ <p class="sub" id="note"></p>
+</div>
+<div class="card">
+ <div class="row"><button id="play" aria-pressed="false">再生</button><input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="再生位置"><output id="time">0:00 / 0:00</output></div>
+ <div class="row"><span class="name">聴く音</span><button data-view="mix">元の音</button><button data-view="vocal">ボーカルの音量だけ</button><button data-view="parts">4 パート</button></div>
+ <p class="sub">キー: Space 再生、A 元の音との切り替え、1〜4 ソロ (4 パートのとき)</p>
+ <p id="state" class="sub" role="status"></p>
+</div>
+<div class="card" id="vocal">
+ <div class="row"><label class="name" for="vvol">ボーカル</label><input id="vvol" type="range" min="0" max="100" step="1"><output id="vout"></output></div>
+ <div class="row"><span class="name">すぐ選ぶ</span><button data-v="0">0%</button><button data-v="30">30%</button><button data-v="50">50%</button><button data-v="100">100%</button></div>
+ <p class="sub">元の音から、ボーカルとして取り出した音を下げる分だけ引いています。100% は元の音そのものです。</p>
+</div>
+<div class="card" id="parts"></div>
+<div class="card" id="others">
+ <div class="row"><span class="name">「その他」</span><button data-other="other">モデルの出力</button><button data-other="other-residual">元の音 − 残り 3 つ</button><button id="reset">全部を標準の音量に戻す</button></div>
+ <p class="sub" id="sum"></p>
+</div>
+<div class="card"><p class="sub" id="credits"></p></div>
+</main>
+<script>window.PCM={};window.SONGS=/*SONGS*/[];</script>
+<script>
+const $=s=>document.querySelector(s),PARTS=[["vocals","ボーカル"],["drums","ドラム"],["bass","ベース"],["other","その他"]];
+const state={song:0,set:0,view:"vocal",last:"vocal",vocal:.5,other:"other-residual",vol:{},mute:{},solo:{}};PARTS.forEach(([k])=>state.vol[k]=1);
+let ctx,buffers={},nodes={},playing=false,offset=0,startedAt=0,token=0,seeking=false;
+const song=()=>SONGS[state.song],set=()=>song().sets[state.set],len=()=>song().seconds;
+const pos=()=>playing?Math.min(len(),Math.max(0,offset+ctx.currentTime-startedAt)):offset;
+const fmt=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
+function gains(){const any=PARTS.some(([k])=>state.solo[k]),g={mix:state.view=="parts"?0:1};
+ if(state.view=="vocal"){g.vocals=state.vocal-1;return g} // mix - (1 - volume) * vocals
+
+ for(const [k] of PARTS){const on=state.view=="parts"&&!state.mute[k]&&(!any||state.solo[k]);const v=on?state.vol[k]:0;
+  if(k=="other"){g["other"]=state.other=="other"?v:0;g["other-residual"]=state.other=="other"?0:v}else g[k]=v}return g}
+function applyGains(){const g=gains();for(const k in nodes)nodes[k].gain.gain.setTargetAtTime(g[k]||0,ctx.currentTime,.008)}
+function script(file){return new Promise((ok,no)=>{const s=document.createElement("script");s.src=file;s.onload=()=>{s.remove();ok()};s.onerror=()=>no(new Error(file+" を読めません"));document.head.append(s)})}
+async function load(file){if(buffers[file])return;await script(file);const b=window.PCM[file];delete window.PCM[file];
+ const bytes=Uint8Array.from(atob(b),c=>c.charCodeAt(0));buffers[file]=await ctx.decodeAudioData(bytes.buffer)}
+function files(){return state.last=="vocal"?{mix:song().mix,vocals:set().files.vocals}:{mix:song().mix,...set().files}}
+function stopNodes(){for(const k in nodes){try{nodes[k].src.stop()}catch{}nodes[k].gain.disconnect()}nodes={}}
+function stop(){if(playing)offset=pos();playing=false;stopNodes();paint()}
+async function play(){const my=++token;ctx??=new AudioContext({sampleRate:44100});await ctx.resume();const f=files();$("#state").textContent="音を読み込んでいます…";
+ try{for(const k in f){await load(f[k]);if(my!=token)return}}catch(e){$("#state").textContent=e.message;return}
+ $("#state").textContent="";const keep=new Set([...Object.values(f),...song().sets.map(s=>s.files.vocals)]);for(const k in buffers)if(!keep.has(k))delete buffers[k];
+ if(playing)offset=pos();stopNodes();if(offset>=len()-.05)offset=0;const g=gains(),at=ctx.currentTime+.06;
+ for(const k in f){const src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=buffers[f[k]];gain.gain.value=g[k]||0;src.connect(gain).connect(ctx.destination);src.start(at,offset);nodes[k]={src,gain}}
+ startedAt=at;playing=true;paint()}
+function toggle(){if(playing){token++;stop()}else play()}
+function paint(){const p=$("#play");p.textContent=playing?"一時停止":"再生";p.setAttribute("aria-pressed",playing);
+ document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.view==state.view));
+ document.querySelectorAll("[data-other]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.other==state.other));
+ for(const [id,v] of [["#vocal","vocal"],["#parts","parts"],["#others","parts"]]){$(id).hidden=state.last!=v;$(id).classList.toggle("faded",state.view=="mix")}
+ $('[data-view=parts]').hidden=!set().files.drums;$("#vvol").value=state.vocal*100;$("#vout").textContent=Math.round(state.vocal*100)+"%";
+ document.querySelectorAll("[data-v]").forEach(b=>b.setAttribute("aria-pressed",Math.round(state.vocal*100)==+b.dataset.v));const g=gains(),any=PARTS.some(([k])=>state.solo[k]);
+ document.querySelectorAll(".strip").forEach(r=>{const k=r.dataset.k;r.querySelector(".m").setAttribute("aria-pressed",!!state.mute[k]);r.querySelector(".s").setAttribute("aria-pressed",!!state.solo[k]);
+  r.querySelector("input").value=state.vol[k]*100;r.querySelector("output").textContent=Math.round(state.vol[k]*100)+"%";r.classList.toggle("off",!!state.mute[k]||(any&&!state.solo[k]))});
+ $("#note").textContent=set().note;$("#sum").textContent=state.other=="other"?set().sum_model:set().sum_residual;$("#credits").textContent=song().credit;if(ctx)applyGains()}
+function tick(){const t=pos();if(playing&&t>=len()){token++;playing=false;offset=0;stopNodes();paint()}
+ if(!seeking)$("#seek").value=t;$("#time").textContent=fmt(t)+" / "+fmt(len());requestAnimationFrame(tick)}
+function show(v){if(v=="parts"&&!set().files.drums)v="vocal";state.view=v;if(v!="mix")state.last=v;paint();if(playing&&Object.keys(files()).some(k=>!nodes[k]))play()}
+function fit(){if(!set().files.drums&&state.last=="parts"){state.last="vocal";if(state.view=="parts")state.view="vocal"}paint()}
+function choices(){$("#set").replaceChildren(...song().sets.map((s,i)=>new Option(s.label,i)));$("#set").value=state.set;$("#seek").max=len()}
+$("#song").replaceChildren(...SONGS.map((s,i)=>new Option(s.label,i)));
+$("#song").onchange=e=>{const was=playing;token++;stop();offset=0;state.song=+e.target.value;state.set=0;choices();fit();if(was)play()};
+$("#set").onchange=e=>{state.set=+e.target.value;fit();if(playing)play()};
+$("#play").onclick=toggle;$("#seek").oninput=()=>{seeking=true};$("#seek").onchange=e=>{seeking=false;const was=playing;token++;stop();offset=+e.target.value;if(was)play()};
+document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>show(b.dataset.view));
+document.querySelectorAll("[data-other]").forEach(b=>b.onclick=()=>{state.other=b.dataset.other;paint()});
+$("#vvol").oninput=e=>{state.vocal=e.target.value/100;if(state.view!="vocal")show("vocal");else paint()};
+document.querySelectorAll("[data-v]").forEach(b=>b.onclick=()=>{state.vocal=b.dataset.v/100;show("vocal")});
+$("#reset").onclick=()=>{PARTS.forEach(([k])=>{state.vol[k]=1;state.mute[k]=state.solo[k]=false});paint()};
+$("#parts").innerHTML=PARTS.map(([k,n])=>`<div class="strip" data-k="${k}"><span class="name">${n}</span><button class="m">ミュート</button><button class="s">ソロ</button><input type="range" min="0" max="200" step="1" aria-label="${n}の音量"><output></output></div>`).join("");
+document.querySelectorAll(".strip").forEach(r=>{const k=r.dataset.k;r.querySelector(".m").onclick=()=>{state.mute[k]=!state.mute[k];paint()};r.querySelector(".s").onclick=()=>{state.solo[k]=!state.solo[k];paint()};r.querySelector("input").oninput=e=>{state.vol[k]=e.target.value/100;paint()}});
+addEventListener("keydown",e=>{if(e.target.tagName=="SELECT"||e.ctrlKey||e.altKey||e.metaKey)return;if(e.code=="Space"){e.preventDefault();toggle()}else if(e.key=="a"||e.key=="A"){show(state.view=="mix"?state.last:"mix")}else if(state.view=="parts"&&/^[1-4]$/.test(e.key)){const k=PARTS[e.key-1][0];state.solo[k]=!state.solo[k];paint()}});
+addEventListener("keyup",e=>{if(e.code=="Space"&&e.target.tagName=="BUTTON")e.preventDefault()});
+choices();paint();tick();
+</script></body></html>
