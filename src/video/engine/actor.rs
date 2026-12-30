@@ -201,6 +201,9 @@ pub struct EngineActor {
     /// Frame-step seeks use the displayed frame for their settled pause position.
     /// A subsequent seek or the first transition to Playing clears this epoch.
     frame_step_epoch: Option<u64>,
+    // Only attached for perf logging. Read existing atomics without locking audio.
+    perf_audio_diagnostics: std::sync::Weak<crate::video::audio_diagnostics::AudioDiagnostics>,
+    perf_last_displayed_pts: std::sync::Weak<AtomicU64>,
 
     /// readiness latch (Buffering → Playing 遷移用)。
     latch: ReadinessLatch,
@@ -260,6 +263,8 @@ impl EngineActor {
             av_clock,
             last_observed_serial: initial_serial,
             frame_step_epoch: None,
+            perf_audio_diagnostics: std::sync::Weak::new(),
+            perf_last_displayed_pts: std::sync::Weak::new(),
             latch: ReadinessLatch::new(initial_serial),
             last_audio_pts: f64::NEG_INFINITY,
             last_audio_epoch: initial_serial,
@@ -406,6 +411,60 @@ impl EngineActor {
         self.seek_serial.load(Ordering::Acquire)
     }
 
+    fn frame_step_active_for_perf(&self) -> bool {
+        self.frame_step_epoch == Some(self.current_seek_epoch())
+    }
+
+    pub(in crate::video) fn attach_playing_perf_diagnostics(
+        &mut self,
+        diagnostics: &Arc<crate::video::audio_diagnostics::AudioDiagnostics>,
+        last_displayed_pts: &Arc<AtomicU64>,
+    ) {
+        self.perf_audio_diagnostics = Arc::downgrade(diagnostics);
+        self.perf_last_displayed_pts = Arc::downgrade(last_displayed_pts);
+    }
+
+    fn playing_entered_perf_fields(
+        &self,
+        anchor: ClockAnchor,
+    ) -> [(&'static str, serde_json::Value); 7] {
+        use serde_json::Value;
+        let epoch = self.current_seek_epoch();
+        let audio_anchor_pts = if self.has_audio && self.latch.epoch == epoch {
+            self.latch.audio_anchor.map(|(pts, _)| pts)
+        } else {
+            None
+        };
+        let audio_audible_pts = self
+            .perf_audio_diagnostics
+            .upgrade()
+            .and_then(|diagnostics| diagnostics.load_audio_audible_pts());
+        let last_displayed_pts = self
+            .perf_last_displayed_pts
+            .upgrade()
+            .map(|pts| f64::from_bits(pts.load(Ordering::Acquire)))
+            .filter(|pts| pts.is_finite());
+        [
+            ("seek_serial", Value::from(epoch)),
+            ("anchor_pts", Value::from(anchor.pts_secs)),
+            (
+                "source",
+                Value::from(match anchor.source {
+                    super::clock::ClockSource::Audio => "audio",
+                    super::clock::ClockSource::Wall => "wall",
+                    super::clock::ClockSource::Frozen => "frozen",
+                }),
+            ),
+            (
+                "frame_step_active",
+                Value::from(self.frame_step_active_for_perf()),
+            ),
+            ("audio_anchor_pts", serde_json::json!(audio_anchor_pts)),
+            ("audio_audible_pts", serde_json::json!(audio_audible_pts)),
+            ("last_displayed_pts", serde_json::json!(last_displayed_pts)),
+        ]
+    }
+
     /// Capture the exact readiness condition currently owned by the actor.
     pub(crate) fn readiness_snapshot(&self) -> EngineReadinessSnapshot {
         let requirements =
@@ -470,6 +529,8 @@ impl EngineActor {
     /// ahead 判定が暴走する。Acquire-Release のメモリ順により、PLAYING 観測時には
     /// 必ず AvClock の新 anchor も visible になる。
     fn transition_to_playing(&mut self, anchor: ClockAnchor) {
+        let perf_fields =
+            crate::perf::is_enabled().then(|| self.playing_entered_perf_fields(anchor));
         self.frame_step_epoch = None;
         let anchor = anchor.with_speed(self.playback_speed);
         debug_assert!(
@@ -502,6 +563,9 @@ impl EngineActor {
         self.av_clock.engine_start_playing(anchor);
         self.published_state
             .store(state_code::PLAYING, Ordering::Release);
+        if let Some(fields) = perf_fields {
+            crate::perf::event("video", "playing_entered", None, 0, &fields);
+        }
     }
 
     /// `Paused` への遷移 (= 凍結 anchor)。
@@ -1024,6 +1088,40 @@ mod tests {
 
     fn fresh_actor() -> EngineActor {
         fresh_actor_with_opts(OpenOptions::default())
+    }
+
+    #[test]
+    fn step_resume_playing_entered_fields_keep_picture_and_audio_anchor_distinct() {
+        let mut actor = frame_step_actor(true);
+        let epoch = actor.current_seek_epoch();
+        actor.latch.audio_anchor = Some((9.5, Instant::now()));
+        let fields = actor.playing_entered_perf_fields(ClockAnchor::audio(10.0, Instant::now()));
+        let fields: std::collections::HashMap<_, _> = fields.into_iter().collect();
+        assert_eq!(fields["seek_serial"], serde_json::json!(epoch));
+        assert_eq!(fields["anchor_pts"], serde_json::json!(10.0));
+        assert_eq!(fields["source"], serde_json::json!("audio"));
+        assert_eq!(fields["frame_step_active"], serde_json::json!(true));
+        assert_eq!(fields["audio_anchor_pts"], serde_json::json!(9.5));
+        assert!(fields["audio_audible_pts"].is_null());
+        assert!(fields["last_displayed_pts"].is_null());
+
+        let diagnostics = Arc::new(crate::video::audio_diagnostics::AudioDiagnostics::new(
+            Instant::now(),
+        ));
+        diagnostics
+            .audio_audible_pts_bits
+            .store(9.25_f64.to_bits(), Ordering::Release);
+        diagnostics
+            .audio_audible_pts_valid
+            .store(true, Ordering::Release);
+        let picture = Arc::new(AtomicU64::new(10.0_f64.to_bits()));
+        actor.attach_playing_perf_diagnostics(&diagnostics, &picture);
+        let fields: std::collections::HashMap<_, _> = actor
+            .playing_entered_perf_fields(ClockAnchor::audio(10.0, Instant::now()))
+            .into_iter()
+            .collect();
+        assert_eq!(fields["audio_audible_pts"], serde_json::json!(9.25));
+        assert_eq!(fields["last_displayed_pts"], serde_json::json!(10.0));
     }
 
     fn frame_step_actor(has_audio: bool) -> EngineActor {

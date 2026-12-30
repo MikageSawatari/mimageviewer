@@ -63,6 +63,37 @@ pub(super) fn validate_directory(repository: &Path, directory: &Path) -> Result<
     validate_directory_with(repository, directory, no_reparse_directory)
 }
 
+pub(super) fn validate_process_directory(directory: &Path) -> Result<PathBuf, String> {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        return validate_process_directory_with(
+            repository,
+            exe_dir,
+            directory,
+            no_reparse_directory,
+        );
+    }
+    validate_directory(repository, directory)
+}
+
+fn validate_process_directory_with(
+    repository: &Path,
+    exe_dir: &Path,
+    directory: &Path,
+    inspect: impl Fn(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    // Only the exact modern layout is available next to a relocated executable.
+    // Keep the checkout contract (including legacy runs and its errors) otherwise.
+    let root = if directory.starts_with(exe_dir.join("target/ui-smoke/runs")) {
+        exe_dir
+    } else {
+        repository
+    };
+    validate_directory_with(root, directory, inspect)
+}
+
 fn validate_layout(repository: &Path, directory: &Path) -> Result<(), String> {
     let target = repository.join("target");
     let legacy = target.join("ui-smoke-runs");
@@ -174,6 +205,65 @@ mod tests {
         // without creating filesystem links or requiring symlink privileges.
         for reparse in case.ancestors() {
             let result = validate_directory_with(temp.path(), &case, |path| {
+                check_directory_attributes(
+                    path,
+                    true,
+                    if path == reparse { REPARSE_POINT } else { 0 },
+                )
+            });
+            assert!(result.unwrap_err().contains("reparse point"));
+        }
+    }
+
+    #[test]
+    fn process_adjacent_evidence_accepts_only_the_modern_exact_depth() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = temp.path().join("checkout");
+        let exe_dir = temp.path().join("kit");
+        let run = exe_dir.join("target/ui-smoke/runs/run");
+        let case = run.join("case");
+        let legacy = exe_dir.join("target/ui-smoke-runs/x");
+        let data = exe_dir.join("data");
+        let foreign = temp.path().join("other/target/ui-smoke/runs/run/case");
+        let checkout_case = repository.join("target/ui-smoke/runs/run/case");
+        let checkout_legacy = repository.join("target/ui-smoke-runs/x");
+        for path in [
+            case.join("nested"),
+            legacy.clone(),
+            data.clone(),
+            foreign.clone(),
+            checkout_case.clone(),
+            checkout_legacy.clone(),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let validate = |path: &Path| {
+            validate_process_directory_with(&repository, &exe_dir, path, no_reparse_directory)
+        };
+        for accepted in [&case, &checkout_case, &checkout_legacy] {
+            assert_eq!(
+                validate(accepted).unwrap(),
+                fs::canonicalize(accepted).unwrap()
+            );
+        }
+        for refused in [
+            run.clone(),
+            case.join("nested"),
+            legacy,
+            data,
+            foreign,
+            run.join("..").join("run/case"),
+            run.join(". "),
+            run.join(".. "),
+        ] {
+            assert!(
+                validate(&refused).is_err(),
+                "accepted {}",
+                refused.display()
+            );
+        }
+        for reparse in case.ancestors() {
+            let result = validate_process_directory_with(&repository, &exe_dir, &case, |path| {
                 check_directory_attributes(
                     path,
                     true,
