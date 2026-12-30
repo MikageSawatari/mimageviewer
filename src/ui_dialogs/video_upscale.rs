@@ -351,9 +351,9 @@ impl App {
             .video_upscale_task_window_diag
             .enter(self.show_video_upscale_tasks)
         {
-            crate::logger::log(line(
+            crate::logger::write(line(
                 TaskWindowEvent::Opened,
-                format!("cause={}", cause.as_str()),
+                crate::safe_format!("cause={}", cause.as_str()),
             ));
         }
         if !self.show_video_upscale_tasks {
@@ -463,7 +463,7 @@ impl App {
             ctx.cumulative_frame_nr(),
             ctx.input(|i| i.time),
         ) {
-            crate::logger::log(message);
+            crate::logger::write(message);
         }
         self.log_video_upscale_tasks_after_menu(
             ctx,
@@ -474,9 +474,9 @@ impl App {
             },
         );
         if !open {
-            crate::logger::log(line(
+            crate::logger::write(line(
                 TaskWindowEvent::Closed,
-                format!(
+                crate::safe_format!(
                     "cause={} {}",
                     CloseCause::CloseButton.as_str(),
                     self.video_upscale_task_window_observation(ctx)

@@ -488,3 +488,41 @@ fn script_marker_is_available() {
         "script marker"
     );
 }
+
+#[test]
+fn typed_field_insertion_and_json_header_remain_safe() {
+    use mimageviewer_safe_log::{SafeFields, dependency_message, path_value};
+    let secret: &str = Box::leak(String::from("PRIVATE_NAME_1372").into_boxed_str());
+    let mut fields = SafeFields::empty();
+    fields.insert(secret, perf_value!(String::from(secret)));
+    fields.event_header(
+        1.25,
+        7,
+        secret,
+        "start",
+        Some(path_value(std::path::Path::new(secret))),
+        6,
+    );
+    let line = fields.json_line();
+    assert!(!line.as_str().contains(secret));
+    let parsed: serde_json::Value = serde_json::from_str(line.as_str()).unwrap();
+    assert_eq!(parsed["t"], 1.25);
+    assert_eq!(parsed["tid"], 7);
+    assert_eq!(parsed["kind"], "start");
+    assert_eq!(parsed["seq"], 6);
+    assert!(parsed["cat"].as_str().unwrap().starts_with("<s "));
+    assert!(parsed["key"].as_str().unwrap().starts_with("<p "));
+    assert_eq!(
+        dependency_message(format_args!("fixed message")).as_str(),
+        "fixed message"
+    );
+    assert!(
+        !dependency_message(format_args!("{secret}"))
+            .as_str()
+            .contains(secret)
+    );
+    let mut line = safe_format!("prefix ");
+    line.push(&safe_format!("{}", String::from(secret)));
+    assert!(line.as_str().starts_with("prefix <s "));
+    assert!(!line.as_str().contains(secret));
+}

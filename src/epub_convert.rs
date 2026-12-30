@@ -1062,11 +1062,13 @@ pub(crate) fn copy_saved_pdf_metadata(
 }
 
 pub(crate) fn log_saved_pdf_completion_not_received(path: &Path) {
-    crate::logger::log(saved_pdf_completion_not_received_message(path));
+    crate::logger::write(saved_pdf_completion_not_received_message(path));
 }
 
-pub(crate) fn saved_pdf_completion_not_received_message(path: &Path) -> String {
-    format!(
+pub(crate) fn saved_pdf_completion_not_received_message(
+    path: &Path,
+) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!(
         "EPUB→PDF 保存後の設定の表示反映は次回起動時に行われます: {}",
         path.display()
     )

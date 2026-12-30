@@ -1,6 +1,7 @@
 //! Single file owner for the normal log and optional perf JSONL.
 //! Producers never acquire a file lock or wait for delivery. Completion barriers
 //! are deliberately separate from the fire-and-forget facade flush operation.
+use mimageviewer_safe_log::{SafeFields, SafeText, perf_fields, perf_value, safe_format};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -42,7 +43,7 @@ pub(crate) struct PerfConfig {
     pub path: PathBuf,
     pub rotate: bool,
     pub start: Instant,
-    pub session: Value,
+    pub session: SafeFields,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -117,7 +118,7 @@ const REASONS: [&str; 4] = [
 ];
 struct Record {
     sink: Sink,
-    line: String,
+    line: SafeText,
     enqueued_at: Instant,
     tid: u64,
     site: &'static std::panic::Location<'static>,
@@ -324,12 +325,12 @@ impl Service {
     fn enqueue(
         &self,
         sink: Sink,
-        line: String,
+        line: SafeText,
         _t: f64,
         tid: u64,
         site: &'static std::panic::Location<'static>,
     ) -> bool {
-        let size = line.len();
+        let size = line.as_str().len();
         if size > RECORD_BYTES {
             self.drop_record(sink, 2);
             return false;
@@ -407,14 +408,14 @@ impl Service {
             .map_err(|_| "log delivery deadline exceeded".to_owned())?
     }
     fn snapshot(self: &Arc<Self>) -> Result<ExportSnapshot, String> {
-        let id = format!("zip-{}", REQUEST_ID.fetch_add(1, Ordering::Relaxed));
+        let id = safe_format!("zip-{}", REQUEST_ID.fetch_add(1, Ordering::Relaxed));
         let Some(mark) = self.publication(Sink::Normal) else {
             return Err("export marker rejected".into());
         };
         let t = self.clock();
         let tid = crate::logger::current_thread_id_num().unwrap_or(0);
         let normal = mark.submit(
-            format!("[{t:>8.3}s][t{tid:>3}] diagnostics: export_requested request_id={id}\n"),
+            safe_format!("[{t:>8.3}s][t{tid:>3}] diagnostics: export_requested request_id={id}\n"),
             t,
             tid,
             std::panic::Location::caller(),
@@ -423,7 +424,9 @@ impl Service {
             let Some(mark) = self.publication(Sink::Perf) else {
                 return Err("export marker rejected".into());
             };
-            mark.submit(format!("{}\n", json!({"t":t,"tid":tid,"cat":"diagnostics","kind":"export_requested","request_id":id})), t, tid, std::panic::Location::caller())
+            let mut fields = perf_fields!("request_id": id);
+            fields.event_header(t, tid, "diagnostics", "export_requested", None, 0);
+            mark.submit(fields.json_line(), t, tid, std::panic::Location::caller())
         } else {
             true
         };
@@ -432,12 +435,12 @@ impl Service {
         }
         #[cfg(test)]
         self.pause("snapshot-marker");
-        let delivered = self.barrier(id.clone(), "diagnostics")?;
+        let delivered = self.barrier(id.as_str().to_owned(), "diagnostics")?;
         let mut normal = delivered.normal.ok_or("normal snapshot unavailable")?;
-        verify_export_marker(&mut normal, &id, false)?;
+        verify_export_marker(&mut normal, id.as_str(), false)?;
         let mut perf = delivered.perf;
         if let Some(file) = &mut perf {
-            verify_export_marker(file, &id, true)?;
+            verify_export_marker(file, id.as_str(), true)?;
         }
         Ok(ExportSnapshot {
             normal,
@@ -474,7 +477,7 @@ impl Service {
         }
     }
 }
-pub(crate) struct Publication {
+pub struct Publication {
     service: Arc<Service>,
     cohort: usize,
     sink: Sink,
@@ -482,7 +485,7 @@ pub(crate) struct Publication {
 impl Publication {
     pub fn submit(
         self,
-        line: String,
+        line: SafeText,
         _t: f64,
         tid: u64,
         site: &'static std::panic::Location<'static>,
@@ -511,10 +514,11 @@ pub(crate) fn configure_normal(config: NormalConfig) {
 }
 pub(crate) fn configure_perf(mut config: PerfConfig) -> bool {
     let s = service();
-    if let Some(object) = config.session.as_object_mut() {
-        object.insert("log_delivery_schema".into(), 1.into());
-        object.insert("session_id".into(), s.session_id.clone().into());
-    }
+    config.session.insert("log_delivery_schema", perf_value!(1));
+    config.session.insert(
+        "session_id",
+        perf_value!(safe_format!("{}-{}", std::process::id(), s.created)),
+    );
     if s.perf.set(config).is_err() {
         return false;
     }
@@ -523,6 +527,16 @@ pub(crate) fn configure_perf(mut config: PerfConfig) -> bool {
     control_pipe::start(s.clone());
     true
 }
+pub(crate) fn is_enabled(sink: Sink) -> bool {
+    WRITER.get().is_some_and(|service| {
+        service.is_running()
+            && match sink {
+                Sink::Normal => service.normal.get().is_some(),
+                Sink::Perf => service.perf.get().is_some(),
+            }
+    })
+}
+
 pub(crate) fn publication(sink: Sink) -> Option<Publication> {
     WRITER.get()?.publication(sink)
 }
@@ -612,7 +626,8 @@ impl PerfFile {
                 crate::perf::rotate_logs(parent)?;
             }
         }
-        let header = format!("{}\n", config.session);
+        let header = config.session.json_line();
+        let header = header.as_str();
         let file = Self::create_buffer(&config.path, header.as_bytes())?;
         Ok(Self {
             path: config.path.clone(),
@@ -920,8 +935,8 @@ impl Worker {
                     d.0 += 1;
                 }
             }
-            let len = record.line.len();
-            self.raw(record.sink, &record.line);
+            let len = record.line.as_str().len();
+            self.raw(record.sink, record.line.as_str());
             self.service.bytes.fetch_sub(len, Ordering::AcqRel);
             self.service.records.fetch_sub(1, Ordering::AcqRel);
         }
@@ -1237,34 +1252,38 @@ pub(crate) mod test_support {
                 truncate: true,
             })
             .ok();
-        service.perf.set(PerfConfig { path: root.join("perf_events.jsonl"), rotate: false, start: service.clock, session: json!({"t":0,"cat":"session","kind":"start","pid":std::process::id(),"process_start_unix_ms":service.created,"log_delivery_schema":1,"session_id":service.session_id}) }).ok();
+        service.perf.set(PerfConfig { path: root.join("perf_events.jsonl"), rotate: false, start: service.clock, session: {
+            let mut fields = perf_fields!("cat": "session", "kind": "start", "pid": std::process::id(), "process_start_unix_ms": service.created, "log_delivery_schema": 1, "session_id": safe_format!("{}-{}", std::process::id(), service.created));
+            fields.insert_time(0.0);
+            fields
+        } }).ok();
         service.start();
         service.barrier("test-ready".into(), "test").unwrap();
         TestWriter { service }
     }
     impl TestWriter {
         #[track_caller]
-        pub fn submit_normal(&self, text: &str) -> bool {
+        pub fn submit_normal(&self, text: SafeText) -> bool {
             let Some(p) = self.service.publication(Sink::Normal) else {
                 return false;
             };
             p.submit(
-                format!("{text}\n"),
+                safe_format!("{text}\n"),
                 self.service.clock(),
                 crate::logger::current_thread_id_num().unwrap_or(0),
                 std::panic::Location::caller(),
             )
         }
         #[track_caller]
-        pub fn submit_perf(&self, mut event: Value) -> bool {
+        pub fn submit_perf(&self, mut event: SafeFields) -> bool {
             let Some(p) = self.service.publication(Sink::Perf) else {
                 return false;
             };
             let t = self.service.clock();
             let tid = crate::logger::current_thread_id_num().unwrap_or(0);
-            event["t"] = t.into();
-            event["tid"] = tid.into();
-            p.submit(format!("{event}\n"), t, tid, std::panic::Location::caller())
+            event.insert_time(t);
+            event.insert("tid", perf_value!(tid));
+            p.submit(event.json_line(), t, tid, std::panic::Location::caller())
         }
         pub fn snapshot(&self) -> Result<ExportSnapshot, String> {
             let existing = self.service.hook.lock().unwrap().clone();
@@ -1290,7 +1309,7 @@ pub(crate) mod test_support {
             self.service.shutdown(Instant::now() + BARRIER_WAIT)
         }
         pub fn force_drop(&self) {
-            let _ = self.submit_normal(&"x".repeat(RECORD_BYTES + 1));
+            let _ = self.submit_normal(safe_format!("{:width$}", 0, width = RECORD_BYTES + 1));
         }
         pub fn pause_dequeue(&self) -> Pause {
             let pause = self.pause("dequeue");

@@ -888,6 +888,14 @@ fn provider_initialization_failure(code: ort::ErrorCode, message: &str) -> bool 
     }
 }
 
+fn target_log(target: Target) -> mimageviewer_safe_log::SafeText {
+    match target {
+        Target::Selected(index) => crate::safe_format!("Selected({index})"),
+        Target::Default => crate::safe_format!("Default"),
+        Target::Cpu => crate::safe_format!("Cpu"),
+    }
+}
+
 /// Each attempt owns a fresh, identically configured builder. A failed builder
 /// is dropped, never recovered with a previous provider still registered.
 fn create_with_fallback<B, S, E: std::fmt::Display>(
@@ -896,7 +904,7 @@ fn create_with_fallback<B, S, E: std::fmt::Display>(
     mut new_builder: impl FnMut(SessionSettings) -> Result<B, E>,
     mut register: impl FnMut(B, Target) -> Result<B, E>,
     mut commit: impl FnMut(B) -> Result<S, CommitFailure<E>>,
-    mut log: impl FnMut(String),
+    mut log: impl FnMut(mimageviewer_safe_log::SafeText),
 ) -> Result<S, E> {
     let selected = if use_directml { select() } else { None };
     let targets = if !use_directml {
@@ -915,20 +923,24 @@ fn create_with_fallback<B, S, E: std::fmt::Display>(
         match result {
             Ok(session) => {
                 if use_directml {
-                    log(format!(
-                        "[AI] DirectML session initialized: route={target:?}"
+                    log(crate::safe_format!(
+                        "[AI] DirectML session initialized: route={}",
+                        target_log(target)
                     ));
                 }
                 return Ok(session);
             }
             Err(CommitFailure::Model(error)) => return Err(error),
             Err(CommitFailure::Provider(error)) if target == Target::Cpu => return Err(error),
-            Err(CommitFailure::Provider(error)) => log(format!(
-                "[AI] DirectML {target:?} registration/session initialization failed: {error}; {}",
+            Err(CommitFailure::Provider(error)) => log(crate::safe_format!(
+                "[AI] DirectML {} registration/session initialization failed: {error}; {}",
+                target_log(target),
                 if matches!(target, Target::Selected(_)) {
-                    "retrying ORT default once with fresh builder"
+                    crate::safe_format!("retrying ORT default once with fresh builder")
                 } else {
-                    "ORT default failed, falling back to CPU with fresh builder"
+                    crate::safe_format!(
+                        "ORT default failed, falling back to CPU with fresh builder"
+                    )
                 }
             )),
         }
@@ -965,7 +977,7 @@ pub(super) fn create_session(
                 }
             })
         },
-        crate::logger::log,
+        crate::logger::write,
     );
     record_created_session(&result, use_directml, observed.get(), &LAST_ROUTE);
     #[cfg(feature = "dev-tools")]
@@ -1077,7 +1089,9 @@ pub(crate) fn create_session_directml_only_profiled(
                                 || message.contains("Memcpy")
                                 || message.contains("memcpy")
                             {
-                                crate::logger::log(format!("[AI Sana ORT] [{id}] {message}"));
+                                crate::logger::log(crate::safe_format!(
+                                    "[AI Sana ORT] [{id}] {message}"
+                                ));
                             }
                         },
                     ))
@@ -1107,7 +1121,7 @@ pub(crate) fn create_session_directml_only_profiled(
                 }
             })
         },
-        crate::logger::log,
+        crate::logger::write,
     );
     record_created_session(&result, true, observed.get(), &LAST_ROUTE);
     result.map_err(|error| match error {
@@ -1121,7 +1135,7 @@ fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
     mut new_builder: impl FnMut(SessionSettings) -> Result<B, E>,
     mut register: impl FnMut(B, Target) -> Result<B, E>,
     mut commit: impl FnMut(B) -> Result<S, CommitFailure<E>>,
-    mut log: impl FnMut(String),
+    mut log: impl FnMut(mimageviewer_safe_log::SafeText),
 ) -> Result<S, CommitFailure<E>> {
     let targets = selected
         .map(Target::Selected)
@@ -1135,8 +1149,9 @@ fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
         };
         match result {
             Ok(session) => {
-                log(format!(
-                    "[AI] DirectML-only session initialized: route={target:?}"
+                log(crate::safe_format!(
+                    "[AI] DirectML-only session initialized: route={}",
+                    target_log(target)
                 ));
                 return Ok(session);
             }
@@ -1144,8 +1159,9 @@ fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
             Err(CommitFailure::Provider(error)) if target == Target::Default => {
                 return Err(CommitFailure::Provider(error));
             }
-            Err(CommitFailure::Provider(error)) => log(format!(
-                "[AI] DirectML-only {target:?} initialization failed: {error}; retrying ORT default once with fresh builder"
+            Err(CommitFailure::Provider(error)) => log(crate::safe_format!(
+                "[AI] DirectML-only {} initialization failed: {error}; retrying ORT default once with fresh builder",
+                target_log(target)
             )),
         }
     }
@@ -1490,7 +1506,7 @@ mod tests {
                     Ok(target)
                 }
             },
-            |line| logs.borrow_mut().push(line),
+            |line| logs.borrow_mut().push(line.into_string()),
         );
         assert_eq!(created.get(), attempts.borrow().len());
         (

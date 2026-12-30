@@ -293,10 +293,10 @@ fn run_session_with_factory<'a>(
             continue;
         };
         let start = std::time::Instant::now();
-        crate::logger::log(format!(
+        crate::log!(
             "help: search request_id={request_id} chars={}",
             question.chars().count()
-        ));
+        );
         let (result, llm_retired) = answer_question(index, &question, &mut client, lifetime);
         crate::perf::event(
             "help",
@@ -349,7 +349,7 @@ fn answer_question(
             }
             Err(()) => {
                 client.take();
-                crate::logger::log("help: chat retired");
+                crate::log!("help: chat retired");
                 return (
                     HelpAskResult {
                         places: index.search(question, &[], 1).into_iter().take(4).collect(),

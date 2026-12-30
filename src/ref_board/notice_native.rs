@@ -340,7 +340,7 @@ fn handle_hide_timer(
     buttons: impl FnOnce() -> u8,
     set_timer: impl FnOnce(u32) -> Result<(), String>,
     hide_notice: impl FnOnce(),
-    log: impl FnOnce(String),
+    log: impl FnOnce(mimageviewer_safe_log::SafeText),
 ) {
     let now = now();
     let down = if now >= expires { buttons() } else { 0 };
@@ -348,7 +348,7 @@ fn handle_hide_timer(
         TimerAction::Hide => hide_notice(),
         TimerAction::Rearm(millis) | TimerAction::Recheck(millis) => {
             if let Err(error) = set_timer(millis) {
-                log(format!("[RefBoard] {error}"));
+                log(crate::safe_format!("[RefBoard] {error}"));
                 hide_notice();
             }
         }
@@ -564,13 +564,17 @@ mod tests {
                         hide(window.hwnd);
                     }
                 },
-                |message| events.borrow_mut().push(message),
+                |message| events.borrow_mut().push(message.into_string()),
             );
             assert_eq!(
                 *events.borrow(),
                 vec![
                     format!("set:{expected_ms}"),
-                    "[RefBoard] SetTimer notice: injected failure".into(),
+                    crate::safe_format!(
+                        "[RefBoard] {}",
+                        String::from("SetTimer notice: injected failure")
+                    )
+                    .into_string(),
                     "hide".into(),
                 ]
             );
@@ -747,7 +751,7 @@ unsafe extern "system" fn window_proc(
                         }
                     },
                     || hide(hwnd),
-                    |message| crate::logger::log(message),
+                    crate::logger::write,
                 );
                 LRESULT(0)
             }

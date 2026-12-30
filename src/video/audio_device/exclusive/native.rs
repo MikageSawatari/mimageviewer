@@ -278,9 +278,7 @@ fn device_info_with_rates(
     let rates = match query() {
         Ok(rates) => rates,
         Err(error) => {
-            crate::logger::log(format!(
-                "audio exclusive rate capabilities query failed: {error}"
-            ));
+            crate::log!("audio exclusive rate capabilities query failed: {error}");
             Vec::new()
         }
     };
@@ -489,9 +487,13 @@ mod tests {
             assert_eq!(info, (Some(44_100), Vec::new()));
             assert_eq!(
                 logs,
-                vec![format!(
-                    "audio exclusive rate capabilities query failed: {reason}"
-                )]
+                vec![
+                    crate::safe_format!(
+                        "audio exclusive rate capabilities query failed: {}",
+                        reason.to_owned()
+                    )
+                    .into_string()
+                ]
             );
         }
         assert_eq!(

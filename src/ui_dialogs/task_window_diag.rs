@@ -1,4 +1,5 @@
 //! Read-only diagnostics for the video upscale task window (§1.1130).
+use mimageviewer_safe_log::{SafeText, safe_format};
 use std::collections::VecDeque;
 
 use eframe::egui;
@@ -55,8 +56,8 @@ impl DrawFlags {
         }
     }
 
-    fn fields(self) -> String {
-        format!(
+    fn fields(self) -> SafeText {
+        safe_format!(
             "class={} returned={} visible={} sizing_pass={} collapsed={} zero_size={} off_screen={}",
             self.class().as_str(),
             self.returned,
@@ -69,8 +70,8 @@ impl DrawFlags {
     }
 }
 
-pub(crate) fn line(event: TaskWindowEvent, fields: impl std::fmt::Display) -> String {
-    format!(
+pub(crate) fn line(event: TaskWindowEvent, fields: SafeText) -> SafeText {
+    safe_format!(
         "[TaskWindow] window=VideoUpscaleTasks event={} {fields}",
         event.as_str()
     )
@@ -100,29 +101,37 @@ impl Screen {
         }
     }
 
-    fn fields(self, prefix: &str) -> String {
-        format!(
+    fn fields(self, prefix: &str) -> SafeText {
+        let prefix = if prefix == "last_" {
+            safe_format!("last_")
+        } else {
+            safe_format!("")
+        };
+        safe_format!(
             "{prefix}content_rect={} {prefix}ppp={} {prefix}native_ppp={} {prefix}minimized={} {prefix}focused={}",
             rect_field(Some(self.content_rect)),
             self.ppp,
-            optional(self.native_ppp),
-            optional(self.minimized),
-            optional(self.focused)
+            optional(self.native_ppp.map(|v| safe_format!("{v}"))),
+            optional(self.minimized.map(|v| safe_format!("{v}"))),
+            optional(self.focused.map(|v| safe_format!("{v}")))
         )
     }
 }
 
-fn optional(value: Option<impl std::fmt::Display>) -> String {
-    value.map_or_else(|| "Unknown".to_owned(), |v| v.to_string())
+fn optional(value: Option<SafeText>) -> SafeText {
+    value.unwrap_or_else(|| safe_format!("Unknown"))
 }
 
-fn rect_field(rect: Option<egui::Rect>) -> String {
+fn rect_field(rect: Option<egui::Rect>) -> SafeText {
     rect.map_or_else(
-        || "None".to_owned(),
+        || safe_format!("None"),
         |r| {
-            format!(
+            safe_format!(
                 "[{:.1},{:.1},{:.1},{:.1}]",
-                r.min.x, r.min.y, r.max.x, r.max.y
+                r.min.x,
+                r.min.y,
+                r.max.x,
+                r.max.y
             )
         },
     )
@@ -201,7 +210,7 @@ impl TaskWindowDiag {
         frame: u64,
         egui_frame: u64,
         now: f64,
-    ) -> Option<String> {
+    ) -> Option<SafeText> {
         if self.sampled_frame.is_some() {
             if let Some(last) = self.last_screen {
                 self.screen_size_changes +=
@@ -239,7 +248,7 @@ impl TaskWindowDiag {
         let suppressed = std::mem::take(&mut self.suppressed);
         Some(line(
             TaskWindowEvent::Outcome,
-            format!(
+            safe_format!(
                 "{} frame={frame} rect={} {} suppressed={suppressed}",
                 flags.fields(),
                 rect_field(rect),
@@ -248,18 +257,20 @@ impl TaskWindowDiag {
         ))
     }
 
-    fn history_fields(&self) -> String {
-        let flags = self.last_flags.map_or_else(|| "last_flags=Unknown".to_owned(), |f| {
-            format!("last_returned={} last_visible={} last_sizing_pass={} last_collapsed={} last_zero_size={} last_off_screen={}",
+    fn history_fields(&self) -> SafeText {
+        let flags = self.last_flags.map_or_else(|| safe_format!("last_flags=Unknown"), |f| {
+            safe_format!("last_returned={} last_visible={} last_sizing_pass={} last_collapsed={} last_zero_size={} last_off_screen={}",
                 f.returned, f.visible, f.sizing_pass, f.collapsed, f.zero_size, f.off_screen)
         });
-        format!(
+        safe_format!(
             "last_drawn_frame={} last_class={} {flags} rect={} {} minimized_seen={} screen_size_changes={} ppp_changes={}",
-            optional(self.last_drawn_frame),
+            optional(self.last_drawn_frame.map(|v| safe_format!("{v}"))),
             self.last_flags.map_or("Unknown", |f| f.class().as_str()),
             rect_field(self.last_rect),
-            self.last_screen
-                .map_or_else(|| "last_screen=Unknown".to_owned(), |s| s.fields("last_")),
+            self.last_screen.map_or_else(
+                || safe_format!("last_screen=Unknown"),
+                |s| s.fields("last_")
+            ),
             self.minimized_seen,
             self.screen_size_changes,
             self.ppp_changes
@@ -268,7 +279,7 @@ impl TaskWindowDiag {
 }
 
 impl crate::app::App {
-    pub(crate) fn video_upscale_task_window_observation(&self, ctx: &egui::Context) -> String {
+    pub(crate) fn video_upscale_task_window_observation(&self, ctx: &egui::Context) -> SafeText {
         let id = egui::Id::unique("video_upscale_tasks_window");
         let layer = egui::LayerId::new(egui::Order::Middle, id);
         let (area_rect, visible_last_frame, area_visible, count, rank_from_top, modal) = ctx
@@ -301,8 +312,9 @@ impl crate::app::App {
             .last_rect
             .or(area_rect)
             .and_then(|rect| ctx.layer_id_at(rect.center()));
-        let rank = rank_from_top.map_or_else(|| "None".to_owned(), |rank| rank.to_string());
-        format!(
+        let rank =
+            rank_from_top.map_or_else(|| safe_format!("None"), |rank| safe_format!("{rank}"));
+        safe_format!(
             "frame={} {} {} memory_area_rect={} visible_last_frame={visible_last_frame} area_visible={area_visible} rank_from_top={rank} visible_middle_count={count} top_middle_is_window={} center_hit={} center_is_window={} modal_layer={} tasks={} running={} paused={}",
             self.frame_counter,
             self.video_upscale_task_window_diag.history_fields(),
@@ -319,9 +331,9 @@ impl crate::app::App {
     }
 
     pub(crate) fn record_video_upscale_tasks_menu_request(&mut self, ctx: &egui::Context) {
-        crate::logger::log(line(
+        crate::logger::write(line(
             TaskWindowEvent::MenuRequest,
-            format!(
+            safe_format!(
                 "was_open={} {}",
                 self.show_video_upscale_tasks,
                 self.video_upscale_task_window_observation(ctx)
@@ -340,28 +352,37 @@ impl crate::app::App {
             .video_upscale_task_window_diag
             .menu_events(ctx.cumulative_frame_nr())
         {
-            crate::logger::log(line(
+            crate::logger::write(line(
                 event,
-                format!(
+                safe_format!(
                     "show={} {}",
                     show.as_str(),
                     self.video_upscale_task_window_observation(ctx)
                 ),
             ));
             if !self.show_video_upscale_tasks {
-                crate::logger::log(line(
+                crate::logger::write(line(
                     TaskWindowEvent::NotShown,
-                    format!("reason={}", NotShownReason::FlagOff.as_str()),
+                    safe_format!("reason={}", NotShownReason::FlagOff.as_str()),
                 ));
             }
         }
     }
 }
 
-fn layer_field(layer: Option<egui::LayerId>) -> String {
+fn layer_field(layer: Option<egui::LayerId>) -> SafeText {
     layer.map_or_else(
-        || "None".to_owned(),
-        |l| format!("{:?}:{:016x}", l.order, l.id.value()),
+        || safe_format!("None"),
+        |l| {
+            let order = match l.order {
+                egui::Order::Background => "Background",
+                egui::Order::Middle => "Middle",
+                egui::Order::Foreground => "Foreground",
+                egui::Order::Tooltip => "Tooltip",
+                egui::Order::Debug => "Debug",
+            };
+            safe_format!("{order}:{}", format!("{:016x}", l.id.value()))
+        },
     )
 }
 
@@ -376,9 +397,9 @@ mod tests {
         diag.record_open_cause(OpenCause::Registered);
         let (_, lines) = crate::logger::capture_for_test(|| {
             let cause = diag.enter(true).unwrap();
-            crate::logger::log(line(
+            crate::logger::write(line(
                 TaskWindowEvent::Opened,
-                format!("cause={}", cause.as_str()),
+                safe_format!("cause={}", cause.as_str()),
             ));
         });
         assert_eq!(
@@ -395,9 +416,12 @@ mod tests {
     fn task_window_diag_layer_id_uses_all_sixteen_hex_digits() {
         let id = egui::Id::unique("task_window_diag_full_id");
         let field = layer_field(Some(egui::LayerId::new(egui::Order::Middle, id)));
-        assert_eq!(field, format!("Middle:{:016x}", id.value()));
-        assert_eq!(field.strip_prefix("Middle:").unwrap().len(), 16);
-        assert_eq!(layer_field(None), "None");
+        assert_eq!(
+            field.as_str(),
+            safe_format!("Middle:{}", format!("{:016x}", id.value())).as_str()
+        );
+        assert!(field.as_str().starts_with("Middle:<s "));
+        assert_eq!(layer_field(None).as_str(), "None");
     }
 
     fn screen() -> Screen {
@@ -459,7 +483,7 @@ mod tests {
         ] {
             assert_eq!(flags.class(), class);
             let (_, lines) = crate::logger::capture_for_test(|| {
-                crate::logger::log(line(TaskWindowEvent::Outcome, flags.fields()));
+                crate::logger::write(line(TaskWindowEvent::Outcome, flags.fields()));
             });
             assert_eq!(lines.len(), 1);
             assert!(
@@ -480,7 +504,7 @@ mod tests {
                 if let Some(message) =
                     diag.observe_draw(normal(), rect, screen(), frame, frame, 0.0)
                 {
-                    crate::logger::log(message);
+                    crate::logger::write(message);
                 }
             }
         });
@@ -492,7 +516,7 @@ mod tests {
                     ..normal()
                 };
                 if let Some(message) = diag.observe_draw(flags, rect, screen(), frame, frame, 1.0) {
-                    crate::logger::log(message);
+                    crate::logger::write(message);
                 }
                 assert_eq!(diag.last_flags, Some(flags));
                 assert_eq!(diag.last_drawn_frame, Some(frame));
@@ -506,7 +530,7 @@ mod tests {
         let message = diag
             .observe_draw(normal(), rect, screen(), 24, 24, 1.0)
             .unwrap();
-        assert!(message.contains(" suppressed=4"));
+        assert!(message.as_str().contains(" suppressed=4"));
         assert!(
             diag.observe_draw(
                 DrawFlags {
@@ -524,7 +548,7 @@ mod tests {
         let message = diag
             .observe_draw(normal(), rect, screen(), 26, 26, 61.0)
             .unwrap();
-        assert!(message.contains(" suppressed=1"));
+        assert!(message.as_str().contains(" suppressed=1"));
     }
 
     #[test]

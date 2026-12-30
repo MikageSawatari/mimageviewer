@@ -1162,10 +1162,10 @@ impl App {
             return Some(state);
         }
         let context = state.completion.context();
-        crate::logger::log(format!(
+        crate::log!(
             "archive transition terminal reason={reason} source={}",
             state.src_path.display()
-        ));
+        );
         let _ = self.with_archive_convert_context(context, |app| {
             if let Some(ctx) = ctx {
                 if let Some(adoption) = app.archive_conversion_viewer_adoption(

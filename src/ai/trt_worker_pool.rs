@@ -165,7 +165,7 @@ fn read_worker_stdout(
                         .chars()
                         .take(200)
                         .collect();
-                    crate::logger::log(format!("[TRT-worker stdout] {noise}"));
+                    crate::log!("[TRT-worker stdout] {noise}");
                 }
             }
             Err(e) => {
@@ -1657,9 +1657,13 @@ mod ai_1125_reader_tests {
             .filter_map(|line| line.strip_prefix("[TRT-worker stdout] "))
             .collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0].chars().count(), 200);
-        assert!(lines[1].is_empty());
-        assert_eq!(lines[2], "\u{fffd}");
+        for (line, expected) in
+            lines
+                .iter()
+                .zip(["x".repeat(200), String::new(), "\u{fffd}".to_owned()])
+        {
+            assert_eq!(*line, crate::safe_format!("{expected}").as_str());
+        }
     }
     #[test]
     fn ai_1125_handshake_requires_zero_sequence_and_consistent_failure_kind() {

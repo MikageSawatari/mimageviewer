@@ -72440,10 +72440,11 @@ impl App {
         };
         if self.last_window_maximized != window_state.maximized {
             let (_, native_zoomed, _) = self.native_window_state_for_log();
-            crate::logger::log(format!(
+            crate::log!(
                 "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?}",
-                self.last_window_maximized, window_state.maximized,
-            ));
+                self.last_window_maximized,
+                window_state.maximized,
+            );
         }
         self.last_window_maximized = window_state.maximized;
 
@@ -97447,14 +97448,14 @@ impl App {
             .startup_window_geometry
             .maximized_to_save(self.last_window_maximized);
         let (native_visible, native_zoomed, native_normal) = self.native_window_state_for_log();
-        crate::logger::log(format!(
+        crate::log!(
             "[window] save state: scope={scope:?} maximized={} tracked={} geometry={:?} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
             self.settings.window_maximized,
             self.last_window_maximized,
             self.startup_window_geometry,
             self.settings.window_size,
             self.settings.window_pos,
-        ));
+        );
         self.prepare_page_edit_history_boundary();
         if scope.waits_for_sidecar_writer() {
             let commits = self.take_parked_page_edit_exit_commits();
@@ -109448,14 +109449,13 @@ impl App {
             };
             if pending_entry.request_id != ready.request_id {
                 if ready.high_res.is_none() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[Pano] dropping stale high-res message for {} (msg req_id={}, \
-                         pending req_id={}, cache_key={:#018x})",
+                         pending req_id={})",
                         ready.source_key,
                         ready.request_id,
-                        pending_entry.request_id,
-                        ready.cache_key
-                    ));
+                        pending_entry.request_id
+                    );
                 }
                 continue;
             }
@@ -109478,11 +109478,11 @@ impl App {
                     ready.source_key.clone(),
                     crate::panorama::PanoramaQualityState::BaseOnly,
                 );
-                crate::logger::log(format!(
-                    "[Pano] high-res worker reported failure for {} (cache_key={:#018x}) — \
+                crate::log!(
+                    "[Pano] high-res worker reported failure for {} — \
                      state forced to BaseOnly",
-                    ready.source_key, ready.cache_key
-                ));
+                    ready.source_key
+                );
                 continue;
             };
             // stale check 2: cancel が立っているなら skip
@@ -110768,10 +110768,15 @@ impl App {
                 ],
             );
         }
-        crate::logger::log(format!(
-            "[Pano] uploaded {}x{} source_kind={} cache_key={:#018x} convert={:.1}ms upload={:.1}ms",
-            w, h, resolution.source_kind, resolution.cache_key, convert_ms, upload_ms
-        ));
+        crate::log!(
+            "[Pano] uploaded {}x{} source_kind={} source={} convert={:.1}ms upload={:.1}ms",
+            w,
+            h,
+            resolution.source_kind,
+            resolution.source_key,
+            convert_ms,
+            upload_ms
+        );
 
         self.pano_uploaded = Some(std::sync::Arc::new(uploaded));
     }
@@ -119769,7 +119774,7 @@ fn prepare_legacy_ai_model<T>(
     match prepare(kind) {
         Some(Ok(model)) => Ok(Some(model)),
         Some(Err(error)) => {
-            crate::logger::log(format!("[AI] Model preparation failed {kind:?}: {error}"));
+            crate::log!("[AI] Model preparation failed {kind:?}: {error}");
             if crate::ai::failed_due_to_device_loss(&error) {
                 Err(error)
             } else {
@@ -119782,7 +119787,7 @@ fn prepare_legacy_ai_model<T>(
 
 /// Keep the original failure in the legacy worker's log before ending its channel.
 fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upscale: bool) -> bool {
-    crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {error}"));
+    crate::log!("[AI] Denoise failed for idx={idx}: {error}");
     !has_upscale || crate::ai::failed_due_to_device_loss(error)
 }
 
@@ -119816,7 +119821,10 @@ mod ai_1126_denoise_tests {
                 assert_eq!(returned.to_string(), detail);
                 assert_eq!(
                     logs,
-                    vec![format!("[AI] Model preparation failed {kind:?}: {detail}")]
+                    vec![
+                        crate::safe_format!("[AI] Model preparation failed {kind:?}: {returned}")
+                            .into_string()
+                    ]
                 );
             }
         }
@@ -119959,14 +119967,13 @@ mod ai_1126_denoise_tests {
             (AiError::SessionDiscardedAfterDeviceLoss, true, true),
             (AiError::Ort("ordinary denoise failure".into()), false, true),
         ] {
-            let detail = error.to_string();
             let (abort, logs) = crate::logger::capture_for_test(|| {
                 abort_after_denoise_failure(7, &error, has_upscale)
             });
             assert_eq!(abort, expected_abort);
             assert_eq!(
                 logs,
-                vec![format!("[AI] Denoise failed for idx=7: {detail}")]
+                vec![crate::safe_format!("[AI] Denoise failed for idx=7: {error}").into_string()]
             );
         }
     }

@@ -1786,11 +1786,13 @@ fn batch_export_normal_log_sink_child() {
         Instant::now() + std::time::Duration::from_secs(5)
     ));
     let text = std::fs::read_to_string(temp.path().join("logs/mimageviewer.log")).unwrap();
-    let failure_line = format!("batch export {}: {}", failure.label, failure.message);
-    let warning_line = format!(
+    let failure_line =
+        crate::safe_format!("batch export {}: {}", failure.label, failure.message).into_string();
+    let warning_line = crate::safe_format!(
         "batch export thumbnail metadata: {}:",
         warning_path.display()
-    );
+    )
+    .into_string();
     assert!(
         text.lines().any(|line| line.contains(&failure_line)),
         "batch export failure did not reach normal log:\n{text}"

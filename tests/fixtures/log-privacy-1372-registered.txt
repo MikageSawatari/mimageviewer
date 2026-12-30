@@ -1,0 +1,46 @@
+integer!( u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize );
+float!(f32, f64);
+impl sealed::Sealed for bool {
+impl Known for bool {
+debug_plain!(Duration, std::thread::ThreadId);
+display_debug_plain!(std::io::ErrorKind);
+display_debug_plain!(emath::Pos2, emath::Vec2, emath::Rect);
+debug_plain!(emath::Vec2b, emath::Rangef);
+debug_plain!(rusqlite::ErrorCode);
+impl<T: Known + ?Sized> sealed::Sealed for &T {
+impl<T: Known + ?Sized> Known for &T {
+impl<T: Known + ?Sized> sealed::Sealed for &mut T {
+impl<T: Known + ?Sized> Known for &mut T {
+impl<T: Known> sealed::Sealed for Option<T> {
+impl<T: Known> Known for Option<T> {
+tuple!(A:0);
+tuple!(A:0,B:1);
+tuple!(A:0,B:1,C:2);
+tuple!(A:0,B:1,C:2,D:3);
+tuple!(A:0,B:1,C:2,D:3,E:4);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9,K:10);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9,K:10,L:11);
+sensitive!(str, value => redact::word(value));
+sensitive!(String, value => redact::text(value));
+sensitive!(Cow<'_, str>, value => redact::text(value));
+sensitive!(Path, value => redact::path(value));
+sensitive!(PathBuf, value => redact::path(value));
+sensitive!(Cow<'_, Path>, value => redact::path(value));
+sensitive!(std::path::Display<'_>, value => redact::display_path(&value.to_string()));
+sensitive!(std::io::Error, value => io_error(value));
+sensitive!(windows::core::Error, value => format!("windows::HRESULT {:#010x}", value.code().0 as u32));
+sensitive!(windows::core::HRESULT, value => format!("windows::HRESULT {:#010x}", value.0 as u32));
+sensitive!(windows::Win32::Foundation::WIN32_ERROR, value => format!("windows::Win32 os={}", value.0));
+sensitive!(rusqlite::Error, value => sqlite_error(value));
+sensitive!(rusqlite::ffi::Error, value => sqlite_code(value));
+sensitive!(uuid::Uuid, value => redact::text(&value.to_string()));
+impl sealed::Sealed for RoundedBytes {
+impl Known for RoundedBytes {
+sensitive!(crate::ScriptMarker<'_>, value => value.0.to_owned());
+impl sealed::Sealed for SafeText {
+impl Known for SafeText {

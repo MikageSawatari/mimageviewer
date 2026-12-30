@@ -701,7 +701,7 @@ fn run_with_host(
         started.elapsed().as_millis()
     ));
     if let Err(error) = &result {
-        crate::logger::log(format!("[sound_chain] action={name} failed: {error}"));
+        crate::log!("[sound_chain] action={name} failed: {error}");
         // Also surface failures that arrive after the caller's deadline.
         publish_change(
             &job.changes,

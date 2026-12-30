@@ -209,10 +209,10 @@ pub(in crate::video) fn open(
                     request.id(),
                     &[("outcome", outcome.into())],
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "exclusive reopen: request_id={}, outcome={outcome}",
                     request.id()
-                ));
+                );
                 reopened
             }
             result => result,

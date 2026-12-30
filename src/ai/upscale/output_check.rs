@@ -274,16 +274,18 @@ impl OutputCheckSummary {
         false
     }
 
-    fn session(&self) -> String {
+    fn session(&self) -> mimageviewer_safe_log::SafeText {
         match self.session_serial {
-            Some(serial) => format!("#{serial} runs={}..{}", self.first_run, self.last_run),
-            None if self.route == "trt" => "trt".into(),
-            None => "unknown".into(),
+            Some(serial) => {
+                crate::safe_format!("#{serial} runs={}..{}", self.first_run, self.last_run)
+            }
+            None if self.route == "trt" => crate::safe_format!("trt"),
+            None => crate::safe_format!("unknown"),
         }
     }
 
-    pub(super) fn complete_line(&self, scale: u32, model: &str) -> String {
-        format!(
+    pub(super) fn complete_line(&self, scale: u32, model: &str) -> mimageviewer_safe_log::SafeText {
+        crate::safe_format!(
             "[AI] Upscale complete: {} tiles, {}x scale, route={}, session={}, output_check: suspect={}/{} clear={}/{} max_cell_diff={:.1} max_rough={:.1}/{:.1} nan={} model={}",
             self.tiles,
             scale,
@@ -301,8 +303,8 @@ impl OutputCheckSummary {
         )
     }
 
-    pub(super) fn suspect_line(&self, model: &str) -> Option<String> {
-        self.device_removed_reason.as_ref().map(|reason| format!(
+    pub(super) fn suspect_line(&self, model: &str) -> Option<mimageviewer_safe_log::SafeText> {
+        self.device_removed_reason.as_ref().map(|reason| crate::safe_format!(
             "[AI] ai_output_suspect: model={}, route={}, tiles={}/{} clear={}/{} first_tile={}, max_cell_diff={:.1}, max_rough={:.1}/{:.1}, nan={}, session={}, suspect_session={}, device_removed_reason={}",
             model, self.route, self.suspect, self.tiles, self.clear_failure_tiles, self.tiles,
             self.first_tile.unwrap_or(0),
@@ -519,12 +521,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            summary.complete_line(4, "MangaJaNai"),
+            summary.complete_line(4, "MangaJaNai").as_str(),
             "[AI] Upscale complete: 12 tiles, 4x scale, route=dml, session=#3 runs=41..52, output_check: suspect=12/12 clear=12/12 max_cell_diff=87.3 max_rough=84.0/3.1 nan=0 model=MangaJaNai"
         );
         assert_eq!(
-            summary.suspect_line("MangaJaNai").unwrap(),
-            "[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 clear=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session=#3 run=41, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG"
+            summary.suspect_line("MangaJaNai").unwrap().as_str(),
+            crate::safe_format!("[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 clear=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session={}, device_removed_reason={}", String::from("#3 run=41"), String::from("0x887A0006 DXGI_ERROR_DEVICE_HUNG")).as_str()
         );
     }
 
@@ -544,13 +546,15 @@ mod tests {
             assert!(
                 summary
                     .complete_line(2, &model)
-                    .contains(&format!("model={model}"))
+                    .as_str()
+                    .contains(crate::safe_format!("model={}", model.as_str()).as_str())
             );
             assert!(
                 summary
                     .suspect_line(&model)
                     .unwrap()
-                    .contains(&format!("model={model},"))
+                    .as_str()
+                    .contains(crate::safe_format!("model={},", model.as_str()).as_str())
             );
         }
     }

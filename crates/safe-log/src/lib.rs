@@ -84,6 +84,10 @@ impl SafeText {
         &self.0
     }
 
+    pub fn push(&mut self, text: &SafeText) {
+        self.0.push_str(text.as_str());
+    }
+
     pub fn into_string(self) -> String {
         self.0
     }
@@ -118,6 +122,50 @@ impl SafeValue {
 pub struct SafeFields(Value);
 
 impl SafeFields {
+    pub fn empty() -> Self {
+        Self(Value::Object(Map::new()))
+    }
+
+    pub fn insert(&mut self, name: &str, value: SafeValue) {
+        self.0
+            .as_object_mut()
+            .expect("safe fields object")
+            .insert(redact::word(name), value.0);
+    }
+
+    pub fn insert_time(&mut self, t: f64) {
+        self.0
+            .as_object_mut()
+            .expect("safe fields object")
+            .insert("t".into(), t.into());
+    }
+
+    pub fn event_header(
+        &mut self,
+        t: f64,
+        tid: u64,
+        cat: &str,
+        kind: &str,
+        key: Option<SafeText>,
+        seq: u64,
+    ) {
+        let map = self.0.as_object_mut().expect("safe fields object");
+        map.insert("t".into(), t.into());
+        map.insert("tid".into(), tid.into());
+        map.insert("cat".into(), redact::word(cat).into());
+        map.insert("kind".into(), redact::word(kind).into());
+        if let Some(key) = key {
+            map.insert("key".into(), key.0.into());
+        }
+        if seq != 0 {
+            map.insert("seq".into(), seq.into());
+        }
+    }
+
+    pub fn json_line(&self) -> SafeText {
+        SafeText(format!("{}\n", self.0))
+    }
+
     pub fn as_value(&self) -> &Value {
         &self.0
     }
@@ -133,6 +181,13 @@ fn literal_with_sections(value: &str, allowed: &[sections::Section]) -> SafeText
     } else {
         SafeText(redact::text(value))
     }
+}
+
+pub fn dependency_message(args: fmt::Arguments<'_>) -> SafeText {
+    if let Some(text) = args.as_str() {
+        return literal_with_sections(text, sections::sections());
+    }
+    SafeText(format!("<v n{}>", args.to_string().len()))
 }
 
 pub fn legacy_text(site: &Location<'_>, len: usize) -> SafeText {
@@ -175,6 +230,10 @@ pub fn legacy_value(value: &Value) -> SafeValue {
 
 pub fn legacy_word(value: &str) -> SafeText {
     SafeText(redact::word(value))
+}
+
+pub fn path_value(path: &std::path::Path) -> SafeText {
+    SafeText(redact::path(path))
 }
 
 pub fn path_key(path: &str) -> SafeText {

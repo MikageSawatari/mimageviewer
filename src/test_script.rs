@@ -2980,13 +2980,9 @@ fn emit_perf_step(message: &str) {
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
-        "test_script",
-        "step",
-        None,
-        0,
-        &[("message", serde_json::Value::from(message))],
-    );
+    crate::perf_event!("test_script", "step", {
+        "message": mimageviewer_safe_log::ScriptMarker::new(message),
+    });
 }
 
 fn emit_perf_precondition(trace: &PreconditionTrace) {
@@ -5761,7 +5757,10 @@ pub(crate) fn ui_update(
                 }
             }
             UiCommand::Log(message) => {
-                crate::logger::log(format!("[test-script] {message}"));
+                crate::log!(
+                    "[test-script] {}",
+                    mimageviewer_safe_log::ScriptMarker::new(&message)
+                );
                 emit_perf_step(&message);
             }
             UiCommand::Precondition(trace) => emit_perf_precondition(&trace),

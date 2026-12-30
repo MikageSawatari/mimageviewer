@@ -2,6 +2,7 @@
 ///
 /// ログは mimageviewer.log に出力される。
 /// 書式: [経過秒数][スレッドID] メッセージ
+use mimageviewer_safe_log::{SafeText, legacy_text, safe_format};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -10,14 +11,14 @@ use std::time::Instant;
 static START: OnceLock<Instant> = OnceLock::new();
 static CONFIGURED: OnceLock<()> = OnceLock::new();
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 std::thread_local! {
     static CAPTURED_LINES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Observe existing logger messages on this test thread without replacing the
 /// process writer, changing its configuration, or collecting another test's logs.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 pub(crate) fn capture_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     struct Reset;
     impl Drop for Reset {
@@ -51,18 +52,38 @@ impl log::Log for ProductDiagnostics {
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            let line = format!(
-                "[{}] {}: {}",
-                record.level(),
-                record.target(),
-                record.args()
-            );
             if record.level() == log::Level::Error
                 && crate::gpu_startup_diagnostics::is_gpu_target(record.target())
             {
+                let line = format!(
+                    "[{}] {}: {}",
+                    record.level(),
+                    record.target(),
+                    record.args()
+                );
                 crate::gpu_startup_diagnostics::error_line(&line);
             }
-            log(line);
+            let target = record.target();
+            let component = if target.starts_with("tantivy::") {
+                "tantivy"
+            } else if target == "egui_winit::pointer_input_observer::diagnostic" {
+                "egui_winit::pointer_input_observer::diagnostic"
+            } else if target == "eframe::native_window_input::diagnostic" {
+                "eframe::native_window_input::diagnostic"
+            } else if target == "egui_wgpu::surface_window_limit" {
+                "egui_wgpu::surface_window_limit"
+            } else if target == "wgpu_hal" || target.starts_with("wgpu_hal::") {
+                "wgpu_hal"
+            } else if target == "wgpu_core" || target.starts_with("wgpu_core::") {
+                "wgpu_core"
+            } else {
+                "gpu_allocator"
+            };
+            let level = record.level().as_str();
+            crate::log!(
+                "[{level}] {component}: {}",
+                mimageviewer_safe_log::dependency_message(*record.args())
+            );
         }
     }
     fn flush(&self) {}
@@ -415,9 +436,35 @@ pub(crate) fn allow_live_log_reading(opts: &mut std::fs::OpenOptions) {
     let _ = opts;
 }
 
+pub fn is_enabled() -> bool {
+    #[cfg(test)]
+    if CAPTURED_LINES.with_borrow(|lines| lines.is_some()) {
+        return true;
+    }
+    crate::log_writer::is_enabled(crate::log_writer::Sink::Normal)
+}
+
 #[track_caller]
 pub fn log(msg: impl AsRef<str>) {
-    #[cfg(all(test, windows))]
+    if is_enabled() {
+        write(legacy_text(
+            std::panic::Location::caller(),
+            msg.as_ref().len(),
+        ));
+    }
+}
+
+/// The producer cannot submit an unredacted string.
+///
+/// ```compile_fail,E0308
+/// use mimageviewer::Publication;
+/// fn submit_raw(p: Publication) {
+///     p.submit(String::from("private"), 0.0, 0, std::panic::Location::caller());
+/// }
+/// ```
+#[track_caller]
+pub fn write(msg: SafeText) {
+    #[cfg(test)]
     CAPTURED_LINES.with_borrow_mut(|lines| {
         if let Some(lines) = lines {
             lines.push(msg.as_ref().to_owned());
@@ -431,13 +478,12 @@ pub fn log(msg: impl AsRef<str>) {
         .map(|s| s.elapsed().as_secs_f64())
         .unwrap_or(0.0);
     let tid = current_thread_id_num().unwrap_or(0);
-    let tid_text = if tid == 0 {
-        "?".to_owned()
-    } else {
-        tid.to_string()
-    };
     publication.submit(
-        format!("[{elapsed:>8.3}s][t{tid_text:>3}] {}\n", msg.as_ref()),
+        if tid == 0 {
+            safe_format!("[{elapsed:>8.3}s][t  ?] {msg}\n")
+        } else {
+            safe_format!("[{elapsed:>8.3}s][t{tid:>3}] {msg}\n")
+        },
         elapsed,
         tid,
         std::panic::Location::caller(),
@@ -599,25 +645,37 @@ mod tests {
             Instant::now() + std::time::Duration::from_secs(5)
         ));
         let text = std::fs::read_to_string(directory.path().join("logs/mimageviewer.log")).unwrap();
-        for reason in ["PointerPositionUnavailable", "ObserverNotInstalled"] {
-            assert!(
-                text.lines().any(|line| {
-                    line.contains("[INFO] egui_winit::pointer_input_observer::diagnostic:")
-                        && line.contains(&format!("decision={reason}"))
-                }),
-                "real pointer diagnostic {reason} did not reach normal sink:\n{text}"
-            );
-        }
+        assert!(
+            text.lines()
+                .filter(|line| line
+                    .contains("[INFO] egui_winit::pointer_input_observer::diagnostic: <v n"))
+                .count()
+                >= 2
+        );
+        assert!(!text.contains("decision=PointerPositionUnavailable"));
+        assert!(!text.contains("decision=ObserverNotInstalled"));
         assert!(
             text.contains(
                 "[INFO] eframe::native_window_input::diagnostic: rm55 backend diagnostic"
             )
         );
-        for target in ["tantivy::indexer", "egui_wgpu::surface_window_limit"] {
-            assert!(text.contains(&format!("[WARN] {target}: rm55 retained warning")));
-            assert!(text.contains(&format!("[ERROR] {target}: rm55 retained error")));
+        for (target, component) in [
+            ("tantivy::indexer", "tantivy"),
+            (
+                "egui_wgpu::surface_window_limit",
+                "egui_wgpu::surface_window_limit",
+            ),
+        ] {
+            assert!(text.contains(&format!(
+                "[WARN] {component}: <v n{}>",
+                format!("rm55 retained warning {target}").len()
+            )));
+            assert!(text.contains(&format!(
+                "[ERROR] {component}: <v n{}>",
+                format!("rm55 retained error {target}").len()
+            )));
         }
-        assert!(text.contains("[ERROR] wgpu_hal::dx12: rm55 retained startup error"));
+        assert!(text.contains("[ERROR] wgpu_hal: rm55 retained startup error"));
         assert!(
             !text.contains("rm55 filtered"),
             "unexpected vendor log:\n{text}"
@@ -756,10 +814,14 @@ mod tests {
         producer.join().unwrap();
         assert!(writer.shutdown());
         let text = std::fs::read_to_string(directory.path().join("mimageviewer.log")).unwrap();
-        assert!(text.contains("[WARN] egui_wgpu::surface_window_limit: Limiting test HWND"));
-        assert!(
-            text.contains("[ERROR] egui_wgpu::surface_window_limit: Failed to constrain test HWND")
-        );
+        assert!(text.contains(&format!(
+            "[WARN] egui_wgpu::surface_window_limit: <v n{}>",
+            "Limiting test HWND".len()
+        )));
+        assert!(text.contains(&format!(
+            "[ERROR] egui_wgpu::surface_window_limit: <v n{}>",
+            "Failed to constrain test HWND".len()
+        )));
         assert!(!text.contains("unrelated renderer warning"));
         assert!(!text.contains("filtered informational message"));
         assert!(

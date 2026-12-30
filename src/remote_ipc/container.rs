@@ -1073,8 +1073,8 @@ struct SkippedStoredEdits {
 }
 
 impl SkippedStoredEdits {
-    fn log_line(self) -> String {
-        format!(
+    fn log_line(self) -> mimageviewer_safe_log::SafeText {
+        crate::safe_format!(
             "remote_ipc: stored_edit outcome=skipped pipeline={} target=pdf_page page_number={} reason={} crop={} comic_objects={}",
             self.pipeline.log_value(),
             self.page_number,
@@ -1085,12 +1085,15 @@ impl SkippedStoredEdits {
     }
 }
 
-fn record_skipped_stored_edits_with(skipped: SkippedStoredEdits, emit: impl FnOnce(String)) {
+fn record_skipped_stored_edits_with(
+    skipped: SkippedStoredEdits,
+    emit: impl FnOnce(mimageviewer_safe_log::SafeText),
+) {
     emit(skipped.log_line());
 }
 
 fn record_skipped_stored_edits(skipped: SkippedStoredEdits) {
-    record_skipped_stored_edits_with(skipped, crate::logger::log);
+    record_skipped_stored_edits_with(skipped, crate::logger::write);
 }
 
 fn crop_with_stored_edit_space(
@@ -16666,7 +16669,7 @@ pub(super) mod tests {
                 crop: true,
                 comic_objects: 3,
             },
-            |line| records.push(line),
+            |line| records.push(line.into_string()),
         );
         assert_eq!(records.len(), 1);
         assert_eq!(

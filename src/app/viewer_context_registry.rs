@@ -7274,9 +7274,9 @@ impl App {
                 Some(finished)
             }
             BuildOutcome::Abort(abort_reason) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "viewer_context_build_aborted id={reserved:?} reason={reason} abort={abort_reason}"
-                ));
+                );
                 self.abort_viewer_context_build();
                 None
             }

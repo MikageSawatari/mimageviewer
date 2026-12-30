@@ -435,7 +435,48 @@ pub mod local_adjust_effect_ui;
 pub(crate) mod local_adjust_parameter_edit;
 pub(crate) mod local_adjust_write_worker;
 pub(crate) mod log_writer;
+#[doc(hidden)]
+pub use log_writer::Publication;
+#[cfg(test)]
+mod log_privacy_tests;
 pub mod logger;
+pub use mimageviewer_safe_log::{perf_fields, perf_value, safe_format};
+
+#[macro_export]
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        if $crate::logger::is_enabled() {
+            $crate::logger::write($crate::safe_format!($($arg)*));
+        }
+    }};
+}
+
+#[macro_export]
+macro_rules! perf_event {
+    (@fields) => { $crate::perf::empty_fields() };
+    (@fields { $($fields:tt)* } $(,)?) => { $crate::perf_fields!($($fields)*) };
+    (@fields $fields:expr $(,)?) => { $fields };
+    (@emit $cat:expr, $kind:expr, $key:expr, $seq:expr $(, $($fields:tt)*)?) => {{
+        if $crate::perf::is_enabled() {
+            $crate::perf::write(
+                $cat, $kind, $key, $seq, $crate::perf_event!(@fields $($($fields)*)?)
+            );
+        }
+    }};
+    ($cat:expr, $kind:expr, key = $key:expr, seq = $seq:expr $(, $($fields:tt)*)?) => {
+        $crate::perf_event!(@emit $cat, $kind, Some($crate::perf::safe_key(&$key)), $seq $(, $($fields)*)?)
+    };
+    ($cat:expr, $kind:expr, key = $key:expr $(, $($fields:tt)*)?) => {
+        $crate::perf_event!(@emit $cat, $kind, Some($crate::perf::safe_key(&$key)), 0 $(, $($fields)*)?)
+    };
+    ($cat:expr, $kind:expr, seq = $seq:expr $(, $($fields:tt)*)?) => {
+        $crate::perf_event!(@emit $cat, $kind, None, $seq $(, $($fields)*)?)
+    };
+    ($cat:expr, $kind:expr $(, $($fields:tt)*)?) => {
+        $crate::perf_event!(@emit $cat, $kind, None, 0 $(, $($fields)*)?)
+    };
+}
+
 pub(crate) mod media_tag_text;
 pub(crate) mod media_tags;
 #[doc(hidden)]
@@ -859,7 +900,7 @@ fn configure_wgpu_presentation(wgpu_options: &mut egui_wgpu::WgpuConfiguration) 
 /// まとめて吐く。詳細は `egui_wgpu::atlas_diag` と
 /// docs/briefs/pdf-page-turn-and-stale-composite-plan.md の ③。
 fn install_texture_delta_ledger() {
-    egui_wgpu::atlas_diag::set_sink(|message| logger::log(message));
+    egui_wgpu::atlas_diag::set_sink(logger::write);
     egui_wgpu::install_texture_delivery_observer(perf::is_enabled, |delivery| {
         let site = match delivery.site {
             egui_wgpu::atlas_diag::Site::ProducedMain => "produced_main",
@@ -3149,7 +3190,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let writer = crate::log_writer::test_support::writer(directory.path(), 1, 65536);
         let pause = writer.pause_write();
-        assert!(writer.submit_normal("occupy queue budget during disk stall"));
+        assert!(writer.submit_normal(crate::safe_format!("occupy queue budget during disk stall")));
         pause.entered();
         let root = directory.path().to_owned();
         let producer = writer.clone();
@@ -3160,7 +3201,7 @@ mod tests {
                     "PANIC witness",
                     |message| append_panic_log_entry_in(&root, message),
                     |message| {
-                        assert!(!producer.submit_normal(message));
+                        assert!(!producer.submit_normal(crate::safe_format!("{message}")));
                     },
                 );
                 panic!("isolated panic fixture");

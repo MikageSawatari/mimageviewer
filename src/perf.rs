@@ -20,6 +20,9 @@
 //! - `seq`: 相関する input_seq (省略時は 0)
 //! - その他: 呼び出し側が任意キーで追加できる (extras)
 
+use mimageviewer_safe_log::{
+    SafeFields, SafeText, legacy_value, path_key, path_value, perf_fields, perf_value,
+};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -86,13 +89,21 @@ pub fn init_with_path(
     let log_path =
         log_path_override.unwrap_or_else(|| crate::data_dir::logs_dir().join("perf_events.jsonl"));
     let t = START.get().unwrap().elapsed().as_secs_f64();
-    let mut session = serde_json::json!({"t":(t*1000.0).round()/1000.0,"tid":crate::logger::current_thread_id_num().unwrap_or(0),"cat":"session","kind":"start","pid":std::process::id()});
+    let mut session = perf_fields!("pid": std::process::id());
+    session.event_header(
+        (t * 1000.0).round() / 1000.0,
+        crate::logger::current_thread_id_num().unwrap_or(0),
+        "session",
+        "start",
+        None,
+        0,
+    );
     if let Some(created) = process_start_unix_ms() {
-        session["process_start_unix_ms"] = created.into();
+        session.insert("process_start_unix_ms", perf_value!(created));
     }
     if let Some(anchor) = wall_clock_anchor(SystemTime::now(), START.get().unwrap().elapsed()) {
         for (k, v) in anchor {
-            session[k] = v;
+            session.insert(k, legacy_value(&v));
         }
     }
     if crate::log_writer::configure_perf(crate::log_writer::PerfConfig {
@@ -185,6 +196,10 @@ pub(crate) fn rotate_log_file(path: &std::path::Path) -> std::io::Result<()> {
 #[inline]
 pub fn is_enabled() -> bool {
     #[cfg(test)]
+    if CAPTURED_LINES.with_borrow(|lines| lines.is_some()) {
+        return true;
+    }
+    #[cfg(test)]
     if let Some(enabled) = ENABLED_FOR_TEST.with(|value| value.get()) {
         return enabled;
     }
@@ -209,6 +224,7 @@ pub(crate) fn install_test_clock(start: Instant) {
 /// `is_enabled()` が false なら即 return。`ms` は必ず最初の extra として付く。
 /// 追加の `extras` を渡したい場合はこのヘルパーではなく `event()` を直接呼ぶ。
 #[inline]
+#[track_caller]
 pub fn emit_ms(cat: &str, kind: &str, seq: u64, t0: Instant) {
     if !is_enabled() {
         return;
@@ -226,43 +242,68 @@ pub fn event(cat: &str, kind: &str, key: Option<&str>, seq: u64, extras: &[(&str
     if !is_enabled() {
         return;
     }
-    let Some(start) = START.get() else { return };
+    let mut fields = SafeFields::empty();
+    for (name, value) in extras {
+        fields.insert(name, legacy_value(value));
+    }
+    write(cat, kind, key.map(path_key), seq, fields);
+}
+
+pub fn safe_key(path: impl AsRef<std::path::Path>) -> SafeText {
+    path_value(path.as_ref())
+}
+
+pub fn empty_fields() -> SafeFields {
+    SafeFields::empty()
+}
+
+#[track_caller]
+pub fn write(cat: &str, kind: &str, key: Option<SafeText>, seq: u64, mut fields: SafeFields) {
+    if !is_enabled() {
+        return;
+    }
+    let t = START
+        .get()
+        .map_or(0.0, |start| start.elapsed().as_secs_f64());
+    let tid = crate::logger::current_thread_id_num().unwrap_or(0);
+    fields.event_header((t * 1000.0).round() / 1000.0, tid, cat, kind, key, seq);
+    let line = fields.json_line();
+    #[cfg(test)]
+    CAPTURED_LINES.with_borrow_mut(|lines| {
+        if let Some(lines) = lines {
+            lines.push(line.as_str().to_owned());
+        }
+    });
     let Some(publication) = crate::log_writer::publication(crate::log_writer::Sink::Perf) else {
         return;
     };
-
-    let t = start.elapsed().as_secs_f64();
-    let tid = crate::logger::current_thread_id_num().unwrap_or(0);
-
-    // serde_json::Map で構築 → 1 行シリアライズ
-    let mut map = serde_json::Map::with_capacity(6 + extras.len());
-    // extras を先に入れて、予約名 (t/tid/cat/kind/key/seq) を後から上書きする。
-    // こうすれば呼び出し側が誤って `("kind", ...)` を extras に入れても事故らない。
-    for (k, v) in extras {
-        map.insert((*k).to_string(), v.clone());
-    }
-    map.insert("t".into(), Value::from((t * 1000.0).round() / 1000.0));
-    map.insert("tid".into(), Value::from(tid));
-    map.insert("cat".into(), Value::from(cat));
-    map.insert("kind".into(), Value::from(kind));
-    if let Some(k) = key {
-        map.insert("key".into(), Value::from(k));
-    }
-    if seq != 0 {
-        map.insert("seq".into(), Value::from(seq));
-    }
-
-    let line = match serde_json::to_string(&Value::Object(map)) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-
-    publication.submit(format!("{line}\n"), t, tid, std::panic::Location::caller());
-    // One process-memory query per startup marker, after releasing the log lock.
-    // Memory events use their own category so they cannot recurse into this hook.
+    publication.submit(line, t, tid, std::panic::Location::caller());
     if cat == "startup" {
         memory::emit(kind, "milestone");
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static CAPTURED_LINES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn capture_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURED_LINES.with_borrow_mut(|lines| *lines = None);
+        }
+    }
+    CAPTURED_LINES.with_borrow_mut(|lines| {
+        assert!(lines.is_none(), "nested perf capture");
+        *lines = Some(Vec::new());
+    });
+    let _reset = Reset;
+    let result = run();
+    let lines = CAPTURED_LINES.with_borrow_mut(|lines| lines.take().unwrap());
+    (result, lines)
 }
 
 /// Nonblocking delivery request. Completion is a separate worker-only API.

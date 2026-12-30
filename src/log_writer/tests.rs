@@ -19,19 +19,18 @@ fn configured_with_perf_rotation(
             truncate: true,
         })
         .ok();
-    service.perf.set(PerfConfig { path: root.join("perf_events.jsonl"), rotate, start: service.clock, session: json!({"t":0,"cat":"session","kind":"start","pid":std::process::id(),"session_id":service.session_id,"log_delivery_schema":1}) }).ok();
+    service.perf.set(PerfConfig { path: root.join("perf_events.jsonl"), rotate, start: service.clock, session: {
+        let mut fields = perf_fields!("cat": "session", "kind": "start", "pid": std::process::id(), "session_id": safe_format!("{}-{}", std::process::id(), service.created), "log_delivery_schema": 1);
+        fields.insert_time(0.0);
+        fields
+    } }).ok();
     service
 }
 
 #[track_caller]
-fn submit(service: &Arc<Service>, sink: Sink, text: &str) -> bool {
+fn submit(service: &Arc<Service>, sink: Sink, text: SafeText) -> bool {
     service.publication(sink).is_some_and(|publication| {
-        publication.submit(
-            text.into(),
-            service.clock(),
-            17,
-            std::panic::Location::caller(),
-        )
+        publication.submit(text, service.clock(), 17, std::panic::Location::caller())
     })
 }
 
@@ -57,17 +56,17 @@ fn snapshot_text(snapshot: SnapshotFile) -> String {
 fn record_and_payload_limits_drop_new_and_preserve_adopted_fifo() {
     let directory = tempfile::tempdir().unwrap();
     let service = configured(directory.path(), 2, 16);
-    assert!(submit(&service, Sink::Normal, "first\n"));
-    assert!(submit(&service, Sink::Perf, "second\n"));
-    assert!(!submit(&service, Sink::Normal, "third\n"));
+    assert!(submit(&service, Sink::Normal, safe_format!("first\n")));
+    assert!(submit(&service, Sink::Perf, safe_format!("second\n")));
+    assert!(!submit(&service, Sink::Normal, safe_format!("third\n")));
     assert_eq!(service.records.load(Ordering::Acquire), 2);
     assert_eq!(service.bytes.load(Ordering::Acquire), 13);
     assert_eq!(service.drops[0][0].count.load(Ordering::Acquire), 1);
-    assert_eq!(service.queue.try_recv().unwrap().line, "first\n");
-    assert_eq!(service.queue.try_recv().unwrap().line, "second\n");
+    assert_eq!(service.queue.try_recv().unwrap().line.as_str(), "first\n");
+    assert_eq!(service.queue.try_recv().unwrap().line.as_str(), "second\n");
     let service = configured(directory.path(), 8, 5);
-    assert!(submit(&service, Sink::Normal, "1234"));
-    assert!(!submit(&service, Sink::Perf, "12"));
+    assert!(submit(&service, Sink::Normal, safe_format!("1234")));
+    assert!(!submit(&service, Sink::Perf, safe_format!("12")));
     assert_eq!(service.bytes.load(Ordering::Acquire), 4);
     assert_eq!(service.records.load(Ordering::Acquire), 1);
     assert_eq!(service.drops[1][1].count.load(Ordering::Acquire), 1);
@@ -80,12 +79,12 @@ fn oversize_restores_reservations_without_waiting() {
     assert!(!submit(
         &service,
         Sink::Normal,
-        &"x".repeat(RECORD_BYTES + 1)
+        safe_format!("{:width$}", 0, width = RECORD_BYTES + 1)
     ));
     assert_eq!(service.drops[0][2].count.load(Ordering::Acquire), 1);
     assert_eq!(service.records.load(Ordering::Acquire), 0);
     assert_eq!(service.bytes.load(Ordering::Acquire), 0);
-    assert!(submit(&service, Sink::Normal, "resumed\n"));
+    assert!(submit(&service, Sink::Normal, safe_format!("resumed\n")));
 }
 
 fn producers_finish_while_stalled(service: &Arc<Service>) -> Vec<String> {
@@ -95,14 +94,14 @@ fn producers_finish_while_stalled(service: &Arc<Service>) -> Vec<String> {
     let regular = std::thread::spawn(move || {
         let mut accepted = Vec::new();
         for sequence in 0..64 {
-            let normal = format!("regular-{sequence}\n");
-            if submit(&producer, Sink::Normal, &normal) {
-                accepted.push(normal);
+            let normal = safe_format!("regular-{sequence}\n");
+            if submit(&producer, Sink::Normal, normal.clone()) {
+                accepted.push(normal.into_string());
             }
             let _ = submit(
                 &producer,
                 Sink::Perf,
-                &format!("{{\"kind\":\"producer\",\"seq\":{sequence}}}\n"),
+                safe_format!("{{\"kind\":\"producer\",\"seq\":{sequence}}}\n"),
             );
         }
         first.send(accepted).unwrap();
@@ -113,9 +112,9 @@ fn producers_finish_while_stalled(service: &Arc<Service>) -> Vec<String> {
         // when both logging destinations share a stalled file owner.
         let mut accepted = Vec::new();
         for line in std::io::BufReader::new(Cursor::new("stderr diagnostic\n".repeat(64))).lines() {
-            let normal = format!("stderr: {}\n", line.unwrap());
-            if submit(&reader, Sink::Normal, &normal) {
-                accepted.push(normal);
+            let normal = safe_format!("stderr: {}\n", line.unwrap());
+            if submit(&reader, Sink::Normal, normal.clone()) {
+                accepted.push(normal.into_string());
             }
         }
         finished.send(accepted).unwrap();
@@ -147,7 +146,7 @@ fn worker_stall(stage: &'static str) {
     let writer = test_support::writer(directory.path(), 1024, 65536);
     let enqueue = writer.pause_dequeue();
     let pause = writer.pause(stage);
-    assert!(writer.submit_normal("trigger stalled sink"));
+    assert!(writer.submit_normal(crate::safe_format!("trigger stalled sink")));
     drop(enqueue);
     pause.entered();
     let accepted = producers_finish_while_stalled(&writer.service);
@@ -185,7 +184,11 @@ fn rotation_stall_and_snapshot_handle_preserve_saved_prefix() {
     let unrelated = directory.path().join("settings.db");
     std::fs::write(&unrelated, b"user evidence").unwrap();
     let pause = test_support::pause_service(&service, "rotation");
-    assert!(submit(&service, Sink::Normal, "rotated-tail\n"));
+    assert!(submit(
+        &service,
+        Sink::Normal,
+        safe_format!("rotated-tail\n")
+    ));
     let thread = std::thread::spawn(move || worker.run());
     pause.entered();
     let _ = producers_finish_while_stalled(&service);
@@ -208,9 +211,10 @@ fn multithreaded_producer_timestamps_tids_and_each_thread_order_survive_delivery
             let mut accepted = Vec::new();
             for sequence in 0..32 {
                 let stamp = 100.0 + producer as f64 + sequence as f64 / 1000.0;
-                let event = json!({"t":stamp,"tid":producer+500,"kind":"ordered","producer":producer,"seq":sequence});
+                let mut event = perf_fields!("tid": producer+500, "kind": "ordered", "producer": producer, "seq": sequence);
+                event.insert_time(stamp);
                 let publication = service.publication(Sink::Perf).unwrap();
-                if publication.submit(format!("{event}\n"), stamp, producer+500, std::panic::Location::caller()) { accepted.push(sequence); }
+                if publication.submit(event.json_line(), stamp, producer+500, std::panic::Location::caller()) { accepted.push(sequence); }
             }
             accepted
         }));
@@ -271,11 +275,12 @@ fn concurrent_normal_and_perf_startup_burst_has_no_drops() {
         threads.push(std::thread::spawn(move || {
             ready.wait();
             for sequence in 0..200 {
-                assert!(submit(&service, Sink::Normal, &format!("burst-{producer}-{sequence}\n")));
+                assert!(submit(&service, Sink::Normal, safe_format!("burst-{producer}-{sequence}\n")));
                 let stamp = producer as f64 + sequence as f64 / 1000.0;
-                let event = json!({"t":stamp,"tid":producer+500,"kind":"burst","producer":producer,"seq":sequence});
+                let mut event = perf_fields!("tid": producer+500, "kind": "burst", "producer": producer, "seq": sequence);
+                event.insert_time(stamp);
                 assert!(service.publication(Sink::Perf).unwrap().submit(
-                    format!("{event}\n"), stamp, producer+500, std::panic::Location::caller()
+                    event.json_line(), stamp, producer+500, std::panic::Location::caller()
                 ));
             }
         }));
@@ -324,14 +329,14 @@ fn summaries_write_delta_total_and_time_span_without_reentering_full_queue() {
     let service = configured(directory.path(), 1, 4096);
     let mut worker = Worker::new(service.clone());
     worker.initialize();
-    assert!(submit(&service, Sink::Normal, "adopted\n"));
+    assert!(submit(&service, Sink::Normal, safe_format!("adopted\n")));
     service.drops[0][0].note(7.5);
     service.drops[0][0].note(3.5);
     worker.drop_summaries();
     worker.flush(true);
     assert_eq!(service.records.load(Ordering::Acquire), 1);
     let record = service.queue.try_recv().unwrap();
-    assert_eq!(record.line, "adopted\n");
+    assert_eq!(record.line.as_str(), "adopted\n");
     service
         .sender
         .try_send(record)
@@ -382,7 +387,7 @@ fn registered_publication_prevents_premature_barrier_ack_and_busy_request() {
     assert!(receiver.recv_timeout(Duration::from_millis(30)).is_err());
     let enqueue = writer.pause_dequeue();
     assert!(publication.submit(
-        "registered tail\n".into(),
+        safe_format!("registered tail\n"),
         writer.service.clock(),
         808,
         std::panic::Location::caller()
@@ -406,7 +411,11 @@ fn normal_tail_flushes_inside_batch_even_when_periodic_clock_cannot_fire() {
     let mut worker = Worker::new(service.clone());
     worker.initialize();
     worker.last_flush = Instant::now() + Duration::from_secs(60);
-    assert!(submit(&service, Sink::Normal, "last line before crash\n"));
+    assert!(submit(
+        &service,
+        Sink::Normal,
+        safe_format!("last line before crash\n")
+    ));
     let pause = test_support::pause_service(&service, "flush");
     let (finished, receiver) = mpsc::channel();
     let batch = std::thread::spawn(move || {
@@ -434,7 +443,7 @@ fn perf_short_tail_is_buffered_until_periodic_worker_flush() {
     assert!(submit(
         &service,
         Sink::Perf,
-        "{\"kind\":\"periodic-tail\"}\n"
+        safe_format!("{{\"kind\":\"periodic-tail\"}}\n")
     ));
     assert!(worker.batch());
     assert!(worker.perf_dirty);
@@ -475,11 +484,15 @@ fn one_failed_sink_stays_unavailable_while_other_sink_continues() {
     std::fs::remove_dir(&bad_path).unwrap();
     worker.initialize();
     assert_eq!(worker.normal.status(), "failed");
-    assert!(submit(&service, Sink::Normal, "unavailable sink\n"));
+    assert!(submit(
+        &service,
+        Sink::Normal,
+        safe_format!("unavailable sink\n")
+    ));
     assert!(submit(
         &service,
         Sink::Perf,
-        "{\"kind\":\"healthy-sink\"}\n"
+        safe_format!("{{\"kind\":\"healthy-sink\"}}\n")
     ));
     assert!(worker.batch());
     worker.flush(true);
@@ -549,15 +562,15 @@ fn shutdown_deadline_leaves_io_on_worker_then_flushes_tail_and_drop_summary() {
     let writer = test_support::writer(directory.path(), 2, 65536);
     let enqueue = writer.pause_dequeue();
     let pause = writer.pause_write();
-    assert!(writer.submit_normal("shutdown accepted tail"));
+    assert!(writer.submit_normal(crate::safe_format!("shutdown accepted tail")));
     drop(enqueue);
     pause.entered();
-    assert!(writer.submit_normal("queued tail"));
-    assert!(!writer.submit_normal("drop at capacity"));
+    assert!(writer.submit_normal(crate::safe_format!("queued tail")));
+    assert!(!writer.submit_normal(crate::safe_format!("drop at capacity")));
     let deadline = Instant::now();
     assert!(!writer.service.shutdown(deadline));
     assert!(!writer.service.shutdown(deadline));
-    assert!(!writer.submit_normal("after closing"));
+    assert!(!writer.submit_normal(crate::safe_format!("after closing")));
     assert!(
         writer
             .service
@@ -587,7 +600,11 @@ fn snapshot_permits_perf_off_but_contains_current_export_marker() {
     let open = test_support::pause_service(&service, "open");
     service.start();
     open.entered();
-    assert!(submit(&service, Sink::Normal, "normal only tail\n"));
+    assert!(submit(
+        &service,
+        Sink::Normal,
+        safe_format!("normal only tail\n")
+    ));
     let marker = test_support::pause_service(&service, "snapshot-marker");
     let producer = service.clone();
     let request = std::thread::spawn(move || producer.snapshot());
@@ -629,10 +646,14 @@ fn late_perf_enable_retains_inflight_barrier_absolute_coverage_boundary() {
     // The barrier's absolute observation boundary is already fixed. Enabling
     // perf now must convert that earlier boundary to zero in the new clock,
     // rather than mistake the old service elapsed time for perf coverage.
-    service.perf.set(PerfConfig { path: directory.path().join("late-perf.jsonl"), rotate: false, start: Instant::now(), session: json!({"t":0,"cat":"session","kind":"start","pid":std::process::id(),"session_id":service.session_id,"log_delivery_schema":1}) }).ok();
+    service.perf.set(PerfConfig { path: directory.path().join("late-perf.jsonl"), rotate: false, start: Instant::now(), session: {
+        let mut fields = perf_fields!("cat": "session", "kind": "start", "pid": std::process::id(), "session_id": safe_format!("{}-{}", std::process::id(), service.created), "log_delivery_schema": 1);
+        fields.insert_time(0.0);
+        fields
+    } }).ok();
     drop(pause);
     assert!(publication.submit(
-        "before perf clock\n".into(),
+        safe_format!("before perf clock\n"),
         service.clock(),
         71,
         std::panic::Location::caller()
@@ -664,7 +685,7 @@ fn own_export_marker_drop_refuses_snapshot_without_barrier() {
     let writer = test_support::writer(directory.path(), 1, 65536);
     let enqueue = writer.pause_dequeue();
     let pause = writer.pause_write();
-    assert!(writer.submit_normal("occupy in-flight record budget"));
+    assert!(writer.submit_normal(crate::safe_format!("occupy in-flight record budget")));
     drop(enqueue);
     pause.entered();
     assert!(writer.snapshot().is_err());
@@ -682,7 +703,7 @@ fn shutdown_final_checkpoint_follows_tail_and_drop_summary() {
     let directory = tempfile::tempdir().unwrap();
     let writer = test_support::writer(directory.path(), 32, 65536);
     let enqueue = writer.pause_dequeue();
-    assert!(writer.submit_perf(json!({"cat":"frame","kind":"last_tail"})));
+    assert!(writer.submit_perf(perf_fields!("cat":"frame","kind":"last_tail")));
     writer.force_drop();
     drop(enqueue);
     assert!(writer.shutdown());
@@ -703,7 +724,7 @@ fn shutdown_final_checkpoint_follows_tail_and_drop_summary() {
     }
     assert!(rows.iter().any(|row| row["kind"] == "last_tail"));
     assert!(rows.iter().any(|row| row["kind"] == "records_dropped"));
-    assert!(!writer.submit_normal("after stopped"));
+    assert!(!writer.submit_normal(crate::safe_format!("after stopped")));
     assert!(writer.shutdown());
 }
 
@@ -714,9 +735,13 @@ fn full_journal_cannot_drop_protected_session_start() {
     assert!(submit(
         &service,
         Sink::Normal,
-        "full before file initialization\n"
+        safe_format!("full before file initialization\n")
     ));
-    assert!(!submit(&service, Sink::Perf, "{\"kind\":\"overflow\"}\n"));
+    assert!(!submit(
+        &service,
+        Sink::Perf,
+        safe_format!("{{\"kind\":\"overflow\"}}\n")
+    ));
     service.start();
     assert!(service.shutdown(Instant::now() + BARRIER_WAIT));
     let rows = rows(&directory.path().join("perf_events.jsonl"));
@@ -766,11 +791,11 @@ fn resumed_batch_reports_drops_before_the_remaining_tail_is_drained() {
     let writer = test_support::writer(directory.path(), 2, 65536);
     let enqueue = writer.pause_dequeue();
     let stalled = writer.pause_write();
-    assert!(writer.submit_normal("blocked batch"));
+    assert!(writer.submit_normal(crate::safe_format!("blocked batch")));
     drop(enqueue);
     stalled.entered();
-    assert!(writer.submit_normal("remaining queued tail"));
-    assert!(!writer.submit_normal("drop at capacity"));
+    assert!(writer.submit_normal(crate::safe_format!("remaining queued tail")));
+    assert!(!writer.submit_normal(crate::safe_format!("drop at capacity")));
     let resumed = writer.pause("resumed-batch");
     drop(stalled);
     resumed.entered();
@@ -789,7 +814,9 @@ fn publication_crossing_cutoff_is_saved_without_a_contention_drop() {
     let writer = test_support::writer(directory.path(), 16, 4096);
     let registered = writer.pause("publication-registered");
     let producer = writer.clone();
-    let producer = std::thread::spawn(move || producer.submit_normal("crossing the cutoff"));
+    let producer = std::thread::spawn(move || {
+        producer.submit_normal(crate::safe_format!("crossing the cutoff"))
+    });
     registered.entered();
     let control = writer.pause("control");
     let service = writer.service.clone();
@@ -846,7 +873,8 @@ fn ordinary_producer_is_admitted_while_worker_is_dequeuing() {
     let producer = writer.clone();
     let (tx, rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        tx.send(producer.submit_normal("contended")).unwrap();
+        tx.send(producer.submit_normal(crate::safe_format!("contended")))
+            .unwrap();
     });
     let result = rx.recv_timeout(BARRIER_WAIT);
     drop(pause);
@@ -1012,7 +1040,7 @@ fn single_producer_fifo_has_zero_drops_with_latched_worker() {
         assert!(submit(
             &service,
             Sink::Perf,
-            &format!("{{\"kind\":\"fifo\",\"seq\":{sequence}}}\n")
+            safe_format!("{{\"kind\":\"fifo\",\"seq\":{sequence}}}\n")
         ));
     }
     drop(open);
@@ -1035,7 +1063,9 @@ fn shutdown_seals_new_registration_but_saves_already_registered_producer() {
     let writer = test_support::writer(directory.path(), 16, 4096);
     let registered = writer.pause("publication-registered");
     let producer = writer.clone();
-    let producer = std::thread::spawn(move || producer.submit_normal("registered before shutdown"));
+    let producer = std::thread::spawn(move || {
+        producer.submit_normal(crate::safe_format!("registered before shutdown"))
+    });
     registered.entered();
     assert!(!writer.service.shutdown(Instant::now()));
     assert!(writer.service.publication(Sink::Normal).is_none());

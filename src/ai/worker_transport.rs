@@ -188,23 +188,18 @@ fn drain_stderr(reader: impl Read, role: &str) {
                 if shapes.len() < MAX_STDERR_SHAPES {
                     shapes.insert(shape);
                 }
-                crate::logger::log(format!("{role}_worker: {line}"));
+                crate::log!("{role}_worker: {line}");
             }
         }
     }
     if omitted != 0 {
-        crate::logger::log(format!(
-            "{role}_worker: omitted {omitted} repeated log lines"
-        ));
-        crate::logger::log(format!(
+        crate::log!("{role}_worker: omitted {omitted} repeated log lines");
+        crate::log!(
             "{role}_worker: last {} lines received (repeated below with their times):",
             tail.len()
-        ));
+        );
         for (received_at, line) in tail {
-            crate::logger::log(format!(
-                "{role}_worker: [+{:.3}s] {line}",
-                received_at.as_secs_f64()
-            ));
+            crate::log!("{role}_worker: [+{:.3}s] {line}", received_at.as_secs_f64());
         }
     }
 }
@@ -212,6 +207,10 @@ fn drain_stderr(reader: impl Read, role: &str) {
 #[cfg(test)]
 mod stderr_tests {
     use super::*;
+
+    fn expected_line(role: &str, text: &str) -> String {
+        crate::safe_format!("{role}_worker: {}", text.to_owned()).into_string()
+    }
 
     fn assert_stderr_tail(lines: &[String], role: &str, expected: &[impl AsRef<str>]) {
         assert_eq!(lines.len(), expected.len() + 1);
@@ -227,7 +226,10 @@ mod stderr_tests {
         for (actual, expected) in lines[1..].iter().zip(expected) {
             let text = actual.strip_prefix(prefix.as_str()).unwrap();
             let time = timestamp.find(text).expect("elapsed time prefix");
-            assert_eq!(&text[time.end()..], expected.as_ref());
+            assert_eq!(
+                &text[time.end()..],
+                crate::safe_format!("{}", expected.as_ref().to_owned()).as_str()
+            );
         }
     }
 
@@ -251,9 +253,9 @@ mod stderr_tests {
             assert_eq!(
                 &lines[..4],
                 &[
-                    format!("{role}_worker:  \t tensor 12 offset 0xAa size 3.25\t "),
-                    format!("{role}_worker: error: load failed at 5"),
-                    format!("{role}_worker: summary: done"),
+                    expected_line(role, " \t tensor 12 offset 0xAa size 3.25\t "),
+                    expected_line(role, "error: load failed at 5"),
+                    expected_line(role, "summary: done"),
                     format!("{role}_worker: omitted 5 repeated log lines"),
                 ]
             );
@@ -292,12 +294,12 @@ mod stderr_tests {
             let line = format!("shape {name}");
             input.push_str(&line);
             input.push('\n');
-            expected.push(format!("vlm_worker: {line}"));
+            expected.push(expected_line("vlm", &line));
         }
         input.push_str("late error 10\nlate error 20\nshape a\n");
         expected.extend([
-            "vlm_worker: late error 10".to_owned(),
-            "vlm_worker: late error 20".to_owned(),
+            expected_line("vlm", "late error 10"),
+            expected_line("vlm", "late error 20"),
             "vlm_worker: omitted 1 repeated log lines".to_owned(),
         ]);
         let (_, lines) = crate::logger::capture_for_test(|| {
@@ -324,8 +326,8 @@ mod stderr_tests {
         assert_eq!(
             &lines[..3],
             &[
-                format!("vlm_worker: {}", received[0]),
-                "vlm_worker: summary: done".to_owned(),
+                expected_line("vlm", &received[0]),
+                expected_line("vlm", "summary: done"),
                 "vlm_worker: omitted 69 repeated log lines".to_owned(),
             ]
         );
@@ -347,8 +349,8 @@ mod stderr_tests {
         assert_eq!(
             &lines[..2],
             &[
-                "vlm_worker: address 0xA",
-                "vlm_worker: omitted 1 repeated log lines",
+                expected_line("vlm", "address 0xA"),
+                "vlm_worker: omitted 1 repeated log lines".to_owned(),
             ]
         );
         assert_stderr_tail(&lines[2..], "vlm", &["address 0xA", "address 0xB"]);
@@ -367,8 +369,8 @@ mod stderr_tests {
             assert_eq!(
                 &batch[..2],
                 &[
-                    "vlm_worker: load 1",
-                    "vlm_worker: omitted 1 repeated log lines",
+                    expected_line("vlm", "load 1"),
+                    "vlm_worker: omitted 1 repeated log lines".to_owned(),
                 ]
             );
             assert_stderr_tail(&batch[2..], "vlm", &["load 1", "load 2"]);
@@ -384,10 +386,7 @@ mod stderr_tests {
         });
         assert_eq!(
             lines,
-            [
-                format!("vlm_worker: {first}"),
-                "vlm_worker: tail".to_owned()
-            ]
+            [expected_line("vlm", &first), expected_line("vlm", "tail")]
         );
     }
 
@@ -401,6 +400,6 @@ mod stderr_tests {
         })
         .join()
         .unwrap();
-        assert_eq!(lines, ["chat_worker: STDERR_OBSERVER_MARKER"]);
+        assert_eq!(lines, [expected_line("chat", "STDERR_OBSERVER_MARKER")]);
     }
 }

@@ -247,9 +247,9 @@ impl App {
                 // Diagnostic only: once per process, never part of ownership decisions.
                 static REPORTED: std::sync::Once = std::sync::Once::new();
                 REPORTED.call_once(|| {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "shown_output_claim_invariant retained={old:?} rejected={output:?}"
-                    ));
+                    );
                 });
                 debug_assert!(
                     self.fs_viewport_output.is_none(),
@@ -292,9 +292,9 @@ impl App {
         if !owned_by_active {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| {
-                crate::logger::log(format!(
+                crate::log!(
                     "shown_output_owner_invariant output={output:?} active={active_owner:?}"
-                ));
+                );
             });
             debug_assert!(
                 owned_by_active,

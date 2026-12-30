@@ -787,11 +787,11 @@ fn run_batch_export_with_decoder(
                     path: path.clone(),
                 }));
                 if !kinds.is_empty() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "batch export thumbnail metadata: {}: {:?}",
                         path.display(),
                         kinds
-                    ));
+                    );
                     let _ = tx.send(ExportEvent::ThumbnailNotice { label, path, kinds });
                 }
                 if replaced { "replaced" } else { "written" }
@@ -801,7 +801,7 @@ fn run_batch_export_with_decoder(
                     let _ = tx.send(ExportEvent::Cancelled);
                     return;
                 }
-                crate::logger::log(format!("batch export {label}: {message}"));
+                crate::log!("batch export {label}: {message}");
                 let _ = tx.send(ExportEvent::Failed(ExportFailure { label, message }));
                 "failed"
             }

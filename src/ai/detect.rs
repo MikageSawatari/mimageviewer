@@ -394,18 +394,12 @@ impl DetectPerf {
 impl Drop for DetectPerf {
     fn drop(&mut self) {
         if let Some(start) = self.start {
-            crate::perf::event(
-                "ai",
-                self.name,
-                None,
-                0,
-                &[
-                    ("trace_label", self.trace_label.into()),
-                    ("w", self.size[0].into()),
-                    ("h", self.size[1].into()),
-                    ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ],
-            );
+            crate::perf_event!("ai", self.name, {
+                "trace_label": self.trace_label,
+                "w": self.size[0],
+                "h": self.size[1],
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+            });
         }
     }
 }

@@ -787,12 +787,26 @@ fn tray_start_1417_window_state_diagnostic_logs_transitions_and_saved_values() {
         .filter(|line| line.starts_with("[window] save state:"))
         .collect();
     assert_eq!(saves.len(), 1);
+    assert!(saves[0].contains("maximized=false tracked=false geometry="));
     assert!(
-        saves[0]
-            .contains("scope=ProcessKeepsRunning maximized=false tracked=false geometry=Complete")
+        saves[0].contains(
+            crate::safe_format!(
+                "size={:?} pos={:?}",
+                Some([1000.0f32, 700.0]),
+                Some([20.0f32, 40.0])
+            )
+            .as_str()
+        )
     );
-    assert!(saves[0].contains("size=Some([1000.0, 700.0]) pos=Some([20.0, 40.0])"));
-    assert!(saves[0].contains("native_visible=None native_zoomed=None native_normal=None"));
+    assert!(
+        saves[0].contains(
+            crate::safe_format!(
+                "native_visible=None native_zoomed=None native_normal={:?}",
+                None::<[i32; 4]>
+            )
+            .as_str()
+        )
+    );
     assert!(!app.settings.window_maximized);
     assert_eq!(app.settings.window_size, Some([1000.0, 700.0]));
     assert_eq!(app.settings.window_pos, Some([20.0, 40.0]));

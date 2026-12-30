@@ -1255,20 +1255,10 @@ impl TrtWorkerLifecycleOwner {
         drop(inner);
         if let Some(started) = wait_started {
             let wait_ms = started.elapsed().as_secs_f64() * 1000.0;
-            crate::logger::log(format!(
-                "[AI] TRT route wait: {wait_ms:.1} ms -> {outcome} ({reason})"
-            ));
-            crate::perf::event(
-                "ai",
-                "trt_route_wait",
-                None,
-                0,
-                &[
-                    ("wait_ms", wait_ms.into()),
-                    ("result", outcome.into()),
-                    ("reason", reason.into()),
-                ],
-            );
+            crate::log!("[AI] TRT route wait: {wait_ms:.1} ms -> {outcome} ({reason})");
+            crate::perf_event!("ai", "trt_route_wait", {
+                "wait_ms": wait_ms, "result": outcome, "reason": reason,
+            });
         }
         result
     }
@@ -3429,7 +3419,8 @@ mod tests {
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .filter(|event: &serde_json::Value| {
-                    event["cat"] == "ai" && event["kind"] == "trt_route_wait"
+                    event["cat"] == mimageviewer_safe_log::legacy_word("ai").as_str()
+                        && event["kind"] == "trt_route_wait"
                 })
                 .collect();
         assert_eq!(events.len(), 3);
@@ -3439,9 +3430,15 @@ mod tests {
             ("cancelled", "cancelled"),
         ]) {
             assert_eq!(event["result"], outcome);
-            assert_eq!(event["reason"], reason);
+            assert_eq!(
+                event["reason"],
+                crate::safe_format!("{}", reason.to_owned()).as_str()
+            );
             assert!(event["wait_ms"].as_f64().unwrap() >= 0.0);
-            assert!(normal.contains(&format!("-> {outcome} ({reason})")));
+            assert!(
+                normal
+                    .contains(crate::safe_format!("-> {outcome} ({})", reason.to_owned()).as_str())
+            );
         }
     }
 

@@ -325,9 +325,9 @@ mod tests {
         std::fs::create_dir_all(&logs).unwrap();
         let writer = crate::log_writer::test_support::writer(&logs, 32, 65536);
         let enqueue = writer.pause_dequeue();
-        assert!(writer.submit_normal("normal_before_export"));
+        assert!(writer.submit_normal(crate::safe_format!("normal_before_export")));
         assert!(
-            writer.submit_perf(serde_json::json!({"cat":"grid", "kind":"buffered_before_export"}))
+            writer.submit_perf(crate::perf_fields!("cat":"grid", "kind":"buffered_before_export"))
         );
         drop(enqueue);
         let snapshot = writer.snapshot().unwrap();
@@ -336,8 +336,8 @@ mod tests {
         let request_id = snapshot.checkpoint.request_id.clone();
         // Later appends are outside the sealed archive prefix.
         let enqueue = writer.pause_dequeue();
-        assert!(writer.submit_normal("normal_after_export"));
-        assert!(writer.submit_perf(serde_json::json!({"cat":"grid", "kind":"after_export"})));
+        assert!(writer.submit_normal(crate::safe_format!("normal_after_export")));
+        assert!(writer.submit_perf(crate::perf_fields!("cat":"grid", "kind":"after_export")));
         drop(enqueue);
         let after = writer.snapshot().unwrap();
         assert!(after.normal.len > normal_len);

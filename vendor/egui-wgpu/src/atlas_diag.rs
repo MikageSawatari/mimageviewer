@@ -36,6 +36,7 @@
 //! the ledger but not in that dump. egui never frees the font atlas, so this is a documented
 //! limit rather than a gap worth restructuring three call sites for.
 
+use mimageviewer_safe_log::{SafeText, safe_format};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -67,14 +68,14 @@ pub enum Site {
 }
 
 impl Site {
-    fn as_str(self) -> &'static str {
+    fn as_str(self) -> SafeText {
         match self {
-            Self::ProducedMain => "produced/main",
-            Self::ProducedImmediate => "produced/immediate",
-            Self::ProducedPresenter => "produced/presenter",
-            Self::AppliedPaint => "applied/paint",
-            Self::AppliedNoPaint => "applied/no-paint",
-            Self::AppliedPresenter => "applied/presenter",
+            Self::ProducedMain => safe_format!("produced/main"),
+            Self::ProducedImmediate => safe_format!("produced/immediate"),
+            Self::ProducedPresenter => safe_format!("produced/presenter"),
+            Self::AppliedPaint => safe_format!("applied/paint"),
+            Self::AppliedNoPaint => safe_format!("applied/no-paint"),
+            Self::AppliedPresenter => safe_format!("applied/presenter"),
         }
     }
 
@@ -99,9 +100,9 @@ pub enum DropReason {
 }
 
 impl DropReason {
-    fn as_str(self) -> &'static str {
+    fn as_str(self) -> SafeText {
         match self {
-            Self::RenderStateAbsent => "render state absent",
+            Self::RenderStateAbsent => safe_format!("render state absent"),
         }
     }
 }
@@ -162,29 +163,29 @@ enum Event {
 }
 
 impl Event {
-    fn format(&self) -> String {
-        fn region(pos: Option<[usize; 2]>, size: [usize; 2]) -> String {
+    fn format(&self) -> SafeText {
+        fn region(pos: Option<[usize; 2]>, size: [usize; 2]) -> SafeText {
             match pos {
-                Some(pos) => format!(
+                Some(pos) => safe_format!(
                     "partial x {}..{} y {}..{}",
                     pos[0],
                     pos[0] + size[0],
                     pos[1],
                     pos[1] + size[1]
                 ),
-                None => format!("FULL [{}, {}]", size[0], size[1]),
+                None => safe_format!("FULL [{}, {}]", size[0], size[1]),
             }
         }
-        fn dim(size: Option<[u32; 2]>) -> String {
+        fn dim(size: Option<[u32; 2]>) -> SafeText {
             match size {
-                Some([w, h]) => format!("[{w}, {h}]"),
-                None => "absent".to_owned(),
+                Some([w, h]) => safe_format!("[{w}, {h}]"),
+                None => safe_format!("absent"),
             }
         }
-        fn cpu(size: Option<[usize; 2]>) -> String {
+        fn cpu(size: Option<[usize; 2]>) -> SafeText {
             match size {
-                Some([w, h]) => format!("[{w}, {h}]"),
-                None => "absent".to_owned(),
+                Some([w, h]) => safe_format!("[{w}, {h}]"),
+                None => safe_format!("absent"),
             }
         }
         match self {
@@ -193,10 +194,13 @@ impl Event {
                 viewport,
                 atlas_entries,
                 egui_installed,
-            } => format!(
+            } => safe_format!(
                 "{} viewport={} atlas_entries={atlas_entries} egui_installed={}",
                 site.as_str(),
-                viewport.map_or_else(|| "-".to_owned(), |v| format!("{v:#x}")),
+                viewport.map_or_else(
+                    || safe_format!("-"),
+                    |v| safe_format!("{}", format!("{v:#x}"))
+                ),
                 cpu(*egui_installed),
             ),
             Self::AppliedBatch {
@@ -204,7 +208,7 @@ impl Event {
                 site,
                 renderer,
                 atlas_entries,
-            } => format!(
+            } => safe_format!(
                 "{} batch={batch} renderer=#{renderer} atlas_entries={atlas_entries}",
                 site.as_str()
             ),
@@ -212,12 +216,12 @@ impl Event {
                 site,
                 reason,
                 atlas_entries,
-            } => format!(
+            } => safe_format!(
                 "*** DROPPED {} atlas_entries={atlas_entries} reason={}",
                 site.as_str(),
                 reason.as_str()
             ),
-            Self::Produced { pos, size } => format!("  produced {}", region(*pos, *size)),
+            Self::Produced { pos, size } => safe_format!("  produced {}", region(*pos, *size)),
             Self::Applied {
                 batch,
                 renderer,
@@ -225,16 +229,17 @@ impl Event {
                 size,
                 before,
                 after,
-            } => format!(
+            } => safe_format!(
                 "  applied  batch={} renderer=#{renderer} {} before={} after={}",
-                batch.map_or_else(|| "none".to_owned(), |b| b.to_string()),
+                batch.map_or_else(|| safe_format!("none"), |b| safe_format!("{b}")),
                 region(*pos, *size),
                 dim(*before),
                 dim(*after)
             ),
-            Self::Freed { renderer, size } => format!(
+            Self::Freed { renderer, size } => safe_format!(
                 "  FREED atlas on renderer=#{renderer} (was [{}, {}])",
-                size[0], size[1]
+                size[0],
+                size[1]
             ),
             Self::Overflow {
                 batch,
@@ -242,14 +247,14 @@ impl Event {
                 pos,
                 size,
                 texture,
-            } => format!(
+            } => safe_format!(
                 "  *** OVERFLOW batch={} renderer=#{renderer} {} does not fit [{}, {}] - write skipped",
-                batch.map_or_else(|| "-".to_owned(), |b| b.to_string()),
+                batch.map_or_else(|| safe_format!("-"), |b| safe_format!("{b}")),
                 region(Some(*pos), *size),
                 texture[0],
                 texture[1]
             ),
-            Self::InstalledSizeChanged { site, from, to } => format!(
+            Self::InstalledSizeChanged { site, from, to } => safe_format!(
                 "{} egui_installed changed {} -> {} with no atlas delta in this batch",
                 site.as_str(),
                 cpu(*from),
@@ -289,7 +294,7 @@ static LEDGER: Mutex<Ledger> = Mutex::new(Ledger {
 
 /// Where dumps go. The host application installs this; without it the ledger still records but
 /// has nowhere to report, so nothing is lost by leaving it unset in tests.
-static SINK: Mutex<Option<fn(String)>> = Mutex::new(None);
+static SINK: Mutex<Option<fn(SafeText)>> = Mutex::new(None);
 static CAPTURE_PROBE: AtomicBool = AtomicBool::new(false);
 
 pub fn set_capture_probe(active: bool) {
@@ -346,7 +351,7 @@ pub fn log_line(line: String) {
 }
 
 /// Install the log sink. mIV points this at its file logger.
-pub fn set_sink(sink: fn(String)) {
+pub fn set_sink(sink: fn(SafeText)) {
     if let Ok(mut guard) = SINK.lock() {
         *guard = Some(sink);
     }
@@ -542,11 +547,20 @@ pub fn report_overflow(
         // The ledger only holds font-atlas history, so a dump would tell us nothing about this
         // texture - and arming the flag here would let an unrelated texture spend a dump slot and
         // mislabel the result as a font-atlas report. Say it happened and stop.
-        emit(format!(
-            "[atlas-diag] overflow on an untracked texture {id:?} on renderer #{renderer}: \
+        emit(safe_format!(
+            "[atlas-diag] overflow on an untracked texture {} on renderer #{renderer}: \
              partial at [{}, {}] sized [{}, {}] does not fit [{}, {}] - write skipped. This \
              ledger does not track that texture, so no history follows.",
-            pos[0], pos[1], size[0], size[1], texture[0], texture[1],
+            match id {
+                epaint::TextureId::Managed(n) => safe_format!("Managed({n})"),
+                epaint::TextureId::User(n) => safe_format!("User({n})"),
+            },
+            pos[0],
+            pos[1],
+            size[0],
+            size[1],
+            texture[0],
+            texture[1],
         ));
         return;
     }
@@ -597,7 +611,14 @@ pub fn flush(context: &str) {
         *spent += 1;
         let remaining = MAX_DUMPS - *spent;
 
-        let mut out = format!(
+        let context = match context {
+            "applying a texture delta batch" => safe_format!("applying a texture delta batch"),
+            "applying the presenter's texture delta batch" => {
+                safe_format!("applying the presenter's texture delta batch")
+            }
+            context => safe_format!("{context}"),
+        };
+        let mut out = safe_format!(
             "[atlas-diag] font atlas delta ledger ({} events, oldest first) after {context}; \
              overflow was in batch={batch} on renderer=#{renderer}; {remaining} further dumps \
              will be reported for this renderer. Events from the main and presenter threads \
@@ -605,20 +626,20 @@ pub fn flush(context: &str) {
             ledger.events.len()
         );
         for (seq, event) in &ledger.events {
-            out.push_str(&format!("[atlas-diag] #{seq:<6} {}\n", event.format()));
+            out.push(&safe_format!("[atlas-diag] #{seq:<6} {}\n", event.format()));
         }
-        out.push_str(
+        out.push(&safe_format!(
             "[atlas-diag] how to read: a produced FULL with no matching applied FULL means the \
              backend dropped it - a DROPPED line names the path if it took one of the known ones. \
              If instead egui_installed grows with no FULL ever produced, egui never emitted the \
              growth and the problem is upstream of the renderer.",
-        );
+        ));
         out
     };
     emit(dump);
 }
 
-fn emit(line: String) {
+fn emit(line: SafeText) {
     let sink = SINK.lock().ok().and_then(|guard| *guard);
     if let Some(sink) = sink {
         sink(line);

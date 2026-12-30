@@ -835,17 +835,11 @@ impl ExternalSessionPreparePerf {
 impl Drop for ExternalSessionPreparePerf {
     fn drop(&mut self) {
         if let Some(start) = self.start {
-            crate::perf::event(
-                "ai",
-                "external_session_prepare",
-                None,
-                0,
-                &[
-                    ("trace_label", self.trace_label.into()),
-                    ("cache", self.cache.into()),
-                    ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ],
-            );
+            crate::perf_event!("ai", "external_session_prepare", {
+                "trace_label": self.trace_label,
+                "cache": self.cache,
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+            });
         }
     }
 }
@@ -2137,7 +2131,9 @@ mod tests {
                 .unwrap()
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
-                .filter(|event: &serde_json::Value| event["cat"] == "ai")
+                .filter(|event: &serde_json::Value| {
+                    event["cat"] == mimageviewer_safe_log::legacy_word("ai").as_str()
+                })
                 .collect();
         assert_eq!(events.len(), 3);
         assert!(
