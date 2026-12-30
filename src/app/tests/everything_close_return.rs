@@ -129,6 +129,149 @@ fn open(app: &mut App, ctx: &egui::Context, row: &GridItem, auto: bool) {
 }
 
 #[test]
+fn section1411_physical_books_opened_from_everything_keep_resume() {
+    for (book, compiled) in [
+        (Book::Folder, false),
+        (Book::Folder, true),
+        (Book::Zip, false),
+        (Book::Pdf, false),
+        (Book::Converted, false),
+    ] {
+        let mut app = setup_app_for_test();
+        app.active_quick_folder_slot = None;
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.detached_viewer_enabled = false;
+        app.settings.detached_viewer_open_images_in_window = false;
+        let ctx = egui::Context::default();
+        let root = app.tmp.path().to_path_buf();
+        let (row, backing) = fixture(&mut app, &root, book);
+        if compiled {
+            app.settings.book_root = Some(root.clone());
+        }
+        app.current_folder = Some(root);
+        adopt(&mut app, &ctx, "section1411", dataset(vec![row.clone()]));
+        assert!(app.current_rows_are_global_search_results());
+        open(&mut app, &ctx, &row, false);
+        assert_eq!(app.current_folder.as_ref(), Some(&backing));
+        assert_eq!(app.extracted_result_surface(), None);
+        if compiled {
+            assert!(app.current_context_is_compiled_book());
+        }
+        let index = app
+            .items
+            .iter()
+            .position(|item| {
+                matches!(
+                    item,
+                    GridItem::Image(_) | GridItem::ZipImage { .. } | GridItem::PdfPage { .. }
+                )
+            })
+            .unwrap();
+        let key = app.current_book_resume_key().unwrap();
+        let identity = crate::book_resume_db::PageIdentity::for_item(
+            &app.items[index],
+            app.archive_source_override.as_deref(),
+        );
+        if !matches!(book, Book::Folder) {
+            app.content_identity_recorder =
+                crate::content_identity::ContentIdentityRecorder::spawn_at_for_test(
+                    app.tmp.path().join("section1411-open-content.db"),
+                );
+        }
+        app.record_book_resume(index);
+        app.book_resume_writer
+            .as_ref()
+            .unwrap()
+            .read_all()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        app.poll_book_resume_meters(&ctx);
+        assert_eq!(
+            app.book_resume_db.as_ref().unwrap().get_position_key(&key),
+            Some(crate::book_resume_db::ReadingPosition {
+                page: index,
+                identity
+            })
+        );
+        assert_eq!(
+            app.book_resume_meters.get(&backing),
+            crate::book_resume_db::ReadingMeterValue::new(1, 1)
+        );
+        if !matches!(book, Book::Folder) {
+            let entry = app
+                .content_identity_recorder
+                .as_ref()
+                .unwrap()
+                .recv_update_for_test(Duration::from_secs(10))
+                .unwrap();
+            assert_eq!(
+                entry.file_key,
+                crate::path_key::normalize_keep_drive(row.drag_source_path().unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+fn section1411_physical_zip_opened_from_metadata_keeps_resume() {
+    let mut app = setup_app_for_test();
+    app.active_quick_folder_slot = None;
+    app.settings.auto_fullscreen_zip_pdf = false;
+    app.settings.detached_viewer_enabled = false;
+    app.settings.detached_viewer_open_images_in_window = false;
+    let ctx = egui::Context::default();
+    let root = app.tmp.path().to_path_buf();
+    let (row, backing) = fixture(&mut app, &root, Book::Zip);
+    app.current_folder = Some(root);
+    app.global_search.aggregate = false;
+    crate::global_search_ui::tests::g1_publish_search_hits(&mut app, &ctx, &[backing.clone()]);
+    let index = app.items.iter().position(|item| item == &row).unwrap();
+    assert!(app.current_rows_are_global_search_results());
+    let nav = app.grid_physical_navigation(index, backing.clone(), false);
+    assert!(app.apply_fullscreen_close_nav_immediate(nav));
+    app.finish_physical_navigation_for_test();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.zip_enumerate_pending.is_some() {
+        app.poll_zip_enumerate();
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(app.current_folder.as_ref(), Some(&backing));
+    assert_eq!(app.extracted_result_surface(), None);
+    let index = app
+        .items
+        .iter()
+        .position(|item| matches!(item, GridItem::ZipImage { .. }))
+        .unwrap();
+    let key = app.current_book_resume_key().unwrap();
+    app.record_book_resume(index);
+    app.book_resume_writer
+        .as_ref()
+        .unwrap()
+        .read_all()
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    app.poll_book_resume_meters(&ctx);
+    assert_eq!(
+        app.book_resume_db
+            .as_ref()
+            .unwrap()
+            .get_position_key(&key)
+            .unwrap()
+            .page,
+        index
+    );
+    assert_eq!(
+        app.book_resume_meters.get(&backing),
+        crate::book_resume_db::ReadingMeterValue::new(1, 1)
+    );
+}
+
+#[test]
 fn section1672_everything_physical_parent_selects_original_source_and_exits_results() {
     for (book, ordinary_folder) in [
         (Book::Folder, false),
