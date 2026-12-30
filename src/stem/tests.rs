@@ -298,7 +298,8 @@ fn relative_db(actual: &[Stereo], expected: &[Stereo]) -> f64 {
 
 #[test]
 fn stem_1406_opus_lengths_and_alignment() {
-    for n in [1, 959, 960, 961, 48_000] {
+    // 595 and 596 samples end just before and just after a packet boundary, padding included.
+    for n in [1, 595, 596, 959, 960, 961, 48_000] {
         let samples = signal(n, RATE as u32);
         let (length, part) = encode(&samples);
         assert_eq!(length, (n * 160).div_ceil(147));
@@ -313,6 +314,11 @@ fn stem_1406_opus_lengths_and_alignment() {
     let decoded = decode(&part, 0);
     let aligned = &decoded[INITIAL_PADDING..INITIAL_PADDING + length];
     assert!(relative_db(aligned, &reference) < -15.0);
+    // The same formula at 48 kHz: neither the resampler nor the encoder shifts the sound.
+    let ideal = signal(length, OPUS_RATE);
+    let inner = 100..length - 100;
+    assert!(relative_db(&reference[inner.clone()], &ideal[inner.clone()]) < -60.0);
+    assert!(relative_db(&aligned[inner.clone()], &ideal[inner]) < -15.0);
     // Normalize by both energies; compare identical interior windows.
     let best = (-8isize..=8)
         .max_by(|&a, &b| {

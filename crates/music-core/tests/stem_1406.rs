@@ -143,7 +143,11 @@ fn stem_1406_song_reference_streaming() {
 #[test]
 fn stem_1406_identity_short_and_boundary_lengths() {
     let masks = vec![Complex32::new(1.0, 0.0); 2 * PLANE];
-    for len in [1, 2, 35_279, 35_280, 317_520, 352_800, 352_801] {
+    // 282,240 is where the second chunk starts to be needed; the last two reach back to the
+    // oldest sample kept for the reflection at the end.
+    for len in [
+        1, 2, 35_279, 35_280, 282_240, 282_241, 317_520, 352_800, 352_801, 599_761, 917_281,
+    ] {
         let input = song(len);
         let result = separate(&input, 100_003, &masks, false);
         assert_eq!(result[0].len(), len);

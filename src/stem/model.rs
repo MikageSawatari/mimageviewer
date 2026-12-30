@@ -69,7 +69,7 @@ impl StemModel for VocalModel {
             }
         }
         if input.iter().any(|value| !value.is_finite()) {
-            return Err(StemError::Model);
+            return Err(StemError::other("audio out of range"));
         }
         let tensor =
             Tensor::from_array(([1usize, 4, FRAMES, BINS], input)).map_err(|_| StemError::Model)?;
@@ -78,7 +78,8 @@ impl StemModel for VocalModel {
             let _gpu_inference = crate::ai::gpu_pressure::GpuInferenceGuard::new();
             self.session.run(inputs)
         }
-        .map_err(|_| StemError::Model)?;
+        // A lost device or full GPU memory, not a broken model file. The message may hold paths.
+        .map_err(|error| StemError::Other(format!("inference: {:?}", error.code())))?;
         let (shape, data) = outputs
             .get("masks")
             .ok_or(StemError::Model)?

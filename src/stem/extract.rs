@@ -82,6 +82,8 @@ struct Extractor {
     written: usize,
     /// The next samples start a separately timed segment, which is placed by its timestamp.
     place: bool,
+    /// Packets and frames playback skips too; the next timestamp leaves silence in their place.
+    skipped: usize,
 }
 
 impl Extractor {
@@ -123,6 +125,7 @@ impl Extractor {
             origin: None,
             written: 0,
             place: true,
+            skipped: 0,
         })
     }
 
@@ -218,6 +221,7 @@ impl Extractor {
         let stereo;
         let input = if let Some(downmix) = &self.downmix {
             let Some(data) = downmix.run(frame) else {
+                self.skipped += 1;
                 return Ok(());
             };
             let pairs: Vec<_> = data.chunks_exact(2).map(|s| [s[0], s[1]]).collect();
@@ -230,7 +234,11 @@ impl Extractor {
             }
             frame
         };
-        let data = convert(&mut self.resampler, Some(input), self.rate, RATE as u32)?;
+        // A broadcast can change its layout or rate; playback drops such a frame as well.
+        let Ok(data) = convert(&mut self.resampler, Some(input), self.rate, RATE as u32) else {
+            self.skipped += 1;
+            return Ok(());
+        };
         self.timeline.accept_input(timing, count, self.rate);
         self.emit(&data, cancel, sink)
     }
@@ -269,7 +277,6 @@ pub(super) fn extract(
     )?;
     discard_unselected_streams(&mut input, stream_index);
     let mut frame = Audio::empty();
-    let mut skipped = 0;
     loop {
         check_cancel(cancel)?;
         let mut packet = ffmpeg::Packet::empty();
@@ -282,7 +289,7 @@ pub(super) fn extract(
             continue;
         }
         if decoder.send_packet(&packet).is_err() {
-            skipped += 1;
+            extractor.skipped += 1;
             continue;
         }
         while decoder.receive_frame(&mut frame).is_ok() {
@@ -294,9 +301,10 @@ pub(super) fn extract(
         extractor.frame(&mut frame, cancel, &mut sink)?;
     }
     extractor.flush(cancel, &mut sink)?;
-    if skipped > 0 {
+    if extractor.skipped > 0 {
         crate::logger::log(format!(
-            "[stem] skipped {skipped} undecodable audio packets"
+            "[stem] skipped {} audio packets or frames",
+            extractor.skipped
         ));
     }
     check_cancel(cancel)?;

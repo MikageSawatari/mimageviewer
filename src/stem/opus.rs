@@ -165,6 +165,9 @@ impl OpusEncoder {
         if self.part.packet_lengths.len() != packets || self.sent_packets != packets {
             return Err(StemError::other("unexpected Opus packet count"));
         }
+        // Kept in memory for as long as the song plays.
+        self.part.packet_lengths.shrink_to_fit();
+        self.part.data.shrink_to_fit();
         Ok((length, self.part))
     }
 }
