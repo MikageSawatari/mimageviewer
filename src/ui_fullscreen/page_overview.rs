@@ -1121,6 +1121,12 @@ impl App {
         let view = self
             .page_overview_view()
             .expect("reflow retains the session");
+        self.requested.set_idle_visible(
+            geometry
+                .layout
+                .visible_ordinals(view.scroll_anchor)
+                .filter_map(|ordinal| view.projection.entry(ordinal).map(|entry| entry.items_idx)),
+        );
         let pages = page_overview_request_ordinals(&geometry.layout, view.scroll_anchor)
             .filter_map(|ordinal| view.projection.entry(ordinal).map(|entry| entry.items_idx))
             .collect::<Vec<_>>();

@@ -3379,6 +3379,7 @@ test("compiled book seek positions include videos, spreads and split halves", ()
     [[[0], [1]], {total: 5, entries: [1, 3]}, [0, 2], 5],
     [[[0], [1]], {total: 5, entries: [2, 4]}, [1, 3], 5],
     [[[0, 1], [2]], {total: 6, entries: [2, 3, 5]}, [1, 3], 5],
+    [[[0], [1, 2]], {total: 4, entries: [1, 3, 4]}, [0, 2], 3],
     [[[0], [0], [1]], {total: 5, entries: [1, 3]}, [0, 1, 3], 6],
     [[[0], [1]], null, [0, 1], 2],
   ]) {

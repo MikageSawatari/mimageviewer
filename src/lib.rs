@@ -135,6 +135,16 @@ pub(crate) mod auto_tag_upgrade;
 pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
+#[cfg(test)]
+mod file_list_bench_tests;
+pub(crate) mod file_list_db;
+pub(crate) mod file_list_eligibility;
+pub(crate) mod file_list_migration;
+pub(crate) mod file_list_observation;
+pub(crate) mod file_list_places;
+pub(crate) mod file_list_scan;
+pub(crate) mod file_list_supervisor;
+pub(crate) mod idle_prepare;
 pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;
@@ -402,6 +412,7 @@ pub mod gpu_info;
 pub mod gpu_lanczos_spike;
 mod grid_input_diagnostics;
 pub mod grid_item;
+mod idle_release;
 mod ime_focus;
 pub mod indexer_manager;
 pub mod indexer_progress;
@@ -583,6 +594,7 @@ pub mod single_instance;
 pub mod snapshot;
 mod sns_split;
 pub mod spread_db;
+mod startup_registration;
 pub mod stats;
 pub mod susie_loader;
 pub mod sys_memory;
@@ -1324,6 +1336,7 @@ fn maybe_handle_version_or_help() -> bool {
              -V, --version  Print version and exit\n  \
              -h, --help     Print this help and exit\n  \
              --gpu-backend auto|dx12|vulkan  Select the startup graphics API\n  \
+             --start-in-tray  Start hidden in the notification area when available\n  \
              --diag-startup-windows  Record startup HWND diagnostics (Windows)\n  \
              \n\
              PATH  Open the given image file or folder on startup.\n",
@@ -1547,6 +1560,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     #[cfg(windows)]
     let _startup_windows_diagnostics = startup_windows_diag::start();
     let browser_args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let start_in_tray = mimageviewer_browser_view_ipc::start_in_tray_requested(&browser_args);
     let browser_request = match mimageviewer_browser_view_ipc::parse_cli(&browser_args) {
         Ok(request) => request,
         Err(error) => {
@@ -1699,12 +1713,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         startup_windows_diag::set_log_dir(data_dir::get().join("logs"));
     }
 
-    // シングルインスタンス検出 (Windows): Named Mutex で 2 重起動を排除する。
-    // インストーラの AppMutex と名前を合わせることでアップデート時の「閉じてください」
-    // ダイアログ自動連携も兼ねる (`single_instance::MUTEX_NAME` 参照)。
-    // is_first_instance() == false のときは既にもう 1 つ mIV が動いているので
-    // 静かに exit する (トレイ常駐中でもここで落ちる = ユーザーはトレイアイコンから
-    // 復帰することで操作を再開できる)。
+    // Admission must finish before opening shared settings or databases.
     #[cfg(windows)]
     let skip_single_instance = dcomp_presenter_config.is_some() || {
         #[cfg(feature = "test-script")]
@@ -1725,12 +1734,29 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     session.instance = if skip_single_instance {
         None
     } else {
-        let guard = startup_operation(
+        let admission = startup_result(
             miv_startup::Stage::Instance,
             "core-instance",
-            single_instance::SingleInstanceGuard::acquire,
+            single_instance::acquire_for_startup,
         );
-        if !guard.is_first_instance() {
+        let guard = match admission {
+            Ok(guard) => guard,
+            Err(notice) => {
+                miv_startup::record_detail("process.disposition", "instance-exit-timeout");
+                entry_trace.finish(miv_startup::Outcome::Error);
+                exit_startup_with_notice(1, session, Some(notice.to_owned()));
+            }
+        };
+        if guard.is_none() {
+            if mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(
+                start_in_tray,
+                startup_open_path.is_some(),
+            ) {
+                eprintln!("[tray-start] already running; exiting without activation");
+                miv_startup::record_detail("process.disposition", "second-instance-tray-start");
+                entry_trace.finish(miv_startup::Outcome::Ok);
+                exit_gui_startup(0, session);
+            }
             if let Some(request) = &browser_request {
                 // The launcher may have observed no mutex before this core lost the race.
                 // Do not enter the ordinary open-path/event lane on any browser outcome.
@@ -1777,7 +1803,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             entry_trace.finish(miv_startup::Outcome::Ok);
             exit_gui_startup(0, session);
         }
-        Some(guard)
+        guard
     };
 
     if gui_diagnostics_admitted(
@@ -2484,6 +2510,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     .set_gui_result_wake(Arc::new(move || repaint.request_repaint()));
             }
             app.install_hq_startup(&hq_models, hq_startup_notice);
+            depth_export_workers.set_idle_activity(app.idle_prepare.owner.activity_source());
             app.depth_export_workers = Some(depth_export_workers);
             app.install_loop_anim_draft_writer(loop_anim_draft_writer, &cc.egui_ctx);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
@@ -2572,6 +2599,17 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 remote_service_control.clone(),
             );
             emit_startup("app_default", Some(t));
+            app.start_in_tray_requested = start_in_tray;
+            let (registration, registration_error) =
+                crate::startup_registration::Registration::start(
+                    &cc.egui_ctx,
+                    app.settings.minimize_to_tray_on_close,
+                    settings_load_meta.db_loaded && !crate::settings::session_save_suppressed(),
+                );
+            app.startup_registration = registration;
+            if let Some(error) = registration_error {
+                app.report_startup_registration_error(error);
+            }
             if let Some(path) = startup_open_path.clone() {
                 app.set_startup_open_request(path);
             }
@@ -2602,6 +2640,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                             crate::logger::log(
                                 "GPU video device: created (D3D11 + video processor)".to_string(),
                             );
+                            dev.start_idle_release();
                             app.gpu_video_device = Some(dev);
                         }
                         Err(e) => {
@@ -3146,6 +3185,33 @@ mod tests {
         assert!(writer.shutdown());
     }
 
+    #[test]
+    fn tray_start_1417_secondary_dispatch_policy() {
+        for (args, noop) in [
+            (vec!["core.exe", "--start-in-tray"], true),
+            (vec!["core.exe"], false),
+            (vec!["core.exe", "--start-in-tray", "book.zip"], false),
+            (
+                vec!["core.exe", "--start-in-tray", "--view", "book.zip"],
+                false,
+            ),
+            (vec!["core.exe", "--", "--start-in-tray"], false),
+            (vec!["core.exe", "--data-dir", "--start-in-tray"], false),
+        ] {
+            let args = os_args(&args);
+            let tray = mimageviewer_browser_view_ipc::start_in_tray_requested(&args[1..]);
+            let has_target = mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                .unwrap()
+                .is_some()
+                || parse_startup_open_path_arg_from(&args).is_some();
+            assert_eq!(
+                mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(tray, has_target),
+                noop,
+                "{args:?}"
+            );
+        }
+    }
+
     fn os_args(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
     }
@@ -3278,6 +3344,17 @@ pub mod dev_tool_paths;
 pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
 
 pub(crate) mod slideshow_shuffle;
+
+pub(crate) mod index_book_candidates;
+pub(crate) mod index_candidate;
+pub(crate) mod index_list_compare;
+pub(crate) mod index_reflection;
+
+pub(crate) mod file_list_runtime;
+pub(crate) mod index_list_feed;
+
+#[cfg(test)]
+pub(crate) mod file_list_test_probe;
 
 #[doc(hidden)]
 pub use ui_dialogs::preferences::operation_customize::screen::snapshots::OperationScreenSnapshot;

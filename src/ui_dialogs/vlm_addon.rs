@@ -22,7 +22,8 @@ enum GpuProbe {
     Ready(Result<GpuDetection, String>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 enum Dialog {
     Checking(CaptionTargets),
     Confirm(CaptionTargets),
@@ -118,6 +119,7 @@ impl VlmSetup {
         };
         match (self.addon.status(), gpu.device.as_ref()) {
             (AddonStatus::Valid { model_path, .. }, Some(device)) => Some(Configure::Chat {
+                hold: None,
                 model_path: model_path.clone(),
                 device_luid: device.luid.clone(),
             }),
@@ -432,6 +434,9 @@ impl App {
             let Some(event) = self.vlm_setup.addon.poll() else {
                 break;
             };
+            if matches!(&event, AddonEvent::Installed { .. } | AddonEvent::Removed) {
+                self.forget_favorite_caption_model_presence();
+            }
             match event {
                 AddonEvent::Installed { .. } => {
                     if let Some(targets) = self.vlm_setup.installed(cancelling) {
@@ -553,7 +558,11 @@ impl App {
         );
         match action {
             Action::Download if self.vlm_caption_job_running() => return,
-            Action::Download => match self.vlm_setup.addon.start_install() {
+            Action::Download => match self
+                .vlm_setup
+                .addon
+                .start_install_with_publish_hold(self.idle_prepare.owner.delayed_hold())
+            {
                 Ok(()) => {
                     let paths = match dialog {
                         Dialog::Confirm(paths) => paths,
@@ -565,7 +574,11 @@ impl App {
             },
             Action::Remove => {
                 if !self.vlm_caption_job_running() {
-                    if let Err(e) = self.vlm_setup.addon.start_remove() {
+                    if let Err(e) = self
+                        .vlm_setup
+                        .addon
+                        .start_remove_with_idle_hold(Some(self.idle_prepare.owner.hold()))
+                    {
                         self.vlm_setup.dialog = Some(Dialog::Error(e));
                     }
                 }
@@ -749,6 +762,60 @@ mod tests {
     }
 
     #[test]
+    fn idle_prepare_caption_model_preparation_holds_only_at_job_start() {
+        let mut app = crate::app::setup_app_for_test();
+        *app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("fictional-vlm"));
+        let (release, exit) = app.start_blocked_idle_prepare_for_test();
+        app.vlm_setup.gpu = GpuProbe::Ready(Ok(GpuDetection::Device(
+            crate::ai::vlm_worker::GpuDecision {
+                device: Some(crate::ai::vlm_worker::Adapter {
+                    name: "fake".into(),
+                    luid: "00000000:00000001".into(),
+                    dedicated_bytes: 8589934592,
+                    software: false,
+                }),
+                vulkan_available: true,
+                vram_total_bytes: 8589934592,
+            },
+        )));
+        let ctx = egui::Context::default();
+        app.request_vlm_caption_setup(&ctx, Vec::new());
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        app.vlm_setup.dialog.take();
+        let image = app.tmp.path().join("fiction.png");
+        app.request_vlm_caption_setup(&ctx, vec![image.clone()]);
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        app.poll_vlm_setup(&ctx);
+        let Some(Dialog::Confirm(targets)) = app.vlm_setup.dialog.take() else {
+            panic!("expected confirmation for missing model");
+        };
+        assert_eq!(targets, CaptionTargets::from(vec![image]));
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        app.vlm_setup.dialog = Some(Dialog::Running(targets));
+        let finish = app
+            .vlm_setup
+            .addon
+            .pending_install_for_test(AddonStatus::Valid {
+                model_id: "fake".into(),
+                bytes: 1,
+                model_path: "fake.gguf".into(),
+                mmproj_path: Some("fake-mmproj.gguf".into()),
+            });
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        finish();
+        app.poll_vlm_setup(&ctx);
+        assert!(app.caption_job.is_some());
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+        app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+        // Cancel before letting the idle unit finish: no real model is loaded.
+        app.stop_caption_job_for_exit();
+        app.idle_prepare.owner.stop();
+        release.send(()).unwrap();
+        exit.recv_timeout(Duration::from_secs(10)).unwrap();
+        app.idle_prepare.owner.wait_for_hold_count_for_test(0);
+    }
+
+    #[test]
     fn vlm_setup_download_with_or_without_reserved_targets_blocks_caption_delete_and_confirm() {
         use super::super::caption_delete::CaptionDeleteState;
         const REASON: &str = "AI 説明文のモデルの準備中や、モデルの窓を開いている間は削除できません。準備が終わり窓を閉じてから選んでください";
@@ -781,9 +848,11 @@ mod tests {
 
             // Exercise final admission even if preparation appeared after confirmation.
             app.caption_delete = Some(CaptionDeleteState::Confirm {
+                hold: None,
                 keys: vec!["key".into()],
                 ok: 1,
                 failed: 0,
+                recreate: false,
             });
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -829,12 +898,15 @@ mod tests {
             *app.vlm_setup = VlmSetup::for_caption_menu_test(app.tmp.path().join("vlm"));
             app.caption_delete = Some(match phase {
                 0 => CaptionDeleteState::Counting {
+                    hold: None,
                     rx: mpsc::channel().1,
                 },
                 1 => CaptionDeleteState::Confirm {
+                    hold: None,
                     keys: vec!["key".into()],
                     ok: 1,
                     failed: 0,
+                    recreate: false,
                 },
                 _ => CaptionDeleteState::Deleting {
                     rx: mpsc::channel().1,

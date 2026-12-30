@@ -1,5 +1,7 @@
 //! Native key and resolved action parity; no real playback or external tools.
 use super::*;
+#[path = "assigned_video_action_tests/reset_view_1391_tests.rs"]
+mod reset_view_1391_tests;
 use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhase};
 fn ready(action: KeyAction) -> crate::app::AppTestEnvForTest {
     let mut app = crate::app::setup_app_for_test();
@@ -1355,7 +1357,7 @@ fn assigned_native_rejected_body_preserves_hud_activity_request() {
 crate::test_parts::in_parts!(assigned_native_canonical_table_never_returns_detached_close_owner => canonical_close_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29]);
 fn canonical_close_part(part: usize, parts: usize) {
     let keys = public_keys();
-    assert_eq!(keys.len(), 93);
+    assert_eq!(keys.len(), 94);
     let mut failures = Vec::new();
     for action in crate::test_parts::rows_of(keys, part, parts) {
         let mut app = super::super::section1463_close_route_tests::fixture_for(
@@ -1609,7 +1611,9 @@ fn timeline_range_all_native_peers_and_untrapped_order() {
     let mut accepted = std::collections::BTreeSet::new();
     let mut rejected = Vec::new();
     let mut shared = fresh(ranges[0]);
-    for old in probe::press_peers(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, &ranges) {
+    // Keys added later yield to every earlier key, and to each other in this order.
+    let added = [ranges[0], ranges[1], KeyAction::FsResetView];
+    for old in probe::press_peers(crate::keymap::FS_VIDEO_ACTIVE_SCOPES, &added) {
         if UNTRAPPED.iter().any(|(key, _)| *key == old) {
             continue;
         }
@@ -1618,20 +1622,26 @@ fn timeline_range_all_native_peers_and_untrapped_order() {
             continue;
         }
         accepted.insert(old.ini_name());
-        for range in ranges {
-            let both = press(&mut shared, &[old, range]);
+        for new in added {
+            let both = press(&mut shared, &[old, new]);
             assert_eq!(
                 both,
                 NativeVideoKeyOutcome::Action(old),
-                "{old:?} lost to {range:?}"
+                "{old:?} lost to {new:?}"
             );
-            let alone = press(&mut shared, &[range]);
+            let alone = press(&mut shared, &[new]);
             assert_eq!(
                 alone,
-                NativeVideoKeyOutcome::Action(range),
-                "state left by {old:?} blocks {range:?}"
+                NativeVideoKeyOutcome::Action(new),
+                "state left by {old:?} blocks {new:?}"
             );
         }
+    }
+    for range in ranges {
+        assert_eq!(
+            press(&mut shared, &[range, KeyAction::FsResetView]),
+            NativeVideoKeyOutcome::Action(range)
+        );
     }
     // The App owns the process-wide test locks: drop it before building a fresh one.
     drop(shared);

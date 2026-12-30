@@ -884,6 +884,7 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsListOrderNext
         | FsPanorama
         | FsPanoramaProjection
+        | FsResetView
         | VideoPlayPause => &[Screen::Image, Screen::Video],
         FsPageOverviewToggle => &[Screen::Image, Screen::PageOverview],
         FsPageOverviewConfirm
@@ -1212,6 +1213,7 @@ fn key_condition(key: KeyAction, screen: Screen) -> Condition {
                 | KeyAction::FsDisplayMirrorToggle
                 | KeyAction::FsPanorama
                 | KeyAction::FsPanoramaProjection
+                | KeyAction::FsResetView
                 | KeyAction::VideoAdjustSlot1
                 | KeyAction::VideoAdjustSlot2
                 | KeyAction::VideoAdjustSlot3

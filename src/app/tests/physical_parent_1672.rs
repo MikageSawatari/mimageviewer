@@ -165,6 +165,70 @@ fn section1672_resolver_rejects_all_synthetic_roots_even_with_a_stale_physical_p
     }
 }
 
+#[test]
+fn section1415_mixed_folder_listing_uses_the_physical_parent_surface() {
+    use crate::app::top_level_grid_view::{
+        CollectionGridIdentity, SmartFolderPosition, SmartFolderViewState, TopLevelGridSurface,
+    };
+    let mut app = setup(false);
+    configure(&mut app);
+    app.current_folder = Some(crate::data_dir::get().join("library"));
+    for listing in [
+        "ordinary",
+        "rating",
+        "history",
+        "bookmarks",
+        "expansion",
+        "global",
+        "favorite",
+        "tag",
+        "drives",
+        "collection",
+        "smart",
+        "smart-child",
+    ] {
+        app.items_are_rating_view = listing == "rating";
+        app.items_are_reading_history_view = listing == "history";
+        app.items_are_bookmark_view = listing == "bookmarks";
+        app.items_are_subfolder_expansion_view = listing == "expansion";
+        app.items_are_global_search_view = listing == "global";
+        app.favsearch.active = listing == "favorite";
+        app.items_are_tag_view = listing == "tag";
+        app.items_are_drive_list = listing == "drives";
+        let id = uuid::Uuid::nil();
+        let path = app.current_folder.clone().unwrap();
+        let surface = match listing {
+            "collection" => TopLevelGridSurface::Collection(CollectionGridIdentity {
+                collection_id: crate::collection_store::CollectionId::from_uuid(id),
+            }),
+            "smart" | "smart-child" => {
+                let mut smart = SmartFolderViewState::root(id, vec![path.clone()]);
+                if listing == "smart-child" {
+                    smart.position = SmartFolderPosition::Scoped {
+                        entry_index: 0,
+                        entry_root: path.clone(),
+                        current: path,
+                        current_kind: crate::app::smart_folder::SmartChildKind::Folder,
+                        back_stack: Vec::new(),
+                    };
+                }
+                TopLevelGridSurface::SmartFolder(smart)
+            }
+            _ => TopLevelGridSurface::Folder,
+        };
+        app.top_level_grid_view.begin(surface, None);
+        let expected = !matches!(
+            listing,
+            "ordinary" | "drives" | "collection" | "smart-child"
+        );
+        assert_eq!(
+            app.context_menu_is_mixed_folder_listing(),
+            expected,
+            "{listing}"
+        );
+    }
+}
+
 fn input(app: &mut App, route: &str) -> Option<AddressBarNav> {
     let ctx = egui::Context::default();
     match route {

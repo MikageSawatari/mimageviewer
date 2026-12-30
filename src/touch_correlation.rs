@@ -222,6 +222,19 @@ impl TouchFrame {
         }
     }
 
+    /// A pinch keeps native background input suppressed through its final
+    /// contact, including the replay of the terminal frame and a split tail.
+    pub(crate) fn grid_pinch_owns_input(&self, scope: egui::Id) -> bool {
+        self.scope == CommandScope::MainGrid(scope)
+            && self.owner == TouchOwner::Pinch
+            && (self.active
+                || self.grid_owns_native_y(scope)
+                || self
+                    .gesture_events
+                    .iter()
+                    .any(|event| event.kind == TouchGestureEventKind::Ended(TouchOwner::Pinch)))
+    }
+
     fn retire(&mut self) {
         self.commands.clear();
         self.command_event_indices.clear();
@@ -1111,7 +1124,7 @@ impl TouchCorrelationState {
             CommandScope::Retired => false,
         };
         frame.touch_cancelled |= phase == TouchPhase::Cancel && accepted;
-        let accepted_grid_tap = geometry.behavior == crate::touch_input::TouchSurfaceBehavior::Grid
+        let accepted_grid_tap = geometry.behavior.is_grid()
             && accepted
             && self.recognizer().accepts_grid_tap_end(sample);
         let single_contact_completed =

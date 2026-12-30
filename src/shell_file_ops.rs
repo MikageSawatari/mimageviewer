@@ -533,12 +533,21 @@ pub fn transfer_items_async(
     request: ShellTransferRequest,
     wake_ctx: egui::Context,
 ) -> mpsc::Receiver<ShellTransferResult> {
+    transfer_items_async_with_activity(hwnd, request, wake_ctx, None)
+}
+pub(crate) fn transfer_items_async_with_activity(
+    hwnd: Option<isize>,
+    request: ShellTransferRequest,
+    wake_ctx: egui::Context,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
+) -> mpsc::Receiver<ShellTransferResult> {
     let (tx, rx) = mpsc::channel();
     let tx_on_spawn_error = tx.clone();
     let wake_on_spawn_error = wake_ctx.clone();
     let spawn_result = std::thread::Builder::new()
         .name("shell-transfer-worker".into())
         .spawn(move || {
+            let _activity = activity;
             let result = transfer_items_blocking(hwnd, request);
             let _ = tx.send(result);
             wake_ctx.request_repaint();
@@ -958,6 +967,17 @@ pub fn rename_item_async(
     rename_item_async_with(hwnd, target, new_name, spawn_rename_item)
 }
 
+pub(crate) fn rename_item_async_with_activity(
+    hwnd: Option<isize>,
+    target: PathBuf,
+    new_name: String,
+    activity: crate::idle_prepare::owner::IdleActivity,
+) -> mpsc::Receiver<ShellRenameResult> {
+    rename_item_async_with(hwnd, target, new_name, move |hwnd, target, name| {
+        spawn_rename_item_with_activity(hwnd, target, name, Some(activity))
+    })
+}
+
 fn rename_item_async_with(
     hwnd: Option<isize>,
     target: PathBuf,
@@ -979,6 +999,14 @@ fn spawn_rename_item(
     target: PathBuf,
     new_name: String,
 ) -> mpsc::Receiver<ShellRenameResult> {
+    spawn_rename_item_with_activity(hwnd, target, new_name, None)
+}
+fn spawn_rename_item_with_activity(
+    hwnd: Option<isize>,
+    target: PathBuf,
+    new_name: String,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
+) -> mpsc::Receiver<ShellRenameResult> {
     let (tx, rx) = mpsc::channel();
     let spawn_target = target.clone();
     let spawn_name = new_name.clone();
@@ -986,6 +1014,7 @@ fn spawn_rename_item(
     let spawn_result = std::thread::Builder::new()
         .name("shell-rename-worker".into())
         .spawn(move || {
+            let _activity = activity;
             let result = run_rename_item(hwnd.unwrap_or_default(), spawn_target, spawn_name);
             let _ = tx.send(result);
         });

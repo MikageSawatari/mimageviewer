@@ -145,10 +145,20 @@ impl Drop for TranscriptWorker {
     }
 }
 
+#[cfg(test)]
 pub fn spawn_transcript_worker(
     config: TranscriptWorkerConfig,
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
+) -> io::Result<TranscriptWorker> {
+    spawn_transcript_worker_with_activity(config, cancel, repaint, None, None)
+}
+pub(crate) fn spawn_transcript_worker_with_activity(
+    config: TranscriptWorkerConfig,
+    cancel: Arc<AtomicBool>,
+    repaint: egui::Context,
+    activity: Option<crate::idle_prepare::owner::IdleActivitySource>,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
 ) -> io::Result<TranscriptWorker> {
     #[cfg(test)]
     if let Some(worker) = TEST_SPAWN.with_borrow_mut(|slot| {
@@ -168,7 +178,14 @@ pub fn spawn_transcript_worker(
     std::thread::Builder::new()
         .name("transcript-job".into())
         .spawn(move || {
-            let result = run(&config, &worker_control, rx, &tx, &repaint);
+            let result = if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| worker_control.cancel.load(Ordering::Acquire))
+            }) {
+                Ok(())
+            } else {
+                run(&config, &worker_control, rx, &tx, &repaint, activity)
+            };
+            drop(hold);
             // 取消によるpipeの終了は正常な中止。commit済みのItemDoneは既に送ってある。
             let result = if worker_control.cancel.load(Ordering::Acquire) {
                 Ok(())
@@ -220,7 +237,14 @@ fn run(
     commands: Receiver<TranscriptWorkerCommand>,
     events: &Sender<TranscriptWorkerEvent>,
     repaint: &egui::Context,
+    activity: Option<crate::idle_prepare::owner::IdleActivitySource>,
 ) -> Result<(), String> {
+    let begin = || {
+        activity.as_ref().and_then(|source| {
+            source.begin(crate::idle_prepare::decision::AppReason::Transcription)
+        })
+    };
+    let startup_activity = begin();
     let mut timing = JobItemTiming::new("transcript", "transcript_job", Instant::now());
     if control.cancel.load(Ordering::Acquire) {
         return Ok(());
@@ -265,10 +289,12 @@ fn run(
     let (mut input, mut output) = client.split().map_err(|e| e.to_string())?;
     let db = TranscriptDb::open_at(&config.transcript_db_path).map_err(|e| e.to_string())?;
     let mut request_id = 0;
+    drop(startup_activity);
     while let Ok(command) = commands.recv() {
         match command {
             TranscriptWorkerCommand::Finish => break,
             TranscriptWorkerCommand::Item(target) => {
+                let _activity = begin();
                 let received_at = timing.received(Instant::now());
                 request_id += 1;
                 let outcome = if control.cancel.load(Ordering::Acquire) {

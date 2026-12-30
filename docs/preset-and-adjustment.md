@@ -287,6 +287,9 @@ UndoのGlobal→Favorite→Page、Redoの既存順序とPage区間ごとのpubli
   ON にすると `effective_default_for_idx` を種に `favorite_params` の行を作る
   (見た目が変わらない)。OFF は、行の内容が「消したあとに落ちる先の標準」と
   違うときだけ確認ダイアログを出す
+- §1.1268 段 A1 ではお気に入り編集からも同じ UUID 一覧の作成・解除処理を使う。
+  確認の必要な解除は対象全体を固定し、確定後に 1 操作で反映する。
+  複数の標準を変更する場合はすべての標準値を更新した後で個別補正の冗長判定を行う。Undo/Redo でも Favorite 区間をまとめ、既存の層間の順は維持する。
 
 ボタンは以下の固定順。「全画像を標準に揃える」の位置は選択で変えない:
 
@@ -306,8 +309,8 @@ UndoのGlobal→Favorite→Page、Redoの既存順序とPage区間ごとのpubli
 計画には同期の個別 DB 読み取りを追加せず、AI 失効・サイドカー・公開もページごとの set/delete に合わせる。
 対象なしは NothingToDo、受付拒否は Refused。保存失敗・読めない原本・拒否では完了通知を出さない。
 
-同じ ON/OFF チェックボックスは、お気に入り編集ダイアログ
-([favorites_editor.rs](../src/ui_dialogs/favorites_editor.rs)) の「標準設定を分ける」列にもある。
+同じ ON/OFF は、お気に入り編集ダイアログ
+([favorites_editor.rs](../src/ui_dialogs/favorites_editor.rs)) の「標準設定を分ける」にもあり、複数のお気に入りをまとめて変えられる。
 そちらは「現在のページ」の文脈が無いので、ON の種と OFF 時の比較先はどちらも
 `settings.global_preset` を使う。
 
@@ -1516,7 +1519,7 @@ failed / pending をクリアする。これがないと
   対象に落とす。個別やお気に入り標準を持つページは effective params が変わらないので触らない。
 - `set_favorite_default(fav_id, params)`: 旧そのお気に入り標準 (無ければ global) と新 `params`
   を比較し、AI 設定が変わった場合のみ「そのお気に入り傘下かつ個別を持たないページ」を対象に落とす。
-- `clear_favorite_default(fav_id)`: 削除後は global にフォールバックするため、旧そのお気に入り
+- `apply_favorite_defaults_after_admission` (値 `None`): 削除後は global にフォールバックするため、旧そのお気に入り
   標準と global を比較して差がある場合、同じ対象範囲で落とす。
 
 ---
@@ -1991,7 +1994,7 @@ egui の popup は別レイヤーで生成されるため、パネルの `Visual
 
 - 左パネルの全スライダー / ラジオ / コンボボックス / リセット↩ボタン (= `set_page_params` 経由のページ個別更新)
 - アクションボタン: 「お気に入り標準にする / 解除」「標準にする」「個別設定を解除」
-  (= `set_favorite_default` / `clear_favorite_default` / `copy_params_to_global` /
+  (= `set_favorite_default` / `apply_favorite_defaults_after_admission` / `copy_params_to_global` /
   `clear_page_params` 経由)
 - ホットキー: U / Shift+U / Alt+U (アップスケール循環)、N (デノイズトグル)、
   T / Shift+T / Alt+T (ポストフィルタ循環)、Q / Ctrl+Backspace (個別解除)
@@ -2042,7 +2045,7 @@ struct LocalAdjustmentChange {
 final pipeline / AI cache の差分分類は従来どおり呼び出し側責務。
 
 `Page(None)` は1件の解除と同じruntime反映、お気に入りとグローバルは
-`set_favorite_default` / `clear_favorite_default` / `copy_params_to_global` を使う。
+`set_favorite_default` / `apply_favorite_defaults_after_admission` / `copy_params_to_global` を使う。
 これらの経路は通常操作と同じ副作用に乗せ、Undo 用に別の永続化経路を作らない。
 
 補正レイヤーは `apply_local_adjustment_change_to_app` で `before` / `after` の
@@ -2098,7 +2101,7 @@ release 時に 1 Undo として確定する。モード終了・フォルダ切�
   正規化は Undo 経路でも有効。`before` に `Some(p)` で記録された値を再適用しても、
   もし `p` が現在の effective_default と一致するなら個別エントリは作られず削除される。
   この振る舞いは normal 操作と同じなので一貫性がある。
-- `set_favorite_default` / `clear_favorite_default` は内部で「冗長になった個別を削除」
+- `set_favorite_default` / `apply_favorite_defaults_after_admission` は内部で「冗長になった個別を削除」
   処理を行う (Codex P2 対応)。Undo で巻き戻したときも同じロジックが走るので、
   状態は always 正しい不変条件を保つ。
 

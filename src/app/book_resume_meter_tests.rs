@@ -12,6 +12,494 @@ use crate::settings::{ReadingDirection, SpreadMode};
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn section1411_image_book(folder: &Path) -> Vec<PathBuf> {
+    std::fs::create_dir_all(folder).unwrap();
+    (0..4)
+        .map(|index| {
+            let path = folder.join(format!("{index}.png"));
+            image::RgbImage::new(3, 2).save(&path).unwrap();
+            path
+        })
+        .collect()
+}
+
+fn section1411_publish_results(app: &mut super::App, paths: &[PathBuf], everything: bool) {
+    use crate::global_search_ui::{
+        adopt_everything_for_test, everything_dataset_for_test, tests::g1_publish_search_hits,
+    };
+    let ctx = egui::Context::default();
+    app.global_search.aggregate = false;
+    app.global_search.aggregate_auto = false;
+    if everything {
+        let dataset =
+            everything_dataset_for_test(paths.iter().cloned().map(GridItem::Image).collect());
+        adopt_everything_for_test(app, &ctx, "section1411", dataset);
+    } else {
+        g1_publish_search_hits(app, &ctx, paths);
+    }
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(
+        app.extracted_result_surface(),
+        Some(super::book_materialization::ExtractedSurface::Search(
+            super::top_level_grid_view::TopLevelSearchView::Global,
+        ))
+    );
+}
+
+#[test]
+fn section1411_global_search_and_everything_preserve_physical_resume() {
+    for everything in [false, true] {
+        for pending in [false, true] {
+            let mut app = setup_app();
+            settle(&mut app);
+            app.active_quick_folder_slot = None;
+            app.settings.detached_viewer_enabled = false;
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings.auto_fullscreen_image_folders = false;
+            app.settings.sort_order = crate::settings::SortOrder::FileName;
+            let book = app.tmp.path().join("book");
+            let pages = section1411_image_book(&book);
+            let hits = section1411_image_book(&app.tmp.path().join("results"));
+            app.load_folder_and_finish_for_test(book.clone());
+            let release =
+                pending.then(|| app.book_resume_writer.as_ref().unwrap().pause_for_test());
+            app.record_book_resume(2);
+            if !pending {
+                settle(&mut app);
+            }
+            let expected = app.last_book_resume.clone().unwrap();
+            let watermarks = app.book_resume_writer.as_ref().unwrap().watermarks();
+            let admitted = watermarks.admitted;
+            if pending {
+                assert!(watermarks.completed_through < admitted);
+            }
+            assert_eq!(
+                expected.3,
+                crate::book_resume_db::PageIdentity::for_item(
+                    &GridItem::Image(pages[2].clone()),
+                    None
+                )
+            );
+
+            app.open_global_search();
+            if everything {
+                app.switch_search_source(crate::global_search_ui::SearchSource::Everything);
+            }
+            assert_eq!(app.current_book_resume_key(), Some(expected.0.clone()));
+            section1411_publish_results(&mut app, &hits[..3], everything);
+            // The physical path is retained even though it no longer owns the rows.
+            assert_eq!(app.current_folder.as_ref(), Some(&book));
+            let ctx = egui::Context::default();
+            app.open_fullscreen(0, super::HistoryTrigger::UserChosen);
+            assert_eq!(app.fullscreen_idx, Some(0));
+            for index in 1..3 {
+                app.open_fullscreen_from_fs_navigation(
+                    &ctx,
+                    index,
+                    super::HistoryTrigger::UserChosen,
+                );
+                assert_eq!(app.fullscreen_idx, Some(index));
+            }
+            app.record_current_container_content_identity(
+                crate::content_identity::ContentIdentityTrigger::Edit,
+            );
+            let after = app
+                .book_resume_writer
+                .as_ref()
+                .unwrap()
+                .watermarks()
+                .admitted;
+            if let Some(release) = release {
+                release.send(()).unwrap();
+            }
+            settle(&mut app);
+            assert_eq!(after, admitted);
+            assert_eq!(app.current_book_resume_key(), None);
+            assert_eq!(app.last_book_resume.as_ref(), Some(&expected));
+            assert_eq!(
+                app.book_resume_db.as_ref().unwrap().get_position(&book),
+                Some(crate::book_resume_db::ReadingPosition {
+                    page: expected.1,
+                    identity: expected.3
+                })
+            );
+            assert_eq!(
+                stored_row(app.tmp.path(), &book),
+                Some((2, Some(3), Some(4)))
+            );
+            assert_eq!(app.book_resume_meters.get(&book), meter(3, 4));
+        }
+    }
+}
+
+#[test]
+fn section1411_search_close_protects_rows_until_physical_adoption() {
+    for everything in [false, true] {
+        let mut app = setup_app();
+        settle(&mut app);
+        app.active_quick_folder_slot = None;
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.detached_viewer_enabled = false;
+        app.settings.detached_viewer_open_images_in_window = false;
+        let book = app.tmp.path().join("book");
+        section1411_image_book(&book);
+        let hits = section1411_image_book(&app.tmp.path().join("results"));
+        app.load_folder_and_finish_for_test(book.clone());
+        app.record_book_resume(2);
+        settle(&mut app);
+        let before = app.book_resume_db.as_ref().unwrap().get_position(&book);
+        let admitted = app
+            .book_resume_writer
+            .as_ref()
+            .unwrap()
+            .watermarks()
+            .admitted;
+        section1411_publish_results(&mut app, &hits[..2], everything);
+        let results = app.items.clone();
+        app.close_global_search();
+        // Do not adopt the return worker yet. The old rows still own the recipe.
+        assert!(!app.global_search.active);
+        assert_eq!(app.items, results);
+        assert!(app.location_navigation_pending());
+        assert_eq!(
+            app.open_fullscreen_with_admission(0, super::HistoryTrigger::UserChosen),
+            super::ActionAdmission::Rejected
+        );
+        assert!(app.fullscreen_idx.is_none());
+        app.record_book_resume(0);
+        app.record_current_container_content_identity(
+            crate::content_identity::ContentIdentityTrigger::Edit,
+        );
+        assert_eq!(
+            app.book_resume_writer
+                .as_ref()
+                .unwrap()
+                .watermarks()
+                .admitted,
+            admitted
+        );
+        assert_eq!(app.current_book_resume_key(), None);
+        settle(&mut app);
+        assert_eq!(
+            app.book_resume_db.as_ref().unwrap().get_position(&book),
+            before
+        );
+        assert_eq!(app.book_resume_meters.get(&book), meter(3, 4));
+
+        app.finish_physical_navigation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&book));
+        assert_eq!(app.extracted_result_surface(), None);
+        app.record_book_resume(3);
+        settle(&mut app);
+        assert_eq!(
+            stored_row(app.tmp.path(), &book),
+            Some((3, Some(4), Some(4)))
+        );
+        assert_eq!(app.book_resume_meters.get(&book), meter(4, 4));
+    }
+}
+
+#[test]
+fn section1411_archive_and_document_keys_survive_search_replacement() {
+    use super::book_materialization::{BookScope, ProjectionRecipe};
+    use crate::content_identity::{ContentIdentityRecorder, ContentIdentityTrigger};
+    for (document, converted, inner) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        for everything in [false, true] {
+            let mut app = setup_app();
+            settle(&mut app);
+            let source = app
+                .tmp
+                .path()
+                .join(if document { "book.pdf" } else { "book.zip" });
+            let logical = if converted {
+                app.tmp.path().join("book.7z")
+            } else {
+                source.clone()
+            };
+            // The accepted page rows below model enumeration completion; the identity
+            // worker still has a real, disposable file to hash.
+            std::fs::write(&source, b"backing content").unwrap();
+            if converted {
+                std::fs::write(&logical, b"original archive content").unwrap();
+            }
+            app.content_identity_recorder = ContentIdentityRecorder::spawn_at_for_test(
+                app.tmp.path().join("section1411-content.db"),
+            );
+            app.current_folder = Some(source.clone());
+            app.archive_source_override = converted.then(|| logical.clone());
+            let names = [
+                "1.png",
+                "2.png",
+                "3.png",
+                "inner/1.png",
+                "inner/2.png",
+                "inner/3.png",
+            ];
+            let rows = if document {
+                app.projection_recipe = ProjectionRecipe::Book(BookScope::Document(source.clone()));
+                (0..3)
+                    .map(|page_num| GridItem::PdfPage {
+                        pdf_path: source.clone(),
+                        page_num,
+                        content_type: None,
+                    })
+                    .collect()
+            } else {
+                let tree = crate::zip_tree::ZipTree::build(
+                    source.clone(),
+                    names
+                        .iter()
+                        .map(|name| crate::zip_loader::ZipImageEntry {
+                            entry_name: (*name).into(),
+                            uncompressed_size: 0,
+                            mtime: 0,
+                            container_ancestry: Vec::new(),
+                        })
+                        .collect(),
+                );
+                let mut nav = crate::zip_tree::ZipNavState::new(std::sync::Arc::new(tree));
+                if inner {
+                    nav.enter("inner/");
+                }
+                app.zip_nav = Some(nav);
+                app.adopt_archive_recipe();
+                (0..3)
+                    .map(|index| GridItem::ZipImage {
+                        zip_path: source.clone(),
+                        entry_name: names[index + if inner { 3 } else { 0 }].into(),
+                    })
+                    .collect()
+            };
+            set_pages(&mut app, rows);
+            app.image_metas = vec![None; app.items.len()];
+            app.record_book_resume(2);
+            let key = app.current_book_resume_key().unwrap();
+            let expected = app.last_book_resume.clone().unwrap();
+            settle(&mut app);
+            let admitted = app
+                .book_resume_writer
+                .as_ref()
+                .unwrap()
+                .watermarks()
+                .admitted;
+            let recorder = app.content_identity_recorder.as_ref().unwrap();
+            let identity = recorder.recv_update_for_test(WORKER_TIMEOUT).unwrap();
+            assert_eq!(
+                identity.file_key,
+                crate::path_key::normalize_keep_drive(&logical)
+            );
+            let deadline = Instant::now() + WORKER_TIMEOUT;
+            while recorder.is_busy() {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let hits = section1411_image_book(&app.tmp.path().join("results"));
+            section1411_publish_results(&mut app, &hits[..2], everything);
+            app.record_book_resume(0);
+            app.record_current_container_content_identity(ContentIdentityTrigger::Edit);
+            let recorder = app.content_identity_recorder.as_ref().unwrap();
+            let deadline = Instant::now() + WORKER_TIMEOUT;
+            while recorder.is_busy() {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            // For a non-EPUB file the recorder publishes its ledger entry even
+            // when a ViewingState request reuses an existing hash.
+            assert!(recorder.drain_updates().is_empty());
+            assert_eq!(app.current_book_resume_key(), None);
+            assert_eq!(
+                app.book_resume_writer
+                    .as_ref()
+                    .unwrap()
+                    .watermarks()
+                    .admitted,
+                admitted
+            );
+            settle(&mut app);
+            assert_eq!(
+                app.book_resume_db.as_ref().unwrap().get_position_key(&key),
+                Some(crate::book_resume_db::ReadingPosition {
+                    page: expected.1,
+                    identity: expected.3
+                })
+            );
+            let db = rusqlite::Connection::open(app.tmp.path().join("book_resume.db")).unwrap();
+            let stored_meter: (i64, i64) = db
+                .query_row(
+                    "SELECT page_ordinal,page_total FROM book_resume WHERE path=?1",
+                    [key.storage_key()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(stored_meter, (3, 3));
+            if inner {
+                assert_eq!(stored_row(app.tmp.path(), &source), None);
+            } else {
+                assert_eq!(app.book_resume_meters.get(&source), meter(3, 3));
+            }
+
+            // Explicit row edits continue to request the row's own identity.
+            let hit = app.items[0].drag_source_path().unwrap().to_path_buf();
+            app.record_content_identity_for_idx(0, ContentIdentityTrigger::Edit);
+            let entry = app
+                .content_identity_recorder
+                .as_ref()
+                .unwrap()
+                .recv_update_for_test(WORKER_TIMEOUT)
+                .unwrap();
+            assert_eq!(entry.file_key, crate::path_key::normalize_keep_drive(&hit));
+        }
+    }
+}
+
+#[test]
+fn section1411_detached_book_resume_is_independent_of_main_search() {
+    use super::book_materialization::{BookScope, ProjectionRecipe};
+    let mut app = setup_app();
+    settle(&mut app);
+    let book = app.tmp.path().join("detached");
+    let pages = section1411_image_book(&book);
+    let main = app.tmp.path().join("main");
+    section1411_image_book(&main);
+    app.settings.auto_fullscreen_image_folders = false;
+    app.load_folder_and_finish_for_test(main);
+    let hits = section1411_image_book(&app.tmp.path().join("results"));
+    let owner = app.build_window_context_for_test(1411, |viewer| {
+        viewer.current_folder = Some(book.clone());
+        viewer.install_new_items(
+            pages.into_iter().map(GridItem::Image).collect(),
+            vec![None; 4],
+        );
+        viewer.projection_recipe = ProjectionRecipe::Book(BookScope::ImageFolder(book.clone()));
+        viewer.rebuild_visible_indices();
+        viewer.record_book_resume(0);
+    });
+    section1411_publish_results(&mut app, &hits[..2], false);
+    app.with_window_context_for_test(owner, |viewer| {
+        assert_eq!(
+            viewer.current_book_resume_key(),
+            Some(crate::book_resume_key::BookResumeKey::legacy(&book))
+        );
+        viewer.record_book_resume(2);
+    });
+    settle(&mut app);
+    assert_eq!(
+        stored_row(app.tmp.path(), &book),
+        Some((2, Some(3), Some(4)))
+    );
+    assert_eq!(app.current_book_resume_key(), None);
+}
+
+#[test]
+fn section1411_other_extracted_surfaces_keep_container_recording() {
+    use super::book_materialization::{ExtractedSurface, ProjectionRecipe};
+    use super::top_level_grid_view::TopLevelSearchView;
+    use crate::content_identity::{ContentIdentityRecorder, ContentIdentityTrigger};
+    let mut app = setup_app();
+    app.content_identity_recorder =
+        ContentIdentityRecorder::spawn_at_for_test(app.tmp.path().join("section1411-control.db"));
+    for (index, surface) in [
+        ExtractedSurface::Search(TopLevelSearchView::Tag),
+        ExtractedSurface::Search(TopLevelSearchView::Favorite),
+        ExtractedSurface::Rating,
+        ExtractedSurface::SmartFolder,
+        ExtractedSurface::SubfolderExpansion,
+        ExtractedSurface::Collection,
+        ExtractedSurface::Snapshot,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A recognized container path makes the identity request observable even
+        // for surfaces whose normal synthetic path cannot be hashed.
+        let path = app.tmp.path().join(format!("control-{index}.pdf"));
+        std::fs::write(&path, b"control content").unwrap();
+        app.current_folder = Some(path.clone());
+        app.projection_recipe = ProjectionRecipe::ExtractedResult(surface);
+        assert_eq!(
+            app.current_book_resume_key(),
+            Some(crate::book_resume_key::BookResumeKey::legacy(&path))
+        );
+        app.record_current_container_content_identity(ContentIdentityTrigger::Edit);
+        let entry = app
+            .content_identity_recorder
+            .as_ref()
+            .unwrap()
+            .recv_update_for_test(WORKER_TIMEOUT)
+            .unwrap();
+        assert_eq!(entry.file_key, crate::path_key::normalize_keep_drive(&path));
+    }
+}
+
+#[test]
+fn section1411_snapshot_and_tag_resume_keep_existing_keys() {
+    use crate::tag_view::{
+        PreparedTagViewResult, TagViewEntry, TagViewItemKind, TagViewKindFilter, TagViewResult,
+    };
+    for snapshot in [false, true] {
+        let mut app = setup_app();
+        settle(&mut app);
+        app.settings.auto_fullscreen_image_folders = false;
+        let book = app.tmp.path().join("book");
+        let paths = section1411_image_book(&book);
+        app.load_folder_and_finish_for_test(book.clone());
+        app.record_book_resume(2);
+        settle(&mut app);
+        let key_path = if snapshot {
+            app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+            book.clone()
+        } else {
+            app.open_tag_view();
+            let prepared = PreparedTagViewResult::prepare(
+                TagViewResult {
+                    query: "section1411".into(),
+                    kind_filter: TagViewKindFilter::All,
+                    summaries: Vec::new(),
+                    auto_summaries: Vec::new(),
+                    truncated: false,
+                    video_thumb_overrides: Default::default(),
+                    entries: paths
+                        .iter()
+                        .map(|path| TagViewEntry {
+                            path: path.clone(),
+                            kind: TagViewItemKind::Image,
+                            mtime: 1,
+                            file_size: 1,
+                            applied_at_ms: None,
+                        })
+                        .collect(),
+                },
+                &app.settings,
+            );
+            app.apply_prepared_tag_view_result(prepared);
+            super::search_results_synthetic_path()
+        };
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.extracted_result_surface().is_some());
+        assert_eq!(
+            app.current_book_resume_key(),
+            Some(crate::book_resume_key::BookResumeKey::legacy(&key_path))
+        );
+        app.record_book_resume(0);
+        settle(&mut app);
+        assert_eq!(
+            stored_row(app.tmp.path(), &key_path),
+            Some((0, Some(1), Some(4)))
+        );
+        if !snapshot {
+            assert_eq!(
+                stored_row(app.tmp.path(), &book),
+                Some((2, Some(3), Some(4)))
+            );
+        }
+    }
+}
+
 fn legacy_resume_fixture(document: bool, hidden_identity: bool) -> AppTestEnv {
     let mut app = setup_app();
     settle(&mut app);
@@ -1143,10 +1631,14 @@ fn compiled_book_overview_closes_when_only_video_filter_membership_changes() {
             assert_eq!(reopened.projection.page_total(), 2);
             assert_eq!(reopened.projection.page_number_for_item(2), Some(2));
         } else {
-            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+            assert!(app.page_overview_view().is_none());
+            assert!(app.open_page_overview(rect, Default::default()));
+            let reopened = app.page_overview_view().unwrap();
+            assert_eq!(reopened.projection.page_total(), 3);
+            assert_eq!(reopened.projection.page_number_for_item(2), Some(3));
             app.rating_cache.insert(1, 0);
             app.rebuild_visible_indices();
-            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+            assert!(app.page_overview_view().is_none());
         }
     }
 }
@@ -1168,10 +1660,11 @@ fn compiled_book_counting_keeps_ordinary_mixed_folder_and_other_content_rules() 
         ],
     );
     assert!(!app.current_context_is_compiled_book());
-    assert_eq!(app.fullscreen_page_number_label(2), Some("2 / 2".into()));
+    assert_eq!(app.fullscreen_page_number_label(2), Some("3 / 3".into()));
     assert_eq!(app.current_reading_history_page_position(2), None);
+    assert!(app.current_book_bookmark_draft(2).is_none());
     app.record_book_resume(2);
-    assert_eq!(app.book_resume_meters.get(&folder), meter(2, 2));
+    assert_eq!(app.book_resume_meters.get(&folder), meter(3, 3));
     app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(folder.clone()));
     for item in [
         GridItem::Audio(folder.join("sound.mp3")),
@@ -1271,10 +1764,10 @@ fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
         ],
     );
 
-    for (idx, ordinal) in [(0, 1), (3, 2), (4, 3)] {
+    for (idx, ordinal) in [(0, 1), (3, 3), (4, 4)] {
         assert_eq!(
             app.fullscreen_page_number_label(idx),
-            Some(format!("{ordinal} / 3"))
+            Some(format!("{ordinal} / 4"))
         );
         app.record_book_resume(idx);
         assert_eq!(
@@ -1283,9 +1776,9 @@ fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
                 *page,
                 *meter
             )),
-            Some((crate::path_key::normalize(&book), idx, meter(ordinal, 3)))
+            Some((crate::path_key::normalize(&book), idx, meter(ordinal, 4)))
         );
-        assert_eq!(app.book_resume_meters.get(&book), meter(ordinal, 3));
+        assert_eq!(app.book_resume_meters.get(&book), meter(ordinal, 4));
     }
     app.record_book_resume(1);
     app.record_book_resume(2);
@@ -1295,12 +1788,12 @@ fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
             *page,
             *meter
         )),
-        Some((crate::path_key::normalize(&book), 4, meter(3, 3)))
+        Some((crate::path_key::normalize(&book), 4, meter(4, 4)))
     );
     settle(&mut app);
     assert_eq!(
         stored_row(app.tmp.path(), &book),
-        Some((4, Some(3), Some(3)))
+        Some((4, Some(4), Some(4)))
     );
 }
 

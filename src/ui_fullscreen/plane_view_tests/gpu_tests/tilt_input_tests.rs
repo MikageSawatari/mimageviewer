@@ -1008,3 +1008,43 @@ fn plane_tilt_front_and_back_snapshots_capture_and_export_the_same_board() {
         }
     }
 }
+
+#[test]
+fn reset_view_1391_held_tilt_keeps_drag_until_release() {
+    let _keys = crate::key_input::lock_test_input();
+    let _clear = ClearPhysicalInput;
+    let mut app = crate::app::setup_app_for_test();
+    let mut viewer = viewer(&mut app);
+    app.keymap = crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsResetView = F16\n");
+    let start = egui::pos2(500., 300.);
+    press(&mut viewer, &mut app, start);
+    let end = start + egui::vec2(65., 35.);
+    move_to(&mut viewer, &mut app, end);
+    let before = tilt(&app);
+    assert!(!before.is_identity());
+    viewer.frame(&mut app, key(egui::Key::F16));
+    assert_eq!(tilt(&app), before);
+    assert!(app.fs_canvas_drag.is_tilt());
+    let later = end + egui::vec2(35., 20.);
+    move_to(&mut viewer, &mut app, later);
+    assert_ne!(tilt(&app), before);
+    viewer.frame(
+        &mut app,
+        std::iter::once(button(later, false))
+            .chain(key(egui::Key::F16))
+            .collect(),
+    );
+    assert!(app.fs_exclusive_view.is_plane_view());
+    assert!(!app.fs_canvas_drag.is_plane_drag());
+    viewer.frame(&mut app, key(egui::Key::F16));
+    assert!(!app.fs_exclusive_view.is_plane_view());
+    assert_eq!(
+        (app.fs_zoom, app.fs_pan, app.fs_free_rotation),
+        (1., egui::Vec2::ZERO, 0.)
+    );
+    press(&mut viewer, &mut app, start);
+    move_to(&mut viewer, &mut app, end);
+    assert!(app.fs_canvas_drag.is_tilt());
+    assert!(!tilt(&app).is_identity());
+    release(&mut viewer, &mut app, end);
+}

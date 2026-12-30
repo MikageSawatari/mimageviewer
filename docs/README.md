@@ -10,7 +10,9 @@
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
 | [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) | §1.1212 キー・マウス・ジェスチャ・リング・パッドX+方向の全10画面共通化。候補と実行、3タブの設定、矢印優先、右クリックとの共通操作、互換性と更新履歴案。画面の対応は [ui-parity.md](input-assignment-1212/ui-parity.md)、修正記録は [stage5-fixes.md](input-assignment-1212/stage5-fixes.md)・[stage7-fixes.md](input-assignment-1212/stage7-fixes.md) |
+| [row-stars-1403-1404.md](row-stars-1403-1404.md) | §1.1403・§1.1404 削除・名前の変更の後に、ほかの行の★と回転を保つ。行の番号で持つ値の持ち主、当たった行だけの読み直し、読み取りに失敗した時、残る制限 |
 | [seekbar-wheel-1263-plan.md](seekbar-wheel-1263-plan.md) | §1.1263 動画・音楽のシークバーの上のホイールで、カーソルを左右に動かす。受ける順番、端での止め方、窓のスレッドへの渡し方、設定 |
+| [result-reading-1411.md](result-reading-1411.md) | §1.1411 Ctrl+G と Everything の結果から開いた時に、直前のフォルダ・本の読書位置と内容の識別を記録しない。判定の場所、変えていない一覧 |
 | [slideshow-shuffle-plan.md](slideshow-shuffle-plan.md) | §1.1198 スライドショーの一覧順 / ランダム。静止画の派生列、context 所有、巡の成立時の採用、設定・本の除外・手動送り・先読み・Collection の契約 |
 | [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) | 音響調整の保存しない一時オフ、ローカル pump の reset と FX 操作 |
 | [ai-tag-search-scaling-1022-plan.md](ai-tag-search-scaling-1022-plan.md) | §1.1022 大量の AI タグ検索。見えるタグの索引・単一常駐 worker・snapshot と data_version の更新条件・同値試験・合成 DB の計測 |
@@ -71,6 +73,8 @@
 | [section403-front-popup-input-investigation.md](section403-front-popup-input-investigation.md) | §1.403 予定の調査。静止画の前面 UI / layer / input gate と raw consumer の到達表、3件の実描画再現テスト、所有単位の所見。未修正 |
 | [audio-output-1114-plan.md](audio-output-1114-plan.md) | §1.1114 音声の出力先 (機器の選択・WASAPI 排他・ASIO)。出力機器の単一所有者 `audio-device` スレッド、開いた stream のレートを運ぶ ticket、起動時に決めるレート (出力も mIV Sound も終了まで同じ、設定の変更は再起動で反映)、失敗の戻り方、ASIO SDK の規約調査と契約の手順。設計 ACCEPT (独立設計レビュー r5、2026-12-16)。実装は統括の指示待ち |
 | [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) | §1.1351 動画を閉じるとき、機器のバッファに残った前の音を無音で流し切ってから止める。原因 (コードと再現テスト)、無音の数え方、待つ場所 (`audio-device` の `Release`)、使い勝手の変化 |
+| [exit-relaunch-1425-plan.md](exit-relaunch-1425-plan.md) | §1.1425 終了の片付け中に起動された時、終わるのを待ってから窓を出す。単一起動の 3 状態 (いない・動いている・片付け中)、起動の 4 つの入口、終了側の順番、版の混在とインストーラ |
+| [audio-standby-1408-plan.md](audio-standby-1408-plan.md) | §1.1408 音声の出力 (共有・WASAPI 排他) を、閉じた後も 3 秒だけ無音で動かして次へ使い回す。物理の出力の持ち主 (`audio-device` の台帳)、書き込み元の差し替え、場面ごとの動き、動き出しの待ちと停止の判定を分ける直し |
 | [audio-album-art-plan.md](audio-album-art-plan.md) | **§1.347 利用者実機確認の成功記録、共有設定を「表示 → サムネイル」へ移設・動画と音声の画像省略一致を確認 (§22)、Remote受付証明/ZIP RAW継続の修正・検証と取消保証の文書訂正 (§21)、bounded Rust gateの受入証拠 (§20)、前実装検証 (§19)、FFmpeg gate失敗履歴 (§15)**。動画と共通の同名 sidecar と MP3 埋め込み画像を本体・Remote の一覧に表示する仕様・実装と検証記録。既存設定・画像行省略・出所と更新、3 択の音声表示マーク、Rust APIC 読取の依存比較・割当前上限と新 gate、再生時割当の別観測、終端状態、catalog、IPC 版、2026-10-08 利用者訂正 (手動 pin は範囲外) |
 | [final-cover-spread-plan.md](final-cover-spread-plan.md) | 末尾に表紙を添える見開きの実装・検証記録。本体・連結読み・Remoteで共有する描画構成、読書位置と表示役割の分離、全体/本別設定 |
 | [one-page-step-plan.md](one-page-step-plan.md) | §1.796 見開きのまま1ページ送り。保存しないcontextごとの起点、構成ありの本の受付、表示単位への反映、受理済み切替での退役、演出中の保留と検証記録 |
@@ -143,8 +147,10 @@
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
 | [ai-idle-release-1308-plan.md](ai-idle-release-1308-plan.md) | **§1.1308 実装済み・実機の計測は合格 (v6.7)**。AI を 5 分使わないとき、またはタスクトレイに入れたときに、AI モデルと TensorRT の worker を GPU メモリから外す仕組み。利用の時刻の持ち主、使用中の保護、Remote の結果の世代の引き継ぎ |
+| [video-gpu-idle-release-1311-plan.md](video-gpu-idle-release-1311-plan.md) | **設計 / 未実装** (§1.1311)。動画を閉じて 5 分、またはトレイに入れた時に、使い回し用の面を手放して `Flush` を呼び、GPU メモリを返す |
 | [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
-| [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 設計・未実装**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
+| [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 段 T・実装済み (ブランチだけ、未出荷、実機未確認)**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
+| [tray-autostart-1417-plan.md](tray-autostart-1417-plan.md) | **§1.1417 段 A 実装・検証待ち**。Windows の起動時に窓を見せずトレイで始める設定。最初の表示の決定、起動時の一覧を開く時点、登録の正本、試作で測る項目 |
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
 | [pdf-page-count-cache-plan.md](pdf-page-count-cache-plan.md) | PDF ページ数キャッシュ、worker 境界、失敗時の扱いを触るとき |
 | [preset-and-adjustment.md](preset-and-adjustment.md) | 補正・プリセット・AI キャッシュを触るとき。**無効化ルールの早見表** |
@@ -183,6 +189,7 @@
 | [fullscreen-navigation-consistency.md](fullscreen-navigation-consistency.md) | フルスクリーン / 検索結果 / 動画タイルをまたぐ Ctrl+↑↓・境界ヒント・前後移動の統一仕様メモ |
 | [keymap-spec.md](keymap-spec.md) + [key-customization-impl-plan.md](key-customization-impl-plan.md) + [key-command-catalog-plan.md](key-command-catalog-plan.md) | キーボード操作 / ショートカット / `consume_key` / `key_pressed` / native VK 判定 / コマンドカタログ化を触るとき。新しいキー操作は keymap 対応要否を必ず確認 |
 | [grid-background-double-click-plan.md](grid-background-double-click-plan.md) | §1.298 の決定仕様と実装記録。既定OFFの余白double-click、描画領域に一致するletterbox／label／badge、クリック対の単一所有、バー／dialog／touch、選択解除と一覧種類。2026-10-08追加決定を記録、未回答質問なし |
+| [touch-pointer-owner-1430-plan.md](touch-pointer-owner-1430-plan.md) | §1.1430 指がポインタを所有する間のマウス位置通知の抑止、所有交代時の押下終端、native 押下の時刻と座標、変換・一覧・閲覧の回帰試験 |
 | [touch-support-plan.md](touch-support-plan.md) | **仕様確定 / Phase 2 + Step 3d まで実装済み**。タブレット PC のタッチ操作対応。静止画 / 本フルスクリーンは左右タップのページ送り、中央タップの上下クロームと左右パネルハンドル、2 本指ズーム / パン、中央タップを学習するまでの初回オーバーレイヘルプを配線済み。サムネイル一覧は行スナップを維持した 1 本指スクロール、進行方向への release 確定、2 本指ピンチによる列数変更を配線済み。選択済みセルの再タップ open は利用者判断で見送り。動画 / 音楽のタッチ操作は Phase 3。3 領域タップ + 中央クローム + anchor-fraction スクロール + ピンチの設計とフェーズ別工数。タッチ / ポインタ入力を触るときに読む |
 
 ## 仕様・機能
@@ -307,6 +314,7 @@
 | [ui-snapshot-gpu-investigation.md](ui-snapshot-gpu-investigation.md) | §1.175 の GPU test executable AV / 停滞調査。WGL 初期化で捕捉した AV、CDB 採取ハーネス、共有 GPU fixture の未確定な修正候補 |
 | [startup-dialog-small-screen.md](startup-dialog-small-screen.md) | §1.241の小画面初回設定対策。起動時通知/復元経路の監査と1093×614 / 1366×728の描画回帰 |
 | [downscale-moire-lod-plan.md](downscale-moire-lod-plan.md) | 静止画縮小時のモアレ原因と、vendored `egui-wgpu` による opt-in GPU mipmap、旧手動縮小フィルタの互換撤去方針 |
+| [reset-view-1391.md](reset-view-1391.md) | §1.1391 画像・動画で共通の表示リセット操作の設計 |
 | [keymap-spec.md](keymap-spec.md) | キー / マウス操作仕様。フルスクリーン横断の詳細は [fullscreen-navigation-consistency.md](fullscreen-navigation-consistency.md) も参照 |
 | [search-test-plan.md](search-test-plan.md) | 検索・notify-rs 監視・キー操作の自動テスト整備計画 |
 | [search-container-item-redesign.md](search-container-item-redesign.md) | 検索を「コンテナ検索 (Ctrl+S) / アイテム検索 (Ctrl+G)」モデルへ整理する再設計案。Ctrl+G 一覧/集約ビュー・動画索引除外・mtime 追加・Ctrl+F の構造アイテム絞り込み |
@@ -326,6 +334,7 @@
 | [video-zoom-pan-plan.md](video-zoom-pan-plan.md) | **実装済み・Windows 実機確認待ち**。通常動画を V で拡大・パンするモード。純粋な source 矩形、入力所有、native presenter の表示領域 surface と各 resample shader の契約 |
 | [brief-seek-thumbnail-measurement.md](brief-seek-thumbnail-measurement.md) | シークバーのプレビュー待ち時間の実測。4K AV1 での seek / decode / scale 内訳と、「シーク時のズレ許容 (秒)」の既定値・効果を決めた根拠 |
 | [video-upscale-shader-plan.md](video-upscale-shader-plan.md) | **設計確定 / 未実装**。動画の拡大縮小を DWM/DComp から mIV のシェーダへ移す設計。表示解像度サーフェス、Phase A (Lanczos3/NIS/ニアレスト+縮小) と Phase B (Anime4K)、変種の一般化、実測によるモデル選択、切替で固まらせない不変条件 |
+| [rtx-vsr-1401-plan.md](rtx-vsr-1401-plan.md) | **設計 / 未実装** (§1.1401)。動画の拡大方法に「RTX VSR（NVIDIA）」を足す設計。presenter の中で BGRA のまま VideoProcessor に渡す形、使う条件を 1 か所で決めて外れたら「標準」に落とす形、試験で確かめた前提 |
 | [playback-speed-design.md](playback-speed-design.md) | 動画倍速再生機能の仕様。Signalsmith Stretch、音声 PTS/PDC/queue 秒数、native-only 速度 HUD、検証計画 |
 | [ffmpeg-lgpl-source-distribution.md](ffmpeg-lgpl-source-distribution.md) | FFmpeg LGPLv3-or-later build の配布時チェックリスト、対応ソース、同梱外部ライブラリの確認メモ |
 | [licensing-tensorrt.md](licensing-tensorrt.md) | TensorRT 対応のライセンス、再配布境界、確認事項 |

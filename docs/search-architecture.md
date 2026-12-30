@@ -280,9 +280,13 @@ Ctrl+S / Ctrl+F の UI は [ui_main.rs](../src/ui_main.rs) の
 | モジュール | 役割 |
 | --- | --- |
 | [indexer_manager.rs](../src/indexer_manager.rs) | 全お気に入りの `SupervisorHandle` を束ね、Ctrl+G ワーカー spawn・進捗 snapshot・`sync_with_favorites`・App 終了時の停止を統括 |
-| [indexer_supervisor.rs](../src/indexer_supervisor.rs) | **1 お気に入り 1 本**。初期スキャン + notify-rs 監視 + 差分 ingest を統括 (メタ索引側) |
+| [file_list_runtime.rs](../src/file_list_runtime.rs) | 監視と一覧の場所を決め、場所ごとの worker と変更の配り先を持つ土台 (§1.1268) |
+| [file_list_supervisor.rs](../src/file_list_supervisor.rs) | **場所ごとに 1 本**。notify-rs 監視 + 変更の反映 + フォルダを歩く処理。`file_list.db` を直して使う側へ知らせる |
+| [file_list_migration.rs](../src/file_list_migration.rs) | 更新後の最初の起動で、`fts_meta.db` の行から一覧を写す |
+| [index_list_feed.rs](../src/index_list_feed.rs) / [index_list_compare.rs](../src/index_list_compare.rs) | 土台からの知らせを受け、一覧と `fts_meta.db` を範囲で比べて ingest / delete へ渡す |
+| [indexer_supervisor.rs](../src/indexer_supervisor.rs) | **1 お気に入り 1 本**。土台からの知らせの受信と差分 ingest、派生文の反映を統括 (メタ索引側)。監視もフォルダの走査もしない |
 | [indexer_progress.rs](../src/indexer_progress.rs) | Supervisor → UI 用の `ProgressReporter` (Mutex で包まれた短文 `current_activity`) |
-| [search_walker.rs](../src/search_walker.rs) | 起動時の再帰 walk + FS / `fts_meta.db` の差分を追加・変更・削除へ分類。Tantivy の path 集合は照合しない |
+| [search_walker.rs](../src/search_walker.rs) | 1 フォルダずつ読む歩き方 (`ScanSession`) と、種類・除外・リンクの判定。Tantivy の path 集合は照合しない |
 | [search_watcher.rs](../src/search_watcher.rs) | notify-rs `ReadDirectoryChangesW` ラッパ + 500ms debounce |
 | [ingest_worker.rs](../src/ingest_worker.rs) | メタ抽出 + Tantivy buffer + バッチ commit + fts_meta 状態遷移 |
 | [ingest_text.rs](../src/ingest_text.rs) | `PerSourceText` (filename / exif / xmp_tweet / png_prompt / pdf_meta / video_meta / sidecar、旧 tags はschema互換用) ビルダー |
@@ -297,6 +301,7 @@ Ctrl+S / Ctrl+F の UI は [ui_main.rs](../src/ui_main.rs) の
 | --- | --- |
 | [fts_index.rs](../src/fts_index.rs) | Tantivy 0.27 ラッパ（[段Cのscore collector試作・索引生成条件の検討は検収待ち](dependency-update-20261028.md#stage-c-027-layout)）。`IndexDoc` / `Fields` / `QueryFilters` / `build_bigram_and_query` / `search_page` |
 | [fts_meta.rs](../src/fts_meta.rs) | `fts_meta.db` (SQLite) ラッパ。ファイル単位の管理メタ (path / mtime / size / status=Ok\|Failed / index_generation)。検索原文は持たず Tantivy STORED に集約 |
+| [file_list_db.rs](../src/file_list_db.rs) | 監視する場所にあるファイルの一覧 `file_list.db` と、場所ごとの完走印 (§1.1268) |
 | [search_index_db.rs](../src/search_index_db.rs) | Ctrl+S 用 `search_index.db` (フォルダ / ZIP / PDF / 動画名) |
 
 ### 2.4 タグ機能
@@ -320,6 +325,7 @@ Ctrl+S / Ctrl+F の UI は [ui_main.rs](../src/ui_main.rs) の
 | `search_index.db` | Ctrl+S 用フォルダ/ZIP/PDF/動画名 index (SQLite LIKE で引く) | `search_index_db.rs` | `indexed_by_auto` 列で手動/自動エントリを区別 |
 | `fts_index/` | Tantivy index ディレクトリ (複数 segment ファイル + meta.json)。**INDEX_VERSION=5 以降は per-source `*_text` フィールドが STORED で原文を保持** | `fts_index.rs` → IngestSession | schema mismatch/missing/pending/semantic version 移行は共通 owner が SQLite inventory/scan印 reset + pending を durable commit してから旧 directory を wipe/create/open。新 reader まで成功後だけ pending clear。`tags` フィールドはschema互換用で検索/移行対象外 |
 | `fts_meta.db` | `files(path PK, favorite_id, kind, mtime, size, indexed_at, index_version, index_generation, status)` + `index_state` — INDEX_VERSION=5 で `*_norm` 列群を撤去し管理メタ専用に縮小 | `fts_meta.rs` | v9→v10 では files 再作成・version bump・`tantivy_rebuild_pending=1` を同じ transaction で確定。新 Tantivy index の open 成功後だけ marker を消す |
+| `file_list.db` | `folders` / `list_files` / `walked` / `state`。監視する場所にある画像・PDF・EPUB・動画・音声の一覧。お気に入りの列は持たない | `file_list_supervisor.rs` | 無くしても次の起動で 1 回歩けば戻る。索引の版の更新・作り直しでは消えない |
 | `tags.db` | `item_tags(item_key, tag, tag_key, applied_at)` / `tag_item_state` / `tag_meta`。mIV タグの正本 | `tags_db.rs` / `tag_write_worker.rs` | `tag_key` は NFKC + lowercase + `#` なし。Tantivy/XMP移行の既存marker/source行は歴史値として保持。任意のタグsidecar backup import同期状態もここに置く |
 
 **パスキー正規化**: Windows の大文字小文字非区別と区切り文字混在に備え、
@@ -392,23 +398,33 @@ App 起動
        ├─ probe handle を drop、旧 fts_index を wipe、新 index/reader を create/open
        ├─ 成功後だけ rebuild pending を clear (pending 有りでは旧 index の probe/open をしない)
        ├─ manager worker で起動時 reconciliation (§4.3) と所有範囲外 cleanup
-       └─ cleanup 完了後、実効 metadata / similar が有効なお気に入りごとに
-            IndexerSupervisor::spawn  (1 お気に入り 1 本、以降ずっと常駐)
+       └─ cleanup 完了後、一番外側の場所ごとに土台の worker (file_list_supervisor) を、
+            アイテム索引が有効なお気に入りごとに IndexerSupervisor を始める
 
-IndexerSupervisor (スレッド 1 本):
+土台の worker (場所ごとに 1 本、以降ずっと常駐):
   1. FsWatcher 起動 (notify-rs + 500ms debounce)
-  2. search_walker::scan  …… 初期スキャン (FS ↔ SQLite の3分類)
-         FS にあり DB になし → ingest queue
-         DB にあり FS になし → delete queue
-         両方あり mtime/size 差、または UUID/root の所有者不一致 → 再 ingest queue
-  3. IngestSession::run   …… Tantivy First 書き込み順序 (§4.2) で反映
-  4. 以降 watcher イベント (DebouncedChange) を受け取り小刻みに 3 と同じ処理
-  5. App drop で全員 cancel。join は全 supervisor 合計 4 秒まで、超過時は detach
+  2. 指紋が合う完走印があり、設定が「確認しない」なら歩かない。それ以外は場所を 1 回歩く
+  3. 1 フォルダ読むごとに file_list.db を直し、起点を 1 つ読み終えるごとに使う側へ知らせる
+  4. 以降は変更の知らせで一覧を直し、索引と別バージョン索引の登録へ配る
+
+IndexerSupervisor (お気に入りごとに 1 本。フォルダは歩かない):
+  1. 開始の判断を受ける。歩かない起動なら、一覧と fts_meta を比べる
+  2. 歩き終えた範囲・変わったフォルダは、その範囲だけ一覧と fts_meta を比べる
+         一覧にあり索引にない・値が違う → ingest
+         索引にあり一覧にない → 実際のファイルを確かめ、無いときだけ delete
+  3. 1 件の変更は apply_single_change で反映する
+  4. IngestSession::run …… Tantivy First 書き込み順序 (§4.2)
+  5. App drop で全員 cancel。join は合計 4 秒まで、超過時は detach
 
 IngestSession の writer は IndexerManager が保有する dispatcher 経由で共有する
 (Tantivy の writer は Index あたり 1 本制約)。通常タグ操作は tags.db のみを更新し、
 Tantivy writer には触れない。
 ```
+
+監視・フォルダを歩く処理・ファイル一覧は §1.1268 で土台へ移した。場所の決め方、歩く条件、
+一覧と索引の比べ方、索引からの移行の正本は
+[ファイル一覧の設計](file-list-base-1268-plan.md)。索引の版の更新や作り直しでは、中身は
+全部読み直すが、一覧がそろっていればフォルダは歩き直さない。
 
 AI 説明文は画像・PDF・EPUB と、説明文がある書庫・フォルダの本の ingest 時に
 `CaptionDb::open_read_only` の接続から読む。
@@ -426,19 +442,17 @@ DB未作成では予約せず、次の走査・反映の開始で接続を試み
 反映待ちの正本は `ai_caption.db` の trigger が付ける印であり、命令 channel やメモリ上の queue に依存しない。
 説明文がある書庫・フォルダの本も同じ反映経路を使い、追加・削除の候補判定を走査・watcherと共有する (§4.6)。
 
-アイテム索引の Full は `ScanResult::completeness` で FS の観測結果を
-`ObservationCompleteness::Complete / Incomplete` に分ける。read_dir 失敗、iterator の
-entry error、file_type / 特殊エントリ分類 / metadata 取得失敗、深さ制限のいずれかがあれば
-Incomplete とし、その走査では削除候補を生成しない。観測できた新規・変更ファイルの
-取り込みは継続する。存在しない root も read_dir 失敗なので、読めなかった既存行を保持する。
-診断には `entry_errors` と `classification_errors` も残し、supervisor のログに完全性を出す。
-通常の取消は `ScanError::Cancelled` で終了し、成功や再構築予約へ進まない。
-SQLite の inventory 読取失敗は `ScanError::Metadata` として区別し、共通 reporter の
-log/通知/pendingへ進む。実際の SQL エラーを、その後に立った cancel フラグや文字列判定で
-通常取消へ置き換えない。
-この型は観測の完全性だけを表し、書き込みの成功や Full 全体の成功を保証しない。
-Full 全体の `FullScanOutcome::Complete` でだけ起動省略の印を立てる
-(詳細・検証は [起動スキャン計画](startup-index-scan-plan.md) §11)。
+土台は 1 フォルダを読むごとに、直下の行をその場で直す。read_dir 失敗、iterator の entry error、
+file_type / 特殊エントリ分類 / metadata 取得失敗、深さ制限のどれかがあったフォルダでは、
+見つかった行の追加・更新だけを行い、行を消さない。存在しない root も read_dir 失敗なので、
+既存の行を残す。起点ごとの完全性・件数・診断を索引へ渡し、索引は持ち分に重なる起点を集計する。
+不完全な起点があっても、読めた範囲の比較は行う。
+通常の取消は成功や再構築予約へ進まない。比較の読取失敗は、一覧・索引のメタ情報・派生文の DB を
+型で分ける。索引と派生文の失敗だけを共通 reporter の log/通知/pending へ進め、一覧だけの失敗は
+ログと失敗結果にとどめる。一覧に書けない・開けない失敗は、起動ごとに 1 回だけ別の通知を出し、
+索引の再構築は予約しない。
+`fts_meta.scanned_once` は、持ち分全体の読取と比較が完全に成功した `FullScanOutcome::Complete`
+でだけ立てる。§1.1268 以降、歩くかどうかの判断には使わず、一覧への移行のときに読む。
 
 お気に入り編集は、FTS の `FullScanOutcome` と名前索引の `NameFullScanOutcome` を表示する。
 監視開始/初回表示の完了フラグが true でも、最後の Full が Failed なら「作成失敗」、
@@ -457,7 +471,7 @@ UI の drain は通知専用 mutex だけを取り、SQLite／同期 I/O／worke
 
 metadata の所有範囲は `metadata_ownership` が純関数で決める。最深 root が所有し、
 同じ正規化 root は UUID 文字列順の最小値で決着する。共通除外と内側の所有 root を
-差し引いた複数の SQL 区間だけを walker が取得する。Ctrl+G のお気に入り絞り込みと
+差し引いた複数の SQL 区間だけを、一覧と索引の比較で使う。Ctrl+G のお気に入り絞り込みと
 編集画面の件数も、選択 root 内の実効所有 UUID 集合を共有する。総件数は ID ごとの和。
 
 構成変更は `metadata_reconfiguration` worker が旧新 root の推移的な重複グループを
@@ -469,24 +483,23 @@ similar の構成も同じ固定 snapshot から worker が反映し、App の�
 cleanup は旧 ingest と同じ Background
 FIFO に置き、commit/reload 成功後に SQLite を削除する。失敗時は再試行せず既存
 rebuild pending を立てて通知し、次回起動で `files` と Tantivy の両方を作り直す。
-起動時 cleanup は S3 の印に関わらず Full が必要な現所有 root 集合を返す。
+起動時 cleanup で消した行は、続く一覧との比較で「一覧にあり索引にない」として入り直す。フォルダは歩き直さない。
 起動時の owner 照会は `path, favorite_id` の2列だけを covering index で読む。
 行ごとに所有判定し、削除対象 path と現所有 root だけを保持する。perf には読取と判定の
 時間・走査件数・収集した削除対象 path の最大件数を出す（プロセス全体のメモリ量ではない）。
 
 #### 終了応答性と有界 shutdown
 
-`skip_offline_change_scan` (既定 false) は起動時の初回 Full だけを省く設定。
+`skip_offline_change_scan` (既定 false) は起動時にフォルダを歩くのを省く設定。
 お気に入り編集と、環境設定の「ライブラリ > 検索インデックス」で変更する。
-`fts_meta.db.scanned_once` の root ごとの印と指紋 (正規化 root・所有 UUID・入れ子を含む
-除外 root・INDEX_VERSION・Susie を含む走査拡張子) が一致し、起動 cleanup の must-scan 集合と
-rebuild pending の対象でない場合だけ省く。watcher は従来どおり動き、差分・overflow・回復・
-手動確認は省かない。完全な観測・書き込み・prune の typed 成功でだけ印を立てる。
-イベントや途中終了・クラッシュでは消さず、ストア再作成と Failed cleanup で消す。
-構成変更と起動補修の削除は、旧行のrootと現在の補修先rootの印を同じ transaction で失効させる。
-初回・手動・overflow・監視回復の共通Full入口も、保存指紋が異なる場合は管理行や全文文書を
-変更する前に旧rootの印をtransactionで失効させる。Susieの拡張子集合を含む全指紋入力が対象で、
-元の入力に戻して再起動しても途中の索引を省略しない。同一指紋Fullの取消では旧印を保持する。
+土台の `file_list.db` の `walked` に場所の完走印があり、指紋 (場所・共通の除外・一覧の版・
+Susie を含む走査拡張子) が一致する場合だけ省く。省いた起動でも、一覧と索引の比較は行う。
+watcher は従来どおり動き、overflow・回復・手動確認は省かない。
+印を持つのは場所の worker だけで、未完了の仕事がある間は DB に印を置かない。
+設定の変更では、変えた所と重なる組の印を消し、その組の場所を 1 回ずつ歩く
+(条件の表は [ファイル一覧の設計](file-list-base-1268-plan.md) §6)。
+`fts_meta.scanned_once` も同じ条件で書き続ける。INDEX_VERSION を含む指紋が違うときは、管理行や
+全文文書を変更する前に印を消し、同じ指紋の取消・失敗では以前の印を残す。
 「お気に入り > 編集」の [今すぐ確認] は metadata-only Full、名前索引 Full、全 root の similar
 UserCheck 1回を非同期に要求する。similar は起動時と同じ metadata 照合で Complete の無変更
 ZIP / PDF を開かない実 Full で、起動時省略には入らない。MustOpen の修復要求と合流したときは
@@ -494,21 +507,20 @@ ZIP / PDF を開かない実 Full で、起動時省略には入らない。Must
 理由を通知して名前索引だけを確認する。一時停止中は再開後に実行する。
 
 大量削除では watcher overflow の full rescan、または debounce 済みイベント列が
-delete ingest を集中させる。walker / ingest のループcheckだけでは、共有I/O permit取得と
+delete ingest を集中させる。走査 / ingest のループcheckだけでは、共有I/O permit取得と
 writer dispatcherのreply待ちが無期限だったため、cancelを観測できずApp dropのjoinを塞いだ。
 
 v2.3.0第12弾では次を不変条件とする。
 
-- walk entryとFS ↔ SQLite差分、delete / ingest loopにcancel checkpointを置く。
+- 場所の worker は 1 フォルダごと、一覧と索引の比較と delete / ingest loop は各まとまりに cancel checkpoint を置く。
 - I/O permitとdispatcher replyは50ms timeoutでcancelを再確認する。cancel後は未flush batchを
   submitせず、受信済みを含むwatcher queueも捨てる。
 - IndexerManager dropはmanager-wide 4秒 deadlineでjoinし、未完了handleはdetachする。
   final commitとdispatcherの最終Dropはbackground finalizerがbest-effortで担当する。
 - submit済みbatchがcancel後にTantivyだけへ反映されても、SQLiteを先行更新しない
-  Tantivy Firstを維持する。Full の FS ↔ SQLite 差分は追加・変更・削除候補を再投入するが、
+  Tantivy Firstを維持する。一覧と SQLite の比較は追加・変更・削除候補を再投入するが、
   SQLite の署名が変わらない Ok 行に対応する全文文書の欠落は検出できない。
-  `skip_offline_change_scan` ON で省略した起動では Full 自体を省く。[今すぐ確認] も
-  同じ差分経路であり、Tantivy の全欠落を補修する保証はない。
+  [今すぐ確認] も同じ比較の経路であり、Tantivy の全欠落を補修する保証はない。
 
 ### 4.2 書き込みプロトコル (Tantivy First, INDEX_VERSION=6)
 
@@ -549,7 +561,7 @@ v2.3.0第12弾では次を不変条件とする。
 削除済みファイルが結果に出るのと同じ "短い窓" として許容する (実害はサムネイル
 読み込み失敗で気付ける)。
 
-Full は FS ↔ SQLite を照合し、Tantivy 全 path を照合しない。「3-way diff」は追加・変更・削除の
+Full は一覧 (`file_list.db`) ↔ SQLite を照合し、Tantivy 全 path を照合しない。「3-way diff」は追加・変更・削除の
 3分類を指した旧呼称で、3ストアの整合保証ではない。既存 Ok の更新時に delete だけが可視化され、
 commit/reload に失敗すると、SQLite の古い Ok が残って Full で欠落を検出できない場合がある。
 捕捉した commit/reload/SQLite apply/cleanup と実行由来の自動 merge 永続化失敗は共通 reporter へ
@@ -587,8 +599,8 @@ Failed 行の照会は `status != 0 AND +favorite_id IN (...)` とし、favorite
 正常行だけなら収集件数は0となる。
 
 この整理は `skip_offline_change_scan` ON でも省かない。Failed 行を掃除した root の印を消し、
-所有者の付け替えが必要な root は、削除と同じ SQLite transaction で印を消したうえで
-must-scan 集合で初回 Full を強制する。変更が無い起動整理は印を保持する。Tantivy の新規作成・
+所有者の付け替えが必要な root は、削除と同じ SQLite transaction で印を消す。
+消した行は、続く一覧との比較で入り直す (フォルダは歩き直さない)。変更が無い起動整理は印を保持する。Tantivy の新規作成・
 schema 再構築・rebuild pending でも全印を消し、同じ起動で古い印を再利用しない。
 
 VACUUM 等の housekeeping は起動経路から外し、全 supervisor が初期 scan を完了して
@@ -801,7 +813,7 @@ catalogは保持し、v1.0〜v1.3から直接更新する旧タグは取り込�
   `external_metadata::read_search_text` → `normalize_for_match` → `ingest_text` step 5。
 - **検出**: `<full>.json` → `<full>.txt` → `<stem>.json` → `<stem>.txt` の優先順位で最初の 1 つ。
   サイズ上限 2MB、連結上限 256KB、壊れ JSON は空に倒す。
-- **差分検出**: walker / supervisor は画像候補の **差分用署名** に
+- **差分検出**: 土台の一覧と索引の supervisor は画像候補の **差分用署名** に
   `diff_mtime = max(画像 mtime, サイドカー mtime)` と
   `diff_size = 画像 size + サイドカー fingerprint` (ファイル名 + size の安定ハッシュ、無しは 0) を
   織り込む (`CandidateFile.diff_mtime` / `diff_size`)。これでサイドカーの追加・編集・削除に加え、
@@ -827,7 +839,7 @@ catalogは保持し、v1.0〜v1.3から直接更新する旧タグは取り込�
 watcher・サイドカー逆引き・caption reflection（画像・PDF/EPUBも含む）は、共通の
 `build_candidate_from_path`がworker操作所有の`ExistingPathCasingCache`で実在する
 同じ論理pathの表記を復元する。通知やsidecar stemの表記を実ファイルの表記とみなさない。
-通常FS列挙は実pathを保持し、caption DBのkeyから候補を作るFullの本追加はwalkerで復元する。
+通常FS列挙は実pathを保持し、caption DBのkeyから候補を作るFullの本追加は一覧との比較の側で復元する。
 再レビュー追補: Windowsは`canonicalize`を使わず、各logical componentの名前を
 `FindFirstFileW`のexact probeで得る。directory symlink/junction aliasをリンク先へ置換しない。
 成功prefixのexact PathBufを最大4096件cacheし、watch 1イベント・caption反映500件・
@@ -1181,11 +1193,11 @@ Tantivy に渡すと position=0 由来で誤判定するため **post-filter 側
 | --- | --- | --- |
 | `search_index.db` | Ctrl+S (フォルダ/ZIP/PDF/動画名) | 既存の手動 index 生成と互換。粒度が荒く SQLite LIKE で十分。書き込み先が SQLite 単独なので 複数 supervisor が真並列で動ける |
 | `fts_index/` (Tantivy) | bigram 候補絞り込み + 検索原文 (`*_text` STORED) | Lucene 系 segment 構造。bigram 索引 + post-filter 用原文を集約することでクエリ経路から SQLite を外している |
-| `fts_meta.db` (SQLite) | ファイル管理メタ (path / mtime / size / status=Ok\|Failed / index_generation) | FS ↔ SQLite 差分の lookup と inventory。Ok は全文文書の現存証明ではない。起動時 reconciliation で Failed 行を整理し、該当 root の Full を要求する |
+| `fts_meta.db` (SQLite) | ファイル管理メタ (path / mtime / size / status=Ok\|Failed / index_generation) | 一覧との差分の lookup と inventory。Ok は全文文書の現存証明ではない。起動時 reconciliation で Failed 行を整理し、続く比較で取り込み直す |
 
 検索原文を Tantivy に集約しているのは、Ctrl+G の post-filter ループから SQLite SELECT を
 外して Mutex contention を消すため (INDEX_VERSION=6)。`fts_meta.db` を完全廃止しないのは、
-ファイル単位の差分検出 (walker の FS ↔ SQLite 照合) と起動時 reconciliation で SQL の集合演算を
+ファイル単位の差分検出 (一覧との照合) と起動時 reconciliation で SQL の集合演算を
 使えると実装が単純になるから。
 
 ### 6.3 なぜ Tantivy First 書き込み順序 (§4.2) か
@@ -1195,7 +1207,7 @@ fts_meta.db と Tantivy の書き込みは別ストレージなので、片方�
 INDEX_VERSION=6 は **Tantivy commit + reader reload 成功後にだけ SQLite を更新する**
 (Tantivy First) ことで、新規 Ok の先行公開を防ぐ。既存 Ok の更新・削除時に古い行と全文文書が
 不一致になる failure window は残るため、捕捉した永続化失敗は共通 reporter の pending へ進む。
-walker は「FS あり + DB なし」や署名差を再 ingest するが、同じ署名の Ok に対応する全文欠落を
+一覧との比較は「一覧にあり + DB なし」や署名差を再 ingest するが、同じ署名の Ok に対応する全文欠落を
 保証付きで検出する経路ではない。Tantivy commit は fsync を伴い高コストなので、
 100 件 / 5 秒のバッチ境界で commit し、その境界で SQLite を upsert / delete する。
 
@@ -1216,7 +1228,7 @@ filter 変更で再クエリされれば反映されるので実用上問題な�
 fts_meta.db の `favorite_id` に使うことで、表示名変更は index 保持のまま通せる。
 
 root path 変更 (別ディレクトリへの付替え) は別扱い: 旧 path の全 doc を
-Tantivy delete + SQLite delete してから新 path を再スキャンする (一括 path
+Tantivy delete + SQLite delete してから新 path の場所を 1 回歩いて入れ直す (一括 path
 更新はパス正規化 / ZIP 境界の事故が多いので採らない)。お気に入り編集
 ダイアログで path 変更時に確認を出す。
 
@@ -1306,7 +1318,7 @@ Tantivy commit自体を強制中断はしない。そこで上位のIndexerManag
 | UI スレッドのサムネ即時ロード / FS 読み取り | High | 無制限 (semaphore は通さない。UI は専用パス) |
 | PDF ワーカー (critical) / サムネイル priority ジョブ | High | 多め |
 | PDF ワーカー (normal) / サムネイル通常ジョブ | Normal | 中程度 |
-| 名前索引 / メタ索引 walker+ingest | Low | 速度プロファイルで 1 / 2 / 4 |
+| 名前索引 / ファイル一覧の走査 / メタ索引 ingest | Low | 速度プロファイルで 1 / 2 / 4 |
 
 ### 7.3 UI スレッドから禁止の同期 I/O
 
@@ -1317,8 +1329,8 @@ Tantivy commit自体を強制中断はしない。そこで上位のIndexerManag
 - `fts_meta.db` の IN 句 SELECT → **例外的に Ctrl+F の同期経路で呼ぶ**:
   表示中 path 数が数千上限 + prepared statement なので実測 数 ms 程度
   (500 path で 9ms 程度)。数万超になったら worker 化を検討
-- `notify::Watcher::new()` → supervisor spawn 時のみ
-- `std::fs::read_dir` → walker スレッドのみ。UI からは呼ばない
+- `notify::Watcher::new()` → 場所 worker・名前索引 supervisor の開始と、監視の張り直しのときのみ
+- `std::fs::read_dir` → 場所 worker・名前索引 supervisor などの裏のスレッドのみ。UI からは呼ばない
 
 ### 7.4 検索ビュー切替時の戻り先所有権
 
@@ -1445,7 +1457,7 @@ XMP・AI・EXIF・先頭 2MB・外部 JSON/TXT サイドカーの計数 API の�
 2. **Tantivy writer は 1 本**: 新しい書き込み経路 (別 worker) を足すなら
    `FtsWriterDispatcher` を共有する。独自に `fts.writer()` を呼ぶと `LockBusy`
    で全 upsert が無効化される。
-3. **Supervisor の drop 順序**: App drop 時は supervisor → FsWatcher → tempdir
+3. **Supervisor の drop 順序**: App drop 時は supervisor・場所 worker → FsWatcher → tempdir
    の順で閉じる。Windows で「使用中のファイルを削除できない」エラーを避ける。
 4. **Tantivy First の書き込み順序を崩さない**: ingest の順序 (IndexDoc 構築 →
    Tantivy batch commit + reader reload → SQLite upsert_meta_ok / delete_paths) は順番入替・

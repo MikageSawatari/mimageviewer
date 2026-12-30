@@ -15,9 +15,18 @@ enum Position {
 
 /// Measure on opening, then keep the preferred top-left until the screen changes.
 pub(crate) fn steady_modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    steady_modal_on(ctx, id, egui::Order::Foreground)
+}
+
+/// The same placement, on the layer that will actually display the modal.
+pub(crate) fn steady_modal_on(
+    ctx: &egui::Context,
+    id: egui::Id,
+    order: egui::Order,
+) -> egui::Modal {
     let screen = ctx.content_rect();
     let key = id.with(("steady_modal", ctx.viewport_id()));
-    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    let layer = egui::LayerId::new(order, id);
     let (visible, rect) = ctx.memory(|memory| {
         (
             memory.areas().visible_last_frame(&layer),
@@ -28,7 +37,7 @@ pub(crate) fn steady_modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     let mut area = egui::Area::new(id)
         .kind(egui::UiKind::Modal)
         .sense(egui::Sense::hover())
-        .order(egui::Order::Foreground)
+        .order(order)
         .interactable(true);
     if !visible {
         placement = Some(Placement {
@@ -78,6 +87,7 @@ mod tests {
         viewport: egui::ViewportId,
         screen: egui::Vec2,
         contents: Option<egui::Vec2>,
+        order: egui::Order,
     ) -> Option<(Rect, bool)> {
         let child = egui::ViewportId::from_hash_of("steady_child");
         let mut result = None;
@@ -110,11 +120,12 @@ mod tests {
                     }
                     if let Some(size) = contents {
                         let mut visible = false;
-                        let response = steady_modal(root.ctx(), egui::Id::unique("steady_test"))
-                            .show(root.ctx(), |ui| {
-                                visible = ui.is_visible();
-                                ui.allocate_exact_size(size, egui::Sense::hover());
-                            });
+                        let response =
+                            steady_modal_on(root.ctx(), egui::Id::unique("steady_test"), order)
+                                .show(root.ctx(), |ui| {
+                                    visible = ui.is_visible();
+                                    ui.allocate_exact_size(size, egui::Sense::hover());
+                                });
                         result = Some((response.response.rect, visible));
                     }
                 },
@@ -128,10 +139,14 @@ mod tests {
         viewport: egui::ViewportId,
         screen: egui::Vec2,
         size: egui::Vec2,
+        order: egui::Order,
+        first_may_measure: bool,
     ) -> Rect {
         let mut rect = Rect::NOTHING;
-        for _ in 0..4 {
-            rect = frame(ctx, viewport, screen, Some(size)).unwrap().0;
+        for pass in 0..4 {
+            let (current, visible) = frame(ctx, viewport, screen, Some(size), order).unwrap();
+            assert!(visible || (first_may_measure && pass == 0));
+            rect = current;
         }
         rect
     }
@@ -142,31 +157,47 @@ mod tests {
 
     #[test]
     fn steady_modal_open_growth_shrink_constraint_and_screen_change() {
-        for screen in [egui::vec2(1093.0, 614.0), egui::vec2(1600.0, 900.0)] {
-            let ctx = egui::Context::default();
-            let vp = egui::ViewportId::ROOT;
-            let small = egui::vec2(180.0, 60.0);
-            let large = egui::vec2(420.0, 300.0);
-            settled(&ctx, vp, screen, small);
-            frame(&ctx, vp, screen, None);
-            assert!(!frame(&ctx, vp, screen, Some(large)).unwrap().1);
-            let first = frame(&ctx, vp, screen, Some(large)).unwrap();
-            assert!(first.1);
-            let final_rect = settled(&ctx, vp, screen, large);
-            near(first.0.size(), final_rect.size());
-            near(first.0.min.to_vec2(), final_rect.min.to_vec2());
-            let grown = settled(&ctx, vp, screen, large + egui::vec2(30.0, 30.0));
-            near(grown.min.to_vec2(), final_rect.min.to_vec2());
-            let shrunk = settled(&ctx, vp, screen, small);
-            near(shrunk.min.to_vec2(), final_rect.min.to_vec2());
-            let overflow = settled(&ctx, vp, screen, egui::vec2(180.0, screen.y - 60.0));
-            assert!(overflow.top() < shrunk.top());
-            assert!(overflow.bottom() <= screen.y + 1.0);
-            let returned = settled(&ctx, vp, screen, small);
-            near(returned.min.to_vec2(), shrunk.min.to_vec2());
-            let changed = screen + egui::vec2(200.0, 100.0);
-            let recentered = settled(&ctx, vp, changed, small);
-            near(recentered.center().to_vec2(), changed * 0.5);
+        for order in [egui::Order::Foreground, egui::Order::Debug] {
+            for screen in [egui::vec2(1093.0, 614.0), egui::vec2(1600.0, 900.0)] {
+                let ctx = egui::Context::default();
+                let vp = egui::ViewportId::ROOT;
+                let small = egui::vec2(180.0, 60.0);
+                let large = egui::vec2(420.0, 300.0);
+                settled(&ctx, vp, screen, small, order, true);
+                frame(&ctx, vp, screen, None, order);
+                assert!(!frame(&ctx, vp, screen, Some(large), order).unwrap().1);
+                let first = frame(&ctx, vp, screen, Some(large), order).unwrap();
+                assert!(first.1);
+                let final_rect = settled(&ctx, vp, screen, large, order, false);
+                near(first.0.size(), final_rect.size());
+                near(first.0.min.to_vec2(), final_rect.min.to_vec2());
+                let grown = settled(
+                    &ctx,
+                    vp,
+                    screen,
+                    large + egui::vec2(30.0, 30.0),
+                    order,
+                    false,
+                );
+                near(grown.min.to_vec2(), final_rect.min.to_vec2());
+                let shrunk = settled(&ctx, vp, screen, small, order, false);
+                near(shrunk.min.to_vec2(), final_rect.min.to_vec2());
+                let overflow = settled(
+                    &ctx,
+                    vp,
+                    screen,
+                    egui::vec2(180.0, screen.y - 60.0),
+                    order,
+                    false,
+                );
+                assert!(overflow.top() < shrunk.top());
+                assert!(overflow.bottom() <= screen.y + 1.0);
+                let returned = settled(&ctx, vp, screen, small, order, false);
+                near(returned.min.to_vec2(), shrunk.min.to_vec2());
+                let changed = screen + egui::vec2(200.0, 100.0);
+                let recentered = settled(&ctx, vp, changed, small, order, false);
+                near(recentered.center().to_vec2(), changed * 0.5);
+            }
         }
     }
 
@@ -178,9 +209,17 @@ mod tests {
         let child = egui::ViewportId::from_hash_of("steady_child");
         let screen = egui::vec2(1600.0, 900.0);
         let size = egui::vec2(180.0, 60.0);
-        let before = settled(&ctx, root, screen, size);
-        settled(&ctx, child, egui::vec2(1093.0, 614.0), size * 2.0);
-        let after = settled(&ctx, root, screen, size);
+        let order = egui::Order::Foreground;
+        let before = settled(&ctx, root, screen, size, order, true);
+        settled(
+            &ctx,
+            child,
+            egui::vec2(1093.0, 614.0),
+            size * 2.0,
+            order,
+            true,
+        );
+        let after = settled(&ctx, root, screen, size, order, true);
         near(before.min.to_vec2(), after.min.to_vec2());
         near(before.size(), after.size());
     }

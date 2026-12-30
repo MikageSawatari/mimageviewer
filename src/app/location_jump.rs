@@ -63,6 +63,37 @@ impl App {
         Some(AddressBarNav::LocationJump(target))
     }
 
+    pub(crate) fn finish_fullscreen_context_folder_jump(
+        &mut self,
+        ctx: &egui::Context,
+        request: JumpToFolderRequest,
+    ) -> bool {
+        if self.fullscreen_idx.is_none()
+            || !self.fullscreen_close_return_is_main_context()
+            || self.current_viewer_session_is_detached_or_switching()
+            || self.location_jump_snapshot_blocked()
+            || !self.try_close_fullscreen()
+        {
+            return false;
+        }
+        #[cfg(windows)]
+        if self.fullscreen_idx.is_some() {
+            // An accepted TerminalClose may still own a native presentation effect.
+            self.execute_video_presentation_transition_effects(ctx);
+        }
+        if self.fullscreen_idx.is_some() {
+            return false;
+        }
+        self.reveal_minimized_main_for_root_dialog(ctx);
+        self.dispatch_main_input_nav_immediate(
+            AddressBarNav::ContextJump(Box::new(request)),
+            false,
+        );
+        // Keep the cleanup pass alive after the fullscreen viewport closes.
+        ctx.request_repaint();
+        true
+    }
+
     pub(super) fn location_jump_admission_blocked(&mut self) -> bool {
         let blocked = self.location_jump_snapshot_blocked()
             || self.main_chrome_pointer_blocked()
@@ -782,6 +813,41 @@ mod tests {
         );
         assert_eq!(app.fullscreen_idx, Some(0));
         assert!(app.fs_feedback_toast.is_some());
+    }
+
+    #[test]
+    fn section1415_fullscreen_folder_jump_refuses_snapshot_and_supersedes_close_return() {
+        let ctx = egui::Context::default();
+        for fixed in [false, true] {
+            let mut app = search_fixture(0);
+            if fixed {
+                app.toggle_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+                assert!(app.is_snapshot_active());
+            }
+            app.fullscreen_idx = Some(0);
+            let destination = app.tmp.path().to_path_buf();
+            let request = JumpToFolderRequest {
+                destination: JumpToFolderDestination::PhysicalDirectory(destination.clone()),
+                selection: JumpToFolderSelection::ExactPath(destination.join("selected.jpg")),
+                origin: None,
+            };
+            app.pending_return_to_parent.request_live();
+            assert_eq!(
+                app.finish_fullscreen_context_folder_jump(&ctx, request),
+                !fixed
+            );
+            if fixed {
+                assert_eq!(app.fullscreen_idx, Some(0));
+                assert!(app.is_snapshot_active());
+                assert!(app.fs_feedback_toast.is_some());
+                assert!(!app.context_folder_jump_pending());
+                assert!(app.pending_return_to_parent.is_pending());
+            } else {
+                assert!(app.fullscreen_idx.is_none());
+                assert!(app.context_folder_jump_pending());
+                assert!(!app.pending_return_to_parent.is_pending());
+            }
+        }
     }
 
     #[test]

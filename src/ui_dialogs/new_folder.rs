@@ -71,7 +71,8 @@ impl App {
                     if !self.admit_book_append_followup_mutation() {
                         return;
                     }
-                    self.new_folder_pending = Some(spawn_new_folder(parent, name));
+                    self.new_folder_pending =
+                        Some(spawn_new_folder(parent, name, self.idle_file_activity()));
                     ctx.request_repaint();
                     return;
                 }
@@ -140,12 +141,17 @@ impl App {
     }
 }
 
-fn spawn_new_folder(parent: PathBuf, name: String) -> NewFolderReceiver {
+fn spawn_new_folder(
+    parent: PathBuf,
+    name: String,
+    activity: crate::idle_prepare::owner::IdleActivity,
+) -> NewFolderReceiver {
     let (tx, rx) = mpsc::channel();
     let tx_on_spawn_error = tx.clone();
     let spawn_result = std::thread::Builder::new()
         .name("new-folder-worker".into())
         .spawn(move || {
+            let _activity = activity;
             let path = parent.join(&name);
             let result = std::fs::create_dir(&path)
                 .map(|()| NewFolderCreated { parent, path })

@@ -319,7 +319,37 @@ pub fn run_job(
     progress: Arc<VideoUpscaleProgressShared>,
     notify: impl Fn(String),
 ) -> Result<PathBuf, String> {
-    let pause_ai_hold = video_job_ai_hold(runtime.trt_worker_lifecycle().ai_use_tracker());
+    run_job_with_activity(job, runtime, model_manager, cancel, progress, notify, None)
+}
+
+pub(crate) fn run_job_with_activity(
+    job: VideoUpscaleJob,
+    runtime: Arc<AiRuntime>,
+    model_manager: Arc<ModelManager>,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<VideoUpscaleProgressShared>,
+    notify: impl Fn(String),
+    idle: Option<(
+        crate::idle_prepare::owner::IdleActivitySource,
+        crate::idle_prepare::owner::IdleActivity,
+    )>,
+) -> Result<PathBuf, String> {
+    let (idle_source, activity) = match idle {
+        Some((source, activity)) => (Some(source), Some(activity)),
+        None => (None, None),
+    };
+    let active = std::cell::RefCell::new(activity);
+    let ai_hold = video_job_ai_hold(runtime.trt_worker_lifecycle().ai_use_tracker());
+    let pause_ai_hold = |paused| {
+        ai_hold(paused);
+        if paused {
+            active.borrow_mut().take();
+        } else {
+            *active.borrow_mut() = idle_source.as_ref().and_then(|source| {
+                source.begin(crate::idle_prepare::decision::AppReason::FileOperation)
+            });
+        }
+    };
     crate::video::ffmpeg_loader::init()?;
     ffmpeg::init().map_err(|e| format!("FFmpeg init failed: {e}"))?;
 
@@ -430,6 +460,12 @@ pub fn run_job(
         &notify,
         &pause_ai_hold,
     );
+    // Cancellation while paused still owns the final filesystem cleanup.
+    if active.borrow().is_none() {
+        *active.borrow_mut() = idle_source.as_ref().and_then(|source| {
+            source.begin(crate::idle_prepare::decision::AppReason::FileOperation)
+        });
+    }
     if result.is_err() || cancel.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&part_path);
     }

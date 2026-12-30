@@ -1717,7 +1717,7 @@ fn tag_view_1367_waiting_list_accepts_standards_and_complete_page_values() {
         Some(&standard)
     );
     // Removing a favorite drops its standard even while a list is still being read.
-    app.clear_favorite_default(favorite);
+    app.apply_favorite_defaults_after_admission([(favorite, None)]);
     assert!(!app.adjustment_favorite_params.contains_key(&favorite));
     app.copy_params_to_global(standard.clone());
     assert_eq!(app.settings.global_preset, standard);

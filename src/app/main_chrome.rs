@@ -164,6 +164,9 @@ mod tests {
             auto_index_structure: false,
             auto_index_metadata: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
+            idle_prepare_captions: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
         }];
         env.settings.toolbar_favorites_display = crate::settings::ToolbarSectionDisplay::Buttons;
@@ -657,7 +660,7 @@ mod tests {
         kind: R6Menu,
         pos: egui::Pos2,
     ) {
-        app.context_menu_pos = pos;
+        app.context_menu_anchor = crate::app::ContextMenuAnchor::Mouse(pos);
         let owner = app.capture_grid_context_menu_owner(0);
         assert!(app.grid_context_menu_owner_is_current(owner));
         app.context_menu_idx = Some(owner);
@@ -941,7 +944,8 @@ mod tests {
                     let _ = app.render_toolbar(ui);
                     // A later producer can reserve a menu after the menu-drawing
                     // checkpoint. Its existence must not reject accepted chrome input.
-                    app.context_menu_pos = egui::pos2(800.0, 100.0);
+                    app.context_menu_anchor =
+                        crate::app::ContextMenuAnchor::Mouse(egui::pos2(800.0, 100.0));
                     let owner = app.capture_grid_context_menu_owner(0);
                     assert!(app.grid_context_menu_owner_is_current(owner));
                     app.context_menu_idx = Some(owner);

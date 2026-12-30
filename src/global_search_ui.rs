@@ -6359,6 +6359,72 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn section1411_search_recipe_survives_sort_drill_return_and_row_removal() {
+        use crate::app::book_materialization::{ExtractedSurface, ProjectionRecipe};
+        use crate::app::top_level_grid_view::TopLevelSearchView;
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = app.tmp.path().join("section1411-results");
+        std::fs::create_dir(&folder).unwrap();
+        let paths = [
+            folder.join("a.png"),
+            folder.join("b.png"),
+            folder.join("c.png"),
+        ];
+        for path in &paths {
+            image::RgbImage::new(2, 3).save(path).unwrap();
+        }
+        app.settings.auto_fullscreen_image_folders = false;
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.record_book_resume(2);
+        let admitted = app
+            .book_resume_writer
+            .as_ref()
+            .unwrap()
+            .watermarks()
+            .admitted;
+        app.global_search.aggregate = false;
+        g1_publish_search_hits(&mut app, &ctx, &paths);
+        let recipe =
+            ProjectionRecipe::ExtractedResult(ExtractedSurface::Search(TopLevelSearchView::Global));
+        assert_eq!(app.projection_recipe, recipe);
+        app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+        app.apply_sort_change_reload();
+        section1409_settle_metadata(&mut app, &ctx, |app| {
+            app.items.first() == Some(&GridItem::Image(paths[2].clone()))
+        });
+        assert_eq!(app.projection_recipe, recipe);
+
+        app.global_search.aggregate = true;
+        app.rebuild_items_from_global_search();
+        section1409_settle_metadata(&mut app, &ctx, |app| {
+            matches!(app.items.as_slice(), [GridItem::SearchContainer { .. }])
+        });
+        assert_eq!(app.projection_recipe, recipe);
+        app.drill_into_container(folder, false);
+        section1409_settle_metadata(&mut app, &ctx, |app| app.items.len() == 3);
+        assert_eq!(app.projection_recipe, recipe);
+        app.remove_items_batch(&[1]);
+        assert_eq!(app.items.len(), 2);
+        assert_eq!(app.projection_recipe, recipe);
+        app.record_book_resume(0);
+        assert_eq!(
+            app.book_resume_writer
+                .as_ref()
+                .unwrap()
+                .watermarks()
+                .admitted,
+            admitted
+        );
+
+        app.drill_back_to_top();
+        section1409_settle_metadata(&mut app, &ctx, |app| {
+            matches!(app.items.as_slice(), [GridItem::SearchContainer { .. }])
+        });
+        assert_eq!(app.projection_recipe, recipe);
+    }
+
     /// Keep applied conditions unaccepted while exercising a real RatedBatch and
     /// the existing synchronous projection boundary for the retained partial rows.
     fn section690_streamed_rows_without_applied_conditions(
@@ -7495,6 +7561,9 @@ pub(crate) mod tests {
             auto_index_metadata: on,
             auto_index_structure: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
+            idle_prepare_captions: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
         }
     }

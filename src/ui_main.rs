@@ -14,9 +14,9 @@ use eframe::egui;
 #[cfg(test)]
 use crate::app::GridScrollIntent;
 use crate::app::{
-    App, FacetField, GridClickPairingState, GridClickSelectionAnchor, GridCursorMove,
-    LazyColumnState, QuickFolderSlotId, QuickFolderSwitchTarget, apply_grid_cursor_move,
-    grid_selection_anchor,
+    App, ContextMenuAnchor, FacetField, GridClickPairingState, GridClickSelectionAnchor,
+    GridCursorMove, LazyColumnState, QuickFolderSlotId, QuickFolderSwitchTarget,
+    apply_grid_cursor_move, grid_selection_anchor,
 };
 use crate::grid_item::{GridItem, ThumbnailState};
 use crate::keymap::{KeyAction, Keymap, MenuCommandId, TopMenuId, resolve_menu_layout};
@@ -1428,6 +1428,19 @@ pub(crate) fn grid_touch_fraction_is_visible(remainder_y: f32) -> bool {
     remainder_y > GRID_TOUCH_REMAINDER_EPSILON
 }
 
+struct GridTouchScrollResult {
+    fractional_drag_y: f32,
+    display_scroll_offset_y: f32,
+    touch_input_changed: bool,
+    touch_scroll_active: bool,
+    snap_glide_active: bool,
+    glide_advanced: bool,
+    touch_owns_native_y: bool,
+    #[cfg(test)]
+    pinch_owns_scroll: bool,
+    resolved: crate::app::ResolvedGridScroll,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct GridTouchScrollPosition {
     anchor_y: f32,
@@ -1720,6 +1733,29 @@ pub(crate) fn grid_touch_scroll_remainder(
     items_generation: u64,
 ) -> f32 {
     grid_touch_scroll_state(ctx, context, scope, anchor_y, row_h, items_generation).remainder_y
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn freeze_grid_touch_glide_for_test(
+    ctx: &egui::Context,
+    context: crate::app::ViewerContextId,
+) {
+    let id = grid_touch_scroll_state_id(ctx, context);
+    ctx.data_mut(|data| {
+        let mut state = data
+            .get_temp::<GridTouchScrollState>(id)
+            .expect("active glide");
+        let GridTouchScrollPhase::Glide { animation, .. } = state.phase else {
+            panic!("expected a glide");
+        };
+        // The production clock uses saturating elapsed time. Keep the sample at
+        // the start of the glide regardless of time spent drawing test frames.
+        state.phase = GridTouchScrollPhase::Glide {
+            animation,
+            started_at: std::time::Instant::now() + std::time::Duration::from_secs(3600),
+        };
+        data.insert_temp(id, state);
+    });
 }
 
 /// Grid retention always belongs to ROOT, even when requested by a fullscreen callback.
@@ -5494,6 +5530,9 @@ struct DetailsHeaderDrag {
     start: egui::Pos2,
     latest: egui::Pos2,
 }
+
+const DETAILS_RESIZE_HANDLE_LEFT: f32 = 8.0;
+const DETAILS_RESIZE_HANDLE_RIGHT: f32 = 4.0;
 
 fn details_ordered_columns(
     settings: &crate::settings::Settings,
@@ -22086,7 +22125,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         ctx: &egui::Context,
         cell: &GridCellInput,
         clicks: Vec<crate::app::AcceptedGridClick>,
-        secondary_pos: Option<egui::Pos2>,
+        secondary_pos: Option<ContextMenuAnchor>,
         allow_drag: bool,
     ) -> Option<AddressBarNav> {
         let idx = cell.index;
@@ -22482,20 +22521,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         // 右クリック → コンテキストメニュー
         if !self.items_are_drive_list
-            && secondary_clicked
-            && !selection_info_bar_contains_pos(self.selection_info_bar_rect, secondary_pos)
+            && let Some(anchor) = secondary_pos
+            && !selection_info_bar_contains_pos(self.selection_info_bar_rect, Some(anchor.pos()))
             && !self.mouse_ring_context_menu_suppressed(ctx)
         {
             self.select_grid_secondary_cell(idx);
             self.update_last_selected_image();
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(idx));
-            self.context_menu_pos = secondary_pos.unwrap_or_default();
+            self.context_menu_anchor = anchor;
             // アイテムメニューを開いた経路を残す。ヘッダ右クリックでこのメニューが
             // 出る間欠不具合 (§1.168) は再現待ちで、`context_menu_idx` を書くのは
             // ここを含め 3 か所だけ。次に出たときログだけで経路が決まるようにしておく。
             crate::logger::log(format!(
                 "[ctxmenu-probe] path=cell idx={idx} pos={:?} cell_rect={:?} view_mode={:?}",
-                self.context_menu_pos, cell_rect, self.settings.grid_view_mode
+                self.context_menu_anchor.pos(),
+                cell_rect,
+                self.settings.grid_view_mode
             ));
         }
 
@@ -22560,7 +22601,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 self.settings.grid_view_mode
             ));
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(usize::MAX));
-            self.context_menu_pos = pos;
+            self.context_menu_anchor = ContextMenuAnchor::Mouse(pos);
             ctx.request_repaint();
         }
     }
@@ -22809,10 +22850,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     ctx,
                                     cell,
                                     Vec::new(),
-                                    Some(pos),
+                                    Some(ContextMenuAnchor::Mouse(pos)),
                                     false,
                                 );
-                                self.context_menu_pos = pos;
+                                self.context_menu_anchor.set_mouse_pos(pos);
                             } else if background_allowed
                                 && widget.is_none()
                                 && background_contains(pos)
@@ -22913,9 +22954,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         cell,
                         Vec::new(),
                         long_touch.then(|| {
-                            cell.response
-                                .interact_pointer_pos()
-                                .unwrap_or(cell.response.rect.center())
+                            ContextMenuAnchor::Touch(
+                                cell.response
+                                    .interact_pointer_pos()
+                                    .unwrap_or(cell.response.rect.center()),
+                            )
                         }),
                         self.grid_right_drag_primary_suppression
                             == GridRightDragPrimarySuppression::Idle,
@@ -22992,7 +23035,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if ring == crate::ring_shortcut::MouseFlickOutcome::ShortTap {
             let idx = self.mouse_ring_grid_target_idx.take();
             self.open_grid_right_drag_short_tap_menu(ctx, idx, pos);
-            self.context_menu_pos = pos;
+            self.context_menu_anchor.set_mouse_pos(pos);
         }
         let gesture = self.update_mouse_gesture_with_pos(
             ctx,
@@ -23012,7 +23055,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if gesture == crate::ring_shortcut::MouseFlickOutcome::ShortTap {
             let idx = self.mouse_gesture_grid_target_idx.take();
             self.open_grid_right_drag_short_tap_menu(ctx, idx, pos);
-            self.context_menu_pos = pos;
+            self.context_menu_anchor.set_mouse_pos(pos);
         }
         if ring == crate::ring_shortcut::MouseFlickOutcome::Fired
             || gesture == crate::ring_shortcut::MouseFlickOutcome::Fired
@@ -23049,7 +23092,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.select_grid_secondary_cell(idx);
             self.update_last_selected_image();
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(idx));
-            self.context_menu_pos = pos;
+            self.context_menu_anchor = ContextMenuAnchor::Mouse(pos);
             // §1.168 の経路特定用。cell 経路と同じ理由でここにも残す。
             crate::logger::log(format!(
                 "[ctxmenu-probe] path=short_tap idx={idx} pos={pos:?} view_mode={:?}",
@@ -23107,6 +23150,428 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         resolved.external(session, Self::grid_scroll_transport_id(ctx))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn apply_grid_touch_scroll(
+        &mut self,
+        ctx: &egui::Context,
+        grid_context: crate::app::ViewerContextId,
+        touch_frame: &crate::touch_correlation::TouchFrame,
+        touch_scroll_enabled: bool,
+        (cols, cell_w, cell_h, viewport_h): (usize, f32, f32, f32),
+        max_offset: f32,
+        mut resolved: crate::app::ResolvedGridScroll,
+    ) -> GridTouchScrollResult {
+        let details = self.settings.grid_view_mode == GridViewMode::Details;
+        let widget_passthrough =
+            details && touch_frame.owner() == crate::touch_input::TouchOwner::WidgetPassthrough;
+        // A details pinch does not consume the vertical settle initiated by ScrollGridEnd.
+        let details_pinch = details && touch_frame.owner() == crate::touch_input::TouchOwner::Pinch;
+        let before_touch = self.grid_scroll.offset();
+        let scroll_state = grid_touch_scroll_state(
+            ctx,
+            grid_context,
+            self.grid_scroll_scope(),
+            self.grid_scroll.offset(),
+            cell_h,
+            self.items_generation,
+        );
+        let mut fractional_drag_y = scroll_state.remainder_y;
+        let mut touch_scroll_phase = scroll_state.phase;
+        let mut touch_input_changed = false;
+        let mut glide_advanced = false;
+        let snap_now = std::time::Instant::now();
+        if let GridTouchScrollPhase::Glide {
+            animation,
+            started_at,
+        } = touch_scroll_phase
+        {
+            let elapsed = snap_now.saturating_duration_since(started_at);
+            let position = grid_touch_snap_position_at(animation, elapsed);
+            self.grid_scroll.adopt_offset(position.anchor_y);
+            fractional_drag_y = position.remainder_y;
+            glide_advanced = true;
+            if elapsed >= GRID_TOUCH_SNAP_GLIDE_DURATION {
+                touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
+                if crate::touch_debug::touch_debug_enabled() {
+                    crate::logger::log(format!(
+                        "[TOUCH-DEBUG] grid_scroll_glide_finish anchor={:.2} remainder={:.2}",
+                        position.anchor_y, position.remainder_y
+                    ));
+                }
+            }
+        }
+        for command in touch_frame
+            .grid_commands(self.grid_scroll_scope())
+            .iter()
+            .copied()
+            .take(if touch_scroll_enabled { usize::MAX } else { 0 })
+        {
+            match command {
+                crate::touch_input::TouchCommand::ScrollGrid { delta_y } => {
+                    let previous_direction = match touch_scroll_phase {
+                        GridTouchScrollPhase::Contact { direction } => direction,
+                        GridTouchScrollPhase::Glide { .. } => None,
+                    };
+                    if matches!(touch_scroll_phase, GridTouchScrollPhase::Glide { .. })
+                        && crate::touch_debug::touch_debug_enabled()
+                    {
+                        crate::logger::log(format!(
+                            "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=scroll anchor={:.2} remainder={fractional_drag_y:.2}",
+                            self.grid_scroll.offset()
+                        ));
+                    }
+                    let before_y = self.grid_scroll.offset() + fractional_drag_y;
+                    let position = apply_grid_touch_scroll_delta(
+                        self.grid_scroll.offset(),
+                        fractional_drag_y,
+                        delta_y,
+                        cell_h,
+                        max_offset,
+                    );
+                    let after_y = position.anchor_y + position.remainder_y;
+                    let direction =
+                        grid_touch_direction_after_move(before_y, after_y, previous_direction);
+                    self.grid_scroll.adopt_offset(position.anchor_y);
+                    fractional_drag_y = position.remainder_y;
+                    touch_scroll_phase = GridTouchScrollPhase::Contact { direction };
+                    touch_input_changed = true;
+                }
+                crate::touch_input::TouchCommand::ScrollGridEnd => {
+                    let before_y = self.grid_scroll.offset() + fractional_drag_y;
+                    let direction = match touch_scroll_phase {
+                        GridTouchScrollPhase::Contact { direction } => direction,
+                        GridTouchScrollPhase::Glide { .. } => None,
+                    };
+                    let plan = plan_grid_touch_snap(
+                        self.grid_scroll.offset(),
+                        fractional_drag_y,
+                        cell_h,
+                        max_offset,
+                        direction,
+                    );
+                    match plan {
+                        GridTouchSnapPlan::Immediate(position) => {
+                            if crate::touch_debug::touch_debug_enabled() {
+                                crate::logger::log(format!(
+                                    "[TOUCH-DEBUG] grid_scroll_settle mode=instant direction={direction:?} before={before_y:.2} after={:.2} travel={:.2} threshold={:.2}",
+                                    position.anchor_y,
+                                    (position.anchor_y - before_y).abs(),
+                                    cell_h * GRID_TOUCH_SNAP_GLIDE_MIN_TRAVEL_RATIO
+                                ));
+                            }
+                            self.grid_scroll.adopt_offset(position.anchor_y);
+                            fractional_drag_y = position.remainder_y;
+                            touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
+                        }
+                        GridTouchSnapPlan::Glide(animation) => {
+                            if crate::touch_debug::touch_debug_enabled() {
+                                crate::logger::log(format!(
+                                    "[TOUCH-DEBUG] grid_scroll_settle mode=glide direction={direction:?} before={before_y:.2} target={:.2} travel={:.2} threshold={:.2} duration_ms={}",
+                                    animation.target.anchor_y,
+                                    animation.travel_y(),
+                                    cell_h * GRID_TOUCH_SNAP_GLIDE_MIN_TRAVEL_RATIO,
+                                    GRID_TOUCH_SNAP_GLIDE_DURATION.as_millis()
+                                ));
+                            }
+                            self.grid_scroll.adopt_offset(animation.start.anchor_y);
+                            fractional_drag_y = animation.start.remainder_y;
+                            touch_scroll_phase = GridTouchScrollPhase::Glide {
+                                animation,
+                                started_at: snap_now,
+                            };
+                        }
+                    }
+                    touch_input_changed = true;
+                }
+                crate::touch_input::TouchCommand::Zoom { factor, .. } if !details => {
+                    let old_cols = self.settings.grid_cols;
+                    let update = apply_grid_pinch_column_factor(
+                        ctx,
+                        grid_context,
+                        self.grid_scroll_scope(),
+                        old_cols,
+                        factor,
+                    );
+                    if update.columns_changed {
+                        let changed =
+                            self.change_grid_cols_by(update.new_cols as i32 - old_cols as i32);
+                        debug_assert!(changed);
+                        ctx.request_repaint();
+                    }
+                    if crate::touch_debug::touch_debug_enabled() && update.threshold_crossed {
+                        crate::logger::log(format!(
+                            "[TOUCH-DEBUG] grid_pinch_columns factor={factor:.4} accumulated={:.4} cols={old_cols}->{} changed={}",
+                            update.accumulated_scale, update.new_cols, update.columns_changed
+                        ));
+                    }
+                }
+                crate::touch_input::TouchCommand::PinchEnd if !details => {
+                    finish_grid_pinch_column_gesture(self, ctx, "pinch_end");
+                }
+                crate::touch_input::TouchCommand::Zoom { .. }
+                | crate::touch_input::TouchCommand::PinchEnd => {}
+                // The grid gives pinch exclusive ownership: centroid
+                // motion must not scroll while scale changes columns.
+                crate::touch_input::TouchCommand::Pan { .. } => {}
+                crate::touch_input::TouchCommand::ToggleChrome
+                | crate::touch_input::TouchCommand::PageSide { .. } => {}
+            }
+        }
+        if let GridTouchScrollPhase::Glide {
+            animation,
+            started_at,
+        } = touch_scroll_phase
+            && (widget_passthrough || (touch_frame.is_active() && !details_pinch))
+        {
+            // Native widgets need a canonical position before their press is
+            // handled. Complete the chosen snap instead of losing its direction.
+            let position = if widget_passthrough {
+                animation.target
+            } else {
+                grid_touch_snap_position_at(
+                    animation,
+                    snap_now.saturating_duration_since(started_at),
+                )
+            };
+            self.grid_scroll.adopt_offset(position.anchor_y);
+            fractional_drag_y = position.remainder_y;
+            touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
+            touch_input_changed = true;
+            if crate::touch_debug::touch_debug_enabled() {
+                crate::logger::log(format!(
+                    "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=touch owner={:?} anchor={:.2} remainder={:.2}",
+                    touch_frame.owner(),
+                    position.anchor_y,
+                    position.remainder_y
+                ));
+            }
+        }
+        if (widget_passthrough
+            || touch_frame.touch_cancelled()
+            || touch_frame.owner() == crate::touch_input::TouchOwner::Cancelled
+            // A tap candidate can interrupt a glide before pinch promotion.
+            // There is then no ScrollGridEnd to settle the inherited remainder.
+            || (details_pinch && matches!(touch_scroll_phase, GridTouchScrollPhase::Contact { .. })))
+            && fractional_drag_y > GRID_TOUCH_REMAINDER_EPSILON
+        {
+            let direction = match touch_scroll_phase {
+                GridTouchScrollPhase::Contact { direction } => direction,
+                GridTouchScrollPhase::Glide { .. } => None,
+            };
+            let position = settle_grid_touch_scroll(
+                self.grid_scroll.offset(),
+                fractional_drag_y,
+                cell_h,
+                max_offset,
+                direction,
+            );
+            self.grid_scroll.adopt_offset(position.anchor_y);
+            fractional_drag_y = position.remainder_y;
+            touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
+            touch_input_changed = true;
+        }
+        if touch_frame.touch_cancelled()
+            || touch_frame.owner() == crate::touch_input::TouchOwner::Cancelled
+        {
+            finish_grid_pinch_column_gesture(self, ctx, "cancel");
+        }
+        // A touch that interrupted a glide may remain a tap rather
+        // than becoming GridScroll. Once that contact leaves, settle
+        // the inherited remainder instead of stranding a fractional
+        // viewport indefinitely.
+        if let GridTouchScrollPhase::Contact { direction } = touch_scroll_phase
+            && !touch_frame.is_active()
+            && fractional_drag_y > GRID_TOUCH_REMAINDER_EPSILON
+        {
+            match plan_grid_touch_snap(
+                self.grid_scroll.offset(),
+                fractional_drag_y,
+                cell_h,
+                max_offset,
+                direction,
+            ) {
+                GridTouchSnapPlan::Immediate(position) => {
+                    self.grid_scroll.adopt_offset(position.anchor_y);
+                    fractional_drag_y = position.remainder_y;
+                    touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
+                }
+                GridTouchSnapPlan::Glide(animation) => {
+                    self.grid_scroll.adopt_offset(animation.start.anchor_y);
+                    fractional_drag_y = animation.start.remainder_y;
+                    touch_scroll_phase = GridTouchScrollPhase::Glide {
+                        animation,
+                        started_at: snap_now,
+                    };
+                }
+            }
+            touch_input_changed = true;
+        }
+        set_grid_touch_scroll_state(
+            ctx,
+            grid_context,
+            self.grid_scroll_scope(),
+            self.grid_scroll.offset(),
+            cell_h,
+            self.items_generation,
+            fractional_drag_y,
+            touch_scroll_phase,
+        );
+        let touch_scroll_active = touch_scroll_enabled
+            && touch_frame.is_active()
+            && touch_frame.owner() == crate::touch_input::TouchOwner::GridScroll;
+        let snap_glide_active = grid_touch_snap_needs_animation_repaint(touch_scroll_phase);
+        if touch_input_changed || touch_scroll_active || snap_glide_active || glide_advanced {
+            self.note_grid_touch_scroll_activity();
+        }
+        // The glide is the only animation repaint producer. Its
+        // terminal frame changes the phase before this branch, so an
+        // absent Glide state cannot keep requesting animation frames.
+        if snap_glide_active {
+            ctx.request_repaint();
+        } else if touch_input_changed {
+            ctx.request_repaint();
+        }
+        let display_scroll_offset_y = self.grid_scroll.offset() + fractional_drag_y;
+        // Raw list gestures own Y from the tap candidate through the terminal
+        // touch frame, except for details widgets. Correlation keeps ordinary
+        // mouse and retired tails distinct.
+        let touch_owns_native_y = touch_scroll_enabled
+            && !widget_passthrough
+            && touch_frame.grid_owns_native_y(self.grid_scroll_scope());
+        #[cfg(test)]
+        let pinch_owns_scroll = touch_scroll_enabled
+            && ((touch_frame.is_active()
+                && touch_frame.owner() == crate::touch_input::TouchOwner::Pinch)
+                || touch_frame
+                    .grid_commands(self.grid_scroll_scope())
+                    .iter()
+                    .any(|command| {
+                        matches!(
+                            command,
+                            crate::touch_input::TouchCommand::Zoom { .. }
+                                | crate::touch_input::TouchCommand::PinchEnd
+                        )
+                    }));
+        if widget_passthrough {
+            if touch_input_changed || glide_advanced {
+                // Hand off a settled anchor without blocking native bar capture.
+                resolved.position =
+                    egui::scroll_area::ExternalScrollPosition::Set(display_scroll_offset_y);
+            }
+        } else if touch_input_changed
+            || touch_scroll_active
+            || snap_glide_active
+            || glide_advanced
+            || grid_touch_fraction_is_visible(fractional_drag_y)
+            || touch_owns_native_y
+        {
+            resolved.position =
+                egui::scroll_area::ExternalScrollPosition::AppGesture(display_scroll_offset_y);
+        }
+
+        if grid_touch_scroll_diagnostic_changed(
+            before_touch,
+            self.grid_scroll.offset(),
+            scroll_state.phase,
+            touch_scroll_phase,
+        ) {
+            self.log_rating_grid_scroll(
+                &format!("touch phase={touch_scroll_phase:?} remainder={fractional_drag_y:.1}"),
+                before_touch,
+                self.grid_scroll.offset(),
+                (cols, cell_w, cell_h, viewport_h),
+            );
+        }
+
+        GridTouchScrollResult {
+            fractional_drag_y,
+            display_scroll_offset_y,
+            touch_input_changed,
+            touch_scroll_active,
+            snap_glide_active,
+            glide_advanced,
+            touch_owns_native_y,
+            #[cfg(test)]
+            pinch_owns_scroll,
+            resolved,
+        }
+    }
+
+    fn details_list_layout(&self, ui: &egui::Ui) -> DetailsListLayoutResolution {
+        resolve_details_list_layout(
+            ui.available_rect_before_wrap(),
+            ui.available_height().max(0.0),
+            ui.spacing().item_spacing.y,
+            self.visible_indices.len() as f32 * Self::DETAILS_ROW_H,
+            ui.ctx().pixels_per_point(),
+            &self.settings,
+            self.items_are_rating_view,
+            self.items_are_tag_view,
+        )
+    }
+
+    fn details_touch_exclusions(
+        ui: &egui::Ui,
+        resolved: DetailsListLayoutResolution,
+    ) -> Vec<egui::Rect> {
+        let surface = ui.available_rect_before_wrap();
+        let header_bottom = surface.top() + Self::DETAILS_HEADER_H;
+        let body_bottom = surface.bottom() - resolved.hbar;
+        let mut excluded = vec![egui::Rect::from_min_max(
+            surface.min,
+            egui::pos2(surface.right(), header_bottom),
+        )];
+        if resolved.horizontal_policy.overflow {
+            excluded.push(egui::Rect::from_min_max(
+                egui::pos2(surface.left(), body_bottom),
+                surface.max,
+            ));
+        }
+        if resolved.needs_vscroll {
+            // The vertical bar is part of the horizontally scrolling pane. Its
+            // lane is clipped by the outer ScrollArea just like the header/rows.
+            let horizontal_offset = if resolved.horizontal_policy.overflow {
+                let previous_id_key = ui.make_persistent_id((
+                    "details_list_previous_horizontal_id",
+                    ui.ctx().viewport_id(),
+                ));
+                ui.ctx()
+                    .data(|data| data.get_temp::<egui::Id>(previous_id_key))
+                    .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))
+                    .map_or(0.0, |state| state.unclamped_offset().x)
+            } else {
+                0.0
+            };
+            let origin = details_scroll_content_origin_x(
+                surface.left() - horizontal_offset,
+                ui.ctx().pixels_per_point(),
+            );
+            let right = origin
+                + resolved
+                    .horizontal_policy
+                    .scroll_extent
+                    .max(surface.width());
+            let style = details_scroll_style();
+            let bar_right = right - style.bar_outer_margin;
+            let bar_left = bar_right - style.bar_width;
+            // egui clamps the hit rectangle to the outer clip even when the
+            // solid bar is entirely offscreen. Only a painted bar owns touch.
+            if bar_left < surface.right() {
+                let hit_left =
+                    bar_right.min(surface.right() - style.bar_outer_margin) - style.bar_width;
+                let lane = egui::Rect::from_min_max(
+                    egui::pos2((right - resolved.gutter).min(hit_left), header_bottom),
+                    egui::pos2(right, body_bottom),
+                )
+                .intersect(surface);
+                if lane.is_positive() {
+                    excluded.push(lane);
+                }
+            }
+        }
+        excluded
+    }
+
     fn render_details_list(
         &mut self,
         ui: &mut egui::Ui,
@@ -23116,6 +23581,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         suppress_primary_pointer: bool,
         previous_grid_click_pairing: GridClickPairingState,
         touch_frame: &crate::touch_correlation::TouchFrame,
+        resolved_layout: DetailsListLayoutResolution,
+        touch_scroll_enabled: bool,
     ) -> Option<AddressBarNav> {
         let horizontal_source_rect = ui.available_rect_before_wrap();
         let avail_w = horizontal_source_rect.width().max(1.0);
@@ -23135,7 +23602,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // 横方向の要否は egui の丸め後 content_size に任せず、アプリが所有する全列幅を
         // 物理ピクセル右端へ変換して決める。横バーが出ると縦 viewport が縮み、縦バー gutter が
         // 新たに必要になる場合があるため、false -> true の単調な状態を最大 3 回で収束させる。
-        let pixels_per_point = ui.ctx().pixels_per_point();
         let DetailsListLayoutResolution {
             layout,
             horizontal_policy,
@@ -23143,16 +23609,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             viewport_h_est,
             needs_vscroll,
             gutter,
-        } = resolve_details_list_layout(
-            horizontal_source_rect,
-            avail_h,
-            ui.spacing().item_spacing.y,
-            natural_h,
-            pixels_per_point,
-            &self.settings,
-            self.items_are_rating_view,
-            self.items_are_tag_view,
-        );
+        } = resolved_layout;
         let details_scroll_style = details_scroll_style();
         let content_w = layout.pane_w;
         self.last_details_name_width = layout.name_w;
@@ -23170,6 +23627,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let capture_drop_folders =
             self.is_physical_folder_listing() && self.grid_item_input_allowed();
         let mut egui_offset_y = self.grid_scroll.offset();
+        let mut touch_owns_native_y = false;
+        let mut fractional_drag_y = 0.0;
         let mut hovered_preview: Option<(usize, egui::Rect)> = None;
         let mut vertical_scroll_debug = None;
         let primary_click_pos = (!suppress_primary_pointer)
@@ -23181,13 +23640,25 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let previous_scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll = details_scroll_style;
         let (covered, epoch) = self.grid_scroll_cover_epoch(ctx);
-        if covered {
+        let pinch_owns_input = touch_frame.grid_pinch_owns_input(self.grid_scroll_scope());
+        if covered || pinch_owns_input {
             let kinetic = &mut ui.spacing_mut().scroll.kinetic;
             kinetic.decay_time = 0.0;
             kinetic.rubber_band = false;
         }
         let configured_horizontal_scroll_area =
             configured_details_horizontal_scroll_area(horizontal_policy, covered);
+        let configured_horizontal_scroll_area =
+            if pinch_owns_input && !covered && horizontal_policy.overflow {
+                // Raw pinch owns the contacts through their final release. Keep
+                // the bar and wheel enabled, but don't feed the background drag.
+                configured_horizontal_scroll_area.scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Never,
+                    ..egui::scroll_area::ScrollSource::ALL
+                })
+            } else {
+                configured_horizontal_scroll_area
+            };
         let horizontal_salt = ("details_list_horizontal", epoch);
         let horizontal_id = ui.make_persistent_id(egui::IdSalt::new(horizontal_salt));
         // Retire the native bar/background identities while preserving the scroll geometry.
@@ -23239,8 +23710,33 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .flatten();
                 let resolved =
                     self.grid_scroll
-                        .resolve_layout(geometry, scroll_to, selected_position, false);
+                        .resolve_layout(geometry, scroll_to, selected_position, true);
                 let total_h = resolved.geometry.content_h;
+                // The header can open a cover in this pass, after the sole
+                // recognizer drive. Use the same input gate before applying motion.
+                let touch_scroll_enabled =
+                    touch_scroll_enabled && self.grid_scroll_input_allowed(ctx);
+                let grid_context = self.grid_scroll_context_id();
+                if !touch_scroll_enabled {
+                    clear_grid_touch_scroll_remainder(ctx, grid_context);
+                }
+                let touch = self.apply_grid_touch_scroll(
+                    ctx,
+                    grid_context,
+                    touch_frame,
+                    touch_scroll_enabled,
+                    (1, content_w, Self::DETAILS_ROW_H, viewport_h),
+                    resolved.geometry.max_offset,
+                    resolved,
+                );
+                touch_owns_native_y = touch.touch_owns_native_y;
+                fractional_drag_y = touch.fractional_drag_y;
+                let suppress_hovered_preview = touch.touch_scroll_active
+                    || touch.touch_input_changed
+                    || touch.snap_glide_active
+                    || touch.glide_advanced
+                    || grid_touch_fraction_is_visible(fractional_drag_y);
+                let resolved = touch.resolved;
 
                 let old_scroll_style = ui.spacing().scroll;
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -23327,7 +23823,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 row_rect,
                                 idx,
                                 &no_thumbnail_overlays,
-                                false,
+                                touch_frame.has_touch_derived_pointer_activity(),
                                 suppress_primary_pointer,
                                 touch_frame,
                                 previous_grid_click_pairing,
@@ -23357,7 +23853,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 false,
                                 grid_row_text_tooltips_enabled(self.settings.grid_view_mode),
                             ) {
-                                hovered_preview = Some((idx, preview_rect));
+                                if !suppress_hovered_preview {
+                                    hovered_preview = Some((idx, preview_rect));
+                                }
                             }
                             if self.selected == Some(idx) {
                                 self.selected_cell_rect = Some(row_rect);
@@ -23382,8 +23880,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 content_top,
                                 inner_rect: scroll_output.inner_rect,
                                 state: scroll_output.state,
-                                pinch_owns_scroll: false,
-                                touch_owns_native_y: false,
+                                pinch_owns_scroll: touch.pinch_owns_scroll,
+                                touch_owns_native_y,
                                 surface_rect: horizontal_source_rect,
                                 horizontal_id: Some(horizontal_id),
                             },
@@ -23445,7 +23943,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         // Commit this list's ScrollArea result before background actions can
         // replace the list and establish the destination's own scroll position.
-        if (egui_offset_y - self.grid_scroll.offset()).abs() > Self::DETAILS_ROW_H * 0.5 {
+        if should_sync_grid_scrollbar(
+            touch_owns_native_y,
+            fractional_drag_y,
+            egui_offset_y,
+            self.grid_scroll.offset(),
+            Self::DETAILS_ROW_H,
+        ) {
             self.grid_scroll.adopt_readback(egui_offset_y);
         }
 
@@ -23888,9 +24392,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         columns: &[(DetailsColumn, egui::Rect)],
     ) -> egui::Response {
         let mut header_hit = column_rect;
-        // Keep the rightmost 8 px exclusive to the existing resize interaction.
-        if header_hit.width() > 16.0 {
-            header_hit.max.x -= 8.0;
+        let left_inset = if columns.first().is_some_and(|(first, _)| *first != column) {
+            DETAILS_RESIZE_HANDLE_RIGHT
+        } else {
+            0.0
+        };
+        // Reserve both adjacent resize handles while keeping a usable header.
+        if header_hit.width() > left_inset + DETAILS_RESIZE_HANDLE_LEFT {
+            header_hit.min.x += left_inset;
+            header_hit.max.x -= DETAILS_RESIZE_HANDLE_LEFT;
         }
         let response = ui.interact(
             header_hit,
@@ -24388,11 +24898,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         column_set: DetailsColumnSet,
         book_sort_locked: bool,
     ) {
-        // つかみ代は列の内側へ置き、隣のヘッダ操作と重ねない。詳細一覧ではソートと
-        // 並べ替え、下部情報バーでは右クリックメニューから境界操作を分離する。
+        // 境界線の両側をつかめるようにし、見出し操作と重ねない。
         let resize_rect = egui::Rect::from_min_max(
-            egui::pos2(column_rect.right() - 8.0, column_rect.top()),
-            egui::pos2(column_rect.right(), column_rect.bottom()),
+            egui::pos2(
+                column_rect.right() - DETAILS_RESIZE_HANDLE_LEFT,
+                column_rect.top(),
+            ),
+            egui::pos2(
+                column_rect.right() + DETAILS_RESIZE_HANDLE_RIGHT,
+                column_rect.bottom(),
+            ),
         );
         let resize_response = ui
             .interact(
@@ -25231,18 +25746,24 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 // Sole MainGrid driver. Embedded still fullscreen returns
                 // before render_grid, preventing a double feed on main ctx.
                 let grid_scroll_covered = self.grid_scroll_covered(ctx);
-                let touch_scroll_enabled =
-                    self.settings.grid_view_mode != GridViewMode::Details
-                    && !self.items.is_empty()
+                let touch_scroll_enabled = !self.items.is_empty()
                     && self.grid_scroll_input_allowed(ctx);
+                let details_layout = (self.settings.grid_view_mode == GridViewMode::Details
+                    && !self.visible_indices.is_empty())
+                    .then(|| self.details_list_layout(ui));
                 let grid_scope = self.grid_scroll_scope();
                 let grid_context = self.grid_scroll_context_id();
                 #[cfg(test)]
                 let grid_surface_rect = ui.max_rect();
                 sync_grid_pinch_session(self, ctx, grid_context, grid_scope);
                 let grid_touch_geometry = crate::touch_input::TapZoneGeometry {
-                    surface: ui.max_rect(), excluded: Vec::new(),
-                    behavior: crate::touch_input::TouchSurfaceBehavior::Grid,
+                    surface: ui.max_rect(),
+                    excluded: details_layout.map_or_else(Vec::new, |layout| Self::details_touch_exclusions(ui, layout)),
+                    behavior: if self.settings.grid_view_mode == GridViewMode::Details {
+                        crate::touch_input::TouchSurfaceBehavior::DetailsGrid
+                    } else {
+                        crate::touch_input::TouchSurfaceBehavior::Grid
+                    },
                 };
                 let mut touch_frame = crate::touch_correlation::drive_egui_grid_touch_input(
                     ctx,
@@ -25273,7 +25794,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     // Drop されて worker が cancel する。
                     let loading = self.zip_enumerate_pending.is_some()
                         || self.pdf_enumerate_pending.is_some()
-                        || self.context_folder_jump_pending();
+                        || self.context_folder_jump_pending()
+                        || self.startup_list_loading();
                     // 空になった理由が付いていればそれを出す (§1.68)。理由の無い空だけが
                     // 「本当に 0 件」で、読み込みの失敗と同じ文言にはしない。
                     let failure = self.empty_items_reason().map(|reason| reason.message());
@@ -25417,6 +25939,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         suppress_primary_pointer,
                         previous_grid_click_pairing,
                         &touch_frame,
+                        details_layout.expect("nonempty details layout"),
+                        touch_scroll_enabled,
                     );
                     self.finish_grid_pointer_trace(ctx);
                     return nav;
@@ -25451,7 +25975,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let selected_position = scroll_to.then(|| self.selected.map(|selected|
                     self.current_grid_order().iter().position(|&index| index == selected).unwrap_or(selected))).flatten();
                 let before_clamp = self.grid_scroll.offset();
-                let mut resolved = self.grid_scroll.resolve_layout(
+                let resolved = self.grid_scroll.resolve_layout(
                     geometry, scroll_to, selected_position, snap_to_row,
                 );
                 let total_h = resolved.geometry.content_h;
@@ -25462,297 +25986,21 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         before_clamp, self.grid_scroll.offset(), (cols, cell_w, cell_h, viewport_h));
                 }
 
-                let before_touch = self.grid_scroll.offset();
-                let scroll_state = grid_touch_scroll_state(
-                    ctx, grid_context, self.grid_scroll_scope(),
-                    self.grid_scroll.offset(),
-                    cell_h,
-                    self.items_generation,
-                );
-                let mut fractional_drag_y = scroll_state.remainder_y;
-                let mut touch_scroll_phase = scroll_state.phase;
-                let mut touch_input_changed = false;
-                let mut glide_advanced = false;
-                let snap_now = std::time::Instant::now();
-                if let GridTouchScrollPhase::Glide {
-                    animation,
-                    started_at,
-                } = touch_scroll_phase
-                {
-                    let elapsed = snap_now.saturating_duration_since(started_at);
-                    let position = grid_touch_snap_position_at(animation, elapsed);
-                    self.grid_scroll.adopt_offset(position.anchor_y);
-                    fractional_drag_y = position.remainder_y;
-                    glide_advanced = true;
-                    if elapsed >= GRID_TOUCH_SNAP_GLIDE_DURATION {
-                        touch_scroll_phase =
-                            GridTouchScrollPhase::Contact { direction: None };
-                        if crate::touch_debug::touch_debug_enabled() {
-                            crate::logger::log(format!(
-                                "[TOUCH-DEBUG] grid_scroll_glide_finish anchor={:.2} remainder={:.2}",
-                                position.anchor_y, position.remainder_y
-                            ));
-                        }
-                    }
-                }
-                for command in touch_frame
-                    .grid_commands(self.grid_scroll_scope())
-                    .iter()
-                    .copied()
-                    .take(if touch_scroll_enabled {
-                        usize::MAX
-                    } else {
-                        0
-                    })
-                {
-                    match command {
-                        crate::touch_input::TouchCommand::ScrollGrid { delta_y } => {
-                            let previous_direction = match touch_scroll_phase {
-                                GridTouchScrollPhase::Contact { direction } => direction,
-                                GridTouchScrollPhase::Glide { .. } => None,
-                            };
-                            if matches!(touch_scroll_phase, GridTouchScrollPhase::Glide { .. })
-                                && crate::touch_debug::touch_debug_enabled()
-                            {
-                                crate::logger::log(format!(
-                                    "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=scroll anchor={:.2} remainder={fractional_drag_y:.2}",
-                                    self.grid_scroll.offset()
-                                ));
-                            }
-                            let before_y = self.grid_scroll.offset() + fractional_drag_y;
-                            let position = apply_grid_touch_scroll_delta(
-                                self.grid_scroll.offset(),
-                                fractional_drag_y,
-                                delta_y,
-                                cell_h,
-                                max_offset,
-                            );
-                            let after_y = position.anchor_y + position.remainder_y;
-                            let direction = grid_touch_direction_after_move(
-                                before_y,
-                                after_y,
-                                previous_direction,
-                            );
-                            self.grid_scroll.adopt_offset(position.anchor_y);
-                            fractional_drag_y = position.remainder_y;
-                            touch_scroll_phase =
-                                GridTouchScrollPhase::Contact { direction };
-                            touch_input_changed = true;
-                        }
-                        crate::touch_input::TouchCommand::ScrollGridEnd => {
-                            let before_y = self.grid_scroll.offset() + fractional_drag_y;
-                            let direction = match touch_scroll_phase {
-                                GridTouchScrollPhase::Contact { direction } => direction,
-                                GridTouchScrollPhase::Glide { .. } => None,
-                            };
-                            let plan = plan_grid_touch_snap(
-                                self.grid_scroll.offset(),
-                                fractional_drag_y,
-                                cell_h,
-                                max_offset,
-                                direction,
-                            );
-                            match plan {
-                                GridTouchSnapPlan::Immediate(position) => {
-                                    if crate::touch_debug::touch_debug_enabled() {
-                                        crate::logger::log(format!(
-                                            "[TOUCH-DEBUG] grid_scroll_settle mode=instant direction={direction:?} before={before_y:.2} after={:.2} travel={:.2} threshold={:.2}",
-                                            position.anchor_y,
-                                            (position.anchor_y - before_y).abs(),
-                                            cell_h * GRID_TOUCH_SNAP_GLIDE_MIN_TRAVEL_RATIO
-                                        ));
-                                    }
-                                    self.grid_scroll.adopt_offset(position.anchor_y);
-                                    fractional_drag_y = position.remainder_y;
-                                    touch_scroll_phase =
-                                        GridTouchScrollPhase::Contact { direction: None };
-                                }
-                                GridTouchSnapPlan::Glide(animation) => {
-                                    if crate::touch_debug::touch_debug_enabled() {
-                                        crate::logger::log(format!(
-                                            "[TOUCH-DEBUG] grid_scroll_settle mode=glide direction={direction:?} before={before_y:.2} target={:.2} travel={:.2} threshold={:.2} duration_ms={}",
-                                            animation.target.anchor_y,
-                                            animation.travel_y(),
-                                            cell_h * GRID_TOUCH_SNAP_GLIDE_MIN_TRAVEL_RATIO,
-                                            GRID_TOUCH_SNAP_GLIDE_DURATION.as_millis()
-                                        ));
-                                    }
-                                    self.grid_scroll.adopt_offset(animation.start.anchor_y);
-                                    fractional_drag_y = animation.start.remainder_y;
-                                    touch_scroll_phase = GridTouchScrollPhase::Glide {
-                                        animation,
-                                        started_at: snap_now,
-                                    };
-                                }
-                            }
-                            touch_input_changed = true;
-                        }
-                        crate::touch_input::TouchCommand::Zoom { factor, .. } => {
-                            let old_cols = self.settings.grid_cols;
-                            let update =
-                                apply_grid_pinch_column_factor(ctx, grid_context, self.grid_scroll_scope(), old_cols, factor);
-                            if update.columns_changed {
-                                let changed =
-                                    self.change_grid_cols_by(update.new_cols as i32 - old_cols as i32);
-                                debug_assert!(changed);
-                                ctx.request_repaint();
-                            }
-                            if crate::touch_debug::touch_debug_enabled()
-                                && update.threshold_crossed
-                            {
-                                crate::logger::log(format!(
-                                    "[TOUCH-DEBUG] grid_pinch_columns factor={factor:.4} accumulated={:.4} cols={old_cols}->{} changed={}",
-                                    update.accumulated_scale,
-                                    update.new_cols,
-                                    update.columns_changed
-                                ));
-                            }
-                        }
-                        crate::touch_input::TouchCommand::PinchEnd => {
-                            finish_grid_pinch_column_gesture(self, ctx, "pinch_end");
-                        }
-                        // The grid gives pinch exclusive ownership: centroid
-                        // motion must not scroll while scale changes columns.
-                        crate::touch_input::TouchCommand::Pan { .. } => {}
-                        crate::touch_input::TouchCommand::ToggleChrome
-                        | crate::touch_input::TouchCommand::PageSide { .. } => {}
-                    }
-                }
-                if let GridTouchScrollPhase::Glide {
-                    animation,
-                    started_at,
-                } = touch_scroll_phase
-                    && touch_frame.is_active()
-                {
-                    let position = grid_touch_snap_position_at(
-                        animation,
-                        snap_now.saturating_duration_since(started_at),
-                    );
-                    self.grid_scroll.adopt_offset(position.anchor_y);
-                    fractional_drag_y = position.remainder_y;
-                    touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
-                    touch_input_changed = true;
-                    if crate::touch_debug::touch_debug_enabled() {
-                        crate::logger::log(format!(
-                            "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=touch owner={:?} anchor={:.2} remainder={:.2}",
-                            touch_frame.owner(),
-                            position.anchor_y,
-                            position.remainder_y
-                        ));
-                    }
-                }
-                if (touch_frame.touch_cancelled()
-                    || touch_frame.owner() == crate::touch_input::TouchOwner::Cancelled)
-                    && fractional_drag_y > GRID_TOUCH_REMAINDER_EPSILON
-                {
-                    let direction = match touch_scroll_phase {
-                        GridTouchScrollPhase::Contact { direction } => direction,
-                        GridTouchScrollPhase::Glide { .. } => None,
-                    };
-                    let position = settle_grid_touch_scroll(
-                        self.grid_scroll.offset(),
-                        fractional_drag_y,
-                        cell_h,
-                        max_offset,
-                        direction,
-                    );
-                    self.grid_scroll.adopt_offset(position.anchor_y);
-                    fractional_drag_y = position.remainder_y;
-                    touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
-                    touch_input_changed = true;
-                }
-                if touch_frame.touch_cancelled()
-                    || touch_frame.owner() == crate::touch_input::TouchOwner::Cancelled
-                {
-                    finish_grid_pinch_column_gesture(self, ctx, "cancel");
-                }
-                // A touch that interrupted a glide may remain a tap rather
-                // than becoming GridScroll. Once that contact leaves, settle
-                // the inherited remainder instead of stranding a fractional
-                // viewport indefinitely.
-                if let GridTouchScrollPhase::Contact { direction } = touch_scroll_phase
-                    && !touch_frame.is_active()
-                    && fractional_drag_y > GRID_TOUCH_REMAINDER_EPSILON
-                {
-                    match plan_grid_touch_snap(
-                        self.grid_scroll.offset(),
-                        fractional_drag_y,
-                        cell_h,
-                        max_offset,
-                        direction,
-                    ) {
-                        GridTouchSnapPlan::Immediate(position) => {
-                            self.grid_scroll.adopt_offset(position.anchor_y);
-                            fractional_drag_y = position.remainder_y;
-                            touch_scroll_phase =
-                                GridTouchScrollPhase::Contact { direction: None };
-                        }
-                        GridTouchSnapPlan::Glide(animation) => {
-                            self.grid_scroll.adopt_offset(animation.start.anchor_y);
-                            fractional_drag_y = animation.start.remainder_y;
-                            touch_scroll_phase = GridTouchScrollPhase::Glide {
-                                animation,
-                                started_at: snap_now,
-                            };
-                        }
-                    }
-                    touch_input_changed = true;
-                }
-                set_grid_touch_scroll_state(
-                    ctx, grid_context, self.grid_scroll_scope(),
-                    self.grid_scroll.offset(),
-                    cell_h,
-                    self.items_generation,
+                let GridTouchScrollResult {
                     fractional_drag_y,
-                    touch_scroll_phase,
+                    display_scroll_offset_y,
+                    touch_input_changed,
+                    touch_scroll_active,
+                    snap_glide_active,
+                    glide_advanced,
+                    touch_owns_native_y,
+                    #[cfg(test)]
+                    pinch_owns_scroll,
+                    resolved,
+                } = self.apply_grid_touch_scroll(
+                    ctx, grid_context, &touch_frame, touch_scroll_enabled,
+                    (cols, cell_w, cell_h, viewport_h), max_offset, resolved,
                 );
-                let touch_scroll_active = touch_scroll_enabled
-                    && touch_frame.is_active()
-                    && touch_frame.owner() == crate::touch_input::TouchOwner::GridScroll;
-                let snap_glide_active =
-                    grid_touch_snap_needs_animation_repaint(touch_scroll_phase);
-                if touch_input_changed
-                    || touch_scroll_active
-                    || snap_glide_active
-                    || glide_advanced
-                {
-                    self.note_grid_touch_scroll_activity();
-                }
-                // The glide is the only animation repaint producer. Its
-                // terminal frame changes the phase before this branch, so an
-                // absent Glide state cannot keep requesting animation frames.
-                if snap_glide_active {
-                    ctx.request_repaint();
-                } else if touch_input_changed {
-                    ctx.request_repaint();
-                }
-                let display_scroll_offset_y = self.grid_scroll.offset() + fractional_drag_y;
-                // Raw thumbnail gestures own Y from the tap candidate through the terminal
-                // touch frame. Correlation keeps ordinary mouse and retired tails distinct.
-                let touch_owns_native_y = touch_scroll_enabled
-                    && touch_frame.grid_owns_native_y(self.grid_scroll_scope());
-                #[cfg(test)]
-                let pinch_owns_scroll = touch_scroll_enabled
-                    && ((touch_frame.is_active()
-                        && touch_frame.owner() == crate::touch_input::TouchOwner::Pinch)
-                        || touch_frame.grid_commands(self.grid_scroll_scope()).iter().any(|command| {
-                            matches!(command, crate::touch_input::TouchCommand::Zoom { .. }
-                                | crate::touch_input::TouchCommand::PinchEnd)
-                        }));
-                if touch_input_changed || touch_scroll_active || snap_glide_active || glide_advanced
-                    || grid_touch_fraction_is_visible(fractional_drag_y) || touch_owns_native_y {
-                    resolved.position = egui::scroll_area::ExternalScrollPosition::AppGesture(
-                        display_scroll_offset_y,
-                    );
-                }
-
-                if grid_touch_scroll_diagnostic_changed(
-                    before_touch, self.grid_scroll.offset(), scroll_state.phase, touch_scroll_phase,
-                ) {
-                    self.log_rating_grid_scroll(
-                        &format!("touch phase={touch_scroll_phase:?} remainder={fractional_drag_y:.1}"),
-                        before_touch, self.grid_scroll.offset(), (cols, cell_w, cell_h, viewport_h));
-                }
 
                 let mut nav: Option<AddressBarNav> = None;
                 let primary_click_pos = (!suppress_primary_pointer)
@@ -37536,8 +37784,8 @@ mod grid_reclick_open_tests {
         }
     }
 
-    fn background_touch_event(
-        harness: &mut Harness<'static, HandlerState>,
+    fn background_touch_event<S>(
+        harness: &mut Harness<'static, S>,
         phase: egui::TouchPhase,
         pos: egui::Pos2,
     ) {
@@ -39029,6 +39277,192 @@ mod grid_reclick_open_tests {
             Some(1)
         );
         assert_eq!(harness.state().activations, 0);
+    }
+
+    #[test]
+    fn section1426_long_press_uses_finger_position_in_both_grid_views() {
+        for view in [GridViewMode::Thumbnail, GridViewMode::Details] {
+            let mut app = setup_app_for_test();
+            app.settings.grid_view_mode = view;
+            app.settings.grid_open_selected_item_on_click = false;
+            app.settings.grid_background_double_click_parent = false;
+            app.settings.auto_fullscreen_zip_pdf = false;
+            app.items = vec![GridItem::ZipFile(app.tmp.path().join("book.zip"))];
+            app.visible_indices = vec![0];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.image_metas = vec![None];
+            app.selected = None;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(640.0, 480.0))
+                .with_step_dt(0.01)
+                .build_ui_state(
+                    |ui, state: &mut (AppTestEnvForTest, Vec<AddressBarNav>)| {
+                        if let Some(nav) = state.0.render_grid(ui) {
+                            state.1.push(nav);
+                        }
+                    },
+                    (app, Vec::new()),
+                );
+            harness.run();
+            let response = harness
+                .ctx
+                .data(|data| {
+                    data.get_temp::<egui::Response>(egui::Id::unique((
+                        "grid_cell_input_response",
+                        harness.state().0.grid_scroll_context_id(),
+                        0usize,
+                    )))
+                })
+                .expect("real renderer registered the cell handler");
+            let pos = response.rect.center() + egui::vec2(7.0, 3.0);
+            let mouse_pos = egui::pos2(620.0, 460.0);
+            assert!(!response.rect.contains(mouse_pos));
+            harness.hover_at(mouse_pos);
+            harness.run();
+            background_touch_event(&mut harness, egui::TouchPhase::Start, pos);
+            harness.run_steps(100);
+            assert_eq!(
+                harness
+                    .state()
+                    .0
+                    .context_menu_idx
+                    .as_ref()
+                    .map(|owner| owner.index),
+                Some(0),
+                "{view:?}"
+            );
+            assert_eq!(
+                harness.state().0.context_menu_anchor,
+                ContextMenuAnchor::Touch(pos),
+                "{view:?}"
+            );
+            assert!(harness.state().1.is_empty());
+        }
+    }
+
+    #[test]
+    fn section1426_mouse_click_and_right_drag_short_tap_use_mouse_anchor() {
+        for mode in [
+            crate::ring_shortcut::RightDragMode::Disabled,
+            crate::ring_shortcut::RightDragMode::RingShortcut,
+            crate::ring_shortcut::RightDragMode::MouseGesture,
+        ] {
+            for (pos, index) in [
+                (cell_rect(1).center(), 1),
+                (egui::pos2(440.0, 170.0), usize::MAX),
+            ] {
+                let mut harness = background_harness(GridClickSelectionMode::Explorer);
+                harness
+                    .state_mut()
+                    .app
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(
+                        crate::ring_shortcut::RightDragContext::Grid,
+                        mode.clone(),
+                    );
+                harness.state_mut().app.context_menu_anchor =
+                    ContextMenuAnchor::Touch(cell_rect(0).center());
+                harness.hover_at(pos);
+                harness.run();
+                for pressed in [true, false] {
+                    pointer_button(&mut harness, pos, egui::PointerButton::Secondary, pressed);
+                }
+                assert_eq!(
+                    harness
+                        .state()
+                        .app
+                        .context_menu_idx
+                        .as_ref()
+                        .map(|owner| owner.index),
+                    Some(index),
+                    "{mode:?} index={index}"
+                );
+                assert_eq!(
+                    harness.state().app.context_menu_anchor,
+                    ContextMenuAnchor::Mouse(pos),
+                    "{mode:?} index={index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1426_menu_anchor_is_replaced_when_switching_input_source() {
+        let mut harness =
+            handler_harness(GridClickSelectionMode::Explorer, false, None, false, false);
+        harness
+            .state_mut()
+            .app
+            .settings
+            .ring_shortcuts
+            .set_right_drag_mode(
+                crate::ring_shortcut::RightDragContext::Grid,
+                crate::ring_shortcut::RightDragMode::Disabled,
+            );
+        let mouse_pos = cell_rect(0).center();
+        let touch_pos = cell_rect(1).center();
+        harness.hover_at(mouse_pos);
+        harness.run();
+        for (index, anchor) in [
+            (1, ContextMenuAnchor::Touch(touch_pos)),
+            (0, ContextMenuAnchor::Mouse(mouse_pos)),
+            (1, ContextMenuAnchor::Touch(touch_pos)),
+        ] {
+            match anchor {
+                ContextMenuAnchor::Touch(pos) => {
+                    background_touch_event(&mut harness, egui::TouchPhase::Start, pos);
+                    harness.run_steps(100);
+                }
+                ContextMenuAnchor::Mouse(pos) => {
+                    for pressed in [true, false] {
+                        pointer_button(&mut harness, pos, egui::PointerButton::Secondary, pressed);
+                    }
+                }
+            }
+            assert_eq!(
+                harness
+                    .state()
+                    .app
+                    .context_menu_idx
+                    .as_ref()
+                    .map(|owner| owner.index),
+                Some(index)
+            );
+            assert_eq!(harness.state().app.context_menu_anchor, anchor);
+            if let ContextMenuAnchor::Touch(pos) = anchor {
+                background_touch_event(&mut harness, egui::TouchPhase::End, pos);
+            }
+            // Simulate dismissal without displaying a desktop menu.
+            harness.state_mut().app.context_menu_idx = None;
+            harness.run();
+        }
+        assert_eq!(harness.state().activations, 0);
+    }
+
+    #[test]
+    fn section1426_background_long_press_still_does_not_open_menu() {
+        let mut harness = background_harness(GridClickSelectionMode::Explorer);
+        let pos = egui::pos2(440.0, 170.0);
+        harness.hover_at(cell_rect(0).center());
+        harness.run();
+        background_touch_event(&mut harness, egui::TouchPhase::Start, pos);
+        harness.run_steps(100);
+        assert!(harness.state().app.context_menu_idx.is_none());
+    }
+
+    #[test]
+    fn section1426_mouse_position_update_preserves_touch_anchor() {
+        let touch_pos = cell_rect(1).center();
+        let mouse_pos = cell_rect(0).center();
+        let mut anchor = ContextMenuAnchor::Touch(touch_pos);
+        anchor.set_mouse_pos(mouse_pos);
+        assert_eq!(anchor, ContextMenuAnchor::Touch(touch_pos));
+
+        let mut anchor = ContextMenuAnchor::Mouse(touch_pos);
+        anchor.set_mouse_pos(mouse_pos);
+        assert_eq!(anchor, ContextMenuAnchor::Mouse(mouse_pos));
     }
 
     #[test]
@@ -40973,11 +41407,22 @@ mod details_header_right_click_tests {
     struct HeaderState {
         app: AppTestEnvForTest,
         header_rect: Option<egui::Rect>,
+        full_header_rect: Option<egui::Rect>,
+        column_set: DetailsColumnSet,
+        drive_touch: bool,
+        touch_derived: bool,
     }
 
     /// 詳細一覧をそのまま描く harness。ヘッダも背景右クリックも右ドラッグ短押しも
     /// `render_details_list` の中にあるので、この 1 本で全経路を通せる。
     fn details_harness(gesture: bool) -> Harness<'static, HeaderState> {
+        details_harness_for_set(gesture, DetailsColumnSet::Details)
+    }
+
+    fn details_harness_for_set(
+        gesture: bool,
+        column_set: DetailsColumnSet,
+    ) -> Harness<'static, HeaderState> {
         let mut app = setup_app_for_test();
         app.items = (0..6)
             .map(|i| GridItem::Image(PathBuf::from(format!(r"C:\details\{i}.jpg"))))
@@ -41006,16 +41451,48 @@ mod details_header_right_click_tests {
                     egui::CentralPanel::default().show(root_ui, |ui| {
                         let list_origin = ui.available_rect_before_wrap().min;
                         let header_fill = ui.visuals().extreme_bg_color;
-                        let _ = state.app.render_details_list(
-                            ui,
-                            ctx,
-                            false,
-                            None,
-                            false,
-                            GridClickPairingState::default(),
-                            &crate::touch_correlation::TouchFrame::default(),
-                        );
-                        state.header_rect = ctx.graphics(|graphics| {
+                        if state.column_set == DetailsColumnSet::Details {
+                            let resolved_layout = state.app.details_list_layout(ui);
+                            let touch_frame = if state.drive_touch {
+                                crate::touch_correlation::drive_egui_grid_touch_input(
+                                    ctx,
+                                    crate::touch_input::TapZoneGeometry {
+                                        surface: ui.max_rect(),
+                                        excluded: App::details_touch_exclusions(
+                                            ui,
+                                            resolved_layout,
+                                        ),
+                                        behavior:
+                                            crate::touch_input::TouchSurfaceBehavior::DetailsGrid,
+                                    },
+                                    state.app.grid_scroll_scope(),
+                                    true,
+                                )
+                            } else {
+                                crate::touch_correlation::TouchFrame::default()
+                            };
+                            state.touch_derived = touch_frame.has_touch_derived_pointer_activity();
+                            let _ = state.app.render_details_list(
+                                ui,
+                                ctx,
+                                false,
+                                None,
+                                false,
+                                GridClickPairingState::default(),
+                                &touch_frame,
+                                resolved_layout,
+                                state.drive_touch,
+                            );
+                        } else {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), App::DETAILS_HEADER_H),
+                                egui::Sense::hover(),
+                            );
+                            state
+                                .app
+                                .draw_details_header_static(ui, rect, state.column_set);
+                        }
+                        let painted = ctx.graphics(|graphics| {
                             graphics.get(ui.layer_id()).and_then(|paint| {
                                 paint
                                     .all_entries()
@@ -41025,17 +41502,26 @@ mod details_header_right_click_tests {
                                                 && shape.rect.top() == list_origin.y
                                                 && shape.rect.height() == App::DETAILS_HEADER_H =>
                                         {
-                                            Some(shape.rect.intersect(clipped.clip_rect))
+                                            Some((
+                                                shape.rect,
+                                                shape.rect.intersect(clipped.clip_rect),
+                                            ))
                                         }
                                         _ => None,
                                     })
                             })
                         });
+                        state.full_header_rect = painted.map(|(full, _)| full);
+                        state.header_rect = painted.map(|(_, clipped)| clipped);
                     });
                 },
                 HeaderState {
                     app,
                     header_rect: None,
+                    full_header_rect: None,
+                    column_set,
+                    drive_touch: false,
+                    touch_derived: false,
                 },
             )
     }
@@ -41057,6 +41543,516 @@ mod details_header_right_click_tests {
         });
         harness.step();
         harness.step();
+    }
+
+    fn section1427_harness(
+        column_set: DetailsColumnSet,
+        preview: bool,
+    ) -> Harness<'static, HeaderState> {
+        let mut harness = details_harness_for_set(false, column_set);
+        let app = &mut harness.state_mut().app;
+        let row_count = app.items.len() as i64;
+        for (index, meta) in app.image_metas.iter_mut().enumerate() {
+            *meta = Some((1, row_count - index as i64));
+        }
+        let settings = &mut app.settings;
+        let mut visible = vec![
+            DetailsColumn::Name,
+            DetailsColumn::Size,
+            DetailsColumn::Modified,
+        ];
+        if preview {
+            visible.insert(1, DetailsColumn::Preview);
+        }
+        for &column in DetailsColumn::all() {
+            if let Some(slot) = details_column_visibility_slot(settings, column_set, column) {
+                *slot = visible.contains(&column);
+            }
+        }
+        *column_set.column_order_mut(settings) = visible.iter().map(|column| column.id()).collect();
+        set_details_name_width(settings, column_set, 160.0);
+        set_details_column_width(settings, column_set, DetailsColumn::Preview, 28.0);
+        set_details_column_width(settings, column_set, DetailsColumn::Size, 92.0);
+        set_details_column_width(settings, column_set, DetailsColumn::Modified, 138.0);
+        settings.details_sort_key = DetailsSortKey::Toolbar;
+        settings.details_sort_ascending = true;
+        if column_set == DetailsColumnSet::DedicatedBar {
+            settings.details_selection_bar_mode = DetailsSelectionBarMode::Dedicated;
+        }
+        harness.step();
+        harness.step();
+        harness
+    }
+
+    fn section1427_columns(
+        harness: &Harness<'static, HeaderState>,
+    ) -> Vec<(DetailsColumn, egui::Rect)> {
+        let state = harness.state();
+        details_column_rects_for_columns(
+            state.full_header_rect.expect("painted header"),
+            &state.app.settings,
+            state.column_set,
+            state.app.items_are_rating_view,
+            state.app.items_are_tag_view,
+        )
+    }
+
+    fn section1427_column_rect(
+        harness: &Harness<'static, HeaderState>,
+        column: DetailsColumn,
+    ) -> egui::Rect {
+        section1427_columns(harness)
+            .into_iter()
+            .find(|(candidate, _)| *candidate == column)
+            .expect("visible column")
+            .1
+    }
+
+    fn section1427_boundary(
+        harness: &Harness<'static, HeaderState>,
+        column: DetailsColumn,
+        offset: f32,
+    ) -> egui::Pos2 {
+        let pos = section1427_column_rect(harness, column).right_center() + egui::vec2(offset, 0.0);
+        assert!(
+            harness.state().header_rect.unwrap().contains(pos),
+            "header must be visible at {pos:?}"
+        );
+        pos
+    }
+
+    fn section1427_button(
+        harness: &mut Harness<'static, HeaderState>,
+        pos: egui::Pos2,
+        pressed: bool,
+    ) {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+
+    fn section1427_click(harness: &mut Harness<'static, HeaderState>, pos: egui::Pos2) {
+        harness.hover_at(pos);
+        harness.step();
+        section1427_button(harness, pos, true);
+        harness.step();
+        section1427_button(harness, pos, false);
+        harness.step();
+    }
+
+    fn section1427_touch(phase: egui::TouchPhase, pos: egui::Pos2) -> egui::Event {
+        egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        }
+    }
+
+    fn section1427_drag(
+        harness: &mut Harness<'static, HeaderState>,
+        from: egui::Pos2,
+        to: egui::Pos2,
+        finger: bool,
+    ) {
+        harness.hover_at(from);
+        harness.step();
+        if finger {
+            harness.event(section1427_touch(egui::TouchPhase::Start, from));
+            harness.event(egui::Event::PointerMoved(from));
+        }
+        section1427_button(harness, from, true);
+        harness.step();
+        if finger {
+            assert!(harness.state().touch_derived);
+            harness.event(section1427_touch(egui::TouchPhase::Move, to));
+        }
+        harness.event(egui::Event::PointerMoved(to));
+        harness.step();
+        if finger {
+            harness.event(section1427_touch(egui::TouchPhase::End, to));
+        }
+        section1427_button(harness, to, false);
+        if finger {
+            harness.event(egui::Event::PointerGone);
+        }
+        harness.step();
+        harness.step();
+    }
+
+    fn section1427_sort(
+        harness: &Harness<'static, HeaderState>,
+    ) -> (DetailsSortKey, bool, Vec<usize>) {
+        let app = &harness.state().app;
+        (
+            app.settings.details_sort_key,
+            app.settings.details_sort_ascending,
+            app.details_order.clone(),
+        )
+    }
+
+    fn section1427_assert_resize(
+        harness: &mut Harness<'static, HeaderState>,
+        column: DetailsColumn,
+        offset: f32,
+        finger: bool,
+    ) {
+        let from = section1427_boundary(harness, column, offset);
+        let columns_before = section1427_columns(harness);
+        let column_set = harness.state().column_set;
+        let order_before = column_set
+            .column_order(&harness.state().app.settings)
+            .to_vec();
+        let sort_before = section1427_sort(harness);
+        section1427_drag(harness, from, from + egui::vec2(40.0, 0.0), finger);
+        let columns_after = section1427_columns(harness);
+        assert_eq!(columns_after.len(), columns_before.len());
+        for ((before_col, before_rect), (after_col, after_rect)) in
+            columns_before.iter().zip(&columns_after)
+        {
+            assert_eq!(before_col, after_col);
+            let expected = before_rect.width() + if *before_col == column { 40.0 } else { 0.0 };
+            assert!(
+                (after_rect.width() - expected).abs() < 0.1,
+                "{column:?}, offset={offset}, {before_col:?}: expected {expected}, got {}",
+                after_rect.width()
+            );
+        }
+        assert_eq!(
+            column_set.column_order(&harness.state().app.settings),
+            order_before.as_slice()
+        );
+        assert_eq!(section1427_sort(harness), sort_before);
+    }
+
+    #[test]
+    fn touch_owner_1430_details_column_resize_matches_uninterrupted_finger() {
+        use winit::event::{DeviceId, Touch, TouchPhase as P, WindowEvent as W};
+        struct NoDisplay;
+        impl winit::raw_window_handle::HasDisplayHandle for NoDisplay {
+            fn display_handle(
+                &self,
+            ) -> Result<
+                winit::raw_window_handle::DisplayHandle<'_>,
+                winit::raw_window_handle::HandleError,
+            > {
+                Err(winit::raw_window_handle::HandleError::Unavailable)
+            }
+        }
+        let at = |p: egui::Pos2| winit::dpi::PhysicalPosition::new(f64::from(p.x), f64::from(p.y));
+        let finger = |phase, p| {
+            W::Touch(Touch {
+                device_id: DeviceId::dummy(),
+                phase,
+                location: at(p),
+                force: None,
+                id: 1,
+            })
+        };
+        let moved = |p| W::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: at(p),
+        };
+        let mut baseline: Option<f32> = None;
+        for when in [
+            "none",
+            "same",
+            "next",
+            "entered_same",
+            "entered_next",
+            "left_same",
+            "left_next",
+        ] {
+            let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+            harness.state_mut().drive_touch = true;
+            set_details_name_width(
+                &mut harness.state_mut().app.settings,
+                DetailsColumnSet::Details,
+                400.0,
+            );
+            harness.step();
+            harness.step();
+            let start = section1427_boundary(&harness, DetailsColumn::Name, -4.0);
+            let mouse = start + egui::vec2(142.0, 0.0);
+            let end = start + egui::vec2(150.0, 0.0);
+            let before = section1427_column_rect(&harness, DetailsColumn::Name).width();
+            let mut state = egui_winit::State::new(
+                harness.ctx.clone(),
+                egui::ViewportId::ROOT,
+                &NoDisplay,
+                Some(1.0),
+                None,
+                None,
+            );
+            let mut batch = |harness: &mut Harness<'static, HeaderState>, events: Vec<W>| {
+                for event in events {
+                    let _ = state.on_pointer_event(&event, 1.0).expect("pointer event");
+                }
+                harness
+                    .input_mut()
+                    .events
+                    .extend(state.egui_input_mut().take().events);
+                harness.step();
+            };
+            batch(&mut harness, vec![moved(mouse)]);
+            let down = finger(P::Started, start);
+            let stray = match when {
+                "same" | "next" => Some(moved(mouse)),
+                "entered_same" | "entered_next" => Some(W::CursorEntered {
+                    device_id: DeviceId::dummy(),
+                }),
+                "left_same" | "left_next" => Some(W::CursorLeft {
+                    device_id: DeviceId::dummy(),
+                }),
+                _ => None,
+            };
+            if when.ends_with("same") {
+                batch(&mut harness, vec![down, stray.unwrap()]);
+            } else {
+                batch(&mut harness, vec![down]);
+                if let Some(stray) = stray {
+                    batch(&mut harness, vec![stray]);
+                }
+            }
+            // Match the original probe's gradual 150-point resize.
+            for i in 1..=50 {
+                let pos = start + egui::vec2(3.0 * i as f32, 0.0);
+                batch(&mut harness, vec![finger(P::Moved, pos)]);
+            }
+            batch(&mut harness, vec![finger(P::Ended, end)]);
+            let delta = section1427_column_rect(&harness, DetailsColumn::Name).width() - before;
+            if let Some(expected) = baseline {
+                assert!(
+                    (delta - expected).abs() < 0.1,
+                    "{when}: expected width change {expected}, got {delta}"
+                );
+            } else {
+                assert!(
+                    delta > 100.0,
+                    "uninterrupted finger must resize the column: {delta}"
+                );
+                baseline = Some(delta);
+            }
+        }
+    }
+
+    #[test]
+    fn section1427_resize_name_from_exact_boundary() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, false);
+    }
+
+    #[test]
+    fn section1427_resize_name_from_right_three_points() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 3.0, false);
+    }
+
+    #[test]
+    fn section1427_resize_name_from_left_three_and_seven_points() {
+        for offset in [-3.0, -7.0] {
+            let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+            section1427_assert_resize(&mut harness, DetailsColumn::Name, offset, false);
+        }
+    }
+
+    fn section1427_assert_right_header_actions(column_set: DetailsColumnSet, preview: bool) {
+        let mut harness = section1427_harness(column_set, preview);
+        let left = if preview {
+            DetailsColumn::Preview
+        } else {
+            DetailsColumn::Name
+        };
+        let from = section1427_boundary(&harness, left, 5.0);
+        let before = section1427_columns(&harness);
+        let sort_before = section1427_sort(&harness);
+        let details_order_before = harness.state().app.settings.details_column_order.clone();
+        section1427_click(&mut harness, from);
+        assert_eq!(section1427_columns(&harness), before);
+        if column_set == DetailsColumnSet::Details {
+            assert_eq!(
+                harness.state().app.settings.details_sort_key,
+                DetailsSortKey::Size
+            );
+            assert!(harness.state().app.settings.details_sort_ascending);
+            assert_eq!(
+                harness.state().app.details_order,
+                sort_before.2.iter().rev().copied().collect::<Vec<_>>()
+            );
+        } else {
+            assert_eq!(section1427_sort(&harness), sort_before);
+        }
+        let sort_after_click = section1427_sort(&harness);
+        let name = section1427_column_rect(&harness, DetailsColumn::Name);
+        let to = name.left_center() + egui::vec2(10.0, 0.0);
+        section1427_drag(&mut harness, from, to, false);
+        let after = section1427_columns(&harness);
+        let expected = std::iter::once(DetailsColumn::Size)
+            .chain(
+                before
+                    .iter()
+                    .map(|(col, _)| *col)
+                    .filter(|col| *col != DetailsColumn::Size),
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(
+            after.iter().map(|(column, _)| *column).collect::<Vec<_>>(),
+            expected
+        );
+        for (column, rect) in before {
+            assert_eq!(
+                section1427_column_rect(&harness, column).width(),
+                rect.width()
+            );
+        }
+        assert_eq!(section1427_sort(&harness), sort_after_click);
+        if column_set == DetailsColumnSet::DedicatedBar {
+            assert_eq!(
+                harness.state().app.settings.details_column_order,
+                details_order_before
+            );
+        }
+    }
+
+    #[test]
+    fn section1427_right_five_points_sorts_and_reorders() {
+        section1427_assert_right_header_actions(DetailsColumnSet::Details, false);
+    }
+
+    #[test]
+    fn section1427_right_five_points_opens_column_menu_only() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        let pos = section1427_boundary(&harness, DetailsColumn::Name, 5.0);
+        secondary_click(&mut harness, pos);
+        assert!(App::details_column_context_menu_is_open(&harness.ctx));
+        assert_eq!(harness.state().app.context_menu_idx, None);
+    }
+
+    #[test]
+    fn section1427_first_column_left_edge_still_sorts() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        let pos = section1427_column_rect(&harness, DetailsColumn::Name).left_center()
+            + egui::vec2(1.0, 0.0);
+        section1427_click(&mut harness, pos);
+        assert_eq!(
+            harness.state().app.settings.details_sort_key,
+            DetailsSortKey::Name
+        );
+    }
+
+    #[test]
+    fn section1427_last_column_right_edge_resizes() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        section1427_assert_resize(&mut harness, DetailsColumn::Modified, 0.0, false);
+    }
+
+    #[test]
+    fn section1427_minimum_preview_column_keeps_both_boundary_actions() {
+        for offset in [0.0, 3.0, -3.0, -7.0] {
+            for column in [DetailsColumn::Name, DetailsColumn::Preview] {
+                let mut harness = section1427_harness(DetailsColumnSet::Details, true);
+                assert_eq!(
+                    section1427_column_rect(&harness, DetailsColumn::Preview).width(),
+                    28.0
+                );
+                section1427_assert_resize(&mut harness, column, offset, false);
+            }
+        }
+        section1427_assert_right_header_actions(DetailsColumnSet::Details, true);
+        let mut harness = section1427_harness(DetailsColumnSet::Details, true);
+        let from = section1427_boundary(&harness, DetailsColumn::Name, 5.0);
+        let sort_before = section1427_sort(&harness);
+        section1427_click(&mut harness, from);
+        assert_eq!(section1427_sort(&harness), sort_before);
+        let name = section1427_column_rect(&harness, DetailsColumn::Name);
+        section1427_drag(
+            &mut harness,
+            from,
+            name.left_center() + egui::vec2(10.0, 0.0),
+            false,
+        );
+        assert_eq!(section1427_columns(&harness)[0].0, DetailsColumn::Preview);
+        assert_eq!(section1427_sort(&harness), sort_before);
+    }
+
+    #[test]
+    fn section1427_double_click_boundary_starts_best_fit() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        set_details_name_width(
+            &mut harness.state_mut().app.settings,
+            DetailsColumnSet::Details,
+            400.0,
+        );
+        harness.step();
+        harness.step();
+        let from = section1427_boundary(&harness, DetailsColumn::Name, 0.0);
+        let sort_before = section1427_sort(&harness);
+        section1427_click(&mut harness, from);
+        section1427_click(&mut harness, from);
+        harness.step();
+        assert!(section1427_column_rect(&harness, DetailsColumn::Name).width() < 400.0);
+        assert_eq!(section1427_sort(&harness), sort_before);
+    }
+
+    #[test]
+    fn section1427_touch_from_exact_boundary_resizes() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        harness.state_mut().drive_touch = true;
+        harness.step();
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, true);
+    }
+
+    #[test]
+    fn section1427_scrolled_exact_boundary_resizes() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        set_details_name_width(
+            &mut harness.state_mut().app.settings,
+            DetailsColumnSet::Details,
+            650.0,
+        );
+        harness.step();
+        harness.step();
+        let before = harness.state().full_header_rect.unwrap();
+        harness.hover_at(harness.state().header_rect.unwrap().center());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-1000.0, 0.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        harness.step();
+        // The header tooltip keeps repainting, so wait a fixed number of frames.
+        harness.run_steps(40);
+        assert!(harness.state().full_header_rect.unwrap().left() < before.left() - 40.0);
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, false);
+    }
+
+    #[test]
+    fn section1427_dedicated_bar_boundary_and_header_actions() {
+        let mut harness = section1427_harness(DetailsColumnSet::DedicatedBar, false);
+        let details_name_width = harness.state().app.settings.details_name_width;
+        let details_name_auto = harness.state().app.settings.details_name_width_auto;
+        let details_order = harness.state().app.settings.details_column_order.clone();
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, false);
+        assert_eq!(
+            harness.state().app.settings.details_name_width,
+            details_name_width
+        );
+        assert_eq!(
+            harness.state().app.settings.details_name_width_auto,
+            details_name_auto
+        );
+        assert_eq!(
+            harness.state().app.settings.details_column_order,
+            details_order
+        );
+        drop(harness);
+        section1427_assert_right_header_actions(DetailsColumnSet::DedicatedBar, false);
     }
 
     /// 列ヘッダの右クリックは列メニューのものである。アイテムメニューを開いてはならない。

@@ -122,10 +122,21 @@ impl Drop for CaptionWorker {
     }
 }
 
+#[cfg(test)]
 pub fn spawn_caption_worker(
     config: CaptionWorkerConfig,
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
+) -> io::Result<CaptionWorker> {
+    spawn_caption_worker_with_activity(config, cancel, repaint, None, None)
+}
+
+pub(crate) fn spawn_caption_worker_with_activity(
+    config: CaptionWorkerConfig,
+    cancel: Arc<AtomicBool>,
+    repaint: egui::Context,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
 ) -> io::Result<CaptionWorker> {
     #[cfg(test)]
     if let Some(worker) = TEST_SPAWN.with_borrow_mut(|slot| {
@@ -145,19 +156,29 @@ pub fn spawn_caption_worker(
         .spawn(move || {
             // UI capture keeps only the setting. Resolve the default on this worker,
             // once, before any image/book rotation consumer uses the environment.
-            let mut config = config;
-            resolve_caption_books_root(&mut config, crate::books::default_books_root);
-            let result = run_worker(
-                &config,
-                &worker_cancel,
-                &worker_lifetime,
-                command_rx,
-                &event_tx,
-                &repaint,
-            );
+            let result = if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| stopped(&worker_cancel, &worker_lifetime))
+            }) {
+                Ok(())
+            } else {
+                let mut config = config;
+                resolve_caption_books_root(&mut config, crate::books::default_books_root);
+                run_worker(
+                    &config,
+                    &worker_cancel,
+                    &worker_lifetime,
+                    command_rx,
+                    &event_tx,
+                    &repaint,
+                )
+            };
+            drop(hold);
             if let Err(error) = &result {
                 crate::logger::log(format!("caption_job: {error}"));
             }
+            // run_worker has stopped the child process. Release the activity
+            // before reporting completion, even if no UI frame adopts it.
+            drop(activity);
             send_event(&event_tx, &repaint, CaptionWorkerEvent::Finished(result));
         })?;
     Ok(CaptionWorker {
@@ -380,10 +401,14 @@ fn process_book_cover(
         .get(&path.to_string_lossy())
         .map_err(|error| error.to_string())?;
     if existing.is_some_and(|row| {
-        row.status == CaptionStatus::Ok
-            && row.matches_source(cover.signature, &cover.cover_ref, angle)
-            && row.model_id == config.model_id
-            && row.prompt_version == PROMPT_VERSION
+        created_for_signature(
+            &row,
+            cover.signature,
+            &cover.cover_ref,
+            angle,
+            &config.model_id,
+            false,
+        )
     }) {
         return Ok(CaptionItemOutcome::AlreadyCreated);
     }
@@ -524,6 +549,29 @@ fn resize_rgb(image: &image::DynamicImage) -> image::RgbImage {
         .into_rgb8()
 }
 
+pub(crate) fn created_for_signature(
+    row: &crate::ai_caption_db::CaptionRow,
+    signature: FileSignature,
+    cover_ref: &str,
+    angle: Rotation,
+    model_id: &str,
+    seconds: bool,
+) -> bool {
+    let actual = row.signature;
+    let same_time = if seconds {
+        actual.mtime_ms.div_euclid(1000) == signature.mtime_ms
+    } else {
+        actual.mtime_ms == signature.mtime_ms
+    };
+    row.status == CaptionStatus::Ok
+        && same_time
+        && actual.size == signature.size
+        && row.cover_ref == cover_ref
+        && row.rotation == angle
+        && row.model_id == model_id
+        && row.prompt_version == PROMPT_VERSION
+}
+
 fn process_item(
     config: &CaptionWorkerConfig,
     db: &CaptionDb,
@@ -557,17 +605,32 @@ fn process_item(
         .get(&path.to_string_lossy())
         .map_err(|error| error.to_string())?;
     if existing.is_some_and(|row| {
-        row.status == CaptionStatus::Ok
-            && row.matches_source(signature, "", angle)
-            && row.model_id == config.model_id
-            && row.prompt_version == PROMPT_VERSION
+        created_for_signature(&row, signature, "", angle, &config.model_id, false)
     }) {
         return Ok(CaptionItemOutcome::AlreadyCreated);
     }
+    process_prepared_image(
+        request_id,
+        &|| cancel.load(Ordering::Acquire),
+        || decode_input_at_rotation(config, angle, path, cancel),
+        infer,
+        |result| save_result(config, db, cancel, path, signature, angle, result),
+    )
+}
+
+/// Shared image decode/inference/save sequence. The idle caller bounds its read
+/// marker to decode and supplies the interruptible transport and saver.
+pub(crate) fn process_prepared_image(
+    request_id: u64,
+    interrupted: &dyn Fn() -> bool,
+    decode: impl FnOnce() -> Result<Result<image::RgbImage, String>, String>,
+    infer: &mut impl FnMut(u64, u32, u32, Vec<u8>) -> Result<CaptionOutcome, VlmError>,
+    save: impl FnOnce(CaptionResult) -> Result<CaptionItemOutcome, String>,
+) -> Result<CaptionItemOutcome, String> {
     let started = Instant::now();
-    let decoded = decode_input_at_rotation(config, angle, path, cancel);
+    let decoded = decode();
     stage_event("image_load", started, decoded.is_ok());
-    if cancel.load(Ordering::Acquire) {
+    if interrupted() {
         return Ok(CaptionItemOutcome::Cancelled);
     }
     let result = match decoded? {
@@ -575,8 +638,7 @@ fn process_item(
             let started = Instant::now();
             let inferred = infer(request_id, rgb.width(), rgb.height(), rgb.into_raw());
             stage_event("infer", started, inferred.is_ok());
-            // User cancellation never persists the current result, even failure.
-            if cancel.load(Ordering::Acquire) {
+            if interrupted() {
                 return Ok(CaptionItemOutcome::Cancelled);
             }
             match inferred.map_err(|error| error.to_string())? {
@@ -596,7 +658,7 @@ fn process_item(
             CaptionResult::Failed
         }
     };
-    save_result(config, db, cancel, path, signature, angle, result)
+    save(result)
 }
 
 /// Outer errors are fatal DB failures; inner errors belong to just this image.
@@ -616,7 +678,7 @@ fn decode_input(
     decode_input_at_rotation(config, angle, path, cancel)
 }
 
-fn decode_input_at_rotation(
+pub(crate) fn decode_input_at_rotation(
     config: &CaptionWorkerConfig,
     angle: Rotation,
     path: &Path,
@@ -640,7 +702,21 @@ fn save_result(
     if cancel.load(Ordering::Acquire) {
         return Ok(CaptionItemOutcome::Cancelled);
     }
-    let request = SaveRequest {
+    save_request(
+        db,
+        cancel,
+        image_save_request(config, path, signature, angle, result),
+    )
+}
+
+pub(crate) fn image_save_request(
+    config: &CaptionWorkerConfig,
+    path: &Path,
+    signature: FileSignature,
+    angle: Rotation,
+    result: CaptionResult,
+) -> SaveRequest {
+    SaveRequest {
         rotation: angle,
         item_path: path.to_owned(),
         signature_path: path.to_owned(),
@@ -650,8 +726,7 @@ fn save_result(
         prompt_version: PROMPT_VERSION,
         lang: "ja".into(),
         result,
-    };
-    save_request(db, cancel, request)
+    }
 }
 
 fn save_request(
@@ -663,15 +738,19 @@ fn save_request(
     let started = Instant::now();
     let saved = db.save_unless_cancelled(&request, cancel);
     stage_event("save", started, saved.is_ok());
-    match saved.map_err(|error| error.to_string())? {
-        None => Ok(CaptionItemOutcome::Cancelled),
-        Some(SaveOutcome::Discarded) => Ok(CaptionItemOutcome::Discarded),
-        Some(SaveOutcome::Written) => Ok(if failed {
-            CaptionItemOutcome::FailedWritten
-        } else {
-            CaptionItemOutcome::Created
-        }),
-        Some(SaveOutcome::KeptExistingOk) => Ok(CaptionItemOutcome::Failed),
+    Ok(saved_outcome(
+        saved.map_err(|error| error.to_string())?,
+        failed,
+    ))
+}
+
+pub(crate) fn saved_outcome(saved: Option<SaveOutcome>, failed: bool) -> CaptionItemOutcome {
+    match saved {
+        None => CaptionItemOutcome::Cancelled,
+        Some(SaveOutcome::Discarded) => CaptionItemOutcome::Discarded,
+        Some(SaveOutcome::Written) if failed => CaptionItemOutcome::FailedWritten,
+        Some(SaveOutcome::Written) => CaptionItemOutcome::Created,
+        Some(SaveOutcome::KeptExistingOk) => CaptionItemOutcome::Failed,
     }
 }
 
@@ -716,6 +795,37 @@ mod tests {
                 Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
                 crate::raw::RawBrightness::default(),
             ),
+        }
+    }
+
+    #[test]
+    fn idle_prepare_caption_worker_waits_before_child_launch_and_returns_hold() {
+        for cancelled in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let mut config = config(app.tmp.path());
+            config.book_cover_env.books_root = Some(app.tmp.path().join("fictional-books"));
+            config.worker_executable = Some(app.tmp.path().join("missing-fictional-worker.exe"));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker = spawn_caption_worker_with_activity(
+                config,
+                cancel.clone(),
+                egui::Context::default(),
+                None,
+                Some(app.idle_prepare.owner.hold()),
+            )
+            .unwrap();
+            app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+            assert!(worker.events.try_recv().is_err());
+            cancel.store(cancelled, Ordering::Release);
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            let CaptionWorkerEvent::Finished(result) = next(&worker) else {
+                panic!("expected terminal result");
+            };
+            assert_eq!(result.is_ok(), cancelled);
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+            exit.recv_timeout(Duration::from_secs(10)).unwrap();
         }
     }
 
@@ -768,10 +878,17 @@ mod tests {
         let path = image(temp.path());
         let rotations = RotationDb::open_at(&config.rotation_db_path).unwrap();
         rotations.set(&path, Rotation::Cw90).unwrap();
-        let worker = spawn_caption_worker(
+        use crate::idle_prepare::{
+            decision::{AppReason, Policy},
+            owner::IdlePrepareOwner,
+        };
+        let owner = IdlePrepareOwner::new(Policy::default(), &[]);
+        let worker = spawn_caption_worker_with_activity(
             config,
             Arc::new(AtomicBool::new(false)),
             egui::Context::default(),
+            Some(owner.activity(AppReason::LocalAi)),
+            None,
         )
         .unwrap();
         worker
@@ -781,6 +898,7 @@ mod tests {
             )))
             .unwrap();
         assert!(matches!(next(&worker), CaptionWorkerEvent::Started(_)));
+        assert_eq!(owner.activity_count_for_test(AppReason::LocalAi), 1);
         assert!(matches!(
             next(&worker),
             CaptionWorkerEvent::ItemDone(CaptionItemOutcome::Created)
@@ -801,11 +919,13 @@ mod tests {
             worker.events.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
+        assert_eq!(owner.activity_count_for_test(AppReason::LocalAi), 1);
         worker.commands.send(CaptionWorkerCommand::Finish).unwrap();
         assert!(matches!(
             next(&worker),
             CaptionWorkerEvent::Finished(Ok(()))
         ));
+        assert_eq!(owner.activity_count_for_test(AppReason::LocalAi), 0);
     }
 
     #[test]

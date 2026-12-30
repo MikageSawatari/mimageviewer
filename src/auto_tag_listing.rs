@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use crate::auto_tags::{AutoTagRatings, AutoTagReadContext};
@@ -36,6 +37,7 @@ struct LastRequest {
     identity: RequestIdentity,
     // None means completed or failed to submit, never an automatic retry.
     response: Option<mpsc::Receiver<ReadResult>>,
+    repaint_on_completion: Arc<AtomicBool>,
 }
 
 struct ListingTable {
@@ -51,6 +53,7 @@ struct ReadRequest {
     settings_version: u64,
     response: mpsc::Sender<ReadResult>,
     repaint: egui::Context,
+    repaint_on_completion: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -76,6 +79,18 @@ impl AutoTagListing {
             .is_some_and(|last| last.identity.stamp == stamp && last.response.is_some())
     }
 
+    /// Promote an in-flight quiet read when a manual change needs its completion.
+    /// The caller does this before polling the response. If the worker has
+    /// already checked the flag, its response is already available to that poll.
+    pub(crate) fn wake_on_completion(&self, stamp: ListingStamp) {
+        if let Some(last) = &self.last_request
+            && last.identity.stamp == stamp
+            && last.response.is_some()
+        {
+            last.repaint_on_completion.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Callers must not request a refresh while the same stamp is being read.
     /// A refresh retains known rows (including known missing records).
     pub(crate) fn request(
@@ -85,10 +100,18 @@ impl AutoTagListing {
         stamp: ListingStamp,
         keys: Arc<Vec<String>>,
         context: Arc<AutoTagReadContext>,
+        repaint_on_completion: bool,
     ) -> Result<(), String> {
         let response = self.begin_request(stamp);
+        let wake = self
+            .last_request
+            .as_ref()
+            .unwrap()
+            .repaint_on_completion
+            .clone();
+        wake.store(repaint_on_completion, Ordering::SeqCst);
         if self.worker.is_none() {
-            match spawn_worker(read_request) {
+            match spawn_worker(read_request, || {}) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
                     return self.submission_failed(format!("auto_tag listing worker: {error}"));
@@ -102,6 +125,7 @@ impl AutoTagListing {
             settings_version: stamp.settings_version,
             response,
             repaint: ctx.clone(),
+            repaint_on_completion: wake,
         };
         if self.worker.as_ref().unwrap().send(request).is_err() {
             self.worker = None;
@@ -124,6 +148,7 @@ impl AutoTagListing {
                 stamp,
             },
             response: Some(receiver),
+            repaint_on_completion: Arc::new(AtomicBool::new(false)),
         });
         response
     }
@@ -227,6 +252,26 @@ impl AutoTagListing {
         })
     }
 
+    /// Exercise the real reader and completion publication, with channel hooks
+    /// to control the start of a read and observe its completed notification.
+    #[cfg(test)]
+    pub(crate) fn run_worker_for_test(
+        &mut self,
+        mut before: impl FnMut() + Send + 'static,
+        after: impl FnMut() + Send + 'static,
+    ) {
+        self.worker = Some(
+            spawn_worker(
+                move |request| {
+                    before();
+                    read_request(request)
+                },
+                after,
+            )
+            .unwrap(),
+        );
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_for_test(&mut self, stamp: ListingStamp, rows: Rows) {
         let _ = self.begin_request(stamp);
@@ -251,6 +296,7 @@ impl AutoTagListing {
 
 fn spawn_worker(
     mut read: impl FnMut(&ReadRequest) -> ReadResult + Send + 'static,
+    mut after_read: impl FnMut() + Send + 'static,
 ) -> std::io::Result<mpsc::Sender<ReadRequest>> {
     let (sender, requests) = mpsc::channel::<ReadRequest>();
     std::thread::Builder::new()
@@ -263,9 +309,13 @@ fn spawn_worker(
                 }
                 let result = read(&request);
                 let _ = request.response.send(result);
-                // The request may originate from another egui viewport; Main
-                // owns the table and must be woken on success and failure.
-                request.repaint.request_repaint_of(egui::ViewportId::ROOT);
+                // For ordinary reads, wake Main on success and failure even
+                // if the request originated from another egui viewport.
+                // Quiet reads leave the result for the next normal frame.
+                if request.repaint_on_completion.load(Ordering::SeqCst) {
+                    request.repaint.request_repaint_of(egui::ViewportId::ROOT);
+                }
+                after_read();
             }
         })?;
     Ok(sender)
@@ -578,12 +628,15 @@ mod tests {
         drop(database);
         let ui_thread = std::thread::current().id();
         let (observed_tx, observed_rx) = mpsc::channel();
-        let worker = spawn_worker(move |request| {
-            observed_tx
-                .send((std::thread::current().id(), request.keys.clone()))
-                .unwrap();
-            read_request(request)
-        })
+        let worker = spawn_worker(
+            move |request| {
+                observed_tx
+                    .send((std::thread::current().id(), request.keys.clone()))
+                    .unwrap();
+                read_request(request)
+            },
+            || {},
+        )
         .unwrap();
         let mut listing = AutoTagListing {
             worker: Some(worker),
@@ -598,6 +651,7 @@ mod tests {
                 stamp(),
                 Arc::clone(&requested_keys),
                 Arc::clone(&context),
+                true,
             )
             .unwrap();
         let (worker_thread, keys) = observed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -625,6 +679,7 @@ mod tests {
                 stamp(),
                 Arc::new(vec!["missing".into()]),
                 context,
+                true,
             )
             .unwrap();
         let (second_thread, _) = observed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -644,7 +699,7 @@ mod tests {
     fn worker_wakes_root_for_success_and_failure() {
         for result in [Ok(HashMap::new()), Err("read failed".into())] {
             let expected_success = result.is_ok();
-            let worker = spawn_worker(move |_| result.clone()).unwrap();
+            let worker = spawn_worker(move |_| result.clone(), || {}).unwrap();
             let mut listing = AutoTagListing {
                 worker: Some(worker),
                 ..Default::default()
@@ -661,6 +716,7 @@ mod tests {
                     stamp(),
                     Arc::new(Vec::new()),
                     context(),
+                    true,
                 )
                 .unwrap();
             assert_eq!(

@@ -393,11 +393,13 @@ impl App {
                 let trims: UnsavedTrims = Arc::new(std::sync::Mutex::new(trims));
                 let worker_trims = Arc::clone(&trims);
                 let (tx, rx) = mpsc::channel();
+                let activity = self.idle_file_activity();
                 #[cfg(test)]
                 let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
                 match std::thread::Builder::new()
                     .name(name.into())
                     .spawn(move || {
+                        let _activity = activity;
                         #[cfg(test)]
                         let _test_epoch =
                             test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
@@ -560,6 +562,21 @@ impl App {
             .collect::<Vec<_>>();
         self.book_resume_meters.remove_scopes(&paths);
         self.reload_book_resume_meters();
+        let mut rating_scopes: std::collections::HashSet<_> = moves
+            .iter()
+            .flat_map(|(from, to)| [from.clone(), to.clone()])
+            .chain(copies.iter().map(|(_, to)| to.clone()))
+            .collect();
+        if let Some((from, to)) = root_rename
+            && !crate::folder_tree::path_eq(from, to)
+        {
+            rating_scopes.extend([
+                crate::adjustment_db::normalize_path(from),
+                crate::adjustment_db::normalize_path(to),
+            ]);
+        }
+        let rating_matches = |key: &str| key_matches_scope(key, &rating_scopes);
+        self.refresh_sparse_rating_caches_for_contexts(&rating_matches);
         let scopes = moves
             .iter()
             .chain(&copies)
@@ -612,7 +629,9 @@ impl App {
                 {
                     app.invalidate_fullscreen_display_unit_owners();
                 }
-                app.rating_cache.clear();
+                if !app.rating_cache_miss_is_unrated() {
+                    app.refresh_rating_cache_after_path_change(&rating_matches);
+                }
                 app.container_rating_state =
                     crate::app::container_rating::ContainerRatingState::Empty;
                 app.clear_tags_cache();
@@ -650,7 +669,7 @@ impl App {
     }
 }
 
-fn key_matches_scope(key: &str, scopes: &std::collections::HashSet<String>) -> bool {
+pub(super) fn key_matches_scope(key: &str, scopes: &std::collections::HashSet<String>) -> bool {
     scopes.contains(key)
         || key.char_indices().rev().any(|(index, ch)| {
             (ch == '/' || key[index..].starts_with("::")) && scopes.contains(&key[..index])

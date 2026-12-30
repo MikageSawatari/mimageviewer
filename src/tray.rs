@@ -20,8 +20,8 @@
 //! - **一時停止**: `Arc<ActivityGate>` と `Arc<GlobalIoSemaphore>` をトレイスレッドに
 //!   共有してあり、クリック即座に状態反転する。App 側は設定保存 + ツールチップ更新用に
 //!   イベントも受信する (遅延反映でも OK)。
-//! - **終了**: `quit_flag` を立てた後 `ShowWindow(SW_SHOW)` (update 再開保証) +
-//!   `PostMessageW(hwnd, WM_CLOSE)`。winit が `CloseRequested` を発火 → `maybe_intercept_close`
+//! - **終了**: `quit_flag` を立てた後、非表示なら DWM cloak + `ShowWindow(SW_SHOWNA)`、
+//!   続いて `PostMessageW(hwnd, WM_CLOSE)`。winit が `CloseRequested` を発火 → `maybe_intercept_close`
 //!   が `quit_flag=true` を見て interception をスキップ → 通常の close flow で `on_exit` 実行。
 //! - **常駐中の再生**: App が既存 media owner から「再生 intent または連続 EOF 遷移中」を
 //!   projection している間だけ、トレイスレッドの既存 50ms pump が hidden main HWND へ
@@ -61,8 +61,17 @@ pub struct SavedWindowPlacement {
     bytes: [u8; std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>()],
 }
 
+/// A regular hide saves native placement; first tray startup can instead ask
+/// the restore owner to maximize using the then-current normal placement.
+#[derive(Clone, Copy, Debug)]
+pub enum TrayPlacement {
+    Saved(SavedWindowPlacement),
+    MaximizeOnShow,
+    MaximizedOnShow,
+}
+
 /// 共有プレースメントスロット。hide 側がセット、show 側が take する。
-pub type PlacementSlot = Arc<Mutex<Option<SavedWindowPlacement>>>;
+pub type PlacementSlot = Arc<Mutex<Option<TrayPlacement>>>;
 
 pub fn new_placement_slot() -> PlacementSlot {
     Arc::new(Mutex::new(None))
@@ -122,9 +131,32 @@ pub(crate) fn restore_window_placement_with_policy(
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn show_maximized_from_current_placement(
+    hwnd_raw: isize,
+) -> Result<(), windows::core::Error> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SW_SHOWMAXIMIZED, SetWindowPlacement, WINDOWPLACEMENT,
+    };
+    let hwnd = HWND(hwnd_raw as *mut _);
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetWindowPlacement(hwnd, &mut placement)?;
+    }
+    placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+    unsafe { SetWindowPlacement(hwnd, &placement) }
+}
+
 /// UI スレッドが受け取るトレイイベント (状態同期用、重要な副作用は既にトレイスレッドで完了済)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
+    /// One notification of the terminal registration failure. Availability is
+    /// owned by the controller, independently of event delivery.
+    RegistrationFailed,
     /// 左クリック or メニュー「開く」。ShowWindow はトレイスレッドが既に実行済み。
     /// App は window_visible フラグ更新 + throttle 解除ログ + ツールチップ更新のみ。
     OpenRequested,
@@ -160,6 +192,7 @@ pub struct TrayController {
     event_rx: Receiver<TrayEvent>,
     cmd_tx: Sender<TrayCommand>,
     shutdown: Arc<AtomicBool>,
+    registration_failed: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// トレイ「終了」が押されたら true。`App::maybe_intercept_close` が読み、
     /// true なら close インターセプトをスキップして通常終了経路に抜ける。
@@ -203,6 +236,8 @@ impl TrayController {
         let (cmd_tx, cmd_rx) = bounded::<TrayCommand>(16);
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_th = Arc::clone(&shutdown);
+        let registration_failed = Arc::new(AtomicBool::new(false));
+        let registration_failed_th = Arc::clone(&registration_failed);
         let quit_flag = Arc::new(AtomicBool::new(false));
         let quit_flag_th = Arc::clone(&quit_flag);
         let pause_checked = Arc::new(AtomicBool::new(false));
@@ -212,10 +247,14 @@ impl TrayController {
         let resident_media_wake_pending = Arc::new(AtomicBool::new(false));
         let resident_media_wake_pending_th = Arc::clone(&resident_media_wake_pending);
 
+        let spawn_failure_repaint_ctx = egui_ctx.clone();
+        let failure_event_tx = event_tx.clone();
+        let spawn_failure_event_tx = event_tx.clone();
         let thread = std::thread::Builder::new()
             .name("mimv-tray".into())
             .spawn(move || {
-                run_tray_thread(
+                let failure_repaint_ctx = egui_ctx.clone();
+                if run_tray_thread(
                     icon_rgba,
                     icon_w,
                     icon_h,
@@ -232,15 +271,36 @@ impl TrayController {
                     resident_media_wake_enabled_th,
                     resident_media_wake_pending_th,
                     ref_board_service,
+                )
+                .is_err()
+                {
+                    // The receiver has already been dropped by the failed worker.
+                    publish_registration_failure(
+                        &registration_failed_th,
+                        &failure_event_tx,
+                        &failure_repaint_ctx,
+                    );
+                }
+            });
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                crate::logger::log(format!("tray: controller thread spawn failed: {error}"));
+                publish_registration_failure(
+                    &registration_failed,
+                    &spawn_failure_event_tx,
+                    &spawn_failure_repaint_ctx,
                 );
-            })
-            .ok()?;
+                None
+            }
+        };
 
         Some(Self {
             event_rx,
             cmd_tx,
             shutdown,
-            thread: Some(thread),
+            registration_failed,
+            thread,
             quit_flag,
             pause_checked,
             resident_media_wake_enabled,
@@ -261,6 +321,11 @@ impl TrayController {
         _: RefBoardService,
     ) -> Option<Self> {
         None
+    }
+
+    /// Registration may still be in progress; a failed worker is terminal.
+    pub fn is_available(&self) -> bool {
+        !self.registration_failed.load(Ordering::Acquire)
     }
 
     /// トレイメニュー pause の現在 checkmark を読む (Codex P3 の reconcile 用)。
@@ -337,6 +402,17 @@ impl TrayController {
     }
 }
 
+#[cfg(windows)]
+fn publish_registration_failure(
+    registration_failed: &AtomicBool,
+    event_tx: &Sender<TrayEvent>,
+    ctx: &eframe::egui::Context,
+) {
+    registration_failed.store(true, Ordering::Release);
+    let _ = event_tx.try_send(TrayEvent::RegistrationFailed);
+    ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+}
+
 fn resident_media_wake_transition(
     main_window_visible: bool,
     resident_media_wake_enabled: bool,
@@ -365,6 +441,7 @@ impl TrayController {
             event_rx,
             cmd_tx,
             shutdown: Arc::new(AtomicBool::new(false)),
+            registration_failed: Arc::new(AtomicBool::new(false)),
             thread: None,
             quit_flag: Arc::new(AtomicBool::new(false)),
             pause_checked: Arc::new(AtomicBool::new(false)),
@@ -377,6 +454,10 @@ impl TrayController {
     pub(crate) fn controller_for_test() -> Self {
         let (controller, _commands, _events) = Self::new_for_test();
         controller
+    }
+
+    pub(crate) fn fail_registration_for_test(&self) {
+        self.registration_failed.store(true, Ordering::Release);
     }
 
     pub(crate) fn quitting_controller_for_test() -> Self {
@@ -453,6 +534,22 @@ fn sync_ref_board_bring_menu(
 }
 
 #[cfg(windows)]
+fn request_tray_quit(
+    hwnd_raw: isize,
+    quit_flag: &AtomicBool,
+    ref_board_service: &RefBoardService,
+    event_tx: &Sender<TrayEvent>,
+    ctx: &eframe::egui::Context,
+) {
+    ref_board_service.cancel_open_main_request();
+    quit_flag.store(true, Ordering::SeqCst);
+    crate::window_activation::post_main_window_close(hwnd_raw, "tray::quit");
+    let _ = event_tx.try_send(TrayEvent::QuitRequested);
+    ctx.request_repaint();
+    crate::logger::log("tray: Quit → WM_CLOSE (hidden: DWM cloak + SW_SHOWNA first)");
+}
+
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn run_tray_thread(
     icon_rgba: Vec<u8>,
@@ -471,13 +568,13 @@ fn run_tray_thread(
     resident_media_wake_enabled: Arc<AtomicBool>,
     resident_media_wake_pending: Arc<AtomicBool>,
     ref_board_service: RefBoardService,
-) {
+) -> Result<(), ()> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-        SW_SHOWNOACTIVATE, TranslateMessage, WM_CLOSE, WM_PAINT,
+        TranslateMessage, WM_PAINT,
     };
 
     // HWND (`*mut c_void`) は Send/Sync ではないので、クロージャでキャプチャするときは
@@ -490,7 +587,7 @@ fn run_tray_thread(
         Ok(i) => i,
         Err(e) => {
             crate::logger::log(format!("tray: icon load failed: {e}"));
-            return;
+            return Err(());
         }
     };
 
@@ -569,48 +666,7 @@ fn run_tray_thread(
         let event_tx = event_tx.clone();
         let ctx = egui_ctx.clone();
         move || {
-            ref_board_service.cancel_open_main_request();
-            quit_flag.store(true, Ordering::SeqCst);
-            let hwnd = make_hwnd(hwnd_raw);
-            // 常に eframe の通常 close 経路を通って on_exit / Drop を走らせる。
-            // 非表示状態では winit が hidden window に対して `update` を回さないため
-            // close_requested が処理されない。そこで以下の手順で「winit は可視と見るが
-            // 画面には出ない」状態に持っていく:
-            //   1. DWM の DWMWA_CLOAK を有効化 → コンポジットされないので画面に出ない
-            //   2. ShowWindow(SW_SHOWNOACTIVATE) → Win32 的に可視に (winit が update を回す)
-            //   3. PostMessage(WM_CLOSE) → 通常の close フロー
-            // 結果として黒フラッシュ / 復元アニメーションを完全に抑制しつつ、インデクサや
-            // tag writer 等の graceful shutdown を保証できる。
-            unsafe {
-                use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-                if !IsWindowVisible(hwnd).as_bool() {
-                    let cloak_true: i32 = 1;
-                    let cloak_ok = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_CLOAK,
-                        &cloak_true as *const _ as *const _,
-                        std::mem::size_of::<i32>() as u32,
-                    )
-                    .is_ok();
-                    crate::presentation_observer::observe_dwm_cloak(
-                        hwnd,
-                        crate::presentation_observer::WindowRole::Main,
-                        true,
-                        "tray::quit",
-                        cloak_ok,
-                    );
-                    let _ = crate::presentation_observer::show_window(
-                        hwnd,
-                        SW_SHOWNOACTIVATE,
-                        crate::presentation_observer::WindowRole::Main,
-                        "tray::quit",
-                    );
-                }
-                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            let _ = event_tx.try_send(TrayEvent::QuitRequested);
-            ctx.request_repaint();
-            crate::logger::log("tray: Quit → DWM cloak + SW_SHOWNOACTIVATE + WM_CLOSE");
+            request_tray_quit(hwnd_raw, &quit_flag, &ref_board_service, &event_tx, &ctx);
         }
     };
 
@@ -688,7 +744,7 @@ fn run_tray_thread(
             // 明示的にクリアしてから return する (無効な HWND への send を避ける)。
             MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
             TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
-            return;
+            return Err(());
         }
     };
 
@@ -743,7 +799,7 @@ fn run_tray_thread(
                     TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
                     drop(tray);
                     crate::logger::log("tray: controller thread exiting");
-                    return;
+                    return Ok(());
                 }
             }
         }
@@ -793,11 +849,62 @@ fn run_tray_thread(
     TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
     drop(tray);
     crate::logger::log("tray: controller thread exiting (shutdown flag)");
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_start_1417_failed_controller_commands_are_disconnected() {
+        let controller = TrayController::controller_for_test();
+        controller.fail_registration_for_test();
+        assert!(!controller.is_available());
+        // controller_for_test has dropped the receiver. More than the bounded
+        // channel capacity must return immediately, including Drop's Shutdown.
+        for _ in 0..32 {
+            controller.set_paused_check(true);
+            controller.set_tooltip("test".into());
+        }
+        drop(controller);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_start_1417_registration_failure_publishes_terminal_and_notice() {
+        let (controller, commands, events) = TrayController::new_for_test();
+        drop(commands);
+        publish_registration_failure(
+            &controller.registration_failed,
+            &events,
+            &eframe::egui::Context::default(),
+        );
+        assert!(!controller.is_available());
+        assert_eq!(controller.try_recv(), Some(TrayEvent::RegistrationFailed));
+        assert!(controller.try_recv().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quit_maximized_1439_tray_quit_posts_close_and_event() {
+        use crate::window_activation::quit_test_window::QuitWindow;
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_MAXIMIZE};
+
+        let window = QuitWindow::new();
+        let normal = window.normal_rect();
+        window.show(SW_MAXIMIZE);
+        window.show(SW_HIDE);
+        window.clear_messages();
+        let quit_flag = AtomicBool::new(false);
+        let (event_tx, event_rx) = bounded(1);
+        let service = RefBoardService::inert();
+        let ctx = eframe::egui::Context::default();
+        request_tray_quit(window.raw(), &quit_flag, &service, &event_tx, &ctx);
+        assert!(quit_flag.load(Ordering::SeqCst));
+        assert!(matches!(event_rx.try_recv(), Ok(TrayEvent::QuitRequested)));
+        window.assert_maximized_and_cloaked(normal);
+    }
 
     #[cfg(windows)]
     #[test]

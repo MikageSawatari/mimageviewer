@@ -72,6 +72,7 @@ impl MaskJob {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
+        let lease = lease.map(|lease| lease.worker_execution());
         std::thread::Builder::new()
             .name("loop-anim-mask".into())
             .spawn(move || {

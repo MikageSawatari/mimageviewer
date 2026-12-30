@@ -6750,7 +6750,7 @@ test("compiled_book_display_and_seek_share_number_eligibility", async () => {
   }
 });
 
-test("compiled_book_page_numbers_are_adopted_per_container_and_mixed_ordinary_folders_keep_their_summary", () => {
+test("book_page_numbers_are_adopted_per_container_and_mixed_lists_without_number_mapping_keep_their_summary", () => {
   const originalHistory = globalThis.history;
   globalThis.history = { state: {}, replaceState() {} };
   const address = { path: testPath("book1200"), subresource: { kind: "file" } };

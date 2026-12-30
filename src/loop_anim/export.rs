@@ -79,6 +79,7 @@ pub(crate) fn start(
     lease: Arc<crate::app::LocalAiActivityLease>,
     book: Option<BookExportTarget>,
 ) -> Result<DepthExportJob<LoopAnimExportOutcome>, String> {
+    let lease = lease.worker_execution();
     workers.spawn_typed(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
         let started = Instant::now();
         let work = || {

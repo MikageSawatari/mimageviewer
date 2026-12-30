@@ -450,12 +450,20 @@ pub(crate) fn template_stem(
 }
 
 pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPending, String> {
-    spawn_batch_export_worker_with_runner(request, run_batch_export)
+    spawn_batch_export_worker_with_idle_hold(request, None)
+}
+
+pub(crate) fn spawn_batch_export_worker_with_idle_hold(
+    request: BatchExportRequest,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
+) -> Result<ExportPending, String> {
+    spawn_batch_export_worker_with_runner(request, hold, run_batch_export)
 }
 
 // The same worker owns the hold for production and decoder-injected tests.
 fn spawn_batch_export_worker_with_runner(
     request: BatchExportRequest,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
     run: impl FnOnce(BatchExportPlan, Arc<AtomicBool>, mpsc::Sender<ExportEvent>) + Send + 'static,
 ) -> Result<ExportPending, String> {
     let total = request.items.len();
@@ -481,6 +489,14 @@ fn spawn_batch_export_worker_with_runner(
         .name("ctrl-e-batch-export".into())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| worker_cancel.load(Ordering::Acquire))
+            }) {
+                drop(hold);
+                let _ = tx.send(ExportEvent::Cancelled);
+                return;
+            }
+            let _hold = hold;
             let _ai_hold = ai_runtime_init
                 .trt_worker_lifecycle()
                 .ai_use_tracker()

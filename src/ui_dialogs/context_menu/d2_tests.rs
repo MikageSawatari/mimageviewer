@@ -393,8 +393,8 @@ fn targets_part(part: usize, parts: usize) {
                 ContextMenuSurface::Grid,
                 seed.explorer_folder,
             );
-            let in_search = app.context_menu_is_search_context();
-            let nodes = app.context_menu_nodes(&ctx, &target, in_search);
+            let mixed_folder_listing = app.context_menu_is_mixed_folder_listing();
+            let nodes = app.context_menu_nodes(&ctx, &target, mixed_folder_listing);
             for (key, command) in [
                 (GridOpenFolderInExplorer, MenuCommand::OpenFolderInExplorer),
                 (GridJumpToFolder, MenuCommand::JumpToFolder),
@@ -551,6 +551,19 @@ fn d2_bookmark_grid_accepts_only_the_explorer_command() {
                     failures.push(format!(
                         "{key:?}/checked={checked}: wrong bookmark target {effects:?}"
                     ));
+                }
+            } else if key == GridJumpToFolder && !checked {
+                let expected = JumpToFolderRequest {
+                    destination: JumpToFolderDestination::PhysicalDirectory(
+                        app.tmp.path().to_path_buf(),
+                    ),
+                    selection: JumpToFolderSelection::ExactPath(native_nav_path(&source)),
+                    origin: None,
+                };
+                if !matches!(result, Ok(Some(crate::ui_main::AddressBarNav::ContextJump(ref request))) if request.as_ref() == &expected)
+                    || !effects.is_empty()
+                {
+                    failures.push(format!("{key:?}: wrong bookmark jump {result:?}"));
                 }
             } else if result.is_ok() || !effects.is_empty() {
                 failures.push(format!(

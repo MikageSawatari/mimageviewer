@@ -483,12 +483,7 @@ pub fn spawn_archive(
     ArchiveMaintPending { task, rx }
 }
 
-/// 指定タスクを別スレッドで実行し、ハンドルを返す。
-///
-/// `video_tile_cache` を渡すと、`DeleteAll` / `DeleteFolder` の際に動画タイル サムネ
-/// キャッシュ DB (`video_tile_thumbs.db`) も同時に削除する (= ユーザー UX で
-/// 「サムネ削除」と一括で動かす)。`DeleteOld` は tile cache に「最終アクセス時刻」が
-/// 無いため対象外。`Stats` 時は tile DB ファイル サイズも添えて返す。
+#[cfg(test)]
 pub(crate) fn spawn(
     task: CacheMaintTask,
     cache_dir: PathBuf,
@@ -497,6 +492,34 @@ pub(crate) fn spawn(
         crate::auto_aspect_cache::CollectionAutoAspectMaintenanceReply,
         String,
     >,
+) -> CacheMaintPending {
+    spawn_with_idle_hold(task, cache_dir, video_tile_cache, collection_reply, None)
+}
+
+struct IdleDeleteCompletion(Option<crate::idle_prepare::owner::IdleHold>);
+impl Drop for IdleDeleteCompletion {
+    fn drop(&mut self) {
+        if let Some(hold) = self.0.take() {
+            hold.invalidate_plan();
+        }
+    }
+}
+
+/// 指定タスクを別スレッドで実行し、ハンドルを返す。
+///
+/// `video_tile_cache` を渡すと、`DeleteAll` / `DeleteFolder` の際に動画タイル サムネ
+/// キャッシュ DB (`video_tile_thumbs.db`) も同時に削除する (= ユーザー UX で
+/// 「サムネ削除」と一括で動かす)。`DeleteOld` は tile cache に「最終アクセス時刻」が
+/// 無いため対象外。`Stats` 時は tile DB ファイル サイズも添えて返す。
+pub(crate) fn spawn_with_idle_hold(
+    task: CacheMaintTask,
+    cache_dir: PathBuf,
+    video_tile_cache: Option<Arc<TileThumbCache>>,
+    collection_reply: Result<
+        crate::auto_aspect_cache::CollectionAutoAspectMaintenanceReply,
+        String,
+    >,
+    hold: Option<crate::idle_prepare::owner::IdleHold>,
 ) -> CacheMaintPending {
     let (tx, rx) = mpsc::channel();
     let deletion = if matches!(task, CacheMaintTask::Stats) {
@@ -522,11 +545,14 @@ pub(crate) fn spawn(
             }
         }
     };
+    let completion = IdleDeleteCompletion(hold);
     let tx_worker = tx.clone();
     let task_clone = task.clone();
     let spawn_result = std::thread::Builder::new()
         .name("cache-maint".into())
         .spawn(move || {
+            let completion = completion;
+            let deletion = deletion;
             if let Some(deletion) = deletion.as_ref() {
                 deletion.retire_connections();
             }
@@ -658,6 +684,7 @@ pub(crate) fn spawn(
             // Resume admission before waking the UI. Unwind/spawn failure drops
             // the same token, so no stuck Deleting state or recovery journal exists.
             drop(deletion);
+            drop(completion);
             let result = catalog_error.map(CacheMaintResult::Error).unwrap_or(result);
             let _ = tx_worker.send(result);
         });

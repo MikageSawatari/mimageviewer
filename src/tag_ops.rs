@@ -422,7 +422,11 @@ impl App {
 
     /// The confirmation owns target capture; submission uses the same writer and
     /// admission gate as other interactive mutations, before changing its phase.
-    pub(crate) fn submit_auto_tag_removal(&mut self, keys: Vec<String>) -> bool {
+    pub(crate) fn submit_auto_tag_removal(
+        &mut self,
+        keys: Vec<String>,
+        hold: Option<std::sync::Arc<crate::idle_prepare::owner::IdleHold>>,
+    ) -> bool {
         if keys.is_empty() || !self.precheck_tag_write_available("remove-auto") {
             return false;
         }
@@ -431,7 +435,7 @@ impl App {
             .expect("prechecked tag writer")
             .submit(TagWriteJob {
                 path: PathBuf::new(),
-                kind: TagJobKind::RemoveAutoRange { keys },
+                kind: TagJobKind::RemoveAutoRange { keys, hold },
                 tag_sidecar: None,
                 tx_id: 0,
             });

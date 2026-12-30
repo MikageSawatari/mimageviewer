@@ -186,7 +186,7 @@ impl App {
                 "is_fullscreen":snapshot.is_fullscreen,"cache_policy_off":matches!(self.settings.cache_policy,crate::settings::CachePolicy::Off),
                 "ai_pending":self.ai_upscale_pending.len()+self.final_ai_pending.len(),"ai_ready":self.ai_upscale_cache.len()+self.final_ai_cache.len(),
                 "ai_backend":self.ai_runtime_init.ready_runtime().map(|r|r.active_backend().effective.as_str()),
-                "tray_available":self.tray_controller.is_some(),"targets":targets}),
+                "tray_available":self.tray_residency_available(),"targets":targets}),
             catalog: self.current_color_catalog.clone(),
             catalog_targets,
             cache: self.current_color_cache_map.clone(),

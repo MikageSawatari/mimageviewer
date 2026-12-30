@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -183,6 +183,22 @@ impl VlmWorkerClient {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_at_with_mode_for_test(
+        executable: &Path,
+        mode: &str,
+    ) -> Result<Self, VlmError> {
+        Self::start_with(
+            executable,
+            &[
+                OsString::from("--serve"),
+                OsString::from("--fake-mode"),
+                OsString::from(mode),
+            ],
+            Timeouts::default(),
+        )
+    }
+
     fn start_with(
         executable: &Path,
         args: &[OsString],
@@ -234,10 +250,22 @@ impl VlmWorkerClient {
 
     /// Negotiate protocol version and retain source identity. No model is loaded.
     pub fn hello(&mut self) -> Result<(), VlmError> {
+        self.hello_while(None)
+    }
+    pub(crate) fn hello_while(
+        &mut self,
+        interrupted: Option<&dyn Fn() -> bool>,
+    ) -> Result<(), VlmError> {
         if !matches!(self.state, State::New) {
             return Err(VlmError::Unavailable);
         }
-        let hello = self.exchange(json!({"type":"hello"}), &[], "hello", self.timeouts.hello)?;
+        let hello = self.exchange(
+            json!({"type":"hello"}),
+            &[],
+            "hello",
+            self.timeouts.hello,
+            interrupted,
+        )?;
         if hello["protocol_version"].as_u64() != Some(PROTOCOL_VERSION as u64)
             || hello["prompt_version"].as_i64() != Some(PROMPT_VERSION)
             || hello["source_identity"].as_str().is_none_or(str::is_empty)
@@ -270,6 +298,7 @@ impl VlmWorkerClient {
         bytes: &[u8],
         expected: &str,
         timeout: Duration,
+        interrupted: Option<&dyn Fn() -> bool>,
     ) -> Result<Value, VlmError> {
         if !self.is_usable() {
             return self.fail(VlmError::Unavailable);
@@ -278,15 +307,40 @@ impl VlmWorkerClient {
             Ok(frame) => frame,
             Err(e) => return self.fail(e),
         };
+        if interrupted.is_some_and(|stop| stop()) {
+            return self.fail(VlmError::Unavailable);
+        }
         if self.writer.as_ref().unwrap().try_send(frame).is_err() {
             return self.fail(VlmError::Unavailable);
         }
-        let frame = match self.replies.recv_timeout(timeout) {
-            Ok(Ok(frame)) => frame,
-            Ok(Err(e)) => return self.fail(e),
-            Err(mpsc::RecvTimeoutError::Timeout) => return self.fail(VlmError::Timeout),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return self.fail(VlmError::Unavailable),
+        let deadline = Instant::now() + timeout;
+        let frame = loop {
+            if interrupted.is_some_and(|stop| stop()) {
+                return self.fail(VlmError::Unavailable);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let wait = if interrupted.is_some() {
+                remaining.min(Duration::from_millis(100))
+            } else {
+                timeout
+            };
+            match self.replies.recv_timeout(wait) {
+                Ok(Ok(frame)) => break frame,
+                Ok(Err(e)) => return self.fail(e),
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if interrupted.is_some() && Instant::now() < deadline =>
+                {
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return self.fail(VlmError::Timeout),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return self.fail(VlmError::Unavailable);
+                }
+            }
         };
+        if interrupted.is_some_and(|stop| stop()) {
+            return self.fail(VlmError::Unavailable);
+        }
         if frame.header["type"].as_str() != Some(expected) || !frame.bytes.is_empty() {
             return self.fail(VlmError::Protocol(
                 "unexpected response type or binary payload".into(),
@@ -296,6 +350,13 @@ impl VlmWorkerClient {
     }
 
     pub fn load(&mut self, request: &LoadRequest) -> Result<LoadResult, VlmError> {
+        self.load_while(request, None)
+    }
+    pub(crate) fn load_while(
+        &mut self,
+        request: &LoadRequest,
+        interrupted: Option<&dyn Fn() -> bool>,
+    ) -> Result<LoadResult, VlmError> {
         if !matches!(self.state, State::Unloaded) {
             return Err(VlmError::Unavailable);
         }
@@ -308,7 +369,7 @@ impl VlmWorkerClient {
             Err(e) => return self.fail(VlmError::Protocol(e.to_string())),
         };
         header["type"] = json!("load");
-        let response = self.exchange(header, &[], "load", self.timeouts.load)?;
+        let response = self.exchange(header, &[], "load", self.timeouts.load, interrupted)?;
         if response["status"] == "fatal" {
             return self.fail(VlmError::Fatal(error_message(&response)));
         }
@@ -344,6 +405,16 @@ impl VlmWorkerClient {
         height: u32,
         rgb: Vec<u8>,
     ) -> Result<CaptionOutcome, VlmError> {
+        self.caption_while(request_id, width, height, rgb, None)
+    }
+    pub(crate) fn caption_while(
+        &mut self,
+        request_id: u64,
+        width: u32,
+        height: u32,
+        rgb: Vec<u8>,
+        interrupted: Option<&dyn Fn() -> bool>,
+    ) -> Result<CaptionOutcome, VlmError> {
         let first = match self.state {
             State::Loaded { first_caption } => first_caption,
             _ => return Err(VlmError::Unavailable),
@@ -366,6 +437,7 @@ impl VlmWorkerClient {
             &rgb,
             "caption",
             timeout,
+            interrupted,
         )?;
         if response["request_id"].as_u64() != Some(request_id) {
             return self.fail(VlmError::Protocol("request id mismatch".into()));
@@ -407,6 +479,24 @@ impl VlmWorkerClient {
         }
         let _ = self.fail::<()>(VlmError::Unavailable);
     }
+    #[cfg(test)]
+    pub(crate) fn process_handle_for_test(&self) -> std::os::windows::io::OwnedHandle {
+        self._child.process_handle().try_clone_to_owned().unwrap()
+    }
+    pub(crate) fn shutdown_and_wait(&mut self) {
+        self.shutdown();
+        use std::os::windows::io::AsRawHandle as _;
+        use windows::Win32::{
+            Foundation::{HANDLE, WAIT_OBJECT_0},
+            System::Threading::WaitForSingleObject,
+        };
+        if unsafe {
+            WaitForSingleObject(HANDLE(self._child.process_handle().as_raw_handle()), 5000)
+        } != WAIT_OBJECT_0
+        {
+            crate::logger::log("idle_prepare: caption process did not exit within 5 seconds");
+        }
+    }
 }
 impl Drop for VlmWorkerClient {
     fn drop(&mut self) {
@@ -447,14 +537,26 @@ pub enum GpuDetection {
 /// Must be called off the UI thread. Both success and failure are cached until
 /// application exit. This uses dedicated total VRAM, never free VRAM or gpu_info.
 pub fn detect_gpu() -> Result<GpuDetection, VlmError> {
+    detect_gpu_while(&|| false).expect("uncancellable GPU probe")
+}
+
+pub(crate) fn detect_gpu_while(
+    interrupted: &dyn Fn() -> bool,
+) -> Option<Result<GpuDetection, VlmError>> {
     static DECISION: std::sync::OnceLock<Result<GpuDetection, VlmError>> =
         std::sync::OnceLock::new();
-    DECISION
-        .get_or_init(|| match super::worker_gpu::inventory()? {
-            None => Ok(GpuDetection::VulkanLoaderUnavailable),
-            Some(inventory) => select_gpu(&inventory).map(GpuDetection::Device),
-        })
-        .clone()
+    if let Some(result) = DECISION.get() {
+        return Some(result.clone());
+    }
+    let inventory = super::worker_gpu::inventory_while(interrupted)?;
+    Some(
+        DECISION
+            .get_or_init(|| match inventory? {
+                None => Ok(GpuDetection::VulkanLoaderUnavailable),
+                Some(inventory) => select_gpu(&inventory).map(GpuDetection::Device),
+            })
+            .clone(),
+    )
 }
 
 /// Injection boundary also guarantees that no extraction or process launch is
@@ -509,7 +611,7 @@ fn detect_gpu_at(executable: &Path, timeout: Duration) -> Result<GpuDecision, Vl
 use super::worker_gpu::system_vulkan_loader_path;
 
 #[cfg(test)]
-pub(super) fn fake_worker_for_test() -> &'static Path {
+pub(crate) fn fake_worker_for_test() -> &'static Path {
     tests::fake_worker()
 }
 

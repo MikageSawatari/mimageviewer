@@ -1,32 +1,20 @@
-//! 起動時差分走査 (docs/archive/search-metadata/search-expansion-design.md §7.4)。
-//!
-//! お気に入りルートを再帰的に walk し、現在の FS 状態と `fts_meta.db` の
-//! 登録状態を FS/SQLite comparison して「ingest すべき path」「削除すべき path」を返す。
-//!
-//! ## 重要な制約 (CLAUDE.md §UI スレッド同期 I/O)
-//!
-//! - `entry.file_type()` を使う (`Path::is_dir()` / `is_file()` は `GetFileAttributes` syscall を
-//!   per-entry で呼ぶため数百ファイルで 500-1000ms ブロックになる)
-//! - UI スレッドから呼ばない。専用スレッドで実行する
-//! - `GlobalIoSemaphore` で read_dir の同時実行を制御する (§7.5)
-//! - キャンセルトークンで中断可能 (大量のお気に入り走査中に終了されても OK)
-//!
-//! ## 本モジュールのスコープ (§16 step 6)
-//!
-//! - FS walker + FS/SQLite comparison の計算のみ
-//! - メタ抽出・Tantivy commit は **このモジュールの責務外**
-//!   (Ingest Worker = §16 step 9 に切り出す)
-//! - 書庫・フォルダは成功した説明文のある本だけ候補に含める (U17)。
-//!   説明文がない本とZIP内部は従来どおり対象外 (§3.2 案B1)。
+//! Shared directory observation and candidate classification.
+//! Product traversal is owned by file_list_scan. Legacy scan entry points exist
+//! only in tests, as adapters over that traversal and index_list_compare.
 
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) const MAX_DEPTH: u32 = 40;
+#[cfg(test)]
 use uuid::Uuid;
 
 use crate::folder_tree;
+#[cfg(test)]
 use crate::fts_meta::FtsMetaDb;
+#[cfg(test)]
 use crate::indexer_progress::ProgressReporter;
 use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
 use crate::search_index_db::normalize_path;
@@ -110,48 +98,7 @@ impl CandidateKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BookCandidateDecision {
-    Include(BookIndexKind),
-    Exclude,
-}
-
-/// Worker-only eligibility boundary shared by Full, caption reflection and watcher.
-/// Directory identity takes precedence over its extension. Saved captions remain
-/// searchable when stale; only status, not the cover signature, controls admission.
-pub fn caption_book_candidate(
-    path: &Path,
-    db: &crate::ai_caption_db::CaptionDb,
-) -> rusqlite::Result<BookCandidateDecision> {
-    let Some(metadata) = std::fs::metadata(path).ok() else {
-        return Ok(BookCandidateDecision::Exclude);
-    };
-    let kind = if metadata.is_dir() {
-        BookIndexKind::Folder
-    } else if metadata.is_file()
-        && path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                crate::archive_converter::ArchiveFormat::nested_from_extension(ext).is_some()
-            })
-    {
-        BookIndexKind::Archive
-    } else {
-        return Ok(BookCandidateDecision::Exclude);
-    };
-    Ok(
-        if db
-            .get(&normalize_path(path))?
-            .is_some_and(|row| row.status == crate::ai_caption_db::CaptionStatus::Ok)
-        {
-            BookCandidateDecision::Include(kind)
-        } else {
-            BookCandidateDecision::Exclude
-        },
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn book_candidate_file(path: &Path, kind: BookIndexKind) -> Option<CandidateFile> {
     let metadata = std::fs::metadata(path).ok()?;
     let mtime = metadata
@@ -177,6 +124,7 @@ pub(crate) fn book_candidate_file(path: &Path, kind: BookIndexKind) -> Option<Ca
 
 /// FS/SQLite comparison 結果。
 #[derive(Debug, Default)]
+#[cfg(test)]
 pub struct ScanResult {
     /// FS にあり DB に無い、または mtime/size が変化したもの → ingest キュー対象
     pub to_ingest: Vec<CandidateFile>,
@@ -203,7 +151,7 @@ pub enum ObservationCompleteness {
 }
 
 /// walker の診断統計。read_dir / file_type / metadata 失敗の件数を持つ。
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ScanDiag {
     /// std::fs::read_dir が失敗した回数 (典型例: アクセス拒否フォルダ)
     pub read_dir_errors: usize,
@@ -220,7 +168,7 @@ pub struct ScanDiag {
 }
 
 impl ScanDiag {
-    fn completeness(self) -> ObservationCompleteness {
+    pub(crate) fn completeness(self) -> ObservationCompleteness {
         if self.read_dir_errors == 0
             && self.entry_errors == 0
             && self.file_type_errors == 0
@@ -236,9 +184,21 @@ impl ScanDiag {
 }
 
 /// 実 FS と同じ走査経路で、観測失敗を決定的に検証するための I/O 境界。
-trait WalkerIo {
+pub(crate) trait WalkerIo {
     type Entries: Iterator<Item = std::io::Result<std::fs::DirEntry>>;
+    fn restore_casing(&self, path: &Path) -> Option<PathBuf> {
+        crate::path_key::ExistingPathCasingCache::default().restore(path)
+    }
 
+    fn try_exists(&self, path: &Path) -> std::io::Result<bool> {
+        path.try_exists()
+    }
+    fn path_metadata(&self, path: &Path) -> std::io::Result<std::fs::Metadata> {
+        std::fs::metadata(path)
+    }
+    fn mark_visited(&self, path: &Path, visited: &mut std::collections::HashSet<String>) -> bool {
+        crate::fs_entry::mark_directory_visited(path, visited)
+    }
     fn read_dir(&self, path: &Path) -> std::io::Result<Self::Entries>;
     fn file_type(&self, entry: &std::fs::DirEntry) -> std::io::Result<std::fs::FileType>;
     fn metadata(&self, entry: &std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>;
@@ -251,7 +211,7 @@ trait WalkerIo {
     }
 }
 
-struct FsWalkerIo;
+pub(crate) struct FsWalkerIo;
 
 #[cfg(test)]
 mod ownership_diff_tests {
@@ -323,10 +283,48 @@ mod ownership_diff_tests {
     }
 }
 
+#[cfg(test)]
+type ReadDirHook = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+#[cfg(test)]
+fn read_dir_hooks() -> &'static std::sync::Mutex<std::collections::HashMap<String, ReadDirHook>> {
+    static HOOKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, ReadDirHook>>,
+    > = std::sync::OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn set_read_dir_hook(root: &Path, hook: ReadDirHook) {
+    read_dir_hooks()
+        .lock()
+        .unwrap()
+        .insert(crate::metadata_ownership::root_key(root), hook);
+}
+#[cfg(test)]
+pub(crate) fn clear_read_dir_hook(root: &Path) {
+    read_dir_hooks()
+        .lock()
+        .unwrap()
+        .remove(&crate::metadata_ownership::root_key(root));
+}
+
 impl WalkerIo for FsWalkerIo {
     type Entries = std::fs::ReadDir;
 
     fn read_dir(&self, path: &Path) -> std::io::Result<Self::Entries> {
+        #[cfg(test)]
+        {
+            let key = crate::metadata_ownership::root_key(path);
+            let hooks: Vec<_> = read_dir_hooks()
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(root, _)| crate::metadata_ownership::contains(root, &key))
+                .map(|(_, hook)| hook.clone())
+                .collect();
+            for hook in hooks {
+                hook(path);
+            }
+        }
         std::fs::read_dir(path)
     }
 
@@ -340,6 +338,7 @@ impl WalkerIo for FsWalkerIo {
 }
 
 /// 走査開始パラメータ。
+#[cfg(test)]
 pub struct ScanParams {
     pub favorite_id: Uuid,
     pub root: PathBuf,
@@ -351,6 +350,7 @@ pub struct ScanParams {
 }
 
 /// 進捗通知 (UI への stream)。Walker は I/O-bound なので頻繁に通知しすぎないこと。
+#[cfg(test)]
 pub enum WalkerEvent {
     /// 定期的な進捗
     Progress {
@@ -371,6 +371,7 @@ pub enum WalkerEvent {
 /// (2026-04 F: **Codex P2 対応**、walker phase も操作中停止の対象にする)。
 ///
 /// 呼び出し側は典型的に別スレッドで実行し、結果を mpsc で受け取る。
+#[cfg(test)]
 pub fn scan(
     params: ScanParams,
     db: &FtsMetaDb,
@@ -381,7 +382,8 @@ pub fn scan(
     scan_with_io(params, db, io_sem, priority, activity_gate, &FsWalkerIo)
 }
 
-/// Production Full uses the session's published read-only caption connection.
+/// Test adapter; the product walks in the place worker and compares in the feed.
+#[cfg(test)]
 pub fn scan_with_captions(
     params: ScanParams,
     db: &FtsMetaDb,
@@ -401,6 +403,7 @@ pub fn scan_with_captions(
     )
 }
 
+#[cfg(test)]
 fn scan_with_io(
     params: ScanParams,
     db: &FtsMetaDb,
@@ -412,211 +415,157 @@ fn scan_with_io(
     scan_with_io_and_captions(params, db, io_sem, priority, activity_gate, io, None)
 }
 
+#[cfg(test)]
 fn scan_with_io_and_captions(
     params: ScanParams,
     db: &FtsMetaDb,
     io_sem: &GlobalIoSemaphore,
-    priority: IoPriority,
+    _priority: IoPriority,
     activity_gate: Option<&crate::activity_gate::ActivityGate>,
     io: &impl WalkerIo,
     captions: Option<&crate::ai_caption_db::CaptionDb>,
 ) -> Result<ScanResult, ScanError> {
-    let ScanParams {
-        favorite_id,
-        root,
-        excluded_roots,
-        cancel,
-        progress,
-    } = params;
-
-    // 1. FS を walk して候補を集める
-    let mut fs_map = std::collections::HashMap::<String, CandidateFile>::new();
-    let mut diag = ScanDiag::default();
-    let mut visited = std::collections::HashSet::new();
-    walk_dir_recursive(
-        &root,
-        io_sem,
-        priority,
-        activity_gate,
-        &cancel,
-        progress.as_ref(),
-        &mut fs_map,
-        &mut diag,
-        0,
-        &mut visited,
-        &excluded_roots,
-        io,
-    )?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ScanError::Cancelled);
-    }
-
-    // 2. DB 側の登録一覧を取得
-    let t_query = std::time::Instant::now();
     let scope = crate::metadata_ownership::OwnedRange {
-        root: crate::metadata_ownership::root_key(&root),
-        exclusions: excluded_roots
+        root: crate::metadata_ownership::root_key(&params.root),
+        exclusions: params
+            .excluded_roots
             .iter()
             .map(|p| crate::metadata_ownership::root_key(p))
             .collect(),
     };
-    if let Some(captions) = captions {
-        let keys = captions
-            .ok_keys_in_ranges(&scope.sql_ranges())
-            .map_err(ScanError::Metadata)?;
-        let mut path_casing = crate::path_key::ExistingPathCasingCache::default();
-        for (index, key) in keys.into_iter().enumerate() {
-            if index % 500 == 0 {
-                path_casing = crate::path_key::ExistingPathCasingCache::default();
-            }
-            if crate::activity_gate::wait_and_check_cancel(activity_gate, &cancel) {
-                return Err(ScanError::Cancelled);
-            }
-            let Some(_permit) = io_sem.acquire_cancellable(priority, &cancel) else {
-                return Err(ScanError::Cancelled);
-            };
-            let restored = path_casing.restore(Path::new(&key));
-            let path = restored.as_deref().unwrap_or_else(|| Path::new(&key));
-            if folder_tree::is_apple_double(path) {
-                continue;
-            }
-            if let BookCandidateDecision::Include(kind) =
-                caption_book_candidate(path, captions).map_err(ScanError::Metadata)?
-                && let Some(candidate) = book_candidate_file(path, kind)
-            {
-                fs_map.insert(key, candidate);
-            }
-        }
-    }
-    let db_entries = db.list_range_files(&scope).map_err(ScanError::Metadata)?;
-    crate::perf::event(
-        "indexer",
-        "owned_range_query",
-        None,
-        0,
-        &[
-            ("rows", db_entries.len().into()),
-            ("ms", (t_query.elapsed().as_secs_f64() * 1000.0).into()),
-        ],
-    );
-    let db_map: std::collections::HashMap<_, _> = db_entries
-        .into_iter()
-        .map(|row| (row.path.clone(), row))
-        .collect();
-
-    // 3. FS/SQLite comparison
-    let mut result = ScanResult::default();
-    result.total_scanned = fs_map.len();
-    result.diag = diag;
-    result.completeness = diag.completeness();
-
-    for (key, cand) in &fs_map {
-        if cancel.load(Ordering::Relaxed) {
+    let temp = tempfile::tempdir().unwrap();
+    let list = crate::file_list_db::FileListDb::open_at(&temp.path().join("list.db"))
+        .map_err(ScanError::Metadata)?;
+    let mut walk = crate::file_list_scan::ScanSession::begin(
+        &list,
+        &params.root,
+        vec![crate::file_list_places::WalkRoot {
+            path: params.root.clone(),
+            place: scope.root.clone(),
+            range: scope.clone(),
+        }],
+        params.excluded_roots.clone(),
+    )
+    .map_err(ScanError::Metadata)?;
+    while !walk.is_finished() {
+        if crate::activity_gate::wait_and_check_cancel(activity_gate, &params.cancel) {
             return Err(ScanError::Cancelled);
         }
-        match db_map.get(key) {
-            None => {
-                // FS only → 新規 ingest
-                result.to_ingest.push(cand.clone());
-            }
-            Some(row) => {
-                // 差分判定は **差分用** 署名 (画像 + サイドカーを織り込んだ値) で行う。
-                // fts_meta には ingest_worker が diff_mtime/diff_size を保存している。
-                if row.status == 0
-                    && row.kind == cand.kind.index_kind()
-                    && row.favorite_id == favorite_id.to_string()
-                    && crate::metadata_ownership::root_key(Path::new(&row.favorite_root))
-                        == scope.root
-                    && row.mtime == cand.diff_mtime
-                    && row.file_size == cand.diff_size
-                {
-                    result.unchanged += 1;
-                } else {
-                    // 変化あり (本体 or サイドカーの追加/編集/削除) → 再 ingest
-                    result.to_ingest.push(cand.clone());
-                }
-            }
-        }
+        walk.step(io, io_sem, &params.cancel)
+            .map_err(ScanError::Metadata)?;
     }
-    // 不完全な観測は「FS に無い」証明にならない。取り込みは残し、削除だけ生成しない。
-    if result.completeness == ObservationCompleteness::Complete {
-        for key in db_map.keys() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(ScanError::Cancelled);
-            }
-            if !fs_map.contains_key(key) {
-                result.to_delete.push(key.clone());
-            }
-        }
-    }
-
-    if cancel.load(Ordering::Relaxed) {
+    let mut result = ScanResult {
+        diag: walk.diag,
+        total_scanned: walk.total_scanned,
+        completeness: if walk.failures == 0 {
+            ObservationCompleteness::Complete
+        } else {
+            ObservationCompleteness::Incomplete
+        },
+        ..Default::default()
+    };
+    let books = crate::index_book_candidates::collect(
+        &list,
+        db,
+        crate::index_book_candidates::BookScope {
+            owned: &scope,
+            place: &params.root,
+            favorite_root: &params.root,
+            favorite_id: params.favorite_id,
+            captions,
+            gate: activity_gate,
+            missing_only: false,
+            cancel: &params.cancel,
+        },
+        io_sem,
+        io,
+    )
+    .map_err(scan_comparison_error)?;
+    result.total_scanned += books.scanned;
+    let comparison = crate::index_list_compare::compare(
+        &list,
+        db,
+        crate::index_list_compare::CompareScope {
+            owned: &scope,
+            changed: &scope,
+            favorite_id: params.favorite_id,
+            favorite_root: &params.root,
+            list_place: &params.root,
+            gate: activity_gate,
+            captions,
+            keep_existing_books: false,
+            observed_books: Some(&books.eligible),
+            cancel: &params.cancel,
+        },
+        io,
+        |c, d| {
+            let count = c.len();
+            result.to_ingest.extend(c);
+            result.to_delete.extend(d);
+            Ok::<_, String>(crate::ingest_worker::IngestStats {
+                ingested_ok: count,
+                ..Default::default()
+            })
+        },
+    )
+    .map_err(scan_comparison_error)?;
+    if comparison.cancelled {
         return Err(ScanError::Cancelled);
     }
-
+    result.to_ingest.extend(books.changed);
+    result.unchanged = result.total_scanned.saturating_sub(result.to_ingest.len());
     Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk_dir_recursive(
+#[cfg(test)]
+fn scan_comparison_error(error: crate::index_list_compare::CompareError) -> ScanError {
+    use crate::index_list_compare::CompareError;
+    match error {
+        CompareError::Inventory(error)
+        | CompareError::IndexMetadata(error)
+        | CompareError::DerivedText(error) => ScanError::Metadata(error),
+        CompareError::ApplyAlreadyReported(_) => ScanError::Metadata(rusqlite::Error::InvalidQuery),
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DirectoryListing {
+    pub readable: bool,
+    pub subdirs: Vec<PathBuf>,
+    pub files: Vec<(CandidateFile, Option<i64>)>,
+}
+pub(crate) fn read_directory(
     dir: &Path,
     io_sem: &GlobalIoSemaphore,
     priority: IoPriority,
-    activity_gate: Option<&crate::activity_gate::ActivityGate>,
     cancel: &AtomicBool,
-    progress: Option<&ProgressReporter>,
-    out: &mut std::collections::HashMap<String, CandidateFile>,
     diag: &mut ScanDiag,
-    depth: u32,
-    visited: &mut std::collections::HashSet<String>,
     excluded_roots: &[PathBuf],
     io: &impl WalkerIo,
-) -> Result<(), ScanError> {
-    // 安全策: シンボリックループ対策 (深さ制限)。通常フォルダは 20 階層あれば十分
-    const MAX_DEPTH: u32 = 40;
-    if depth > MAX_DEPTH {
-        diag.depth_limit_hits += 1;
-        return Ok(());
-    }
-    if crate::books::path_is_under_any(dir, excluded_roots) {
-        return Ok(());
-    }
-    if !crate::fs_entry::mark_directory_visited(dir, visited) {
-        return Ok(());
-    }
-
-    // read_dir 1 回は通常 <10ms だが HDD/NAS で数百ディレクトリ連続すると操作中の
-    // サムネ I/O と競合する。ディレクトリ単位で ActivityGate を待てば操作中は walk
-    // が停止する。cancel check も兼ねる。
-    if crate::activity_gate::wait_and_check_cancel(activity_gate, cancel) {
-        return Ok(());
-    }
-
-    // このディレクトリに入る時点で UI に通知 (1 ディレクトリ 1 回なので mutex 競合は軽微)
-    if let Some(p) = progress {
-        p.set(format!("スキャン: {} ({} 件)", dir.display(), out.len()));
-    }
-
+) -> Result<DirectoryListing, ScanError> {
+    let mut listing = DirectoryListing::default();
     let Some(_permit) = io_sem.acquire_cancellable(priority, cancel) else {
-        return Ok(());
+        return Ok(listing);
     };
+    #[cfg(test)]
+    crate::file_list_test_probe::record(dir);
     let rd = match io.read_dir(dir) {
         Ok(r) => r,
         Err(_) => {
             diag.read_dir_errors += 1;
-            return Ok(());
+            return Ok(listing);
         }
     };
     // read_dir 中は permit を握ったまま全エントリを舐める
+    listing.readable = true;
     let (entries, has_possible_sidecar) = collect_directory_sidecar_entries(rd, diag);
     drop(_permit); // read_dir 完了後は permit を返し、子 walk 時に再取得
 
-    let mut subdirs: Vec<PathBuf> = Vec::new();
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(listing);
         }
-        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
+        if crate::file_list_eligibility::is_excluded(dir, &entry.path(), excluded_roots) {
             continue;
         }
         // ★ file_type() は entry がキャッシュしているので syscall なし
@@ -629,13 +578,6 @@ fn walk_dir_recursive(
         };
         let path = entry.path();
 
-        if folder_tree::is_apple_double(&path) {
-            continue;
-        }
-        if crate::books::path_is_under_any(&path, excluded_roots) {
-            continue;
-        }
-
         let entry_kind = match io.classify(&entry, &file_type) {
             Ok(kind) => kind,
             Err(_) => {
@@ -644,40 +586,16 @@ fn walk_dir_recursive(
             }
         };
         if entry_kind.is_directory() {
-            subdirs.push(path);
+            listing.subdirs.push(path);
             continue;
         }
         if !entry_kind.is_file() {
             continue; // device 等はスキップ
         }
 
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        // ZIP はアイテム索引 (Ctrl+G) の対象外。候補に含めないことで、既存の ZIP doc は
-        // FS/SQLite comparison で「FS になし + DB あり」と判定され to_delete に落ちて Tantivy から
-        // 消える (docs/search-container-item-redesign.md §3.2)。
-        // `is_recognized_image_ext` は Susie プラグインが申告した拡張子も画像扱いにする
-        // ため、アーカイブ系 Susie プラグインが "zip" を申告しても確実に除外できるよう、
-        // 拡張子分類より前に明示的に弾く (Codex P2)。
-        if ext == "zip" {
-            continue;
-        }
-        let kind = if folder_tree::is_paged_document_path(&path) {
-            CandidateKind::Pdf
-        } else if folder_tree::SUPPORTED_VIDEO_EXTENSIONS.contains(&ext.as_str()) {
-            CandidateKind::Video
-        } else if folder_tree::is_audio_ext(&ext) {
-            CandidateKind::Audio
-        } else if folder_tree::is_recognized_image_ext(&ext) {
-            CandidateKind::Image
-        } else {
+        let Some(kind) = inventory_kind(&path) else {
             continue;
         };
-
         let metadata = match io.metadata(&entry) {
             Ok(m) => m,
             Err(_) => {
@@ -685,65 +603,122 @@ fn walk_dir_recursive(
                 continue;
             }
         };
-        let modified = metadata.modified();
-        if modified.is_err() {
-            diag.metadata_errors += 1;
-        }
-        let mtime = modified
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let file_size = metadata.len() as i64;
-
-        // 差分用署名: 画像はサイドカー (同名 .json/.txt) の mtime/size を織り込む。
-        // これでサイドカーの追加・編集・削除が FS/SQLite comparison で検出される (§14-3/§14-4)。
-        // 候補の無いフォルダは 8.3 の別名になり得る <stem>.txt だけ stat する。
-        let (diff_mtime, diff_size) = if kind == CandidateKind::Image {
-            match directory_sidecar_signature(&path, has_possible_sidecar) {
-                Some(sig) => (mtime.max(sig.mtime), file_size + sig.fingerprint),
-                None => (mtime, file_size),
-            }
-        } else {
-            (mtime, file_size)
-        };
-
-        let key = normalize_path(&path);
-        out.insert(
-            key.clone(),
-            CandidateFile {
-                abs_path: path,
-                key,
-                kind,
-                mtime,
-                file_size,
-                diff_mtime,
-                diff_size,
-            },
-        );
-    }
-
-    // 子ディレクトリを再帰 (permit は再帰先で取り直す)
-    for sub in subdirs {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        walk_dir_recursive(
-            &sub,
-            io_sem,
-            priority,
-            activity_gate,
-            cancel,
-            progress,
-            out,
+        listing.files.push(candidate_from_metadata(
+            &path,
+            kind,
+            &metadata,
+            has_possible_sidecar,
             diag,
-            depth + 1,
-            visited,
-            excluded_roots,
-            io,
-        )?;
+        ));
     }
-    Ok(())
+
+    Ok(listing)
+}
+pub(crate) fn inventory_kind(path: &Path) -> Option<CandidateKind> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // ZIP はアイテム索引 (Ctrl+G) の対象外。候補に含めないことで、既存の ZIP doc は
+    // FS/SQLite comparison で「FS になし + DB あり」と判定され to_delete に落ちて Tantivy から
+    // 消える (docs/search-container-item-redesign.md §3.2)。
+    // `is_recognized_image_ext` は Susie プラグインが申告した拡張子も画像扱いにする
+    // ため、アーカイブ系 Susie プラグインが "zip" を申告しても確実に除外できるよう、
+    // 拡張子分類より前に明示的に弾く (Codex P2)。
+    if ext == "zip" {
+        return None;
+    }
+    let kind = if folder_tree::is_paged_document_path(path) {
+        CandidateKind::Pdf
+    } else if folder_tree::SUPPORTED_VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        CandidateKind::Video
+    } else if folder_tree::is_audio_ext(&ext) {
+        CandidateKind::Audio
+    } else if folder_tree::is_recognized_image_ext(&ext) {
+        CandidateKind::Image
+    } else {
+        return None;
+    };
+
+    Some(kind)
+}
+pub(crate) fn candidate_from_metadata(
+    path: &Path,
+    kind: CandidateKind,
+    metadata: &std::fs::Metadata,
+    has_possible_sidecar: bool,
+    diag: &mut ScanDiag,
+) -> (CandidateFile, Option<i64>) {
+    let sidecar = (kind == CandidateKind::Image)
+        .then(|| directory_sidecar_signature(path, has_possible_sidecar))
+        .flatten();
+    candidate_from_metadata_with_sidecar(path, kind, metadata, sidecar, diag)
+}
+
+/// The inventory already observed no paired sidecar. Reuse that observation
+/// while rereading the body; queued sidecar notices refresh the inventory.
+pub(crate) fn candidate_from_metadata_without_sidecar(
+    path: &Path,
+    kind: CandidateKind,
+    metadata: &std::fs::Metadata,
+    diag: &mut ScanDiag,
+) -> (CandidateFile, Option<i64>) {
+    candidate_from_metadata_with_sidecar(path, kind, metadata, None, diag)
+}
+
+fn candidate_from_metadata_with_sidecar(
+    path: &Path,
+    kind: CandidateKind,
+    metadata: &std::fs::Metadata,
+    sidecar: Option<crate::external_metadata::SidecarSig>,
+    diag: &mut ScanDiag,
+) -> (CandidateFile, Option<i64>) {
+    let modified = metadata.modified();
+    let body_mtime_ms =
+        modified
+            .as_ref()
+            .ok()
+            .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => d.as_millis() as i64,
+                Err(e) => -(e.duration().as_millis() as i64),
+            });
+    if modified.is_err() {
+        diag.metadata_errors += 1;
+    }
+    let mtime = modified
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let file_size = metadata.len() as i64;
+
+    // 差分用署名: 画像はサイドカー (同名 .json/.txt) の mtime/size を織り込む。
+    // これでサイドカーの追加・編集・削除が FS/SQLite comparison で検出される (§14-3/§14-4)。
+    // 候補の無いフォルダは 8.3 の別名になり得る <stem>.txt だけ stat する。
+    let (diff_mtime, diff_size) = if kind == CandidateKind::Image {
+        match sidecar {
+            Some(sig) => (mtime.max(sig.mtime), file_size + sig.fingerprint),
+            None => (mtime, file_size),
+        }
+    } else {
+        (mtime, file_size)
+    };
+
+    let key = normalize_path(path);
+    (
+        CandidateFile {
+            abs_path: path.to_path_buf(),
+            key,
+            kind,
+            mtime,
+            file_size,
+            diff_mtime,
+            diff_size,
+        },
+        body_mtime_ms,
+    )
 }
 
 /// Windows の短い名前・Unicode 比較を取りこぼさない、保守的な拡張子判定。
@@ -1100,8 +1075,8 @@ mod tests {
         .unwrap();
         assert_eq!(result.completeness, ObservationCompleteness::Incomplete);
         assert!(
-            result.to_delete.is_empty(),
-            "不完全観測では別の枝の不在行も削除しない"
+            result.to_delete == vec![absent.clone()],
+            "別の枝でも不在が確認できた行は削除する"
         );
         let ingests: std::collections::HashSet<_> = result
             .to_ingest
@@ -1124,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn read_dir_failure_suppresses_deletes_but_keeps_ingests() {
+    fn read_dir_failure_preserves_unreadable_rows_but_deletes_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::ReadDir)
                 .read_dir_errors,
@@ -1133,7 +1108,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_failure_suppresses_deletes_but_keeps_ingests() {
+    fn entry_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::Entry).entry_errors,
             1
@@ -1141,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn file_type_failure_suppresses_deletes_but_keeps_ingests() {
+    fn file_type_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::FileType)
                 .file_type_errors,
@@ -1150,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn classification_failure_suppresses_deletes_but_keeps_ingests() {
+    fn classification_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::Classification)
                 .classification_errors,
@@ -1159,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_failure_suppresses_deletes_but_keeps_ingests() {
+    fn metadata_failure_deletes_only_proven_absence() {
         assert_eq!(
             assert_incomplete_scan_keeps_observed_changes(ObservationFault::Metadata)
                 .metadata_errors,
@@ -1168,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn depth_limit_suppresses_deletes_but_keeps_ingests() {
+    fn depth_limit_rechecks_existing_files_and_deletes_proven_absence() {
         let (tmp, db) = tmp_db();
         let fav = Uuid::new_v4();
         let root = tmp.path().join("deep");
@@ -1189,9 +1164,21 @@ mod tests {
         let result = scan_sync(fav, &root, &db);
         assert_eq!(result.diag.depth_limit_hits, 1);
         assert_eq!(result.completeness, ObservationCompleteness::Incomplete);
-        assert!(result.to_delete.is_empty());
-        assert_eq!(result.to_ingest.len(), 1);
-        assert_eq!(result.to_ingest[0].abs_path, root.join("new_image.jpg"));
+        assert_eq!(
+            result.to_delete,
+            vec![normalize_path(&root.join("gone_image.jpg"))]
+        );
+        let paths = result
+            .to_ingest
+            .iter()
+            .map(|c| c.abs_path.clone())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            paths,
+            [root.join("new_image.jpg"), deepest.join("hidden_image.jpg")]
+                .into_iter()
+                .collect()
+        );
     }
 
     #[test]
@@ -1383,6 +1370,13 @@ mod tests {
 
     #[test]
     fn existing_zip_with_stale_db_row_goes_to_delete() {
+        assert_stale_zip_deleted(false);
+    }
+    #[test]
+    fn existing_zip_with_empty_caption_database_goes_to_delete() {
+        assert_stale_zip_deleted(true);
+    }
+    fn assert_stale_zip_deleted(empty_database: bool) {
         // 移行シナリオ: 旧版が索引した ZIP の fts_meta 行が残った状態で、ZIP ファイル
         // 自体は FS に存在し続ける。walker は ZIP を候補にしないので FS/SQLite comparison で
         // to_delete に落ち、ingest worker が Tantivy から掃除する (§3.2、Codex P3)。
@@ -1396,7 +1390,24 @@ mod tests {
         db.upsert_meta_ok(&zip_key, fav, &root, IndexKind::Zip, 1, 1)
             .unwrap();
 
-        let r = scan_sync(fav, &root, &db);
+        let captions = empty_database.then(|| {
+            crate::ai_caption_db::CaptionDb::open_at(&tmp.path().join("captions.db")).unwrap()
+        });
+        let r = scan_with_captions(
+            ScanParams {
+                favorite_id: fav,
+                root: root.clone(),
+                excluded_roots: vec![],
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress: None,
+            },
+            &db,
+            &GlobalIoSemaphore::new(2),
+            IoPriority::Normal,
+            None,
+            captions.as_ref(),
+        )
+        .unwrap();
         assert_eq!(r.total_scanned, 0, "ZIP は候補にならない");
         assert!(r.to_ingest.is_empty());
         assert_eq!(

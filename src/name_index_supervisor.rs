@@ -341,7 +341,7 @@ fn supervisor_loop(
             }
             recv(change_rx) -> msg => {
                 match msg {
-                    Ok(DebouncedChange { favorite_id: fid, path, kind }) => {
+                    Ok(DebouncedChange { favorite_id: fid, path, kind, .. }) => {
                         if fid != favorite_id { continue; }
                         if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
                             // overflow → フル再スキャン

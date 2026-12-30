@@ -1,7 +1,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::App;
+use super::{App, book_structural_op::key_matches_scope};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -617,7 +617,8 @@ impl App {
         } else {
             self.clear_page_edit_state();
         }
-        self.finish_book_page_edit_mapping_after_idx_refresh("restore", errors);
+        let rating_matches = |key: &str| key_matches_scope(key, destination_tag_keys);
+        self.finish_book_page_edit_mapping_after_idx_refresh("restore", errors, &rating_matches);
         // One synchronous tag DB read per context, limited to the restored files.
         let started = crate::perf::is_enabled().then(std::time::Instant::now);
         self.refresh_tags_matching_for_contexts(&|key| destination_tag_keys.contains(key));

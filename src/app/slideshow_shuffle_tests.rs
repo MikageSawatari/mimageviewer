@@ -513,6 +513,41 @@ fn compiled_book_random_folder_overview_uses_playback_order_and_meter_uses_list(
 }
 
 #[test]
+fn section1416_mixed_shuffle_uses_playback_numbers_and_original_resume_meter() {
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 4);
+    let folder = app.tmp.path().join("mixed");
+    app.current_folder = Some(folder.clone());
+    app.projection_recipe = book_materialization::ProjectionRecipe::OrdinaryList;
+    app.items[1] = GridItem::Video(folder.join("clip.mp4"));
+    app.bump_items_generation();
+    app.rebuild_page_identities_for_test();
+    app.fullscreen_idx = Some(2);
+    app.begin_slideshow_playback(2);
+    assert!(app.slideshow_shuffle_active());
+    let playback = app.viewer_sequence_order().to_vec();
+    assert_eq!(playback.len(), 3);
+    assert_eq!(playback[0], 2);
+    let projection = app.prepared_page_overview_projection().unwrap();
+    assert_eq!(projection.reader_order().as_slice(), playback.as_slice());
+    assert_eq!(projection.page_total(), playback.len());
+    for (ordinal, &idx) in playback.iter().enumerate() {
+        assert_eq!(projection.page_number_for_item(idx), Some(ordinal + 1));
+        assert_eq!(
+            app.fullscreen_page_number_label(idx),
+            Some(format!("{} / {}", ordinal + 1, playback.len()))
+        );
+    }
+    app.record_book_resume(2);
+    assert_eq!(
+        app.last_book_resume.as_ref().unwrap().2,
+        crate::book_resume_db::ReadingMeterValue::new(3, 4)
+    );
+    app.retire_slideshow_playback();
+    assert_eq!(app.fullscreen_page_number_label(2), Some("3 / 4".into()));
+}
+
+#[test]
 fn slideshow_shuffle_remove_current_chooses_old_random_next_or_previous_identity() {
     // This only removes rows from memory; no filesystem deletion is requested.
     for remove_tail in [false, true] {

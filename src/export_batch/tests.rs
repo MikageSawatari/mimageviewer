@@ -102,6 +102,55 @@ fn flipbook_export_visible_source_override_belongs_only_to_current_archive() {
     }
 }
 
+#[test]
+fn idle_prepare_ai_batch_export_waits_and_cancel_skips_runner() {
+    for cancelled in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        let (release, exit) = app.start_blocked_idle_prepare_for_test();
+        let (started, receiver) = std::sync::mpsc::channel();
+        let pending = spawn_batch_export_worker_with_runner(
+            BatchExportRequest {
+                ai_runtime_init: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
+                    "fictional runtime",
+                ),
+                options: options(&app.tmp.path().join("fictional-output")),
+                items: vec![file_item(&app.tmp.path().join("fiction.png"), "fiction")],
+                raw: None,
+                local_ai_activity: app.local_ai_activity_lease(),
+            },
+            Some(app.idle_prepare.owner.hold()),
+            move |_, _, tx| {
+                started.send(()).unwrap();
+                let _ = tx.send(ExportEvent::AllDone);
+            },
+        )
+        .unwrap();
+        app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+        assert!(receiver.try_recv().is_err());
+        pending
+            .cancel
+            .store(cancelled, std::sync::atomic::Ordering::Release);
+        app.idle_prepare.stop();
+        release.send(()).unwrap();
+        let event = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        if cancelled {
+            assert!(matches!(event, ExportEvent::Cancelled));
+            assert!(receiver.try_recv().is_err());
+        } else {
+            assert!(matches!(event, ExportEvent::AllDone));
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+        app.idle_prepare.owner.wait_for_hold_count_for_test(0);
+        exit.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }
+}
+
 fn file_item(path: &Path, filename: &str) -> BatchExportItem {
     let edits = item(filename, "source").edits;
     BatchExportItem::new(
@@ -2116,6 +2165,7 @@ fn ai_idle_release_batch_job_survives_item_gaps_and_returns_on_all_terminals() {
                     std::sync::atomic::AtomicUsize::new(0),
                 )),
             },
+            None,
             move |plan, cancel, tx| {
                 run_batch_export_with_decoder(
                     plan,

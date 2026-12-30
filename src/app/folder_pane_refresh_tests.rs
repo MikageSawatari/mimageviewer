@@ -5204,7 +5204,7 @@ fn folder_pane_sidecar_with_grid_menu_scenario(continuation: bool) {
     assert!(!app.items.is_empty());
     let menu_owner = app.capture_grid_context_menu_owner(0);
     app.context_menu_idx = Some(menu_owner);
-    app.context_menu_pos = egui::pos2(1100.0, 80.0);
+    app.context_menu_anchor = ContextMenuAnchor::Mouse(egui::pos2(1100.0, 80.0));
     #[cfg(windows)]
     {
         app.main_hwnd = None; // The actual menu uses egui, never the desktop.

@@ -156,7 +156,7 @@ pub struct State {
     /// Is Some(…) when a touch is being translated to a pointer.
     ///
     /// Only one touch will be interpreted as pointer at any time.
-    pointer_touch_id: Option<u64>,
+    pointer_touch: Option<winit::event::Touch>,
 
     #[cfg(feature = "accesskit")]
     pub accesskit: Option<accesskit_winit::Adapter>,
@@ -227,7 +227,7 @@ impl State {
             clipboard,
 
             simulate_touch_screen: false,
-            pointer_touch_id: None,
+            pointer_touch: None,
 
             #[cfg(feature = "accesskit")]
             accesskit: None,
@@ -399,7 +399,64 @@ impl State {
         event: &winit::event::WindowEvent,
         pixels_per_point: f32,
     ) -> Option<EventResponse> {
+        self.on_pointer_event_with_button_position(event, pixels_per_point, None)
+    }
+
+    /// Convert a pointer event with the client-pixel position of this mouse press,
+    /// when the native invocation proves it and it lies inside the window.
+    pub fn on_pointer_event_with_button_position(
+        &mut self,
+        event: &winit::event::WindowEvent,
+        pixels_per_point: f32,
+        button_position: Option<(
+            winit::dpi::PhysicalPosition<i32>,
+            winit::dpi::PhysicalSize<u32>,
+        )>,
+    ) -> Option<EventResponse> {
+        self.on_pointer_event_with_button_data(event, pixels_per_point, button_position, None)
+    }
+
+    fn on_pointer_event_with_button_data(
+        &mut self,
+        event: &winit::event::WindowEvent,
+        pixels_per_point: f32,
+        button_position: Option<(
+            winit::dpi::PhysicalPosition<i32>,
+            winit::dpi::PhysicalSize<u32>,
+        )>,
+        time: Option<f64>,
+    ) -> Option<EventResponse> {
+        // Prepare ownership changes before the observer range and timestamp.
+        // The old owner's cancellation is observed separately from the new press.
+        if matches!(
+            event,
+            winit::event::WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            }
+        ) {
+            self.prepare_mouse_press(pixels_per_point, button_position);
+        } else if matches!(
+            event,
+            winit::event::WindowEvent::Touch(touch)
+                if touch.phase == winit::event::TouchPhase::Started
+        ) && self.pointer_touch.is_none()
+        {
+            self.release_mouse_holds_for_touch();
+        }
         let before = self.egui_input.events.len();
+        if self.pointer_pos_in_points.is_some()
+            && let winit::event::WindowEvent::MouseInput { button, state, .. } = event
+            && !(*state == ElementState::Released && self.pointer_touch.is_some())
+            && let Some(button) = translate_mouse_button(*button)
+            && let Some(time) = time
+        {
+            self.egui_input.events.push(egui::Event::PointerButtonTime {
+                button,
+                pressed: *state == ElementState::Pressed,
+                time,
+            });
+        }
         let response = self.on_pointer_event_inner(event, pixels_per_point)?;
         pointer_input_observer::observe(
             &self.egui_ctx,
@@ -411,6 +468,52 @@ impl State {
         Some(response)
     }
 
+    fn prepare_mouse_press(
+        &mut self,
+        pixels_per_point: f32,
+        button_position: Option<(
+            winit::dpi::PhysicalPosition<i32>,
+            winit::dpi::PhysicalSize<u32>,
+        )>,
+    ) {
+        // Only State's queue is visible here; eframe's pending_raw_input is
+        // intentionally outside this check (touch-pointer-owner-1430-plan.md section 5).
+        let touch_terminal_queued = self.egui_input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Touch {
+                    phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
+                    ..
+                }
+            )
+        });
+        if let Some(mut touch) = self.pointer_touch {
+            touch.phase = winit::event::TouchPhase::Cancelled;
+            let _ = self
+                .on_pointer_event(&winit::event::WindowEvent::Touch(touch), pixels_per_point)
+                .expect("touch cancellation is a pointer event");
+            self.egui_input
+                .events
+                .push(egui::Event::PointerButtonReleased {
+                    button: egui::PointerButton::Primary,
+                    modifiers: self.modifiers,
+                });
+        }
+        if self.pointer_pos_in_points.is_none()
+            && !touch_terminal_queued
+            && let Some((position, size)) = button_position
+            && position.x >= 0
+            && position.y >= 0
+            && (position.x as u32) < size.width
+            && (position.y as u32) < size.height
+        {
+            self.on_cursor_moved_in_points(egui::pos2(
+                position.x as f32 / pixels_per_point,
+                position.y as f32 / pixels_per_point,
+            ));
+        }
+    }
+
     fn on_pointer_event_inner(
         &mut self,
         event: &winit::event::WindowEvent,
@@ -419,6 +522,12 @@ impl State {
         use winit::event::WindowEvent;
         Some(match event {
             WindowEvent::MouseInput { state, button, .. } => {
+                if *state == ElementState::Released && self.pointer_touch.is_some() {
+                    return Some(EventResponse {
+                        repaint: false,
+                        consumed: false,
+                    });
+                }
                 let translated = translate_mouse_button(*button);
                 let hold = if *state == winit::event::ElementState::Released {
                     translated
@@ -465,6 +574,16 @@ impl State {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.pointer_touch.is_some() {
+                    #[cfg(target_os = "windows")]
+                    {
+                        self.last_cursor_position_in_pixels = Some(*position);
+                    }
+                    return Some(EventResponse {
+                        repaint: false,
+                        consumed: false,
+                    });
+                }
                 self.on_cursor_moved(*position, pixels_per_point);
                 EventResponse {
                     repaint: true,
@@ -472,6 +591,12 @@ impl State {
                 }
             }
             WindowEvent::CursorEntered { .. } => {
+                if self.pointer_touch.is_some() {
+                    return Some(EventResponse {
+                        repaint: false,
+                        consumed: false,
+                    });
+                }
                 #[cfg(target_os = "windows")]
                 if let Some(position) = self.last_cursor_position_in_pixels {
                     self.on_cursor_moved(position, pixels_per_point);
@@ -482,6 +607,12 @@ impl State {
                 }
             }
             WindowEvent::CursorLeft { .. } => {
+                if self.pointer_touch.is_some() {
+                    return Some(EventResponse {
+                        repaint: false,
+                        consumed: false,
+                    });
+                }
                 self.pointer_pos_in_points = None;
                 self.egui_input.events.push(egui::Event::PointerGone);
                 EventResponse {
@@ -516,35 +647,33 @@ impl State {
         window: &Window,
         event: &winit::event::WindowEvent,
     ) -> EventResponse {
-        let events_before = self.egui_input.events.len();
         #[cfg(target_os = "windows")]
-        if self.pointer_pos_in_points.is_some()
-            && let winit::event::WindowEvent::MouseInput { button, state, .. } = event
+        let (button_position, time) = if let winit::event::WindowEvent::MouseInput { button, state, .. } = event
             && let Some(button) = translate_mouse_button(*button)
-            && let Some(time) =
-                native_pointer_time::take(window, button, *state == ElementState::Pressed)
+            // Claim the native invocation once, before preparation can notify the touch observer.
+            && let Some((time, position)) = native_pointer_time::take(window, button, *state == ElementState::Pressed)
         {
-            self.egui_input.events.push(egui::Event::PointerButtonTime {
-                button,
-                pressed: *state == ElementState::Pressed,
-                time,
-            });
-        }
-        let response = self.on_window_event_inner(window, event);
-        pointer_input_observer::observe(
-            &self.egui_ctx,
-            self.viewport_id,
-            event,
-            &mut self.egui_input.events,
-            events_before,
-        );
-        response
+            let button_position = (*state == ElementState::Pressed
+                && (self.pointer_pos_in_points.is_none() || self.pointer_touch.is_some()))
+            .then(|| (position, window.inner_size()));
+            (button_position, Some(time))
+        } else {
+            (None, None)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (button_position, time) = (None, None);
+        self.on_window_event_inner(window, event, button_position, time)
     }
 
     fn on_window_event_inner(
         &mut self,
         window: &Window,
         event: &winit::event::WindowEvent,
+        button_position: Option<(
+            winit::dpi::PhysicalPosition<i32>,
+            winit::dpi::PhysicalSize<u32>,
+        )>,
+        time: Option<f64>,
     ) -> EventResponse {
         profiling::function_scope!(short_window_event_description(event));
 
@@ -593,7 +722,12 @@ impl State {
             | WindowEvent::CursorEntered { .. }
             | WindowEvent::CursorLeft { .. }
             | WindowEvent::Touch(_) => self
-                .on_pointer_event_inner(event, pixels_per_point(&self.egui_ctx, window))
+                .on_pointer_event_with_button_data(
+                    event,
+                    pixels_per_point(&self.egui_ctx, window),
+                    button_position,
+                    time,
+                )
                 .expect("matched pointer event"),
             WindowEvent::MouseWheel { delta, phase, .. } => {
                 self.on_mouse_wheel(window, *delta, *phase);
@@ -1052,6 +1186,49 @@ impl State {
         }
     }
 
+    fn release_mouse_holds_for_touch(&mut self) {
+        let holds = std::mem::take(&mut self.forwarded_mouse_buttons);
+        // End the observed client operation before its positionless release,
+        // even if egui has already reset the physical button state.
+        if holds[egui::PointerButton::Primary as usize].is_some() {
+            pointer_input_observer::cancel_mouse(&self.egui_ctx, self.viewport_id);
+        }
+        if holds.iter().all(Option::is_none) {
+            return;
+        }
+        let buttons = [
+            egui::PointerButton::Primary,
+            egui::PointerButton::Secondary,
+            egui::PointerButton::Middle,
+            egui::PointerButton::Extra1,
+            egui::PointerButton::Extra2,
+        ];
+        let mut down = self.egui_ctx.input_for(self.viewport_id, |input| {
+            buttons.map(|button| input.pointer.button_down(button))
+        });
+        // As in prepare_mouse_press, eframe's pending_raw_input is not visible
+        // to State (accepted in touch-pointer-owner-1430-plan.md section 5).
+        for event in &self.egui_input.events {
+            match event {
+                egui::Event::PointerButton {
+                    button, pressed, ..
+                } => down[*button as usize] = *pressed,
+                egui::Event::PointerButtonReleased { button, .. } => down[*button as usize] = false,
+                _ => {}
+            }
+        }
+        for button in buttons {
+            if holds[button as usize].is_some() && down[button as usize] {
+                self.egui_input
+                    .events
+                    .push(egui::Event::PointerButtonReleased {
+                        button,
+                        modifiers: self.modifiers,
+                    });
+            }
+        }
+    }
+
     fn on_touch(&mut self, touch: &winit::event::Touch, pixels_per_point: f32) {
         let pos_in_points = egui::pos2(
             touch.location.x as f32 / pixels_per_point,
@@ -1076,12 +1253,11 @@ impl State {
         });
         // If we're not yet translating a touch or we're translating this very
         // touch …
-        if self.pointer_touch_id.is_none() || self.pointer_touch_id.unwrap_or_default() == touch.id
-        {
+        if self.pointer_touch.is_none_or(|owner| owner.id == touch.id) {
             // … emit PointerButton resp. PointerMoved events to emulate mouse
             match touch.phase {
                 winit::event::TouchPhase::Started => {
-                    self.pointer_touch_id = Some(touch.id);
+                    self.pointer_touch = Some(*touch);
                     // First move the pointer to the right location
                     self.on_cursor_moved_in_points(pos_in_points);
                     self.on_mouse_button_input(
@@ -1090,10 +1266,13 @@ impl State {
                     );
                 }
                 winit::event::TouchPhase::Moved => {
+                    if let Some(owner) = &mut self.pointer_touch {
+                        *owner = *touch;
+                    }
                     self.on_cursor_moved_in_points(pos_in_points);
                 }
                 winit::event::TouchPhase::Ended => {
-                    self.pointer_touch_id = None;
+                    self.pointer_touch = None;
                     self.on_mouse_button_input(
                         winit::event::ElementState::Released,
                         winit::event::MouseButton::Left,
@@ -1104,7 +1283,7 @@ impl State {
                     self.egui_input.events.push(egui::Event::PointerGone);
                 }
                 winit::event::TouchPhase::Cancelled => {
-                    self.pointer_touch_id = None;
+                    self.pointer_touch = None;
                     self.pointer_pos_in_points = None;
                     self.egui_input.events.push(egui::Event::PointerGone);
                 }

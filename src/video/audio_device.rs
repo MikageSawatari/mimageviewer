@@ -1,6 +1,5 @@
 //! Process-owned physical output FIFO. Callers revoke their source before enqueueing release.
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -8,6 +7,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod connection;
 pub(crate) mod exclusive;
+pub(crate) mod feed;
 pub(crate) mod ledger;
 mod plugin_loading;
 mod running_rate;
@@ -71,26 +71,57 @@ impl OpenedFormat {
     }
 }
 
-pub(super) trait PhysicalOutput: Send {
-    fn wait_for_silence(&self) -> &'static str {
-        "skipped"
-    }
-}
+pub(super) trait PhysicalOutput: Send {}
 impl PhysicalOutput for cpal::Stream {}
 pub(super) type PhysicalStream = Box<dyn PhysicalOutput>;
 pub(super) trait OutputBackend: Send {
-    fn open(self: Box<Self>) -> Result<(PhysicalStream, OpenedFormat), String>;
+    fn open(
+        self: Box<Self>,
+        ledger: &mut ledger::Ledger,
+        request: &Arc<AudioOutputRequest>,
+    ) -> Result<ledger::Opened, String>;
 }
+pub(super) struct ConnectionJob<F>(pub F);
+impl<F> OutputBackend for ConnectionJob<F>
+where
+    F: FnOnce(&mut ledger::Ledger, &Arc<AudioOutputRequest>) -> Result<ledger::Opened, String>
+        + Send,
+{
+    fn open(
+        self: Box<Self>,
+        ledger: &mut ledger::Ledger,
+        request: &Arc<AudioOutputRequest>,
+    ) -> Result<ledger::Opened, String> {
+        (self.0)(ledger, request)
+    }
+}
+// Tests of request lifecycle that do not exercise endpoint negotiation use a silent stream.
+#[cfg(test)]
 pub(super) struct SharedCpal<F>(pub F);
+#[cfg(test)]
 impl<F> OutputBackend for SharedCpal<F>
 where
     F: FnOnce() -> Result<(PhysicalStream, OpenedFormat), String> + Send,
 {
-    fn open(self: Box<Self>) -> Result<(PhysicalStream, OpenedFormat), String> {
-        (self.0)()
+    fn open(
+        self: Box<Self>,
+        ledger: &mut ledger::Ledger,
+        request: &Arc<AudioOutputRequest>,
+    ) -> Result<ledger::Opened, String> {
+        let (stream, format) = (self.0)()?;
+        Ok(ledger.insert(
+            stream,
+            Arc::new(feed::Feed::silent()),
+            format,
+            request.id(),
+            None,
+            request,
+        ))
     }
 }
 pub(super) type OpenJob = Box<dyn OutputBackend>;
+type WarmUpJob =
+    Box<dyn FnOnce(&ledger::Ledger) -> Result<(PhysicalStream, OpenedFormat), String> + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutputFailure {
@@ -121,6 +152,7 @@ struct Inner {
     state: OutputState,
     job: Option<OpenJob>,
     ended: Option<Sender<()>>,
+    ended_at: Option<Instant>,
 }
 
 pub struct AudioOutputRequest {
@@ -146,7 +178,15 @@ impl AudioOutputRequest {
         wake: super::EngineEventSender,
         selection: OutputSelection,
     ) -> (Arc<Self>, std::thread::JoinHandle<()>) {
-        let service = AudioDeviceService::spawn();
+        Self::selected_joinable_with_timing_for_test(wake, selection, ledger::Timing::default())
+    }
+    #[cfg(test)]
+    pub(super) fn selected_joinable_with_timing_for_test(
+        wake: super::EngineEventSender,
+        selection: OutputSelection,
+        timing: ledger::Timing,
+    ) -> (Arc<Self>, std::thread::JoinHandle<()>) {
+        let service = AudioDeviceService::spawn_with_timing(timing);
         let worker = service.worker_for_test.lock().unwrap().take().unwrap();
         (
             Self::with_selection(wake, false, service, selection),
@@ -203,6 +243,7 @@ impl AudioOutputRequest {
                 state: OutputState::NotRequested,
                 job: None,
                 ended: Some(tx),
+                ended_at: None,
             }),
             changed: Condvar::new(),
             lane_end: rx,
@@ -269,6 +310,25 @@ impl AudioOutputRequest {
             OutputState::NoAudio(_) | OutputState::Lost(_) | OutputState::Closed
         )
     }
+    fn ended_at(&self) -> Option<Instant> {
+        self.inner.lock().unwrap().ended_at
+    }
+    #[cfg(test)]
+    pub(super) fn service_barrier_for_test(&self) {
+        self.service
+            .enumerate(Box::new(|| Ok(Vec::new())))
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+    }
+    #[cfg(test)]
+    pub(super) fn sibling_for_test(
+        &self,
+        wake: super::EngineEventSender,
+        selection: OutputSelection,
+    ) -> Arc<Self> {
+        Self::with_selection(wake, false, self.service.clone(), selection)
+    }
     pub(super) fn lane_end(&self) -> Receiver<()> {
         self.lane_end.clone()
     }
@@ -282,7 +342,7 @@ impl AudioOutputRequest {
         } else if matches!(inner.state, OutputState::NotRequested) {
             inner.job = Some(job);
         } else {
-            if let Some(revoke) = self.revoke.lock().unwrap().as_ref() {
+            if let Some(revoke) = self.revoke.lock().unwrap().take() {
                 revoke();
             }
         }
@@ -407,27 +467,17 @@ impl AudioOutputRequest {
             OutputState::Lost(reason) => Some(format!("{reason:?}")),
             _ => None,
         };
-        let revoke_started = Instant::now();
         let ended = !matches!(next, OutputState::Ready { .. });
-        // Decide from the terminal transition, before replacing the state. The
-        // device owner must never acquire request.inner while draining a source.
-        let wait_for_silence = !matches!(
-            &next,
-            OutputState::Lost(OutputFailure::DeviceLost(_) | OutputFailure::ServiceStopped)
-        );
         inner.state = next;
         if ended {
-            if let Some(revoke) = self.revoke.lock().unwrap().as_ref() {
+            if let Some(revoke) = self.revoke.lock().unwrap().take() {
                 revoke();
             }
-            inner.ended.take();
+            if inner.ended.take().is_some() {
+                inner.ended_at = Some((self.service.timing.now)());
+            }
             inner.job.take();
-            // Serialize terminal transitions with their FIFO releases, so a
-            // concurrent close cannot overtake a DeviceLost release with a wait.
-            let _ =
-                self.service
-                    .tx
-                    .send(Command::Release(self.id, revoke_started, wait_for_silence));
+            let _ = self.service.tx.send(Command::Release);
         }
         self.changed.notify_all();
         drop(inner);
@@ -464,8 +514,10 @@ enum Command {
     ),
     ResolveRunningRate(Box<dyn FnOnce() -> running_rate::RunningOutput + Send>),
     Open(Arc<AudioOutputRequest>, OpenJob, Instant),
-    Release(u64, Instant, bool),
-    WarmUp(OpenJob, Duration),
+    Release,
+    WarmUp(WarmUpJob, Duration),
+    #[cfg(test)]
+    CaptureEvents(EventCapture),
 }
 pub struct AudioDeviceService {
     #[cfg(test)]
@@ -474,6 +526,7 @@ pub struct AudioDeviceService {
     notices: Mutex<std::collections::HashSet<(Option<String>, String)>>,
     tx: Sender<Command>,
     rate: Arc<running_rate::RatePublication>,
+    timing: Arc<ledger::Timing>,
     resolution_sent: OnceLock<()>,
 }
 
@@ -501,6 +554,11 @@ impl AudioDeviceService {
         });
     }
     fn spawn() -> Arc<Self> {
+        Self::spawn_with_timing(ledger::Timing::default())
+    }
+    fn spawn_with_timing(timing: ledger::Timing) -> Arc<Self> {
+        let timing = Arc::new(timing);
+        let worker_timing = timing.clone();
         let (tx, rx) = unbounded();
         let rate = Arc::new(running_rate::RatePublication::default());
         let worker_rate = Arc::clone(&rate);
@@ -508,28 +566,19 @@ impl AudioDeviceService {
             .name("audio-device".into())
             .spawn(move || {
                 running_rate::enter_device_thread(Arc::clone(&worker_rate));
-                let mut streams: HashMap<u64, (PhysicalStream, Weak<AudioOutputRequest>)> =
-                    HashMap::new();
-                let mut warmup: Option<(PhysicalStream, Instant)> = None;
+                let mut ledger = ledger::Ledger::new(worker_timing);
                 // On unwind, publish loss before dropping the physical streams.
                 let result =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), ()> {
                         loop {
-                            if warmup
-                                .as_ref()
-                                .is_some_and(|(_, until)| Instant::now() >= *until)
-                            {
-                                warmup = None;
-                            }
-                            let timeout = warmup
-                                .as_ref()
-                                .map(|(_, until)| until.saturating_duration_since(Instant::now()))
-                                .unwrap_or(Duration::from_secs(3600));
+                            ledger.clean();
+                            let timeout = ledger.timeout();
                             let command = match rx.recv_timeout(timeout) {
                                 Ok(command) => command,
                                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
                                 Err(_) => break,
                             };
+                            ledger.clean();
                             match command {
                                 Command::Enumerate(reply, enumerate) => {
                                     let started = Instant::now();
@@ -559,44 +608,19 @@ impl AudioDeviceService {
                                     );
                                     worker_rate.publish(output);
                                 }
-                                Command::WarmUp(job, keep_alive) => match job.open() {
-                                    Ok((stream, _)) => {
-                                        warmup = Some((stream, Instant::now() + keep_alive))
+                                Command::WarmUp(job, keep_alive) => match job(&ledger) {
+                                    Ok((stream, format)) => {
+                                        ledger.warm_up(stream, format, keep_alive)
                                     }
                                     Err(reason) => {
                                         crate::logger::log(format!("audio warm-up: {reason}"))
                                     }
                                 },
-                                Command::Release(id, revoked_at, wait_for_silence) => {
-                                    // Take first: a later Lost -> Closed release must
-                                    // neither drain nor record the same stream twice.
-                                    if let Some((stream, _)) = streams.remove(&id) {
-                                        let drain_started = Instant::now();
-                                        let drain_outcome = if wait_for_silence {
-                                            stream.wait_for_silence()
-                                        } else {
-                                            "skipped"
-                                        };
-                                        let drain_ms = drain_started.elapsed().as_millis() as u64;
-                                        if drain_outcome == "timeout" {
-                                            crate::logger::log(format!(
-                                                "audio output silence drain timed out (request {id})"
-                                            ));
-                                        }
-                                        let drop_started = Instant::now();
-                                        drop(stream);
-                                        let drop_ms = drop_started.elapsed().as_millis() as u64;
-                                        event(
-                                            "output_revoke",
-                                            id,
-                                            &[
-                                                ("ms", (revoked_at.elapsed().as_millis() as u64).into()),
-                                                ("drain_ms", drain_ms.into()),
-                                                ("drain_outcome", drain_outcome.into()),
-                                                ("drop_ms", drop_ms.into()),
-                                            ],
-                                        );
-                                    }
+                                Command::Release => {}
+                                #[cfg(test)]
+                                Command::CaptureEvents(events) => {
+                                    CAPTURED_EVENTS
+                                        .with(|capture| *capture.borrow_mut() = Some(events));
                                 }
                                 Command::Open(request, job, queued_at) => {
                                     if !matches!(request.state(), OutputState::Pending) {
@@ -612,7 +636,9 @@ impl AudioDeviceService {
                                         )],
                                     );
                                     let opened = match std::panic::catch_unwind(
-                                        std::panic::AssertUnwindSafe(|| job.open()),
+                                        std::panic::AssertUnwindSafe(|| {
+                                            job.open(&mut ledger, &request)
+                                        }),
                                     ) {
                                         Ok(opened) => opened,
                                         Err(_) => {
@@ -621,11 +647,17 @@ impl AudioDeviceService {
                                         }
                                     };
                                     match opened {
-                                        Ok((stream, format)) => {
+                                        Ok(ledger::Opened {
+                                            format,
+                                            stream_id,
+                                            reused,
+                                        }) => {
                                             event(
                                                 "device_format",
                                                 request.id,
                                                 &[
+                                                    ("stream_id", stream_id.into()),
+                                                    ("reused", reused.into()),
                                                     (
                                                         "backend",
                                                         format!("{:?}", format.backend).into(),
@@ -650,19 +682,19 @@ impl AudioDeviceService {
                                                 sample_rate: format.sample_rate,
                                                 format,
                                             }) {
-                                                streams.insert(
-                                                    request.id,
-                                                    (stream, Arc::downgrade(&request)),
-                                                );
                                                 event(
                                                     "output_ready",
                                                     request.id,
-                                                    &[(
-                                                        "ms",
-                                                        (request.created.elapsed().as_millis()
-                                                            as u64)
-                                                            .into(),
-                                                    )],
+                                                    &[
+                                                        ("stream_id", stream_id.into()),
+                                                        ("reused", reused.into()),
+                                                        (
+                                                            "ms",
+                                                            (request.created.elapsed().as_millis()
+                                                                as u64)
+                                                                .into(),
+                                                        ),
+                                                    ],
                                                 );
                                             }
                                         }
@@ -689,11 +721,7 @@ impl AudioDeviceService {
                             request.fail_initial(OutputFailure::ServiceStopped);
                         }
                     }
-                    for (_, request) in streams.values() {
-                        if let Some(request) = request.upgrade() {
-                            request.lost(OutputFailure::ServiceStopped);
-                        }
-                    }
+                    ledger.notify_service_stopped();
                 }
             });
         if spawned.is_err() {
@@ -706,20 +734,100 @@ impl AudioDeviceService {
             notices: Mutex::new(Default::default()),
             tx,
             rate,
+            timing,
             resolution_sent: OnceLock::new(),
         })
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct CapturedEvent {
+    name: String,
+    fields: Vec<(String, serde_json::Value)>,
+}
+#[cfg(test)]
+impl CapturedEvent {
+    fn field(&self, name: &str) -> Option<&serde_json::Value> {
+        self.fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
+}
+#[cfg(test)]
+type EventCapture = Arc<Mutex<Vec<CapturedEvent>>>;
+#[cfg(test)]
+std::thread_local! {
+    static CAPTURED_EVENTS: std::cell::RefCell<Option<EventCapture>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn capture_events_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURED_EVENTS.with(|events| *events.borrow_mut() = None);
+        }
+    }
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    CAPTURED_EVENTS.with(|events| assert!(events.borrow_mut().replace(capture.clone()).is_none()));
+    let _reset = Reset;
+    let result = run();
+    let events = std::mem::take(&mut *capture.lock().unwrap());
+    (result, events)
+}
+
 fn event(name: &str, id: u64, fields: &[(&str, serde_json::Value)]) {
+    event_with_id(name, ("request_id", id.into()), fields);
+}
+
+pub(super) fn physical_end_event(
+    name: &str,
+    opened_request_id: u64,
+    stream_id: u64,
+    fields: &[(&str, serde_json::Value)],
+) {
+    let mut fields = fields.to_vec();
+    fields.push(("stream_id", stream_id.into()));
+    event_with_id(
+        name,
+        ("opened_request_id", opened_request_id.into()),
+        &fields,
+    );
+}
+
+fn event_with_id(
+    name: &str,
+    identity: (&str, serde_json::Value),
+    fields: &[(&str, serde_json::Value)],
+) {
+    #[cfg(test)]
+    if CAPTURED_EVENTS.with(|events| {
+        if let Some(events) = events.borrow().as_ref() {
+            let mut fields: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect();
+            fields.push((identity.0.to_owned(), identity.1.clone()));
+            events.lock().unwrap().push(CapturedEvent {
+                name: name.to_owned(),
+                fields,
+            });
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
     if crate::perf::is_enabled() {
         let mut fields = fields.to_vec();
-        fields.push(("request_id", id.into()));
+        fields.push(identity);
         crate::perf::event("audio_out", name, None, 0, &fields);
     }
 }
 
-pub(super) fn warm_up(job: OpenJob) {
+pub(super) fn warm_up(job: WarmUpJob) {
     let _ = service()
         .tx
         .send(Command::WarmUp(job, Duration::from_millis(150)));
@@ -932,297 +1040,6 @@ mod tests {
             let _ = self.0.send("drop");
         }
     }
-    struct FakeBackend {
-        events: Sender<&'static str>,
-        entered: Sender<()>,
-        unblock: Receiver<()>,
-    }
-    impl OutputBackend for FakeBackend {
-        fn open(self: Box<Self>) -> Result<(PhysicalStream, OpenedFormat), String> {
-            self.events.send("open").unwrap();
-            self.entered.send(()).unwrap();
-            self.unblock.recv().unwrap();
-            Ok((Box::new(FakeStream(self.events.clone())), format()))
-        }
-    }
-
-    #[test]
-    fn closed_while_opening_drops_late_stream_before_next_open() {
-        let first = request();
-        let second = request();
-        let (events, recorded) = unbounded();
-        let (entered, did_enter) = unbounded();
-        let (unblock, blocked) = unbounded();
-        first.arm(
-            Box::new(FakeBackend {
-                events: events.clone(),
-                entered,
-                unblock: blocked,
-            }),
-            Box::new(|| {}),
-        );
-        let waiter = {
-            let first = Arc::clone(&first);
-            std::thread::spawn(move || first.begin(true))
-        };
-        did_enter.recv_timeout(Duration::from_secs(2)).unwrap();
-        first.close();
-        let skipped = request();
-        pending(&skipped);
-        skipped.enqueue(Box::new(SharedCpal(
-            || -> Result<(PhysicalStream, OpenedFormat), String> { panic!("superseded B opened") },
-        )));
-        skipped.close();
-        let next_events = events.clone();
-        second.arm(
-            Box::new(SharedCpal(move || {
-                next_events.send("next open").unwrap();
-                Ok((
-                    Box::new(FakeStream(next_events)) as PhysicalStream,
-                    format(),
-                ))
-            })),
-            Box::new(|| {}),
-        );
-        let next = {
-            let second = Arc::clone(&second);
-            std::thread::spawn(move || second.begin(true))
-        };
-        unblock.send(()).unwrap();
-        assert_eq!(waiter.join().unwrap(), OutputState::Closed);
-        assert_eq!(skipped.state(), OutputState::Closed);
-        assert!(matches!(next.join().unwrap(), OutputState::Ready { .. }));
-        assert_eq!(recorded.recv().unwrap(), "open");
-        assert_eq!(recorded.recv().unwrap(), "drop");
-        assert_eq!(recorded.recv().unwrap(), "next open");
-        second.close();
-    }
-
-    #[test]
-    fn release_is_processed_before_following_open() {
-        let first = request();
-        let second = request();
-        let (events, received) = unbounded();
-        let first_events = events.clone();
-        first.arm(
-            Box::new(SharedCpal(move || {
-                Ok((
-                    Box::new(FakeStream(first_events)) as PhysicalStream,
-                    format(),
-                ))
-            })),
-            Box::new(|| {}),
-        );
-        assert!(matches!(first.begin(true), OutputState::Ready { .. }));
-        first.close();
-        second.arm(
-            Box::new(SharedCpal(move || {
-                events.send("open second").unwrap();
-                Ok((Box::new(FakeStream(events)) as PhysicalStream, format()))
-            })),
-            Box::new(|| {}),
-        );
-        assert!(matches!(second.begin(true), OutputState::Ready { .. }));
-        assert_eq!(received.recv().unwrap(), "drop");
-        assert_eq!(received.recv().unwrap(), "open second");
-        second.close();
-    }
-
-    // A fake render lane keeps progressing independently of the device FIFO.
-    // Only Release calls this wait; Drop itself never waits.
-    struct DrainingStream {
-        events: Sender<&'static str>,
-        silence: Receiver<()>,
-        wait_event: &'static str,
-        drop_event: &'static str,
-    }
-    impl PhysicalOutput for DrainingStream {
-        fn wait_for_silence(&self) -> &'static str {
-            self.events.send(self.wait_event).unwrap();
-            self.silence.recv_timeout(Duration::from_secs(3)).unwrap();
-            "drained"
-        }
-    }
-    impl Drop for DrainingStream {
-        fn drop(&mut self) {
-            let _ = self.events.send(self.drop_event);
-        }
-    }
-    fn on_service(service: &Arc<AudioDeviceService>) -> Arc<AudioOutputRequest> {
-        let (tx, _) = unbounded();
-        AudioOutputRequest::with_service(
-            crate::video::EngineEventSender::new(
-                tx,
-                Arc::new(crate::video::VideoUiWake::default()),
-            ),
-            false,
-            Arc::clone(service),
-        )
-    }
-    fn arm_draining(
-        request: &Arc<AudioOutputRequest>,
-        events: Sender<&'static str>,
-        silence: Receiver<()>,
-        wait_event: &'static str,
-        drop_event: &'static str,
-    ) {
-        request.arm(
-            Box::new(SharedCpal(move || {
-                Ok((
-                    Box::new(DrainingStream {
-                        events,
-                        silence,
-                        wait_event,
-                        drop_event,
-                    }) as PhysicalStream,
-                    format(),
-                ))
-            })),
-            Box::new(|| {}),
-        );
-        assert!(matches!(request.begin(true), OutputState::Ready { .. }));
-    }
-    fn next_event(events: &Receiver<&'static str>) -> &'static str {
-        events.recv_timeout(Duration::from_secs(2)).unwrap()
-    }
-    fn flush_service(service: &AudioDeviceService) {
-        service
-            .enumerate(Box::new(|| Ok(Vec::new())))
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
-    }
-
-    #[test]
-    fn release_drains_before_drop_and_before_next_fifo_open() {
-        let service = AudioDeviceService::spawn();
-        let worker = service.worker_for_test.lock().unwrap().take().unwrap();
-        let first = on_service(&service);
-        let second = on_service(&service);
-        let (events, recorded) = unbounded();
-        let (silence, ready) = unbounded();
-        arm_draining(&first, events.clone(), ready, "wait first", "drop first");
-        first.close();
-        assert_eq!(next_event(&recorded), "wait first");
-        // Enqueue directly so this thread can keep controlling the render lane.
-        pending(&second);
-        second.enqueue(Box::new(SharedCpal(move || {
-            events.send("open second").unwrap();
-            Ok((Box::new(FakeStream(events)) as PhysicalStream, format()))
-        })));
-        assert!(recorded.try_recv().is_err());
-        silence.send(()).unwrap();
-        assert_eq!(next_event(&recorded), "drop first");
-        assert_eq!(next_event(&recorded), "open second");
-        assert!(matches!(second.wait(), OutputState::Ready { .. }));
-        second.close();
-        flush_service(&service);
-        drop(first);
-        drop(second);
-        drop(service);
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn decode_ended_before_close_still_drains_exactly_once() {
-        let service = AudioDeviceService::spawn();
-        let worker = service.worker_for_test.lock().unwrap().take().unwrap();
-        let request = on_service(&service);
-        let (events, recorded) = unbounded();
-        let (silence, ready) = unbounded();
-        arm_draining(&request, events, ready, "wait", "drop");
-        request.lost(OutputFailure::DecodeEnded);
-        assert_eq!(next_event(&recorded), "wait");
-        request.close();
-        silence.send(()).unwrap();
-        assert_eq!(next_event(&recorded), "drop");
-        flush_service(&service);
-        assert!(recorded.try_recv().is_err());
-        drop(request);
-        drop(service);
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn physical_loss_and_service_stop_skip_drain_even_with_later_close() {
-        for failure in [
-            OutputFailure::DeviceLost("removed".into()),
-            OutputFailure::ServiceStopped,
-        ] {
-            let service = AudioDeviceService::spawn();
-            let worker = service.worker_for_test.lock().unwrap().take().unwrap();
-            let request = on_service(&service);
-            let (events, recorded) = unbounded();
-            let (_silence, ready) = unbounded();
-            arm_draining(&request, events, ready, "unexpected wait", "drop");
-            request.lost(failure);
-            request.close();
-            assert_eq!(next_event(&recorded), "drop");
-            flush_service(&service);
-            assert!(recorded.try_recv().is_err());
-            drop(request);
-            drop(service);
-            worker.join().unwrap();
-        }
-    }
-
-    #[test]
-    fn queued_releases_reuse_silence_progress_and_leave_live_sibling_alone() {
-        let service = AudioDeviceService::spawn();
-        let worker = service.worker_for_test.lock().unwrap().take().unwrap();
-        let first = on_service(&service);
-        let second = on_service(&service);
-        let sibling = on_service(&service);
-        let (events, recorded) = unbounded();
-        let (first_silence, first_ready) = unbounded();
-        let (second_silence, second_ready) = unbounded();
-        let (sibling_silence, sibling_ready) = unbounded();
-        arm_draining(
-            &first,
-            events.clone(),
-            first_ready,
-            "wait first",
-            "drop first",
-        );
-        arm_draining(
-            &second,
-            events.clone(),
-            second_ready,
-            "wait second",
-            "drop second",
-        );
-        arm_draining(
-            &sibling,
-            events,
-            sibling_ready,
-            "wait sibling",
-            "drop sibling",
-        );
-        first.close();
-        assert_eq!(next_event(&recorded), "wait first");
-        second.close();
-        // The second render lane reaches silence while the FIFO waits on first.
-        // Its subsequent Release needs no further render progress or new budget.
-        second_silence.send(()).unwrap();
-        first_silence.send(()).unwrap();
-        assert_eq!(next_event(&recorded), "drop first");
-        assert_eq!(next_event(&recorded), "wait second");
-        assert_eq!(next_event(&recorded), "drop second");
-        flush_service(&service);
-        assert!(sibling.ready());
-        assert!(recorded.try_recv().is_err());
-        sibling_silence.send(()).unwrap();
-        sibling.close();
-        assert_eq!(next_event(&recorded), "wait sibling");
-        assert_eq!(next_event(&recorded), "drop sibling");
-        flush_service(&service);
-        drop(first);
-        drop(second);
-        drop(sibling);
-        drop(service);
-        worker.join().unwrap();
-    }
-
     #[test]
     fn warmup_duration_does_not_block_following_open() {
         let isolated = AudioDeviceService::spawn();
@@ -1241,7 +1058,7 @@ mod tests {
         isolated
             .tx
             .send(Command::WarmUp(
-                Box::new(SharedCpal(move || {
+                Box::new(move |_| {
                     let first_events = events.clone();
                     next.enqueue(Box::new(SharedCpal(move || {
                         first_events.send("following open").unwrap();
@@ -1251,7 +1068,7 @@ mod tests {
                         ))
                     })));
                     Ok((Box::new(FakeStream(events)) as PhysicalStream, format()))
-                })),
+                }),
                 Duration::from_secs(60),
             ))
             .unwrap();

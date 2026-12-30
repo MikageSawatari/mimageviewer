@@ -701,6 +701,9 @@ ScrollArea のドラッグスクロールに食われることはないはず。
 タッチ対応 Phase 2 では、exact correlation 済みの touch-derived primary stream が存在する
 frame だけ `drag_started_by(Primary)` から native D&D を開始しない。認識しきい値の競争にはせず、
 touch start から release / cancel まで抑止する。mouse-only frame は従来の判定をそのまま通す。
+§1.1418 で詳細表示の行にもこの判定を渡し、縦スクロールをサムネイル表示と同じ共通関数に接続する。
+製品コードで指かどうかを固定の `false` としていた `handle_cell_interaction` の呼び出しは詳細表示の 1 か所だった。
+見出し・縦横バーは既存の widget の所有権を維持する。行の上の指は縦スクロールを所有し、ネイティブ D&D を始めない。
 
 ### 6.7 eframe の present タイミング
 
