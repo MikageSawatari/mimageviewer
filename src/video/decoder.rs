@@ -8755,6 +8755,8 @@ fn emit_d3d11va_decoder_teardown_vram(
 /// する RAII ラッパー。AVCodecContext は内部で別途 `av_buffer_ref` するので、ここで
 /// drop しても codec 側のライフタイムには影響しない (refcount 管理)。
 struct HwDevice {
+    #[cfg(windows)]
+    _gpu_use: Option<crate::idle_release::UseLease>,
     buf_ref: *mut ffmpeg_the_third::ffi::AVBufferRef,
     format_probe: Option<Arc<HwFormatProbeState>>,
 }
@@ -9546,18 +9548,21 @@ fn try_init_d3d11va_for_codec(
         //    gpu_video_device があれば mIV の D3D11 デバイスを共有、なければ FFmpeg
         //    が新デバイスを作る (= 旧経路)。
         #[cfg(windows)]
-        let (buf_ref, hw_frames_cache_gpu): (
+        let (buf_ref, hw_frames_cache_gpu, gpu_use): (
             *mut AVBufferRef,
             Option<&std::sync::Arc<crate::video::gpu_renderer::GpuVideoDevice>>,
+            Option<crate::idle_release::UseLease>,
         ) = if let Some(gpu_dev) = gpu_video_device {
+            let gpu_use = gpu_dev.begin_use();
             match crate::video::gpu_renderer::create_ffmpeg_hw_device_ctx(gpu_dev) {
                 Ok(b) => {
                     crate::logger::log(format!(
                         "HW: D3D11VA shared with GpuVideoDevice for decoder {codec_name_for_log}"
                     ));
-                    (b, Some(gpu_dev))
+                    (b, Some(gpu_dev), Some(gpu_use))
                 }
                 Err(e) => {
+                    drop(gpu_use);
                     crate::logger::log(format!(
                         "HW: shared D3D11 setup failed ({e}), falling back to ffmpeg-owned device"
                     ));
@@ -9575,7 +9580,7 @@ fn try_init_d3d11va_for_codec(
                         ));
                         return None;
                     }
-                    (buf, None)
+                    (buf, None, None)
                 }
             }
         } else {
@@ -9591,7 +9596,7 @@ fn try_init_d3d11va_for_codec(
                 crate::logger::log(format!("HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}"));
                 return None;
             }
-            (buf, None)
+            (buf, None, None)
         };
         #[cfg(not(windows))]
         let buf_ref: *mut AVBufferRef = {
@@ -9633,6 +9638,8 @@ fn try_init_d3d11va_for_codec(
             "HW: D3D11VA initialized for decoder {codec_name_for_log}"
         ));
         Some(HwDevice {
+            #[cfg(windows)]
+            _gpu_use: gpu_use,
             buf_ref,
             format_probe: Some(format_probe),
         })
@@ -13129,6 +13136,74 @@ mod deinterlace_fixture_tests {
                 selected.pts_secs
             );
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod gpu_tests {
+    use super::*;
+    use ffmpeg_the_third as ffmpeg;
+
+    #[test]
+    fn video_idle_1311_shared_hw_decoder_tracks_use_and_cpu_does_not() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        ffmpeg::init().unwrap();
+        let device = crate::video::gpu_renderer::GpuVideoDevice::new().expect("D3D11 video device");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/mpeg-keyframe-seek/control.mp4");
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let stream_index = stream.index();
+        let params = clone_codec_parameters(&stream.parameters()).unwrap();
+        let codec_id = params.id();
+        assert_eq!(codec_id, ffmpeg::codec::Id::H264);
+        assert_eq!(device.active_use_count_for_test(), 0);
+        let mut hw = open_video_decoder_with_candidates(&params, codec_id, true, Some(&device))
+            .expect("shared HW decoder");
+        assert_eq!(device.active_use_count_for_test(), 1);
+        assert!(hw.hw_device.as_ref().unwrap()._gpu_use.is_some());
+
+        let mut frame = ffmpeg::util::frame::video::Video::empty();
+        for packet in input.packets() {
+            let (stream, packet) = packet.unwrap();
+            if stream.index() != stream_index {
+                continue;
+            }
+            hw.decoder.send_packet(&packet).unwrap();
+            if hw.decoder.receive_frame(&mut frame).is_ok() {
+                break;
+            }
+        }
+        assert_eq!(frame.format(), ffmpeg::format::Pixel::D3D11);
+        // The cache and the decoded frame keep separate references to the surfaces.
+        let frames_ref = unsafe { (*frame.as_ptr()).hw_frames_ctx };
+        assert!(!frames_ref.is_null());
+        drop(hw);
+        assert_eq!(device.active_use_count_for_test(), 0);
+        let before = unsafe { ffmpeg::ffi::av_buffer_get_ref_count(frames_ref) };
+        assert!(before > 1);
+        assert!(device.consume_idle_release_for_test());
+        let new_use = device.begin_use();
+        device.release_unused(crate::video::gpu_renderer::ReleaseReason::Idle5Min);
+        assert_eq!(
+            unsafe { ffmpeg::ffi::av_buffer_get_ref_count(frames_ref) },
+            before
+        );
+        drop(new_use);
+        assert!(device.consume_idle_release_for_test());
+        device.release_unused(crate::video::gpu_renderer::ReleaseReason::Idle5Min);
+        assert_eq!(
+            unsafe { ffmpeg::ffi::av_buffer_get_ref_count(frames_ref) },
+            before - 1
+        );
+        drop(frame);
+
+        let cpu = open_video_decoder_with_candidates(&params, codec_id, false, Some(&device))
+            .expect("CPU decoder");
+        assert!(cpu.hw_device.is_none());
+        assert_eq!(device.active_use_count_for_test(), 0);
+        drop(cpu);
+        assert_eq!(device.active_use_count_for_test(), 0);
     }
 }
 

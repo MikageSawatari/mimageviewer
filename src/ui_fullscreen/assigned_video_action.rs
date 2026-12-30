@@ -74,6 +74,7 @@ impl App {
                 | ClearBookResumePositions
                 | HelpShowContextShortcuts
                 | FsPanorama
+                | FsResetView
                 | FsToggleWindowMode
                 | FsToggleMetadata
                 | FsOpenFolderInExplorer
@@ -142,6 +143,7 @@ impl App {
                 | VideoCompareDiff
                 | FsDisplayMirrorToggle
                 | FsPanorama
+                | FsResetView
                 | FsPanoramaProjection
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
     }
@@ -208,7 +210,8 @@ impl App {
         if music && Self::egui_video_only_key(key) {
             return false;
         }
-        if (key.context() == crate::keymap::KeyContext::FsVideo || key == FsPanorama)
+        if (key.context() == crate::keymap::KeyContext::FsVideo
+            || matches!(key, FsPanorama | FsResetView))
             && (self.fs_context_menu_idx.is_some()
                 || (music && (!remote_target && ctx.egui_wants_keyboard_input())))
         {
@@ -228,6 +231,7 @@ impl App {
                 | VideoTimelineRangeNarrower
                 | VideoTimelineRangeWider
                 | FsPanorama
+                | FsResetView
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
             if self.normalize_scan_is_modal_for_current_player(idx)
@@ -294,6 +298,9 @@ impl App {
             .contains(&crate::keymap::OperationScreenId::Video)
         {
             return ImageActionResult::Unknown;
+        }
+        if key == FsResetView {
+            return self.reset_fs_view_for_input(ctx, idx, false).into();
         }
         match self.apply_fullscreen_shared_key_action(ctx, idx, key, out) {
             ImageActionResult::Unknown => {}

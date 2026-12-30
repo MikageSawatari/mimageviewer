@@ -160,7 +160,7 @@ Remote は同じ枠を選べ、結果の拡大なしも完了として返す。M
 設定の書き出し・取り込みでは枠を移せる。コンパイル・テスト・実機確認は未実施。
 
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
-App に 1 つの `AiUseTracker` (`src/ai/idle_release.rs`) が AI の利用の有無と最後の利用の終わりを持ち、5 分使わないかトレイに入れると、
+App に 1 つの `AiUseTracker` (`src/idle_release.rs` の `UseTracker` の別名) が AI の利用の有無と最後の利用の終わりを持ち、5 分使わないかトレイに入れると、
 使っていないモデルと TensorRT worker を専用の thread が外す ([設計](ai-idle-release-1308-plan.md))。
 §1.1073 段1では `ai::model_catalog` に通常の拡大5種とDeJPGの性質を集約し、保存文字列を
 `UpscaleRequest::{None, Auto, Model, Unknown}` として解釈する。`PreparedModel` が倍率・タイル・
@@ -405,6 +405,20 @@ channel/queue/cancelとpool catalogの型は同じviewer contextで移譲・退�
 ## 前回 GUI 終了の診断と現役AI失敗の通知（§1.482 段A〜D）
 
 `previous_run_diagnostics` は main 所有の終了状態と専用 writer を持ち、通常 GUI の first admission 後だけ開始する。`GuiRunSession` は single-instance guard を最終保存まで保持する。前回資料の読取り・活動中のAI/GPU checkpoint・置換保存・保持整理はworker、UIは不変な許可項目本文を非blockingで受け取る。panicの小sinkは今回参照の保存後に公開し、nativeはrun相関、device-lostは専用atomic latchからworkerで記録する。`ui_previous_run_notice`は本文の表示と明示コピーを担当する。現役DisplayのORT Failedは既存の結果採用/失敗key寿命で一度だけ所有contextへError feedbackを出し、固定分類と数値だけの詳細をhover・明示コピーへ渡す。通常/startupログと終了状態の保存後に、必要な制御エラーのnative通知を行う。設定DBへの項目追加・回復処理はない。採取・保存範囲と制約は [設計](ai-crash-655-investigation.md#確定設計-2026-10-30) を参照。
+
+## 単一起動と終了中の再起動 (§1.1425)
+
+launcher と core は `crates/browser-view-ipc` の `instance` module を共有する。
+mutex と activate event の有無で Absent / Running / Exiting を区別し、
+終了処理中は 50 ms ごとに再判定する (期限 10 秒)。
+launcher は Absent なら元の引数で core を起動し、Running なら既存の転送経路を使う。
+`--data-dir` 指定時は core が判定する。core は二重起動の mutex handle を即座に閉じ、
+Absent なら同じ期限の中で取り直す。core の probe 失敗は既存 mutex を検出済みなので Running として
+既存の転送経路を使い、理由を起動診断に記録する。launcher・core とも待機した場合は、期限切れも含め
+待機時間を `instance_wait_ms` に一度記録する。
+`App::on_exit` の最初で activate / shutdown の待ち受けに停止を知らせ、待ち受けスレッドが event を閉じる。
+mutex は `GuiRunSession` が main の最後まで保持する。
+[終了中の再起動計画](exit-relaunch-1425-plan.md)。
 
 ## 通常フォルダ・Everything・タグ結果一覧の表示順ナビゲーション (§1.444、§1.682、§1.802)
 
@@ -873,6 +887,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `https_client.rs` | HTTPS の共有 TLS 設定と証明書エラーの分類。証明書の信頼と失効の判定を Windows に委ね、各取得 worker の通信設定を保つ |
 | `main.rs` | `windows_subsystem` 属性と `mimageviewer::run()` 呼び出しだけを持つ薄い実行ファイル入口 |
 | `lib.rs` | アプリの単一 crate root。全モジュール宣言、logger / eframe 起動、worker サブコマンド分岐を所有し、unit test・integration test・実行ファイルで同じコンパイル結果を共有する |
+| `idle_release.rs` | `UseTracker` / `UseLease` / `JobHold`、最後の利用から 5 分の判定と解放 thread を共通化する。AI と共有動画 GPU は別の tracker を持つ |
 | `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行のErrは通知を抑止し、main境界で診断保存後に終了記録とexit 2（確定済みの1 / 2は維持）へ接続する。scriptの結果は保持し、成功後のErrも終了コードでは失敗とする。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
 | `app.rs` | `App` 構造体と `eframe::App` 実装。非描画の`logic`と、root Uiを受ける`ui`へ状態遷移を接続する |
 | `folder_order.rs` / `folder_order/listing.rs` | `folder_order.db` の単一 FIFO actor、読込前の索引準備と追記専用の記録索引、全順と inventory の合成、移行元優先の改名、物理一覧の共通 eligibility / resolver / context 所有状態を持つ。Remote と Agent IPC の worker も共有 handle を使う |
@@ -1857,7 +1872,8 @@ UI は利用不可／準備中／利用可能／処理中の snapshot と、解�
 BrowserView のうち位置の指定があるブラウザ連携の窓は位置を保存しない。指定の無い `--view` は Normal と同じ保存先へ大きさ・位置・最大化の状態を保存する (§1.1168)。生成時の `DetachedPlacementOrigin` を seed → runtime → close owner へ運び、host の再生成・park・F11・媒体交換でも保持する。BrowserView は利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
 
 `crates/browser-view-ipc` は GUI・設定・デコードに依存しない CLI / framing / Windows transport の共有部品。
-launcher と core の二重起動競合の両方で専用経路を使い、`single_instance/browser_view.rs` が
+同 crate の `instance` module で Running と判定した場合、launcher と core の二重起動競合の両方で専用経路を使い、
+`single_instance/browser_view.rs` が
 既存 activation channel へ要求を渡す。pipe の応答は版照合と channel 配送までで、App の受理結果ではない。
 通常の activation event は立てず、版不一致等で通常経路へ fallback しない。
 

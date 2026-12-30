@@ -79,15 +79,19 @@ impl Drop for Mmcss {
         }
     }
 }
-struct Started {
-    request_id: u64,
+struct StreamResources {
+    physical: PhysicalStart,
     resources: Option<(IAudioClient, IAudioRenderClient, IMMDevice)>,
 }
-impl Drop for Started {
+impl Drop for StreamResources {
     fn drop(&mut self) {
         let Some((client, output, device)) = self.resources.take() else {
             return;
         };
+        if !self.physical.started {
+            drop((output, client, device));
+            return;
+        }
         let stop_started = Instant::now();
         unsafe {
             if let Err(error) = client.Stop() {
@@ -98,19 +102,20 @@ impl Drop for Started {
         let release_started = Instant::now();
         drop((output, client, device));
         let com_release_ms = release_started.elapsed().as_secs_f64() * 1000.0;
-        super::super::event(
+        super::super::physical_end_event(
             "exclusive_stop",
-            self.request_id,
+            self.physical.request_id,
+            self.physical.stream_id,
             &[
                 ("stop_ms", stop_ms.into()),
                 ("com_release_ms", com_release_ms.into()),
             ],
         );
+        // PhysicalStart drops after Stop and the endpoint COM releases, even if
+        // this opening attempt failed before replying Ready.
     }
 }
 struct WasapiExclusive {
-    request_id: u64,
-    started: bool,
     stop: Arc<Event>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -127,16 +132,6 @@ impl Drop for WasapiExclusive {
                 crate::logger::log("exclusive renderer join failed");
             }
         }
-        stream_end_if_started(self.started, || {
-            super::super::event(
-                "stream_end",
-                self.request_id,
-                &[
-                    ("stream_id", self.request_id.into()),
-                    ("backend", "WasapiExclusive".into()),
-                ],
-            );
-        });
     }
 }
 fn endpoint(id: &str) -> windows::core::Result<IMMDevice> {
@@ -284,14 +279,16 @@ fn device_info_with_rates(
     };
     (default_rate, rates)
 }
-pub(in crate::video) fn open(
+pub(in crate::video) fn open<R, T>(
     request_id: u64,
+    stream_id: u64,
     id: String,
     label: String,
     rate: u32,
-    mut render: impl FnMut(&mut [f32]) + Send + 'static,
-    mut written: impl FnMut(u32) + Send + 'static,
-    lost: impl Fn(String) + Send + 'static,
+    mut render: impl FnMut(&mut [f32]) -> R + Send + 'static,
+    mut written: impl FnMut(R, u32) + Send + 'static,
+    retire: impl FnOnce() -> T + Send + 'static,
+    lost: impl FnOnce(T, String) + Send + 'static,
 ) -> Result<(PhysicalStream, OpenedFormat), String> {
     let stop = Arc::new(Event::new(true).map_err(|e| e.to_string())?);
     let worker_stop = stop.clone();
@@ -299,7 +296,8 @@ pub(in crate::video) fn open(
     let worker = std::thread::Builder::new()
         .name("audio-exclusive".into())
         .spawn(move || {
-            let mut announced = false;
+            let mut reply = OpenReply(Some(reply));
+            let mut retired = None;
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                     let com = Com::new(COINIT_MULTITHREADED).map_err(|e| e.to_string())?;
@@ -347,15 +345,16 @@ pub(in crate::video) fn open(
                         let frames = unsafe { client.GetBufferSize()? };
                         let output: IAudioRenderClient = unsafe { client.GetService()? };
                         // Keep Stop and all endpoint COM releases under one owner on this thread.
-                        let started = Started {
-                            request_id,
+                        let mut resources = StreamResources {
+                            physical: PhysicalStart::new(request_id, stream_id),
                             resources: Some((client, output, device)),
                         };
-                        let (client, output, _) = started.resources.as_ref().unwrap();
+                        let (client, output, _) = resources.resources.as_ref().unwrap();
+                        let physical = &mut resources.physical;
                         let mut samples = vec![0.0; frames as usize * 2];
                         let mut converter = Converter::default();
                         let mut write = |available: u32| -> windows::core::Result<()> {
-                            render_to_device(&mut render, &mut samples[..available as usize * 2], |samples| {
+                            let ((), target) = render_to_device(&mut render, &mut samples[..available as usize * 2], |samples| {
                                 let data = unsafe { output.GetBuffer(available)? };
                                 let bytes = unsafe {
                                     std::slice::from_raw_parts_mut(
@@ -367,31 +366,33 @@ pub(in crate::video) fn open(
                                 unsafe {
                                     output.ReleaseBuffer(available, 0)?;
                                 }
-                                written(available);
-                                Ok(())
-                            })
+                                Ok::<_, windows::core::Error>(())
+                            })?;
+                            written(target, available);
+                            Ok(())
                         };
                         let mut opened = OpenedFormat::shared(rate, id, label);
                         opened.backend = BackendKind::WasapiExclusive;
                         opened.encoding = candidate.encoding.sample_encoding();
                         opened.device_buffer_duration = Duration::from_secs_f64(frames as f64 / rate as f64);
                         let wake_100ns = (period / 2).max(1);
-                        let timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
+                        let full_timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
                             + Duration::from_millis(200);
-                        let running = render_loop(
+                        let startup_deadline = startup_deadline(full_timeout, opened.device_buffer_duration);
+                        let running = retire_after_render(|| render_loop(
                             frames,
-                            timeout,
+                            full_timeout,
+                            startup_deadline,
                             || unsafe { client.GetCurrentPadding() },
                             &mut write,
                             || {
                                 unsafe {
                                     client.Start()?;
                                 }
-                                super::super::event(
-                                    "stream_open",
-                                    request_id,
+                                let start_time = Instant::now();
+                                physical.record(
                                     &[
-                                        ("stream_id", request_id.into()),
+                                        ("stream_id", stream_id.into()),
                                         ("backend", "WasapiExclusive".into()),
                                         ("sample_rate", rate.into()),
                                         ("period_100ns", period.into()),
@@ -400,15 +401,46 @@ pub(in crate::video) fn open(
                                         ("mmcss", mmcss.is_some().into()),
                                     ],
                                 );
-                                let _ = reply.send(Ok(opened));
-                                announced = true;
-                                Ok(())
+                                Ok(start_time)
+                            },
+                            |progress| {
+                                let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
+                                let elapsed_ms = progress.elapsed.as_secs_f64() * 1000.0;
+                                let longest_gap_ms = progress.longest_gap.as_secs_f64() * 1000.0;
+                                super::super::event(
+                                    "exclusive_started",
+                                    request_id,
+                                    &[
+                                        ("stream_id", stream_id.into()),
+                                        ("first_consumption_ms", first_ms.into()),
+                                        ("startup_ms", elapsed_ms.into()),
+                                        ("first_frames", progress.first_frames.into()),
+                                        ("consumed_frames", progress.consumed_frames.into()),
+                                        ("longest_gap_ms", longest_gap_ms.into()),
+                                    ],
+                                );
+                                if progress.elapsed > Duration::from_millis(220) {
+                                    crate::logger::log(format!(
+                                        "exclusive startup delayed: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={elapsed_ms:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={longest_gap_ms:.1}",
+                                        progress.first_frames, progress.consumed_frames,
+                                    ));
+                                }
+                                reply.ready(opened);
                             },
                             || timer.arm(wake_100ns),
                             || wait_for_render(&worker_stop, timer.0, INFINITE),
                             Instant::now,
+                            |progress| {
+                                let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
+                                crate::logger::log(format!(
+                                    "exclusive startup timeout: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={:.1}",
+                                    progress.elapsed.as_secs_f64() * 1000.0, progress.first_frames,
+                                    progress.consumed_frames, progress.longest_gap.as_secs_f64() * 1000.0,
+                                ));
+                                windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, START_TIMEOUT_REASON)
+                            },
                             || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full"),
-                        );
+                        ), || retired = Some(retire()));
                         running?;
                         Ok(())
                     })
@@ -419,25 +451,20 @@ pub(in crate::video) fn open(
                 Err(_) => Some("exclusive renderer panicked".into()),
             };
             if let Some(error) = error {
-                if announced {
-                    lost(error);
-                } else {
-                    let _ = reply.send(Err(error));
-                }
+                reply.failed(error, |error| {
+                    if let Some(source) = retired {
+                        lost(source, error);
+                    }
+                });
             }
         })
         .map_err(|e| e.to_string())?;
-    let mut stream = WasapiExclusive {
-        request_id,
-        started: false,
+    let stream = WasapiExclusive {
         stop,
         worker: Some(worker),
     };
     match ready.recv() {
-        Ok(Ok(format)) => {
-            stream.started = true;
-            Ok((Box::new(stream), format))
-        }
+        Ok(Ok(format)) => Ok((Box::new(stream), format)),
         Ok(Err(error)) => Err(error),
         Err(_) => Err("exclusive renderer stopped before ready".into()),
     }
@@ -578,6 +605,7 @@ mod tests {
         let lost = errors.clone();
         let (stream, format) = open(
             0,
+            0,
             id,
             "probe".into(),
             rate,
@@ -585,8 +613,9 @@ mod tests {
                 out.fill(0.0);
                 count.fetch_add(1, Ordering::AcqRel);
             },
-            |_| {},
-            move |error| {
+            |_, _| {},
+            || (),
+            move |(), error| {
                 lost.lock().unwrap().push(error);
             },
         )

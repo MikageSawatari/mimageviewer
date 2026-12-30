@@ -4667,7 +4667,7 @@ impl ContainerEngine {
             })?;
         let reader_order = (0..items.len()).collect::<Vec<_>>();
         let counted_indices =
-            crate::ui_helpers::counted_page_display_indices(&items, &reader_order, compiled);
+            crate::ui_helpers::counted_page_display_indices(&items, &reader_order);
         let page_number = crate::ui_helpers::image_reading_position(&counted_indices, index)
             .expect("validated image is in the reading order");
         let page_count = counted_indices.len();
@@ -6993,8 +6993,7 @@ impl ContainerEngine {
         let mut items = Vec::new();
         let mut entries = Vec::new();
         let mut byte_truncated = false;
-        let compiled = listing.compiled;
-        let mut book_numbering = (compiled
+        let mut book_numbering = (total > 0
             && source_items
                 .iter()
                 .any(|item| matches!(item, crate::grid_item::GridItem::Video(_))))
@@ -7002,7 +7001,6 @@ impl ContainerEngine {
             let indices = crate::ui_helpers::counted_page_display_indices(
                 &source_items,
                 &(0..source_items.len()).collect::<Vec<_>>(),
-                true,
             );
             let numbers = mimageviewer_ipc::BookPageNumbers {
                 total: indices.len(),
@@ -7015,7 +7013,7 @@ impl ContainerEngine {
                 break;
             }
             if !matches!(item, crate::grid_item::GridItem::Image(_)) {
-                if compiled && matches!(item, crate::grid_item::GridItem::Video(_)) {
+                if matches!(item, crate::grid_item::GridItem::Video(_)) {
                     items.push(item.clone());
                 }
                 continue;
@@ -7878,7 +7876,10 @@ impl ContainerEngine {
                         book_locked: true,
                         ..
                     }
-                ),
+                ) || matches!(default_source, SpreadDefaultSource::Directory { .. })
+                    && items
+                        .iter()
+                        .any(|item| matches!(item, crate::grid_item::GridItem::Video(_))),
             );
         let container_address = page_identity_from_resolved(resolved, &request.address.subresource);
         let groups = index_groups
@@ -20641,12 +20642,75 @@ pub(super) mod tests {
             }) else {
                 panic!("folder container failed")
             };
-            assert!(payload.book_page_numbers.is_none());
-            assert!(
-                serde_json::to_value(payload)
-                    .unwrap()
-                    .get("book_page_numbers")
-                    .is_none()
+            if folder == &ordinary {
+                assert_eq!(
+                    payload.book_page_numbers,
+                    Some(mimageviewer_ipc::BookPageNumbers {
+                        total: 2,
+                        entries: vec![1],
+                    })
+                );
+            } else {
+                assert!(payload.book_page_numbers.is_none());
+                assert!(
+                    serde_json::to_value(payload)
+                        .unwrap()
+                        .get("book_page_numbers")
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1416_remote_ordinary_mixed_folder_preserves_video_boundaries() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let folder = data.path().join("ordinary");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["1.png", "3.png", "4.png"] {
+            std::fs::write(
+                folder.join(name),
+                include_bytes!("../../testdata/rating-sort/01-one.png"),
+            )
+            .unwrap();
+        }
+        std::fs::write(folder.join("2.mp4"), b"video").unwrap();
+        let engine = ContainerEngine::new(crate::settings::Settings::default());
+        for mode in [
+            RemoteSpreadMode::Single,
+            RemoteSpreadMode::Ltr,
+            RemoteSpreadMode::Rtl,
+        ] {
+            let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                address: RemoteAddress::file(folder.to_string_lossy().into_owned()),
+                spread_mode: Some(mode),
+                reading_direction: None,
+                force_single_page: false,
+            }) else {
+                panic!("mixed folder container failed");
+            };
+            assert_eq!(
+                payload.book_page_numbers,
+                Some(mimageviewer_ipc::BookPageNumbers {
+                    total: 4,
+                    entries: vec![1, 3, 4],
+                })
+            );
+            assert_eq!(payload.entries.len(), 3);
+            assert_eq!(payload.image_count, 3);
+            assert_eq!(payload.video_count, 1);
+            let lengths: Vec<_> = payload
+                .page_groups
+                .iter()
+                .map(|group| group.pages.len())
+                .collect();
+            assert_eq!(
+                lengths,
+                if mode == RemoteSpreadMode::Single {
+                    vec![1, 1, 1]
+                } else {
+                    vec![1, 2]
+                }
             );
         }
     }
@@ -23472,7 +23536,7 @@ pub(super) mod tests {
             RemoteWriteRequest::RecordReadingProgress {
                 page_index: 0,
                 page_number: 1,
-                page_count: 1,
+                page_count: 2,
                 record_resume: true,
                 record_history: false,
                 ..
@@ -23578,11 +23642,11 @@ pub(super) mod tests {
             );
         }
 
-        let page_count = local
-            .items
-            .iter()
-            .filter(|item| item.has_page_data())
-            .count();
+        // Page numbers and totals count videos as well as images, as compiled books do (1.1416).
+        let counted = |item: &crate::grid_item::GridItem| {
+            item.has_page_data() || matches!(item, crate::grid_item::GridItem::Video(_))
+        };
+        let page_count = local.items.iter().filter(|item| counted(item)).count();
         let context = favorite_address(favorite, relative_folder);
         for (expected_index, item) in local.items.iter().enumerate() {
             let crate::grid_item::GridItem::Image(path) = item else {
@@ -23597,7 +23661,7 @@ pub(super) mod tests {
                 validated.page_number as usize,
                 local.items[..=expected_index]
                     .iter()
-                    .filter(|candidate| candidate.has_page_data())
+                    .filter(|candidate| counted(candidate))
                     .count()
             );
         }

@@ -2143,8 +2143,8 @@ fast-swap 連発時 (= 解像度違い動画をホイールで連射) に `wgpu 
 | `MAX_NATIVE_SOURCE_QUEUE` (presenter 内) | 無制限 | **8** | (pool slot 占有) |
 
 加えて `SwitchSource` ハンドラで `presenter.clear_shared_texture_cache()` を呼び、
-動画切替時に前動画の共有 texture キャッシュを即時破棄する (4K で 1 動画 ~256 MB を
-解放)。
+動画切替時に前動画の共有 texture キャッシュを即時破棄する。1 件以上破棄したときは表示側の context で
+`Flush` を 1 回呼ぶ。音声モードのまま切り替えて `Present` が無い場合にも GPU メモリを返すため (§1.1311)。
 
 **`source.queue` の back-pressure**: 旧コードは `video_rx.try_recv()` を空になるまで
 drain して queue に積み込んでいたため queue が 23 frame まで肥大化。`MAX_NATIVE_SOURCE_QUEUE`
@@ -2360,14 +2360,15 @@ IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以�
 排他の既定レートは DEVICE_STATE_ACTIVE の機器だけから取る。render が全ゼロのブロックにはディザを加えず、種も進めない。
 開始前の失敗は exclusive_open_failed に理由を残し、stream_open に対応する stream だけ stream_end を出す。
 失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
-service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
+service の `ledger.rs` は、開いている物理の出力の一覧を 1 つ所有する (endpoint ごとの共有本数と排他の有無はここから数える)。既存の排他があれば新要求だけ音なし、
 共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
-**止める前に無音を流し切る (§1.1351)。** `AudioBuffer` は「最後に音を書いてから続いた無音」と「1 回で書いた最大量」を、`fill_output` の
-どの出口でも同じ lock の中で数える (書いた列が全部ゼロのときだけ足す)。`audio-device` スレッドは `Release` で、機器のバッファ + 50 ms の
-無音が書かれるまで `Condvar` で待ってから物理 stream を破棄する。共有・排他とも同じ経路で、足りていれば待たない。
-書き込みが来なくなれば必要量 + 500 ms で打ち切ってログに残す。待たないのは機器の喪失と service の停止だけで、閉じる途中に先に届く
-`Lost(DecodeEnded)` では待つ。旧 player を捨てる入口は `request.close()` に揃え、先に物理 stream だけを止める命令は持たない。
-設計: [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md)。
+**閉じた後 3 秒は無音で待機し、次へ使い回す (§1.1408)。** 一覧の各出力は「使用中」か「待機」。`Release` や次の命令、期限で一覧を整理し、
+終わった要求の出力を待機へ移して、最初の失効から 3 秒で破棄する。機器の callback と player の間には `feed.rs` の口が 1 つあり、
+待機中は旧 player を参照せずにゼロを書く。3 秒以内に同じ endpoint・同じ方式の要求が来れば、口の中身を新しい player に替えて使い回す。
+共有と排他は同じ経路。同じ endpoint を別の方式で開くときは、閉じてから 1.1 秒たつまで待ち、待機中の出力を破棄してから開く。
+機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限は 停止の判定 + バッファ 2 つ分、超えたら共有へ戻る)。
+設計: [audio-standby-1408-plan.md](audio-standby-1408-plan.md)。旧 player を捨てる入口を `request.close()` に揃える規則は
+[audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) §3.3。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
 設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
@@ -2685,9 +2686,9 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 旧容量 8 は全 miss で PDH +2,408 MiB、製品容量 16 は miss 12 回で +112 MiB だった。
 新 decoder の spawn → `SwitchSource` → render thread の clear の間に旧 cache が pool から退去した割り当てを
 保持すると、保持の上限は 4K BGRA 換算で最大 約 256 MiB/core 増える。タスクトレイへの格納時も同じで、
-`release_idle_pools` は pool の未使用 slot を退去するが、presenter の cache は消さないので、非表示・一時停止の間も
-最大 16 枚分 (旧容量より 8 枚多い) の参照が残る。これらの有限の増加を設計担当は許容している。
-`SwitchSource` の clear、pool の大きさ、中間 RT の作成方法は維持する。
+`release_unused(Tray)` は worker で pool の未使用 slot を退去して `Flush` するが、presenter の cache は消さないので、
+非表示・一時停止の間も最大 16 枚分 (旧容量より 8 枚多い) の参照が残る。これらの有限の増加を設計担当は許容している。
+`SwitchSource` の clear の直後にも、1 件以上破棄した場合に `Flush` を 1 回呼ぶ (§1.1311)。pool の大きさ、中間 RT の作成方法は維持する。
 動画をまたいだ開き直しを減らすために cache を slot の寿命へ対応させる構造は、別件として残る。
 
 #### `gpu_renderer/ffmpeg_d3d11.rs`
@@ -3455,11 +3456,14 @@ UI に出す解像度表記 (動画情報パネル等) は MediaInfo / VLC / FFm
 - **VideoPlayer の Drop**: `cancel.store(true)` → decoder thread が exit、`audio.take()` で cpal stream 停止
 - **VideoPlayer.shutdown() の用途**: 動画切替時に Drop より早く audio を切るため (= 残音を防ぐ)
 - **GpuVideoDevice の Drop**: D3D11 リソース全解放、fence の NT shared handle を `CloseHandle`
-- **GpuVideoDevice::release_idle_pools()**: タスクトレイ格納時の residency 削減用。process-wide
-  D3D11 device 自体は残しつつ、cache 所有の `hw_frames_pool` ref、`in_use=false` の
-  `shared_output_pool` slot、`processor_cache` を解放する。稼働中 decoder / presenter が持つ lease と
-  frame は解放せず、必要な cache は通常の acquire 経路で lazy に再作成される。VST3 bridge /
-  plugin chain は停止しない。
+- **GpuVideoDevice::release_unused(reason)** (§1.1311): 共有 D3D11 device を使う `HwDevice` が `UseLease` を持つ。
+  最後の返却から 5 分で `video-idle-release` が解放する。判定後に新しい利用が始まった場合は、各 cache の lock 内で
+  `still_idle()` を見て残りの解放を中止する。トレイ格納時は `video-tray-release` が再生中でも解放する。
+  device 自体は残しつつ、cache 所有の `hw_frames_pool` ref、`processor_cache`、`in_use=false` の
+  `shared_output_pool` slot の順に解放する。各 cache の lock を放してから D3D11 context を lock し、`Flush` を 1 回呼ぶ。
+  5 分の解放で使用中の面が残れば、さらに 5 分後に外す。稼働中 decoder / presenter の参照は保護され、必要な cache は
+  通常の acquire 経路で lazy に再作成される。VST3 bridge / plugin chain は停止しない。
+  詳細は [設計](video-gpu-idle-release-1311-plan.md)。
 - **タスクトレイ格納時の hidden lifecycle**: `hide_to_tray()` は transport を変更しない。mounted
   context、active detached context、全 ParkedLive bundle と source-swap pending が所有する native output へ
   `SetWindowVisible(false)` を FIFO で送り、既存 `WindowHostState::Hidden` へ遷移させる。動画→音声モードと
@@ -3612,9 +3616,13 @@ viewer session の表示先は `ViewerPresentation::{MainWindow, Fullscreen, Det
 detached が有効なときは画像・動画とも `DetachedWindow` を優先し、閉じた session は
 Enter / ダブルクリック等で次に開くまで再表示しない。
 `Settings.detached_viewer_open_images_in_window` が ON のときも、動画 / 音声の新規 open は
-`DetachedWindow` を既定にする。ただしメディアは静止画 always-new のように複数 window を増やさず、
-既存の detached メディア host を再利用して source を差し替える。動画 / 音声表示中の F12 は現在のメディアだけの
-一時的な migration で、この永続既定は変更しない。
+`DetachedWindow` を既定にする。メディアは静止画 always-new のように複数 window を増やさない。
+通常用途でメイン一覧に結び付いた閉じかけでないメディア窓は、同じ一覧から次の動画・音声を開くときに
+host と配置・F11 の状態を維持し、前のメディアを退役して一覧用の通常 open を行う (§1.1407 段 1)。
+画像を開くときは従来どおり再生を続ける窓へ退避し、その後に最初に開くメディアは窓を作り直す。外部表示用途の窓、スタック展開や一覧の読み直し、
+別フォルダへの移動後に独立した context となった窓は従来の窓の作り直し経路を通る。
+独立した context からメイン一覧への host の移譲は [段 2](media-window-reuse-1407-plan.md#6-段-2-今回は入れない) の対象。
+動画 / 音声表示中の F12 は現在のメディアだけの一時的な migration で、この永続既定は変更しない。
 
 | | Fullscreen | MainWindow | DetachedWindow |
 | --- | --- | --- | --- |
@@ -3907,6 +3915,25 @@ serial 変化や巻き戻り時は baseline 更新のみで誤爆 seek を防ぐ
 正規化済み `&[f64]` を作り、`start_at` / `first_boundary_after` (`settings.rs`) は
 この正規化前提で動く。
 
+§1.1389: 次の区間の絵を出さないため、native presenter の通常のフレーム選択では
+「指定時刻以上の PTS を queue に残す」という共通の決まりを使う (K1)。CH/BM の指定時刻は
+次の区間の開始時刻 − 1 ms (`DISPLAY_LEAD_TOLERANCE_SECS`、チャプター時刻の丸めを吸収)。
+`AvClock` は既存の動画 EOS の Mutex (`video_epoch`) で EOS と表示制限時刻を管理する。境界 tick は
+`schedule_from` とその次の境界から求めた時刻を最後に一度だけ、tick 開始時の serial が現世代に
+一致する場合に更新する。停止中も着地済みなら `cur` から同じ制限時刻を求め、
+次の tick を挟まずに再開しても効くようにする (baseline 更新のみ、予約・戻り seek は無し)。
+停止中の seek override 有効時・Off/Full・データ無し・次境界無し・連続再生・音声側の境界 tick
+では無しにする。coalesce 中は効き続け、実際の seek で serial を進める際に同じ lock 内で上限を
+無しにする。選択側は `frame_selection_snapshot` で seek 中の印・serial・上限を同じ lock 内で
+写し取る。override の解除は同世代の true → false なので、音声 callback の atomic 操作は従来どおり。
+初回フレーム待ちと seek 中の強制提示、
+hidden 中の選択には適用しない。止めているフレームも decoder が先へ進んだ証拠なので、音声なし
+動画の時計補正の `decoder_ahead` 判定では従来どおり queue の残りを数える。
+境界判定の 20 ms、次の tick の予約、seek、音声は従来の処理を使う。UI が長く止まれば最後の絵を
+保持したまま音が進む。Remote headless・一覧プレビュー・非 native の egui 経路は対象外。
+区間の先頭へ戻る間は、最後の絵を保持したまま音も止まる。戻りは通常の seek と同じで、手前の
+キーフレームから戻り先までを復号して捨てるため、その間隔が長い動画ほど止まる時間が延びる。
+
 `poll_video` (`app.rs`) は 4 段階構成: Phase 0 で `ensure_fullscreen_video_marker_cache`
 (= 毎 tick の DB クエリを避ける)、Phase 1 で `iter_mut` 中に `set_loop_enabled` / `set_native_loop_mode`
 を effective + display_mode 分離で push + `active_video_indices` 収集 + `native_events` drain、
@@ -4033,6 +4060,10 @@ L の循環に A/B を決める操作を混ぜることもできない。
     1 tick で区間全体を跨いだ場合も B を跨いだので A へ戻る。
   - B より後 (利用者が B より後へ seek した) → 何もしない。EOF で A へ戻る (上の loop target)。
   - 次の repaint deadline は `playback_position_deadline(schedule_from, b, speed)`。
+  - §1.1389: 動画では B に置いた絵も区間に含める。共通の表示制限時刻は B + 1 ms とする
+    (次のコマの PTS は調べない)。`schedule_from < b` の時だけ (着地済みの停止中は `cur` を使う)、境界 tick の最後に CH/BM と同じ
+    `AvClock` の表示制限時刻を更新する。B 以降から進む場合は無し。戻り seek 待ちの有効期間、初回提示・
+    hidden の扱い、UI 停止中の割り切りも CH/BM と共通。
   - 停止中・コマ送りは `!is_playing` の baseline 更新を先に通るので、内部の `StartPlayback` を出さない。
     seek の coalesce で serial がまだ変わらない間の扱いは今の CH/BM ループと同じ (A-B のために変えない)。
 - **A だけの状態 (APending)** は再生に影響しない (今のループ設定のまま)。シークバーに A の印だけ出す。
@@ -4327,7 +4358,7 @@ clock に追従しているが (= pacing は 0)、audio は clock より数秒�
 
 `AudioOutput::drop` は (a) 要求を `close()` して source を失効させ (以後の callback は無音だけを書く)、`audio-device` スレッドへ
 `Release` を送る、(b) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、(c) pump thread を join、の 3 段で終了する。
-物理 stream は service が無音を流し切ってから破棄する (§1.1351)。UI はその待ちに関わらない。
+物理 stream は service が無音のまま 3 秒待機させ、次に使い回されなければ破棄する (§1.1408)。UI はその待ちに関わらない。
 
 (c) を **同期 join** で行うと、pump 自身が back-pressure deadlock (decoder/engine
 side の停滞で `audio_tx` を drain できず、demux も詰まる連鎖) に陥っていた場合に
@@ -4566,8 +4597,8 @@ r4 を cargo fmt した 0100f5814 は、設計担当が関連 nextest 52 件成�
 
 実装・検証の記録は [dupe 実機フィードバック](duplicate-detection-feedback-20260909.md)。`--perf-log` 有効時に、既存の zero-fill 計装へ次を追加する。再生処理・Normalize・VST・検索アルゴリズムの動作は変えない。
 
-- `audio_out.stream_open` / `stream_end`: CPAL stream 寿命ごとの `stream_id`。新しい成功 stream は新 ID。source の変更や viewer 移動は stream の作り直しと同一視しない。
-- `audio_out.bind`: `stream_id` を `viewer_context_id`、source key/epoch、window/native placement、seek serial、engine state、再生意図・速度、Normalize 初期状態/scan、VST 状態へ非 RT 側で関連付ける。`fs_idx` 単独で所有者を決めない。
+- `audio_out.stream_open` / `stream_end`: 物理の stream (共有・排他) の寿命ごとの `stream_id`。新しい stream は新 ID。§1.1408 から、1 本を続けて複数の player が使う。player ごとの event は `request_id` と、使っている `stream_id` (決まるまでは null) を出す。player の終わりは `output_source_end`、待機の終わりは `output_standby_end`。source の変更や viewer 移動は stream の作り直しと同一視しない。
+- `audio_out.bind`: `request_id` と `stream_id` を `viewer_context_id`、source key/epoch、window/native placement、seek serial、engine state、再生意図・速度、Normalize 初期状態/scan、VST 状態へ非 RT 側で関連付ける。`fs_idx` 単独で所有者を決めない。
 - `audio_out.snapshot`: 従来の processed/audio_tx に `raw_pending_secs` を追加。underrun begin/end の累積 seq と前回差分、silence 量を併記し、poll 間の複数回の不足を回数として残す。全ての区間の開始/終了時刻を完全復元するものではない。
 - callback の count/delta、expected period、latest/max interval、late count/max、buffer lock wait 最大、fill 所要最大を snapshot へ出す。最大値は集計区間の観測値で、同じ callback で同時に起きたとは限らない。`engine_state` / `seek_serial` と併読し、pause/seek/EOF を音飛びと自動判定しない。
 - `audio_out.device_error`: CPAL が通知した error の category/count/wall と stream を記録する。device/error callback の format/logger や stale/PDC 診断出力は atomic 記録と外側の集約へ分ける。
@@ -4598,7 +4629,7 @@ WDDM `GPU Process Memory` performance counter の current process dedicated/shar
 | `video_surface_swap` | `NativeRenderCore::present_with_surface_swap` | 動画解像度変更で swap chain を差し替えた直後 | `surface_width`, `surface_height`, `retired_video_surfaces_len` |
 | `native_output_drop` / `native_output_drop_join` | `NativeVideoOutput::drop` | detached join 型 shutdown が完了しているかの確認 | `join_ok` (join 後のみ), `pdh_skipped` |
 | `idxgi_trim_invoked` | D3D11VA decoder teardown | `--perf-log` 測定時だけ `IDXGIDevice3::Trim()` を呼んだ直後 | `trim_ok`, `trim_error`, `tracking_ref_released`, `estimated_pool_mib`, `pdh_skipped=true` |
-| `gpu_idle_pools_release` | タスクトレイ格納時 | `GpuVideoDevice::release_idle_pools()` で idle shared output slot / processor cache を解放した結果 | `shared_before_len`, `shared_after_len`, `shared_released_slots`, `shared_released_mib`, `processor_cache_cleared` |
+| `gpu_idle_pools_release` | 共有 GPU の利用終了から 5 分 / タスクトレイ格納時 | `GpuVideoDevice::release_unused(reason)` で未使用の面と processor cache を解放し `Flush` した結果 | `reason=idle_5min/tray`, `shared_before_len`, `shared_after_len`, `shared_released_slots`, `shared_released_mib`, `processor_cache_cleared`, `remaining_in_use` |
 
 `video.shared_output_pool_grow` / `video.shared_output_pool_evict` には
 `pool_in_use`, `pool_estimated_bytes`, `pool_estimated_mib` も載せる。これは
@@ -4664,7 +4695,7 @@ SW decode の経路はこの pool 調整の対象外。
 | kind | 発火元 | 説明 | 主な extras |
 |---|---|---|---|
 | `acquire` | FFmpeg `get_format` callback | D3D11VA hwframes context の cache hit/miss | `result=hit/miss/...`, `coded_w`, `coded_h`, `format`, `sw_format`, `initial_pool_size`, `bind_flags`, `misc_flags`, `estimated_pool_mib`, `pool_entries_before/after`, `pool_total_mib_before/after`, `cache_ref_count` |
-| `evict` | cache capacity / device drop / tray hide | LRU eviction または明示 clear | `reason=capacity/stale_ref/gpu_video_device_drop/tray_hide`, key fields, `pool_entries_before`, `pool_total_mib_before` |
+| `evict` | cache capacity / device drop / 5 分の解放 / tray hide | LRU eviction または明示 clear | `reason=capacity/stale_ref/gpu_video_device_drop/idle_5min/tray`, key fields, `pool_entries_before`, `pool_total_mib_before` |
 | `attach_fallback` | FFmpeg `get_format` callback | cache 経路で ctx を渡せず FFmpeg 自動生成へ戻した | `error` |
 | `pool_size_adjusted` | FFmpeg `get_format` callback | shared hwframes pool を `max(initial*2,32)` へ拡張 | `before`, `after` |
 
@@ -5665,6 +5696,11 @@ vendorの無い作業場所では完了時のroot wakeが描画パスへ届く�
 
 native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。
 
+
+## 表示位置・倍率・視点のリセット (§1.1391)
+
+`FsResetView` は拡大表示と 360 度表示で上バーのリセット処理を共用し、egui 描画の通常動画では画像と同じ表示リセットを使う。
+native の動画と 360 度の画面そのものは移動量を差分で加えるためドラッグ中も受け付け、リセット後は次の移動量を戻した視点から加える。egui で描く通常動画と 360 度のナビゲーターのドラッグ中には受け付けない。メニューを開いている間の扱いは各動画の既存の表示操作と同じで、専用の判定は持たない。native のキーと割り当てからのリセットでは HUD の再描画だけを要求し、カーソルの活動時刻を更新しない。
 
 ## シークストリップ・音楽の波形の表示範囲 (§1.1297)
 

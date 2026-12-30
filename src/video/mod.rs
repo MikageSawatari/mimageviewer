@@ -3538,11 +3538,14 @@ fn native_video_panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
 pub(crate) struct NativeOpenSnapshotForTest {
     pub user_rotation: crate::rotation_db::Rotation,
     pub display_mirror: bool,
+    pub initial_tile_overlay: bool,
 }
 
 #[cfg(all(test, windows))]
 pub(crate) struct VideoOpenSnapshotForTest {
     pub path: PathBuf,
+    pub resume: Option<crate::settings::VideoResumePosition>,
+    pub autoplay: bool,
     pub native_output: Option<NativeOpenSnapshotForTest>,
     /// Receiver for the output installed before open returns, including initial toasts.
     pub native_probe: Option<NativeUiProbeForTest>,
@@ -6422,14 +6425,14 @@ fn receive_native_visible_frames(
     false
 }
 
-/// Whether the decoder had already made a frame that is still in the future when the current one
-/// was selected. Call it right after `select_native_frame_candidate`: the present that follows
+/// Whether the decoder had already made a later frame when the current one was selected.
+/// Call it right after `select_native_frame_candidate`: the present that follows
 /// waits for the display, and a frame that arrives during that wait may already be late.
 #[cfg(windows)]
 fn native_decoder_is_ahead(source: &PresenterSourceState) -> bool {
-    // Selection takes every due frame, so what stays queued is in the future. Frames left in the
-    // channel by the queue cap do not count: their time is unknown, and trusting them would let
-    // the clock run away from a decoder that is behind.
+    // A queued frame may be in the future or held back by the loop picture end. In either case
+    // decoding has progressed beyond the selected frame, so the clock should keep advancing.
+    // Frames left in the channel by the queue cap do not count: their time is unknown.
     !source.queue.is_empty()
 }
 
@@ -6461,14 +6464,16 @@ fn select_native_frame_candidate(
             },
         }
     } else {
+        let snapshot = source.clock.frame_selection_snapshot();
         frame_selection::select_frame_for_present(
             &candidates,
             now,
-            source.clock.current_seek_serial(),
+            snapshot.serial,
             source.last_seen_serial,
             waiting_for_first_frame,
-            source.clock.is_seeking(),
+            snapshot.is_seeking,
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
+            snapshot.loop_picture_end,
         )
     };
     drop(candidates);
@@ -6813,6 +6818,104 @@ mod native_initial_startup_tests {
             .collect();
         let shown = late[MAX_NATIVE_SOURCE_QUEUE - 1];
         assert_eq!(silent_anchor_after_present(&late), (shown, shown));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loop_end_1389_held_due_frame_does_not_pull_silent_clock_back() {
+        let (mut source, tx, _events) = source_fixture();
+        source.clock.set_playing(true);
+        source.clock.set_paused_position(20.2);
+        source.clock.set_loop_picture_end(0, Some(19.999));
+        source.first_frame_event_last_epoch = Some(0);
+        for pts in [19.95, 19.98, 20.0] {
+            tx.send(frame(0, pts)).unwrap();
+        }
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        receive_native_visible_frames(&mut source, &mut timeline);
+        let (shown, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        let pts = shown.unwrap().pts_secs;
+        assert_eq!(pts, 19.98);
+        assert_eq!(drops, 1);
+        assert_eq!(source.queue.front().unwrap().pts_secs, 20.0);
+        let ahead = native_decoder_is_ahead(&source);
+        assert!(ahead);
+        publish_native_frame_readiness(&mut source, 0, pts, ahead, &AtomicBool::new(true));
+        assert_eq!(source.clock.anchor_pts_for_test(), 20.2);
+        let (shown, drops, _) =
+            select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert!(shown.is_none());
+        assert_eq!(drops, 0);
+        assert_eq!(source.queue.len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loop_end_1389_serial_context_and_hidden_selection() {
+        let (mut source, _tx, _events) = source_fixture();
+        let (mut other, _other_tx, _other_events) = source_fixture();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        for state in [&mut source, &mut other] {
+            state.clock.set_paused_position(21.0);
+            state.queue.push_back(frame(0, 20.0));
+        }
+        source.clock.set_loop_picture_end(0, Some(19.999));
+        let (shown, _, _) = select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert!(shown.is_none());
+        let (shown, _, _) = select_native_frame_candidate(&mut other, false, false, &mut timeline);
+        assert_eq!(shown.unwrap().pts_secs, 20.0);
+        let (shown, _, _) = select_native_frame_candidate(&mut source, true, false, &mut timeline);
+        assert_eq!(shown.unwrap().pts_secs, 20.0);
+
+        source.queue.push_back(frame(0, 20.0));
+        source.clock.request_seek(21.0);
+        sync_native_source_seek_serial(&mut source);
+        assert!(source.queue.is_empty());
+        let serial = source.clock.current_seek_serial();
+        source.clock.clear_seek_target_override(serial);
+        source.clock.set_paused_position(21.0);
+        source.queue.push_back(frame(serial, 21.0));
+        let (shown, _, _) = select_native_frame_candidate(&mut source, false, false, &mut timeline);
+        assert_eq!(shown.unwrap().pts_secs, 21.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loop_end_1389_first_seek_picture_publishes_readiness_even_past_limit() {
+        for playing in [false, true] {
+            for waiting in [false, true] {
+                let (mut source, tx, events) = source_fixture();
+                source.clock.set_playing(playing);
+                source.clock.request_seek(19.99);
+                sync_native_source_seek_serial(&mut source);
+                let serial = source.clock.current_seek_serial();
+                source.clock.set_loop_picture_end(serial, Some(19.999));
+                tx.send(frame(serial, 20.1)).unwrap();
+                tx.send(frame(serial, 20.14)).unwrap();
+                let mut timeline =
+                    native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+                receive_native_visible_frames(&mut source, &mut timeline);
+                let (shown, drops, _) =
+                    select_native_frame_candidate(&mut source, false, waiting, &mut timeline);
+                assert_eq!(shown.unwrap().pts_secs, 20.1);
+                assert_eq!(drops, 0);
+                assert_eq!(source.queue.len(), 1);
+                publish_native_frame_readiness(
+                    &mut source,
+                    serial,
+                    20.1,
+                    true,
+                    &AtomicBool::new(true),
+                );
+                assert!(
+                    matches!(events.try_recv(), Ok(EngineEvent::Decoder(engine::state::DecoderEvent::FirstFrameReady { epoch, pts })) if epoch == serial && pts == 20.1)
+                );
+                assert!(!source.clock.is_seeking());
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -12617,7 +12720,8 @@ impl VideoPlayer {
     /// How many frames of `queued` the presenter takes on this pass, and the one it shows.
     #[cfg(test)]
     pub(crate) fn select_picture_for_test(&self, queued: &[f64]) -> (usize, Option<f64>) {
-        let serial = self.current_seek_serial();
+        let snapshot = self.clock.frame_selection_snapshot();
+        let serial = snapshot.serial;
         let candidates: Vec<_> = queued
             .iter()
             .map(|pts_secs| frame_selection::FrameCandidate {
@@ -12631,8 +12735,9 @@ impl VideoPlayer {
             serial,
             serial,
             false,
-            self.clock.is_seeking(),
+            snapshot.is_seeking,
             clock::DISPLAY_LEAD_TOLERANCE_SECS,
+            snapshot.loop_picture_end,
         )
         .actions;
         let shown = actions
@@ -12831,10 +12936,13 @@ impl VideoPlayer {
                 };
                 opens.push(VideoOpenSnapshotForTest {
                     path: path.clone(),
+                    resume: resume_secs,
+                    autoplay,
                     native_output: native_output_config.as_ref().map(|config| {
                         NativeOpenSnapshotForTest {
                             user_rotation: config.user_rotation,
                             display_mirror: config.display_mirror,
+                            initial_tile_overlay: config.initial_tile_overlay,
                         }
                     }),
                     native_probe,
@@ -15468,10 +15576,13 @@ impl VideoPlayer {
         self.audio_diagnostics.load_av_drift_ms()
     }
 
-    /// Identity of the successfully started CPAL stream owned by this player. `None` keeps
-    /// video-only/headless/open-failure players out of audio correlation logs.
+    /// Identity of this player's assigned physical audio output, if one has been assigned.
     pub(crate) fn audio_stream_id(&self) -> Option<u64> {
         self.audio.as_ref().and_then(audio::AudioOutput::stream_id)
+    }
+
+    pub(crate) fn audio_request_id(&self) -> Option<u64> {
+        self.audio.as_ref().and_then(audio::AudioOutput::request_id)
     }
 
     fn frame_step_base(&self) -> Option<f64> {
@@ -17025,7 +17136,7 @@ impl VideoPlayer {
             next_due = Some(std::time::Duration::from_secs_f64(until));
             break;
         }
-        // Same rule as `native_decoder_is_ahead`: what the selection above left is in the future.
+        // The remaining frame is evidence that decoding progressed beyond the selected frame.
         let decoder_ahead = !self.future_frames.is_empty();
 
         // Only the presentation fallback consumes this receiver here. RemoteHeadless
@@ -17396,6 +17507,10 @@ impl VideoPlayer {
         self.clock.current_seek_serial()
     }
 
+    pub(crate) fn set_loop_picture_end(&self, serial: u64, end: Option<f64>) {
+        self.clock.set_loop_picture_end(serial, end);
+    }
+
     pub fn video_rx_len(&self) -> usize {
         self.decode.video_rx.len()
     }
@@ -17475,7 +17590,7 @@ impl VideoPlayer {
     }
 
     /// Drop 前に明示的に呼ぶと、音声の要求を先に失効させて pump を終了できる。
-    /// 物理ストリームは audio-device スレッドが必要な無音を流してから解放する。
+    /// 物理ストリームは audio-device スレッドが無音で待機させる。
     /// UI はその完了を待たず、次の動画の準備を進める。
     pub fn shutdown(&mut self) {
         self.engine.lock().unwrap().discard_playback_start();
@@ -19447,7 +19562,8 @@ mod tests {
                 // Substitute only the display/device side of native presentation. Real decoded
                 // frames retain their serial, pacing and FirstFrameReady engine event, without
                 // creating an HWND, D3D device, CPAL device, or interacting with the desktop.
-                let clock_serial = player.current_seek_serial();
+                let snapshot = player.clock.frame_selection_snapshot();
+                let clock_serial = snapshot.serial;
                 if clock_serial != presenter_last_seen_serial {
                     super::native_drain_unpresented_queue(&mut presenter_frames);
                     presenter_last_seen_serial = clock_serial;
@@ -19476,8 +19592,9 @@ mod tests {
                     clock_serial,
                     presenter_last_seen_serial,
                     presenter_waiting_for_first,
-                    player.clock.is_seeking(),
+                    snapshot.is_seeking,
                     super::clock::DISPLAY_LEAD_TOLERANCE_SECS,
+                    snapshot.loop_picture_end,
                 );
                 for action in selection.actions {
                     let frame = presenter_frames.pop_front().unwrap();
@@ -23630,7 +23747,6 @@ mod tests {
                     super::audio_device::OpenedFormat::shared(44_100, "fake".into(), "fake".into());
                 format.backend = super::audio_device::BackendKind::WasapiExclusive;
                 format.device_buffer_duration = std::time::Duration::from_millis(40);
-                request.set_ready_format_for_test(format);
                 assert!(
                     player
                         .clock
@@ -23645,11 +23761,14 @@ mod tests {
                 let checked_48ms = Cell::new(false);
                 let pcm_frames_written = Cell::new(0);
                 let elapsed = Cell::new(0u64);
+                let startup_elapsed = Cell::new(0u64);
+                let ready = Cell::new(false);
                 let consumed = Cell::new(0u64);
                 let start = std::time::Instant::now();
                 render_loop(
                     1764,
                     std::time::Duration::from_millis(220),
+                    crate::video::audio_device::exclusive::startup_deadline(std::time::Duration::from_millis(220), std::time::Duration::from_millis(40)),
                     || Ok::<_, &str>(queue.borrow().len() as u32),
                     |frames| {
                         let player = player.borrow();
@@ -23662,6 +23781,13 @@ mod tests {
                         Ok(())
                     },
                     || {
+                        assert_eq!(queue.borrow().len(), 1764);
+                        assert!(queue.borrow().iter().all(|sample| *sample == 0.0));
+                        Ok(start)
+                    },
+                    |_| {
+                        request.set_ready_format_for_test(format);
+                        ready.set(true);
                         // Start with 40ms already in the device, THEN leave 800 PCM frames
                         // (18.14ms, below the 20ms quiet threshold) in the player's queue.
                         assert_eq!(queue.borrow().len(), 1764);
@@ -23675,10 +23801,15 @@ mod tests {
                         player.notify_demux_exhausted_for_test();
                         player.tick(&egui::Context::default());
                         assert!(player.eof_loop_quiet_since.is_some());
-                        Ok(())
                     },
                     || Ok(()),
                     || {
+                        if !ready.get() {
+                            startup_elapsed.set(startup_elapsed.get() + 40);
+                            // Consume full startup buffers until Ready, then start the EOF scenario.
+                            queue.borrow_mut().clear();
+                            return Ok(Wake::Audio);
+                        }
                         // Sample the old deadline exactly, in addition to 5ms timer wakes.
                         let ms = match elapsed.get() {
                             45 => 48,
@@ -23724,7 +23855,8 @@ mod tests {
                         assert!(ms < 100, "EOF did not complete");
                         Ok(Wake::Audio)
                     },
-                    || start + std::time::Duration::from_millis(elapsed.get()),
+                    || start + std::time::Duration::from_millis(startup_elapsed.get() + elapsed.get()),
+                    |_| "startup timeout",
                     || "full timeout",
                 )
                 .unwrap();

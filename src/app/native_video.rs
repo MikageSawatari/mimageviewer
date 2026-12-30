@@ -1602,6 +1602,7 @@ pub(super) fn apply_normalize_gain_with_perf(
                         .audio_stream_id()
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
+                ("request_id", player.audio_request_id().into()),
                 (
                     "source_epoch",
                     player
@@ -1637,6 +1638,7 @@ pub(super) fn apply_normalize_gain_with_perf(
                         .audio_stream_id()
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
+                ("request_id", player.audio_request_id().into()),
                 (
                     "source_epoch",
                     player
@@ -2021,7 +2023,7 @@ impl App {
         let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
             return;
         };
-        let Some(stream_id) = player.audio_stream_id() else {
+        let Some(request_id) = player.audio_request_id() else {
             return;
         };
         let source_key = crate::path_key::normalize_keep_drive(player.path());
@@ -2053,7 +2055,8 @@ impl App {
             Some(&source_key),
             self.input_seq,
             &[
-                ("stream_id", serde_json::Value::from(stream_id)),
+                ("stream_id", player.audio_stream_id().into()),
+                ("request_id", request_id.into()),
                 (
                     "viewer_context_id",
                     serde_json::Value::from(self.projected_viewer_context_id().serial()),
@@ -2176,6 +2179,12 @@ impl App {
                     current_player
                         .and_then(crate::video::VideoPlayer::audio_stream_id)
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
+                ),
+                (
+                    "request_id",
+                    current_player
+                        .and_then(crate::video::VideoPlayer::audio_request_id)
+                        .into(),
                 ),
                 (
                     "source_epoch",
@@ -8151,18 +8160,35 @@ impl App {
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
-        if self.video_continuous_mode.is_enabled() {
-            return None;
+        let serial = self.fs_video_player(fs_idx)?.current_seek_serial();
+        let (deadline, picture_end) = self.native_video_loop_boundary(fs_idx, serial);
+        // Publish once, even on early returns. Clearing before computing the new limit
+        // would let the presenter select a frame from the next section in between.
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.set_loop_picture_end(serial, picture_end);
         }
-        // Phase 1: player + cache から必要データを snapshot。再生中でなければ何もしない。
-        // 一時停止 / scrub 中は baseline だけ最新位置に更新 (Codex P2 第7ラウンド —
+        deadline
+    }
+
+    fn native_video_loop_boundary(
+        &mut self,
+        fs_idx: usize,
+        serial: u64,
+    ) -> (Option<std::time::Duration>, Option<f64>) {
+        use crate::video::clock::DISPLAY_LEAD_TOLERANCE_SECS;
+
+        if self.video_continuous_mode.is_enabled() {
+            return (None, None);
+        }
+        // Phase 1: player + cache から必要データを snapshot。
+        // 一時停止 / scrub 中は baseline と表示制限を更新 (Codex P2 第7ラウンド —
         // 一時停止中に境界手前へ scrub すると即ループ開始点へ戻されるのを防ぐ)。
         // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
         let ab = self.player_ab_repeat(fs_idx);
         let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
-        let (cur, serial, is_playing, speed) = {
+        let (cur, is_playing, is_seeking, speed) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
-                return None;
+                return (None, None);
             };
             (
                 if ab_active {
@@ -8170,18 +8196,30 @@ impl App {
                 } else {
                     player.loop_position_secs()
                 },
-                player.current_seek_serial(),
                 player.is_playing(),
+                player.is_seeking(),
                 player.playback_speed(),
             )
         };
         if !is_playing {
             self.last_loop_pos.insert(fs_idx, (cur, serial));
-            return None;
+            // A settled pause already knows its interval. Keep its limit ready for
+            // playback to resume between ticks; an in-flight seek has no settled interval.
+            if is_seeking {
+                return (None, None);
+            }
         }
 
         if let crate::video::AbRepeatState::Active { a, b } = ab {
-            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+            let (deadline, schedule_from) = if is_playing {
+                self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b)
+            } else {
+                (None, cur)
+            };
+            return (
+                deadline,
+                (schedule_from < b).then_some(b + DISPLAY_LEAD_TOLERANCE_SECS),
+            );
         }
         let display_mode = self.settings.video_loop_mode;
         // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
@@ -8190,7 +8228,7 @@ impl App {
             display_mode,
             crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
         ) {
-            return None;
+            return (None, None);
         }
         // bookmarks は cache 直読み (DB fallback しない)
         let bookmarks = match self
@@ -8199,7 +8237,7 @@ impl App {
             .filter(|c| c.fs_idx == fs_idx)
         {
             Some(c) => c.bookmarks.clone(),
-            None => return None,
+            None => return (None, None),
         };
 
         let chapters_owned = match self.fs_cache.get(&fs_idx) {
@@ -8207,7 +8245,7 @@ impl App {
                 .info()
                 .map(|i| i.chapters.clone())
                 .unwrap_or_default(),
-            _ => return None,
+            _ => return (None, None),
         };
         let chapter_starts = crate::video::decoder::boundary_starts_from_chapters(&chapters_owned);
         let bookmark_starts = crate::video_bookmarks::boundary_starts_from_bookmarks(&bookmarks);
@@ -8218,7 +8256,7 @@ impl App {
             eff,
             crate::settings::VideoLoopMode::Chapter | crate::settings::VideoLoopMode::Bookmark
         ) {
-            return None;
+            return (None, None);
         }
         let starts = match eff {
             crate::settings::VideoLoopMode::Chapter => chapter_starts,
@@ -8226,7 +8264,16 @@ impl App {
             _ => unreachable!(),
         };
         if starts.is_empty() {
-            return None;
+            return (None, None);
+        }
+
+        let next_boundary_from = |from: f64| {
+            let start = crate::settings::start_at(&starts, from).unwrap_or(0.0);
+            crate::settings::first_boundary_after(&starts, start)
+        };
+        let picture_end = |end: f64| end - DISPLAY_LEAD_TOLERANCE_SECS;
+        if !is_playing {
+            return (None, next_boundary_from(cur).map(picture_end));
         }
 
         let (prev_pos, prev_serial) = self
@@ -8286,9 +8333,11 @@ impl App {
                 cur
             }
         };
-        let schedule_start = crate::settings::start_at(&starts, schedule_from).unwrap_or(0.0);
-        crate::settings::first_boundary_after(&starts, schedule_start)
-            .and_then(|boundary| playback_position_deadline(schedule_from, boundary, speed))
+        let boundary = next_boundary_from(schedule_from);
+        (
+            boundary.and_then(|end| playback_position_deadline(schedule_from, end, speed)),
+            boundary.map(picture_end),
+        )
     }
 
     /// 音量ノーマライズ ボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
@@ -9720,6 +9769,7 @@ impl App {
             | KeyAction::FsListOrderNext
             | KeyAction::FsSiblingPrev
             | KeyAction::FsSiblingNext => true,
+            KeyAction::FsResetView => !row.shortcut_labels.is_empty(),
             action if action.is_location_navigation_action() => !row.shortcut_labels.is_empty(),
             KeyAction::VideoCompareToggle
             | KeyAction::VideoCompareCycle
@@ -10104,7 +10154,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_panorama_input_active(fs_idx) {
             return;
         }
@@ -10180,7 +10230,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_zoom_input_active(fs_idx) {
             return;
         }
@@ -14210,6 +14260,9 @@ impl App {
                 }
             }
         }
+        if !key.repeat && matches(KeyAction::FsResetView) {
+            return Some(KeyAction::FsResetView);
+        }
         None
     }
 
@@ -15407,6 +15460,16 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoTimelineRangeWider,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat && resolved_action == Some(KeyAction::FsResetView) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsResetView,
                     close_owner,
                     &mut hud_activity,
                 )
@@ -20309,6 +20372,31 @@ mod configurable_video_seek_dispatch_tests {
             assert!(App::native_video_help_includes_row(
                 rows.iter().find(|row| row.spec.action == action).unwrap()
             ));
+        }
+    }
+
+    #[test]
+    fn reset_view_1391_native_help_includes_only_bound_reset() {
+        let (mut app, _) = setup_seek_app();
+        for binding in [false, true] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(if binding {
+                "[FsCommon]\nFsResetView = F16\n"
+            } else {
+                "[FsCommon]\n"
+            });
+            let help = app.build_native_overlay_shortcut_help();
+            let rows: Vec<_> = help
+                .sections
+                .iter()
+                .flat_map(|section| &section.rows)
+                .filter(|row| row.description == KeyAction::FsResetView.description())
+                .collect();
+            if binding {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].keys, "F16");
+            } else {
+                assert!(rows.is_empty());
+            }
         }
     }
 

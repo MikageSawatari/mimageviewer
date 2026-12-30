@@ -1,5 +1,6 @@
 //! A4 resolved egui owner delivery, independent of the release/candidate gate.
 use super::*;
+mod reset_view_1391_tests;
 use crate::app::assigned_action::{
     AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
 };
@@ -1256,7 +1257,7 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         .map(|key| key.ini_name())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 93);
+    assert_eq!(actual.len(), 94);
 }
 
 crate::test_parts::in_parts!(frame_jump_1354_egui_all_inputs_and_music_rejection => frame_jump_egui_part [p0 p1 p2 p3 p4 p5]);
@@ -1651,7 +1652,8 @@ fn timeline_range_peer_surface(surface: usize, _: usize) {
     ];
     let accepted = assigned_image_action_tests::assert_peers_keep_shared_press(
         FS_VIDEO_ACTIVE_SCOPES,
-        &ranges,
+        // The view reset was added later, so it yields to these keys instead.
+        &[ranges[0], ranges[1], KeyAction::FsResetView],
         &ranges,
         |ctx, old| {
             let mut app = public_fixture(ctx, old, surface);

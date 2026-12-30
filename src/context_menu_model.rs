@@ -761,7 +761,7 @@ impl ContextMenuPreviewScenario {
                 },
             }),
             view: ContextMenuViewFlags {
-                in_search,
+                mixed_folder_listing: in_search || reading_history,
                 search: in_search,
                 reading_history,
                 ..ContextMenuViewFlags::default()
@@ -1167,7 +1167,7 @@ impl ContextMenuItemKind {
 pub struct ContextMenuViewFlags {
     /// A directly opened compiled book, never an extracted search surface.
     pub compiled_book: bool,
-    pub in_search: bool,
+    pub mixed_folder_listing: bool,
     pub search: bool,
     pub tag: bool,
     pub rating: bool,
@@ -1856,35 +1856,13 @@ fn combine_reopen_node(input: &ContextMenuInput) -> MenuNode {
 pub(crate) fn context_folder_jump_commands(
     kind: ContextMenuItemKind,
     surface: ContextMenuSurface,
-    in_search: bool,
+    mixed_folder_listing: bool,
     reading_history: bool,
     is_folder_context: bool,
     collection_root_grid: bool,
     compiled_book: bool,
 ) -> (bool, bool) {
-    let can_jump_to_folder = (compiled_book
-        && surface == ContextMenuSurface::Grid
-        && !is_folder_context
-        && matches!(
-            kind,
-            ContextMenuItemKind::Image | ContextMenuItemKind::Video
-        ))
-        || (in_search || collection_root_grid)
-            && !is_folder_context
-            && (matches!(
-                kind,
-                ContextMenuItemKind::Folder
-                    | ContextMenuItemKind::Image
-                    | ContextMenuItemKind::Video
-                    | ContextMenuItemKind::Audio
-                    | ContextMenuItemKind::ZipFile
-                    | ContextMenuItemKind::PdfFile
-                    | ContextMenuItemKind::ConvertibleArchive
-                    | ContextMenuItemKind::SearchContainer
-            ) || collection_root_grid && kind == ContextMenuItemKind::CollectionPlaceholder);
-    let can_jump_to_book = surface == ContextMenuSurface::Grid
-        && reading_history
-        && !is_folder_context
+    let history_book = reading_history
         && matches!(
             kind,
             ContextMenuItemKind::Folder
@@ -1892,6 +1870,30 @@ pub(crate) fn context_folder_jump_commands(
                 | ContextMenuItemKind::PdfFile
                 | ContextMenuItemKind::ConvertibleArchive
         );
+    let can_jump_to_folder = !history_book
+        && ((compiled_book
+            && surface == ContextMenuSurface::Grid
+            && !is_folder_context
+            && matches!(
+                kind,
+                ContextMenuItemKind::Image | ContextMenuItemKind::Video
+            ))
+            || (mixed_folder_listing || collection_root_grid)
+                && !is_folder_context
+                && (matches!(
+                    kind,
+                    ContextMenuItemKind::Folder
+                        | ContextMenuItemKind::Image
+                        | ContextMenuItemKind::Video
+                        | ContextMenuItemKind::Audio
+                        | ContextMenuItemKind::ZipFile
+                        | ContextMenuItemKind::PdfFile
+                        | ContextMenuItemKind::ConvertibleArchive
+                        | ContextMenuItemKind::SearchContainer
+                ) || collection_root_grid
+                    && kind == ContextMenuItemKind::CollectionPlaceholder));
+    let can_jump_to_book =
+        surface == ContextMenuSurface::Grid && history_book && !is_folder_context;
     (can_jump_to_folder, can_jump_to_book)
 }
 pub(crate) const EDIT_BUNDLE_CLIPBOARD_EMPTY_MESSAGE: &str = "コピーされた編集内容がありません";
@@ -2245,7 +2247,7 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     let (can_jump_to_folder, can_jump_to_book) = context_folder_jump_commands(
         input.kind,
         input.surface,
-        input.view.in_search,
+        input.view.mixed_folder_listing,
         input.view.reading_history,
         input.is_folder_context,
         collection_root_grid,
@@ -2253,7 +2255,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     );
     let mut navigation_group = Vec::new();
     if can_jump_to_folder {
-        let label = if collection_root_grid || input.view.compiled_book && !input.view.in_search {
+        let label = if collection_root_grid
+            || input.view.compiled_book && !input.view.mixed_folder_listing
+        {
             "元の場所へ移動"
         } else {
             "フォルダに移動"
@@ -5073,7 +5077,7 @@ mod tests {
             ContextMenuItemKind::SearchContainer,
             ContextMenuSurface::Grid,
         );
-        search.view.in_search = true;
+        search.view.mixed_folder_listing = true;
         assert!(labels(&build_context_menu(&search)).contains(&"フォルダに移動".to_string()));
 
         let mut history = input(ContextMenuItemKind::ZipFile, ContextMenuSurface::Grid);
@@ -5103,6 +5107,91 @@ mod tests {
                     .contains(&"📌 代表サムネに固定".to_string()),
                 "pin must be hidden in {excluded} view"
             );
+        }
+    }
+
+    #[test]
+    fn section1415_folder_jump_labels_by_listing_kind_and_surface() {
+        use ContextMenuItemKind::*;
+        use ContextMenuSurface::*;
+        for listing in [
+            "ordinary",
+            "search",
+            "rating",
+            "history",
+            "smart",
+            "expansion",
+            "collection",
+            "compiled",
+        ] {
+            for kind in [
+                Folder,
+                Image,
+                Video,
+                Audio,
+                ZipFile,
+                PdfFile,
+                ConvertibleArchive,
+                SearchContainer,
+                ZipImage,
+                PdfPage,
+                ZipDir,
+                Stack,
+                CollectionPlaceholder,
+            ] {
+                for surface in [Grid, Fullscreen] {
+                    let mut snapshot = input(kind, surface);
+                    snapshot.view.mixed_folder_listing = matches!(
+                        listing,
+                        "search" | "rating" | "history" | "smart" | "expansion"
+                    );
+                    snapshot.view.reading_history = listing == "history";
+                    snapshot.view.rating = listing == "rating";
+                    snapshot.view.search = listing == "search";
+                    snapshot.view.compiled_book = listing == "compiled";
+                    if listing == "collection" {
+                        snapshot.collection_reference = CollectionReferenceAvailability::Ready;
+                    }
+                    let real = matches!(
+                        kind,
+                        Folder
+                            | Image
+                            | Video
+                            | Audio
+                            | ZipFile
+                            | PdfFile
+                            | ConvertibleArchive
+                            | SearchContainer
+                    );
+                    let history_book = listing == "history"
+                        && matches!(kind, Folder | ZipFile | PdfFile | ConvertibleArchive);
+                    let expected = if history_book {
+                        (surface == Grid).then_some("この本のフォルダに移動")
+                    } else if listing == "collection"
+                        && surface == Grid
+                        && (real || kind == CollectionPlaceholder)
+                        || listing == "compiled" && surface == Grid && matches!(kind, Image | Video)
+                    {
+                        Some("元の場所へ移動")
+                    } else if snapshot.view.mixed_folder_listing && real {
+                        Some("フォルダに移動")
+                    } else {
+                        None
+                    };
+                    let nodes = build_context_menu(&snapshot);
+                    let actual: Vec<_> = [MenuCommand::JumpToFolder, MenuCommand::JumpToBookFolder]
+                        .into_iter()
+                        .filter_map(|command| {
+                            command_state(&nodes, command).map(|(label, _, _)| label)
+                        })
+                        .collect();
+                    assert_eq!(
+                        actual,
+                        expected.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                        "{listing}/{kind:?}/{surface:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -5528,7 +5617,7 @@ mod tests {
     fn origin1345_search_and_ordinary_folder_keep_existing_menu() {
         let mut ordinary = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
         assert!(command_state(&build_context_menu(&ordinary), MenuCommand::JumpToFolder).is_none());
-        ordinary.view.in_search = true;
+        ordinary.view.mixed_folder_listing = true;
         let nodes = build_context_menu(&ordinary);
         let (label, enabled, _) = command_state(&nodes, MenuCommand::JumpToFolder).unwrap();
         assert_eq!(label, "フォルダに移動");
@@ -6397,15 +6486,21 @@ mod tests {
                                     let mut snapshot = input(kind, surface);
                                     snapshot.has_checked = checked;
                                     snapshot.checked_count = usize::from(checked);
-                                    snapshot.view.in_search = search;
+                                    snapshot.view.mixed_folder_listing = search;
                                     snapshot.view.reading_history = history;
                                     snapshot.has_explorer_folder = explorer;
                                     snapshot.can_paste_edit_bundle = clipboard;
                                     let nodes = build_context_menu(&snapshot);
-                                    // Frozen pre-extraction menu conditions, independent of the shared predicates.
+                                    // Expected menu admission, independent of the shared predicates.
                                     let edits =
                                         !checked && matches!(kind, Image | ZipImage | PdfPage);
+                                    let history_book = history
+                                        && matches!(
+                                            kind,
+                                            Folder | ZipFile | PdfFile | ConvertibleArchive
+                                        );
                                     let jump = search
+                                        && !history_book
                                         && matches!(
                                             kind,
                                             Folder

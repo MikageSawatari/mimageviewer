@@ -95,6 +95,80 @@ fn assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entrie
     }
 }
 
+crate::test_parts::in_parts!(reset_view_1391_real_image_and_panorama_entries_reset_on_release => reset_view_real_entries_part [p0 p1 p2 p3]);
+fn reset_view_real_entries_part(part: usize, parts: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for (linked, panorama) in crate::test_parts::rows_of(
+        vec![(false, false), (true, false), (false, true), (true, true)],
+        part,
+        parts,
+    ) {
+        for entry in 0..9 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, KeyAction::FsResetView);
+            if linked {
+                app.toggle_detached_viewer_mode();
+                app.mark_active_detached_viewport_rendered(&ctx);
+            }
+            let action = RingActionId::Key(KeyAction::FsResetView);
+            app.settings.ring_shortcuts.mouse_buttons_image.back = action.clone();
+            app.settings.ring_shortcuts.mouse_buttons_image.forward = action.clone();
+            app.settings.ring_shortcuts.mouse_buttons_image.middle = action.clone();
+            for direction in [RingDirection::Right, RingDirection::Up] {
+                app.settings.ring_shortcuts.image.slots[direction.slot_index()] = action.clone();
+            }
+            app.settings.ring_shortcuts.mouse_gestures_image.bindings =
+                vec![MouseGestureBinding::new(
+                    vec![MouseGestureDirection::Right],
+                    action,
+                )];
+            render(&mut app, &ctx, vec![]);
+            let idx = app.fullscreen_idx.unwrap();
+            let case = format!("linked={linked} panorama={panorama} entry={entry}");
+            let pose = |app: &App| {
+                let pano = app.panorama_state().unwrap();
+                (pano.yaw, pano.pitch, pano.fov_y)
+            };
+            let mut reset_pose = None;
+            if panorama {
+                let Some(FsCacheEntry::Static { source_dims, .. }) = app.fs_cache.get_mut(&idx)
+                else {
+                    panic!("missing image fixture");
+                };
+                *source_dims = Some([2000, 1000]);
+                let mut pano = crate::panorama::PanoramaState::new(
+                    0.2,
+                    0.1,
+                    crate::panorama::PanoProjection::Perspective,
+                );
+                (pano.yaw, pano.pitch, pano.fov_y) = (0.8, -0.4, 0.6);
+                app.set_fs_exclusive_view(
+                    crate::fs_exclusive_view::FsExclusiveView::Panorama(pano.clone()),
+                    "reset_view_1391_test",
+                );
+                assert!(app.is_panorama_mode_active(idx), "{case}");
+                assert!(app.reset_fs_view_for_input(&ctx, idx, false), "{case}");
+                reset_pose = Some(pose(&app));
+                *app.panorama_state_mut().unwrap() = pano;
+                assert_ne!(Some(pose(&app)), reset_pose, "{case}");
+            } else {
+                app.fs_zoom = 2.;
+                app.fs_pan = egui::vec2(30., 20.);
+            }
+            dispatch_d2_image_entry(&mut app, &ctx, entry, egui::pos2(300., 200.));
+            if panorama {
+                assert!(app.is_panorama_mode_active(idx), "{case}");
+                assert_eq!(Some(pose(&app)), reset_pose, "{case}");
+            } else {
+                assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO), "{case}");
+            }
+            crate::key_input::clear_test_frame();
+            crate::take_pending_mouse_nav();
+        }
+    }
+}
+
 fn dispatch_d2_image_entry(app: &mut App, ctx: &egui::Context, entry: usize, pos: egui::Pos2) {
     match entry {
         0 => render(

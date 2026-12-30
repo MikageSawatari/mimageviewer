@@ -1961,6 +1961,7 @@ pub enum KeyAction {
     FsScrubZoomHold,
     FsPanorama,
     FsPanoramaProjection,
+    FsResetView,
     FsDepthParallax,
     FsFisheyeIn,
     FsFisheyeOut,
@@ -2736,6 +2737,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsScrubZoomHold,
     KeyAction::FsPanorama,
     KeyAction::FsPanoramaProjection,
+    KeyAction::FsResetView,
     KeyAction::FsDepthParallax,
     KeyAction::FsFisheyeIn,
     KeyAction::FsFisheyeOut,
@@ -4709,6 +4711,7 @@ impl KeyAction {
             | FsScrubZoomHold
             | FsPanorama
             | FsPanoramaProjection
+            | FsResetView
             | FsDepthParallax
             | FsFisheyeIn
             | FsFisheyeOut
@@ -5308,6 +5311,7 @@ impl KeyAction {
 
     pub(crate) fn menu_search_alias(self) -> &'static str {
         match self {
+            Self::FsResetView => "表示 位置 拡大 縮小 回転 視点 リセット 中央 ダブルクリック 360",
             Self::FsPageJumpBackSmall
             | Self::FsPageJumpForwardSmall
             | Self::FsPageJumpBackMedium
@@ -5981,6 +5985,7 @@ impl KeyAction {
             FsScrubZoomHold => "FsScrubZoomHold",
             FsPanorama => "FsPanorama",
             FsPanoramaProjection => "FsPanoramaProjection",
+            FsResetView => "FsResetView",
             FsDepthParallax => "FsDepthParallax",
             FsFisheyeIn => "FsFisheyeIn",
             FsFisheyeOut => "FsFisheyeOut",
@@ -6919,6 +6924,7 @@ impl KeyAction {
             FsZoomMode => "全画面ズームモード (押している間ズーム範囲を指定)",
             FsPanorama => "360度表示または通常動画の拡大表示を切り替える",
             FsPanoramaProjection => "360度パノラマの投影方式を切り替える",
+            FsResetView => "移動・ズーム・自由回転を元に戻す",
             FsDepthParallax => "3D 写真の表示を切り替える",
             FsFisheyeIn => "魚眼で寄る",
             FsFisheyeOut => "魚眼で離れる",
@@ -7561,6 +7567,7 @@ impl KeyAction {
             | FsSiblingNext
             | FsPanorama
             | FsPanoramaProjection
+            | FsResetView
             | FsPageOverviewToggle => KeyContext::FsCommon,
             FsPageOverviewConfirm
             | FsPageOverviewPagePrev
@@ -8369,6 +8376,7 @@ impl KeyAction {
             | FsImageAnalysis
             | FsPanorama
             | FsPanoramaProjection
+            | FsResetView
             | FsDepthParallax
             | FsFisheyeIn
             | FsFisheyeOut
@@ -9107,6 +9115,7 @@ impl KeyAction {
             FsZoomMode => ChordList::one(Chord::key(Z)),
             FsPanorama => ChordList::one(Chord::key(V)),
             FsPanoramaProjection => ChordList::one(Chord::shift(V)),
+            FsResetView => ChordList::EMPTY,
             FsDepthParallax => ChordList::one(Chord::key(D)),
             FsFisheyeIn | FsFisheyeOut | FsPlaneTiltReset => ChordList::EMPTY,
             FsNavigatorToggle => ChordList::one(Chord::alt(N)),
@@ -15795,6 +15804,56 @@ mod tests {
         let reference = include_str!("../docs/keymap.ini.default");
         assert!(reference.contains("# FsFisheyeIn = none"));
         assert!(reference.contains("# FsFisheyeOut = none"));
+    }
+
+    #[test]
+    fn reset_view_1391_is_an_unassigned_image_and_video_press() {
+        use crate::keymap::OperationScreenId as Screen;
+        let action = KeyAction::FsResetView;
+        assert!(ALL_ACTIONS.contains(&action));
+        assert!(action.is_user_facing());
+        assert_eq!(action.context(), KeyContext::FsCommon);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(action.binding_policy(), BindingPolicy::FullChord);
+        assert_eq!(action.ini_name(), "FsResetView");
+        assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+        assert!(action.default_chords().iter().next().is_none());
+        assert!(command_catalog().any(|spec| spec.action == action));
+        assert_eq!(
+            crate::assigned_route::action_screens(action),
+            &[Screen::Image, Screen::Video]
+        );
+        assert_eq!(
+            action.menu_search_alias(),
+            "表示 位置 拡大 縮小 回転 視点 リセット 中央 ダブルクリック 360"
+        );
+        assert_ne!(
+            action.menu_search_alias(),
+            KeyAction::UndoLastAction.menu_search_alias()
+        );
+        let bound = Keymap::from_ini_str("[FsCommon]\nFsResetView = F13\n");
+        assert!(bound.warnings().is_empty());
+        let chord = Chord::key(KeyName::F13);
+        for scopes in [FS_IMAGE_ACTIVE_SCOPES, FS_VIDEO_ACTIVE_SCOPES] {
+            assert_eq!(
+                bound.resolve_first_action_for_chord(chord, scopes, &[action]),
+                Some(action)
+            );
+        }
+        let wire = serde_json::to_string(&KeymapSettings::from_keymap(&bound)).unwrap();
+        let restored = Keymap::from_settings(&serde_json::from_str(&wire).unwrap());
+        assert_eq!(restored.effective_chords(action), vec![chord]);
+        let reference = "# FsResetView = none ; 移動・ズーム・自由回転を元に戻す";
+        assert!(
+            Keymap::default_reference_ini()
+                .lines()
+                .any(|line| line == reference)
+        );
+        assert!(
+            include_str!("../docs/keymap.ini.default")
+                .lines()
+                .any(|line| line == reference)
+        );
     }
 
     #[test]

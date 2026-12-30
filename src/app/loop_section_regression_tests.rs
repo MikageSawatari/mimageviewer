@@ -242,24 +242,28 @@ fn loop_section_1290_actual_eof_then_apply_and_tick_keep_final_interval_twice() 
     }
 }
 
-/// Plays from 19.5 to the end of a section at 20.0 and returns every picture shown before the
-/// return to the section start is requested. The presenter looks at its queue every millisecond;
-/// the UI runs only when the boundary check asked for it, as in undisturbed native playback.
+/// Plays from 19.5 until the scheduled boundary tick requests a return. The presenter selects
+/// every millisecond, even while the UI is late. The initial tick publishes the current interval.
 fn pictures_shown_before_loop_return(
+    app: &mut App,
+    idx: usize,
     route: Route,
-    ab: crate::video::AbRepeatState,
-    end: f64,
-    fps: f64,
+    mut queued: Vec<f64>,
+    ui_delay_ms: u32,
 ) -> Vec<f64> {
-    let (mut app, idx) = fixture(route, 15.0);
     let player = app.fs_video_player(idx).unwrap();
-    player.set_ab_repeat(ab);
     let serial = player.current_seek_serial();
-    let first = ((19.5 - end) * fps).ceil() as i32;
-    let mut queued: Vec<f64> = (first..=6).map(|n| end + f64::from(n) / fps).collect();
+    player.set_frozen_position_for_test(19.5);
+    let deadline = app
+        .tick_native_video_loop_boundary(idx)
+        .expect("next boundary");
+    assert_eq!(
+        app.fs_video_player(idx).unwrap().current_seek_serial(),
+        serial
+    );
     let mut shown = Vec::new();
-    let mut next_ui = 19.5;
-    for millis in 0..=600 {
+    let next_ui = 19.5 + deadline.as_secs_f64() + f64::from(ui_delay_ms) / 1000.0;
+    for millis in 0..=1000 {
         let now = 19.5 + f64::from(millis) / 1000.0;
         let player = app.fs_video_player(idx).unwrap();
         player.set_frozen_position_for_test(now);
@@ -267,51 +271,382 @@ fn pictures_shown_before_loop_return(
         shown.extend(picture);
         queued.drain(..taken);
         if now + 1.0e-9 >= next_ui {
-            let wait = match route {
-                Route::VideoBookmark | Route::VideoChapter => {
-                    app.tick_native_video_loop_boundary(idx)
-                }
-                Route::VideoAudio | Route::Music => unreachable!("no picture"),
-            };
-            if app.fs_video_player(idx).unwrap().current_seek_serial() != serial {
-                return shown;
-            }
-            next_ui = now + wait.expect("the end of the section is ahead").as_secs_f64();
+            app.tick_native_video_loop_boundary(idx);
+            assert_ne!(
+                app.fs_video_player(idx).unwrap().current_seek_serial(),
+                serial,
+                "{route:?}: boundary tick must issue a loop seek"
+            );
+            return shown;
         }
     }
-    panic!("{route:?} {ab:?}: never returned to the section start");
+    panic!("{route:?}: never returned to the section start");
 }
 
-/// §1.1389 probe: what the released code shows at the end of a section, by the way it is set.
+/// §1.1389: a marker starts the next section; B includes the selected picture.
 #[test]
-fn loop_end_1389_probe_same_end_shows_the_same_pictures_for_bookmark_chapter_and_ab() {
+fn loop_end_1389_marker_and_ab_end_pictures_even_with_late_ui_for_two_cycles() {
     use crate::video::AbRepeatState::{Active, Off};
     for fps in [24.0, 30.0, 60.0] {
-        let ab = Active { a: 10.0, b: 20.0 };
-        for (name, route, ab) in [
-            ("bookmark", Route::VideoBookmark, Off),
-            ("chapter", Route::VideoChapter, Off),
-            ("ab", Route::VideoBookmark, ab),
-        ] {
-            let shown = pictures_shown_before_loop_return(route, ab, 20.0, fps);
-            println!("1389 {name} fps={fps} last={:?}", &shown[shown.len() - 2..]);
-            // The next section starts with the picture at 20.0.
-            assert_eq!(shown.last(), Some(&20.0), "{name} fps={fps}");
-        }
-        // B on the last picture of the scene: one picture past the end is never reached.
         let last = 20.0 - 1.0 / fps;
-        let ab = Active { a: 10.0, b: last };
-        let shown = pictures_shown_before_loop_return(Route::VideoBookmark, ab, last, fps);
-        println!(
-            "1389 ab-last fps={fps} last={:?}",
-            &shown[shown.len() - 2..]
-        );
+        let first = (-0.5_f64 * fps).ceil() as i32;
+        let queued: Vec<_> = (first..=20).map(|n| 20.0 + f64::from(n) / fps).collect();
+        for delay in [0, 30, 200] {
+            for (route, ab, expected) in [
+                (Route::VideoBookmark, Off, last),
+                (Route::VideoChapter, Off, last),
+                (Route::VideoBookmark, Active { a: 10.0, b: 20.0 }, 20.0),
+                (Route::VideoBookmark, Active { a: 10.0, b: last }, last),
+            ] {
+                let (mut app, idx) = fixture(route, 15.0);
+                app.fs_video_player(idx).unwrap().set_ab_repeat(ab);
+                for cycle in 0..2 {
+                    let shown = pictures_shown_before_loop_return(
+                        &mut app,
+                        idx,
+                        route,
+                        queued.clone(),
+                        delay,
+                    );
+                    assert_eq!(
+                        shown.last(),
+                        Some(&expected),
+                        "{route:?} {ab:?} fps={fps} delay={delay} cycle={cycle}"
+                    );
+                    assert!(shown.iter().all(|pts| *pts <= expected));
+                    land(&app, idx, 10.0);
+                    // The return tick's old serial cannot install a limit for the new serial.
+                    // Until the next boundary tick, the new serial has no picture limit.
+                    let player = app.fs_video_player(idx).unwrap();
+                    player.set_frozen_position_for_test(20.1);
+                    assert_eq!(player.select_picture_for_test(&[20.05]), (1, Some(20.05)));
+                    player.set_frozen_position_for_test(10.0);
+                    tick(&mut app, idx, route);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn loop_end_1389_variable_frames_rounded_chapter_and_no_later_frame() {
+    use crate::video::AbRepeatState::Active;
+    let queued = vec![19.5, 19.65, 19.902, 19.987, 20.0, 20.071, 20.073, 20.16];
+    for offset in [-0.0004, 0.0004] {
+        let route = Route::VideoChapter;
+        let (mut app, idx) = fixture(route, 15.0);
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_chapters_for_test(&[0.0, 10.0, 20.0 + offset]);
+        }
+        let shown = pictures_shown_before_loop_return(&mut app, idx, route, queued.clone(), 200);
+        assert_eq!(shown.last(), Some(&19.987), "chapter offset {offset}");
+    }
+    for (b, last, count) in [
+        (20.03, 20.0, queued.len()),
+        (20.071, 20.071, queued.len()),
+        (20.071, 20.071, 6),
+    ] {
+        let route = Route::VideoBookmark;
+        let (mut app, idx) = fixture(route, 15.0);
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_ab_repeat(Active { a: 10.0, b });
+        let shown =
+            pictures_shown_before_loop_return(&mut app, idx, route, queued[..count].to_vec(), 200);
+        assert_eq!(shown.last(), Some(&last));
+    }
+    let route = Route::VideoBookmark;
+    let (mut app, idx) = fixture(route, 15.0);
+    let shown = pictures_shown_before_loop_return(&mut app, idx, route, queued[..4].to_vec(), 200);
+    assert_eq!(shown.last(), Some(&19.987));
+}
+
+#[test]
+fn loop_end_1389_seek_and_paused_step_can_cross_end_then_resume() {
+    use crate::video::AbRepeatState::{Active, Off};
+    for route in [Route::VideoBookmark, Route::VideoChapter] {
+        for ab in [Off, Active { a: 10.0, b: 20.0 }] {
+            for playing in [false, true] {
+                for (target, actual) in [(20.0, 20.0), (20.2, 20.25), (19.996, 20.0)] {
+                    let (mut app, idx) = fixture(route, 15.0);
+                    if target == 19.996 && matches!(ab, Off) {
+                        if matches!(route, Route::VideoChapter) {
+                            if let Some(FsCacheEntry::Video { player, .. }) =
+                                app.fs_cache.get_mut(&idx)
+                            {
+                                player.set_chapters_for_test(&[0.0, 10.0, 19.99, 20.0]);
+                            }
+                        } else {
+                            app.fullscreen_video_marker_cache
+                                .as_mut()
+                                .unwrap()
+                                .bookmarks
+                                .push(crate::video_bookmarks::VideoBookmarkMeta {
+                                    id: 4,
+                                    pts_secs: 19.99,
+                                    title: None,
+                                });
+                        }
+                    }
+                    app.fs_video_player(idx).unwrap().set_ab_repeat(ab);
+                    tick(&mut app, idx, route);
+                    let player = app.fs_video_player(idx).unwrap();
+                    let serial = player.current_seek_serial();
+                    player.set_playing_with_origin(playing, PlaybackStartOrigin::UserPlay);
+                    player.seek_immediate(target, SeekPlayback::PreserveIntent, SeekOrigin::User);
+                    assert_ne!(player.current_seek_serial(), serial);
+                    assert_eq!(
+                        player.select_picture_for_test(&[actual]),
+                        (1, Some(actual)),
+                        "{route:?} {ab:?} {playing} {target}"
+                    );
+                    land(&app, idx, actual);
+                    tick(&mut app, idx, route);
+                    assert_eq!(app.fs_video_player(idx).unwrap().intent_playing(), playing);
+                    if !playing && actual > 20.0 {
+                        let player = app.fs_video_player(idx).unwrap();
+                        player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+                        player.set_frozen_position_for_test(actual + 0.05);
+                        assert!(player.is_playing());
+                        assert_eq!(
+                            player.select_picture_for_test(&[actual + 0.05]),
+                            (1, Some(actual + 0.05))
+                        );
+                    }
+                }
+            }
+            let (mut app, idx) = fixture(route, 19.98);
+            app.fs_video_player(idx).unwrap().set_ab_repeat(ab);
+            tick(&mut app, idx, route);
+            let player = app.fs_video_player(idx).unwrap();
+            player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+            player.set_last_displayed_pts_for_test(19.98);
+            player.step_frame(1);
+            assert_eq!(player.select_picture_for_test(&[20.02]), (1, Some(20.02)));
+            player.complete_frame_step_for_test(19.98, 20.02);
+            player.set_frozen_position_for_test(20.02);
+            tick(&mut app, idx, route);
+            let player = app.fs_video_player(idx).unwrap();
+            assert!(!player.intent_playing());
+            let serial = player.current_seek_serial();
+            player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+            player.set_frozen_position_for_test(20.05);
+            assert!(player.is_playing());
+            // The parked tick already moved the limit to the landed interval.
+            assert_eq!(player.select_picture_for_test(&[20.05]), (1, Some(20.05)));
+            tick(&mut app, idx, route);
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.current_seek_serial(), serial);
+            assert_eq!(player.select_picture_for_test(&[20.05]), (1, Some(20.05)));
+        }
+    }
+}
+
+#[test]
+fn loop_end_1389_disabled_boundary_paths_release_picture_limit() {
+    use crate::video::AbRepeatState::Active;
+    for change in [
+        "off",
+        "full",
+        "no bookmarks",
+        "no cache",
+        "continuous tick",
+        "continuous poll",
+        "ab clear",
+        "audio mode",
+    ] {
+        let (mut app, idx) = fixture(Route::VideoBookmark, 15.0);
+        if change == "ab clear" {
+            app.settings.video_loop_mode = VideoLoopMode::Off;
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_ab_repeat(Active { a: 10.0, b: 20.0 });
+        }
+        tick(&mut app, idx, Route::VideoBookmark);
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_frozen_position_for_test(20.1);
         assert_eq!(
-            shown.last(),
-            Some(&last),
-            "ab on the last picture fps={fps}"
+            player.select_picture_for_test(&[20.05]),
+            (0, None),
+            "{change}"
+        );
+        player.set_frozen_position_for_test(15.0);
+        match change {
+            "off" => app.settings.video_loop_mode = VideoLoopMode::Off,
+            "full" => app.settings.video_loop_mode = VideoLoopMode::Full,
+            "no bookmarks" => app
+                .fullscreen_video_marker_cache
+                .as_mut()
+                .unwrap()
+                .bookmarks
+                .clear(),
+            "no cache" => app.fullscreen_video_marker_cache = None,
+            "continuous tick" | "continuous poll" => {
+                app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous
+            }
+            "ab clear" => app.fs_video_player(idx).unwrap().clear_ab_repeat(),
+            "audio mode" => app.video_audio_mode = Some(idx),
+            _ => unreachable!(),
+        }
+        if matches!(change, "continuous poll" | "audio mode") {
+            let ctx = egui::Context::default();
+            ctx.run_ui(Default::default(), |_| {
+                app.poll_video(&ctx);
+            })
+            .drop_without_applying_deltas();
+        } else {
+            tick(&mut app, idx, Route::VideoBookmark);
+        }
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_frozen_position_for_test(20.1);
+        assert_eq!(
+            player.select_picture_for_test(&[20.05]),
+            (1, Some(20.05)),
+            "{change}"
         );
     }
+}
+
+#[test]
+fn loop_end_1389_paused_tick_protects_first_resume_at_four_times_speed() {
+    use crate::video::AbRepeatState::{Active, Off};
+    for (route, ab, expected) in [
+        (Route::VideoBookmark, Off, 19.975),
+        (Route::VideoChapter, Off, 19.975),
+        (Route::VideoBookmark, Active { a: 10.0, b: 20.0 }, 20.0),
+    ] {
+        let (mut app, idx) = fixture(route, 19.95);
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_ab_repeat(ab);
+        player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+        player.set_playback_speed(4.0);
+        player.set_frozen_position_for_test(19.95);
+        let serial = player.current_seek_serial();
+        assert!(!player.is_playing());
+        assert!(!player.is_seeking());
+        assert_eq!(app.tick_native_video_loop_boundary(idx), None);
+        let player = app.fs_video_player(idx).unwrap();
+        assert_eq!(player.current_seek_serial(), serial);
+        player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+        assert!(player.is_playing());
+        assert_eq!(player.playback_speed(), 4.0);
+        let mut queued = vec![19.975, 20.0, 20.025, 20.1];
+        let mut shown = Vec::new();
+        // Fifty milliseconds of wall time before the UI runs again.
+        for millis in 0..=50 {
+            player.set_frozen_position_for_test(
+                19.95 + f64::from(millis) * player.playback_speed() / 1000.0,
+            );
+            let (taken, picture) = player.select_picture_for_test(&queued);
+            shown.extend(picture);
+            queued.drain(..taken);
+        }
+        assert_eq!(shown.last(), Some(&expected), "{route:?} {ab:?}");
+        assert_eq!(player.current_seek_serial(), serial);
+    }
+}
+
+#[test]
+fn loop_end_1389_paused_marker_edits_and_off_update_end_without_seeking() {
+    let (mut app, idx) = fixture(Route::VideoBookmark, 15.0);
+    let player = app.fs_video_player(idx).unwrap();
+    player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+    let serial = player.current_seek_serial();
+    for (edit, expected) in [
+        ("initial", 18.0),
+        ("add", 17.95),
+        ("remove", 18.0),
+        ("off", 20.0),
+    ] {
+        match edit {
+            "initial" => {}
+            "add" => app
+                .fullscreen_video_marker_cache
+                .as_mut()
+                .unwrap()
+                .bookmarks
+                .push(crate::video_bookmarks::VideoBookmarkMeta {
+                    id: 4,
+                    pts_secs: 18.0,
+                    title: None,
+                }),
+            "remove" => app
+                .fullscreen_video_marker_cache
+                .as_mut()
+                .unwrap()
+                .bookmarks
+                .retain(|marker| marker.id != 4),
+            "off" => app.settings.video_loop_mode = VideoLoopMode::Off,
+            _ => unreachable!(),
+        }
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_frozen_position_for_test(15.0);
+        assert_eq!(app.tick_native_video_loop_boundary(idx), None);
+        let player = app.fs_video_player(idx).unwrap();
+        assert_eq!(player.current_seek_serial(), serial, "{edit}");
+        assert!(!player.is_playing());
+        player.set_frozen_position_for_test(20.1);
+        assert_eq!(
+            player.select_picture_for_test(&[17.95, 18.0, 20.0]).1,
+            Some(expected),
+            "{edit}"
+        );
+    }
+}
+
+#[test]
+fn loop_end_1389_paused_seek_has_no_limit_until_position_is_settled() {
+    let (mut app, idx) = fixture(Route::VideoBookmark, 15.0);
+    let player = app.fs_video_player(idx).unwrap();
+    player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+    player.seek_immediate(19.9995, SeekPlayback::PreserveIntent, SeekOrigin::User);
+    assert!(player.is_seeking());
+    let serial = player.current_seek_serial();
+    assert_eq!(app.tick_native_video_loop_boundary(idx), None);
+    let player = app.fs_video_player(idx).unwrap();
+    assert!(!player.is_playing());
+    // Both are eligible with the seek override. The second is a normal candidate after
+    // the first forced one, so a prematurely published limit would prevent selecting it.
+    assert_eq!(
+        player.select_picture_for_test(&[19.9995, 20.0]),
+        (2, Some(20.0))
+    );
+    land(&app, idx, 19.9995);
+    assert_eq!(app.tick_native_video_loop_boundary(idx), None);
+    let player = app.fs_video_player(idx).unwrap();
+    assert_eq!(player.current_seek_serial(), serial);
+    assert!(!player.is_seeking());
+    assert_eq!(player.select_picture_for_test(&[20.0]), (0, None));
+}
+
+#[test]
+fn loop_end_1389_ab_clear_restores_bookmark_end_and_final_interval_is_unlimited() {
+    use crate::video::AbRepeatState::Active;
+    let route = Route::VideoBookmark;
+    let (mut app, idx) = fixture(route, 15.0);
+    app.fs_video_player(idx)
+        .unwrap()
+        .set_ab_repeat(Active { a: 10.0, b: 18.0 });
+    tick(&mut app, idx, route);
+    let player = app.fs_video_player(idx).unwrap();
+    player.set_frozen_position_for_test(18.1);
+    assert_eq!(player.select_picture_for_test(&[18.05]), (0, None));
+    player.set_frozen_position_for_test(15.0);
+    player.clear_ab_repeat();
+    apply(&mut app, idx, route);
+    tick(&mut app, idx, route);
+    let player = app.fs_video_player(idx).unwrap();
+    player.set_frozen_position_for_test(20.1);
+    assert_eq!(
+        player.select_picture_for_test(&[18.05, 20.0]),
+        (1, Some(18.05))
+    );
+    player.seek_immediate(20.2, SeekPlayback::StartPlayback, SeekOrigin::User);
+    land(&app, idx, 20.2);
+    tick(&mut app, idx, route);
+    let player = app.fs_video_player(idx).unwrap();
+    player.set_frozen_position_for_test(21.0);
+    assert_eq!(player.select_picture_for_test(&[21.0]), (1, Some(21.0)));
 }
 
 /// B ちょうどで止めた着地が手前でも、再生を再開したら A へ戻る (A-B は実位置のまま)。

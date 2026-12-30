@@ -1426,3 +1426,90 @@ fn redesign_1319_sorted_drag_guide_retains_origins_and_finds_selection_after_sor
         );
     });
 }
+
+#[test]
+fn reset_view_1391_remote_root_text_and_destination_drag_admission() {
+    use crate::app::assigned_action::{
+        AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
+    };
+    use crate::keymap::OperationScreenId as Screen;
+    fixture(Mode::Detached, |app, ctx| {
+        app.close_page_overview();
+        let target = app.fullscreen_viewport_id();
+        let press = AssignedPress {
+            surface: AssignedSurface::Image,
+            screen: Screen::Image,
+            action: KeyAction::FsResetView,
+            operation_id: None,
+            repeat: false,
+            source: "reset-view-remote-test",
+        };
+        let pan = egui::vec2(45., 35.);
+        let mouse = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(400., 300.),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        crate::test_ui::run_1212_pass(ctx, viewer_input(app, vec![]), |_| {})
+            .drop_without_applying_deltas();
+        app.fs_zoom = 2.;
+        app.fs_pan = pan;
+        crate::test_ui::run_1212_pass(ctx, Default::default(), |ctx| {
+            ctx.root_ui(|ui| {
+                let mut text = "root text".to_owned();
+                ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .id(egui::Id::unique("reset-view-root-text")),
+                )
+                .request_focus();
+            });
+            assert!(ctx.egui_wants_keyboard_input());
+            assert_eq!(app.assigned_remote_target(ctx, press), Some(target));
+            assert!(matches!(
+                app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                AssignedOutcome::Executed { .. }
+            ));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+
+        app.fs_zoom = 2.;
+        app.fs_pan = pan;
+        crate::test_ui::run_1212_pass(ctx, viewer_input(app, vec![mouse(true)]), |_| {
+            app.fs_canvas_drag
+                .set_pan_start(Some((egui::pos2(400., 300.), pan)));
+        })
+        .drop_without_applying_deltas();
+        crate::test_ui::run_1212_pass(ctx, Default::default(), |ctx| {
+            assert!(!ctx.input(|input| input.pointer.primary_down()));
+            assert!(matches!(
+                app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                AssignedOutcome::Rejected(_)
+            ));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!((app.fs_zoom, app.fs_pan), (2., pan));
+        // A release can be missed by a parked backing handler. Its stored start
+        // must block this release pass only, even though the state is untouched.
+        crate::test_ui::run_1212_pass(ctx, viewer_input(app, vec![mouse(false)]), |_| {})
+            .drop_without_applying_deltas();
+        crate::test_ui::run_1212_pass(ctx, Default::default(), |ctx| {
+            assert!(matches!(
+                app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                AssignedOutcome::Rejected(_)
+            ));
+        })
+        .drop_without_applying_deltas();
+        crate::test_ui::run_1212_pass(ctx, viewer_input(app, vec![]), |_| {})
+            .drop_without_applying_deltas();
+        crate::test_ui::run_1212_pass(ctx, Default::default(), |ctx| {
+            assert!(matches!(
+                app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                AssignedOutcome::Executed { .. }
+            ));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+    });
+}

@@ -4,8 +4,8 @@
 actual Image `canonical` result. Existing aliases are excluded only when that
 alias executes on Image; the presence of a canonical match arm is insufficient.
 `assigned_image_inventory_uses_actual_screen_canonical_results` checks this document.
-The source-derived inventory contains 193 operations: 155 use existing bodies;
-38 use extracted bodies (21 extracted families, with shared geometry/admission helpers).
+The source-derived inventory contains 194 operations: 155 use existing bodies;
+39 use extracted bodies (22 extracted families, with shared geometry/admission helpers).
 The authoritative Rust enumeration and tests have been written, not executed.
 
 `run_assigned_action` receives Image inputs. BeforeRender uses the existing
@@ -215,6 +215,7 @@ rejected for stills. Video is connected by A4; overview and inherited edit Key i
 | `FsListOrderNext` | `apply_fullscreen_shared_key_action (existing branch)` | existing |
 | `FsPanorama` | `toggle_panorama_mode` | existing |
 | `FsPanoramaProjection` | `apply_image_projection_key` | extracted |
+| `FsResetView` | `reset_fs_view_for_input` | extracted |
 | `VideoPlayPause` | `FsCacheEntry::toggle_animation` | existing |
 | `FsExport` | `open_export_dialog_for_current` | existing |
 

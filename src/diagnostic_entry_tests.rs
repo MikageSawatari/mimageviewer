@@ -28,7 +28,7 @@ fn entry_contract(library: &str, main: &str) -> Result<(), &'static str> {
         "ai::tensorrt_builder::run_worker_process();",
         "ai::trt_worker_runtime::run_infer_worker();",
         "run_trt_smoke_test();",
-        "if !guard.is_first_instance()",
+        "if guard.is_none()",
     ] {
         if !before_admission.contains(excluded_entry) {
             return Err("excluded entry moved after diagnostic admission");
