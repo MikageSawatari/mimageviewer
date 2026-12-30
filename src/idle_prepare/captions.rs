@@ -442,7 +442,7 @@ impl Captions {
     ) -> Result<Creation, Failure> {
         let stopped = || Creation::Outcome(CreateOutcome::Interrupted);
         let source = {
-            let Some(_permit) = admission.acquire_low_io(&self.io, interrupted.as_ref()) else {
+            let Some(_permit) = admission.acquire_low_io(&self.io, || interrupted()) else {
                 return Ok(stopped());
             };
             prepare_source(

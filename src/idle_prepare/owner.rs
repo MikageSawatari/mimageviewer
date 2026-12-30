@@ -1048,7 +1048,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
     let mut candidates = BTreeMap::<Kind, W::Candidate>::new();
     let mut current = None;
     let mut created = 0;
-    let mut retained = None;
+    let mut retained: Option<Kind> = None;
     let mut last_reason = None;
     let mut gpu_active = false;
     let mut gpu_wait = GpuWait::default();
