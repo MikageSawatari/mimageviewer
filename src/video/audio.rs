@@ -3516,7 +3516,7 @@ fn run_pump(
                 processed_secs,
                 sample_rate,
                 normalize_boost.latency_secs(),
-                time_stretcher.input_delay_output_secs(clock.playback_speed()),
+                time_stretcher.input_delay_output_secs(),
             ) || clock.is_demux_exhausted())
         {
             // T15 (Codex R-VENG-001): BufferReady を **engine が待っている state でのみ** 送る。

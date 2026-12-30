@@ -30,7 +30,8 @@ enum StretchMode {
     Stretching {
         speed: f64,
         discard_remaining: usize,
-        unheard_frames: f64,
+        // Count generated output frames, including the initial discard.
+        settle_remaining: usize,
     },
 }
 
@@ -41,9 +42,6 @@ pub(crate) struct TimeStretcher {
     mode: StretchMode,
     history: VecDeque<[f32; CHANNELS]>,
     history_frames: usize,
-    // Output still in the stretcher's output latency, in output-frame order.
-    // Adjacent runs at the same speed share one entry.
-    recent_output: VecDeque<(usize, f64)>,
     fade_from: Vec<[f32; CHANNELS]>,
     faded_frames: usize,
 }
@@ -67,7 +65,6 @@ impl TimeStretcher {
             mode: StretchMode::Unity { unheard_frames: 0 },
             history: VecDeque::with_capacity(history_frames),
             history_frames,
-            recent_output: VecDeque::new(),
             fade_from: Vec::new(),
             faded_frames: 0,
         }
@@ -78,16 +75,16 @@ impl TimeStretcher {
         self.output_frame_remainder = 0.0;
         self.mode = StretchMode::Unity { unheard_frames: 0 };
         self.history.clear();
-        self.recent_output.clear();
         self.fade_from.clear();
         self.faded_frames = 0;
     }
 
-    pub(crate) fn input_delay_output_secs(&self, speed: f64) -> f64 {
-        if (speed - 1.0).abs() <= BYPASS_EPSILON {
-            0.0
-        } else {
-            self.inner.input_latency() as f64 / self.sample_rate as f64 / speed
+    pub(crate) fn input_delay_output_secs(&self) -> f64 {
+        match self.mode {
+            StretchMode::Unity { .. } => 0.0,
+            StretchMode::Stretching { speed, .. } => {
+                self.inner.input_latency() as f64 / self.sample_rate as f64 / speed
+            }
         }
     }
 
@@ -121,39 +118,13 @@ impl TimeStretcher {
         self.output_frame_remainder = (exact_frames - output_frames as f64).max(0.0);
         let mut output = vec![0.0; output_frames * CHANNELS];
         self.inner.process(input, &mut output);
-        self.remember_output(output_frames, speed);
         output
     }
 
-    fn remember_output(&mut self, frames: usize, speed: f64) {
-        if frames == 0 {
-            return;
-        }
-        if let Some((last_frames, last_speed)) = self.recent_output.back_mut()
-            && *last_speed == speed
-        {
-            *last_frames += frames;
-        } else {
-            self.recent_output.push_back((frames, speed));
-        }
-        let total: usize = self.recent_output.iter().map(|(frames, _)| *frames).sum();
-        let mut excess = total.saturating_sub(self.inner.output_latency());
-        while excess > 0 {
-            let (frames, _) = self.recent_output.front_mut().unwrap();
-            let cut = excess.min(*frames);
-            *frames -= cut;
-            excess -= cut;
-            if *frames == 0 {
-                self.recent_output.pop_front();
-            }
-        }
-    }
-
-    fn warm_up(&mut self, unheard_frames: usize, speed: f64) {
-        let audible_history_frames = self.history.len() - unheard_frames;
+    fn warm_up(&mut self, speed: f64) {
         let warm_frames = ((WARM_OUTPUT_SECS * self.sample_rate as f64 * speed).round() as usize)
-            .min(audible_history_frames);
-        let seek_frames = audible_history_frames - warm_frames;
+            .min(self.history.len());
+        let seek_frames = self.history.len() - warm_frames;
         let seek_limit = (WARM_HISTORY_SECS * self.sample_rate as f64).round() as usize;
         let seek_input: Vec<f32> = self
             .history
@@ -172,7 +143,6 @@ impl TimeStretcher {
             .copied()
             .collect();
         self.inner.reset();
-        self.recent_output.clear();
         self.output_frame_remainder = 0.0;
         self.inner.seek(seek_input, speed);
         if !warm_input.is_empty() {
@@ -187,12 +157,22 @@ impl TimeStretcher {
     fn process_unity(&mut self, input: &[f32]) -> StretchedAudio {
         let (unheard_frames, mix_stretched_tail) = match self.mode {
             StretchMode::Unity { unheard_frames } => (unheard_frames, false),
-            StretchMode::Stretching { unheard_frames, .. } => (
+            StretchMode::Stretching {
+                speed,
+                discard_remaining,
+                settle_remaining,
+            } => {
+                debug_assert_eq!(discard_remaining, 0);
+                debug_assert_eq!(settle_remaining, 0);
+                debug_assert_eq!(self.faded_frames, self.fade_frames());
+                let unheard_frames = self.inner.input_latency() as f64
+                    + (self.inner.output_latency() as f64 + self.output_frame_remainder) * speed;
                 // Start at the first whole source frame after the stretched
                 // output. Rounding up the lag could repeat a fractional frame.
-                (unheard_frames + 1.0e-9).floor() as usize,
-                self.faded_frames > 0,
-            ),
+                let unheard_frames = (unheard_frames + 1.0e-9).floor() as usize;
+                debug_assert!(unheard_frames <= self.history.len());
+                (unheard_frames, true)
+            }
         };
         let input_frames = input.len() / CHANNELS;
         let catch_up = unheard_frames.min(UNITY_CATCH_UP_FRAMES);
@@ -242,9 +222,18 @@ impl TimeStretcher {
         &mut self,
         input: &[f32],
         _source_duration_secs: f64,
-        speed: f64,
+        requested_speed: f64,
     ) -> StretchedAudio {
-        let speed = clamp_playback_speed(speed);
+        // Read the latest request only after the preceding transition has settled.
+        let speed = match self.mode {
+            StretchMode::Unity { unheard_frames } if unheard_frames > 0 => 1.0,
+            StretchMode::Stretching {
+                speed,
+                settle_remaining,
+                ..
+            } if settle_remaining > 0 => speed,
+            _ => clamp_playback_speed(requested_speed),
+        };
         if input.is_empty() {
             return StretchedAudio {
                 samples: Vec::new(),
@@ -271,57 +260,45 @@ impl TimeStretcher {
         let process_t0 = std::time::Instant::now();
         let full_delay =
             self.inner.input_latency() as f64 + self.inner.output_latency() as f64 * speed;
-        let (restart, unheard_frames, mut discard_remaining) = match self.mode {
-            StretchMode::Unity { unheard_frames } => (true, unheard_frames as f64, 0),
+        let (mut discard_remaining, mut settle_remaining) = match self.mode {
+            StretchMode::Unity { unheard_frames } => {
+                debug_assert_eq!(unheard_frames, 0);
+                self.warm_up(speed);
+                // Round the initial discard up so the first audible sample
+                // cannot precede the source interval already heard.
+                let discard = (full_delay / speed - 1.0e-9).ceil() as usize;
+                (discard, discard + self.fade_frames())
+            }
             StretchMode::Stretching {
                 speed: previous_speed,
                 discard_remaining,
-                unheard_frames,
-            } => (
-                self.faded_frames == 0 && previous_speed != speed,
-                unheard_frames,
-                discard_remaining,
-            ),
-        };
-        let pending;
-        let feed = if restart {
-            let unheard = unheard_frames.round() as usize;
-            self.warm_up(unheard, speed);
-            // A fractional output frame must not put the first audible sample
-            // before the source interval that has already been heard.
-            discard_remaining = (full_delay / speed - 1.0e-9).ceil() as usize;
-            let mut samples = self.unheard_samples(unheard);
-            samples.extend_from_slice(input);
-            pending = samples;
-            pending.as_slice()
-        } else {
-            if let StretchMode::Stretching {
-                speed: previous_speed,
-                ..
-            } = self.mode
-                && previous_speed != speed
-            {
-                // Preserve the unprocessed source duration when changing the
-                // unit of the fractional output frame.
-                self.output_frame_remainder *= previous_speed / speed;
+                settle_remaining,
+            } => {
+                if previous_speed != speed {
+                    debug_assert_eq!(settle_remaining, 0);
+                    debug_assert_eq!(discard_remaining, 0);
+                    // Preserve the source duration of the fractional output carry.
+                    self.output_frame_remainder *= previous_speed / speed;
+                    (0, self.inner.output_latency())
+                } else {
+                    (discard_remaining, settle_remaining)
+                }
             }
-            input
         };
         // Retain the sub-frame source offset when output length is rounded, including
         // calls that produce no output yet. This avoids per-block PTS sawtooth.
         let mut source_offset_frames = -full_delay - self.output_frame_remainder * speed;
-        if restart {
-            source_offset_frames -= unheard_frames.round();
-        }
         let fade_frames = self.fade_frames();
         if self.fade_from.len() < fade_frames {
             self.fade_from.extend(
-                feed.chunks_exact(CHANNELS)
+                input
+                    .chunks_exact(CHANNELS)
                     .take(fade_frames - self.fade_from.len())
                     .map(|f| [f[0], f[1]]),
             );
         }
-        let mut output = self.stretch_frames(feed, speed);
+        let mut output = self.stretch_frames(input, speed);
+        settle_remaining = settle_remaining.saturating_sub(output.len() / CHANNELS);
         let discarded = discard_remaining.min(output.len() / CHANNELS);
         output.drain(..discarded * CHANNELS);
         discard_remaining -= discarded;
@@ -338,31 +315,11 @@ impl TimeStretcher {
             self.faded_frames += 1;
         }
         let output_frames = output.len() / CHANNELS;
-        let unheard_frames = if self.faded_frames == 0 {
-            unheard_frames + input_frames as f64
-        } else {
-            // The output latency can contain frames produced at earlier speeds.
-            // Count their actual source durations rather than using the latest speed.
-            debug_assert_eq!(
-                self.recent_output
-                    .iter()
-                    .map(|(frames, _)| *frames)
-                    .sum::<usize>(),
-                self.inner.output_latency(),
-            );
-            self.inner.input_latency() as f64
-                + self
-                    .recent_output
-                    .iter()
-                    .map(|(frames, speed)| *frames as f64 * speed)
-                    .sum::<f64>()
-                + self.output_frame_remainder * speed
-        };
         self.remember(input);
         self.mode = StretchMode::Stretching {
             speed,
             discard_remaining,
-            unheard_frames,
+            settle_remaining,
         };
         let stretch_ms = process_t0.elapsed().as_secs_f64() * 1000.0;
         let output_latency_samples = self.inner.output_latency();
@@ -389,7 +346,7 @@ impl TimeStretcher {
             );
         }
 
-        // Use the requested playback speed for per-chunk PTS rate. Deriving the
+        // Use the active playback speed for per-chunk PTS rate. Deriving the
         // rate from rounded output length can turn tiny tail/seek chunks into
         // short 4x+ PTS bursts (e.g. 4 input frames at 3x -> 1 output frame).
         let source_secs_per_output_sec = speed;
@@ -634,193 +591,286 @@ mod tests {
         }
     }
 
-    #[test]
-    fn speed_seam_1438_tiny_chunks_restart_during_discard_and_catch_up() {
-        let rate = 48_000;
-        for block in [1, 4, 64] {
-            let mut stretcher = TimeStretcher::new(rate);
-            let mut previous = None;
-            let mut pos = 0;
-            let mut previous_speed = 1.0;
-            let mut emit = |stretcher: &mut TimeStretcher, frames: usize, speed: f64| {
-                let out = stretcher.process(
-                    &noise_block(pos, frames),
-                    frames as f64 / rate as f64,
-                    speed,
-                );
-                check_positions(&mut previous, &out, pos, rate);
-                if speed == 1.0 {
-                    assert!(out.samples.len() / CHANNELS <= frames + UNITY_CATCH_UP_FRAMES);
-                    let first =
-                        (pos as f64 + out.source_offset_secs * rate as f64).round() as usize;
-                    let skip = if previous_speed == 1.0 {
-                        0
-                    } else {
-                        stretcher.fade_frames()
-                    };
-                    for (i, frame) in out.samples.chunks_exact(CHANNELS).enumerate().skip(skip) {
-                        assert_eq!(frame[0].to_bits(), noise(first + i).to_bits());
-                        assert_eq!(frame[1].to_bits(), noise(first + i).to_bits());
-                    }
-                }
-                previous_speed = speed;
-                pos += frames;
-                out
-            };
-            emit(&mut stretcher, 32_768, 1.0);
-            for _ in 0..2 {
-                assert!(emit(&mut stretcher, block, 3.0).samples.is_empty());
-            }
-            for _ in 0..2 {
-                assert!(emit(&mut stretcher, block, 0.5).samples.is_empty());
-            }
-            let out = emit(&mut stretcher, block, 1.0);
-            assert_eq!(out.samples.len() / CHANNELS, block * 5);
-            assert_eq!(out.samples, noise_block(32_768, block * 5));
-            // Long enough to start stretching, then resume stretching during unity catch-up.
-            for _ in 0..(13_312 / block) {
-                emit(&mut stretcher, block, 3.0);
-            }
-            for _ in 0..2 {
-                emit(&mut stretcher, block, 1.0);
-            }
-            for _ in 0..2 {
-                emit(&mut stretcher, block, 0.5);
-            }
-            for _ in 0..16 {
-                emit(&mut stretcher, block, 1.0);
-            }
-            let final_output = emit(&mut stretcher, block, 1.0);
-            assert_eq!(final_output.source_offset_secs, 0.0);
-            assert_eq!(final_output.samples, noise_block(pos - block, block));
-            assert!((previous.unwrap().0 + 1.0 - pos as f64).abs() < 1e-6);
-        }
-    }
-
-    struct TestSpeedSeam {
+    // Test-only accounting from returned frame counts and rates. Keep the
+    // output latency frame by frame to calculate the source position independently
+    // of the production settling counter and the unity catch-up calculation.
+    struct SeamCheck {
         stretcher: TimeStretcher,
-        input_end: usize,
+        pos: usize,
         heard_end: f64,
-        stretched_samples: Vec<f32>,
+        generated_end: f64,
+        delayed_rates: VecDeque<f64>,
+        delayed_source_frames: f64,
+        speed: f64,
+        audible_until_settled: usize,
     }
 
-    fn run_speed_seam(
-        first_speed: f64,
-        first_blocks: usize,
-        last_speed: f64,
-        last_blocks: usize,
-        sample: impl Fn(usize) -> f32,
-    ) -> TestSpeedSeam {
-        let rate = 48_000;
-        let block = 1024;
-        let mut stretcher = TimeStretcher::new(rate);
-        stretcher.reset();
-        let input_latency = stretcher.inner.input_latency() as f64;
-        let output_latency = stretcher.inner.output_latency();
-        let initial_discard =
-            (input_latency / first_speed + output_latency as f64 - 1e-9).ceil() as usize;
-        let mut pos = 0;
-        let mut individual_output_rates = Vec::new();
-        let mut stretched_samples = Vec::new();
-        let mut generated_source_frames = initial_discard as f64 * first_speed;
-        for (speed, blocks) in [(first_speed, first_blocks), (last_speed, last_blocks)] {
-            for _ in 0..blocks {
-                let input: Vec<_> = (pos..pos + block)
-                    .flat_map(|i| [sample(i); CHANNELS])
-                    .collect();
-                let output = stretcher.process(&input, block as f64 / rate as f64, speed);
-                individual_output_rates
-                    .extend(std::iter::repeat_n(speed, output.samples.len() / CHANNELS));
-                stretched_samples
-                    .extend(output.samples.chunks_exact(CHANNELS).map(|frame| frame[0]));
-                generated_source_frames += (output.samples.len() / CHANNELS) as f64 * speed;
-                pos += block;
+    impl SeamCheck {
+        fn new() -> Self {
+            Self {
+                stretcher: TimeStretcher::new(48_000),
+                pos: 0,
+                heard_end: 0.0,
+                generated_end: 0.0,
+                delayed_rates: VecDeque::new(),
+                delayed_source_frames: 0.0,
+                speed: 1.0,
+                audible_until_settled: 0,
             }
-            // The initial discard must be complete before changing speed.
-            assert!(individual_output_rates.len() >= output_latency);
         }
-        // Independent frame-by-frame accounting from returned audio lengths. The
-        // first audible run already exceeded the output latency, so discarded
-        // output no longer contributes to the last O frames.
-        assert!((-1e-8..last_speed + 1e-8).contains(&(pos as f64 - generated_source_frames)));
-        let delayed_source_frames = individual_output_rates
-            .iter()
-            .rev()
-            .take(output_latency)
-            .sum::<f64>();
-        TestSpeedSeam {
-            stretcher,
-            input_end: pos,
-            heard_end: generated_source_frames - input_latency - delayed_source_frames,
-            stretched_samples,
-        }
-    }
 
-    #[test]
-    fn speed_seam_1438_return_uses_output_rate_history_after_quick_speed_changes() {
-        let rate = 48_000;
-        let block = 1024;
-        for (first, first_blocks, last, last_blocks) in [
-            (0.5, 7, 3.0, 1),
-            (0.5, 7, 3.0, 2),
-            (0.5, 7, 3.0, 8),
-            (0.5, 7, 4.0, 1),
-            (0.5, 7, 4.0, 2),
-            (0.5, 7, 4.0, 8),
-            (2.0, 32, 1.05, 1),
-            (0.5, 7, 0.95, 1),
-        ] {
-            let TestSpeedSeam {
-                mut stretcher,
-                input_end,
-                heard_end,
-                ..
-            } = run_speed_seam(first, first_blocks, last, last_blocks, noise);
-            let mut pos = input_end;
-            let mut next = None;
-            for index in 0..16 {
-                let input = noise_block(pos, block);
-                let out = stretcher.process(&input, block as f64 / rate as f64, 1.0);
-                let start = pos as f64 + out.source_offset_secs * rate as f64;
-                if let Some(next) = next {
-                    assert!((start - next).abs() < 1e-6);
-                } else {
-                    assert!(
-                        (start - heard_end).abs() <= 1.0 + 1e-8,
-                        "{first} -> {last}, {last_blocks} blocks: {start} vs {heard_end}"
-                    );
-                }
-                assert!(out.samples.len() / CHANNELS <= block + UNITY_CATCH_UP_FRAMES);
-                let skip = if index == 0 {
-                    stretcher.fade_frames()
-                } else {
-                    0
-                };
+        fn settled(&self) -> bool {
+            if self.speed == 1.0 {
+                (self.pos as f64 - self.heard_end).abs() < 1e-6
+            } else {
+                self.audible_until_settled == 0
+            }
+        }
+
+        fn push(
+            &mut self,
+            frames: usize,
+            requested: f64,
+            sample: impl Fn(usize) -> f32,
+        ) -> StretchedAudio {
+            let rate = self.stretcher.sample_rate;
+            let input_latency = self.stretcher.inner.input_latency() as f64;
+            let output_latency = self.stretcher.inner.output_latency();
+            let fade = self.stretcher.fade_frames();
+            let previous_speed = self.speed;
+            let expected_speed = if self.settled() {
+                requested
+            } else {
+                self.speed
+            };
+            let input: Vec<_> = (self.pos..self.pos + frames)
+                .flat_map(|i| [sample(i); CHANNELS])
+                .collect();
+            let out = self
+                .stretcher
+                .process(&input, frames as f64 / rate as f64, requested);
+            assert_eq!(out.source_secs_per_output_sec, expected_speed);
+            self.speed = expected_speed;
+            let count = out.samples.len() / CHANNELS;
+            let reported_start = self.pos as f64 + out.source_offset_secs * rate as f64;
+            let expected_delay = if self.speed == 1.0 {
+                0.0
+            } else {
+                input_latency / rate as f64 / self.speed
+            };
+            assert_eq!(self.stretcher.input_delay_output_secs(), expected_delay);
+
+            if self.speed == 1.0 {
+                let expected_start = (self.heard_end - 1e-7).ceil();
+                assert!((reported_start - expected_start).abs() < 1e-6);
+                assert!((reported_start - self.heard_end).abs() <= 1.0 + 1e-6);
+                let remaining = self.pos - expected_start as usize;
+                assert_eq!(count, frames + remaining.min(UNITY_CATCH_UP_FRAMES));
+                let skip = if previous_speed == 1.0 { 0 } else { fade };
                 for (i, frame) in out.samples.chunks_exact(CHANNELS).enumerate().skip(skip) {
-                    let expected = noise(start.round() as usize + i).to_bits();
+                    let expected = sample(expected_start as usize + i).to_bits();
                     assert_eq!(frame[0].to_bits(), expected);
                     assert_eq!(frame[1].to_bits(), expected);
                 }
-                next = Some(start + (out.samples.len() / CHANNELS) as f64);
-                pos += block;
+                self.heard_end = reported_start + count as f64;
+            } else {
+                if previous_speed == 1.0 {
+                    // Before audible output, the initial discard fills the delay.
+                    let discard =
+                        (input_latency / self.speed + output_latency as f64 - 1e-9).ceil() as usize;
+                    self.generated_end = self.pos as f64 + discard as f64 * self.speed;
+                    self.delayed_rates = std::iter::repeat_n(self.speed, output_latency).collect();
+                    self.delayed_source_frames = output_latency as f64 * self.speed;
+                    self.audible_until_settled = fade;
+                } else if previous_speed != self.speed {
+                    self.audible_until_settled = output_latency;
+                }
+
+                // Fractional source frames carried from earlier calls can round
+                // the output count up, but no unheard unity input may be re-fed.
+                let carry = (self.pos as f64 - self.generated_end).max(0.0);
+                let limit = ((frames as f64 + carry) / self.speed + 1e-7).floor() as usize;
+                assert!(
+                    count <= limit,
+                    "output {count}, limit {limit}, speed {}",
+                    self.speed
+                );
+                if count > 0 {
+                    let actual_start =
+                        self.generated_end - input_latency - self.delayed_source_frames;
+                    let gap = actual_start - self.heard_end;
+                    assert!((-1e-6..=1.0 + 1e-6).contains(&gap), "source gap {gap}");
+                    for _ in 0..count {
+                        let played_rate = self.delayed_rates.pop_front().unwrap();
+                        self.delayed_rates.push_back(self.speed);
+                        self.delayed_source_frames += self.speed - played_rate;
+                    }
+                    self.generated_end += count as f64 * self.speed;
+                    self.heard_end =
+                        self.generated_end - input_latency - self.delayed_source_frames;
+                    // During a non-unity transition the reported PTS uses the
+                    // current nominal delay. When O frames have been emitted it
+                    // must agree again with the independent source position.
+                    if self.delayed_rates.iter().all(|&speed| speed == self.speed) {
+                        let reported_end = reported_start + count as f64 * self.speed;
+                        assert!((reported_end - self.heard_end).abs() <= 1e-5);
+                    }
+                }
+                self.audible_until_settled = self.audible_until_settled.saturating_sub(count);
             }
-            assert!((next.unwrap() - pos as f64).abs() < 1e-6);
-            let input = noise_block(pos, block);
-            let out = stretcher.process(&input, block as f64 / rate as f64, 1.0);
-            assert_eq!(out.source_offset_secs, 0.0);
-            assert_eq!(out.samples, input);
+            self.pos += frames;
+            out
         }
+    }
+
+    #[test]
+    fn speed_seam_1438_tiny_chunks_wait_during_discard_and_catch_up() {
+        for block in [1, 4, 64] {
+            let mut seam = SeamCheck::new();
+            seam.push(32_768, 1.0, noise);
+            seam.push(block, 3.0, noise);
+            for speed in [0.5, 1.0, 0.5, 1.0] {
+                let out = seam.push(block, speed, noise);
+                assert!(out.samples.is_empty());
+                assert_eq!(out.source_secs_per_output_sec, 3.0);
+            }
+            // The discard and fade finish at 3x despite requests to return to unity.
+            for _ in 0..(13_312 / block + 1) {
+                if seam.settled() {
+                    break;
+                }
+                seam.push(block, 1.0, noise);
+            }
+            assert!(seam.settled());
+            seam.push(block, 1.0, noise);
+            for _ in 0..6 {
+                if seam.settled() {
+                    break;
+                }
+                let out = seam.push(block, 0.5, noise);
+                assert_eq!(out.source_secs_per_output_sec, 1.0);
+            }
+            assert!(seam.settled());
+            assert_eq!(seam.push(block, 0.5, noise).source_secs_per_output_sec, 0.5);
+            // Return during the second discard, then let the latest request settle.
+            for _ in 0..(8192 / block) {
+                seam.push(block, 1.0, noise);
+            }
+            for _ in 0..16 {
+                seam.push(block, 1.0, noise);
+            }
+            assert_eq!(seam.speed, 1.0);
+            assert!(seam.settled());
+            let pos = seam.pos;
+            let out = seam.push(block, 1.0, noise);
+            assert_eq!(out.source_offset_secs, 0.0);
+            assert_eq!(out.samples, noise_block(pos, block));
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_quick_requests_wait_for_previous_transition() {
+        for speeds in [
+            vec![0.5, 3.0, 1.0],
+            vec![0.5, 4.0, 1.0, 0.5],
+            vec![2.0, 1.05, 1.0],
+            vec![1.0, 1.25, 1.0, 0.75],
+        ] {
+            let mut seam = SeamCheck::new();
+            for _ in 0..32 {
+                seam.push(1024, speeds[0], noise);
+            }
+            assert!(seam.settled());
+            // Exercise repeated requests during changes between stretches,
+            // during unity catch-up and during subsequent discard/fade periods.
+            let out = seam.push(1024, speeds[1], noise);
+            assert_eq!(out.source_secs_per_output_sec, speeds[1]);
+            for &speed in speeds.iter().cycle().skip(2).take(120) {
+                seam.push(1024, speed, noise);
+            }
+            let last = *speeds.last().unwrap();
+            for _ in 0..40 {
+                seam.push(1024, last, noise);
+            }
+            assert_eq!(seam.speed, last);
+            assert!(seam.settled());
+        }
+    }
+
+    #[test]
+    fn speed_seam_1438_drag_in_fine_steps_waits_and_preserves_positions() {
+        let mut seam = SeamCheck::new();
+        let block = 1920;
+        for _ in 0..32 {
+            seam.push(block, 0.5, noise);
+        }
+        let mut unity_crossings = 0;
+        for step in (10..=40).chain((10..40).rev()) {
+            let previous_speed = seam.speed;
+            let out = seam.push(block, step as f64 / 20.0, noise);
+            if previous_speed != 1.0 && out.source_secs_per_output_sec == 1.0 {
+                unity_crossings += 1;
+            }
+        }
+        assert_eq!(unity_crossings, 2);
+        for _ in 0..40 {
+            seam.push(block, 0.5, noise);
+        }
+        assert_eq!(seam.speed, 0.5);
+        assert!(seam.settled());
+    }
+
+    #[test]
+    fn speed_seam_1438_unity_catch_up_accepts_latest_request_within_six_blocks() {
+        let mut seam = SeamCheck::new();
+        for _ in 0..32 {
+            seam.push(1024, 3.0, noise);
+        }
+        let out = seam.push(1024, 1.0, noise);
+        assert_eq!(out.source_secs_per_output_sec, 1.0);
+        assert_eq!(out.samples.len() / CHANNELS, 1024 + UNITY_CATCH_UP_FRAMES);
+        for i in 1..=6 {
+            let out = seam.push(1024, 0.5, noise);
+            if i < 6 {
+                assert_eq!(out.source_secs_per_output_sec, 1.0);
+            } else {
+                assert_eq!(out.source_secs_per_output_sec, 0.5);
+            }
+        }
+    }
+
+    // The next request returns to unity only after O output frames of the
+    // preceding speed have been generated. Measure that boundary from the
+    // independent frame accounting, then repeat with a burst in the input.
+    fn run_speed_seam(
+        first: f64,
+        last: f64,
+        sample: impl Fn(usize) -> f32,
+    ) -> (SeamCheck, Vec<f32>) {
+        let mut seam = SeamCheck::new();
+        let mut stretched_samples = Vec::new();
+        for speed in std::iter::repeat_n(first, 32).chain(std::iter::once(last)) {
+            let out = seam.push(1024, speed, &sample);
+            stretched_samples.extend(out.samples.chunks_exact(CHANNELS).map(|frame| frame[0]));
+        }
+        for _ in 0..32 {
+            if seam.settled() {
+                break;
+            }
+            let out = seam.push(1024, 1.0, &sample);
+            assert_eq!(out.source_secs_per_output_sec, last);
+            stretched_samples.extend(out.samples.chunks_exact(CHANNELS).map(|frame| frame[0]));
+        }
+        assert!(seam.settled());
+        (seam, stretched_samples)
     }
 
     #[test]
     fn speed_seam_1438_burst_before_or_after_return_point_is_not_repeated_or_lost() {
-        let rate = 48_000;
-        let block = 1024;
         let pulse_frames = 96;
         for (first, last) in [(0.5, 3.0), (2.0, 1.05)] {
-            let reference = run_speed_seam(first, 32, last, 1, |_| 0.0);
-            // Guard by the input window delay plus the seam fade and burst width,
-            // so the burst lies well away from the transition and window spread.
+            let (reference, _) = run_speed_seam(first, last, |_| 0.0);
+            // Allow for the input window spread, the seam fade and the burst width.
             let margin = reference.stretcher.inner.input_latency()
                 + reference.stretcher.fade_frames()
                 + pulse_frames;
@@ -838,32 +888,22 @@ mod tests {
                         0.0
                     }
                 };
-                let TestSpeedSeam {
-                    mut stretcher,
-                    input_end,
-                    stretched_samples,
-                    ..
-                } = run_speed_seam(first, 32, last, 1, &sample);
-                assert!(marker + pulse_frames <= input_end);
+                let (mut seam, stretched_samples) = run_speed_seam(first, last, &sample);
+                assert!(marker + pulse_frames <= seam.pos);
                 if already_heard {
                     assert!(stretched_samples.iter().any(|v| v.abs() > 1e-4));
                 }
-                let mut pos = input_end;
                 let mut returned_pulse_frames = 0;
                 let mut returned_pulses = 0;
                 let mut in_pulse = false;
                 for index in 0..16 {
-                    let input: Vec<_> = (pos..pos + block)
-                        .flat_map(|i| [sample(i); CHANNELS])
-                        .collect();
-                    let out = stretcher.process(&input, block as f64 / rate as f64, 1.0);
+                    let out = seam.push(1024, 1.0, &sample);
                     let skip = if index == 0 {
-                        stretcher.fade_frames()
+                        seam.stretcher.fade_frames()
                     } else {
                         0
                     };
-                    let audible = out.samples.chunks_exact(CHANNELS).skip(skip);
-                    for frame in audible {
+                    for frame in out.samples.chunks_exact(CHANNELS).skip(skip) {
                         assert_eq!(frame[0], frame[1]);
                         assert!(frame[0] == 0.0 || frame[0] == 0.5);
                         if frame[0] == 0.5 {
@@ -874,98 +914,30 @@ mod tests {
                         }
                         in_pulse = frame[0] == 0.5;
                     }
-                    pos += block;
                 }
                 assert_eq!(
                     returned_pulse_frames,
                     if already_heard { 0 } else { pulse_frames }
                 );
                 assert_eq!(returned_pulses, if already_heard { 0 } else { 1 });
+                assert!(seam.settled());
             }
-        }
-    }
-
-    #[test]
-    fn speed_seam_1438_constant_rate_output_history_matches_nominal_delay() {
-        let rate = 48_000;
-        for speed in [0.25, 0.5, 0.95, 1.05, 1.25, 3.0, 4.0] {
-            let mut stretcher = TimeStretcher::new(rate);
-            let output_latency = stretcher.inner.output_latency();
-            let input_latency = stretcher.inner.input_latency();
-            let mut pos = 0;
-            for frames in [1024; 24].into_iter().chain([1, 4, 64]) {
-                let out = stretcher.process(
-                    &noise_block(pos, frames),
-                    frames as f64 / rate as f64,
-                    speed,
-                );
-                pos += frames;
-                let total: usize = stretcher
-                    .recent_output
-                    .iter()
-                    .map(|(frames, _)| *frames)
-                    .sum();
-                assert!(total <= output_latency);
-                if !out.samples.is_empty() {
-                    assert_eq!(total, output_latency);
-                    let StretchMode::Stretching { unheard_frames, .. } = stretcher.mode else {
-                        panic!("expected stretching mode");
-                    };
-                    let expected = input_latency as f64
-                        + output_latency as f64 * speed
-                        + stretcher.output_frame_remainder * speed;
-                    assert!((unheard_frames - expected).abs() < 1e-8);
-                }
-            }
-            assert_eq!(
-                stretcher
-                    .recent_output
-                    .iter()
-                    .map(|(frames, _)| *frames)
-                    .sum::<usize>(),
-                output_latency,
-            );
-            stretcher.reset();
-            assert!(stretcher.recent_output.is_empty());
         }
     }
 
     #[test]
     fn speed_seam_1438_fractional_output_carry_preserves_source_duration_on_speed_change() {
-        let rate = 48_000;
-        let first_speed = 0.6;
-        let last_speed = 4.0;
-        let mut stretcher = TimeStretcher::new(rate);
-        let input_latency = stretcher.inner.input_latency();
-        let output_latency = stretcher.inner.output_latency();
-        let discard =
-            (input_latency as f64 / first_speed + output_latency as f64 - 1e-9).ceil() as usize;
-        let first_frames = ((discard + 1) as f64 * first_speed).ceil() as usize;
-        let first = stretcher.process(
-            &noise_block(0, first_frames),
-            first_frames as f64 / rate as f64,
-            first_speed,
-        );
-        assert_eq!(first.samples.len() / CHANNELS, 1);
-        let last = stretcher.process(&noise_block(first_frames, 1), 1.0 / rate as f64, last_speed);
-        assert!(last.samples.is_empty());
-        let pos = first_frames + 1;
-        let heard_end = (discard + 1) as f64 * first_speed
-            - input_latency as f64
-            - output_latency as f64 * first_speed;
-        let out = stretcher.process(&noise_block(pos, 1024), 1024.0 / rate as f64, 1.0);
-        let start = pos as f64 + out.source_offset_secs * rate as f64;
-        assert_eq!(start.round() as usize, heard_end.ceil() as usize);
-        for (i, frame) in out
-            .samples
-            .chunks_exact(CHANNELS)
-            .enumerate()
-            .skip(stretcher.fade_frames())
-        {
-            let expected = noise(start.round() as usize + i).to_bits();
-            assert_eq!(frame[0].to_bits(), expected);
-            assert_eq!(frame[1].to_bits(), expected);
+        let mut seam = SeamCheck::new();
+        for _ in 0..8 {
+            seam.push(1024, 0.6, noise);
         }
+        assert!(seam.settled());
+        seam.push(1, 4.0, noise);
+        for _ in 0..32 {
+            seam.push(1024, 1.0, noise);
+        }
+        assert_eq!(seam.speed, 1.0);
+        assert!(seam.settled());
     }
 
     #[test]
@@ -974,9 +946,13 @@ mod tests {
         let nonzero = vec![0.5; 32_768 * CHANNELS];
         stretcher.process(&nonzero, 32_768.0 / 44_100.0, 1.0);
         stretcher.process(&nonzero, 32_768.0 / 44_100.0, 2.0);
+        // Begin another transition, then reset before its output settles.
+        stretcher.process(&nonzero[..2], 1.0 / 44_100.0, 3.0);
         stretcher.reset();
+        assert_eq!(stretcher.input_delay_output_secs(), 0.0);
         let zero = vec![0.0; 32_768 * CHANNELS];
         let out = stretcher.process(&zero, 32_768.0 / 44_100.0, 0.75);
+        assert_eq!(out.source_secs_per_output_sec, 0.75);
         assert!(!out.samples.is_empty());
         assert!(out.samples.iter().all(|v| *v == 0.0));
         let out = stretcher.process(&zero, 32_768.0 / 44_100.0, 1.0);
