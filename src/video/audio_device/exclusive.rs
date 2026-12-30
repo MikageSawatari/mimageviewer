@@ -827,8 +827,8 @@ mod tests {
     }
 
     #[test]
-    fn polled_startup_first_full_consumption_can_pause_for_full_timeout_then_resume() {
-        for (period_ms, pause_ms) in [(10, 220), (20, 240)] {
+    fn polled_startup_first_full_consumption_can_pause_past_stall_limit_then_resume() {
+        for (period_ms, pause_ms) in [(10, 220), (20, 240), (10, 300)] {
             let first_ms = period_ms / 2;
             let resume_ms = first_ms + pause_ms;
             let mut ready = None;
@@ -896,7 +896,7 @@ mod tests {
 
     #[test]
     fn polled_startup_waits_for_whole_buffer_after_initial_partial_consumption() {
-        for (period_ms, pause_ms) in [(10, 220), (20, 240)] {
+        for (period_ms, pause_ms) in [(10, 220), (20, 240), (10, 300)] {
             let first_ms = period_ms / 2;
             let resume_ms = first_ms + pause_ms;
             let mut ready = None;
