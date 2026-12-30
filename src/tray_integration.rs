@@ -437,6 +437,8 @@ impl App {
             return;
         }
         self.window_visible = true;
+        self.startup_window_geometry
+            .adopt_restore_policy(policy.requests_focus());
         // Native ShowWindow has restored ROOT. Synchronize winit's VISIBLE flag
         // before later commands (notably the first startup maximize) apply flags.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));

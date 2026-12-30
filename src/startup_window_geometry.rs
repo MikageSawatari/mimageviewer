@@ -110,6 +110,7 @@ pub(crate) enum StartupWindowGeometry {
         maximize_after_show: bool,
     },
     AwaitingVisibleMaximize,
+    AwaitingForegroundMaximize,
     /// Commands run after egui finishes the frame, including all its layout passes.
     MaximizeQueued {
         frame_nr: u64,
@@ -158,6 +159,30 @@ impl StartupWindowGeometry {
         matches!(self, Self::AwaitingVisibleMaximize)
     }
 
+    pub(crate) fn awaiting_foreground_maximize(&self) -> bool {
+        matches!(self, Self::AwaitingForegroundMaximize)
+    }
+
+    pub(crate) fn awaiting_maximize(&self) -> bool {
+        self.awaiting_visible_maximize() || self.awaiting_foreground_maximize()
+    }
+
+    pub(crate) fn adopt_restore_policy(&mut self, requests_focus: bool) {
+        if self.awaiting_maximize() {
+            *self = if requests_focus {
+                Self::AwaitingVisibleMaximize
+            } else {
+                Self::AwaitingForegroundMaximize
+            };
+        }
+    }
+
+    pub(crate) fn foreground_reached(&mut self) {
+        if self.awaiting_foreground_maximize() {
+            *self = Self::AwaitingVisibleMaximize;
+        }
+    }
+
     pub(crate) fn take_post_visible_maximize(
         &mut self,
         visible_commit_completed: bool,
@@ -187,7 +212,9 @@ impl StartupWindowGeometry {
                 maximize_after_show,
                 ..
             } => *maximize_after_show || tracked_maximized,
-            Self::AwaitingVisibleMaximize | Self::MaximizeQueued { .. } => true,
+            Self::AwaitingVisibleMaximize
+            | Self::AwaitingForegroundMaximize
+            | Self::MaximizeQueued { .. } => true,
             Self::Complete => tracked_maximized,
         }
     }

@@ -2592,6 +2592,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 crate::startup_registration::Registration::start(
                     &cc.egui_ctx,
                     app.settings.minimize_to_tray_on_close,
+                    settings_load_meta.db_loaded && !crate::settings::session_save_suppressed(),
                 );
             app.startup_registration = registration;
             if let Some(error) = registration_error {

@@ -1297,7 +1297,7 @@ fn tray_start_1417_startup_maximize_waits_for_native_restore_once() {
             app.startup_window_geometry
                 .begin_frame(ctx.cumulative_frame_nr());
             app.commit_startup_maximize_after_native_restore(
-                ctx, &frame, visible, minimized, restoring,
+                ctx, &frame, visible, minimized, restoring, true,
             );
         });
         assert_eq!(
@@ -1320,6 +1320,113 @@ fn tray_start_1417_startup_maximize_waits_for_native_restore_once() {
         }
         output.drop_without_applying_deltas();
     }
+}
+
+#[test]
+fn tray_start_1417b_preserve_foreground_startup_maximize_waits_until_foreground() {
+    use crate::startup_window_geometry::StartupWindowGeometry;
+    use crate::window_activation::MainRestorePolicy;
+
+    let mut app = fixture();
+    app.window_visible = false;
+    app.startup_window_geometry = StartupWindowGeometry::AwaitingVisibleMaximize;
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    frame.settle_initial_native_visibility_hidden();
+    let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+        app.sync_after_restore_with_policy(ctx, MainRestorePolicy::PreserveForeground);
+        app.commit_startup_maximize_after_native_restore(ctx, &frame, true, false, false, false);
+    });
+    assert!(app.window_visible);
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Visible(true))
+    );
+    assert!(
+        !output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Maximized(true))
+    );
+    output.drop_without_applying_deltas();
+    assert_eq!(
+        app.startup_window_geometry,
+        StartupWindowGeometry::AwaitingForegroundMaximize
+    );
+    assert!(app.startup_window_geometry.maximized_to_save(false));
+    for (visible, minimized, restoring, foreground, count) in [
+        (false, false, false, true, 0),
+        (true, true, false, true, 0),
+        (true, false, true, true, 0),
+        (true, false, false, false, 0),
+        (true, false, false, true, 1),
+        (true, false, false, true, 0),
+    ] {
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.startup_window_geometry
+                .begin_frame(ctx.cumulative_frame_nr());
+            app.commit_startup_maximize_after_native_restore(
+                ctx, &frame, visible, minimized, restoring, foreground,
+            );
+        });
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|command| matches!(command, egui::ViewportCommand::Maximized(true)))
+                .count(),
+            count
+        );
+        if !visible || minimized || restoring || !foreground {
+            assert_eq!(
+                app.startup_window_geometry,
+                StartupWindowGeometry::AwaitingForegroundMaximize
+            );
+            assert!(app.startup_window_geometry.maximized_to_save(false));
+        }
+        output.drop_without_applying_deltas();
+    }
+    assert_eq!(app.startup_window_geometry, StartupWindowGeometry::Complete);
+}
+
+#[test]
+fn tray_start_1417b_activate_restore_releases_foreground_maximize_wait() {
+    use crate::startup_window_geometry::StartupWindowGeometry;
+    use crate::window_activation::MainRestorePolicy;
+    let mut app = fixture();
+    app.window_visible = false;
+    app.startup_window_geometry = StartupWindowGeometry::AwaitingForegroundMaximize;
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    frame.settle_initial_native_visibility_hidden();
+    let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+        app.sync_after_restore_with_policy(ctx, MainRestorePolicy::Activate);
+        assert_eq!(
+            app.startup_window_geometry,
+            StartupWindowGeometry::AwaitingVisibleMaximize
+        );
+        app.commit_startup_maximize_after_native_restore(ctx, &frame, true, false, false, false);
+    });
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Maximized(true))
+    );
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn tray_start_1417b_exit_while_waiting_for_foreground_keeps_maximize_and_normal_size() {
+    use crate::startup_window_geometry::StartupWindowGeometry;
+    let mut app = fixture();
+    app.main_hwnd = None;
+    app.settings.ui_scale_factor = 1.0;
+    app.startup_window_geometry = StartupWindowGeometry::AwaitingForegroundMaximize;
+    app.last_window_maximized = false;
+    app.last_inner_size = Some([960.0, 640.0]);
+    app.persist_window_state_and_flush(PersistScope::ProcessIsStopping);
+    assert!(app.settings.window_maximized);
+    assert_eq!(app.settings.window_size, Some([960.0, 640.0]));
 }
 
 #[test]

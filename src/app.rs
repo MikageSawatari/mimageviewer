@@ -71419,33 +71419,41 @@ impl App {
         ctx: &egui::Context,
         frame: &eframe::Frame,
     ) {
-        if !self.startup_window_geometry.awaiting_visible_maximize()
+        if !self.startup_window_geometry.awaiting_maximize()
             || !frame.initial_native_visibility_settled()
         {
             return;
         }
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         #[cfg(windows)]
-        let (visible, minimized) = {
+        let (visible, minimized, foreground) = {
             use windows::Win32::Foundation::HWND;
-            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, IsIconic, IsWindowVisible,
+            };
             let Some(hwnd) = self.main_hwnd else { return };
             let hwnd = HWND(hwnd as *mut _);
             unsafe {
                 (
                     self.window_visible && IsWindowVisible(hwnd).as_bool(),
                     minimized || IsIconic(hwnd).as_bool(),
+                    !self.startup_window_geometry.awaiting_foreground_maximize()
+                        || GetForegroundWindow() == hwnd,
                 )
             }
         };
         #[cfg(not(windows))]
-        let visible = self.window_visible;
+        let (visible, foreground) = (
+            self.window_visible,
+            ctx.input(|i| i.viewport().focused.unwrap_or(false)),
+        );
         self.commit_startup_maximize_after_native_restore(
             ctx,
             frame,
             visible,
             minimized,
             crate::window_activation::main_window_restore_in_progress(),
+            foreground,
         );
     }
 
@@ -71456,11 +71464,20 @@ impl App {
         visible: bool,
         minimized: bool,
         restore_in_progress: bool,
+        foreground: bool,
     ) {
         // The first WM_SIZE from native restore can still reset winit's
         // maximized flag. The restore's existing repaint will revisit the request.
         if restore_in_progress {
             return;
+        }
+        if self.startup_window_geometry.awaiting_foreground_maximize() {
+            // SW_MAXIMIZE activates the HWND. PreserveForeground remains in
+            // effect until the root is already foreground and ready to maximize.
+            if !foreground || !visible || minimized || !frame.initial_native_visibility_settled() {
+                return;
+            }
+            self.startup_window_geometry.foreground_reached();
         }
         self.commit_startup_maximize_for_visibility(ctx, frame, visible, minimized);
     }

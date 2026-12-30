@@ -9965,6 +9965,10 @@ static BACKUP_DONE_THIS_SESSION: AtomicBool = AtomicBool::new(false);
 /// 入力消失」 vs 「本物の main 喪失」。後者の方が遥かに深刻なので前者を選ぶ。
 static MAIN_UNREADABLE_THIS_SESSION: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn session_save_suppressed() -> bool {
+    MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed) || crate::settings_db::save_suppressed()
+}
+
 /// `Settings::save()` が **実際に書き込みへ成功した回数**。
 ///
 /// save は毎回 `Settings` 全体を書くので、**save が 1 回通れば、その瞬間の
@@ -12941,9 +12945,7 @@ impl Settings {
         // - `MAIN_UNREADABLE_THIS_SESSION`: settings.rs 上の抑止 (旧来から維持)
         // - `settings_db::save_suppressed()`: settings_db 側の抑止 (Phase 2 で追加)
         // どちらか一つでも立っていたら書込まない。
-        if MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed)
-            || crate::settings_db::save_suppressed()
-        {
+        if session_save_suppressed() {
             settings_diag_log("settings: save suppressed (session-wide flag set)");
             return false;
         }

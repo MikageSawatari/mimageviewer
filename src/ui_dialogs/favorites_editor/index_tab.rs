@@ -53,7 +53,7 @@ fn draw_tray(ui: &mut egui::Ui, app: &mut App, dirty: &mut bool) {
         let mut checked = matches!(status, Status::On);
         let reason = match status {
             Status::Unavailable(reason) => Some(reason.clone()),
-            _ if busy => Some("起動時の登録を確認しています。".into()),
+            _ if busy => Some("起動時の登録を確認・変更しています。".into()),
             _ if !app.settings.minimize_to_tray_on_close => Some("先にタスクトレイ常駐を ON にしてください。".into()),
             _ => None,
         };

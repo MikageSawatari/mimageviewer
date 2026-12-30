@@ -28,9 +28,15 @@ impl Environment {
         if explicit_data_dir || !same_path(data_dir, default_dir) || !default_dir.is_absolute() {
             return Err("既定のデータフォルダで起動した時だけ登録できます。".into());
         }
+        let invalid_executable =
+            "mIV の起動元を確認できません。mimageviewer.exe から起動してください。";
         let executable = executable
-            .filter(|path| path.is_absolute() && command(path).is_some())
-            .ok_or("mIV の起動元を確認できません。mimageviewer.exe から起動してください。")?;
+            .filter(|path| path.is_absolute())
+            .ok_or(invalid_executable)?;
+        let value = command(&executable).ok_or(invalid_executable)?;
+        if value.encode_utf16().count() > 260 {
+            return Err("mIV を置いた場所のパスが長すぎるため、登録できません。".into());
+        }
         Ok(Self {
             executable,
             name: if portable {
@@ -160,7 +166,7 @@ enum Presence {
     Unknown,
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 fn presence(path: &Path) -> Presence {
     match std::fs::metadata(path) {
         Ok(_) => Presence::Present,
@@ -262,7 +268,22 @@ impl Default for Registration {
 }
 
 impl Registration {
-    pub(crate) fn start(ctx: &egui::Context, tray_enabled: bool) -> (Self, Option<String>) {
+    pub(crate) fn start(
+        ctx: &egui::Context,
+        tray_enabled: bool,
+        settings_loaded: bool,
+    ) -> (Self, Option<String>) {
+        if !settings_loaded {
+            return (
+                Self {
+                    status: Status::Unavailable(
+                        "設定を読み込めなかったため、この起動では変更できません。".into(),
+                    ),
+                    worker: None,
+                },
+                None,
+            );
+        }
         #[cfg(all(windows, not(test)))]
         {
             match Environment::capture() {
@@ -513,6 +534,67 @@ mod tests {
                 .is_err()
             );
             assert!(Environment::new(None, data, data, portable, false).is_err());
+        }
+    }
+
+    #[test]
+    fn tray_start_1417b_unreadable_settings_disable_registration() {
+        for tray_enabled in [false, true] {
+            let (registration, error) =
+                Registration::start(&egui::Context::default(), tray_enabled, false);
+            assert_eq!(
+                registration.status(),
+                &Status::Unavailable(
+                    "設定を読み込めなかったため、この起動では変更できません。".into()
+                )
+            );
+            assert!(registration.worker.is_none());
+            assert!(error.is_none());
+        }
+    }
+
+    #[test]
+    fn tray_start_1417b_run_value_length_counts_utf16_units() {
+        let data = Path::new(r"C:\profile\mimageviewer");
+        let path = |suffix: &str| PathBuf::from(format!(r"C:\miv\{suffix}.exe"));
+        let padding = 260 - command(&path("")).unwrap().encode_utf16().count();
+        for (suffix, expected_len) in [
+            ("a".repeat(padding), 260),
+            ("a".repeat(padding + 1), 261),
+            (format!("{}\u{1F600}", "a".repeat(padding - 2)), 260),
+            (format!("{}\u{1F600}", "a".repeat(padding - 1)), 261),
+        ] {
+            let exe = path(&suffix);
+            assert_eq!(command(&exe).unwrap().encode_utf16().count(), expected_len);
+            let result = Environment::new(Some(exe), data, data, false, false);
+            if expected_len == 260 {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(
+                    result.err().as_deref(),
+                    Some("mIV を置いた場所のパスが長すぎるため、登録できません。")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tray_start_1417b_presence_distinguishes_missing_exe_and_unavailable_drive() {
+        use windows::Win32::Storage::FileSystem::GetLogicalDrives;
+        let temp = tempfile::tempdir().unwrap();
+        let existing = temp.path().join("exists.exe");
+        std::fs::write(&existing, b"fixture").unwrap();
+        assert!(matches!(presence(&existing), Presence::Present));
+        assert!(matches!(
+            presence(&temp.path().join("missing.exe")),
+            Presence::Missing
+        ));
+        let drives = unsafe { GetLogicalDrives() };
+        assert_ne!(drives, 0);
+        if let Some(letter) = (b'A'..=b'Z').find(|letter| drives & (1 << (*letter - b'A')) == 0) {
+            let missing_drive =
+                PathBuf::from(format!("{}:\\miv-presence-probe.exe", char::from(letter)));
+            assert!(matches!(presence(&missing_drive), Presence::Unknown));
         }
     }
 

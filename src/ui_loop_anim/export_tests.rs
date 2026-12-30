@@ -349,7 +349,8 @@ mod gpu_tests {
         let ctx = egui::Context::default();
         for (intent, tray, retained) in [
             (I::WindowClose, true, true),
-            (I::TrayHide, false, true),
+            (I::TrayHide, false, false),
+            (I::TrayHide, true, true),
             (I::WindowClose, false, false),
             (I::ApplicationQuit, true, false),
         ] {
