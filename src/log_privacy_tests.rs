@@ -60,7 +60,9 @@ fn legacy_call_inventory_is_exact() {
         .join("\n");
     assert_eq!(
         inventory,
-        include_str!("../tests/fixtures/log-privacy-1372-legacy.tsv").trim_end(),
+        include_str!("../tests/fixtures/log-privacy-1372-legacy.tsv")
+            .replace("\r\n", "\n")
+            .trim_end(),
         "Legacy call counts changed. Run the migration script for added calls and update the inventory for removed calls."
     );
 }
@@ -78,7 +80,9 @@ fn registered_types_and_hidden_macro_boundary_are_fixed() {
         .join("\n");
     assert_eq!(
         actual,
-        include_str!("../tests/fixtures/log-privacy-1372-registered.txt").trim_end()
+        include_str!("../tests/fixtures/log-privacy-1372-registered.txt")
+            .replace("\r\n", "\n")
+            .trim_end()
     );
     for path in source_files() {
         if path.starts_with(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/safe-log"))
