@@ -116659,12 +116659,12 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        self.idle_prepare.stop();
-        self.cc.cancel.store(true, Ordering::Release);
         if let Some(listener) = &self.activation_listener {
             listener.request_stop();
         }
         self.ref_board_service.retire();
+        self.idle_prepare.stop();
+        self.cc.cancel.store(true, Ordering::Release);
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
         self.retire_depth_export_for_exit();

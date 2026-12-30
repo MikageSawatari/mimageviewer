@@ -1845,6 +1845,13 @@ fn favorite_standard_off_enter_opens_confirmation_then_enter_clears() {
     assert_eq!(h.state().adjustment_favorite_params.get(&id), Some(&custom));
     assert_eq!(h.state().meta_undo.undo_len(), 0);
     // The dialog, rather than the harness, moves focus to OK.
+    assert!(
+        h.state()
+            .favorite_default_clear_confirm
+            .as_ref()
+            .unwrap()
+            .focus_transferred
+    );
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(h.state().favorite_default_clear_confirm.is_none());
@@ -2005,7 +2012,24 @@ fn favorite_standard_confirmation_blocks_background_selection_and_lists_fixed_ta
     for path in paths {
         h.get_by_label(&path);
     }
+    let id = egui::Id::unique("favorite_default_clear_confirm_modal");
+    let confirm_rect = h
+        .ctx
+        .memory(|m| m.area_rect(id))
+        .expect("confirmation area");
+    let editor_layer = crate::ui_dialogs::modal_backdrop::test_support::window_layer("お気に入り");
+    let editor_rect = h
+        .ctx
+        .memory(|m| m.area_rect(editor_layer.id))
+        .expect("favorite editor area");
+    assert!(editor_rect.contains(confirm_rect.center()));
+    assert_eq!(
+        h.ctx.layer_id_at(confirm_rect.center()),
+        Some(egui::LayerId::new(egui::Order::Debug, id))
+    );
     let pos = egui::pos2(background_row.left() + 12.0, background_row.center().y);
+    assert!(editor_rect.contains(pos));
+    assert!(!confirm_rect.contains(pos));
     h.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
@@ -2019,7 +2043,11 @@ fn favorite_standard_confirmation_blocks_background_selection_and_lists_fixed_ta
     h.run_steps(2);
     assert_eq!(selected(&h), ids);
     assert!(h.state().favorite_default_clear_confirm.is_some());
+    assert!(h.state().show_favorites_editor);
     assert_eq!(h.state().adjustment_favorite_params.len(), 2);
+    for id in &ids[..2] {
+        assert_eq!(h.state().adjustment_favorite_params.get(id), Some(&custom));
+    }
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.state().favorite_default_clear_confirm.is_none());

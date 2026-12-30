@@ -25,7 +25,7 @@ pub(crate) mod mangajanai_addon;
 pub(crate) mod measured_footer;
 mod modal_backdrop;
 mod steady_modal;
-pub(crate) use steady_modal::steady_modal;
+pub(crate) use steady_modal::{steady_modal, steady_modal_on};
 mod model_addon;
 mod name_part;
 pub(crate) mod sana_colorize_addon;
