@@ -6003,6 +6003,10 @@ mod tests {
             render_loop(
                 3528,
                 std::time::Duration::from_millis(220),
+                crate::video::audio_device::exclusive::startup_deadline(
+                    std::time::Duration::from_millis(220),
+                    std::time::Duration::from_millis(80),
+                ),
                 || Ok((device.borrow().fifo.len() / 2) as u32),
                 &mut write,
                 || Ok(start),
@@ -6186,6 +6190,220 @@ mod tests {
         fn drop(&mut self) {
             self.0.stops.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn exclusive_reopen_writes_only_silence_until_ready_then_every_first_sample_in_order() {
+        use super::super::audio_device::{self, *};
+        use audio_device::connection::OpenError;
+        use audio_device::exclusive::{Wake, render_loop, startup_deadline};
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+
+        let mut old =
+            super::super::VideoPlayer::stream_ready_disconnected_for_test("old-reopen.mp4".into());
+        let time = audio_device::ledger::ManualTime::new();
+        let standby = Duration::from_millis(300);
+        let selection = OutputSelection {
+            mode: crate::settings::AudioOutputMode::WasapiExclusive,
+            device_id: Some("fake-1408".into()),
+            label: "fake-1408".into(),
+        };
+        let (previous, worker) = AudioOutputRequest::selected_joinable_with_timing_for_test(
+            old.engine_event_tx.clone(),
+            selection.clone(),
+            time.timing(standby, Duration::from_millis(110)),
+        );
+        let old_devices = Arc::new(Mutex::new(Vec::new()));
+        arm_player1408(
+            &mut old,
+            &previous,
+            selection.clone(),
+            old_devices.clone(),
+            0.5,
+        );
+        let old_device = old_devices.lock().unwrap()[0].clone();
+        assert!(old_device.tick().iter().all(|sample| *sample == 0.5));
+        old.shutdown();
+        previous.service_barrier_for_test();
+        assert!(old_device.tick().iter().all(|sample| *sample == 0.0));
+        time.advance(standby);
+        previous.service_barrier_for_test();
+        assert_eq!(old_device.stops.load(Ordering::SeqCst), 1);
+
+        let (wake, _events) = bounded(8);
+        let request = previous.sibling_for_test(
+            crate::video::EngineEventSender::new(
+                wake,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            selection.clone(),
+        );
+        let buffer = make_buffer(44_100);
+        let render_buffer = buffer.clone();
+        let revoke_buffer = buffer.clone();
+        let clock = make_clock();
+        clock.set_volume(1.0);
+        clock.set_muted(false);
+        let state = playing_state();
+        let diag = make_diag();
+        let devices = Arc::new(Mutex::new(Vec::<Arc<Device1408>>::new()));
+        let physical_devices = devices.clone();
+        request.arm(
+            Box::new(ConnectionJob(
+                move |ledger: &mut ledger::Ledger, request: &Arc<AudioOutputRequest>| {
+                    connection::open(
+                        ledger,
+                        request,
+                        &selection,
+                        connection::Target {
+                            endpoint: "fake-1408".into(),
+                            label: "fake-1408".into(),
+                            rate: 44_100,
+                            mix_sample_rate: None,
+                        },
+                        &render_buffer,
+                        |_| {
+                            assert_eq!(render_buffer.lock().unwrap().next_pts_secs, 0.0);
+                            let buffer = render_buffer.clone();
+                            let clock = clock.clone();
+                            let state = state.clone();
+                            let diag = diag.clone();
+                            feed::Source::new(request, diag.clone(), move |samples| {
+                                fill_output(samples, &buffer, &clock, &state, &diag, None)
+                            })
+                        },
+                        |kind, target, feed, _| {
+                            assert_eq!(kind, BackendKind::WasapiExclusive);
+                            let device = Arc::new(Device1408 {
+                                feed: Arc::downgrade(&feed),
+                                record: Mutex::new(RecordedOutput1351::default()),
+                                stops: std::sync::atomic::AtomicUsize::new(0),
+                                exclusive: true,
+                            });
+                            let first = {
+                                let mut devices = physical_devices.lock().unwrap();
+                                assert!(devices.len() < 2);
+                                assert!(
+                                    devices
+                                        .iter()
+                                        .all(|device| device.stops.load(Ordering::SeqCst) == 1)
+                                );
+                                let first = devices.is_empty();
+                                devices.push(device.clone());
+                                first
+                            };
+                            let stream = Physical1408(device.clone());
+                            let origin = Instant::now();
+                            let ticks = Cell::new(0u64);
+                            let ready = Cell::new(false);
+                            let full_timeout = Duration::from_millis(220);
+                            let result = render_loop(
+                                3528,
+                                full_timeout,
+                                startup_deadline(full_timeout, Duration::from_millis(80)),
+                                || Ok((device.record.lock().unwrap().fifo.len() / 2) as u32),
+                                |frames| {
+                                    let mut samples = vec![f32::NAN; frames as usize * 2];
+                                    feed::Feed::written(feed.render(&mut samples), frames);
+                                    device.record.lock().unwrap().write(&samples);
+                                    Ok(())
+                                },
+                                || Ok(origin),
+                                |_| ready.set(true),
+                                || Ok(()),
+                                || {
+                                    // Hand the successful fake's subsequent callbacks to the test.
+                                    if ready.get() {
+                                        return Ok(Wake::Stop);
+                                    }
+                                    ticks.set(ticks.get() + 1);
+                                    if !first || ticks.get() == 1 {
+                                        device.record.lock().unwrap().take(if first {
+                                            3528
+                                        } else {
+                                            441
+                                        });
+                                    }
+                                    Ok(Wake::Audio)
+                                },
+                                || origin + Duration::from_millis(ticks.get() * 10),
+                                |_| OpenError::NotStarted("injected startup timeout".into()),
+                                || panic!("unexpected failure after startup"),
+                            );
+                            if let Err(error) = result {
+                                assert!(first);
+                                drop(feed.end());
+                                // Mark first-attempt bookkeeping so skipping the fresh buffer
+                                // on reopen is observable even though no decoded PCM exists yet.
+                                render_buffer.lock().unwrap().next_pts_secs = 7.0;
+                                return Err(error);
+                            }
+                            assert!(!first && ready.get());
+                            let mut format = OpenedFormat::shared(
+                                target.rate,
+                                target.endpoint.clone(),
+                                target.label.clone(),
+                            );
+                            format.backend = kind;
+                            format.device_buffer_duration = Duration::from_millis(80);
+                            Ok((Box::new(stream) as PhysicalStream, format))
+                        },
+                    )
+                },
+            )),
+            Box::new(move || {
+                revoke_candidate_buffer(&revoke_buffer);
+            }),
+        );
+        assert!(
+            matches!(request.begin(true), OutputState::Ready { format, .. }
+            if format.backend == BackendKind::WasapiExclusive && format.fallback_notice.is_none())
+        );
+        let devices = devices.lock().unwrap();
+        assert_eq!(devices.len(), 2);
+        let first = &devices[0];
+        let second = &devices[1];
+        assert_eq!(first.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(first.record.lock().unwrap().written, vec![0.0; 3528 * 4]);
+        assert!(second.tick().iter().all(|sample| *sample == 0.0));
+        let silent_samples = (3528 + 10 * 441) * 2;
+        assert_eq!(
+            second.record.lock().unwrap().written,
+            vec![0.0; silent_samples]
+        );
+
+        // As in the decoder, supply the new media only after Ready. Each stereo
+        // sample is distinct, with chunk boundaries independent of device writes.
+        let samples: Vec<f32> = (1..=3 * 441 * 2)
+            .map(|sample| sample as f32 / 8192.0)
+            .collect();
+        for (index, chunk) in samples.chunks(257 * 2).enumerate() {
+            buffer.lock().unwrap().processed.push_back(make_chunk(
+                chunk.to_vec(),
+                index as f64 * 257.0 / 44_100.0,
+                88_200.0,
+            ));
+        }
+        for _ in 0..3 {
+            second.tick();
+        }
+        let record = second.record.lock().unwrap();
+        assert!(
+            record.written[..silent_samples]
+                .iter()
+                .all(|sample| *sample == 0.0)
+        );
+        assert_eq!(&record.written[silent_samples..], samples.as_slice());
+        assert!(!record.written.contains(&0.5));
+        drop(record);
+        drop(devices);
+        request.close();
+        request.service_barrier_for_test();
+        drop(request);
+        drop(old);
+        drop(previous);
+        worker.join().unwrap();
     }
 
     fn arm_player1408(
@@ -6889,6 +7107,10 @@ mod tests {
                 render_loop(
                     1764,
                     std::time::Duration::from_millis(220),
+                    crate::video::audio_device::exclusive::startup_deadline(
+                        std::time::Duration::from_millis(220),
+                        std::time::Duration::from_millis(40),
+                    ),
                     || Ok::<_, &str>(queued.get()),
                     |frames| {
                         let secs = elapsed.get() as f64 / 1e9;

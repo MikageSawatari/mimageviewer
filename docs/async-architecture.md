@@ -3362,8 +3362,17 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 
 - **エントリポイント**: `src/tray.rs` (常駐スレッド) + `src/tray_integration.rs` (App メソッド)
 - **単一インスタンス保証**: `src/single_instance.rs` の `Global\mImageViewerInstance_v1`。
-  `installer/mimageviewer.iss` の `AppMutex` と一致させることで、インストーラが自動で
-  「閉じてください」ダイアログを出してくれる (常駐中に DLL 上書きが失敗するのを防ぐ)。
+  `installer/launcher_swap.iss` の `SignalAppShutdown` は shutdown event があれば立て、
+  mutex が消えるまで最大 5 秒待つ。
+  §1.1425 では launcher と core が `crates/browser-view-ipc/src/instance.rs` の共通判定を使う。
+  mutex が無ければ Absent、mutex と activate event があれば Running、mutex だけなら Exiting。
+  Exiting は 50 ms ごとに再判定し、10 秒で知らせて終了する。core は二重起動の guard を即座に
+  破棄し、Absent になれば mutex を取り直す。競合に負けた場合も同じ期限内で再判定する。
+  core は既存 mutex を検出済みなので probe 失敗を Running とし、理由を起動診断に記録して既存の転送経路へ進む。
+  launcher・core とも待機した場合は、期限切れも含め待機時間を `instance_wait_ms` に一度記録する。
+  `App::on_exit` の最初で stop event を立て、待ち受けは stop を最優先 (次に activate、shutdown)
+  として activate / shutdown event を閉じる。join と stop handle の解放は従来どおり App の破棄時、
+  mutex の解放は main の最後。詳細は [終了中の再起動計画](exit-relaunch-1425-plan.md)。
 - **ウィンドウ hide/show**: `App::maybe_intercept_close` が `viewport().close_requested()`
   を検出して `ViewportCommand::CancelClose` に差し替え、Win32 `ShowWindow(SW_HIDE)`
   で隠す。`ViewportCommand::Visible(false)` は eframe/winit の `App::update` を止め、

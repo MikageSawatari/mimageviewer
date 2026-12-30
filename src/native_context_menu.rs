@@ -62,10 +62,39 @@ fn preferred_drop_effect_for_file_verb(verb: ShellClipboardVerb) -> Option<u32> 
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeMenuAnchor {
+    /// Preserve the mouse menu's position at the time Windows shows it.
+    OsCursor,
+    /// Physical client pixels of the request's HWND.
+    ClientPoint { x: i32, y: i32 },
+}
+
+impl NativeMenuAnchor {
+    pub(crate) fn from_egui_client_point(pos: eframe::egui::Pos2, pixels_per_point: f32) -> Self {
+        Self::ClientPoint {
+            x: (pos.x * pixels_per_point).round() as i32,
+            y: (pos.y * pixels_per_point).round() as i32,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn resolve_menu_screen_pos(
+    anchor: NativeMenuAnchor,
+    cursor: impl FnOnce() -> Option<(i32, i32)>,
+    client_to_screen: impl FnOnce(i32, i32) -> Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    match anchor {
+        NativeMenuAnchor::OsCursor => cursor(),
+        NativeMenuAnchor::ClientPoint { x, y } => client_to_screen(x, y).or_else(cursor),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeContextMenuRequest {
     pub hwnd: isize,
-    pub screen_pos: (i32, i32),
+    pub anchor: NativeMenuAnchor,
     pub background_folder: Option<PathBuf>,
     pub paths: Vec<PathBuf>,
     pub miv_items: Vec<MenuNode>,
@@ -278,6 +307,7 @@ mod windows_impl {
         DV_E_DVASPECT, DV_E_LINDEX, DV_E_TYMED, E_INVALIDARG, E_OUTOFMEMORY, HANDLE, HWND, LPARAM,
         LRESULT, POINT, RPC_E_CHANGED_MODE, S_OK, WPARAM,
     };
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, DATADIR_GET,
         DVASPECT_CONTENT, FORMATETC, IAdviseSink, IBindCtx, IDataObject, IDataObject_Impl,
@@ -647,7 +677,23 @@ mod windows_impl {
             &[],
         );
 
-        let (screen_x, screen_y) = cursor_screen_pos().unwrap_or(request.screen_pos);
+        let Some((screen_x, screen_y)) =
+            resolve_menu_screen_pos(request.anchor, cursor_screen_pos, |x, y| {
+                let mut point = POINT { x, y };
+                if unsafe { ClientToScreen(hwnd, &mut point) }.as_bool() {
+                    Some((point.x, point.y))
+                } else {
+                    crate::logger::log(
+                        "native_context_menu: ClientToScreen failed; using OS cursor",
+                    );
+                    None
+                }
+            })
+        else {
+            return NativeContextMenuResult::Fallback {
+                reason: "GetCursorPos failed".to_string(),
+            };
+        };
         let pre_track_ms = elapsed_ms(total_t0);
         emit_native_menu_timing(
             "show_pre_track",
@@ -2497,6 +2543,77 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section1426_egui_client_point_uses_effective_pixels_per_point() {
+        for (pos, scale, expected) in [
+            (eframe::egui::pos2(500.0, 640.0), 1.0, (500, 640)),
+            (eframe::egui::pos2(10.0, 11.0), 1.5, (15, 17)),
+            (eframe::egui::pos2(16.0, 24.0), 1.5 * 1.25, (30, 45)),
+            (eframe::egui::pos2(1.4, 1.6), 1.0, (1, 2)),
+            (eframe::egui::pos2(-1.0, -3.0), 1.5, (-2, -5)),
+        ] {
+            assert_eq!(
+                NativeMenuAnchor::from_egui_client_point(pos, scale),
+                NativeMenuAnchor::ClientPoint {
+                    x: expected.0,
+                    y: expected.1
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn section1426_mouse_anchor_reads_only_os_cursor() {
+        assert_eq!(
+            resolve_menu_screen_pos(
+                NativeMenuAnchor::OsCursor,
+                || Some((1000, 95)),
+                |_, _| panic!("mouse anchor must not convert a client point"),
+            ),
+            Some((1000, 95)),
+        );
+    }
+
+    #[test]
+    fn section1426_touch_anchor_reads_only_converted_client_point() {
+        let cursor_read = std::cell::Cell::new(false);
+        assert_eq!(
+            resolve_menu_screen_pos(
+                NativeMenuAnchor::ClientPoint { x: 500, y: 640 },
+                || {
+                    cursor_read.set(true);
+                    Some((1000, 95))
+                },
+                |x, y| {
+                    assert_eq!((x, y), (500, 640));
+                    Some((x - 1920, y - 1080))
+                },
+            ),
+            Some((-1420, -440)),
+        );
+        assert!(!cursor_read.get());
+    }
+
+    #[test]
+    fn section1426_touch_anchor_falls_back_to_cursor_on_conversion_failure() {
+        assert_eq!(
+            resolve_menu_screen_pos(
+                NativeMenuAnchor::ClientPoint { x: 500, y: 640 },
+                || Some((1000, 95)),
+                |_, _| None,
+            ),
+            Some((1000, 95)),
+        );
+        assert_eq!(
+            resolve_menu_screen_pos(
+                NativeMenuAnchor::ClientPoint { x: 500, y: 640 },
+                || None,
+                |_, _| None,
+            ),
+            None,
+        );
+    }
 
     #[test]
     fn shell_mutation_admission_preserves_source_read_and_clipboard_verbs() {

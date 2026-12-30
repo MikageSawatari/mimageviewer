@@ -23703,6 +23703,7 @@ mod tests {
                 render_loop(
                     1764,
                     std::time::Duration::from_millis(220),
+                    crate::video::audio_device::exclusive::startup_deadline(std::time::Duration::from_millis(220), std::time::Duration::from_millis(40)),
                     || Ok::<_, &str>(queue.borrow().len() as u32),
                     |frames| {
                         let player = player.borrow();
@@ -23739,8 +23740,8 @@ mod tests {
                     || Ok(()),
                     || {
                         if !ready.get() {
-                            startup_elapsed.set(40);
-                            // Consume the startup buffer before starting the EOF scenario.
+                            startup_elapsed.set(startup_elapsed.get() + 40);
+                            // Consume full startup buffers until Ready, then start the EOF scenario.
                             queue.borrow_mut().clear();
                             return Ok(Wake::Audio);
                         }

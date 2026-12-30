@@ -55,6 +55,7 @@ impl Drop for Stream {
 struct Hardware {
     attempts: Mutex<Vec<(BackendKind, String, u32)>>,
     devices: Mutex<Vec<Arc<Device>>>,
+    failed_devices: Mutex<Vec<Arc<Device>>>,
 }
 struct Harness {
     time: ManualTime,
@@ -66,12 +67,20 @@ struct Options {
     label: String,
     mix: Option<u32>,
     fail_exclusive: bool,
+    exclusive_attempts: Vec<ExclusiveAttempt>,
     fail_shared: bool,
     gate: Option<(Sender<()>, Receiver<()>)>,
+    reopen_gate: Option<(Sender<()>, Receiver<()>)>,
     source_gate: Option<(Sender<()>, Receiver<()>)>,
     before_select: Option<Box<dyn FnOnce() + Send>>,
     encoding: SampleEncoding,
     default: bool,
+}
+#[derive(Clone, Copy)]
+enum ExclusiveAttempt {
+    Ready,
+    NotStarted,
+    Failed,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -79,8 +88,10 @@ impl Default for Options {
             label: "fake".into(),
             mix: Some(48_000),
             fail_exclusive: false,
+            exclusive_attempts: Vec::new(),
             fail_shared: false,
             gate: None,
+            reopen_gate: None,
             source_gate: None,
             before_select: None,
             encoding: SampleEncoding::Float32,
@@ -196,6 +207,8 @@ impl Harness {
                         before_select();
                     }
                     let mut source_gate = options.source_gate;
+                    let mut exclusive_attempts = options.exclusive_attempts.into_iter();
+                    let mut gates = [options.gate, options.reopen_gate].into_iter();
                     let ready = Arc::new(AtomicBool::new(false));
                     let result = open(
                         ledger,
@@ -231,12 +244,18 @@ impl Harness {
                         |kind, target, feed, id| {
                             // Model the WASAPI exclusion rule at the physical open boundary.
                             assert!(
-                                !hardware.devices.lock().unwrap().iter().any(|device| {
-                                    device.endpoint == target.endpoint
-                                        && device.stops() == 0
-                                        && (kind == BackendKind::WasapiExclusive
-                                            || device.kind == BackendKind::WasapiExclusive)
-                                }),
+                                !hardware
+                                    .devices
+                                    .lock()
+                                    .unwrap()
+                                    .iter()
+                                    .chain(hardware.failed_devices.lock().unwrap().iter())
+                                    .any(|device| {
+                                        device.endpoint == target.endpoint
+                                            && device.stops() == 0
+                                            && (kind == BackendKind::WasapiExclusive
+                                                || device.kind == BackendKind::WasapiExclusive)
+                                    }),
                                 "incompatible physical output still open"
                             );
                             hardware.attempts.lock().unwrap().push((
@@ -244,13 +263,42 @@ impl Harness {
                                 target.endpoint.clone(),
                                 target.rate,
                             ));
-                            if kind == BackendKind::WasapiExclusive && options.fail_exclusive {
+                            let gate = gates.next().flatten();
+                            let exclusive_attempt = if kind == BackendKind::WasapiExclusive {
+                                exclusive_attempts
+                                    .next()
+                                    .unwrap_or(if options.fail_exclusive {
+                                        ExclusiveAttempt::NotStarted
+                                    } else {
+                                        ExclusiveAttempt::Ready
+                                    })
+                            } else {
+                                ExclusiveAttempt::Ready
+                            };
+                            if matches!(exclusive_attempt, ExclusiveAttempt::NotStarted) {
                                 use std::cell::Cell;
+                                let device = Arc::new(Device {
+                                    id,
+                                    opened_request_id: request.id(),
+                                    kind,
+                                    endpoint: target.endpoint.clone(),
+                                    feed: Arc::downgrade(&feed),
+                                    stops: AtomicUsize::new(0),
+                                    before_drop: Mutex::new(None),
+                                });
+                                hardware.failed_devices.lock().unwrap().push(device.clone());
+                                let stream = Stream(device);
                                 let origin = Instant::now();
                                 let elapsed = Cell::new(Duration::ZERO);
+                                let full_timeout = Duration::from_millis(220);
+                                let deadline = exclusive::startup_deadline(
+                                    full_timeout,
+                                    Duration::from_millis(80),
+                                );
                                 let failure = exclusive::render_loop(
                                     100,
-                                    Duration::from_millis(220),
+                                    full_timeout,
+                                    deadline,
                                     || Ok(100),
                                     |frames| {
                                         let mut samples = vec![f32::NAN; frames as usize * 2];
@@ -258,31 +306,43 @@ impl Harness {
                                         assert!(samples.iter().all(|sample| *sample == 0.0));
                                         Ok(())
                                     },
-                                    || Ok(origin),
+                                    || {
+                                        event(
+                                            "stream_open",
+                                            request.id(),
+                                            &[("stream_id", id.into())],
+                                        );
+                                        Ok(origin)
+                                    },
                                     |_| panic!("stalled device cannot become ready"),
                                     || Ok(()),
                                     || {
                                         if elapsed.get().is_zero() {
-                                            if let Some((entered, resume)) = &options.gate {
+                                            if let Some((entered, resume)) = &gate {
                                                 entered.send(()).unwrap();
                                                 resume
                                                     .recv_timeout(Duration::from_secs(2))
                                                     .unwrap();
                                             }
                                         }
-                                        elapsed.set(elapsed.get() + Duration::from_millis(100));
-                                        assert!(elapsed.get() <= Duration::from_secs(2));
+                                        elapsed.set(elapsed.get() + Duration::from_millis(10));
+                                        assert!(elapsed.get() <= deadline);
                                         Ok(exclusive::Wake::Audio)
                                     },
                                     || origin + elapsed.get(),
-                                    |_| "injected physical failure".to_owned(),
+                                    |_| OpenError::NotStarted("injected physical failure".into()),
                                     || panic!("startup uses its own deadline"),
                                 );
+                                drop(feed.end());
+                                drop(stream);
                                 return Err(failure.unwrap_err());
                             }
-                            if let Some((entered, resume)) = &options.gate {
+                            if let Some((entered, resume)) = &gate {
                                 entered.send(()).unwrap();
                                 resume.recv_timeout(Duration::from_secs(2)).unwrap();
+                            }
+                            if matches!(exclusive_attempt, ExclusiveAttempt::Failed) {
+                                return Err(OpenError::Failed("injected other failure".into()));
                             }
                             if kind == BackendKind::SharedCpal && options.fail_shared {
                                 return Err("injected physical failure".into());
@@ -297,6 +357,7 @@ impl Harness {
                                 before_drop: Mutex::new(None),
                             });
                             hardware.devices.lock().unwrap().push(device.clone());
+                            event("stream_open", request.id(), &[("stream_id", id.into())]);
                             let mut format = OpenedFormat::shared(
                                 target.rate,
                                 target.endpoint.clone(),
@@ -540,7 +601,7 @@ fn exclusive_fallback_reuses_reason_and_rebuilds_display_fields() {
             .unwrap()
             .contains("injected physical failure")
     );
-    assert_eq!(*a.markers.lock().unwrap(), vec![(0.0, false); 2]);
+    assert_eq!(*a.markers.lock().unwrap(), vec![(0.0, false); 3]);
     a.close();
     h.barrier();
     let b = h.arm_with(
@@ -568,7 +629,7 @@ fn exclusive_fallback_reuses_reason_and_rebuilds_display_fields() {
             .unwrap()
             .contains("injected physical failure")
     );
-    assert_eq!(h.attempts().len(), 2);
+    assert_eq!(h.attempts().len(), 3);
     assert!(h.waits().is_empty());
     assert_eq!(h.devices().len(), 1);
     h.devices()[0].expect_audio(0.5);
@@ -902,6 +963,7 @@ fn first_decode_end_or_timeout_sets_standby_deadline_even_before_release() {
 fn failed_exclusive_open_after_close_or_timeout_does_not_try_shared() {
     for timeout in [false, true] {
         let h = Harness::new();
+        let captured = event_capture(&h);
         let (gate, entered, resume) = gate();
         let a = h.arm_with(
             "a",
@@ -916,7 +978,10 @@ fn failed_exclusive_open_after_close_or_timeout_does_not_try_shared() {
         a.enqueue();
         entered.recv_timeout(Duration::from_secs(2)).unwrap();
         if timeout {
-            a.request.wait_for(Duration::ZERO);
+            assert_eq!(
+                a.request.wait_for(Duration::ZERO),
+                OutputState::NoAudio(OutputFailure::Timeout)
+            );
         } else {
             a.close();
         }
@@ -924,6 +989,194 @@ fn failed_exclusive_open_after_close_or_timeout_does_not_try_shared() {
         h.barrier();
         assert_eq!(h.attempts().len(), 1);
         assert!(h.devices().is_empty());
+        let events = captured.lock().unwrap();
+        assert!(request_events(&events, "exclusive_reopen", a.request.id()).is_empty());
+        let failures = request_events(&events, "exclusive_open_failed", a.request.id());
+        assert_eq!(failures.len(), 1);
+        assert_eq!(
+            failures[0]
+                .field("reason")
+                .and_then(serde_json::Value::as_str),
+            Some("injected physical failure")
+        );
+    }
+}
+
+#[test]
+fn exclusive_reopen_outcomes_and_fallback_reason() {
+    use BackendKind::{SharedCpal, WasapiExclusive};
+    use ExclusiveAttempt::*;
+    for (script, attempts, outcome, reason) in [
+        (vec![Ready], vec![WasapiExclusive], None, None),
+        (
+            vec![NotStarted, Ready],
+            vec![WasapiExclusive, WasapiExclusive],
+            Some("ready"),
+            None,
+        ),
+        (
+            vec![NotStarted, NotStarted],
+            vec![WasapiExclusive, WasapiExclusive, SharedCpal],
+            Some("not_started"),
+            Some("injected physical failure"),
+        ),
+        (
+            vec![Failed],
+            vec![WasapiExclusive, SharedCpal],
+            None,
+            Some("injected other failure"),
+        ),
+        (
+            vec![NotStarted, Failed],
+            vec![WasapiExclusive, WasapiExclusive, SharedCpal],
+            Some("failed"),
+            Some("injected other failure"),
+        ),
+    ] {
+        let h = Harness::new();
+        let captured = event_capture(&h);
+        let player = h.arm_with(
+            "a",
+            true,
+            0.25,
+            Options {
+                exclusive_attempts: script,
+                ..Default::default()
+            },
+        );
+        let format = player.begin();
+        h.barrier();
+        assert_eq!(format.backend, *attempts.last().unwrap());
+        let expected_notice =
+            reason.map(|reason| format!("fake を排他で使えないため、共有で再生します ({reason})"));
+        assert_eq!(format.fallback_notice, expected_notice);
+        assert_eq!(player.request.take_notice(), expected_notice);
+        assert_eq!(
+            h.attempts()
+                .iter()
+                .map(|attempt| attempt.0)
+                .collect::<Vec<_>>(),
+            attempts
+        );
+        assert_eq!(
+            *player.markers.lock().unwrap(),
+            vec![(0.0, false); attempts.len()]
+        );
+        assert!(h.waits().is_empty());
+        player.close();
+        h.barrier();
+        h.advance(STANDBY);
+        let events = captured.lock().unwrap();
+        let reopened = request_events(&events, "exclusive_reopen", player.request.id());
+        assert_eq!(reopened.len(), outcome.is_some() as usize);
+        if let Some(outcome) = outcome {
+            assert_eq!(
+                reopened[0]
+                    .field("outcome")
+                    .and_then(serde_json::Value::as_str),
+                Some(outcome)
+            );
+        }
+        let failures = request_events(&events, "exclusive_open_failed", player.request.id());
+        assert_eq!(failures.len(), reason.is_some() as usize);
+        if let Some(reason) = reason {
+            assert_eq!(
+                failures[0]
+                    .field("reason")
+                    .and_then(serde_json::Value::as_str),
+                Some(reason)
+            );
+        }
+        if outcome == Some("ready") {
+            let failed = h.hardware.failed_devices.lock().unwrap();
+            let device = h.devices()[0].clone();
+            assert_eq!(failed.len(), 1);
+            assert_ne!(failed[0].id, device.id);
+            assert_eq!(failed[0].stops(), 1);
+            assert_eq!(device.stops(), 1);
+            let physical: Vec<_> = events
+                .iter()
+                .filter(|event| matches!(event.name.as_str(), "stream_open" | "stream_end"))
+                .map(|event| (event.name.as_str(), event_id(event, "stream_id").unwrap()))
+                .collect();
+            assert_eq!(
+                physical,
+                vec![
+                    ("stream_open", failed[0].id),
+                    ("stream_end", failed[0].id),
+                    ("stream_open", device.id),
+                    ("stream_end", device.id)
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn close_during_exclusive_reopen_reuses_success_or_skips_shared_on_failure() {
+    for second in [
+        ExclusiveAttempt::Ready,
+        ExclusiveAttempt::NotStarted,
+        ExclusiveAttempt::Failed,
+    ] {
+        let h = Harness::new();
+        let (gate, entered, resume) = gate();
+        let player = h.arm_with(
+            "a",
+            true,
+            0.25,
+            Options {
+                exclusive_attempts: vec![ExclusiveAttempt::NotStarted, second],
+                reopen_gate: Some(gate),
+                ..Default::default()
+            },
+        );
+        player.enqueue();
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        player.close();
+        resume.send(()).unwrap();
+        h.barrier();
+        assert_eq!(h.attempts().len(), 2);
+        if matches!(second, ExclusiveAttempt::Ready) {
+            let device = h.devices()[0].clone();
+            device.expect_audio(0.0);
+            assert_eq!(device.stops(), 0);
+            let next = h.arm("a", true, 0.5);
+            assert_eq!(next.begin().backend, BackendKind::WasapiExclusive);
+            assert_eq!(h.attempts().len(), 2);
+            assert_eq!(h.devices().len(), 1);
+            device.expect_audio(0.5);
+        } else {
+            assert!(h.devices().is_empty());
+        }
+    }
+}
+
+#[test]
+fn exclusive_reopen_waits_for_other_mode_once_and_each_request_can_reopen() {
+    let h = Harness::new();
+    let shared = h.arm("a", false, 0.25);
+    shared.begin();
+    shared.close();
+    h.barrier();
+    for expected_attempts in [3, 5] {
+        let player = h.arm_with(
+            "a",
+            true,
+            0.5,
+            Options {
+                exclusive_attempts: vec![ExclusiveAttempt::NotStarted, ExclusiveAttempt::Ready],
+                ..Default::default()
+            },
+        );
+        let format = player.begin();
+        assert_eq!(format.backend, BackendKind::WasapiExclusive);
+        assert!(format.fallback_notice.is_none());
+        assert_eq!(h.attempts().len(), expected_attempts);
+        assert_eq!(h.waits(), vec![MODE_WAIT]);
+        player.close();
+        h.barrier();
+        h.advance(STANDBY);
     }
 }
 #[test]
@@ -955,10 +1208,11 @@ fn exclusive_fallback_failure_and_success_keep_rate_endpoint_and_reset_candidate
             h.attempts(),
             vec![
                 (BackendKind::WasapiExclusive, "fixed".into(), 96_000),
+                (BackendKind::WasapiExclusive, "fixed".into(), 96_000),
                 (BackendKind::SharedCpal, "fixed".into(), 96_000)
             ]
         );
-        assert_eq!(*a.markers.lock().unwrap(), vec![(0.0, false); 2]);
+        assert_eq!(*a.markers.lock().unwrap(), vec![(0.0, false); 3]);
     }
 }
 #[test]
@@ -1287,9 +1541,11 @@ fn exclusive_render_exit_retires_before_slow_teardown_and_next_open() {
                     || {
                         let origin = Instant::now();
                         let step = std::cell::Cell::new(0);
+                        let full_timeout = Duration::from_millis(220);
                         exclusive::render_loop(
                             100,
-                            Duration::from_millis(220),
+                            full_timeout,
+                            exclusive::startup_deadline(full_timeout, Duration::from_millis(80)),
                             || Ok(0),
                             |frames| {
                                 let mut samples = vec![0.0; frames as usize * 2];
@@ -1301,7 +1557,8 @@ fn exclusive_render_exit_retires_before_slow_teardown_and_next_open() {
                             || Ok(()),
                             || {
                                 step.set(step.get() + 1);
-                                if step.get() == 1 {
+                                // Finish startup before injecting the render failure.
+                                if step.get() <= 2 {
                                     return Ok(exclusive::Wake::Audio);
                                 }
                                 if panic_exit {
@@ -1549,9 +1806,10 @@ fn physical_and_request_ids_match_new_reused_and_fallback_outputs() {
             .iter()
             .filter(|event| event.name == "stream_end")
             .collect();
-        assert_eq!(ends.len(), 1);
-        assert_eq!(event_id(ends[0], "stream_id"), Some(device.id));
-        assert_eq!(event_id(ends[0], "opened_request_id"), Some(a_id));
-        assert!(ends[0].field("request_id").is_none());
+        assert_eq!(ends.len(), if fallback { 3 } else { 1 });
+        let end = ends.last().unwrap();
+        assert_eq!(event_id(end, "stream_id"), Some(device.id));
+        assert_eq!(event_id(end, "opened_request_id"), Some(a_id));
+        assert!(end.field("request_id").is_none());
     }
 }

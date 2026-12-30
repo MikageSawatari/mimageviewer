@@ -1081,7 +1081,10 @@ fn assert_right_click_mirror_delivery(playing: bool) {
     render(&mut app, &ctx);
     let requests = menu.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].screen_pos, (120, 80));
+    assert_eq!(
+        requests[0].anchor,
+        crate::native_context_menu::NativeMenuAnchor::OsCursor
+    );
     assert!(has_enabled_mirror_command(&requests[0].miv_items));
     assert!(app.display_mirror.is_enabled());
     assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
@@ -1722,6 +1725,69 @@ impl CanceledMenuSelection {
 impl Drop for CanceledMenuSelection {
     fn drop(&mut self) {
         CANCELED_MENU_TICKS.with(|slot| slot.set(None));
+    }
+}
+
+#[test]
+fn section1426_grid_menu_request_uses_input_source_and_effective_scale() {
+    use crate::app::ContextMenuAnchor;
+    use crate::native_context_menu::{NativeContextMenuTicks, NativeMenuAnchor};
+
+    let _input = crate::key_input::lock_test_input();
+    let mut app = crate::app::setup_app_for_test();
+    app.current_folder = Some(app.tmp.path().to_owned());
+    app.items = vec![GridItem::Image(app.tmp.path().join("menu.png"))];
+    app.thumbnails = vec![ThumbnailState::Pending];
+    app.image_metas = vec![None];
+    app.visible_indices = vec![0];
+    app.selected = Some(0);
+
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    ctx.set_zoom_factor(1.25);
+    let input = egui::RawInput {
+        viewports: [(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                native_pixels_per_point: Some(1.5),
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let menu = CanceledMenuSelection::new(NativeContextMenuTicks {
+        opened: 100,
+        closed: 200,
+    });
+    let pos = egui::pos2(16.0, 24.0);
+    for (index, (anchor, expected)) in [
+        (
+            ContextMenuAnchor::Touch(pos),
+            NativeMenuAnchor::ClientPoint { x: 30, y: 45 },
+        ),
+        (ContextMenuAnchor::Mouse(pos), NativeMenuAnchor::OsCursor),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+        app.context_menu_anchor = anchor;
+        app.main_hwnd = Some(1); // The menu pump is replaced before using the fake handle.
+        ctx.run_pass(input.clone(), |ctx| {
+            assert_eq!(ctx.native_pixels_per_point(), Some(1.5));
+            assert_eq!(ctx.zoom_factor(), 1.25);
+            assert_eq!(ctx.pixels_per_point(), 1.875);
+            assert!(app.show_context_menu(ctx).is_none());
+        })
+        .drop_without_applying_deltas();
+        app.main_hwnd = None;
+
+        let requests = menu.0.requests();
+        assert_eq!(requests.len(), index + 1);
+        assert_eq!(requests[index].anchor, expected);
+        assert!(app.context_menu_idx.is_none());
     }
 }
 

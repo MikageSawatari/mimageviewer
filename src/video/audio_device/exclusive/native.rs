@@ -134,6 +134,13 @@ impl Drop for WasapiExclusive {
         }
     }
 }
+/// The only failure that lets the caller reopen the exclusive device.
+pub(super) fn start_timeout_error() -> OpenError<windows::core::Error> {
+    OpenError::NotStarted(windows::core::Error::new(
+        AUDCLNT_E_DEVICE_INVALIDATED,
+        START_TIMEOUT_REASON,
+    ))
+}
 fn endpoint(id: &str) -> windows::core::Result<IMMDevice> {
     let id = id
         .parse::<cpal::DeviceId>()
@@ -289,7 +296,7 @@ pub(in crate::video) fn open<R, T>(
     mut written: impl FnMut(R, u32) + Send + 'static,
     retire: impl FnOnce() -> T + Send + 'static,
     lost: impl FnOnce(T, String) + Send + 'static,
-) -> Result<(PhysicalStream, OpenedFormat), String> {
+) -> Result<(PhysicalStream, OpenedFormat), OpenError> {
     let stop = Arc::new(Event::new(true).map_err(|e| e.to_string())?);
     let worker_stop = stop.clone();
     let (reply, ready) = crossbeam_channel::bounded(1);
@@ -299,9 +306,9 @@ pub(in crate::video) fn open<R, T>(
             let mut reply = OpenReply(Some(reply));
             let mut retired = None;
             let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), OpenError> {
                     let com = Com::new(COINIT_MULTITHREADED).map_err(|e| e.to_string())?;
-                    scoped_result(com, || -> windows::core::Result<()> {
+                    scoped_result(com, || -> Result<(), OpenError<windows::core::Error>> {
                         let mut task = 0;
                         let mmcss = optional_mmcss(
                             unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
@@ -376,13 +383,15 @@ pub(in crate::video) fn open<R, T>(
                         opened.encoding = candidate.encoding.sample_encoding();
                         opened.device_buffer_duration = Duration::from_secs_f64(frames as f64 / rate as f64);
                         let wake_100ns = (period / 2).max(1);
-                        let timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
+                        let full_timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
                             + Duration::from_millis(200);
+                        let startup_deadline = startup_deadline(full_timeout, opened.device_buffer_duration);
                         let running = retire_after_render(|| render_loop(
                             frames,
-                            timeout,
-                            || unsafe { client.GetCurrentPadding() },
-                            &mut write,
+                            full_timeout,
+                            startup_deadline,
+                            || unsafe { client.GetCurrentPadding() }.map_err(OpenError::from),
+                            |available| write(available).map_err(OpenError::from),
                             || {
                                 unsafe {
                                     client.Start()?;
@@ -404,6 +413,7 @@ pub(in crate::video) fn open<R, T>(
                             |progress| {
                                 let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
                                 let elapsed_ms = progress.elapsed.as_secs_f64() * 1000.0;
+                                let longest_gap_ms = progress.longest_gap.as_secs_f64() * 1000.0;
                                 super::super::event(
                                     "exclusive_started",
                                     request_id,
@@ -411,28 +421,32 @@ pub(in crate::video) fn open<R, T>(
                                         ("stream_id", stream_id.into()),
                                         ("first_consumption_ms", first_ms.into()),
                                         ("startup_ms", elapsed_ms.into()),
+                                        ("first_frames", progress.first_frames.into()),
                                         ("consumed_frames", progress.consumed_frames.into()),
+                                        ("longest_gap_ms", longest_gap_ms.into()),
                                     ],
                                 );
                                 if progress.elapsed > Duration::from_millis(220) {
                                     crate::logger::log(format!(
-                                        "exclusive startup delayed: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={elapsed_ms:.1}, consumed_frames={}",
-                                        progress.consumed_frames,
+                                        "exclusive startup delayed: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={elapsed_ms:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={longest_gap_ms:.1}",
+                                        progress.first_frames, progress.consumed_frames,
                                     ));
                                 }
                                 reply.ready(opened);
                             },
-                            || timer.arm(wake_100ns),
-                            || wait_for_render(&worker_stop, timer.0, INFINITE),
+                            || timer.arm(wake_100ns).map_err(OpenError::from),
+                            || wait_for_render(&worker_stop, timer.0, INFINITE).map_err(OpenError::from),
                             Instant::now,
                             |progress| {
+                                let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
                                 crate::logger::log(format!(
-                                    "exclusive startup timeout: request_id={request_id}, startup_ms={:.1}, consumed_frames={}",
-                                    progress.elapsed.as_secs_f64() * 1000.0, progress.consumed_frames,
+                                    "exclusive startup timeout: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={:.1}",
+                                    progress.elapsed.as_secs_f64() * 1000.0, progress.first_frames,
+                                    progress.consumed_frames, progress.longest_gap.as_secs_f64() * 1000.0,
                                 ));
-                                windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, START_TIMEOUT_REASON)
+                                start_timeout_error()
                             },
-                            || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full"),
+                            || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full").into(),
                         ), || retired = Some(retire()));
                         running?;
                         Ok(())
