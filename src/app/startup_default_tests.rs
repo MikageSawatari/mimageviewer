@@ -667,6 +667,137 @@ fn tray_start_1417_normal_start_dispatches_in_initial_frame() {
 }
 
 #[test]
+fn tray_start_1417_empty_grid_message_follows_startup_list_loading() {
+    fn contains_label(shape: &egui::Shape, label: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.job.text == label,
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| contains_label(shape, label)),
+            _ => false,
+        }
+    }
+
+    let mut app = fixture();
+    let target = folder(&app, "startup-empty-grid");
+    specific(&mut app, &target);
+    app.initialized = false;
+    app.window_visible = false;
+    let ctx = egui::Context::default();
+    ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+    let draw = |app: &mut App, initial_open: bool, loading: bool, expected: &str| {
+        let output = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 640.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                if initial_open {
+                    app.render_initial_open(ctx);
+                }
+                assert_eq!(app.startup_list_loading(), loading);
+                ctx.root_ui(|ui| {
+                    app.render_grid(ui);
+                });
+            },
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|clipped| contains_label(&clipped.shape, expected)),
+            "expected empty grid label {expected}"
+        );
+        if loading {
+            assert!(!output.shapes.iter().any(|clipped| contains_label(
+                &clipped.shape,
+                "フォルダを入力して Enter キーを押してください",
+            )));
+        }
+        output.drop_without_applying_deltas();
+    };
+
+    // The first hidden frame paints after the existing initial-open checkpoint.
+    draw(&mut app, true, true, "読み込み中…");
+    assert!(app.default_startup_target_pending);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+
+    app.sync_after_restore(&ctx);
+    draw(&mut app, true, true, "読み込み中…");
+    assert!(!app.default_startup_target_pending);
+    let (_tx, _result) = hold_result(&mut app);
+    assert!(app.startup_open_path_resolve_pending.is_some());
+
+    app.cancel_unresolved_open_for_navigation(true);
+    assert!(app.startup_open_path_resolve_pending.is_none());
+    draw(
+        &mut app,
+        false,
+        false,
+        "フォルダを入力して Enter キーを押してください",
+    );
+
+    app.load_folder_and_finish_for_test(target.clone());
+    settle(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&target));
+    assert!(app.items.is_empty());
+    app.default_startup_target_pending = true;
+    draw(&mut app, false, false, "表示するファイルがありません");
+}
+
+#[cfg(windows)]
+#[test]
+fn tray_start_1417_window_state_diagnostic_logs_transitions_and_saved_values() {
+    let mut app = fixture();
+    app.main_hwnd = None;
+    app.startup_window_geometry = crate::startup_window_geometry::StartupWindowGeometry::Complete;
+    app.last_window_maximized = false;
+    app.settings.window_size = Some([1000.0, 700.0]);
+    app.settings.window_pos = Some([20.0, 40.0]);
+    let ctx = egui::Context::default();
+
+    let (_, lines) = crate::logger::capture_for_test(|| {
+        for reported in [Some(true), Some(true), None, Some(false), Some(false)] {
+            let mut input = egui::RawInput::default();
+            let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            viewport.minimized = Some(false);
+            viewport.maximized = reported;
+            ctx.run_pass(input, |ctx| app.track_window_rect(ctx))
+                .drop_without_applying_deltas();
+        }
+        app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
+    });
+    let transitions: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with("[viewport] maximized:"))
+        .collect();
+    assert_eq!(transitions.len(), 2);
+    assert!(transitions[0].contains("false -> true reported=Some(true) minimized=false"));
+    assert!(transitions[1].contains("true -> false reported=Some(false) minimized=false"));
+    assert!(
+        transitions
+            .iter()
+            .all(|line| line.contains("native_zoomed=None"))
+    );
+
+    let saves: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with("[window] save state:"))
+        .collect();
+    assert_eq!(saves.len(), 1);
+    assert!(
+        saves[0]
+            .contains("scope=ProcessKeepsRunning maximized=false tracked=false geometry=Complete")
+    );
+    assert!(saves[0].contains("size=Some([1000.0, 700.0]) pos=Some([20.0, 40.0])"));
+    assert!(saves[0].contains("native_visible=None native_zoomed=None native_normal=None"));
+    assert!(!app.settings.window_maximized);
+    assert_eq!(app.settings.window_size, Some([1000.0, 700.0]));
+    assert_eq!(app.settings.window_pos, Some([20.0, 40.0]));
+}
+
+#[test]
 fn tray_start_1417_adopted_list_consumes_pending_default() {
     let mut app = fixture();
     let target = folder(&app, "adopted");

@@ -2761,6 +2761,13 @@ impl App {
             && !self.items_are_drive_list
     }
 
+    /// The initially empty grid is still waiting for its first startup target.
+    pub(crate) fn startup_list_loading(&self) -> bool {
+        self.main_list_not_adopted()
+            && (self.default_startup_target_pending
+                || self.startup_open_path_resolve_pending.is_some())
+    }
+
     pub(super) fn default_startup_target_ready(&self) -> bool {
         self.default_startup_target_pending
             && self.window_visible

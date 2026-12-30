@@ -71475,6 +71475,33 @@ impl App {
         }
     }
 
+    /// Read current ROOT HWND facts for diagnostic logging only. The normal rect
+    /// is the raw rcNormalPosition (left, top, right, bottom), in native coordinates.
+    fn native_window_state_for_log(&self) -> (Option<bool>, Option<bool>, Option<[i32; 4]>) {
+        #[cfg(windows)]
+        if let Some(hwnd_raw) = self.main_hwnd.filter(|&hwnd| hwnd != 0) {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetWindowPlacement, IsWindowVisible, IsZoomed, WINDOWPLACEMENT,
+            };
+            let hwnd = HWND(hwnd_raw as *mut _);
+            let mut placement = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let normal = unsafe { GetWindowPlacement(hwnd, &mut placement) }
+                .is_ok()
+                .then(|| {
+                    let rect = placement.rcNormalPosition;
+                    [rect.left, rect.top, rect.right, rect.bottom]
+                });
+            return (Some(visible), Some(zoomed), normal);
+        }
+        (None, None, None)
+    }
+
     /// ウィンドウの矩形を記録する。**2 つの値を別々に持つ。**
     ///
     /// - [`Self::last_window_rect`] = いま居る場所。最大化・最小化中も更新する
@@ -71528,6 +71555,13 @@ impl App {
         } else {
             read_window_state(self.last_window_maximized, minimized, reported_maximized)
         };
+        if self.last_window_maximized != window_state.maximized {
+            let (_, native_zoomed, _) = self.native_window_state_for_log();
+            crate::logger::log(format!(
+                "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?}",
+                self.last_window_maximized, window_state.maximized,
+            ));
+        }
         self.last_window_maximized = window_state.maximized;
 
         if window_state.rect_is_restorable {
@@ -96265,6 +96299,15 @@ impl App {
         self.settings.window_maximized = self
             .startup_window_geometry
             .maximized_to_save(self.last_window_maximized);
+        let (native_visible, native_zoomed, native_normal) = self.native_window_state_for_log();
+        crate::logger::log(format!(
+            "[window] save state: scope={scope:?} maximized={} tracked={} geometry={:?} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
+            self.settings.window_maximized,
+            self.last_window_maximized,
+            self.startup_window_geometry,
+            self.settings.window_size,
+            self.settings.window_pos,
+        ));
         self.prepare_page_edit_history_boundary();
         if scope.waits_for_sidecar_writer() {
             let commits = self.take_parked_page_edit_exit_commits();
