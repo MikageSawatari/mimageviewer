@@ -187,6 +187,7 @@
 | [fullscreen-navigation-consistency.md](fullscreen-navigation-consistency.md) | フルスクリーン / 検索結果 / 動画タイルをまたぐ Ctrl+↑↓・境界ヒント・前後移動の統一仕様メモ |
 | [keymap-spec.md](keymap-spec.md) + [key-customization-impl-plan.md](key-customization-impl-plan.md) + [key-command-catalog-plan.md](key-command-catalog-plan.md) | キーボード操作 / ショートカット / `consume_key` / `key_pressed` / native VK 判定 / コマンドカタログ化を触るとき。新しいキー操作は keymap 対応要否を必ず確認 |
 | [grid-background-double-click-plan.md](grid-background-double-click-plan.md) | §1.298 の決定仕様と実装記録。既定OFFの余白double-click、描画領域に一致するletterbox／label／badge、クリック対の単一所有、バー／dialog／touch、選択解除と一覧種類。2026-10-08追加決定を記録、未回答質問なし |
+| [touch-pointer-owner-1430-plan.md](touch-pointer-owner-1430-plan.md) | §1.1430 指がポインタを所有する間のマウス位置通知の抑止、所有交代時の押下終端、native 押下の時刻と座標、変換・一覧・閲覧の回帰試験 |
 | [touch-support-plan.md](touch-support-plan.md) | **仕様確定 / Phase 2 + Step 3d まで実装済み**。タブレット PC のタッチ操作対応。静止画 / 本フルスクリーンは左右タップのページ送り、中央タップの上下クロームと左右パネルハンドル、2 本指ズーム / パン、中央タップを学習するまでの初回オーバーレイヘルプを配線済み。サムネイル一覧は行スナップを維持した 1 本指スクロール、進行方向への release 確定、2 本指ピンチによる列数変更を配線済み。選択済みセルの再タップ open は利用者判断で見送り。動画 / 音楽のタッチ操作は Phase 3。3 領域タップ + 中央クローム + anchor-fraction スクロール + ピンチの設計とフェーズ別工数。タッチ / ポインタ入力を触るときに読む |
 
 ## 仕様・機能

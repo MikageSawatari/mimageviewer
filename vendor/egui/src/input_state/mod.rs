@@ -1315,8 +1315,9 @@ impl PointerState {
                             time: edge_time,
                         });
                     } else {
-                        // Released
-                        let clicked = self.could_any_button_be_click_at(edge_time);
+                        // An unheld button cannot borrow another button's press.
+                        let clicked = self.down[button as usize]
+                            && self.could_any_button_be_click_at(edge_time);
 
                         let click = if clicked {
                             let count = self.click_count(edge_time, pos);
