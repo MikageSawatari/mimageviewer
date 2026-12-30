@@ -2,8 +2,8 @@
 
 use super::db::{IdlePrepareDb, ItemStamp, SkipReason};
 use super::decision::{
-    Decision, Failure, Kind, KindState, Observation, Policy, Remaining, WaitReason, apply_gpu,
-    decide,
+    Decision, Failure, GpuWait, Kind, KindSet, KindState, Observation, Policy, PreparationProblem,
+    Remaining, WaitReason, apply_gpu, decide,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -49,6 +49,14 @@ pub(crate) enum CreateOutcome {
     Unreadable(ItemStamp),
     Cancelled,
     ModelMissing,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Preparation {
+    Ready,
+    Unavailable(PreparationProblem),
+    Interrupted,
 }
 
 /// Owned by the worker. The implementation keeps its review cursor in memory.
@@ -69,15 +77,18 @@ pub(crate) trait Work: Send + 'static {
         Ok(())
     }
 
-    fn gpu_condition(&mut self, _now: Instant, _running: bool) -> Option<(WaitReason, Instant)> {
-        None
+    fn gpu_condition(&mut self, _now: Instant, _running: bool) -> GpuWait {
+        GpuWait::default()
     }
 
     fn interrupt_gpu(&mut self) {}
 
-    /// Only consulted with an admitted AI candidate, before GPU sampling.
-    fn model_missing(&mut self) -> bool {
-        false
+    /// Pure cached preparation result; None requires an admitted preparation unit.
+    fn preparation(&self, _kind: Kind) -> Option<Preparation> {
+        Some(Preparation::Ready)
+    }
+    fn prepare(&mut self, _kind: Kind, _cancel: &AtomicBool) -> Result<Preparation, Failure> {
+        Ok(Preparation::Ready)
     }
 
     fn load_bookkeeping(&mut self, _db: &IdlePrepareDb) -> Result<(), Failure> {
@@ -93,11 +104,7 @@ pub(crate) trait Work: Send + 'static {
     fn observe(&mut self, policy: &Policy, now: Instant) -> Observation;
 
     /// Bounded bookkeeping only; inventory traversal belongs to find_step.
-    fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure>;
-
-    /// Reset only the AI tag review; the thumbnail cursor and counts survive.
-    fn reset_auto_tags(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure>;
-    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure>;
+    fn reset_plan(&mut self, kinds: KindSet, db: &mut IdlePrepareDb) -> Result<(), Failure>;
 
     /// Drop any cached "not created" checks and unconsumed candidate while
     /// retaining the review position. Re-read the current chunk on resumption.
@@ -123,6 +130,7 @@ pub(crate) trait Work: Send + 'static {
         &mut self,
         kind: Kind,
         candidate: Self::Candidate,
+        cancel: &AtomicBool,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure>;
 }
@@ -147,32 +155,68 @@ impl Status {
     }
 }
 
-// A single pending invalidation, consumed at the next search admission. A
-// full review supersedes discarding checks, even if holds overlap a reset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum PlanChange {
-    None,
-    Arrived,
-    Recheck,
-    // Also discards checks for all kinds, so it subsumes Recheck.
-    AutoTagReset,
-    Reset,
-    ThumbnailSettings,
-    AutoTagSettings,
-    Settings,
-    RetrySkipped,
+// Independent notifications accumulate until the next admitted search.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PlanChange {
+    reviews: KindSet,
+    settings: KindSet,
+    arrived: bool,
+    recheck: bool,
+    retry: bool,
 }
-
 impl PlanChange {
-    fn merge(self, other: Self) -> Self {
-        use PlanChange::*;
-        match (self, other) {
-            (ThumbnailSettings, AutoTagReset | AutoTagSettings | Reset)
-            | (AutoTagReset | AutoTagSettings | Reset, ThumbnailSettings)
-            | (Reset, AutoTagSettings)
-            | (AutoTagSettings, Reset) => Settings,
-            _ => self.max(other),
+    const NONE: Self = Self {
+        reviews: KindSet::empty(),
+        settings: KindSet::empty(),
+        arrived: false,
+        recheck: false,
+        retry: false,
+    };
+    const ARRIVED: Self = Self {
+        arrived: true,
+        ..Self::NONE
+    };
+    const RECHECK: Self = Self {
+        recheck: true,
+        ..Self::NONE
+    };
+    const RESET: Self = Self::review(KindSet::all());
+    const RETRY_SKIPPED: Self = Self {
+        retry: true,
+        ..Self::RESET
+    };
+    const fn review(kinds: KindSet) -> Self {
+        Self {
+            reviews: kinds,
+            ..Self::NONE
         }
+    }
+    const fn settings(kinds: KindSet) -> Self {
+        Self {
+            settings: kinds,
+            ..Self::review(kinds)
+        }
+    }
+    fn merge(self, other: Self) -> Self {
+        Self {
+            reviews: self.reviews.union(other.reviews),
+            settings: self.settings.union(other.settings),
+            arrived: self.arrived || other.arrived,
+            recheck: self.recheck || other.recheck,
+            retry: self.retry || other.retry,
+        }
+    }
+    fn is_empty(self) -> bool {
+        self == Self::NONE
+    }
+    fn discards_checks(self) -> bool {
+        self.recheck || !self.reviews.is_empty()
+    }
+    fn requires_bookkeeping(self) -> bool {
+        self.retry || !self.settings.is_empty()
+    }
+    fn inventory_only(self) -> bool {
+        self.arrived && !self.discards_checks()
     }
 }
 
@@ -206,6 +250,7 @@ struct State {
     kinds: Vec<KindState>,
     status: Status,
     pending: PlanChange,
+    cancel: Option<Arc<AtomicBool>>,
     holds: BTreeMap<u64, Option<Wake>>,
     next_hold: u64,
     revision: u64,
@@ -215,6 +260,18 @@ struct State {
 }
 
 impl State {
+    fn interrupt(&self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+    fn queue(&mut self, change: PlanChange) {
+        if change.discards_checks() {
+            self.interrupt();
+        }
+        self.pending = self.pending.merge(change);
+    }
+
     fn decision(&self, now: Instant, observed: &Observation, preferred: Option<Kind>) -> Decision {
         let mut policy = self.policy.clone();
         policy.app_reasons.extend(self.activities.values().copied());
@@ -259,6 +316,16 @@ impl State {
             return false;
         }
         let enabled_changed = self.policy.enabled != policy.enabled;
+        if reset
+            || enabled_changed
+            || self.policy.allow_in_tray != policy.allow_in_tray
+            || self.policy.allow_battery != policy.allow_battery
+            || self.policy.wait_for_gpu != policy.wait_for_gpu
+            || (policy.in_tray && !policy.allow_in_tray)
+            || !policy.app_reasons.is_empty()
+        {
+            self.interrupt();
+        }
         if reset {
             self.request_settings(targets, &[]);
         }
@@ -268,40 +335,29 @@ impl State {
         reset || enabled_changed || self.needs_conditions()
     }
 
-    fn request_reset(&mut self) {
-        self.pending = self.pending.merge(PlanChange::Reset);
-        self.mark_remaining();
+    fn request_review(&mut self, kinds: KindSet) {
+        self.queue_review(PlanChange::review(kinds));
     }
-
-    fn request_auto_tag_reset(&mut self) {
-        self.pending = self.pending.merge(PlanChange::AutoTagReset);
-        let remaining = self.remaining(Kind::AutoTag);
-        if !matches!(remaining, Remaining::Failed(_)) {
-            *remaining = Remaining::Yes;
-        }
-    }
-
-    fn request_settings(&mut self, targets: &[Kind], changed: &[Kind]) {
+    fn queue_review(&mut self, change: PlanChange) {
+        self.queue(change);
         for kind in &mut self.kinds {
-            if changed.contains(&kind.kind) || kind.has_target != targets.contains(&kind.kind) {
-                let change = match kind.kind {
-                    Kind::Thumbnail => PlanChange::ThumbnailSettings,
-                    Kind::AutoTag => PlanChange::AutoTagSettings,
-                };
-                self.pending = self.pending.merge(change);
-                if !matches!(kind.remaining, Remaining::Failed(_)) {
-                    kind.remaining = Remaining::Yes;
-                }
-            }
-        }
-    }
-
-    fn mark_remaining(&mut self) {
-        for kind in &mut self.kinds {
-            if !matches!(kind.remaining, Remaining::Failed(_)) {
+            if change.reviews.contains(kind.kind) && !matches!(kind.remaining, Remaining::Failed(_))
+            {
                 kind.remaining = Remaining::Yes;
             }
         }
+    }
+    fn request_settings(&mut self, targets: &[Kind], changed: &[Kind]) {
+        let kinds = self
+            .kinds
+            .iter()
+            .filter(|kind| {
+                changed.contains(&kind.kind) || kind.has_target != targets.contains(&kind.kind)
+            })
+            .fold(KindSet::empty(), |set, kind| {
+                set.union(KindSet::one(kind.kind))
+            });
+        self.queue_review(PlanChange::settings(kinds));
     }
 
     fn can_bookkeep(&self) -> bool {
@@ -342,6 +398,7 @@ impl Shared {
     fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
         let mut state = self.state.lock().unwrap();
+        state.interrupt();
         state.status = match state.status {
             Status::Running(kind) | Status::Stopping(kind) => Status::Stopping(kind),
             _ => Status::Stopped,
@@ -373,7 +430,8 @@ impl IdlePrepareOwner {
                         })
                         .collect(),
                     status: Status::NotStarted,
-                    pending: PlanChange::Reset,
+                    pending: PlanChange::RESET,
+                    cancel: None,
                     holds: BTreeMap::new(),
                     next_hold: 0,
                     revision: 0,
@@ -439,6 +497,7 @@ impl IdlePrepareOwner {
     ) {
         let mut state = self.shared.state.lock().unwrap();
         publish();
+        state.interrupt();
         state.request_settings(targets, changed);
         state.set_targets(targets);
         state.policy = policy;
@@ -467,6 +526,9 @@ impl IdlePrepareOwner {
                 }
             }
             state.playback = clocks;
+            if state.playback.iter().any(PlaybackSource::is_active) {
+                state.interrupt();
+            }
             state.revision += 1;
         }
         let wake = state.apply_policy(policy, targets);
@@ -480,6 +542,9 @@ impl IdlePrepareOwner {
         Arc::new(move || {
             if let Some(shared) = weak.upgrade() {
                 let mut state = shared.state.lock().unwrap();
+                if state.playback.iter().any(PlaybackSource::is_active) {
+                    state.interrupt();
+                }
                 state.revision += 1;
                 if state.needs_conditions() {
                     shared.changed.notify_all();
@@ -503,13 +568,13 @@ impl IdlePrepareOwner {
     #[cfg(test)]
     pub(crate) fn invalidate_plan(&self) {
         let mut state = self.shared.state.lock().unwrap();
-        state.request_reset();
+        state.request_review(KindSet::all());
         self.shared.changed.notify_all();
     }
 
-    pub(crate) fn invalidate_auto_tags(&self) {
+    pub(crate) fn invalidate_kinds(&self, kinds: KindSet) {
         let mut state = self.shared.state.lock().unwrap();
-        state.request_auto_tag_reset();
+        state.request_review(kinds);
         self.shared.changed.notify_all();
     }
 
@@ -522,7 +587,7 @@ impl IdlePrepareOwner {
                 return;
             };
             let mut state = shared.state.lock().unwrap();
-            state.pending = state.pending.merge(PlanChange::Arrived);
+            state.queue(PlanChange::ARRIVED);
             for kind in &mut state.kinds {
                 if !matches!(kind.remaining, Remaining::Failed(_)) {
                     kind.remaining = Remaining::Yes;
@@ -536,8 +601,7 @@ impl IdlePrepareOwner {
 
     pub(crate) fn retry_skipped(&self) {
         let mut state = self.shared.state.lock().unwrap();
-        state.request_reset();
-        state.pending = PlanChange::RetrySkipped;
+        state.queue_review(PlanChange::RETRY_SKIPPED);
         self.shared.changed.notify_all();
     }
 
@@ -585,15 +649,12 @@ impl IdlePrepareOwner {
 
     #[cfg(test)]
     pub(crate) fn auto_tag_reset_pending_for_test(&self) -> bool {
-        self.shared.state.lock().unwrap().pending == PlanChange::AutoTagReset
+        self.shared.state.lock().unwrap().pending.reviews == KindSet::one(Kind::AutoTag)
     }
 
     #[cfg(test)]
     pub(crate) fn reset_pending_for_test(&self) -> bool {
-        matches!(
-            self.shared.state.lock().unwrap().pending,
-            PlanChange::Reset | PlanChange::Settings | PlanChange::RetrySkipped
-        )
+        self.shared.state.lock().unwrap().pending.reviews == KindSet::all()
     }
 
     #[cfg(test)]
@@ -627,6 +688,7 @@ impl IdlePrepareOwner {
         let id = state.next_hold;
         state.next_hold += 1;
         state.holds.insert(id, None);
+        state.interrupt();
         // Interrupt a condition deadline, but do not wake an exhausted worker.
         if state.needs_conditions() {
             self.shared.changed.notify_all();
@@ -651,6 +713,7 @@ impl IdleActivitySource {
         let id = state.next_activity;
         state.next_activity += 1;
         state.activities.insert(id, reason);
+        state.interrupt();
         state.revision += 1;
         if state.needs_conditions() {
             shared.changed.notify_all();
@@ -735,12 +798,12 @@ impl IdleHold {
 
     pub(crate) fn invalidate_plan(&self) {
         let mut state = self.shared.state.lock().unwrap();
-        state.request_reset();
+        state.request_review(KindSet::all());
         self.shared.changed.notify_all();
     }
-    pub(crate) fn invalidate_auto_tags(&self) {
+    pub(crate) fn invalidate_kinds(&self, kinds: KindSet) {
         let mut state = self.shared.state.lock().unwrap();
-        state.request_auto_tag_reset();
+        state.request_review(kinds);
         self.shared.changed.notify_all();
     }
     pub(crate) fn is_quiet(&self) -> bool {
@@ -773,9 +836,9 @@ impl Drop for IdleHold {
         let mut state = self.shared.state.lock().unwrap();
         let waiter = state.holds.remove(&self.id);
         if state.holds.is_empty() {
-            state.pending = state.pending.merge(PlanChange::Recheck);
+            state.queue(PlanChange::RECHECK);
             if state.needs_conditions()
-                || (state.pending >= PlanChange::ThumbnailSettings && state.can_bookkeep())
+                || (state.pending.requires_bookkeeping() && state.can_bookkeep())
             {
                 self.shared.changed.notify_all();
             }
@@ -792,6 +855,7 @@ enum Step<C> {
     Bookkeeping(PlanChange),
     Search(PlanChange),
     Create(C),
+    Prepare,
     Release,
 }
 
@@ -800,23 +864,16 @@ fn apply_plan_change(
     db: &mut IdlePrepareDb,
     change: PlanChange,
 ) -> Result<(), Failure> {
-    match change {
-        PlanChange::RetrySkipped => {
-            db.retry_skipped()?;
-            work.update_skipped_count(db)?;
-            work.reset_plan(db)?;
-        }
-        PlanChange::Reset | PlanChange::Settings => work.reset_plan(db)?,
-        PlanChange::AutoTagReset | PlanChange::AutoTagSettings => {
-            work.discard_checks();
-            work.reset_auto_tags(db)?;
-        }
-        PlanChange::ThumbnailSettings => {
-            work.discard_checks();
-            work.reset_thumbnails(db)?;
-        }
-        PlanChange::Recheck => work.discard_checks(),
-        PlanChange::Arrived | PlanChange::None => {}
+    if change.retry {
+        db.retry_skipped()?;
+        work.update_skipped_count(db)?;
+    }
+    // A reset of every kind already discards every check.
+    if change.discards_checks() && change.reviews != KindSet::all() {
+        work.discard_checks();
+    }
+    if !change.reviews.is_empty() {
+        work.reset_plan(change.reviews, db)?;
     }
     Ok(())
 }
@@ -842,6 +899,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
     if failed || cleanup_failed {
         state.fail_all(Failure::Work("idle preparation worker panicked".into()));
     }
+    state.cancel = None;
     state.status = Status::Stopped;
     shared.state.clear_poison();
     let waiters = state.take_quiet_waiters();
@@ -874,7 +932,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
     let mut retained = None;
     let mut last_reason = None;
     let mut gpu_active = false;
-    let mut gpu_wait: Option<(WaitReason, Instant)> = None;
+    let mut gpu_wait = GpuWait::default();
     loop {
         let (policy, revision) = {
             let state = shared.state.lock().unwrap();
@@ -884,6 +942,9 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             (state.policy.clone(), state.revision)
         };
         let observed = work.observe(&policy, shared.clock.now());
+        let prepared = candidate
+            .as_ref()
+            .and_then(|(kind, _)| work.preparation(*kind));
         let now = shared.clock.now();
         let mut state = shared.state.lock().unwrap();
         if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
@@ -895,47 +956,33 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         }
         let preferred = current.filter(|_| created < 512);
         let mut decision = state.decision(now, &observed, preferred);
-        let ai_candidate = candidate
-            .as_ref()
-            .is_some_and(|(kind, _)| *kind == Kind::AutoTag);
-        if decision == Decision::Run(Kind::AutoTag)
-            && state.pending == PlanChange::None
-            && ai_candidate
-        {
-            drop(state);
-            let missing = work.model_missing();
-            state = shared.state.lock().unwrap();
-            if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
-                break;
-            }
-            if state.revision != revision
-                || state.pending != PlanChange::None
-                || state.decision(now, &observed, preferred) != decision
-            {
-                continue;
-            }
-            if missing {
-                *state.remaining(Kind::AutoTag) = Remaining::ModelMissing;
-                continue;
-            }
+        let selects_candidate = |decision: &Decision, pending: PlanChange| {
+            pending.is_empty()
+                && matches!(decision, Decision::Run(kind) if candidate.as_ref().is_some_and(|(owner, _)| owner == kind))
+        };
+        let candidate_selected = selects_candidate(&decision, state.pending);
+        if candidate_selected && let Some(Preparation::Unavailable(reason)) = prepared {
+            let kind = candidate.as_ref().unwrap().0;
+            *state.remaining(kind) = Remaining::Unavailable(reason);
+            continue;
         }
-        let ai_selected =
-            |decision: &Decision| *decision == Decision::Run(Kind::AutoTag) && policy.wait_for_gpu;
+        let prepare_needed = candidate_selected && prepared.is_none();
+        let ai_selected = |decision: &Decision| {
+            matches!(decision, Decision::Run(kind) if kind.is_ai()) && policy.wait_for_gpu
+        };
         // A database-only search does not need GPU permission. A retained
         // model still needs monitoring, even when the next unit is a search.
         let needs_gpu = |decision: &Decision, pending: PlanChange| {
             ai_selected(decision)
-                && pending <= PlanChange::Arrived
-                && (retained == Some(Kind::AutoTag)
-                    || (pending == PlanChange::None
-                        && candidate
-                            .as_ref()
-                            .is_some_and(|(kind, _)| *kind == Kind::AutoTag)))
+                && !pending.discards_checks()
+                && (retained.is_some_and(Kind::is_ai)
+                    || (prepared == Some(Preparation::Ready)
+                        && selects_candidate(decision, pending)))
         };
         // Thumbnail work may run between two AI samples. Only an ordinary
         // condition wait or a stronger plan change invalidates the streak.
         let interrupts_gpu = |decision: &Decision, pending: PlanChange| {
-            matches!(decision, Decision::Wait { .. }) || pending > PlanChange::Arrived
+            matches!(decision, Decision::Wait { .. }) || pending.discards_checks()
         };
         let check_gpu = needs_gpu(&decision, state.pending);
         let interrupt_gpu = gpu_active && interrupts_gpu(&decision, state.pending);
@@ -943,12 +990,12 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         if check_gpu || interrupt_gpu {
             drop(state);
             if check_gpu {
-                gpu_wait = work.gpu_condition(now, retained == Some(Kind::AutoTag));
+                gpu_wait = work.gpu_condition(now, retained.is_some_and(Kind::is_ai));
                 gpu_active = true;
             } else {
                 work.interrupt_gpu();
                 gpu_active = false;
-                gpu_wait = None;
+                gpu_wait = GpuWait::default();
             }
             now = shared.clock.now();
             state = shared.state.lock().unwrap();
@@ -966,7 +1013,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 drop(state);
                 work.interrupt_gpu();
                 gpu_active = false;
-                gpu_wait = None;
+                gpu_wait = GpuWait::default();
                 continue;
             }
             if fresh_check != check_gpu {
@@ -979,21 +1026,21 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         // A model may have been released because of GPU load immediately
         // before a search. Observe that wait's deadline without sampling during
         // the search; new pending work supersedes it.
-        let gpu = if !policy.wait_for_gpu {
-            None
-        } else if check_gpu {
-            gpu_wait.clone()
-        } else if state.pending == PlanChange::None {
-            gpu_wait.as_ref().filter(|(_, until)| now < *until).cloned()
-        } else {
-            None
-        };
-        decision = apply_gpu(decision, &state.kinds, gpu);
+        if policy.wait_for_gpu && !prepare_needed {
+            let gpu = if check_gpu {
+                gpu_wait.clone()
+            } else if state.pending.is_empty() {
+                gpu_wait.active(now)
+            } else {
+                GpuWait::default()
+            };
+            decision = apply_gpu(decision, &state.kinds, &gpu);
+        }
         // A committed settings change invalidates persisted counts even while
         // the feature is disabled or waiting for conditions. Explicit Retry
         // also edits only idle_prepare.db. Neither operation inspects images.
         let bookkeeping = matches!(decision, Decision::Wait { .. })
-            && state.pending >= PlanChange::ThumbnailSettings
+            && state.pending.requires_bookkeeping()
             && state.holds.is_empty()
             && state.can_bookkeep();
         if matches!(decision, Decision::Wait { .. })
@@ -1004,7 +1051,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         }
         let release = retained.is_some_and(|kind| {
             !matches!(decision, Decision::Run(next) if next == kind)
-                || state.pending >= PlanChange::Recheck
+                || state.pending.discards_checks()
         });
         let kind = match decision {
             _ if release => retained.unwrap(),
@@ -1064,19 +1111,26 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 current = Some(kind);
                 created = 0;
             }
-            let change = std::mem::replace(&mut state.pending, PlanChange::None);
+            let change = std::mem::take(&mut state.pending);
             if bookkeeping {
                 Step::Bookkeeping(change)
-            } else if change == PlanChange::None
+            } else if change.is_empty()
                 && candidate.as_ref().is_some_and(|(owner, _)| *owner == kind)
             {
-                Step::Create(candidate.take().unwrap().1)
+                if prepared.is_none() {
+                    Step::Prepare
+                } else {
+                    Step::Create(candidate.take().unwrap().1)
+                }
             } else {
                 Step::Search(change)
             }
         };
         let releasing = matches!(step, Step::Release);
         let creating = matches!(step, Step::Create(_));
+        let cancel = matches!(step, Step::Prepare | Step::Create(_))
+            .then(|| Arc::new(AtomicBool::new(false)));
+        state.cancel = cancel.clone();
         state.status = Status::Running(kind);
         drop(state);
         if resumed {
@@ -1085,7 +1139,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
 
         // A panic must not leave Running behind: holders would never see quiet.
         let mut shared_failure = false;
-        let mut model_missing = false;
+        let mut unavailable = None;
         let unit = std::panic::AssertUnwindSafe(|| {
             if releasing {
                 return work.release_resources().map(|_| None);
@@ -1102,16 +1156,24 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 Step::Search(change) => {
                     // Drop stale local candidates outside the mutex.
                     candidate = None;
-                    if change == PlanChange::Arrived {
-                        gpu_wait = None;
+                    if change.inventory_only() {
+                        gpu_wait = GpuWait::default();
                     }
-                    shared_failure = change >= PlanChange::Recheck;
+                    shared_failure = change.discards_checks();
                     apply_plan_change(work, db, change)?;
                     shared_failure = false;
                     work.find_step(kind, db).map(Some)
                 }
+                Step::Prepare => {
+                    if let Preparation::Unavailable(reason) =
+                        work.prepare(kind, cancel.as_deref().unwrap())?
+                    {
+                        unavailable = Some(reason);
+                    }
+                    Ok(None)
+                }
                 Step::Create(item) => {
-                    match work.create(kind, item, db)? {
+                    match work.create(kind, item, cancel.as_deref().unwrap(), db)? {
                         CreateOutcome::Unreadable(item) => {
                             if !shared.stopping.load(Ordering::Acquire) {
                                 shared_failure = true;
@@ -1119,10 +1181,13 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                                 work.update_skipped_count(db)?;
                             }
                         }
-                        CreateOutcome::ModelMissing => model_missing = true,
+                        CreateOutcome::ModelMissing => {
+                            unavailable = Some(PreparationProblem::ModelMissing)
+                        }
                         CreateOutcome::Created
                         | CreateOutcome::AlreadyExists
-                        | CreateOutcome::Cancelled => {}
+                        | CreateOutcome::Cancelled
+                        | CreateOutcome::Interrupted => {}
                     }
                     Ok(None)
                 }
@@ -1141,6 +1206,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             crate::logger::log(format!("idle_prepare: {kind:?} stopped: {failure:?}"));
         }
         let mut state = shared.state.lock().unwrap();
+        state.cancel = None;
         match result {
             Err(failure) => {
                 let all = shared_failure || matches!(failure, Failure::Database(_));
@@ -1150,14 +1216,14 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                     *state.remaining(kind) = Remaining::Failed(failure);
                 }
             }
-            Ok(None) if model_missing && state.pending == PlanChange::None => {
-                *state.remaining(kind) = Remaining::ModelMissing;
+            Ok(None) if unavailable.is_some() && state.pending.is_empty() => {
+                *state.remaining(kind) = Remaining::Unavailable(unavailable.unwrap());
             }
             Ok(Some(Search::Found(item))) => candidate = Some((kind, item)),
-            Ok(Some(Search::Exhausted)) if state.pending == PlanChange::None => {
+            Ok(Some(Search::Exhausted)) if state.pending.is_empty() => {
                 *state.remaining(kind) = Remaining::None
             }
-            Ok(Some(Search::MissingDrive(drive))) if state.pending == PlanChange::None => {
+            Ok(Some(Search::MissingDrive(drive))) if state.pending.is_empty() => {
                 *state.remaining(kind) = Remaining::MissingDrive(drive)
             }
             _ => {}

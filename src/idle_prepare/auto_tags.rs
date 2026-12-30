@@ -1,9 +1,9 @@
 //! Auto-tag review uses metadata stores only. Model ownership is confined to
 //! admitted creation units and is released before the owner becomes quiet.
 use super::db::IdlePrepareDb;
-use super::decision::{Failure, Kind};
+use super::decision::{Failure, Kind, PreparationProblem};
 use super::list::Row;
-use super::owner::CreateOutcome;
+use super::owner::{CreateOutcome, Preparation};
 use super::review::{
     Backend, Candidate, Creation, Read, RequestRecheck, metadata_stamp, prepare_source,
     source_root_missing,
@@ -211,19 +211,35 @@ impl AutoTags {
     pub(super) fn cpu_only(&self) -> bool {
         self.runtime.cpu_only()
     }
-    pub(super) fn model_missing(&mut self) -> bool {
-        if matches!(self.model, Model::Unchecked) {
-            #[cfg(test)]
-            if self.model_probe.is_some() {
-                return false;
-            }
-            if !super::ui_query::tagger_model_index_present(&self.data) {
-                self.model = Model::Missing;
-            }
+    pub(super) fn preparation(&self) -> Option<Preparation> {
+        match self.model {
+            Model::Unchecked => None,
+            Model::Missing => Some(Preparation::Unavailable(PreparationProblem::ModelMissing)),
+            Model::Verified(_) => Some(Preparation::Ready),
         }
-        matches!(self.model, Model::Missing)
+    }
+    pub(super) fn prepare_model(&mut self, cancel: &AtomicBool) -> Preparation {
+        if let Some(prepared) = self.preparation() {
+            return prepared;
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Preparation::Interrupted;
+        }
+        let path = self.probe_model(cancel);
+        if cancel.load(Ordering::Acquire) {
+            return Preparation::Interrupted;
+        }
+        self.model = path.map_or(Model::Missing, Model::Verified);
+        self.preparation().unwrap()
     }
 
+    #[cfg(test)]
+    pub(super) fn set_model_probe_for_test(
+        &mut self,
+        probe: impl FnMut(&AtomicBool) -> Option<PathBuf> + Send + 'static,
+    ) {
+        self.model_probe = Some(Box::new(probe));
+    }
     pub(super) fn forget_model(&mut self) {
         self.model = Model::Unchecked;
     }
@@ -236,22 +252,12 @@ impl AutoTags {
         }
         Ok(())
     }
-    fn verify_model(&mut self) {
-        if !matches!(self.model, Model::Unchecked) || self.stopping.load(Ordering::Acquire) {
-            return;
-        }
-        let path = self.probe_model();
-        if !self.stopping.load(Ordering::Acquire) {
-            self.model = path.map_or(Model::Missing, Model::Verified);
-        }
-    }
-
-    fn probe_model(&mut self) -> Option<PathBuf> {
+    fn probe_model(&mut self, cancel: &AtomicBool) -> Option<PathBuf> {
         #[cfg(test)]
         if let Some(probe) = &mut self.model_probe {
-            return probe(&self.stopping);
+            return probe(cancel);
         }
-        crate::tagger_addon::model_path_at(&self.data.join("addons").join("tagger"), &self.stopping)
+        crate::tagger_addon::model_path_at(&self.data.join("addons").join("tagger"), cancel)
     }
 
     fn prepare(&mut self, model: &Path, metadata: &Path) -> Result<bool, Failure> {
@@ -352,9 +358,10 @@ impl Backend for AutoTags {
         if self.stopping.load(Ordering::Acquire) {
             return Ok(cancelled());
         }
-        if self.model_missing() {
+        let Model::Verified(model) = &self.model else {
             return Ok(Creation::Outcome(CreateOutcome::ModelMissing));
-        }
+        };
+        let model = model.clone();
         let current = settings.latest();
 
         let source = {
@@ -391,14 +398,6 @@ impl Backend for AutoTags {
         if db.is_skipped(Kind::AutoTag, &stamp)? || self.stopping.load(Ordering::Acquire) {
             return Ok(cancelled());
         }
-        self.verify_model();
-        if self.stopping.load(Ordering::Acquire) {
-            return Ok(cancelled());
-        }
-        let Model::Verified(model) = &self.model else {
-            return Ok(Creation::Outcome(CreateOutcome::ModelMissing));
-        };
-        let model = model.clone();
         let metadata = crate::tagger_addon::metadata_path(&model);
         let prepared = self.prepare(&model, &metadata);
         if self.stopping.load(Ordering::Acquire) || !prepared? {

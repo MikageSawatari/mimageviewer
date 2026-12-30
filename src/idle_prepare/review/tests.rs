@@ -129,7 +129,7 @@ impl Fixture {
     }
 
     fn reset(&mut self) {
-        self.work.reset_plan(&mut self.db).unwrap();
+        self.work.reset_plan(KindSet::all(), &mut self.db).unwrap();
     }
     fn step(&mut self) -> Search<ThumbCandidate> {
         map_search(
@@ -156,9 +156,12 @@ impl Fixture {
         }
     }
     fn create(&mut self, candidate: ThumbCandidate) -> Result<CreateOutcome, Failure> {
-        let result =
-            self.work
-                .create(KIND, PrepareCandidate::Thumbnail(candidate), &mut self.db)?;
+        let result = self.work.create(
+            KIND,
+            PrepareCandidate::Thumbnail(candidate),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut self.db,
+        )?;
         if let CreateOutcome::Unreadable(stamp) = &result {
             self.db.skip(KIND, stamp, SkipReason::UnreadableImage)?;
         }
@@ -250,7 +253,9 @@ fn auto_tag_reset_preserves_thumbnail_counts_and_build_position() {
     assert!(plan.page.iter().any(|row| row.check.is_some()));
     let opens = f.work.review.backend.catalog_opens;
     f.work.discard_checks();
-    f.work.reset_auto_tags(&mut f.db).unwrap();
+    f.work
+        .reset_plan(KindSet::one(Kind::AutoTag), &mut f.db)
+        .unwrap();
     let Stage::Building(plan) = &f.work.review.stage else {
         panic!("thumbnail build position lost");
     };
@@ -309,7 +314,9 @@ fn thumbnail_settings_reset_preserves_auto_tag_counts_and_build_position() {
     settings.targets[0].range = IdlePrepareRange::Days7;
     f.work.context.shared_settings.replace(settings);
     f.work.discard_checks();
-    f.work.reset_thumbnails(&mut f.db).unwrap();
+    f.work
+        .reset_plan(KindSet::one(Kind::Thumbnail), &mut f.db)
+        .unwrap();
     assert!(
         matches!(&f.work.review.stage, Stage::Counting(plan) if plan.cursor == 0 && plan.pending.is_empty())
     );
@@ -353,7 +360,9 @@ fn auto_tag_reset_preserves_thumbnail_counting_cursor_and_finished_snapshot() {
     let opens = f.work.review.backend.catalog_opens;
     assert_eq!(opens, 1);
     f.work.discard_checks();
-    f.work.reset_auto_tags(&mut f.db).unwrap();
+    f.work
+        .reset_plan(KindSet::one(Kind::AutoTag), &mut f.db)
+        .unwrap();
     let Stage::Counting(plan) = &f.work.review.stage else {
         panic!("counting position lost");
     };
@@ -366,7 +375,9 @@ fn auto_tag_reset_preserves_thumbnail_counting_cursor_and_finished_snapshot() {
     let saved = f.counts().unwrap();
     assert_eq!((saved.target, saved.completed), (2, 2));
     f.work.discard_checks();
-    f.work.reset_auto_tags(&mut f.db).unwrap();
+    f.work
+        .reset_plan(KindSet::one(Kind::AutoTag), &mut f.db)
+        .unwrap();
     assert!(matches!(f.work.review.stage, Stage::Done));
     assert_eq!(f.counts(), Some(saved));
     assert_eq!(
@@ -1031,7 +1042,7 @@ fn missing_or_unpublished_inventory_waits_without_writing_counts() {
         InventoryChanges::default(),
         Arc::new(|_| false),
     );
-    work.reset_plan(&mut db).unwrap();
+    work.reset_plan(KindSet::all(), &mut db).unwrap();
     assert!(matches!(
         work.find_step(KIND, &mut db).unwrap(),
         Search::Exhausted
@@ -1467,7 +1478,7 @@ fn idle_prepare_count_benchmark() {
     // go to a disposable DB on the same drive, within the validated fixture.
     let bookkeeping = tempfile::tempdir_in(&data).unwrap();
     let mut db = IdlePrepareDb::open(bookkeeping.path()).unwrap();
-    work.reset_plan(&mut db).unwrap();
+    work.reset_plan(KindSet::all(), &mut db).unwrap();
     let started = Instant::now();
     let mut units = Vec::new();
     while matches!(work.review.stage, Stage::Counting(_)) {
@@ -1543,7 +1554,9 @@ fn candidate_captured_before_completed_delete_cannot_adopt_new_epoch() {
     f.assert_marker_empty();
 }
 
-struct SecondBackend;
+struct SecondBackend {
+    complete: bool,
+}
 impl Backend for SecondBackend {
     type Admission = ();
     type Folder = ();
@@ -1560,14 +1573,14 @@ impl Backend for SecondBackend {
         Ok(Read::Ready(()))
     }
     fn row_complete(&mut self, _: &mut (), _: &Row) -> Result<Read<bool>, Failure> {
-        Ok(Read::Ready(true))
+        Ok(Read::Ready(self.complete))
     }
     fn check_rows(
         &mut self,
         rows: &[Row],
         _: &SettingsSnapshot,
     ) -> Result<Read<Vec<bool>>, Failure> {
-        Ok(Read::Ready(vec![true; rows.len()]))
+        Ok(Read::Ready(vec![self.complete; rows.len()]))
     }
     fn create(
         &mut self,
@@ -1576,7 +1589,54 @@ impl Backend for SecondBackend {
         _: &SharedSettings,
         _: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure> {
-        Ok(Creation::Outcome(CreateOutcome::Created))
+        Ok(Creation::Outcome(if self.complete {
+            CreateOutcome::Created
+        } else {
+            CreateOutcome::Interrupted
+        }))
+    }
+}
+
+#[test]
+fn interrupted_candidate_remains_in_review_and_incremental_work() {
+    for source in [Source::Review, Source::Incremental] {
+        let mut f = Fixture::new();
+        let path = f.image("fictional.png", true);
+        let context = &f.work.context;
+        let mut review = Review::new(
+            Kind::Thumbnail,
+            SecondBackend { complete: false },
+            context.shared_settings.latest(),
+        );
+        review
+            .reset(context, context.shared_settings.latest(), &f.db)
+            .unwrap();
+        if source == Source::Incremental {
+            review.stage = Stage::Done;
+            review.pending.record(root_key(&path), Scope::File);
+        }
+        let next = |review: &mut Review<SecondBackend>, db: &mut IdlePrepareDb| {
+            for _ in 0..20 {
+                match review.find_step(context, db).unwrap() {
+                    Search::Found(candidate) => return candidate,
+                    Search::More => {}
+                    other => panic!("expected candidate: {other:?}"),
+                }
+            }
+            panic!("expected candidate");
+        };
+        let candidate = next(&mut review, &mut f.db);
+        assert_eq!(candidate.source, source);
+        assert_eq!(candidate.row.key, root_key(&path));
+        assert!(matches!(
+            review.create(context, candidate, &mut f.db).unwrap(),
+            CreateOutcome::Interrupted
+        ));
+        let again = next(&mut review, &mut f.db);
+        assert_eq!(again.source, source);
+        assert_eq!(again.row.key, root_key(&path));
+        assert!(review.progress.lock().unwrap().mean_ms.is_none());
+        assert_eq!(f.db.skipped_count().unwrap(), 0);
     }
 }
 
@@ -1589,7 +1649,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
     let first = &mut f.work.review;
     let mut second = Review::new(
         Kind::AutoTag,
-        SecondBackend,
+        SecondBackend { complete: true },
         context.shared_settings.latest(),
     );
     second
@@ -1784,24 +1844,36 @@ fn product_auto_tag_snapshot_counts_without_model_and_creates_after_reset() {
         }
         panic!("candidate expected");
     };
-    let candidate = next(&mut f);
+    let _candidate = next(&mut f);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let id = Uuid::from_u128(1);
     let count = f.work.progress().snapshot(Kind::AutoTag).unwrap().counts[&id];
     assert_eq!((count.target, count.completed), (1, 0));
     assert!(matches!(
-        f.work.create(Kind::AutoTag, candidate, &mut f.db).unwrap(),
-        CreateOutcome::ModelMissing
+        f.work
+            .prepare(Kind::AutoTag, &AtomicBool::new(false))
+            .unwrap(),
+        Preparation::Unavailable(crate::idle_prepare::decision::PreparationProblem::ModelMissing)
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(f.db.skipped_count().unwrap(), 0);
 
     available.store(true, Ordering::Release);
     f.work.discard_checks();
-    f.work.reset_auto_tags(&mut f.db).unwrap();
+    f.work
+        .reset_plan(KindSet::one(Kind::AutoTag), &mut f.db)
+        .unwrap();
     let candidate = next(&mut f);
+    assert_eq!(
+        f.work
+            .prepare(Kind::AutoTag, &AtomicBool::new(false))
+            .unwrap(),
+        Preparation::Ready
+    );
     assert!(matches!(
-        f.work.create(Kind::AutoTag, candidate, &mut f.db).unwrap(),
+        f.work
+            .create(Kind::AutoTag, candidate, &AtomicBool::new(false), &mut f.db)
+            .unwrap(),
         CreateOutcome::Created
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -1853,7 +1925,9 @@ fn model_missing_building_inventory_ready_notification_publishes_counts_without_
         matches!(
             status,
             Status::Waiting {
-                reason: WaitReason::ModelMissing,
+                reason: WaitReason::Unavailable(
+                    crate::idle_prepare::decision::PreparationProblem::ModelMissing
+                ),
                 ..
             }
         )
@@ -1898,16 +1972,18 @@ fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
             Sample::Valid {
                 video_decode_busy: false,
                 utilization: 99.0,
-                free_bytes: u64::MAX,
+                memory: crate::idle_prepare::gpu::MemoryByKind::auto_tag(u64::MAX),
             }
         }
     }
 
     for has_image in [false, true] {
         let mut f = Fixture::new();
-        let addon = f.dir.path().join("addons/tagger");
-        std::fs::create_dir_all(&addon).unwrap();
-        std::fs::write(addon.join("active.json"), b"fictional pointer").unwrap();
+        let model = f.dir.path().join("fictional.onnx");
+        f.work
+            .auto_tags
+            .backend
+            .set_model_probe_for_test(move |_| Some(model.clone()));
         if has_image {
             f.put(&f.root.join("fictional.png"), NOW, 42, true);
         }

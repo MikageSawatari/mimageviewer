@@ -297,13 +297,11 @@ pub(in crate::app) mod tests {
                 drive_problem: None,
             }
         }
-        fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
-            Ok(())
-        }
-        fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
-            self.reset_plan(db)
-        }
-        fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        fn reset_plan(
+            &mut self,
+            _: crate::idle_prepare::decision::KindSet,
+            _: &mut IdlePrepareDb,
+        ) -> Result<(), Failure> {
             Ok(())
         }
         fn discard_checks(&mut self) {}
@@ -318,6 +316,7 @@ pub(in crate::app) mod tests {
             &mut self,
             _: Kind,
             _: (),
+            _: &std::sync::atomic::AtomicBool,
             _: &mut IdlePrepareDb,
         ) -> Result<CreateOutcome, Failure> {
             let _ = self.entered.send(());

@@ -580,7 +580,9 @@ fn delete_worker(
         || !report.store_mutations.rotation_keys().is_empty()
     {
         if let Some(hold) = &scan.idle_hold {
-            hold.invalidate_auto_tags();
+            hold.invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
+                crate::idle_prepare::decision::Kind::AutoTag,
+            ));
         }
     }
     drop(scan);

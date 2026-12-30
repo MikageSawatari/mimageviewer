@@ -68,7 +68,7 @@ impl Work for FakeWork {
         }
     }
 
-    fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+    fn reset_plan(&mut self, _kinds: KindSet, db: &mut IdlePrepareDb) -> Result<(), Failure> {
         self.cursor = 0;
         self.events.send(Event::Reset).unwrap();
         if self.fail_db {
@@ -86,13 +86,6 @@ impl Work for FakeWork {
         Ok(())
     }
 
-    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
-        self.reset_plan(db)
-    }
-
-    fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
-        Ok(())
-    }
     fn discard_checks(&mut self) {
         self.events.send(Event::Recheck).unwrap();
     }
@@ -111,6 +104,7 @@ impl Work for FakeWork {
         &mut self,
         kind: Kind,
         item: usize,
+        _cancel: &AtomicBool,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         assert_eq!(item, self.cursor);
@@ -762,13 +756,17 @@ struct MultiWork {
 
 impl Work for MultiWork {
     type Candidate = ();
-    fn model_missing(&mut self) -> bool {
-        self.missing_model
+    fn preparation(&self, kind: Kind) -> Option<Preparation> {
+        Some(if kind.is_ai() && self.missing_model {
+            Preparation::Unavailable(PreparationProblem::ModelMissing)
+        } else {
+            Preparation::Ready
+        })
     }
-    fn gpu_condition(&mut self, now: Instant, running: bool) -> Option<(WaitReason, Instant)> {
+    fn gpu_condition(&mut self, now: Instant, running: bool) -> GpuWait {
         self.gpu
             .as_mut()
-            .and_then(|gpu| gpu.check(now, running, false))
+            .map_or_else(GpuWait::default, |gpu| gpu.check(now, running, false))
     }
     fn interrupt_gpu(&mut self) {
         if let Some(gpu) = &mut self.gpu {
@@ -788,32 +786,23 @@ impl Work for MultiWork {
         }
         Ok(())
     }
-    fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+    fn reset_plan(&mut self, kinds: KindSet, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         assert!(!self.retained);
-        self.missing_model = false;
-        self.plan_log.lock().unwrap().push(PlanChange::Reset);
+        if kinds.contains(Kind::AutoTag) {
+            self.missing_model = false;
+        }
+        self.plan_log
+            .lock()
+            .unwrap()
+            .push(PlanChange::review(kinds));
         if let Some((false, failure)) = &self.bookkeeping_failure {
             return Err(failure.clone());
         }
         Ok(())
     }
-    fn reset_thumbnails(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
-        assert!(!self.retained);
-        self.plan_log
-            .lock()
-            .unwrap()
-            .push(PlanChange::ThumbnailSettings);
-        Ok(())
-    }
-    fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
-        assert!(!self.retained);
-        self.missing_model = false;
-        self.plan_log.lock().unwrap().push(PlanChange::AutoTagReset);
-        Ok(())
-    }
     fn discard_checks(&mut self) {
         assert!(!self.retained);
-        self.plan_log.lock().unwrap().push(PlanChange::Recheck);
+        self.plan_log.lock().unwrap().push(PlanChange::RECHECK);
     }
     fn find_step(&mut self, kind: Kind, _: &mut IdlePrepareDb) -> Result<Search<()>, Failure> {
         let (tx, rx) = channel();
@@ -824,6 +813,7 @@ impl Work for MultiWork {
         &mut self,
         kind: Kind,
         _: (),
+        _cancel: &AtomicBool,
         _: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         let (tx, rx) = channel();
@@ -959,6 +949,66 @@ impl MultiHarness {
 }
 
 #[test]
+fn plan_changes_union_without_losing_settings_or_notifications() {
+    let thumbnail = KindSet::one(Kind::Thumbnail);
+    let tag = KindSet::one(Kind::AutoTag);
+    let changes = [
+        PlanChange::NONE,
+        PlanChange::ARRIVED,
+        PlanChange::RECHECK,
+        PlanChange::review(tag),
+        PlanChange::settings(thumbnail),
+        PlanChange::settings(tag),
+        PlanChange::RESET,
+        PlanChange::RETRY_SKIPPED,
+    ];
+    for first in changes {
+        for second in changes {
+            let union = first.merge(second);
+            assert_eq!(union, second.merge(first));
+            assert_eq!(union.merge(union), union);
+            for third in changes {
+                assert_eq!(union.merge(third), first.merge(second.merge(third)));
+            }
+            for kind in union.settings.iter() {
+                assert!(union.reviews.contains(kind));
+            }
+        }
+    }
+    for reverse in [false, true] {
+        let disabled = Policy::default();
+        let owner = IdlePrepareOwner::new(disabled.clone(), Kind::PRIORITY);
+        let hold = owner.hold();
+        let change_settings =
+            || owner.update_settings(disabled.clone(), Kind::PRIORITY, &[Kind::Thumbnail], || {});
+        let review_model = || owner.invalidate_kinds(tag);
+        if reverse {
+            review_model();
+            change_settings();
+        } else {
+            change_settings();
+            review_model();
+        }
+        owner.inventory_waker()();
+        owner.retry_skipped();
+        drop(hold);
+        let pending = owner.shared.state.lock().unwrap().pending;
+        assert_eq!(
+            pending,
+            PlanChange {
+                reviews: KindSet::all(),
+                settings: thumbnail,
+                arrived: true,
+                recheck: true,
+                retry: true
+            }
+        );
+        assert!(pending.requires_bookkeeping());
+        assert!(pending.discards_checks());
+    }
+}
+
+#[test]
 fn auto_tag_reset_preserves_exhausted_thumbnail_and_consumes_prior_recheck() {
     let h = MultiHarness::new(Kind::PRIORITY, false);
     h.search(Kind::Thumbnail)
@@ -969,10 +1019,10 @@ fn auto_tag_reset_preserves_exhausted_thumbnail_and_consumes_prior_recheck() {
     drop(h.owner.hold());
     assert_eq!(
         h.owner.shared.state.lock().unwrap().pending,
-        PlanChange::Recheck
+        PlanChange::RECHECK
     );
 
-    h.owner.invalidate_auto_tags();
+    h.owner.invalidate_kinds(KindSet::one(Kind::AutoTag));
     let search = h.search(Kind::AutoTag);
     {
         let state = h.owner.shared.state.lock().unwrap();
@@ -982,9 +1032,9 @@ fn auto_tag_reset_preserves_exhausted_thumbnail_and_consumes_prior_recheck() {
     assert_eq!(
         *h.plan_log.lock().unwrap(),
         [
-            PlanChange::Reset,
-            PlanChange::Recheck,
-            PlanChange::AutoTagReset
+            PlanChange::RESET,
+            PlanChange::RECHECK,
+            PlanChange::review(KindSet::one(Kind::AutoTag))
         ]
     );
     search.send(Ok(Search::Exhausted)).unwrap();
@@ -996,9 +1046,9 @@ fn auto_tag_reset_preserves_exhausted_thumbnail_and_consumes_prior_recheck() {
 #[test]
 fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
     for stronger in [
-        PlanChange::Reset,
-        PlanChange::Settings,
-        PlanChange::RetrySkipped,
+        PlanChange::RESET,
+        PlanChange::settings(KindSet::all()),
+        PlanChange::RETRY_SKIPPED,
     ] {
         for auto_first in [false, true] {
             let h = MultiHarness::new(Kind::PRIORITY, false);
@@ -1008,21 +1058,22 @@ fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
             h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
             h.wait(|r| *r == WaitReason::NoRemaining);
             let hold = h.owner.hold();
-            let full = || match stronger {
-                PlanChange::Reset => h.owner.invalidate_plan(),
-                PlanChange::Settings => {
+            let full = || {
+                if stronger == PlanChange::RESET {
+                    h.owner.invalidate_plan();
+                } else if stronger.retry {
+                    h.owner.retry_skipped();
+                } else {
                     h.owner
-                        .update_settings(policy(), Kind::PRIORITY, Kind::PRIORITY, || {})
+                        .update_settings(policy(), Kind::PRIORITY, Kind::PRIORITY, || {});
                 }
-                PlanChange::RetrySkipped => h.owner.retry_skipped(),
-                _ => unreachable!(),
             };
             if auto_first {
-                hold.invalidate_auto_tags();
+                hold.invalidate_kinds(KindSet::one(Kind::AutoTag));
                 full();
             } else {
                 full();
-                hold.invalidate_auto_tags();
+                hold.invalidate_kinds(KindSet::one(Kind::AutoTag));
             }
             assert_eq!(h.owner.shared.state.lock().unwrap().pending, stronger);
             drop(hold);
@@ -1033,7 +1084,7 @@ fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
             h.wait(|r| *r == WaitReason::NoRemaining);
             assert_eq!(
                 *h.plan_log.lock().unwrap(),
-                [PlanChange::Reset, PlanChange::Reset]
+                [PlanChange::RESET, PlanChange::RESET]
             );
             h.finish();
         }
@@ -1057,7 +1108,7 @@ fn auto_tag_reset_does_not_revive_failed_kind() {
             }
         )
     });
-    h.owner.invalidate_auto_tags();
+    h.owner.invalidate_kinds(KindSet::one(Kind::AutoTag));
     {
         let state = h.owner.shared.state.lock().unwrap();
         assert_eq!(state.kinds[0].remaining, Remaining::None);
@@ -1076,15 +1127,25 @@ fn model_missing_inventory_reviews_without_creating_and_thumbnail_still_runs() {
     h.create(Kind::AutoTag)
         .send(Ok(CreateOutcome::ModelMissing))
         .unwrap();
-    h.wait(|reason| *reason == WaitReason::ModelMissing);
+    h.wait(|reason| {
+        *reason
+            == WaitReason::Unavailable(
+                crate::idle_prepare::decision::PreparationProblem::ModelMissing,
+            )
+    });
     h.owner.inventory_waker()();
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
     h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
-    h.wait(|reason| *reason == WaitReason::ModelMissing);
+    h.wait(|reason| {
+        *reason
+            == WaitReason::Unavailable(
+                crate::idle_prepare::decision::PreparationProblem::ModelMissing,
+            )
+    });
     assert!(h.events.try_recv().is_err());
-    h.owner.invalidate_auto_tags();
+    h.owner.invalidate_kinds(KindSet::one(Kind::AutoTag));
     h.create(Kind::AutoTag)
         .send(Ok(CreateOutcome::Created))
         .unwrap();
@@ -1111,27 +1172,33 @@ fn settings_reset_only_changed_kind_and_merge_both_orders() {
         h.wait(|reason| *reason == WaitReason::NoRemaining);
         let expected = match kinds {
             [Kind::Thumbnail] => vec![
-                PlanChange::Reset,
-                PlanChange::Recheck,
-                PlanChange::ThumbnailSettings,
+                PlanChange::RESET,
+                PlanChange::RECHECK,
+                PlanChange::review(KindSet::one(Kind::Thumbnail)),
             ],
             [Kind::AutoTag] => vec![
-                PlanChange::Reset,
-                PlanChange::Recheck,
-                PlanChange::AutoTagReset,
+                PlanChange::RESET,
+                PlanChange::RECHECK,
+                PlanChange::review(KindSet::one(Kind::AutoTag)),
             ],
-            _ => vec![PlanChange::Reset, PlanChange::Reset],
+            _ => vec![PlanChange::RESET, PlanChange::RESET],
         };
         assert_eq!(*h.plan_log.lock().unwrap(), expected);
         h.finish();
     }
+    let thumb = KindSet::one(Kind::Thumbnail);
+    let tag = KindSet::one(Kind::AutoTag);
     for (first, second) in [
-        (PlanChange::ThumbnailSettings, PlanChange::AutoTagSettings),
-        (PlanChange::AutoTagSettings, PlanChange::ThumbnailSettings),
-        (PlanChange::AutoTagReset, PlanChange::ThumbnailSettings),
-        (PlanChange::ThumbnailSettings, PlanChange::AutoTagReset),
+        (PlanChange::settings(thumb), PlanChange::settings(tag)),
+        (PlanChange::settings(thumb), PlanChange::review(tag)),
     ] {
-        assert_eq!(first.merge(second), PlanChange::Settings);
+        let expected = PlanChange {
+            reviews: KindSet::all(),
+            settings: first.settings.union(second.settings),
+            ..PlanChange::NONE
+        };
+        assert_eq!(first.merge(second), expected);
+        assert_eq!(second.merge(first), expected);
     }
 }
 
@@ -1150,9 +1217,9 @@ fn disabling_auto_tag_drops_candidate_without_creating() {
     assert_eq!(
         *h.plan_log.lock().unwrap(),
         [
-            PlanChange::Reset,
-            PlanChange::Recheck,
-            PlanChange::AutoTagReset
+            PlanChange::RESET,
+            PlanChange::RECHECK,
+            PlanChange::review(KindSet::one(Kind::AutoTag))
         ]
     );
     h.finish();
@@ -1427,7 +1494,7 @@ fn gpu_checks_wait_for_other_conditions_and_new_thumbnail_preempts_gpu_wait() {
             Sample::Valid {
                 video_decode_busy: false,
                 utilization: 99.0,
-                free_bytes: u64::MAX,
+                memory: crate::idle_prepare::gpu::MemoryByKind::auto_tag(u64::MAX),
             }
         }
     }
@@ -1495,7 +1562,7 @@ fn gpu_candidate_survives_warmup_and_running_model_releases_before_next_search()
             Sample::Valid {
                 video_decode_busy: false,
                 utilization: self.0.pop_front().expect("unexpected GPU sample"),
-                free_bytes: u64::MAX,
+                memory: crate::idle_prepare::gpu::MemoryByKind::auto_tag(u64::MAX),
             }
         }
     }
@@ -1543,7 +1610,7 @@ fn gpu_inventory_notices_preserve_consecutive_low_samples() {
             Sample::Valid {
                 utilization: 1.0,
                 video_decode_busy: false,
-                free_bytes: u64::MAX,
+                memory: crate::idle_prepare::gpu::MemoryByKind::auto_tag(u64::MAX),
             }
         }
     }
@@ -1630,7 +1697,7 @@ fn gpu_low_samples_survive_thumbnail_searches_and_short_creates() {
             Sample::Valid {
                 utilization: 1.0,
                 video_decode_busy: false,
-                free_bytes: u64::MAX,
+                memory: crate::idle_prepare::gpu::MemoryByKind::auto_tag(u64::MAX),
             }
         }
     }
@@ -1711,7 +1778,7 @@ fn gpu_notice_during_sampling_keeps_first_low_confirmation() {
             Sample::Valid {
                 utilization: 1.0,
                 video_decode_busy: false,
-                free_bytes: u64::MAX,
+                memory: crate::idle_prepare::gpu::MemoryByKind::auto_tag(u64::MAX),
             }
         }
     }
@@ -1777,22 +1844,16 @@ fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders(
                 drive_problem: None,
             }
         }
-        fn gpu_condition(&mut self, _: Instant, _: bool) -> Option<(WaitReason, Instant)> {
+        fn gpu_condition(&mut self, _: Instant, _: bool) -> GpuWait {
             if self.retained && self.gpu {
                 self.panic_now();
             }
-            None
+            GpuWait::default()
         }
         fn has_resources(&self) -> bool {
             self.retained
         }
-        fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
-            Ok(())
-        }
-        fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
-            Ok(())
-        }
-        fn reset_thumbnails(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        fn reset_plan(&mut self, _: KindSet, _: &mut IdlePrepareDb) -> Result<(), Failure> {
             Ok(())
         }
         fn discard_checks(&mut self) {}
@@ -1803,6 +1864,7 @@ fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders(
             &mut self,
             _: Kind,
             _: (),
+            _cancel: &AtomicBool,
             _: &mut IdlePrepareDb,
         ) -> Result<CreateOutcome, Failure> {
             self.retained = true;

@@ -728,7 +728,9 @@ fn process_auto_job(job: &TagWriteJob, db: &mut crate::tags_db::TagsDb) -> AutoT
             let result = db.remove_auto_tag_keys(keys);
             if result.as_ref().is_ok_and(|keys| !keys.is_empty()) {
                 if let Some(hold) = hold {
-                    hold.invalidate_auto_tags();
+                    hold.invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
+                        crate::idle_prepare::decision::Kind::AutoTag,
+                    ));
                 }
             }
             result

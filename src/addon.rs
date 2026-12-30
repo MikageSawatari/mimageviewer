@@ -843,7 +843,9 @@ fn invalidate_idle_after_addon(
 ) {
     if matches!(event, AddonEvent::Installed { .. } | AddonEvent::Removed) {
         if let Some(hold) = hold {
-            hold.invalidate_auto_tags();
+            hold.invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
+                crate::idle_prepare::decision::Kind::AutoTag,
+            ));
         }
     }
 }

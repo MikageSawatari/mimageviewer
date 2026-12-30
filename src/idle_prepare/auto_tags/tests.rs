@@ -1,7 +1,7 @@
 use super::*;
 use crate::ai::auto_tag_job_worker::MODEL_ID;
 use crate::ai::idle_release::AiUseTracker;
-use crate::idle_prepare::decision::{Observation, Policy, Power, WaitReason};
+use crate::idle_prepare::decision::{KindSet, Observation, Policy, Power, WaitReason};
 use crate::idle_prepare::owner::{IdlePrepareOwner, Search, Status, Work};
 use crate::page_edit_write_epoch::{TestEpochHandle, TestEpochScope};
 use crate::settings::{IdlePrepareRange, Settings};
@@ -163,6 +163,17 @@ impl Fixture {
         });
     }
     fn create(&mut self, db: &mut IdlePrepareDb) -> Result<Creation, Failure> {
+        if self.backend.stopping.load(Ordering::Acquire) {
+            return Ok(Creation::Outcome(CreateOutcome::Cancelled));
+        }
+        let cancel = self.backend.stopping.clone();
+        match self.backend.prepare_model(&cancel) {
+            Preparation::Interrupted => return Ok(Creation::Outcome(CreateOutcome::Interrupted)),
+            Preparation::Unavailable(_) => {
+                return Ok(Creation::Outcome(CreateOutcome::ModelMissing));
+            }
+            Preparation::Ready => {}
+        }
         self.backend
             .create(&self.candidate, Some(&self.target), &self.settings, db)
     }
@@ -382,6 +393,7 @@ struct OneTag {
     target: Target,
     settings: SharedSettings,
     epoch: TestEpochHandle,
+    resets: Arc<AtomicUsize>,
 }
 impl Work for OneTag {
     type Candidate = Candidate<()>;
@@ -398,14 +410,15 @@ impl Work for OneTag {
             drive_problem: None,
         }
     }
-    fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+    fn reset_plan(&mut self, _: KindSet, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.resets.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
-        self.reset_plan(db)
+    fn preparation(&self, _: Kind) -> Option<Preparation> {
+        self.backend.preparation()
     }
-    fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
-        Ok(())
+    fn prepare(&mut self, _: Kind, cancel: &AtomicBool) -> Result<Preparation, Failure> {
+        Ok(self.backend.prepare_model(cancel))
     }
     fn discard_checks(&mut self) {}
     fn find_step(
@@ -422,6 +435,7 @@ impl Work for OneTag {
         &mut self,
         _: Kind,
         candidate: Self::Candidate,
+        _cancel: &AtomicBool,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         let _epoch = TestEpochScope::enter(self.epoch);
@@ -472,6 +486,7 @@ fn auto_tag_hold_waits_for_actual_resource_owner_release() {
         target: f.target,
         settings: f.settings,
         epoch: TestEpochScope::capture().unwrap(),
+        resets: Arc::new(AtomicUsize::new(0)),
     };
     owner.start(work, f.dir.path().to_owned()).unwrap();
     inference.recv_timeout(LIMIT).unwrap();
@@ -498,6 +513,122 @@ fn auto_tag_hold_waits_for_actual_resource_owner_release() {
         )
     });
     owner.stop();
+}
+
+// Exercise the real model preparation with a fake verifier and inference.
+// The verifier's channel exposes the exact admission boundary, not a delay.
+#[test]
+fn idle_prepare_model_verification_interrupts_and_resumes_without_review_reset() {
+    use crate::idle_prepare::decision::AppReason;
+    for action in [
+        "hold",
+        "short_reason",
+        "short_policy",
+        "settings",
+        "inventory",
+        "stop",
+    ] {
+        let _epochs = TestEpochScope::fresh();
+        let mut f = Fixture::new(true);
+        let (entered, verifying) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probe_count = probes.clone();
+        let model = f.dir.path().join("fictional.onnx");
+        f.backend.model_probe = Some(Box::new(move |cancel| {
+            if probe_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                entered.send(()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+                assert_eq!(cancel.load(Ordering::Acquire), action != "inventory");
+            }
+            (!cancel.load(Ordering::Acquire)).then(|| model.clone())
+        }));
+        let inferred = Arc::new(AtomicUsize::new(0));
+        let count = inferred.clone();
+        f.set_runtime(
+            Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(output())
+            }),
+            Arc::new(|| Ok(())),
+        );
+        let policy = Policy {
+            enabled: true,
+            ..Default::default()
+        };
+        let owner = IdlePrepareOwner::new(policy.clone(), &[Kind::AutoTag]);
+        f.backend.stopping = owner.stopping_flag();
+        let resets = Arc::new(AtomicUsize::new(0));
+        let work = OneTag {
+            backend: f.backend,
+            candidate: Some(f.candidate),
+            target: f.target,
+            settings: f.settings,
+            epoch: TestEpochScope::capture().unwrap(),
+            resets: resets.clone(),
+        };
+        owner.start(work, f.dir.path().to_owned()).unwrap();
+        verifying.recv_timeout(LIMIT).unwrap();
+        assert_eq!(owner.status(), Status::Running(Kind::AutoTag));
+        let hold = (action == "hold").then(|| owner.hold());
+        let (wake, quiet) = mpsc::channel();
+        if let Some(hold) = &hold {
+            hold.notify_when_quiet(move || wake.send(()).unwrap());
+            assert!(!hold.is_quiet());
+            assert!(quiet.try_recv().is_err());
+        } else {
+            match action {
+                "short_reason" => drop(owner.activity(AppReason::LocalAi)),
+                "short_policy" => {
+                    let mut blocked = policy.clone();
+                    blocked.app_reasons.insert(AppReason::Playback);
+                    owner.set_policy(blocked, &[Kind::AutoTag]);
+                    owner.set_policy(policy, &[Kind::AutoTag]);
+                }
+                "settings" => owner.update_settings(policy, &[Kind::AutoTag], &[], || {}),
+                "inventory" => {
+                    for _ in 0..3 {
+                        owner.inventory_waker()();
+                    }
+                }
+                "stop" => {
+                    owner.stop();
+                    assert_eq!(owner.status(), Status::Stopping(Kind::AutoTag));
+                }
+                _ => unreachable!(),
+            }
+        }
+        resume.send(()).unwrap();
+        if let Some(hold) = hold {
+            quiet.recv_timeout(LIMIT).unwrap();
+            assert!(hold.is_quiet());
+            assert_eq!(inferred.load(Ordering::SeqCst), 0);
+            drop(hold);
+        }
+        if action == "stop" {
+            owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+            assert_eq!(inferred.load(Ordering::SeqCst), 0);
+            assert_eq!(probes.load(Ordering::SeqCst), 1);
+        } else {
+            owner.wait_for_status_for_test(|status| {
+                matches!(
+                    status,
+                    Status::Waiting {
+                        reason: WaitReason::NoRemaining,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(inferred.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                probes.load(Ordering::SeqCst),
+                if action == "inventory" { 1 } else { 2 }
+            );
+            owner.stop();
+            owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+        }
+        assert_eq!(resets.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[test]
@@ -597,7 +728,7 @@ fn auto_tag_model_probe_missing_is_cached_and_reset_allows_creation() {
 }
 
 #[test]
-fn auto_tag_model_probe_interrupted_is_cancelled_and_leaves_no_skip() {
+fn auto_tag_model_probe_interrupted_is_unconsumed_and_leaves_no_skip() {
     let mut f = Fixture::new(true);
     let db = IdlePrepareDb::open(f.dir.path()).unwrap();
     let stop = f.backend.stopping.clone();
@@ -613,7 +744,7 @@ fn auto_tag_model_probe_interrupted_is_cancelled_and_leaves_no_skip() {
         let mut db = db;
         assert!(matches!(
             f.create(&mut db).unwrap(),
-            Creation::Outcome(CreateOutcome::Cancelled)
+            Creation::Outcome(CreateOutcome::Interrupted)
         ));
         assert!(matches!(f.backend.model, Model::Unchecked));
         assert_eq!(db.skipped_count().unwrap(), 0);

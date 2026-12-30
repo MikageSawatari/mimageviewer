@@ -1,7 +1,7 @@
 use super::{widgets::*, *};
 use crate::idle_prepare::{
     db::Counts,
-    decision::{AppReason, Kind, KindState, Remaining, WaitReason},
+    decision::{AppReason, Kind, KindState, PreparationProblem, Remaining, WaitReason},
     inventory::ListState,
     owner::Status,
     review::Progress,
@@ -65,10 +65,10 @@ impl IdleView {
 
     pub(super) fn model_missing(&self) -> bool {
         self.model_index_present == Some(false)
-            || self
-                .kinds
-                .iter()
-                .any(|k| k.kind == Kind::AutoTag && k.remaining == Remaining::ModelMissing)
+            || self.kinds.iter().any(|k| {
+                k.kind == Kind::AutoTag
+                    && k.remaining == Remaining::Unavailable(PreparationProblem::ModelMissing)
+            })
     }
 
     fn list(&self, id: Uuid) -> ListState {
@@ -182,7 +182,9 @@ pub(super) fn status_text(status: &Status) -> String {
             WaitReason::GpuMeasuring => "GPU の状態を確認しています".into(),
             WaitReason::GpuBusy => "ほかのアプリの GPU 使用が終わるまで待っています".into(),
             WaitReason::GpuMemory => "GPU メモリが空くまで待っています".into(),
-            WaitReason::ModelMissing => "AI タグのモデルがありません".into(),
+            WaitReason::Unavailable(PreparationProblem::ModelMissing) => {
+                "AI タグのモデルがありません".into()
+            }
             WaitReason::GpuUnavailable => "GPU の状態を確認できません".into(),
             WaitReason::NoRemaining => "用意する画像はありません".into(),
             WaitReason::Failed {
@@ -670,7 +672,10 @@ mod tests {
                 WaitReason::SourceDriveMissing { kind, drive },
                 "ドライブが見つかるまで待っています",
             ),
-            (WaitReason::ModelMissing, "AI タグのモデルがありません"),
+            (
+                WaitReason::Unavailable(PreparationProblem::ModelMissing),
+                "AI タグのモデルがありません",
+            ),
             (WaitReason::NoRemaining, "用意する画像はありません"),
             (
                 WaitReason::Failed {
@@ -800,7 +805,7 @@ mod tests {
         assert_eq!(view.presentation(Kind::AutoTag, id, true).mark, Mark::On);
         for remaining in [
             Remaining::Failed(Failure::Work("fictional".into())),
-            Remaining::ModelMissing,
+            Remaining::Unavailable(PreparationProblem::ModelMissing),
         ] {
             view.kinds[0].remaining = remaining;
             assert_eq!(

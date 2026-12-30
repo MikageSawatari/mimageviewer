@@ -1574,7 +1574,9 @@ fn invalidate_idle_after_import(
 ) {
     if let (Some(hold), Ok(summary)) = (hold, result) {
         if summary.committed.auto_tags > 0 || !summary.committed.rotation_keys.is_empty() {
-            hold.invalidate_auto_tags();
+            hold.invalidate_kinds(crate::idle_prepare::decision::KindSet::one(
+                crate::idle_prepare::decision::Kind::AutoTag,
+            ));
         }
     }
 }

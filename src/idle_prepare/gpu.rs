@@ -1,12 +1,12 @@
 //! Worker-only GPU conditions. The PDH query is created lazily at the first
 //! eligible AI unit and remains on the same worker between samples.
-use super::decision::{CONDITION_INTERVAL, WaitReason};
+use super::decision::{CONDITION_INTERVAL, GpuWait, Kind, KindSet, WaitReason};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 // Provisional until the tagger's actual peak is measured.
-const MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const AUTO_TAG_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 const START_BELOW: f64 = 20.0;
 const VIDEO_DECODE_BUSY: f64 = 0.5;
@@ -22,9 +22,30 @@ pub(super) enum Sample {
     Valid {
         utilization: f64,
         video_decode_busy: bool,
-        free_bytes: u64,
+        memory: MemoryByKind,
     },
     Unavailable,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MemoryByKind([u64; Kind::PRIORITY.len()]);
+impl MemoryByKind {
+    pub(super) fn auto_tag(free: u64) -> Self {
+        Self([0, free])
+    }
+    fn insufficient(self) -> KindSet {
+        Kind::PRIORITY
+            .iter()
+            .copied()
+            .filter(|&kind| {
+                let required = match kind {
+                    Kind::Thumbnail => return false,
+                    Kind::AutoTag => AUTO_TAG_MODEL_BYTES + RESERVE_BYTES,
+                };
+                self.0[kind as usize - 1] < required
+            })
+            .fold(KindSet::empty(), |set, kind| set.union(KindSet::one(kind)))
+    }
 }
 
 pub(super) trait Counters: Send {
@@ -47,66 +68,91 @@ impl GpuGate {
     pub(super) fn interrupt(&mut self) {
         self.low = 0;
     }
-    fn wait(&self, sample: Sample, running: bool) -> Option<WaitReason> {
-        match sample {
+    fn waits(&self, at: Instant, sample: Sample, running: bool) -> GpuWait {
+        let mut result = GpuWait::default();
+        let common = match sample {
             Sample::NoAdapter => None,
             Sample::Warming => Some(WaitReason::GpuMeasuring),
             Sample::Unavailable => Some(WaitReason::GpuUnavailable),
             Sample::Valid {
                 utilization,
                 video_decode_busy,
-                free_bytes,
+                memory,
             } => {
                 if video_decode_busy || utilization >= if running { STOP_AT } else { START_BELOW } {
                     Some(WaitReason::GpuBusy)
-                } else if !running && free_bytes < MODEL_BYTES + RESERVE_BYTES {
-                    Some(WaitReason::GpuMemory)
-                } else if !running && self.low < 2 {
-                    Some(WaitReason::GpuMeasuring)
+                } else if !running {
+                    let insufficient = memory.insufficient();
+                    if !insufficient.is_empty() {
+                        result.memory = Some((insufficient, at + CONDITION_INTERVAL));
+                    }
+                    (self.low < 2).then_some(WaitReason::GpuMeasuring)
                 } else {
                     None
                 }
             }
-        }
+        };
+        result.common = common.map(|reason| {
+            let until = at + sample_interval(&reason);
+            (reason, until)
+        });
+        result
     }
-    pub(super) fn check(
-        &mut self,
-        now: Instant,
-        running: bool,
-        cpu: bool,
-    ) -> Option<(WaitReason, Instant)> {
+    pub(super) fn check(&mut self, now: Instant, running: bool, cpu: bool) -> GpuWait {
         if cpu {
-            return None;
+            return GpuWait::default();
         }
         if let Some((at, sample)) = self.last {
-            // A long interval spent on other work cannot confirm continuous
-            // low utilization using an old sample and the interval average.
+            // Retain the streak across other kinds only within one condition interval.
             if now > at + CONDITION_INTERVAL {
                 self.low = 0;
             }
-            let reason = self.wait(sample, running);
-            let interval = sample_interval(reason.as_ref());
-            if now < at + interval {
-                return reason.map(|reason| (reason, at + interval));
+            let waits = self.waits(at, sample, running);
+            let next = Kind::PRIORITY
+                .iter()
+                .copied()
+                .filter(|kind| kind.is_ai())
+                .map(|kind| {
+                    waits
+                        .for_kind(kind)
+                        .map_or(at + SAMPLE_INTERVAL, |(_, until)| until)
+                })
+                .min()
+                .unwrap_or(at + SAMPLE_INTERVAL);
+            if now < next {
+                return waits;
             }
         }
         let sample = self.counters.sample();
         self.last = Some((now, sample));
-        if matches!(sample, Sample::Valid { utilization, video_decode_busy: false, free_bytes } if utilization < START_BELOW && free_bytes >= MODEL_BYTES + RESERVE_BYTES)
-        {
+        // Preserve the existing warm-up after a memory wait when no AI kind
+        // has enough memory. Otherwise the low-utilization streak is shared.
+        let low_enough = match sample {
+            Sample::Valid {
+                utilization,
+                video_decode_busy: false,
+                memory,
+            } if utilization < START_BELOW => {
+                let insufficient = memory.insufficient();
+                Kind::PRIORITY
+                    .iter()
+                    .copied()
+                    .any(|kind| kind.is_ai() && !insufficient.contains(kind))
+            }
+            _ => false,
+        };
+        if low_enough {
             self.low = (self.low + 1).min(2);
         } else {
             self.low = 0;
         }
-        let reason = self.wait(sample, running)?;
-        Some((reason.clone(), now + sample_interval(Some(&reason))))
+        self.waits(now, sample, running)
     }
 }
-fn sample_interval(reason: Option<&WaitReason>) -> Duration {
+
+fn sample_interval(reason: &WaitReason) -> Duration {
     match reason {
-        Some(WaitReason::GpuBusy | WaitReason::GpuMemory | WaitReason::GpuUnavailable) => {
-            CONDITION_INTERVAL
-        }
+        WaitReason::GpuBusy | WaitReason::GpuUnavailable => CONDITION_INTERVAL,
         _ => SAMPLE_INTERVAL,
     }
 }
@@ -273,7 +319,7 @@ impl Counters for NativeCounters {
                 (Some((utilization, video_decode_busy)), Some(free_bytes)) => Sample::Valid {
                     utilization,
                     video_decode_busy,
-                    free_bytes,
+                    memory: MemoryByKind::auto_tag(free_bytes),
                 },
                 _ => Sample::Unavailable,
             }

@@ -13,7 +13,54 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    pub(crate) fn is_ai(self) -> bool {
+        match self {
+            Self::Thumbnail => false,
+            Self::AutoTag => true,
+        }
+    }
     pub(crate) const PRIORITY: &'static [Self] = &[Self::Thumbnail, Self::AutoTag];
+}
+
+/// A small set of the currently supported kinds, independent of priority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KindSet(u8);
+impl KindSet {
+    pub(crate) const fn empty() -> Self {
+        Self(0)
+    }
+    pub(crate) const fn one(kind: Kind) -> Self {
+        Self(1 << (kind as u8 - 1))
+    }
+    pub(crate) const fn all() -> Self {
+        let mut set = Self(0);
+        let mut i = 0;
+        while i < Kind::PRIORITY.len() {
+            set = set.union(Self::one(Kind::PRIORITY[i]));
+            i += 1;
+        }
+        set
+    }
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+    pub(crate) fn contains(self, kind: Kind) -> bool {
+        self.0 & Self::one(kind).0 != 0
+    }
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    pub(crate) fn iter(self) -> impl Iterator<Item = Kind> {
+        Kind::PRIORITY
+            .iter()
+            .copied()
+            .filter(move |&kind| self.contains(kind))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreparationProblem {
+    ModelMissing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,7 +90,7 @@ pub(crate) enum Remaining {
     Yes,
     None,
     MissingDrive(PathBuf),
-    ModelMissing,
+    Unavailable(PreparationProblem),
     Failed(Failure),
 }
 
@@ -119,7 +166,7 @@ pub(crate) enum WaitReason {
     GpuBusy,
     GpuMemory,
     GpuUnavailable,
-    ModelMissing,
+    Unavailable(PreparationProblem),
     NoRemaining,
     Failed { kind: Kind, failure: Failure },
 }
@@ -159,7 +206,7 @@ pub(crate) fn decide(
     let mut runnable = None;
     let mut missing = None;
     let mut failed = None;
-    let mut model_missing = false;
+    let mut unavailable = None;
     for target in targets {
         match &target.remaining {
             Remaining::Yes => {
@@ -176,7 +223,9 @@ pub(crate) fn decide(
                     drive: drive.clone(),
                 });
             }
-            Remaining::ModelMissing => model_missing = true,
+            Remaining::Unavailable(reason) => {
+                unavailable.get_or_insert(*reason);
+            }
             Remaining::Failed(failure) => {
                 failed.get_or_insert_with(|| WaitReason::Failed {
                     kind: target.kind,
@@ -186,11 +235,11 @@ pub(crate) fn decide(
         }
     }
     if runnable.is_none() && missing.is_none() {
-        return wait(failed.unwrap_or(if model_missing {
-            WaitReason::ModelMissing
-        } else {
-            WaitReason::NoRemaining
-        }));
+        return wait(
+            failed
+                .or_else(|| unavailable.map(WaitReason::Unavailable))
+                .unwrap_or(WaitReason::NoRemaining),
+        );
     }
     // Notification-only blockers take precedence over deadlines. In particular,
     // never arm a periodic timer while disabled, held, or out of work.
@@ -226,25 +275,52 @@ pub(crate) fn decide(
     )
 }
 
-/// GPU gating is applied only after the ordinary decision admitted AI.
-/// A GPU wait never blocks an available thumbnail kind.
-pub(super) fn apply_gpu(
-    decision: Decision,
-    kinds: &[KindState],
-    gpu: Option<(WaitReason, Instant)>,
-) -> Decision {
-    if decision == Decision::Run(Kind::AutoTag)
-        && let Some((reason, until)) = gpu
+/// Shared utilization wait and per-kind memory waits from a single sample.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GpuWait {
+    pub(super) common: Option<(WaitReason, Instant)>,
+    pub(super) memory: Option<(KindSet, Instant)>,
+}
+impl GpuWait {
+    pub(super) fn for_kind(&self, kind: Kind) -> Option<(WaitReason, Instant)> {
+        if !kind.is_ai() {
+            return None;
+        }
+        if let Some((kinds, until)) = self.memory
+            && kinds.contains(kind)
+        {
+            return Some((WaitReason::GpuMemory, until));
+        }
+        self.common.clone()
+    }
+    pub(super) fn active(&self, now: Instant) -> Self {
+        Self {
+            common: self.common.clone().filter(|(_, until)| now < *until),
+            memory: self.memory.filter(|(_, until)| now < *until),
+        }
+    }
+}
+
+/// Select the first available kind in the same decision. A memory shortage
+/// for one AI kind need not prevent another from running.
+pub(super) fn apply_gpu(decision: Decision, kinds: &[KindState], gpu: &GpuWait) -> Decision {
+    if let Decision::Run(kind) = decision
+        && let Some((reason, until)) = gpu.for_kind(kind)
     {
-        if kinds.iter().any(|kind| {
-            kind.kind == Kind::Thumbnail && kind.has_target && kind.remaining == Remaining::Yes
-        }) {
-            Decision::Run(Kind::Thumbnail)
-        } else {
-            Decision::Wait {
-                reason,
-                until: Some(until),
+        let mut wait = (reason, until);
+        for item in kinds
+            .iter()
+            .filter(|item| item.has_target && item.remaining == Remaining::Yes)
+        {
+            match gpu.for_kind(item.kind) {
+                None => return Decision::Run(item.kind),
+                Some(other) if other.1 < wait.1 => wait = other,
+                _ => {}
             }
+        }
+        Decision::Wait {
+            reason: wait.0,
+            until: Some(wait.1),
         }
     } else {
         decision
@@ -254,6 +330,39 @@ pub(super) fn apply_gpu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_selection_skips_memory_blocked_kind_in_one_decision() {
+        let now = Instant::now();
+        let mut kinds = [
+            KindState {
+                kind: Kind::Thumbnail,
+                has_target: true,
+                remaining: Remaining::Yes,
+            },
+            KindState {
+                kind: Kind::AutoTag,
+                has_target: true,
+                remaining: Remaining::Yes,
+            },
+        ];
+        let gpu = GpuWait {
+            common: None,
+            memory: Some((KindSet::one(Kind::AutoTag), now + CONDITION_INTERVAL)),
+        };
+        assert_eq!(
+            apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &gpu),
+            Decision::Run(Kind::Thumbnail)
+        );
+        kinds[0].remaining = Remaining::None;
+        assert_eq!(
+            apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &gpu),
+            Decision::Wait {
+                reason: WaitReason::GpuMemory,
+                until: Some(now + CONDITION_INTERVAL)
+            }
+        );
+    }
 
     struct Case {
         name: &'static str,

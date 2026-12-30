@@ -1,12 +1,14 @@
 //! Kind-independent bounded review, inventory delivery and progress.
 use super::auto_tags::AutoTags;
 use super::db::{Counts, IdlePrepareDb, ItemStamp};
-use super::decision::{Failure, Kind, Observation, Policy, WaitReason};
+#[cfg(test)]
+use super::decision::WaitReason;
+use super::decision::{Failure, GpuWait, Kind, KindSet, Observation, Policy};
 use super::gpu::{GpuGate, NativeCounters};
 use super::inventory::{Changes, InventoryChanges, ListState};
 use super::list::{PAGE, Reader, Row};
 use super::observations::{Conditions, observe};
-use super::owner::{CreateOutcome, Search, Work};
+use super::owner::{CreateOutcome, Preparation, Search, Work};
 use super::thumbnails::{SettingsSnapshot, SharedSettings, Target, Thumbnails, cutoff};
 use crate::io_semaphore::GlobalIoSemaphore;
 use crate::metadata_ownership::{contains, root_key};
@@ -853,7 +855,10 @@ impl<B: Backend> Review<B> {
     ) -> Result<CreateOutcome, Failure> {
         let started = Instant::now();
         let result = self.create_one(context, &candidate, db)?;
-        if matches!(result, CreateOutcome::ModelMissing) {
+        if matches!(
+            result,
+            CreateOutcome::ModelMissing | CreateOutcome::Interrupted
+        ) {
             return Ok(result);
         }
         self.consume(&candidate);
@@ -1005,15 +1010,28 @@ impl Work for PrepareWork {
     fn release_resources(&mut self) -> Result<(), Failure> {
         self.auto_tags.backend.release_resources()
     }
-    fn gpu_condition(&mut self, now: Instant, running: bool) -> Option<(WaitReason, Instant)> {
+    fn gpu_condition(&mut self, now: Instant, running: bool) -> GpuWait {
         self.gpu
             .check(now, running, self.auto_tags.backend.cpu_only())
     }
     fn interrupt_gpu(&mut self) {
         self.gpu.interrupt();
     }
-    fn model_missing(&mut self) -> bool {
-        self.auto_tags.backend.model_missing()
+    fn preparation(&self, kind: Kind) -> Option<Preparation> {
+        match kind {
+            Kind::Thumbnail => Some(Preparation::Ready),
+            Kind::AutoTag => self.auto_tags.backend.preparation(),
+        }
+    }
+    fn prepare(
+        &mut self,
+        kind: Kind,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Preparation, Failure> {
+        Ok(match kind {
+            Kind::Thumbnail => Preparation::Ready,
+            Kind::AutoTag => self.auto_tags.backend.prepare_model(cancel),
+        })
     }
 
     fn load_bookkeeping(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
@@ -1041,22 +1059,18 @@ impl Work for PrepareWork {
         )
     }
 
-    fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+    fn reset_plan(&mut self, kinds: KindSet, db: &mut IdlePrepareDb) -> Result<(), Failure> {
         let latest = self.context.shared_settings.latest();
-        self.review.reset(&self.context, latest.clone(), db)?;
-        self.auto_tags.backend.forget_model();
-        self.auto_tags.reset(&self.context, latest, db)
-    }
-
-    fn reset_thumbnails(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
-        self.review
-            .reset(&self.context, self.context.shared_settings.latest(), db)
-    }
-
-    fn reset_auto_tags(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
-        self.auto_tags.backend.forget_model();
-        self.auto_tags
-            .reset(&self.context, self.context.shared_settings.latest(), db)
+        for kind in kinds.iter() {
+            match kind {
+                Kind::Thumbnail => self.review.reset(&self.context, latest.clone(), db)?,
+                Kind::AutoTag => {
+                    self.auto_tags.backend.forget_model();
+                    self.auto_tags.reset(&self.context, latest.clone(), db)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn discard_checks(&mut self) {
@@ -1089,6 +1103,7 @@ impl Work for PrepareWork {
         &mut self,
         kind: Kind,
         candidate: Self::Candidate,
+        _cancel: &std::sync::atomic::AtomicBool,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         match (kind, candidate) {
