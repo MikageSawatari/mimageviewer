@@ -32,28 +32,40 @@ fn count_at(path: &std::path::Path, keys: Vec<String>) -> Result<AutoTagRemovalC
     count_folders_at(path, keys, Vec::new())
 }
 
+#[cfg(test)]
 fn count_folders_at(
+    path: &std::path::Path,
+    keys: Vec<String>,
+    folders: Vec<String>,
+) -> Result<AutoTagRemovalCandidates, String> {
+    count_folders_with_keys(path, keys, folders).map(|(candidates, _)| candidates)
+}
+
+fn count_folders_with_keys(
     path: &std::path::Path,
     mut keys: Vec<String>,
     folders: Vec<String>,
-) -> Result<AutoTagRemovalCandidates, String> {
-    let count = if path.exists() {
+) -> Result<(AutoTagRemovalCandidates, Vec<String>), String> {
+    let existing = if path.exists() {
         TagsDb::open_readonly(path)
             .and_then(|db| {
                 if !folders.is_empty() {
                     keys = db.expand_auto_tag_folder_keys(&keys, &folders)?;
                 }
-                db.count_auto_tag_items(&keys)
+                db.existing_auto_tag_keys(&keys)
             })
             .map_err(|error| error.to_string())?
     } else {
-        0
+        Vec::new()
     };
-    Ok(AutoTagRemovalCandidates {
-        keys,
-        count,
-        recreate: false,
-    })
+    Ok((
+        AutoTagRemovalCandidates {
+            keys,
+            count: existing.len(),
+            recreate: false,
+        },
+        existing,
+    ))
 }
 
 fn capture_idle_targets(settings: &crate::settings::Settings) -> Option<SettingsSnapshot> {
@@ -70,12 +82,12 @@ fn count_with_notice(
     snapshot: Option<&SettingsSnapshot>,
     cancelled: impl Fn() -> bool,
 ) -> Result<AutoTagRemovalCandidates, String> {
-    let mut candidates = count_folders_at(path, keys, folders)?;
+    let (mut candidates, existing) = count_folders_with_keys(path, keys, folders)?;
     if candidates.count != 0
         && let Some(snapshot) = snapshot
     {
         candidates.recreate =
-            ui_query::auto_tag_deletion_matches(data, snapshot, &candidates.keys, cancelled)
+            ui_query::auto_tag_deletion_matches(data, snapshot, &existing, cancelled)
                 .unwrap_or_else(|error| {
                     crate::logger::log(format!("idle AI tag deletion notice: {error:?}"));
                     false
@@ -490,7 +502,8 @@ mod tests {
         assert!(!missing.recreate);
         let inventory = FileListDb::open_at(&temp.path().join("file_list.db")).unwrap();
         let now = ui_query::wall_ms() / 1000;
-        for (key, mtime) in [(recent, now), (old, now - 30 * 86400)] {
+        let unrecorded = "q:/fiction/inner/unrecorded.png";
+        for (key, mtime) in [(recent, now), (old, now - 30 * 86400), (unrecorded, now)] {
             inventory
                 .upsert_file(&ListFile {
                     path: key.into(),
@@ -505,6 +518,15 @@ mod tests {
         }
         assert!(count(&settings, vec![recent.into()], vec![], false).recreate);
         assert!(!count(&settings, vec![old.into()], vec![], false).recreate);
+        let mixed = count(
+            &settings,
+            vec![unrecorded.into(), old.into()],
+            vec![],
+            false,
+        );
+        assert_eq!(mixed.count, 1);
+        assert_eq!(mixed.keys, vec![unrecorded.to_owned(), old.to_owned()]);
+        assert!(!mixed.recreate);
         let folder = count(
             &settings,
             vec!["q:/fiction".into()],

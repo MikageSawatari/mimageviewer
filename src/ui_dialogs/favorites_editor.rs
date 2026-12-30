@@ -463,7 +463,7 @@ impl EditorData {
 
 impl App {
     pub(super) fn forget_favorite_tagger_model_presence(&mut self) {
-        self.favorites_editor_state.model_index_present = None;
+        self.favorites_editor_state.model_presence = Default::default();
     }
 
     fn close_favorites_editor(&mut self) {
@@ -550,6 +550,7 @@ impl App {
             .as_ref()
             .map(|(t, _)| t.elapsed() >= REFRESH)
             .unwrap_or(true);
+        let model_index_present = self.favorites_editor_state.model_index_present();
         if counts_stale && self.favorites_index_refresh_rx.is_none() {
             let name_db = self.search_index_db.as_ref().cloned();
             let meta_db = self.indexer_init.as_ref().map(|m| m.clone_fts_meta());
@@ -570,6 +571,20 @@ impl App {
                 })
                 .ok();
             self.favorites_index_refresh_rx = Some(rx);
+        }
+        if let Some(tx) = self.favorites_editor_state.begin_model_query() {
+            // Once per open and per addon change, independent of the counts.
+            let data_dir = crate::data_dir::get();
+            if let Err(error) = std::thread::Builder::new()
+                .name("fav-model-presence".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::idle_prepare::ui_query::tagger_model_index_present(
+                        &data_dir,
+                    ));
+                })
+            {
+                crate::logger::log(format!("favorite model query: {error}"));
+            }
         }
         // 初回はキャッシュがまだ無いので、ブロックせずに空表示で進める
         // (worker が完了したら次フレームで反映される)。
@@ -714,12 +729,6 @@ impl App {
                 ]
             })
             .collect();
-        let model_index_present = self.favorites_editor_state.model_index_present(|| {
-            // active.json is the first manifest read by scan_verified_pack.
-            crate::tagger_addon::addon_root()
-                .join("active.json")
-                .is_file()
-        });
         let data = EditorData {
             rows,
             idle: idle_tab::IdleView::read(self, model_index_present),

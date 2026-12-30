@@ -1813,6 +1813,79 @@ fn product_auto_tag_snapshot_counts_without_model_and_creates_after_reset() {
 }
 
 #[test]
+fn model_missing_building_inventory_ready_notification_publishes_counts_without_gpu() {
+    use crate::idle_prepare::gpu::{Counters, GpuGate, Sample};
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    struct NoGpu;
+    impl Counters for NoGpu {
+        fn sample(&mut self) -> Sample {
+            panic!("model absent must precede GPU sampling")
+        }
+    }
+    let mut f = Fixture::new();
+    f.put(&f.root.join("fictional.png"), NOW, 42, true);
+    let mut snapshot = (*f.work.context.shared_settings.latest()).clone();
+    snapshot.auto_tag_targets = snapshot.targets.clone();
+    snapshot.targets.clear();
+    f.work.context.shared_settings.replace(snapshot);
+    let inventory = f.work.context.inventory.clone();
+    let changes = inventory.clone();
+    f.work.context.list_state = Arc::new(move |path| {
+        changes.list_state_and_full(Some(&root_key(path)), std::iter::empty())
+    });
+    let key = root_key(&f.root);
+    inventory.set_list_state(&key, ListState::Building);
+    f.work.gpu = GpuGate::new(Box::new(NoGpu));
+    let progress = f.work.progress();
+    let owner = IdlePrepareOwner::new(
+        Policy {
+            enabled: true,
+            ..Default::default()
+        },
+        &[Kind::AutoTag],
+    );
+    f.work.set_stopping(owner.stopping_flag());
+    inventory.set_waker(Some(owner.inventory_waker()));
+    let data = f.dir.path().to_owned();
+    drop(f.db);
+    owner.start(f.work, data.clone()).unwrap();
+    let missing = |status: &Status| {
+        matches!(
+            status,
+            Status::Waiting {
+                reason: WaitReason::ModelMissing,
+                ..
+            }
+        )
+    };
+    owner.wait_for_status_for_test(missing);
+    assert!(progress.snapshot(Kind::AutoTag).unwrap().counts.is_empty());
+    let id = Uuid::from_u128(1);
+    let db = IdlePrepareDb::open(&data).unwrap();
+    assert_eq!(db.counts(id, Kind::AutoTag).unwrap(), None);
+    let hold = owner.hold();
+    // Ready and Full arrive through the same production notification path.
+    inventory.set_list_state(&key, ListState::Ready);
+    drop(hold);
+    // The first wait may still be visible until the owner takes the notification.
+    owner.wait_for_status_for_test(|status| {
+        missing(status)
+            && progress
+                .snapshot(Kind::AutoTag)
+                .unwrap()
+                .counts
+                .contains_key(&id)
+    });
+    let count = progress.snapshot(Kind::AutoTag).unwrap().counts[&id];
+    assert_eq!((count.target, count.completed), (1, 0));
+    assert_eq!(db.counts(id, Kind::AutoTag).unwrap(), Some(count));
+    assert_eq!(db.skipped_count().unwrap(), 0);
+    owner.stop();
+    owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+    inventory.set_waker(None);
+}
+
+#[test]
 fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
     use crate::idle_prepare::gpu::{Counters, GpuGate, Sample};
     use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
@@ -1832,6 +1905,9 @@ fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
 
     for has_image in [false, true] {
         let mut f = Fixture::new();
+        let addon = f.dir.path().join("addons/tagger");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::write(addon.join("active.json"), b"fictional pointer").unwrap();
         if has_image {
             f.put(&f.root.join("fictional.png"), NOW, 42, true);
         }

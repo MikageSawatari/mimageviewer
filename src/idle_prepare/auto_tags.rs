@@ -211,6 +211,22 @@ impl AutoTags {
     pub(super) fn cpu_only(&self) -> bool {
         self.runtime.cpu_only()
     }
+    pub(super) fn model_missing(&mut self) -> bool {
+        if matches!(self.model, Model::Unchecked) {
+            #[cfg(test)]
+            if self.model_probe.is_some() {
+                return false;
+            }
+            if !super::ui_query::tagger_model_index_present(&self.data) {
+                self.model = Model::Missing;
+            }
+        }
+        matches!(self.model, Model::Missing)
+    }
+
+    pub(super) fn forget_model(&mut self) {
+        self.model = Model::Unchecked;
+    }
     pub(super) fn release_resources(&mut self) -> Result<(), Failure> {
         // Remove ownership first, so a failed release or panic still drops the hold.
         if let Some(mut resources) = self.resources.take()
@@ -297,9 +313,7 @@ impl Backend for AutoTags {
         &settings.auto_tag_targets
     }
     fn admission(&self) {}
-    fn reset_review(&mut self) {
-        self.model = Model::Unchecked;
-    }
+    fn reset_review(&mut self) {}
     fn finish_review(&mut self) {}
     fn folder_failed(&self, _: &Path) -> bool {
         false
@@ -337,6 +351,9 @@ impl Backend for AutoTags {
         let cancelled = || Creation::Outcome(CreateOutcome::Cancelled);
         if self.stopping.load(Ordering::Acquire) {
             return Ok(cancelled());
+        }
+        if self.model_missing() {
+            return Ok(Creation::Outcome(CreateOutcome::ModelMissing));
         }
         let current = settings.latest();
 

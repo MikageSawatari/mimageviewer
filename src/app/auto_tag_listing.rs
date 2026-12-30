@@ -34,24 +34,34 @@ enum Refresh {
     Queued {
         since: Instant,
         changes: usize,
+        repaint: bool,
     },
 }
 
 impl Refresh {
     fn queue(&mut self, now: Instant) {
+        self.queue_with_repaint(now, true);
+    }
+    fn queue_with_repaint(&mut self, now: Instant, request_repaint: bool) {
         match self {
             Self::Clean => {
                 *self = Self::Queued {
                     since: now,
                     changes: 1,
+                    repaint: request_repaint,
                 }
             }
-            Self::Queued { changes, .. } => *changes = changes.saturating_add(1),
+            Self::Queued {
+                changes, repaint, ..
+            } => {
+                *changes = changes.saturating_add(1);
+                *repaint |= request_repaint;
+            }
         }
     }
 
     fn due(&self, now: Instant) -> bool {
-        matches!(self, Self::Queued { since, changes }
+        matches!(self, Self::Queued { since, changes, .. }
             if *changes >= REFRESH_BATCH || now.duration_since(*since) >= REFRESH_DELAY)
     }
 }
@@ -233,8 +243,12 @@ impl App {
         let now = Instant::now();
         let writes = crate::auto_tags::AUTO_TAG_WRITES.sample().completed_writes;
         if self.main_auto_tag_listing.seen_writes != writes {
+            let repaint = crate::auto_tags::AUTO_TAG_WRITES.last_repaint_generation()
+                > self.main_auto_tag_listing.seen_writes;
             self.main_auto_tag_listing.seen_writes = writes;
-            self.main_auto_tag_listing.refresh.queue(now);
+            self.main_auto_tag_listing
+                .refresh
+                .queue_with_repaint(now, repaint);
         }
         if self.main_auto_tag_listing.reader.needs_request(stamp)
             || (self.main_auto_tag_listing.refresh.due(now)
@@ -255,7 +269,11 @@ impl App {
                 }
             }
         } else if !self.main_auto_tag_listing.reader.reading(stamp)
-            && let Refresh::Queued { since, .. } = &self.main_auto_tag_listing.refresh
+            && let Refresh::Queued {
+                since,
+                repaint: true,
+                ..
+            } = &self.main_auto_tag_listing.refresh
         {
             ctx.request_repaint_after(REFRESH_DELAY.saturating_sub(now.duration_since(*since)));
         }

@@ -1093,8 +1093,8 @@ fn fixed_editor_data(app: &App, warning: bool, working: bool) -> EditorData {
         idle: idle_tab::IdleView::read(
             app,
             app.favorites_editor_state
-                .model_index_present
-                .unwrap_or(true),
+                .known_model_presence()
+                .or(Some(true)),
         ),
         startup_diag: Some(crate::indexer_manager::StartupDiag {
             reconciliation_ms: 840,
@@ -1440,7 +1440,7 @@ fn snapshot_a2(scene: &str, theme: crate::os_theme::ResolvedTheme) {
         app.settings.favorites[0].auto_index_thumbs = true;
         app.settings.favorites[0].idle_prepare_auto_tags = true;
         app.settings.favorites[1].idle_prepare_auto_tags = true;
-        app.favorites_editor_state.model_index_present = Some(false);
+        app.favorites_editor_state.model_presence = selection::ModelPresence::Checked(Some(false));
         if scene == "global_model_missing" {
             app.favorites_editor_state.tab = Tab::Idle;
         }
@@ -1588,7 +1588,7 @@ fn favorite_editor_model_preferences_closes_only_when_admitted() {
     for blocked in [false, true] {
         let mut app = three_favorites();
         app.settings.favorites[0].idle_prepare_auto_tags = true;
-        app.favorites_editor_state.model_index_present = Some(false);
+        app.favorites_editor_state.model_presence = selection::ModelPresence::Checked(Some(false));
         app.favorites_editor_state.tab = Tab::Idle;
         let _held = blocked.then(|| app.hold_preferences_transfer_for_test());
         let mut h = editor_harness(app);

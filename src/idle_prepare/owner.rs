@@ -75,6 +75,11 @@ pub(crate) trait Work: Send + 'static {
 
     fn interrupt_gpu(&mut self) {}
 
+    /// Only consulted with an admitted AI candidate, before GPU sampling.
+    fn model_missing(&mut self) -> bool {
+        false
+    }
+
     fn load_bookkeeping(&mut self, _db: &IdlePrepareDb) -> Result<(), Failure> {
         Ok(())
     }
@@ -168,17 +173,6 @@ impl PlanChange {
             | (AutoTagSettings, Reset) => Settings,
             _ => self.max(other),
         }
-    }
-
-    fn resets_auto_tags(self) -> bool {
-        matches!(
-            self,
-            Self::AutoTagReset
-                | Self::Reset
-                | Self::AutoTagSettings
-                | Self::Settings
-                | Self::RetrySkipped
-        )
     }
 }
 
@@ -530,10 +524,7 @@ impl IdlePrepareOwner {
             let mut state = shared.state.lock().unwrap();
             state.pending = state.pending.merge(PlanChange::Arrived);
             for kind in &mut state.kinds {
-                if !matches!(
-                    kind.remaining,
-                    Remaining::Failed(_) | Remaining::ModelMissing
-                ) {
+                if !matches!(kind.remaining, Remaining::Failed(_)) {
                     kind.remaining = Remaining::Yes;
                 }
             }
@@ -832,13 +823,37 @@ fn apply_plan_change(
 
 fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
     crate::logger::log("idle_prepare: worker started");
-    struct EndLog;
-    impl Drop for EndLog {
-        fn drop(&mut self) {
-            crate::logger::log("idle_prepare: worker ended");
-        }
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        worker_loop(shared, &mut work, data_dir);
+    }))
+    .is_err();
+    // Resource ownership must end before the final quiet publication, even if
+    // observation or GPU sampling panicked between admitted units.
+    let cleanup_failed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(work))).is_err();
+    if failed || cleanup_failed {
+        crate::logger::log("idle_prepare: worker stopped after panic");
     }
-    let _end = EndLog;
+    shared.stopping.store(true, Ordering::Release);
+    let mut state = shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if failed || cleanup_failed {
+        state.fail_all(Failure::Work("idle preparation worker panicked".into()));
+    }
+    state.status = Status::Stopped;
+    shared.state.clear_poison();
+    let waiters = state.take_quiet_waiters();
+    shared.changed.notify_all();
+    drop(state);
+    for wake in waiters {
+        wake();
+    }
+    crate::logger::log("idle_prepare: worker ended");
+}
+
+fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
     let initialization = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let db = IdlePrepareDb::open(&data_dir)?;
         work.load_bookkeeping(&db)?;
@@ -880,21 +895,48 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         }
         let preferred = current.filter(|_| created < 512);
         let mut decision = state.decision(now, &observed, preferred);
+        let ai_candidate = candidate
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == Kind::AutoTag);
+        if decision == Decision::Run(Kind::AutoTag)
+            && state.pending == PlanChange::None
+            && ai_candidate
+        {
+            drop(state);
+            let missing = work.model_missing();
+            state = shared.state.lock().unwrap();
+            if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
+                break;
+            }
+            if state.revision != revision
+                || state.pending != PlanChange::None
+                || state.decision(now, &observed, preferred) != decision
+            {
+                continue;
+            }
+            if missing {
+                *state.remaining(Kind::AutoTag) = Remaining::ModelMissing;
+                continue;
+            }
+        }
         let ai_selected =
             |decision: &Decision| *decision == Decision::Run(Kind::AutoTag) && policy.wait_for_gpu;
         // A database-only search does not need GPU permission. A retained
         // model still needs monitoring, even when the next unit is a search.
         let needs_gpu = |decision: &Decision, pending: PlanChange| {
             ai_selected(decision)
+                && pending <= PlanChange::Arrived
                 && (retained == Some(Kind::AutoTag)
                     || (pending == PlanChange::None
                         && candidate
                             .as_ref()
                             .is_some_and(|(kind, _)| *kind == Kind::AutoTag)))
         };
+        let interrupts_gpu = |decision: &Decision, pending: PlanChange| {
+            !ai_selected(decision) || pending > PlanChange::Arrived
+        };
         let check_gpu = needs_gpu(&decision, state.pending);
-        let interrupt_gpu = gpu_active
-            && (!ai_selected(&decision) || (!check_gpu && state.pending != PlanChange::None));
+        let interrupt_gpu = gpu_active && interrupts_gpu(&decision, state.pending);
         let mut now = now;
         if check_gpu || interrupt_gpu {
             drop(state);
@@ -918,15 +960,16 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
             // Re-evaluate against the current admission state before permitting work.
             let fresh = state.decision(now, &observed, preferred);
             let fresh_check = needs_gpu(&fresh, state.pending);
-            if fresh_check && !check_gpu {
-                // A new AI candidate appeared while interrupting a previous sample.
-                continue;
-            }
-            if check_gpu && !fresh_check {
+            if gpu_active && interrupts_gpu(&fresh, state.pending) {
                 drop(state);
                 work.interrupt_gpu();
                 gpu_active = false;
                 gpu_wait = None;
+                continue;
+            }
+            if fresh_check != check_gpu {
+                // A plain inventory notice preserves the sample history but
+                // supersedes this candidate; search before sampling again.
                 continue;
             }
             decision = fresh;
@@ -1055,14 +1098,17 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 Step::Bookkeeping(change) => {
                     shared_failure = true;
                     candidate = None;
-                    apply_plan_change(&mut work, db, change)?;
+                    apply_plan_change(work, db, change)?;
                     Ok(None)
                 }
                 Step::Search(change) => {
                     // Drop stale local candidates outside the mutex.
                     candidate = None;
+                    if change == PlanChange::Arrived {
+                        gpu_wait = None;
+                    }
                     shared_failure = change >= PlanChange::Recheck;
-                    apply_plan_change(&mut work, db, change)?;
+                    apply_plan_change(work, db, change)?;
                     shared_failure = false;
                     work.find_step(kind, db).map(Some)
                 }
@@ -1084,7 +1130,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                 }
             }
         });
-        let mut result = std::panic::catch_unwind(unit)
+        let result = std::panic::catch_unwind(unit)
             .unwrap_or_else(|_| Err(Failure::Work("worker unit panicked".into())));
 
         if creating {
@@ -1092,18 +1138,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
         }
         // Resource inspection is also outside the lock. Release is terminal
         // even on failure/panic; the backend's release must relinquish ownership.
-        retained = if releasing {
-            None
-        } else {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.has_resources())) {
-                Ok(true) => Some(kind),
-                Ok(false) => None,
-                Err(_) => {
-                    result = Err(Failure::Work("resource inspection panicked".into()));
-                    Some(kind)
-                }
-            }
-        };
+        retained = (!releasing && work.has_resources()).then_some(kind);
         if let Err(failure) = &result {
             crate::logger::log(format!("idle_prepare: {kind:?} stopped: {failure:?}"));
         }
@@ -1117,7 +1152,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
                     *state.remaining(kind) = Remaining::Failed(failure);
                 }
             }
-            Ok(None) if model_missing && !state.pending.resets_auto_tags() => {
+            Ok(None) if model_missing && state.pending == PlanChange::None => {
                 *state.remaining(kind) = Remaining::ModelMissing;
             }
             Ok(Some(Search::Found(item))) => candidate = Some((kind, item)),
@@ -1129,28 +1164,14 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
             }
             _ => {}
         }
-        if retained.is_none() {
+        if retained.is_none() && !matches!(state.status, Status::Stopping(_) | Status::Stopped) {
             publish_quiet(state);
         }
-    }
-    // On stop, dropping Work is the release. The App never joins the worker.
-    // If it still owns a resource, remain Stopping until the destructor ends.
-    if retained.is_some() {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(work))).is_err() {
-            crate::logger::log("idle_prepare: worker cleanup panicked");
-        }
-        publish_quiet(shared.state.lock().unwrap());
-        #[cfg(test)]
-        shared.changed.notify_all();
     }
 }
 
 fn publish_quiet(mut state: std::sync::MutexGuard<'_, State>) {
-    state.status = if matches!(state.status, Status::Stopping(_)) {
-        Status::Stopped
-    } else {
-        Status::Ready
-    };
+    state.status = Status::Ready;
     let waiters = state.take_quiet_waiters();
     drop(state);
     for wake in waiters {

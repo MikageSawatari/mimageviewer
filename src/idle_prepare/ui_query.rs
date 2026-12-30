@@ -15,6 +15,10 @@ pub(crate) fn wall_ms() -> i64 {
         .as_millis() as i64
 }
 
+pub(crate) fn tagger_model_index_present(data: &Path) -> bool {
+    data.join("addons/tagger/active.json").is_file()
+}
+
 fn visit_targets(
     data: &Path,
     snapshot: &SettingsSnapshot,

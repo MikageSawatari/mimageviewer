@@ -106,6 +106,39 @@ fn listing_refresh_1038_expire_queue(app: &mut App) {
 }
 
 #[test]
+fn idle_quiet_listing_write_does_not_schedule_timer_but_manual_write_does() {
+    for manual in [false, true] {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        images(app, &root, 1);
+        seed(app, vec![Some(row(1, &[]))]);
+        let next = app
+            .main_auto_tag_listing
+            .reader
+            .intercept_requests_for_test();
+        let ctx = egui::Context::default();
+        let repaint = listing_refresh_1038_observe_repaints(&ctx);
+        let key = app.auto_tag_listing_key(0).unwrap();
+        drop(crate::auto_tags::AUTO_TAG_WRITES.begin_quiet(Some(&key)));
+        if manual {
+            drop(crate::auto_tags::AUTO_TAG_WRITES.begin_for_key(&key));
+        }
+        app.poll_main_auto_tag_listing(&ctx);
+        assert_eq!(
+            repaint.try_iter().any(|info| info.delay > Duration::ZERO),
+            manual
+        );
+        listing_refresh_1038_expire_queue(app);
+        app.poll_main_auto_tag_listing(&ctx);
+        let reply = next();
+        reply.send(Ok(rows(app, vec![Some(row(2, &[]))]))).unwrap();
+        app.poll_main_auto_tag_listing(&ctx);
+        assert_eq!(app.facet_content_category_counts(), [0, 0, 1, 0, 0]);
+    }
+}
+
+#[test]
 fn listing_refresh_1038_sustained_writes_adopt_new_generation_and_flush_last_write_once() {
     let mut env = crate::app::setup_app_for_test();
     let root = env.tmp.path().to_path_buf();
@@ -608,6 +641,7 @@ fn listing_refresh_1038_keys_stay_bounded_and_reused() {
     app.main_auto_tag_listing.refresh = Refresh::Queued {
         since: Instant::now() - REFRESH_DELAY,
         changes: 1,
+        repaint: true,
     };
     app.poll_main_auto_tag_listing(&ctx);
     assert_eq!(
@@ -1521,6 +1555,7 @@ fn listing_refresh_1038_notifications_and_store_writes_coalesce() {
     app.main_auto_tag_listing.refresh = Refresh::Queued {
         since: Instant::now() - REFRESH_DELAY,
         changes: 1,
+        repaint: true,
     };
     app.poll_main_auto_tag_listing(&egui::Context::default());
     let number = app.main_auto_tag_listing.reader.request_number_for_test();

@@ -232,7 +232,8 @@ impl Harness {
     fn finish(&self) {
         self.owner.stop();
         assert!(matches!(self.event(), Event::Exited));
-        assert_eq!(self.owner.status(), Status::Stopped);
+        self.owner
+            .wait_for_status_for_test(|status| *status == Status::Stopped);
     }
 }
 
@@ -558,7 +559,8 @@ fn stop_returns_while_create_is_running_and_never_admits_another_item() {
     notified.recv_timeout(LIMIT).unwrap();
     assert!(hold.is_quiet());
     assert!(matches!(h.event(), Event::Exited));
-    assert_eq!(h.owner.status(), Status::Stopped);
+    h.owner
+        .wait_for_status_for_test(|status| *status == Status::Stopped);
 }
 
 #[test]
@@ -755,10 +757,14 @@ struct MultiWork {
     retained: bool,
     bookkeeping_failure: Option<(bool, Failure)>,
     gpu: Option<super::super::gpu::GpuGate>,
+    missing_model: bool,
 }
 
 impl Work for MultiWork {
     type Candidate = ();
+    fn model_missing(&mut self) -> bool {
+        self.missing_model
+    }
     fn gpu_condition(&mut self, now: Instant, running: bool) -> Option<(WaitReason, Instant)> {
         self.gpu
             .as_mut()
@@ -784,6 +790,7 @@ impl Work for MultiWork {
     }
     fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         assert!(!self.retained);
+        self.missing_model = false;
         self.plan_log.lock().unwrap().push(PlanChange::Reset);
         if let Some((false, failure)) = &self.bookkeeping_failure {
             return Err(failure.clone());
@@ -800,6 +807,7 @@ impl Work for MultiWork {
     }
     fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         assert!(!self.retained);
+        self.missing_model = false;
         self.plan_log.lock().unwrap().push(PlanChange::AutoTagReset);
         Ok(())
     }
@@ -824,6 +832,7 @@ impl Work for MultiWork {
         let result = rx.recv_timeout(LIMIT).unwrap();
         if matches!(result, Ok(CreateOutcome::ModelMissing)) {
             self.retained = false;
+            self.missing_model = true;
         }
         result
     }
@@ -897,6 +906,7 @@ impl MultiHarness {
                     retained: false,
                     bookkeeping_failure,
                     gpu,
+                    missing_model: false,
                 },
                 dir.path().to_path_buf(),
             )
@@ -1058,7 +1068,7 @@ fn auto_tag_reset_does_not_revive_failed_kind() {
 }
 
 #[test]
-fn model_missing_waits_without_retry_and_thumbnail_inventory_still_runs() {
+fn model_missing_inventory_reviews_without_creating_and_thumbnail_still_runs() {
     let h = MultiHarness::new(Kind::PRIORITY, false);
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
@@ -1071,6 +1081,7 @@ fn model_missing_waits_without_retry_and_thumbnail_inventory_still_runs() {
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
     h.wait(|reason| *reason == WaitReason::ModelMissing);
     assert!(h.events.try_recv().is_err());
     h.owner.invalidate_auto_tags();
@@ -1503,4 +1514,243 @@ fn gpu_candidate_survives_warmup_and_running_model_releases_before_next_search()
     assert_eq!(reads.load(Ordering::SeqCst), 3);
     assert!(h.events.try_recv().is_err());
     h.finish();
+}
+
+#[test]
+fn gpu_inventory_notices_preserve_consecutive_low_samples() {
+    use super::super::gpu::{Counters, GpuGate, Sample};
+    use std::sync::atomic::AtomicUsize;
+    struct Low(Arc<AtomicUsize>);
+    impl Counters for Low {
+        fn sample(&mut self) -> Sample {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Sample::Valid {
+                utilization: 1.0,
+                video_decode_busy: false,
+                free_bytes: u64::MAX,
+            }
+        }
+    }
+    for interrupt in ["inventory", "hold", "settings", "operation"] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let h = MultiHarness::with_options(
+            policy(),
+            &[Kind::AutoTag],
+            false,
+            None,
+            Some(GpuGate::new(Box::new(Low(reads.clone())))),
+        );
+        h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+        h.wait(|r| *r == WaitReason::GpuMeasuring);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        match interrupt {
+            "inventory" => {
+                for _ in 0..2 {
+                    h.owner.inventory_waker()();
+                    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+                    h.wait(|r| *r == WaitReason::GpuMeasuring);
+                }
+            }
+            "hold" => {
+                let hold = h.owner.hold();
+                h.wait(|r| *r == WaitReason::Held);
+                drop(hold);
+                h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+                h.wait(|r| *r == WaitReason::GpuMeasuring);
+            }
+            "settings" => {
+                h.owner
+                    .update_settings(policy(), &[Kind::AutoTag], &[Kind::AutoTag], || {});
+                h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+                h.wait(|r| *r == WaitReason::GpuMeasuring);
+            }
+            _ => {
+                let mut blocked = policy();
+                blocked.app_reasons.insert(AppReason::Playback);
+                h.owner.set_policy(blocked, &[Kind::AutoTag]);
+                h.wait(|r| *r == WaitReason::App(AppReason::Playback));
+                h.owner.set_policy(policy(), &[Kind::AutoTag]);
+                h.wait(|r| *r == WaitReason::GpuMeasuring);
+            }
+        }
+        *h.clock.now.lock().unwrap() += Duration::from_secs(5);
+        h.owner.condition_waker()();
+        if interrupt != "inventory" {
+            // Wait for the actual second sample, then advance another interval.
+            // The fake clock's deadline message is sent only at wait_timeout.
+            let second = *h.clock.now.lock().unwrap() + Duration::from_secs(5);
+            loop {
+                if h.deadlines.recv_timeout(LIMIT).unwrap() == second {
+                    break;
+                }
+            }
+            assert_eq!(reads.load(Ordering::SeqCst), 2);
+            *h.clock.now.lock().unwrap() = second;
+            h.owner.condition_waker()();
+        }
+        let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+            panic!("expected creation after low samples")
+        };
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            if interrupt == "inventory" { 2 } else { 3 }
+        );
+        reply.send(Ok(CreateOutcome::Created)).unwrap();
+        h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+        h.release().send(Ok(())).unwrap();
+        h.wait(|r| *r == WaitReason::NoRemaining);
+        h.finish();
+    }
+}
+
+#[test]
+fn gpu_notice_during_sampling_keeps_first_low_confirmation() {
+    use super::super::gpu::{Counters, GpuGate, Sample};
+    struct Sampling {
+        first: Option<(Sender<()>, Receiver<()>)>,
+    }
+    impl Counters for Sampling {
+        fn sample(&mut self) -> Sample {
+            if let Some((entered, resume)) = self.first.take() {
+                entered.send(()).unwrap();
+                resume.recv_timeout(LIMIT).unwrap();
+            }
+            Sample::Valid {
+                utilization: 1.0,
+                video_decode_busy: false,
+                free_bytes: u64::MAX,
+            }
+        }
+    }
+    let (entered, sampling) = channel();
+    let (unblock, resume) = channel();
+    let h = MultiHarness::with_options(
+        policy(),
+        &[Kind::AutoTag],
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Sampling {
+            first: Some((entered, resume)),
+        }))),
+    );
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    sampling.recv_timeout(LIMIT).unwrap();
+    h.owner.inventory_waker()();
+    unblock.send(()).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|r| *r == WaitReason::GpuMeasuring);
+    *h.clock.now.lock().unwrap() += Duration::from_secs(5);
+    h.owner.condition_waker()();
+    let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+        panic!("second sample must admit the candidate")
+    };
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.wait(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders() {
+    struct PanicWork {
+        gpu: bool,
+        retained: bool,
+        entered: Sender<()>,
+        resume: Receiver<()>,
+        dropped: Sender<()>,
+    }
+    impl PanicWork {
+        fn panic_now(&self) {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(LIMIT).unwrap();
+            panic!("fictional observation failure");
+        }
+    }
+    impl Drop for PanicWork {
+        fn drop(&mut self) {
+            self.dropped.send(()).unwrap();
+        }
+    }
+    impl Work for PanicWork {
+        type Candidate = ();
+        fn observe(&mut self, _: &Policy, now: Instant) -> Observation {
+            if self.retained && !self.gpu {
+                self.panic_now();
+            }
+            Observation {
+                idle_until: now,
+                power: Power::Ac,
+                drive_problem: None,
+            }
+        }
+        fn gpu_condition(&mut self, _: Instant, _: bool) -> Option<(WaitReason, Instant)> {
+            if self.retained && self.gpu {
+                self.panic_now();
+            }
+            None
+        }
+        fn has_resources(&self) -> bool {
+            self.retained
+        }
+        fn reset_plan(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn reset_auto_tags(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn reset_thumbnails(&mut self, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn discard_checks(&mut self) {}
+        fn find_step(&mut self, _: Kind, _: &mut IdlePrepareDb) -> Result<Search<()>, Failure> {
+            Ok(Search::Found(()))
+        }
+        fn create(
+            &mut self,
+            _: Kind,
+            _: (),
+            _: &mut IdlePrepareDb,
+        ) -> Result<CreateOutcome, Failure> {
+            self.retained = true;
+            Ok(CreateOutcome::Created)
+        }
+    }
+    for gpu in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = IdlePrepareOwner::new(policy(), &[Kind::AutoTag]);
+        let (entered, arrived) = channel();
+        let (unblock, resume) = channel();
+        let (dropped, gone) = channel();
+        owner
+            .start(
+                PanicWork {
+                    gpu,
+                    retained: false,
+                    entered,
+                    resume,
+                    dropped,
+                },
+                dir.path().to_owned(),
+            )
+            .unwrap();
+        arrived.recv_timeout(LIMIT).unwrap();
+        let hold = owner.hold();
+        let (wake, quiet) = channel();
+        hold.notify_when_quiet(move || {
+            wake.send(()).unwrap();
+        });
+        assert!(!hold.is_quiet());
+        unblock.send(()).unwrap();
+        quiet.recv_timeout(LIMIT).unwrap();
+        gone.try_recv().unwrap();
+        assert_eq!(owner.status(), Status::Stopped);
+        let late = owner.hold();
+        let (wake, quiet) = channel();
+        late.notify_when_quiet(move || {
+            wake.send(()).unwrap();
+        });
+        quiet.try_recv().unwrap();
+        assert!(late.is_quiet());
+    }
 }

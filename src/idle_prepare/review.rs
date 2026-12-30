@@ -851,12 +851,12 @@ impl<B: Backend> Review<B> {
         candidate: Candidate<B::Admission>,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
-        self.consume(&candidate);
         let started = Instant::now();
         let result = self.create_one(context, &candidate, db)?;
         if matches!(result, CreateOutcome::ModelMissing) {
             return Ok(result);
         }
+        self.consume(&candidate);
         if candidate.source == Source::Review && !self.missing.contains_key(&candidate.favorite) {
             if let Stage::Building(plan) = &mut self.stage {
                 Self::count_build(
@@ -1012,6 +1012,9 @@ impl Work for PrepareWork {
     fn interrupt_gpu(&mut self) {
         self.gpu.interrupt();
     }
+    fn model_missing(&mut self) -> bool {
+        self.auto_tags.backend.model_missing()
+    }
 
     fn load_bookkeeping(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
         self.review.load_bookkeeping(&self.context, db)?;
@@ -1041,6 +1044,7 @@ impl Work for PrepareWork {
     fn reset_plan(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
         let latest = self.context.shared_settings.latest();
         self.review.reset(&self.context, latest.clone(), db)?;
+        self.auto_tags.backend.forget_model();
         self.auto_tags.reset(&self.context, latest, db)
     }
 
@@ -1050,6 +1054,7 @@ impl Work for PrepareWork {
     }
 
     fn reset_auto_tags(&mut self, db: &mut IdlePrepareDb) -> Result<(), Failure> {
+        self.auto_tags.backend.forget_model();
         self.auto_tags
             .reset(&self.context, self.context.shared_settings.latest(), db)
     }

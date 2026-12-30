@@ -590,17 +590,9 @@ mod tests {
     fn favorite_model_presence_reads_once_per_open_and_addon_completion() {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
-        let mut reads = 0;
-        assert!(!app.favorites_editor_state.model_index_present(|| {
-            reads += 1;
-            false
-        }));
-        for _ in 0..4 {
-            assert!(
-                !app.favorites_editor_state
-                    .model_index_present(|| panic!("already read"))
-            );
-        }
+        let old = app.favorites_editor_state.begin_model_query().unwrap();
+        assert_eq!(app.favorites_editor_state.model_index_present(), None);
+        assert!(app.favorites_editor_state.begin_model_query().is_none());
         app.handle_tagger_addon_event(
             &ctx,
             AddonEvent::Installed {
@@ -608,28 +600,27 @@ mod tests {
             },
             false,
         );
-        assert!(app.favorites_editor_state.model_index_present(|| {
-            reads += 1;
-            true
-        }));
+        // The old request is detached; its stale result cannot replace the new query.
+        assert!(old.send(false).is_err());
+        let installed = app.favorites_editor_state.begin_model_query().unwrap();
+        assert_eq!(app.favorites_editor_state.model_index_present(), None);
+        installed.send(true).unwrap();
+        assert_eq!(app.favorites_editor_state.model_index_present(), Some(true));
         app.handle_tagger_addon_event(&ctx, AddonEvent::StatusChanged, false);
-        assert!(
-            app.favorites_editor_state
-                .model_index_present(|| panic!("already read"))
-        );
+        assert!(app.favorites_editor_state.begin_model_query().is_none());
         app.handle_tagger_addon_event(&ctx, AddonEvent::Removed, false);
-        assert!(!app.favorites_editor_state.model_index_present(|| {
-            reads += 1;
-            false
-        }));
-        assert_eq!(reads, 3);
+        let removed = app.favorites_editor_state.begin_model_query().unwrap();
+        removed.send(false).unwrap();
+        for _ in 0..4 {
+            assert_eq!(
+                app.favorites_editor_state.model_index_present(),
+                Some(false)
+            );
+            assert!(app.favorites_editor_state.begin_model_query().is_none());
+        }
         app.show_favorites_editor = false;
         app.show_favorites_editor_dialog(&ctx);
-        assert!(app.favorites_editor_state.model_index_present(|| {
-            reads += 1;
-            true
-        }));
-        assert_eq!(reads, 4);
+        assert!(app.favorites_editor_state.begin_model_query().is_some());
     }
 
     #[test]

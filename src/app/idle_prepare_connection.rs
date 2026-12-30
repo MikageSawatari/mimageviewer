@@ -129,7 +129,10 @@ impl App {
             let changed = Kind::PRIORITY
                 .iter()
                 .copied()
-                .filter(|kind| old.targets_for(*kind) != snapshot.targets_for(*kind))
+                .filter(|kind| {
+                    old.books_root != snapshot.books_root
+                        || old.targets_for(*kind) != snapshot.targets_for(*kind)
+                })
                 .collect::<Vec<_>>();
             self.idle_prepare.owner.update_settings(
                 policy,
@@ -405,7 +408,10 @@ pub(in crate::app) mod tests {
         ));
         release.send(()).unwrap();
         exit.recv_timeout(LIMIT).unwrap();
-        assert_eq!(app.idle_prepare.status(), Status::Stopped);
+        // Work is gone before the owner reports Stopped, not after.
+        app.idle_prepare
+            .owner
+            .wait_for_status_for_test(|status| *status == Status::Stopped);
     }
 
     #[test]
@@ -594,6 +600,45 @@ pub(in crate::app) mod tests {
         app.sync_idle_prepare_settings();
         let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
         assert_eq!(snapshot.enabled_kinds(), &[Kind::Thumbnail]);
+    }
+
+    #[test]
+    fn idle_prepare_books_root_change_resets_both_kinds() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("fictional-books");
+        app.settings.book_root = Some(root.clone());
+        let mut favorite =
+            crate::settings::FavoriteEntry::new("fiction".into(), app.tmp.path().join("images"));
+        favorite.auto_index_thumbs = true;
+        favorite.idle_prepare_auto_tags = true;
+        app.settings.favorites = vec![favorite];
+        let settings = (*app.settings).clone();
+        app.idle_prepare.seed_settings_for_test(&settings, root);
+        let (work, path, entry, release, exit) = fake();
+        app.idle_prepare.owner = IdlePrepareOwner::with_clock(
+            Policy {
+                enabled: true,
+                allow_in_tray: true,
+                allow_battery: true,
+                ..Policy::default()
+            },
+            Kind::PRIORITY,
+            Arc::new(FixedClock(Instant::now())),
+        );
+        assert!(app.idle_prepare.start_work(true, work, path));
+        entry.recv_timeout(LIMIT).unwrap();
+        assert!(!app.idle_prepare.owner.reset_pending_for_test());
+        let next_root = app.tmp.path().join("other-books");
+        app.settings.book_root = Some(next_root.clone());
+        app.sync_idle_prepare_settings();
+        assert_eq!(
+            app.idle_prepare.latest_settings_for_test().books_root,
+            next_root
+        );
+        assert!(app.idle_prepare.owner.reset_pending_for_test());
+        app.idle_prepare.stop();
+        release.send(()).unwrap();
+        exit.recv_timeout(LIMIT).unwrap();
     }
 
     #[test]

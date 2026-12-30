@@ -185,6 +185,18 @@ fn gpu_gate_cpu_skips_pdh_entirely() {
 }
 
 #[test]
+fn no_hardware_adapter_runs_but_unavailable_counters_wait() {
+    let now = Instant::now();
+    let (mut cpu, _) = gate([Sample::NoAdapter]);
+    assert_eq!(cpu.check(now, false, false), None);
+    let (mut unavailable, _) = gate([Sample::Unavailable]);
+    assert_eq!(
+        unavailable.check(now, false, false),
+        Some((WaitReason::GpuUnavailable, now + CONDITION_INTERVAL))
+    );
+}
+
+#[test]
 fn gpu_video_decode_blocks_start_and_running_at_half_percent() {
     let own = descendants(10, &[(11, 10)]);
     let big = MODEL_BYTES + RESERVE_BYTES;

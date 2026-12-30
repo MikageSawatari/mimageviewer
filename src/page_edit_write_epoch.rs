@@ -30,6 +30,7 @@ pub(crate) struct WriteStamp {
 pub(crate) struct EditWriteEpoch {
     active_writers: AtomicUsize,
     completed_writes: AtomicU64,
+    last_repaint_write: AtomicU64,
     notices: Mutex<VecDeque<WriteNotice>>,
     repaint_context: Mutex<Option<egui::Context>>,
 }
@@ -155,6 +156,7 @@ impl EditWriteEpoch {
         Self {
             active_writers: AtomicUsize::new(0),
             completed_writes: AtomicU64::new(0),
+            last_repaint_write: AtomicU64::new(0),
             notices: Mutex::new(VecDeque::new()),
             repaint_context: Mutex::new(None),
         }
@@ -335,6 +337,14 @@ impl EditWriteEpoch {
             .load(Ordering::SeqCst)
     }
 
+    /// The generation of the last completion that requested a repaint.
+    #[track_caller]
+    pub(crate) fn last_repaint_generation(&self) -> u64 {
+        self.owner_for_read()
+            .last_repaint_write
+            .load(Ordering::SeqCst)
+    }
+
     #[track_caller]
     pub fn sample(&self) -> WriteStamp {
         let owner = self.owner_for_read();
@@ -378,7 +388,17 @@ impl Drop for EditWriteGuard<'_> {
                 .notices
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let completed_writes = self.owner.completed_writes.fetch_add(1, Ordering::SeqCst) + 1;
+            // Writers serialize completions under notices. Publish the repaint
+            // generation first so an observer of the new total cannot miss it.
+            let completed_writes = self.owner.completed_writes.load(Ordering::SeqCst) + 1;
+            if self.repaint {
+                self.owner
+                    .last_repaint_write
+                    .store(completed_writes, Ordering::SeqCst);
+            }
+            self.owner
+                .completed_writes
+                .store(completed_writes, Ordering::SeqCst);
             if notices.len() == MAX_NOTICES {
                 notices.pop_front();
             }

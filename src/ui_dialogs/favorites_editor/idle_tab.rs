@@ -28,7 +28,7 @@ pub(super) struct IdleView {
     pub progress: BTreeMap<Kind, Progress>,
     pub lists: BTreeMap<Uuid, ListState>,
     pub kinds: Vec<KindState>,
-    pub model_index_present: bool,
+    pub model_index_present: Option<bool>,
 }
 
 const MODEL_MISSING: &str = "AI タグのモデルがありません";
@@ -36,7 +36,7 @@ const MODEL_HELP: &str =
     "AI タグのモデルがありません。「空き時間の用意」タブから環境設定を開いて取得できます";
 
 impl IdleView {
-    pub(super) fn read(app: &App, model_index_present: bool) -> Self {
+    pub(super) fn read(app: &App, model_index_present: Option<bool>) -> Self {
         let lists: BTreeMap<_, _> = app
             .settings
             .favorites
@@ -64,7 +64,7 @@ impl IdleView {
     }
 
     pub(super) fn model_missing(&self) -> bool {
-        !self.model_index_present
+        self.model_index_present == Some(false)
             || self
                 .kinds
                 .iter()
@@ -218,7 +218,9 @@ pub(super) fn draw_global(
                 "オフにすると、お気に入りごとの設定を残したまま、すべて止まります。",
             );
             let row = fixed_row(ui, 26.0);
-            let status = status_text(&data.status);
+            let status = if data.status == Status::Stopped && data.kinds.iter().any(|kind| matches!(kind.remaining, Remaining::Failed(_))) {
+                "続けられないので止めました。次に起動したときにやり直します".into()
+            } else { status_text(&data.status) };
             text(ui, row, &status).on_hover_text(status);
             heading(ui, "いつ用意するか");
             dirty |= global_choices(
@@ -241,7 +243,7 @@ pub(super) fn draw_global(
             let row = fixed_row(ui, 24.0);
             if let Some(value) = draw_switch_with_extra(
                 ui, row, "GPU の空きを待つ", settings.idle_prepare_wait_for_gpu as usize, 1,
-                "ほかのアプリが GPU を使っている間と、動画を再生している間は、AI タグを作りません",
+                "ほかのアプリの GPU 使用率が高い間と、GPU で動画を再生している間は、AI タグを作りません",
                 global_extra(row),
             ) {
                 settings.idle_prepare_wait_for_gpu = value;
@@ -706,7 +708,7 @@ mod tests {
             status: Status::Ready,
             progress: BTreeMap::from([(Kind::Thumbnail, Progress::default())]),
             kinds: vec![],
-            model_index_present: true,
+            model_index_present: Some(true),
             lists: BTreeMap::from([(a, ListState::Ready), (b, ListState::Building)]),
         };
         view.progress
@@ -789,7 +791,7 @@ mod tests {
                 has_target: true,
                 remaining: Remaining::Yes,
             }],
-            model_index_present: true,
+            model_index_present: Some(true),
         };
         assert_eq!(
             view.presentation(Kind::Thumbnail, id, true).mark,
@@ -813,7 +815,9 @@ mod tests {
         }
         assert_eq!(view.row_counts(Kind::AutoTag, &[id]), "モデルがありません");
         view.kinds[0].remaining = Remaining::Yes;
-        view.model_index_present = false;
+        view.model_index_present = None;
+        assert_eq!(view.presentation(Kind::AutoTag, id, true).mark, Mark::On);
+        view.model_index_present = Some(false);
         assert_eq!(
             view.presentation(Kind::AutoTag, id, true).mark,
             Mark::Failed

@@ -21519,8 +21519,9 @@ mod tests {
             let mut entry = FavoriteEntry::new("book".into(), PathBuf::from(r"C:\book"));
             entry.auto_index_similar = true;
             entry.cover_auto_crop = *preference;
+            entry.idle_prepare_auto_tags = true;
             let json = serde_json::to_value(&entry).unwrap();
-            assert_eq!(json.as_object().unwrap().len(), 9);
+            assert_eq!(json.as_object().unwrap().len(), 10);
             assert_eq!(
                 json["cover_auto_crop"],
                 serde_json::to_value(preference).unwrap()
@@ -21531,6 +21532,7 @@ mod tests {
             assert_eq!(restored.name, entry.name);
             assert_eq!(restored.path, entry.path);
             assert!(restored.auto_index_similar);
+            assert!(restored.idle_prepare_auto_tags);
             assert_eq!(restored.cover_auto_crop, *preference);
         }
     }

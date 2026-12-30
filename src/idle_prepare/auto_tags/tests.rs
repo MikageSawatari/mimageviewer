@@ -587,7 +587,7 @@ fn auto_tag_model_probe_missing_is_cached_and_reset_allows_creation() {
     assert_eq!(db.skipped_count().unwrap(), 0);
     f.marker_empty();
     installed.store(true, Ordering::Release);
-    f.backend.reset_review();
+    f.backend.forget_model();
     assert!(matches!(
         f.create(&mut db).unwrap(),
         Creation::Outcome(CreateOutcome::Created)

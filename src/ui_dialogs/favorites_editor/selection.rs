@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::mpsc;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -13,7 +14,7 @@ pub(crate) enum Tab {
 pub(crate) struct FavoritesEditorState {
     pub(crate) tab: Tab,
     pub(super) estimate: super::idle_tab::Estimate,
-    pub(super) model_index_present: Option<bool>,
+    pub(super) model_presence: ModelPresence,
     selected: HashSet<Uuid>,
     last: Option<Uuid>,
     anchor: Option<Uuid>,
@@ -21,12 +22,42 @@ pub(crate) struct FavoritesEditorState {
     previous_order: Vec<Uuid>,
 }
 
+#[derive(Default, Debug)]
+pub(super) enum ModelPresence {
+    #[default]
+    Unrequested,
+    Pending(mpsc::Receiver<bool>),
+    Checked(Option<bool>),
+}
+
 impl FavoritesEditorState {
-    pub(in crate::ui_dialogs) fn model_index_present(
-        &mut self,
-        read: impl FnOnce() -> bool,
-    ) -> bool {
-        *self.model_index_present.get_or_insert_with(read)
+    pub(in crate::ui_dialogs) fn begin_model_query(&mut self) -> Option<mpsc::Sender<bool>> {
+        if !matches!(self.model_presence, ModelPresence::Unrequested) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.model_presence = ModelPresence::Pending(rx);
+        Some(tx)
+    }
+
+    pub(in crate::ui_dialogs) fn model_index_present(&mut self) -> Option<bool> {
+        if let ModelPresence::Pending(rx) = &self.model_presence {
+            match rx.try_recv() {
+                Ok(present) => self.model_presence = ModelPresence::Checked(Some(present)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.model_presence = ModelPresence::Checked(None)
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        self.known_model_presence()
+    }
+
+    pub(super) fn known_model_presence(&self) -> Option<bool> {
+        match self.model_presence {
+            ModelPresence::Checked(present) => present,
+            _ => None,
+        }
     }
 
     pub(super) fn reconcile(&mut self, order: &[Uuid]) {

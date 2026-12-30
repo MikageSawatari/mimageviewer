@@ -17,6 +17,7 @@ type Engine = (Luid, u32, u32);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Sample {
+    NoAdapter,
     Warming,
     Valid {
         utilization: f64,
@@ -48,6 +49,7 @@ impl GpuGate {
     }
     fn wait(&self, sample: Sample, running: bool) -> Option<WaitReason> {
         match sample {
+            Sample::NoAdapter => None,
             Sample::Warming => Some(WaitReason::GpuMeasuring),
             Sample::Unavailable => Some(WaitReason::GpuUnavailable),
             Sample::Valid {
@@ -237,11 +239,12 @@ impl Counters for NativeCounters {
     fn sample(&mut self) -> Sample {
         #[cfg(windows)]
         {
-            let Some((selected, total)) =
-                crate::ai::runtime::directml::selected_adapter_for_pressure()
-            else {
-                return Sample::Unavailable;
-            };
+            let (selected, total) =
+                match crate::ai::runtime::directml::selected_adapter_for_pressure() {
+                    Ok(Some(adapter)) => adapter,
+                    Ok(None) => return Sample::NoAdapter,
+                    Err(()) => return Sample::Unavailable,
+                };
             if self.query.is_none() {
                 self.query = native::Query::open();
                 if self.query.is_none() {

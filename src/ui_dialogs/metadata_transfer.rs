@@ -341,7 +341,20 @@ impl App {
             self.show_feedback_warning("実フォルダを表示しているときに使用できます".to_string());
             return;
         };
-        self.metadata_transfer = Some(Box::new(MetadataTransferState::import(root)));
+        let mut state = MetadataTransferState::import(root);
+        state.idle_hold = Some(Arc::new(self.idle_prepare.owner.hold()));
+        self.metadata_transfer = Some(Box::new(state));
+    }
+
+    fn accept_metadata_import_confirmation(&mut self) -> bool {
+        if !self.admit_book_append_followup_mutation() {
+            return false;
+        }
+        if let Some(state) = self.metadata_transfer.as_mut() {
+            state.stage = Stage::WaitingForWriters(WriterWaitTarget::Transfer);
+            state.progress = None;
+        }
+        true
     }
 
     /// 転送 worker と同じ DB を書き換え得る既存処理が完全に着地したか。
@@ -579,13 +592,8 @@ impl App {
                 }
             }
             DialogAction::StartImport => {
-                if !self.admit_book_append_followup_mutation() {
+                if !self.accept_metadata_import_confirmation() {
                     return;
-                }
-                if let Some(state) = self.metadata_transfer.as_mut() {
-                    state.idle_hold = Some(Arc::new(self.idle_prepare.owner.hold()));
-                    state.stage = Stage::WaitingForWriters(WriterWaitTarget::Transfer);
-                    state.progress = None;
                 }
             }
             DialogAction::Cancel => {
@@ -704,9 +712,17 @@ impl App {
                 WorkerMessage::Progress(progress) => state.progress = Some(progress),
                 WorkerMessage::Preview(result) => {
                     state.rx = None;
+                    let result = if state.cancel.load(Ordering::Acquire) {
+                        Err(crate::metadata_transfer::TransferError::Cancelled.to_string())
+                    } else {
+                        result
+                    };
                     state.stage = match result {
                         Ok(preview) => Stage::ImportConfirm(preview),
-                        Err(error) => Stage::Result(ResultState::Import(Err(error))),
+                        Err(error) => {
+                            state.idle_hold.take();
+                            Stage::Result(ResultState::Import(Err(error)))
+                        }
                     };
                 }
                 WorkerMessage::Export {
@@ -1330,6 +1346,7 @@ fn start_preview_worker(state: &mut MetadataTransferState) {
         Ok(handle) => state.handle = Some(handle),
         Err(error) => {
             state.rx = None;
+            state.idle_hold.take();
             state.stage = Stage::Result(ResultState::Import(Err(error.to_string())));
         }
     }
@@ -1768,6 +1785,67 @@ pub(crate) mod save_ticket_test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_prepare_import_hold_is_admitted_before_preview_and_reused_or_released() {
+        for outcome in ["confirm", "cancel", "failed", "cancelled_preview"] {
+            let mut app = crate::app::setup_app_for_test();
+            let root = app.tmp.path().to_owned();
+            app.current_folder = Some(root);
+            app.current_folder_last_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
+            app.open_metadata_import_dialog();
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+            let state = app.metadata_transfer.as_mut().unwrap();
+            let original = Arc::as_ptr(state.idle_hold.as_ref().unwrap());
+            let (tx, rx) = mpsc::sync_channel(WORKER_CHANNEL_CAPACITY);
+            state.rx = Some(rx);
+            state.stage = Stage::LoadingPreview;
+            if outcome == "cancelled_preview" {
+                state.cancel.store(true, Ordering::Release);
+            }
+            tx.send(WorkerMessage::Preview(if outcome == "failed" {
+                Err("fictional count failure".into())
+            } else {
+                Ok(ImportPreview::default())
+            }))
+            .unwrap();
+            app.poll_metadata_transfer_worker();
+            if matches!(outcome, "failed" | "cancelled_preview") {
+                assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+                assert!(matches!(
+                    app.metadata_transfer.as_ref().unwrap().stage,
+                    Stage::Result(_)
+                ));
+            } else if outcome == "confirm" {
+                assert!(app.accept_metadata_import_confirmation());
+                let state = app.metadata_transfer.as_ref().unwrap();
+                assert_eq!(Arc::as_ptr(state.idle_hold.as_ref().unwrap()), original);
+                assert!(matches!(
+                    state.stage,
+                    Stage::WaitingForWriters(WriterWaitTarget::Transfer)
+                ));
+                assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+            } else {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .build_ui_state(
+                        |ui, app: &mut crate::app::AppTestEnvForTest| {
+                            app.show_metadata_transfer_dialog(ui.ctx())
+                        },
+                        app,
+                    );
+                harness.run_steps(3);
+                harness.get_by_label("キャンセル").click();
+                harness.run_steps(2);
+                assert!(harness.state().metadata_transfer.is_none());
+                assert_eq!(harness.state().idle_prepare.owner.hold_count_for_test(), 0);
+                continue;
+            }
+            app.metadata_transfer = None;
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        }
+    }
 
     #[test]
     fn idle_prepare_import_invalidates_committed_changes_even_when_cancelled() {
