@@ -417,7 +417,7 @@ fn gpu_memory_is_per_kind_and_running_model_ignores_its_memory() {
     let active = KindSet::all();
     let first = gate.check_for(now, None, false, active, Some(&gpu));
     assert!(matches!(
-        apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &first),
+        apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &first, KindSet::all()),
         Decision::Wait {
             reason: WaitReason::GpuMeasuring,
             ..
@@ -425,7 +425,12 @@ fn gpu_memory_is_per_kind_and_running_model_ignores_its_memory() {
     ));
     let second = gate.check_for(now + SAMPLE_INTERVAL, None, false, active, Some(&gpu));
     assert_eq!(
-        apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &second),
+        apply_gpu(
+            Decision::Run(Kind::AutoTag),
+            &kinds,
+            &second,
+            KindSet::all()
+        ),
         Decision::Run(Kind::Caption)
     );
     let running = gate.check_for(
@@ -444,11 +449,41 @@ fn gpu_memory_is_per_kind_and_running_model_ignores_its_memory() {
         Some(&gpu),
     );
     assert_eq!(
-        apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &blocked),
+        apply_gpu(
+            Decision::Run(Kind::AutoTag),
+            &kinds,
+            &blocked,
+            KindSet::all()
+        ),
         Decision::Wait {
             reason: WaitReason::GpuMemory,
             until: Some(now + SAMPLE_INTERVAL * 2 + CONDITION_INTERVAL * 2)
         }
     );
     assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn gpu_low_streak_excludes_an_unprepared_or_unavailable_caption_kind() {
+    let now = Instant::now();
+    let sample = Sample::Valid {
+        utilization: 1.0,
+        video_decode_busy: false,
+        memory: MemoryByKind::auto_tag(0),
+    };
+    let (mut gate, reads) = gate([sample, sample]);
+    let active = KindSet::one(Kind::AutoTag);
+    let first = gate.check_for(now, None, false, active, None);
+    assert_eq!(
+        first.for_kind(Kind::AutoTag).unwrap().0,
+        WaitReason::GpuMemory
+    );
+    assert_eq!(gate.low, 0);
+    let second = gate.check_for(now + CONDITION_INTERVAL, None, false, active, None);
+    assert_eq!(
+        second.for_kind(Kind::AutoTag).unwrap().0,
+        WaitReason::GpuMemory
+    );
+    assert_eq!(gate.low, 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
 }

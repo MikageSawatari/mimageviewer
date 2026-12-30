@@ -15,7 +15,7 @@ use crate::ai::idle_release::AiJobHold;
 use crate::ai::runtime::{AiRuntime, AiRuntimeInitOwner, AiRuntimeInitWait};
 use crate::ai::tagger::{TaggerMetadata, TaggerOutput};
 use crate::ai_caption_db::FileSignature;
-use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
+use crate::io_semaphore::GlobalIoSemaphore;
 use crate::rotation_db::{Rotation, RotationDb};
 use crate::tags_db::TagsDb;
 use std::path::{Path, PathBuf};
@@ -360,8 +360,8 @@ impl Backend for AutoTags {
         candidate: &Candidate<()>,
         target: Option<&Target>,
         settings: &SharedSettings,
-        _admission: &super::owner::Admission,
-        _conditions: &Arc<dyn super::observations::Conditions>,
+        admission: &super::owner::Admission,
+        conditions: &Arc<dyn super::observations::Conditions>,
         db: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure> {
         let cancelled = || Creation::Outcome(CreateOutcome::Cancelled);
@@ -375,7 +375,11 @@ impl Backend for AutoTags {
         let current = settings.latest();
 
         let source = {
-            let _permit = self.io.acquire(IoPriority::Low);
+            let Some(_permit) =
+                admission.acquire_low_io(&self.io, || admission.interrupted(conditions.as_ref()))
+            else {
+                return Ok(Creation::Outcome(CreateOutcome::Interrupted));
+            };
             if self.stopping.load(Ordering::Acquire) {
                 return Ok(cancelled());
             }

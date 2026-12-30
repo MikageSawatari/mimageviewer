@@ -1054,7 +1054,13 @@ impl Work for PrepareWork {
         let captions = self.captions.backend.release_resources();
         tags.and(captions)
     }
-    fn gpu_condition(&mut self, now: Instant, kind: Kind, retained: Option<Kind>) -> GpuWait {
+    fn gpu_condition(
+        &mut self,
+        now: Instant,
+        kind: Kind,
+        retained: Option<Kind>,
+        active: KindSet,
+    ) -> GpuWait {
         let cpu = self.auto_tags.backend.cpu_only();
         if kind == Kind::AutoTag && cpu {
             return GpuWait {
@@ -1062,13 +1068,6 @@ impl Work for PrepareWork {
                 ..GpuWait::default()
             };
         }
-        let active = self
-            .context
-            .shared_settings
-            .latest()
-            .enabled_kinds()
-            .iter()
-            .fold(KindSet::empty(), |set, &kind| set.union(KindSet::one(kind)));
         self.gpu.check_for(
             now,
             retained,

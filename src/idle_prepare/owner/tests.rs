@@ -753,7 +753,6 @@ struct MultiWork {
     bookkeeping_failure: Option<(bool, Failure)>,
     gpu: Option<super::super::gpu::GpuGate>,
     missing_model: bool,
-    active: KindSet,
 }
 
 impl Work for MultiWork {
@@ -765,9 +764,15 @@ impl Work for MultiWork {
             Preparation::Ready
         })
     }
-    fn gpu_condition(&mut self, now: Instant, _: Kind, retained: Option<Kind>) -> GpuWait {
+    fn gpu_condition(
+        &mut self,
+        now: Instant,
+        _: Kind,
+        retained: Option<Kind>,
+        active: KindSet,
+    ) -> GpuWait {
         self.gpu.as_mut().map_or_else(GpuWait::default, |gpu| {
-            gpu.check_for(now, retained, false, self.active, None)
+            gpu.check_for(now, retained, false, active, None)
         })
     }
     fn interrupt_gpu(&mut self) {
@@ -902,10 +907,6 @@ impl MultiHarness {
                     bookkeeping_failure,
                     gpu,
                     missing_model: false,
-                    active: targets
-                        .iter()
-                        .copied()
-                        .fold(KindSet::empty(), |set, kind| set.union(KindSet::one(kind))),
                 },
                 dir.path().to_path_buf(),
             )
@@ -1602,9 +1603,9 @@ fn gpu_candidate_survives_warmup_and_running_model_releases_before_next_search()
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     *h.clock.now.lock().unwrap() += Duration::from_secs(5);
     reply.send(Ok(CreateOutcome::Created)).unwrap();
-    // There is no candidate now, but the model remains owned and must be
-    // released before searching. Waiting after release needs no extra sample.
+    // Release the busy model before the next database-only search.
     h.release().send(Ok(())).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
     h.wait(|r| *r == WaitReason::GpuBusy);
     assert_eq!(reads.load(Ordering::SeqCst), 3);
     assert!(h.events.try_recv().is_err());
@@ -1856,7 +1857,7 @@ fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders(
                 drive_problem: None,
             }
         }
-        fn gpu_condition(&mut self, _: Instant, _: Kind, _: Option<Kind>) -> GpuWait {
+        fn gpu_condition(&mut self, _: Instant, _: Kind, _: Option<Kind>, _: KindSet) -> GpuWait {
             if self.retained && self.gpu {
                 self.panic_now();
             }
@@ -1998,15 +1999,240 @@ fn caption_runs_when_auto_tag_has_a_candidate_but_not_enough_memory() {
         .send(Ok(Search::Exhausted))
         .unwrap();
     h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.search(Kind::Caption).send(Ok(Search::Found(()))).unwrap();
     h.wait(|reason| *reason == WaitReason::GpuMeasuring);
-    *h.clock.now.lock().unwrap() += Duration::from_secs(5);
-    h.owner.condition_waker()();
-    h.create(Kind::Caption)
-        .send(Ok(CreateOutcome::Created))
-        .unwrap();
+    for _ in 0..2 {
+        let deadline = h.deadlines.recv_timeout(LIMIT).unwrap();
+        *h.clock.now.lock().unwrap() = deadline;
+        h.owner.condition_waker()();
+    }
+    let MultiEvent::Create(Kind::Caption, reply) = h.event() else {
+        panic!("expected caption creation")
+    };
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
     h.search(Kind::Caption).send(Ok(Search::Exhausted)).unwrap();
     h.release().send(Ok(())).unwrap();
     // The tag still has a candidate, but the memory deadline keeps it asleep.
     h.wait(|reason| *reason == WaitReason::GpuMemory);
     h.finish();
+}
+
+#[test]
+fn gpu_wait_keeps_both_candidates_and_inventory_supersedes_both() {
+    use super::super::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    struct Samples {
+        blocked: Arc<AtomicBool>,
+        unavailable: bool,
+        reads: Arc<AtomicUsize>,
+    }
+    impl Counters for Samples {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.blocked.load(Ordering::SeqCst) && self.unavailable {
+                return Sample::Unavailable;
+            }
+            Sample::Valid {
+                utilization: if self.blocked.load(Ordering::SeqCst) {
+                    99.0
+                } else {
+                    0.0
+                },
+                video_decode_busy: false,
+                memory: MemoryByKind::auto_tag(u64::MAX).with_caption(u64::MAX),
+            }
+        }
+    }
+    for unavailable in [false, true] {
+        let blocked = Arc::new(AtomicBool::new(true));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let h = MultiHarness::with_options(
+            policy(),
+            &[Kind::AutoTag, Kind::Caption],
+            false,
+            None,
+            Some(GpuGate::new(Box::new(Samples {
+                blocked: blocked.clone(),
+                unavailable,
+                reads: reads.clone(),
+            }))),
+        );
+        let reason = if unavailable {
+            WaitReason::GpuUnavailable
+        } else {
+            WaitReason::GpuBusy
+        };
+        for notify in [false, true] {
+            if notify {
+                h.owner.inventory_waker()();
+            }
+            h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+            h.search(Kind::Caption).send(Ok(Search::More)).unwrap();
+            h.search(Kind::Caption).send(Ok(Search::Found(()))).unwrap();
+            h.wait(|r| *r == reason);
+            assert_eq!(reads.load(Ordering::SeqCst), 1);
+            assert!(h.events.try_recv().is_err());
+            h.deadlines.recv_timeout(LIMIT).unwrap();
+        }
+        blocked.store(false, Ordering::SeqCst);
+        *h.clock.now.lock().unwrap() += CONDITION_INTERVAL;
+        h.owner.condition_waker()();
+        h.wait(|r| *r == WaitReason::GpuMeasuring);
+        let deadline = h.deadlines.recv_timeout(LIMIT).unwrap();
+        *h.clock.now.lock().unwrap() = deadline;
+        h.owner.condition_waker()();
+        let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+            panic!("retained tag candidate")
+        };
+        reply.send(Ok(CreateOutcome::Created)).unwrap();
+        h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+        h.release().send(Ok(())).unwrap();
+        let MultiEvent::Create(Kind::Caption, reply) = h.event() else {
+            panic!("retained caption candidate")
+        };
+        reply.send(Ok(CreateOutcome::Created)).unwrap();
+        h.search(Kind::Caption).send(Ok(Search::Exhausted)).unwrap();
+        h.release().send(Ok(())).unwrap();
+        h.wait(|r| *r == WaitReason::NoRemaining);
+        h.finish();
+    }
+}
+
+#[test]
+fn input_during_disk_observation_interrupts_preparation_before_it_starts() {
+    use crate::idle_prepare::observations::{Conditions, observe};
+    use std::path::Path;
+    struct InputConditions {
+        clock: Arc<FakeClock>,
+        last: Mutex<Option<Instant>>,
+        armed: AtomicBool,
+    }
+    impl Conditions for InputConditions {
+        fn last_input_elapsed(&self) -> Option<Duration> {
+            self.last
+                .lock()
+                .unwrap()
+                .map(|last| self.clock.now().duration_since(last))
+        }
+        fn power(&self) -> Power {
+            Power::Ac
+        }
+        fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                let now = {
+                    let mut now = self.clock.now.lock().unwrap();
+                    *now += Duration::from_secs(1);
+                    *now
+                };
+                *self.last.lock().unwrap() = Some(now);
+            }
+            Ok(u64::MAX)
+        }
+        fn wall_ms(&self) -> i64 {
+            0
+        }
+    }
+    struct Preparing {
+        conditions: Arc<InputConditions>,
+        reply: Sender<bool>,
+        prepared: bool,
+        created: bool,
+    }
+    impl Work for Preparing {
+        type Candidate = ();
+        fn observe(&mut self, _: &Policy, now: Instant) -> Observation {
+            observe(
+                self.conditions.as_ref(),
+                now,
+                Duration::from_secs(180),
+                0,
+                Path::new("Q:/fiction"),
+                Path::new("Q:/fiction"),
+            )
+        }
+        fn reset_plan(&mut self, _: KindSet, _: &mut IdlePrepareDb) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn discard_checks(&mut self) {}
+        fn find_step(&mut self, _: Kind, _: &mut IdlePrepareDb) -> Result<Search<()>, Failure> {
+            if self.created {
+                return Ok(Search::Exhausted);
+            }
+            self.conditions.armed.store(true, Ordering::SeqCst);
+            Ok(Search::Found(()))
+        }
+        fn preparation(&self, _: Kind) -> Option<Preparation> {
+            self.prepared.then_some(Preparation::Ready)
+        }
+        fn prepare(&mut self, _: Kind, admission: &Admission) -> Result<Preparation, Failure> {
+            let interrupted = admission.interrupted(self.conditions.as_ref());
+            self.reply.send(interrupted).unwrap();
+            self.prepared = !interrupted;
+            Ok(if interrupted {
+                Preparation::Interrupted
+            } else {
+                Preparation::Ready
+            })
+        }
+        fn create(
+            &mut self,
+            _: Kind,
+            _: (),
+            _: &Admission,
+            _: &mut IdlePrepareDb,
+        ) -> Result<CreateOutcome, Failure> {
+            self.created = true;
+            Ok(CreateOutcome::Created)
+        }
+    }
+    let (deadline, deadlines) = channel();
+    let clock = Arc::new(FakeClock {
+        now: Mutex::new(Instant::now()),
+        automatic_deadlines: false,
+        deadlines: deadline,
+    });
+    let conditions = Arc::new(InputConditions {
+        clock: clock.clone(),
+        last: Mutex::new(None),
+        armed: AtomicBool::new(false),
+    });
+    let (reply, prepared) = channel();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = IdlePrepareOwner::with_clock(policy(), &[Kind::Caption], clock.clone());
+    owner
+        .start(
+            Preparing {
+                conditions,
+                reply,
+                prepared: false,
+                created: false,
+            },
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+    assert!(prepared.recv_timeout(LIMIT).unwrap());
+    owner.wait_for_status_for_test(|status| {
+        matches!(
+            status,
+            Status::Waiting {
+                reason: WaitReason::NotIdle,
+                ..
+            }
+        )
+    });
+    let until = deadlines.recv_timeout(LIMIT).unwrap();
+    *clock.now.lock().unwrap() = until;
+    owner.condition_waker()();
+    assert!(!prepared.recv_timeout(LIMIT).unwrap());
+    owner.wait_for_status_for_test(|status| {
+        matches!(
+            status,
+            Status::Waiting {
+                reason: WaitReason::NoRemaining,
+                ..
+            }
+        )
+    });
+    owner.stop();
+    owner.wait_for_status_for_test(|status| *status == Status::Stopped);
 }

@@ -5,7 +5,7 @@ use super::list::Row;
 use super::owner::CreateOutcome;
 use super::review::{Backend, Candidate, Creation, Read, RequestRecheck};
 use crate::catalog::CatalogWork;
-use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
+use crate::io_semaphore::GlobalIoSemaphore;
 use crate::metadata_ownership::{contains, root_key};
 use crate::settings::{IdlePrepareRange, Settings};
 use crate::thumb_loader::{CacheThumbnailError, decode_cache_thumbnail, save_cache_thumbnail};
@@ -264,6 +264,8 @@ impl Thumbnails {
         candidate: &Candidate<crate::catalog::CatalogAdmission>,
         target: Option<&Target>,
         settings: &SharedSettings,
+        admission: &super::owner::Admission,
+        conditions: &dyn super::observations::Conditions,
         db: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure> {
         use std::sync::atomic::Ordering;
@@ -278,7 +280,10 @@ impl Thumbnails {
             return Ok(Creation::Outcome(CreateOutcome::Cancelled));
         }
         let io = self.io.clone();
-        let _permit = io.acquire(IoPriority::Low);
+        let Some(_permit) = admission.acquire_low_io(&io, || admission.interrupted(conditions))
+        else {
+            return Ok(Creation::Outcome(CreateOutcome::Interrupted));
+        };
         if self.stopping.load(Ordering::Acquire) || !work.is_admitted() {
             return Ok(Creation::Outcome(CreateOutcome::Cancelled));
         }
@@ -495,11 +500,18 @@ impl Backend for Thumbnails {
         candidate: &Candidate<Self::Admission>,
         target: Option<&Target>,
         settings: &SharedSettings,
-        _admission: &super::owner::Admission,
-        _conditions: &Arc<dyn super::observations::Conditions>,
+        admission: &super::owner::Admission,
+        conditions: &Arc<dyn super::observations::Conditions>,
         db: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure> {
-        self.create_one(candidate, target, settings, db)
+        self.create_one(
+            candidate,
+            target,
+            settings,
+            admission,
+            conditions.as_ref(),
+            db,
+        )
     }
 }
 pub(super) struct Stamps {

@@ -1,7 +1,6 @@
 //! §1.1268: application-wide idle preparation core and thumbnail backend.
 //!
 //! The App connects these entry points in B3.
-#![allow(dead_code)]
 
 mod auto_tags;
 mod captions;

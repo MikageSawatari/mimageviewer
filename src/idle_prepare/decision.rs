@@ -323,16 +323,22 @@ impl GpuWait {
 
 /// Select the first available kind in the same decision. A memory shortage
 /// for one AI kind need not prevent another from running.
-pub(super) fn apply_gpu(decision: Decision, kinds: &[KindState], gpu: &GpuWait) -> Decision {
+pub(super) fn apply_gpu(
+    decision: Decision,
+    kinds: &[KindState],
+    gpu: &GpuWait,
+    gated: KindSet,
+) -> Decision {
+    let wait_for = |kind| gated.contains(kind).then(|| gpu.for_kind(kind)).flatten();
     if let Decision::Run(kind) = decision
-        && let Some((reason, until)) = gpu.for_kind(kind)
+        && let Some((reason, until)) = wait_for(kind)
     {
         let mut wait = (reason, until);
         for item in kinds
             .iter()
             .filter(|item| item.has_target && item.remaining == Remaining::Yes)
         {
-            match gpu.for_kind(item.kind) {
+            match wait_for(item.kind) {
                 None => return Decision::Run(item.kind),
                 Some(other) if other.1 < wait.1 => wait = other,
                 _ => {}
@@ -373,12 +379,12 @@ mod tests {
             now + CONDITION_INTERVAL,
         );
         assert_eq!(
-            apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &gpu),
+            apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &gpu, KindSet::all()),
             Decision::Run(Kind::Thumbnail)
         );
         kinds[0].remaining = Remaining::None;
         assert_eq!(
-            apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &gpu),
+            apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &gpu, KindSet::all()),
             Decision::Wait {
                 reason: WaitReason::GpuMemory,
                 until: Some(now + CONDITION_INTERVAL)

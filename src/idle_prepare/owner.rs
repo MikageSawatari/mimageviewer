@@ -9,9 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-#[cfg(test)]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(crate) trait Clock: Send + Sync + 'static {
     /// A monotonic clock. Sample it outside the admission mutex.
@@ -33,11 +31,11 @@ impl Clock for SystemClock {
     }
 }
 
-/// One admitted unit, including the monotonic time at its admission.
+/// One admitted unit, including the time immediately before observing input.
 #[derive(Clone)]
 pub(crate) struct Admission {
     flag: Arc<AtomicBool>,
-    at: Instant,
+    input_checked_at: Instant,
     clock: Arc<dyn Clock>,
 }
 impl Admission {
@@ -49,21 +47,45 @@ impl Admission {
     }
     pub(crate) fn interrupted(&self, conditions: &dyn super::observations::Conditions) -> bool {
         if !self.flag.load(Ordering::Acquire) {
-            let since_admission = self.clock.now().saturating_duration_since(self.at);
+            let since_input_check = self
+                .clock
+                .now()
+                .saturating_duration_since(self.input_checked_at);
             if conditions
                 .last_input_elapsed()
-                .is_some_and(|elapsed| elapsed < since_admission)
+                .is_some_and(|elapsed| elapsed < since_input_check)
             {
                 self.flag.store(true, Ordering::Release);
             }
         }
         self.flag.load(Ordering::Acquire)
     }
+    /// Wait for low-priority IO before touching the source. Once acquired,
+    /// check again even when the semaphore never needed to wait.
+    pub(super) fn acquire_low_io(
+        &self,
+        io: &crate::io_semaphore::GlobalIoSemaphore,
+        interrupted: impl Fn() -> bool,
+    ) -> Option<crate::io_semaphore::IoPermit> {
+        let permit = io.acquire_cancellable_until(
+            crate::io_semaphore::IoPriority::Low,
+            self.flag(),
+            || {
+                if interrupted() {
+                    Duration::ZERO
+                } else {
+                    Duration::MAX
+                }
+            },
+        )?;
+        (!interrupted()).then_some(permit)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         Self {
             flag: Arc::new(AtomicBool::new(false)),
-            at: Instant::now(),
+            input_checked_at: Instant::now(),
             clock: Arc::new(SystemClock),
         }
     }
@@ -113,7 +135,13 @@ pub(crate) trait Work: Send + 'static {
         Ok(())
     }
 
-    fn gpu_condition(&mut self, _now: Instant, _kind: Kind, _retained: Option<Kind>) -> GpuWait {
+    fn gpu_condition(
+        &mut self,
+        _now: Instant,
+        _kind: Kind,
+        _retained: Option<Kind>,
+        _active: KindSet,
+    ) -> GpuWait {
         GpuWait::default()
     }
 
@@ -334,6 +362,15 @@ impl State {
             observed,
             preferred,
         )
+    }
+
+    fn runnable_kinds(&self) -> KindSet {
+        self.kinds
+            .iter()
+            .filter(|kind| kind.has_target && kind.remaining == Remaining::Yes)
+            .fold(KindSet::empty(), |set, kind| {
+                set.union(KindSet::one(kind.kind))
+            })
     }
 
     fn needs_conditions(&self) -> bool {
@@ -1008,7 +1045,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             None
         }
     };
-    let mut candidate: Option<(Kind, W::Candidate)> = None;
+    let mut candidates = BTreeMap::<Kind, W::Candidate>::new();
     let mut current = None;
     let mut created = 0;
     let mut retained = None;
@@ -1016,84 +1053,90 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
     let mut gpu_active = false;
     let mut gpu_wait = GpuWait::default();
     loop {
-        let (policy, revision) = {
+        let (policy, revision, runnable) = {
             let state = shared.state.lock().unwrap();
             if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
                 break;
             }
-            (state.policy.clone(), state.revision)
+            (state.policy.clone(), state.revision, state.runnable_kinds())
         };
-        let observed = work.observe(&policy, shared.clock.now());
-        let prepared = candidate
-            .as_ref()
-            .and_then(|(kind, _)| work.preparation(*kind));
-        let now = shared.clock.now();
+        // Candidates contain data only; drop obsolete ones outside the mutex.
+        candidates.retain(|kind, _| runnable.contains(*kind));
+        let input_checked_at = shared.clock.now();
+        let observed = work.observe(&policy, input_checked_at);
+        let preparations: BTreeMap<_, _> = candidates
+            .keys()
+            .map(|&kind| (kind, work.preparation(kind)))
+            .collect();
+        let ready = preparations
+            .iter()
+            .filter(|(_, preparation)| **preparation == Some(Preparation::Ready))
+            .fold(KindSet::empty(), |set, (&kind, _)| {
+                set.union(KindSet::one(kind))
+            });
+        let mut now = shared.clock.now();
         let mut state = shared.state.lock().unwrap();
         if matches!(state.status, Status::Stopped | Status::Stopping(_)) {
             break;
         }
-        // A policy update during the observation cannot publish stale settings.
         if state.revision != revision {
             continue;
         }
         let preferred = current.filter(|_| created < 512);
         let base = state.decision(now, &observed, preferred);
-        let selects_candidate = |decision: &Decision, pending: PlanChange| {
-            pending.is_empty()
-                && matches!(decision, Decision::Run(kind) if candidate.as_ref().is_some_and(|(owner, _)| owner == kind))
-        };
-        let cached = gpu_wait.active(now);
-        let select_cached = |base: Decision, state: &State| {
-            if policy.wait_for_gpu
-                && state.pending.is_empty()
-                && !(selects_candidate(&base, state.pending)
-                    && prepared != Some(Preparation::Ready))
-            {
-                apply_gpu(base, &state.kinds, &cached)
-            } else {
-                base
+        if matches!(base, Decision::Run(_)) && state.pending.is_empty() {
+            let mut unavailable = false;
+            for (&kind, preparation) in &preparations {
+                if let Some(Preparation::Unavailable(reason)) = preparation {
+                    *state.remaining(kind) = Remaining::Unavailable(*reason);
+                    unavailable = true;
+                }
             }
-        };
-        let decision = select_cached(base.clone(), &state);
-        if selects_candidate(&decision, state.pending)
-            && let Some(Preparation::Unavailable(reason)) = prepared
-        {
-            *state.remaining(candidate.as_ref().unwrap().0) = Remaining::Unavailable(reason);
-            continue;
+            if unavailable {
+                continue;
+            }
         }
-        let ai_selected = |decision: &Decision| {
-            matches!(decision, Decision::Run(kind) if kind.is_ai()) && policy.wait_for_gpu
+        let base = state.decision(now, &observed, preferred);
+        // Only prepared candidates and retained models require GPU permission.
+        // A notice supersedes all candidates, while a retained model still
+        // needs monitoring until it is released.
+        let gated_kinds = |state: &State| {
+            let mut gated = if state.pending.is_empty() {
+                ready
+            } else {
+                KindSet::empty()
+            };
+            if let Some(kind) =
+                retained.filter(|kind| !state.pending.discards_checks() && kind.is_ai())
+            {
+                gated = gated.union(KindSet::one(kind));
+            }
+            state
+                .runnable_kinds()
+                .iter()
+                .filter(|kind| kind.is_ai() && gated.contains(*kind))
+                .fold(KindSet::empty(), |set, kind| set.union(KindSet::one(kind)))
         };
-        // A database-only search does not need GPU permission. A retained
-        // model still needs monitoring, even when the next unit is a search.
-        let needs_gpu = |decision: &Decision, pending: PlanChange| {
-            ai_selected(decision)
-                && !pending.discards_checks()
-                && (retained.is_some_and(Kind::is_ai)
-                    || (prepared == Some(Preparation::Ready)
-                        && selects_candidate(decision, pending)))
+        let gated = gated_kinds(&state);
+        let mut decision = if policy.wait_for_gpu {
+            apply_gpu(base.clone(), &state.kinds, &gpu_wait.active(now), gated)
+        } else {
+            base.clone()
         };
-        // Thumbnail work may run between two AI samples. Only an ordinary
-        // condition wait or a stronger plan change invalidates the streak.
+        let check_kind = match decision {
+            Decision::Run(kind) if policy.wait_for_gpu && gated.contains(kind) => Some(kind),
+            _ => None,
+        };
+        // Thumbnail and database-only units preserve the shared low samples.
         let interrupts_gpu = |decision: &Decision, pending: PlanChange| {
             matches!(decision, Decision::Wait { .. }) || pending.discards_checks()
         };
-        let check_gpu = needs_gpu(&decision, state.pending);
-        let gpu_kind = match decision {
-            Decision::Run(kind) => Some(kind),
-            _ => None,
-        };
         let interrupt_gpu = gpu_active && interrupts_gpu(&base, state.pending);
-        let mut decision = base;
-        let mut now = now;
-        if check_gpu || interrupt_gpu {
+        if check_kind.is_some() || interrupt_gpu {
             drop(state);
-            if check_gpu {
-                gpu_wait = work.gpu_condition(
-                    now,
-                    gpu_kind.expect("GPU check requires an AI kind"),
-                    retained.filter(|kind| kind.is_ai()),
-                );
+            if let Some(kind) = check_kind {
+                gpu_wait =
+                    work.gpu_condition(now, kind, retained.filter(|kind| kind.is_ai()), gated);
                 gpu_active = true;
             } else {
                 work.interrupt_gpu();
@@ -1108,10 +1151,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             if state.revision != revision {
                 continue;
             }
-            // Holds and inventory notices can arrive during the PDH sample.
-            // Re-evaluate against the current admission state before permitting work.
             let fresh = state.decision(now, &observed, preferred);
-            let fresh_check = needs_gpu(&select_cached(fresh.clone(), &state), state.pending);
             if gpu_active && interrupts_gpu(&fresh, state.pending) {
                 drop(state);
                 work.interrupt_gpu();
@@ -1119,34 +1159,14 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 gpu_wait = GpuWait::default();
                 continue;
             }
-            if fresh_check != check_gpu {
-                // A plain inventory notice preserves the sample history but
-                // supersedes this candidate; search before sampling again.
+            if fresh != base || gated_kinds(&state) != gated {
                 continue;
             }
-            decision = fresh;
-        }
-        // A model may have been released because of GPU load immediately
-        // before a search. Observe that wait's deadline without sampling during
-        // the search; new pending work supersedes it.
-        if policy.wait_for_gpu
-            && !(selects_candidate(&decision, state.pending)
-                && prepared != Some(Preparation::Ready))
-        {
-            let gpu = if check_gpu {
-                gpu_wait.clone()
-            } else if state.pending.is_empty() {
-                gpu_wait.active(now)
+            if check_kind.is_some() {
+                decision = apply_gpu(decision, &state.kinds, &gpu_wait, gated);
             } else {
-                GpuWait::default()
-            };
-            decision = apply_gpu(decision, &state.kinds, &gpu);
-        }
-        if selects_candidate(&decision, state.pending)
-            && let Some(Preparation::Unavailable(reason)) = prepared
-        {
-            *state.remaining(candidate.as_ref().unwrap().0) = Remaining::Unavailable(reason);
-            continue;
+                decision = fresh;
+            }
         }
         // A committed settings change invalidates persisted counts even while
         // the feature is disabled or waiting for conditions. Explicit Retry
@@ -1226,13 +1246,11 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             let change = std::mem::take(&mut state.pending);
             if bookkeeping {
                 Step::Bookkeeping(change)
-            } else if change.is_empty()
-                && candidate.as_ref().is_some_and(|(owner, _)| *owner == kind)
-            {
-                if prepared.is_none() {
+            } else if change.is_empty() && candidates.contains_key(&kind) {
+                if !ready.contains(kind) {
                     Step::Prepare
                 } else {
-                    Step::Create(candidate.take().unwrap().1)
+                    Step::Create(candidates.remove(&kind).unwrap())
                 }
             } else {
                 Step::Search(change)
@@ -1242,7 +1260,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         let creating = matches!(step, Step::Create(_));
         let cancel = matches!(step, Step::Prepare | Step::Create(_)).then(|| Admission {
             flag: Arc::new(AtomicBool::new(false)),
-            at: now,
+            input_checked_at,
             clock: shared.clock.clone(),
         });
         state.cancel = cancel.as_ref().map(Admission::flag_arc);
@@ -1264,13 +1282,15 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 Step::Release => unreachable!(),
                 Step::Bookkeeping(change) => {
                     shared_failure = true;
-                    candidate = None;
+                    candidates.clear();
                     apply_plan_change(work, db, change)?;
                     Ok(None)
                 }
                 Step::Search(change) => {
-                    // Drop stale local candidates outside the mutex.
-                    candidate = None;
+                    // A change supersedes every unconsumed candidate.
+                    if !change.is_empty() {
+                        candidates.clear();
+                    }
                     if change.inventory_only() {
                         gpu_wait = GpuWait::default();
                     }
@@ -1346,7 +1366,9 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             Ok(None) if unavailable.is_some() && state.pending.is_empty() => {
                 *state.remaining(kind) = Remaining::Unavailable(unavailable.unwrap());
             }
-            Ok(Some(Search::Found(item))) => candidate = Some((kind, item)),
+            Ok(Some(Search::Found(item))) => {
+                candidates.insert(kind, item);
+            }
             Ok(Some(Search::Exhausted)) if state.pending.is_empty() => {
                 *state.remaining(kind) = Remaining::None
             }

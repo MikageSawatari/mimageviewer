@@ -837,19 +837,24 @@ impl WorkerState {
     }
 }
 
+fn idle_kind_for_addon(kind: AddonKind) -> Option<crate::idle_prepare::decision::Kind> {
+    use crate::idle_prepare::decision::Kind;
+    match kind {
+        AddonKind::Vlm => Some(Kind::Caption),
+        AddonKind::Tagger => Some(Kind::AutoTag),
+        _ => None,
+    }
+}
+
 fn invalidate_idle_after_addon(
     kind: AddonKind,
     hold: Option<&crate::idle_prepare::owner::IdleHold>,
     event: &AddonEvent,
 ) {
-    if matches!(event, AddonEvent::Installed { .. } | AddonEvent::Removed) {
-        if let Some(hold) = hold {
-            hold.model_changed(crate::idle_prepare::decision::KindSet::one(match kind {
-                AddonKind::Vlm => crate::idle_prepare::decision::Kind::Caption,
-                AddonKind::Tagger => crate::idle_prepare::decision::Kind::AutoTag,
-                _ => return,
-            }));
-        }
+    if matches!(event, AddonEvent::Installed { .. } | AddonEvent::Removed)
+        && let (Some(hold), Some(kind)) = (hold, idle_kind_for_addon(kind))
+    {
+        hold.model_changed(crate::idle_prepare::decision::KindSet::one(kind));
     }
 }
 
@@ -1859,10 +1864,8 @@ fn install_with_publish_hold(
             .map_err(|e| format!("Publish {label} pointer: {e}"))?;
         Ok(index.model_id)
     })();
-    if let Some(hold) = hold {
-        hold.model_changed(crate::idle_prepare::decision::KindSet::one(
-            crate::idle_prepare::decision::Kind::Caption,
-        ));
+    if let (Some(hold), Some(kind)) = (hold, idle_kind_for_addon(kind)) {
+        hold.model_changed(crate::idle_prepare::decision::KindSet::one(kind));
     }
     result
 }

@@ -182,17 +182,35 @@ impl Reader {
         Ok(Some(rows))
     }
 
-    pub fn by_key(&self, key: &str) -> Result<Option<Row>, Failure> {
+    pub(super) fn prepare_by_key<'a>(
+        &self,
+        connection: &'a Connection,
+    ) -> Result<rusqlite::Statement<'a>, Failure> {
+        let sql = format!("{SELECT}{JOIN} WHERE f.path=?1 AND l.name=?2 AND l.kind=1");
+        connection.prepare(&sql).map_err(|e| self.read_error(e))
+    }
+
+    pub(super) fn query_by_key(
+        &self,
+        stmt: &mut rusqlite::Statement<'_>,
+        key: &str,
+    ) -> Result<Option<Row>, Failure> {
         let Some((folder, name)) = key.rsplit_once('/') else {
             return Ok(None);
         };
+        stmt.query_row(params![folder, name], decode)
+            .optional()
+            .map_err(|e| self.read_error(e))
+    }
+
+    pub fn by_key(&self, key: &str) -> Result<Option<Row>, Failure> {
+        if !key.contains('/') {
+            return Ok(None);
+        }
         let Some(c) = self.open()? else {
             return Ok(None);
         };
-        let sql = format!("{SELECT}{JOIN} WHERE f.path=?1 AND l.name=?2 AND l.kind=1");
-        Ok(c.query_row(&sql, params![folder, name], decode)
-            .optional()
-            .map_err(|e| self.read_error(e))?)
+        self.query_by_key(&mut self.prepare_by_key(&c)?, key)
     }
 }
 

@@ -75,16 +75,17 @@ pub(crate) fn ai_deletion_matches(
         return Ok(false);
     }
     let reader = Reader::new(data);
-    if reader.open()?.is_none() {
+    let Some(connection) = reader.open()? else {
         return Err(Failure::Database("file list is not available".into()));
-    }
+    };
+    let mut stmt = reader.prepare_by_key(&connection)?;
     let at = wall_ms();
     for key in keys {
         if cancelled() {
             return Ok(false);
         }
         if snapshot.covers(kind, Path::new(key))
-            && let Some(row) = reader.by_key(key)?
+            && let Some(row) = reader.query_by_key(&mut stmt, key)?
             && snapshot.target(kind, &row, at).is_some()
         {
             return Ok(true);

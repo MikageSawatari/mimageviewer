@@ -12,7 +12,7 @@ use crate::ai::vlm_worker::{self, GpuDetection, LoadRequest, VlmWorkerClient};
 use crate::ai_caption_db::{
     CAPTION_WRITES, CancelQuery, CaptionDb, CaptionResult, FileSignature, SaveOutcome,
 };
-use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
+use crate::io_semaphore::GlobalIoSemaphore;
 use crate::rotation_db::{Rotation, RotationDb};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -421,6 +421,16 @@ impl Captions {
         });
         Ok(true)
     }
+    fn missing_after_read(&self, path: &Path, target: Option<&Target>) -> Creation {
+        (self.request)(path.to_owned());
+        if let Some(target) = target
+            && super::review::source_root_missing(&target.root)
+        {
+            return Creation::MissingDrive(target.root.clone());
+        }
+        Creation::Outcome(CreateOutcome::Cancelled)
+    }
+
     fn create_one(
         &mut self,
         candidate: &Candidate<()>,
@@ -432,7 +442,9 @@ impl Captions {
     ) -> Result<Creation, Failure> {
         let stopped = || Creation::Outcome(CreateOutcome::Interrupted);
         let source = {
-            let _permit = self.io.acquire(IoPriority::Low);
+            let Some(_permit) = admission.acquire_low_io(&self.io, interrupted.as_ref()) else {
+                return Ok(stopped());
+            };
             prepare_source(
                 &candidate.row,
                 target,
@@ -551,15 +563,13 @@ impl Captions {
             CaptionItemOutcome::AlreadyCreated => Creation::Outcome(CreateOutcome::AlreadyExists),
             CaptionItemOutcome::Cancelled => stopped(),
             CaptionItemOutcome::Discarded | CaptionItemOutcome::Missing => {
-                (self.request)(path);
-                Creation::Outcome(CreateOutcome::Cancelled)
+                self.missing_after_read(&path, target)
             }
             CaptionItemOutcome::Failed | CaptionItemOutcome::FailedWritten => {
                 if super::review::metadata_stamp(&path).is_ok_and(|(current, _)| current == stamp) {
                     Creation::Outcome(CreateOutcome::Unreadable(stamp))
                 } else {
-                    (self.request)(path);
-                    Creation::Outcome(CreateOutcome::Cancelled)
+                    self.missing_after_read(&path, target)
                 }
             }
             CaptionItemOutcome::Unconverted

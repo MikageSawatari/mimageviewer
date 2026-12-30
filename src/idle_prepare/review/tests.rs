@@ -46,6 +46,22 @@ fn make_work(
     inventory: InventoryChanges,
     request: RequestRecheck,
 ) -> PrepareWork {
+    make_work_with_io(
+        data,
+        favorites,
+        inventory,
+        request,
+        Arc::new(GlobalIoSemaphore::new(1)),
+    )
+}
+
+fn make_work_with_io(
+    data: &Path,
+    favorites: Vec<FavoriteEntry>,
+    inventory: InventoryChanges,
+    request: RequestRecheck,
+    io: Arc<GlobalIoSemaphore>,
+) -> PrepareWork {
     let settings = Settings {
         favorites,
         ..Settings::default()
@@ -64,7 +80,7 @@ fn make_work(
             (ListState::Ready, full_pending)
         }),
         Box::new(FakeConditions(NOW)),
-        Arc::new(GlobalIoSemaphore::new(1)),
+        io,
         Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
         crate::ai::runtime::AiRuntimeInitOwner::new(),
     )
@@ -2550,4 +2566,364 @@ fn caption_failed_image_preserves_successful_old_model_row() {
         assert_eq!(saved.model_id, original.model_id);
         f.assert_marker_empty();
     }
+}
+
+#[test]
+fn idle_prepare_all_kinds_cancel_io_wait_without_consuming_image() {
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    use crate::io_semaphore::IoPriority;
+    use std::sync::mpsc::channel;
+    for &kind in Kind::PRIORITY {
+        let mut f = Fixture::new();
+        let image = f.image("fiction.png", true);
+        // A metadata read would request a recheck for this incomplete row.
+        f.put(&image, NOW, 42, false);
+        let mut target = favorite(&f.root, 1, IdlePrepareRange::All);
+        target.auto_index_thumbs = kind == Kind::Thumbnail;
+        target.idle_prepare_auto_tags = kind == Kind::AutoTag;
+        target.idle_prepare_captions = kind == Kind::Caption;
+        let io = Arc::new(GlobalIoSemaphore::new(1));
+        let occupied = io.acquire(IoPriority::High);
+        let data = f.dir.path().to_owned();
+        let requests = f.requests.clone();
+        let recorded = requests.clone();
+        f.work = make_work_with_io(
+            &data,
+            vec![target],
+            InventoryChanges::default(),
+            Arc::new(move |path| {
+                recorded.lock().unwrap().push(path);
+                true
+            }),
+            io.clone(),
+        );
+        let model = data.join("fictional.onnx");
+        f.work
+            .auto_tags
+            .backend
+            .install_fake_model_for_test(move |_| Some(model.clone()));
+        f.work.captions.backend.install_fake(|_| {});
+        let progress = f.work.progress();
+        let owner = IdlePrepareOwner::new(
+            Policy {
+                enabled: true,
+                wait_for_gpu: false,
+                ..Default::default()
+            },
+            &[kind],
+        );
+        f.work.set_stopping(owner.stopping_flag());
+        drop(f.db);
+        owner.start(f.work, data.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while io.waiting_for_test(IoPriority::Low) == 0 {
+            assert!(Instant::now() < deadline, "IO wait missing for {kind:?}");
+            std::thread::yield_now();
+        }
+        let hold = owner.hold();
+        let (quiet, quiet_rx) = channel();
+        hold.notify_when_quiet(move || quiet.send(()).unwrap());
+        quiet_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(io.waiting_for_test(IoPriority::Low), 0);
+        assert!(requests.lock().unwrap().is_empty());
+        assert_eq!(
+            progress.snapshot(kind).unwrap().counts[&Uuid::from_u128(1)].completed,
+            0
+        );
+        assert!(!data.join("ai_caption.db").exists());
+        drop(occupied);
+        drop(hold);
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::NoRemaining,
+                    ..
+                }
+            )
+        });
+        assert_eq!(
+            progress.snapshot(kind).unwrap().counts[&Uuid::from_u128(1)].completed,
+            1
+        );
+        owner.stop();
+        owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+    }
+}
+
+#[test]
+fn idle_prepare_caption_counts_finish_during_tag_gpu_wait() {
+    use crate::idle_prepare::decision::Remaining;
+    use crate::idle_prepare::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Blocked {
+        unavailable: bool,
+        reads: Arc<AtomicUsize>,
+    }
+    impl Counters for Blocked {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            assert_eq!(
+                self.reads.fetch_add(1, Ordering::SeqCst),
+                0,
+                "unexpected repeated sample"
+            );
+            if self.unavailable {
+                Sample::Unavailable
+            } else {
+                Sample::Valid {
+                    utilization: 99.0,
+                    video_decode_busy: false,
+                    memory: MemoryByKind::auto_tag(u64::MAX).with_caption(u64::MAX),
+                }
+            }
+        }
+    }
+    for (unavailable, missing) in [(false, false), (true, false), (false, true)] {
+        let mut f = Fixture::new();
+        f.put(&f.root.join("fictional.png"), NOW, 42, true);
+        let mut snapshot = (*f.work.context.shared_settings.latest()).clone();
+        snapshot.auto_tag_targets = snapshot.targets.clone();
+        snapshot.caption_targets = snapshot.targets.clone();
+        snapshot.targets.clear();
+        f.work.context.shared_settings.replace(snapshot);
+        let model = f.dir.path().join("fictional.onnx");
+        f.work
+            .auto_tags
+            .backend
+            .set_model_probe_for_test(move |_| Some(model.clone()));
+        if !missing {
+            f.work
+                .captions
+                .backend
+                .install_fake(|_| panic!("no caption inference while GPU blocked"));
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        f.work.gpu = GpuGate::new(Box::new(Blocked {
+            unavailable,
+            reads: reads.clone(),
+        }));
+        let progress = f.work.progress();
+        let owner = IdlePrepareOwner::new(
+            Policy {
+                enabled: true,
+                ..Default::default()
+            },
+            &[Kind::AutoTag, Kind::Caption],
+        );
+        drop(f.db);
+        owner.start(f.work, f.dir.path().to_path_buf()).unwrap();
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::GpuBusy | WaitReason::GpuUnavailable,
+                    ..
+                }
+            )
+        });
+        let caption = progress.snapshot(Kind::Caption).unwrap();
+        assert_eq!(caption.counts[&Uuid::from_u128(1)].target, 1);
+        assert_eq!(caption.counts[&Uuid::from_u128(1)].completed, 0);
+        assert_eq!(caption.unknown_completed, missing);
+        let (_, kinds) = owner.status_and_kinds();
+        assert_eq!(
+            kinds
+                .iter()
+                .find(|kind| kind.kind == Kind::Caption)
+                .unwrap()
+                .remaining,
+            if missing {
+                Remaining::Unavailable(super::super::decision::PreparationProblem::ModelMissing)
+            } else {
+                Remaining::Yes
+            }
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        owner.stop();
+        owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+    }
+}
+
+#[test]
+fn caption_input_during_gpu_sample_or_disk_observation_prevents_child_launch() {
+    use crate::ai_caption_db::CaptionDb;
+    use crate::idle_prepare::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    use crate::idle_prepare::owner::{Clock, IdlePrepareOwner, Status};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+    struct InputClock {
+        times: Mutex<(Instant, Option<Instant>)>,
+        disk_input: AtomicBool,
+    }
+    impl InputClock {
+        fn input(&self) {
+            let mut times = self.times.lock().unwrap();
+            times.0 += Duration::from_secs(1);
+            times.1 = Some(times.0);
+        }
+    }
+    impl Clock for InputClock {
+        fn now(&self) -> Instant {
+            self.times.lock().unwrap().0
+        }
+        fn wait_duration(&self, _: Instant, _: Instant) -> Duration {
+            Duration::from_secs(3600)
+        }
+    }
+    impl Conditions for InputClock {
+        fn last_input_elapsed(&self) -> Option<Duration> {
+            let times = self.times.lock().unwrap();
+            times.1.map(|last| times.0.duration_since(last))
+        }
+        fn power(&self) -> Power {
+            Power::Ac
+        }
+        fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+            if self.disk_input.swap(false, Ordering::SeqCst) {
+                self.input();
+            }
+            Ok(u64::MAX)
+        }
+        fn wall_ms(&self) -> i64 {
+            NOW * 1000
+        }
+    }
+    struct Low {
+        clock: Arc<InputClock>,
+        disk: bool,
+        samples: usize,
+    }
+    impl Counters for Low {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            self.samples += 1;
+            if self.samples == 2 && !self.disk {
+                self.clock.input();
+            }
+            Sample::Valid {
+                utilization: 0.0,
+                video_decode_busy: false,
+                memory: MemoryByKind::auto_tag(u64::MAX).with_caption(u64::MAX),
+            }
+        }
+    }
+    for disk in [false, true] {
+        let mut f = Fixture::new();
+        let path = f.image("fiction.png", true);
+        enable_caption_only(&mut f);
+        let clock = Arc::new(InputClock {
+            times: Mutex::new((Instant::now(), None)),
+            disk_input: AtomicBool::new(false),
+        });
+        f.work.context.conditions = clock.clone();
+        f.work.gpu = GpuGate::new(Box::new(Low {
+            clock: clock.clone(),
+            disk,
+            samples: 0,
+        }));
+        f.work.captions.backend.install_fake(|_| {});
+        let (process, process_rx) = channel();
+        f.work.captions.backend.observe_process_for_test(process);
+        let owner = IdlePrepareOwner::with_clock(
+            Policy {
+                enabled: true,
+                ..Default::default()
+            },
+            &[Kind::Caption],
+            clock.clone(),
+        );
+        let data = f.dir.path().to_owned();
+        let saved = || {
+            CaptionDb::open_read_only(data.join("ai_caption.db"))
+                .unwrap()
+                .and_then(|db| db.get(&path.to_string_lossy()).unwrap())
+        };
+        let advance = |reason: WaitReason| {
+            owner.wait_for_status_for_test(|status| matches!(status, Status::Waiting { reason: current, .. } if *current == reason));
+            let Status::Waiting {
+                until: Some(until), ..
+            } = owner.status()
+            else {
+                panic!("expected deadline")
+            };
+            clock.times.lock().unwrap().0 = until;
+            owner.condition_waker()();
+        };
+        drop(f.db);
+        owner.start(f.work, data.clone()).unwrap();
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::GpuMeasuring,
+                    ..
+                }
+            )
+        });
+        if disk {
+            clock.disk_input.store(true, Ordering::SeqCst);
+        }
+        advance(WaitReason::GpuMeasuring);
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::NotIdle,
+                    ..
+                }
+            )
+        });
+        assert!(process_rx.try_recv().is_err());
+        assert!(saved().is_none());
+        advance(WaitReason::NotIdle);
+        advance(WaitReason::GpuMeasuring);
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::NoRemaining,
+                    ..
+                }
+            )
+        });
+        assert!(process_rx.try_recv().is_ok());
+        assert!(saved().is_some());
+        owner.stop();
+        owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+    }
+}
+
+#[test]
+fn caption_last_image_removed_during_decode_waits_for_missing_drive() {
+    let mut f = Fixture::new();
+    let path = f.image("fiction.png", true);
+    let root = f.root.clone();
+    enable_caption_only(&mut f);
+    f.work.captions.backend.install_fake(move |stage| {
+        if stage == "decode" {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_dir(&root).unwrap();
+        }
+    });
+    f.reset();
+    let next = |f: &mut Fixture| {
+        for _ in 0..100 {
+            match f.work.find_step(Kind::Caption, &mut f.db).unwrap() {
+                Search::More => {}
+                result => return result,
+            }
+        }
+        panic!("caption review did not complete")
+    };
+    let Search::Found(candidate) = next(&mut f) else {
+        panic!("expected caption candidate")
+    };
+    assert!(matches!(
+        f.work
+            .create(Kind::Caption, candidate, &Admission::for_test(), &mut f.db)
+            .unwrap(),
+        CreateOutcome::Cancelled
+    ));
+    assert!(matches!(next(&mut f), Search::MissingDrive(root) if root == f.root));
+    assert_eq!(f.db.skipped_count().unwrap(), 0);
 }
