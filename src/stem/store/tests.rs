@@ -42,6 +42,7 @@ fn stem_1406_store_roundtrip_seven_keys_and_lazy_worker() {
     });
     assert!(!dir.path().join("stem_cache.db").exists());
     let k = key(&mut store, &source, 2, StemMode::Vocals, "v1");
+    assert_eq!(k.path_key, crate::path_key::normalize_keep_drive(&source));
     let data = test_support::data(StemMode::Vocals, 2001, -0.37);
     assert_eq!(
         answer(store.save(k.clone(), source.clone(), data.clone(), None)),
@@ -250,9 +251,9 @@ fn stem_1406_store_lru_limit_and_only_ledger_owned_deletions() {
         answer(store.list())
             .unwrap()
             .iter()
-            .any(|row| row.id == ka.id() && !row.source_exists)
+            .any(|row| row.id == ka.id() && row.source.ends_with("a"))
     );
-    assert_eq!(answer(store.delete_missing()), Some(1));
+    assert_eq!(answer(store.delete(vec![ka.id()])), Some(1));
     same(&data, &held); // Deleting a playing entry does not invalidate its Arc.
     assert_eq!(answer(store.delete(vec![kc.id()])), Some(1));
     assert_eq!(answer(store.total()), Some(0));

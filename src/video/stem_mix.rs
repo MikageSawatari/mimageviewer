@@ -218,7 +218,8 @@ struct Reading {
     converter: Option<RateConverter>,
     anchor_48k: i64,
     output_frames: u64,
-    next_pts: f64,
+    /// Playback time of the anchor. NaN asks for a fresh position.
+    anchor_pts: f64,
 }
 impl Reading {
     fn new(data: Arc<StemData>) -> Result<Self, StemError> {
@@ -227,7 +228,7 @@ impl Reading {
             converter: None,
             anchor_48k: 0,
             output_frames: 0,
-            next_pts: f64::NAN,
+            anchor_pts: f64::NAN,
         })
     }
     fn reposition(
@@ -240,7 +241,7 @@ impl Reading {
         let target = ((pts - self.reader.data.origin_secs) * OPUS_RATE as f64).round() as i64;
         self.anchor_48k = target;
         self.output_frames = 0;
-        self.next_pts = pts;
+        self.anchor_pts = pts;
         if rate == OPUS_RATE {
             self.converter = None;
             return self.reader.seek(target, PREROLL_PACKETS);
@@ -350,7 +351,7 @@ impl StemMixer {
         if fresh_context {
             if let Some(reading) = self.reading.as_mut() {
                 // A different serial forces a fresh decode even if the PTS is identical.
-                reading.next_pts = f64::NAN;
+                reading.anchor_pts = f64::NAN;
             }
             if ready.is_none() || previous_context.is_none_or(|(stream, _)| stream != stream_index)
             {
@@ -358,10 +359,6 @@ impl StemMixer {
             }
             self.blend = Ramp::at(if ready.is_some() { 1.0 } else { 0.0 });
             self.gains = self.snapshot.gains.map(Ramp::at);
-        }
-        if self.snapshot.enabled && ready.is_none() {
-            self.reading = None;
-            self.blend = Ramp::at(0.0);
         }
         let target = if ready.is_some() { 1.0 } else { 0.0 };
         self.blend
@@ -418,7 +415,9 @@ impl StemMixer {
             .reading
             .as_mut()
             .ok_or(StemError::other("missing stem reader"))?;
-        if !((reading.next_pts - pts).abs() < 1.0 / self.rate as f64) {
+        // Always from the anchor: gaps of less than a sample each must not add up unnoticed.
+        let expected = reading.anchor_pts + reading.output_frames as f64 / self.rate as f64;
+        if !((expected - pts).abs() < 1.0 / self.rate as f64) {
             reading.reposition(pts, self.rate, &self.gains, &mut self.warmup)?;
         }
         for (gain, target) in self.gains.iter_mut().zip(self.snapshot.gains) {
@@ -430,9 +429,7 @@ impl StemMixer {
             count
         };
         self.mixed.resize(render_count, [0.0; 2]);
-        reading.render(self.rate, &mut self.gains, &mut self.mixed)?;
-        reading.next_pts = pts + count as f64 / self.rate as f64;
-        Ok(())
+        reading.render(self.rate, &mut self.gains, &mut self.mixed)
     }
 }
 

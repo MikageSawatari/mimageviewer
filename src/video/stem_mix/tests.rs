@@ -264,7 +264,6 @@ fn stem_1406_mix_ten_minutes_without_position_drift() {
         let expected_input = ((start + 441) / 441 * 480) as i64;
         assert!((expected_input..=expected_input + 128).contains(&reading.reader.position));
     }
-    assert!((mixer.reading.as_ref().unwrap().next_pts - 600.0).abs() < 1e-9);
     assert!(
         block(&mut mixer, &data, &settings, 600.0, 1024, 0, 0)
             .iter()
@@ -507,6 +506,85 @@ fn stem_1406_mix_resampled_ramps_and_no_clipping() {
             .iter()
             .any(|&x| x.abs() > 1.0)
     );
+}
+
+#[test]
+fn stem_1406_mix_ramps_have_the_designed_length_and_never_jump() {
+    let data = test_support::data(StemMode::Vocals, 44_100, 0.0);
+    let ready = StemTrackSource::Ready(data.clone());
+    let original = StemTrackSource::Original(StemOriginalReason::Yielded);
+    for (rate, length) in [(48_000, 960), (44_100, 882)] {
+        // Silent parts under a constant raw sound show the on/off curve itself.
+        let mut mixer = StemMixer::new(rate);
+        let settings = levels(false, [0.0; 4]);
+        let mut at = 0;
+        let mut run = |enabled, source: &StemTrackSource, count: usize| {
+            settings.set(enabled, [0.0; 4]);
+            let mut raw = vec![1.0; count * 2];
+            let pts = at as f64 / rate as f64;
+            mixer
+                .process(&mut raw, pts, 0, 1, source, &settings)
+                .unwrap();
+            at += count;
+            (raw, mixer.reading.is_some())
+        };
+        let check = |out: &[f32], from: f32, to: f32| {
+            for (i, frame) in out.chunks_exact(2).enumerate() {
+                let t = ((i + 1) as f32 / length as f32).min(1.0);
+                let expected = from + (to - from) * t;
+                assert!(frame.iter().all(|x| (x - expected).abs() < 1e-5), "{i}");
+            }
+        };
+        assert!(run(false, &ready, 100).0.iter().all(|&x| x == 1.0));
+        check(&run(true, &ready, length / 2).0, 1.0, 0.0);
+        let (out, reading) = run(false, &ready, length + 50); // back in the middle of the ramp
+        check(&out, 0.5, 1.0);
+        assert!(!reading && out[length * 2..].iter().all(|&x| x == 1.0));
+        check(&run(true, &ready, length + 50).0, 1.0, 0.0);
+        // The parts are taken away while they sound.
+        let (out, reading) = run(true, &original, length + 50);
+        check(&out, 0.0, 1.0);
+        assert!(!reading);
+    }
+    // 10 ms for a knob, also when it turns back halfway.
+    let base = render(&data, 48_000, 0.0, 9600, 1024);
+    let settings = levels(true, [1.0; 4]);
+    let mut mixer = StemMixer::new(48_000);
+    let mut at = 0;
+    for (gain, count, from) in [(1.0, 4800, 1.0), (0.0, 240, 1.0), (1.0, 960, 0.5f32)] {
+        settings.set(true, [gain; 4]);
+        let out = block(
+            &mut mixer,
+            &data,
+            &settings,
+            at as f64 / 48_000.0,
+            count,
+            0,
+            1,
+        );
+        for (i, frame) in out.chunks_exact(2).enumerate() {
+            let level = from + (gain - from) * ((i + 1) as f32 / 480.0).min(1.0);
+            for ch in 0..2 {
+                assert!((frame[ch] - base[(at + i) * 2 + ch] * level).abs() < 2e-5);
+            }
+        }
+        at += count;
+    }
+}
+
+#[test]
+fn stem_1406_mix_repeated_tiny_gaps_do_not_add_up() {
+    let data = test_support::data(StemMode::Vocals, 44_100 * 2, 0.0);
+    let settings = levels(true, [1.0; 4]);
+    let rate = 44_100.0;
+    let mut mixer = StemMixer::new(44_100);
+    for i in 0..150 {
+        let pts = f64::from(i) * (441.0 + 0.66) / rate;
+        block(&mut mixer, &data, &settings, pts, 441, 0, 1);
+        let reading = mixer.reading.as_ref().unwrap();
+        let sounding = reading.anchor_48k as f64 / 48_000.0 + reading.output_frames as f64 / rate;
+        assert!((sounding - (pts + 441.0 / rate)).abs() < 1.5 / rate, "{i}");
+    }
 }
 
 #[test]

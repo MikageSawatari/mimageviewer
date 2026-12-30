@@ -19,6 +19,7 @@ const MAX_FRAMES: usize = 2 * 60 * 60 * OPUS_RATE as usize;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StemKey {
     pub path_key: String,
+    /// Milliseconds.
     pub mtime: i64,
     pub source_size: u64,
     pub stream_index: usize,
@@ -46,8 +47,12 @@ impl StemKey {
             return Err(invalid());
         }
         Ok(Self {
-            path_key: crate::path_key::normalize(path),
-            mtime: crate::ui_helpers::mtime_secs(&meta),
+            // The same path on two drives is two songs.
+            path_key: crate::path_key::normalize_keep_drive(path),
+            mtime: meta
+                .modified()?
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |time| time.as_millis() as i64),
             source_size: meta.len(),
             stream_index,
             mode,
@@ -96,7 +101,6 @@ pub(crate) struct StemCacheRow {
     pub bytes: u64,
     pub created_at: i64,
     pub last_used_at: i64,
-    pub source_exists: bool,
     pub key: StemKey,
 }
 
@@ -325,6 +329,7 @@ impl Ledger {
         if !key.source_matches(source) {
             return Ok(SaveOutcome::SourceChanged);
         }
+        // A file of this name without a row is a leftover of ours; replacing it is the repair.
         temporary.persist(self.payload(&id)?)?;
         let inserted = self.db.execute(
             "INSERT OR REPLACE INTO stems VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
@@ -398,7 +403,6 @@ impl Ledger {
                 };
                 Ok(StemCacheRow {
                     id: r.get(0)?,
-                    source_exists: source.exists(),
                     source,
                     bytes: r.get(9)?,
                     created_at: r.get(10)?,
@@ -439,16 +443,12 @@ impl Ledger {
         Ok(count)
     }
 
-    fn delete_filtered(&self, missing_only: bool) -> Result<usize> {
-        let mut stmt = self.db.prepare("SELECT id,source FROM stems")?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let ids = rows
-            .into_iter()
-            .filter(|(_, source)| !missing_only || !Path::new(source).exists())
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>();
+    fn delete_all(&self) -> Result<usize> {
+        let ids = {
+            let mut stmt = self.db.prepare("SELECT id FROM stems")?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         self.delete(&ids)
     }
 }
@@ -555,6 +555,8 @@ impl StemStore {
                 .unwrap_or(SaveOutcome::Unavailable)
         })
     }
+    /// Does not look for the source files: one on a drive that is off would hold up the lookup
+    /// of the next song. The manager looks for them on a thread of its own.
     pub fn list(&mut self) -> mpsc::Receiver<Option<Vec<StemCacheRow>>> {
         self.request(None, |db| db.and_then(|db| report(db.list())))
     }
@@ -564,15 +566,8 @@ impl StemStore {
     pub fn delete(&mut self, ids: Vec<String>) -> mpsc::Receiver<Option<usize>> {
         self.request(None, move |db| db.and_then(|db| report(db.delete(&ids))))
     }
-    pub fn delete_missing(&mut self) -> mpsc::Receiver<Option<usize>> {
-        self.request(None, |db| {
-            db.and_then(|db| report(db.delete_filtered(true)))
-        })
-    }
     pub fn delete_all(&mut self) -> mpsc::Receiver<Option<usize>> {
-        self.request(None, |db| {
-            db.and_then(|db| report(db.delete_filtered(false)))
-        })
+        self.request(None, |db| db.and_then(|db| report(db.delete_all())))
     }
 }
 
