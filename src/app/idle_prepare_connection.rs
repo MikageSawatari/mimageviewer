@@ -182,6 +182,7 @@ impl App {
             self.raw_develop_executor.clone(),
             self.ai_runtime_init.clone(),
         );
+        work.set_derived_text_epoch(manager.derived_text_epoch());
         work.set_stopping(self.idle_prepare.owner.stopping_flag());
         self.idle_prepare.progress = Some(work.progress());
         self.idle_prepare.settings = Some(settings);
@@ -316,7 +317,7 @@ pub(in crate::app) mod tests {
             &mut self,
             _: Kind,
             _: (),
-            _: &std::sync::atomic::AtomicBool,
+            _: &crate::idle_prepare::owner::Admission,
             _: &mut IdlePrepareDb,
         ) -> Result<CreateOutcome, Failure> {
             let _ = self.entered.send(());
@@ -585,11 +586,11 @@ pub(in crate::app) mod tests {
         app.settings.favorites[0].auto_index_thumbs = true;
         app.sync_idle_prepare_settings();
         let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
-        assert_eq!(snapshot.enabled_kinds(), Kind::PRIORITY);
+        assert_eq!(snapshot.enabled_kinds(), &[Kind::Thumbnail, Kind::AutoTag]);
         app.settings.favorites[0].idle_prepare_range = crate::settings::IdlePrepareRange::Days7;
         app.sync_idle_prepare_settings();
         let snapshot = app.idle_prepare.settings.as_ref().unwrap().latest();
-        for &kind in Kind::PRIORITY {
+        for &kind in &[Kind::Thumbnail, Kind::AutoTag] {
             assert_eq!(
                 snapshot.targets_for(kind)[0].range,
                 crate::settings::IdlePrepareRange::Days7
@@ -621,7 +622,7 @@ pub(in crate::app) mod tests {
                 allow_battery: true,
                 ..Policy::default()
             },
-            Kind::PRIORITY,
+            &[Kind::Thumbnail, Kind::AutoTag],
             Arc::new(FixedClock(Instant::now())),
         );
         assert!(app.idle_prepare.start_work(true, work, path));

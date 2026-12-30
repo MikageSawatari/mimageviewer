@@ -2,7 +2,7 @@ use super::*;
 use crate::ai::auto_tag_job_worker::MODEL_ID;
 use crate::ai::idle_release::AiUseTracker;
 use crate::idle_prepare::decision::{KindSet, Observation, Policy, Power, WaitReason};
-use crate::idle_prepare::owner::{IdlePrepareOwner, Search, Status, Work};
+use crate::idle_prepare::owner::{Admission, IdlePrepareOwner, Search, Status, Work};
 use crate::page_edit_write_epoch::{TestEpochHandle, TestEpochScope};
 use crate::settings::{IdlePrepareRange, Settings};
 use std::sync::{Mutex, atomic::AtomicUsize, mpsc};
@@ -82,6 +82,11 @@ fn row(path: &Path) -> Row {
         body_mtime_ms: Some(stamp.body_mtime_ms),
         body_size: Some(stamp.body_size),
     }
+}
+fn test_conditions() -> Arc<dyn crate::idle_prepare::observations::Conditions> {
+    Arc::new(crate::idle_prepare::observations::SystemConditions::new(
+        Arc::new(crate::activity_gate::ActivityGate::new(0)),
+    ))
 }
 struct Fixture {
     dir: tempfile::TempDir,
@@ -174,8 +179,14 @@ impl Fixture {
             }
             Preparation::Ready => {}
         }
-        self.backend
-            .create(&self.candidate, Some(&self.target), &self.settings, db)
+        self.backend.create(
+            &self.candidate,
+            Some(&self.target),
+            &self.settings,
+            &Admission::for_test(),
+            &test_conditions(),
+            db,
+        )
     }
     fn marker_empty(&self) {
         let db = rusqlite::Connection::open_with_flags(
@@ -417,8 +428,8 @@ impl Work for OneTag {
     fn preparation(&self, _: Kind) -> Option<Preparation> {
         self.backend.preparation()
     }
-    fn prepare(&mut self, _: Kind, cancel: &AtomicBool) -> Result<Preparation, Failure> {
-        Ok(self.backend.prepare_model(cancel))
+    fn prepare(&mut self, _: Kind, cancel: &Admission) -> Result<Preparation, Failure> {
+        Ok(self.backend.prepare_model(cancel.flag()))
     }
     fn discard_checks(&mut self) {}
     fn find_step(
@@ -435,15 +446,19 @@ impl Work for OneTag {
         &mut self,
         _: Kind,
         candidate: Self::Candidate,
-        _cancel: &AtomicBool,
+        _cancel: &Admission,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         let _epoch = TestEpochScope::enter(self.epoch);
         self.candidate.take();
-        match self
-            .backend
-            .create(&candidate, Some(&self.target), &self.settings, db)?
-        {
+        match self.backend.create(
+            &candidate,
+            Some(&self.target),
+            &self.settings,
+            &Admission::for_test(),
+            &test_conditions(),
+            db,
+        )? {
             Creation::Outcome(outcome) => Ok(outcome),
             Creation::MissingDrive(_) => panic!("fixture missing"),
         }

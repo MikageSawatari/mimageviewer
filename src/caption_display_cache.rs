@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
@@ -87,10 +88,15 @@ enum DisplaySource {
 }
 
 enum Entry {
+    Invalidated {
+        previous: Option<CaptionDisplayValue>,
+        repaint: bool,
+    },
     Pending {
         previous: Option<CaptionDisplayValue>,
         generation: u64,
         changed_rotation_keys: Vec<Arc<HashSet<String>>>,
+        repaint: Arc<AtomicBool>,
     },
     Loaded {
         value: CaptionDisplayValue,
@@ -100,16 +106,19 @@ enum Entry {
 }
 
 impl Entry {
-    fn generation(&self) -> u64 {
+    fn generation(&self) -> Option<u64> {
         match self {
-            Self::Pending { generation, .. } | Self::Loaded { generation, .. } => *generation,
+            Self::Pending { generation, .. } | Self::Loaded { generation, .. } => Some(*generation),
+            Self::Invalidated { .. } => None,
         }
     }
 
     fn value(&self) -> Option<&CaptionDisplayValue> {
         match self {
             Self::Loaded { value, .. } => Some(value),
-            Self::Pending { previous, .. } => previous.as_ref(),
+            Self::Pending { previous, .. } | Self::Invalidated { previous, .. } => {
+                previous.as_ref()
+            }
         }
     }
 }
@@ -121,6 +130,7 @@ struct ReadRequest {
     epoch: u64,
     generation: u64,
     ctx: egui::Context,
+    repaint: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -139,6 +149,12 @@ struct Worker {
 
 impl Worker {
     fn start(db_path: Option<PathBuf>) -> std::io::Result<Self> {
+        Self::start_with_done(db_path, || {})
+    }
+    fn start_with_done(
+        db_path: Option<PathBuf>,
+        mut done: impl FnMut() + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (requests, request_rx) = mpsc::channel::<ReadRequest>();
         let (result_tx, results) = mpsc::channel();
         std::thread::Builder::new()
@@ -165,7 +181,10 @@ impl Worker {
                     }
                     // Only the root drains this shared cache, even when the
                     // request was made while drawing a detached viewport.
-                    request.ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    if request.repaint.load(Ordering::Acquire) {
+                        request.ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
+                    done();
                 }
             })?;
         Ok(Self { requests, results })
@@ -295,6 +314,7 @@ pub(crate) struct CaptionDisplayCache {
     // limit applies to the whole cache rather than just its loaded rows.
     next_generation: u64,
     worker: Option<Worker>,
+    seen_caption_writes: u64,
 }
 
 impl CaptionDisplayCache {
@@ -347,7 +367,11 @@ impl CaptionDisplayCache {
 
     /// UI callers check demand before capturing the password/settings snapshot.
     pub fn needs_request(&self, key: &str, refresh: bool) -> bool {
-        refresh || !self.entries.contains_key(key)
+        refresh
+            || self
+                .entries
+                .get(key)
+                .is_none_or(|entry| matches!(entry, Entry::Invalidated { .. }))
     }
 
     pub fn request_book(
@@ -370,8 +394,13 @@ impl CaptionDisplayCache {
         refresh: bool,
         source: DisplaySource,
     ) -> Result<bool, String> {
+        let quiet = !refresh
+            && matches!(
+                self.entries.get(key),
+                Some(Entry::Invalidated { repaint: false, .. })
+            );
         if self.entries.contains_key(key) {
-            if !refresh {
+            if !self.needs_request(key, refresh) {
                 return Ok(false);
             }
         } else if self.entries.len() >= MAX_ENTRIES {
@@ -381,12 +410,14 @@ impl CaptionDisplayCache {
         let generation = self.next_generation;
         let previous = self.entries.remove(key).and_then(|entry| match entry {
             Entry::Loaded { value, .. } => Some(value),
-            Entry::Pending { previous, .. } => previous,
+            Entry::Pending { previous, .. } | Entry::Invalidated { previous, .. } => previous,
         });
+        let repaint = Arc::new(AtomicBool::new(!quiet));
         let entry = Entry::Pending {
             previous,
             generation,
             changed_rotation_keys: Vec::new(),
+            repaint: repaint.clone(),
         };
         self.entries.insert(key.to_owned(), entry);
         let request = ReadRequest {
@@ -396,6 +427,7 @@ impl CaptionDisplayCache {
             epoch: self.epoch,
             generation,
             ctx: ctx.clone(),
+            repaint,
         };
         if self.worker.is_none() {
             match Worker::start(None) {
@@ -435,7 +467,9 @@ impl CaptionDisplayCache {
     }
 
     pub fn invalidate(&mut self, key: &str) {
-        self.entries.remove(key);
+        if let Some(Entry::Pending { repaint, .. }) = self.entries.remove(key) {
+            repaint.store(true, Ordering::Release);
+        }
     }
 
     /// Pending books resolve their dependency on the worker. Remember changes
@@ -446,13 +480,22 @@ impl CaptionDisplayCache {
             return;
         }
         self.entries.retain(|_, entry| match entry {
+            Entry::Invalidated { previous, repaint } => {
+                // A manual rotation invalidation retains the existing loud
+                // reread behavior, including dropping an invalidated value.
+                *previous = None;
+                *repaint = true;
+                true
+            }
             Entry::Loaded { rotation_key, .. } => {
                 !rotation_key.as_ref().is_some_and(|key| keys.contains(key))
             }
             Entry::Pending {
                 changed_rotation_keys,
+                repaint,
                 ..
             } => {
+                repaint.store(true, Ordering::Release);
                 changed_rotation_keys.push(Arc::clone(&keys));
                 true
             }
@@ -461,12 +504,36 @@ impl CaptionDisplayCache {
 
     pub fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        for entry in self.entries.values() {
+            if let Entry::Pending { repaint, .. } = entry {
+                repaint.store(true, Ordering::Release);
+            }
+        }
         self.entries.clear();
     }
 
     /// Nonblocking root-frame receive. Returns whether any current value changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        let epoch = &crate::ai_caption_db::CAPTION_WRITES;
+        let generation = epoch.completed_generation();
+        if generation != self.seen_caption_writes {
+            let keys = epoch.changed_keys_since(self.seen_caption_writes, generation);
+            for (key, entry) in &mut self.entries {
+                if keys.as_ref().is_none_or(|keys| keys.contains(key)) {
+                    let (previous, repaint) = match entry {
+                        Entry::Pending {
+                            previous, repaint, ..
+                        } => (previous.take(), repaint.load(Ordering::Acquire)),
+                        Entry::Invalidated { previous, repaint } => (previous.take(), *repaint),
+                        Entry::Loaded { value, .. } => (Some(std::mem::take(value)), false),
+                    };
+                    *entry = Entry::Invalidated { previous, repaint };
+                    changed = true;
+                }
+            }
+            self.seen_caption_writes = generation;
+        }
         loop {
             let result = self
                 .worker
@@ -480,7 +547,7 @@ impl CaptionDisplayCache {
 
     fn adopt(&mut self, result: ReadResult) -> bool {
         if result.epoch != self.epoch
-            || self.entries.get(&result.key).map(Entry::generation) != Some(result.generation)
+            || self.entries.get(&result.key).and_then(Entry::generation) != Some(result.generation)
         {
             return false;
         }
@@ -516,6 +583,7 @@ impl CaptionDisplayCache {
                 previous: None,
                 generation: self.next_generation,
                 changed_rotation_keys: Vec::new(),
+                repaint: Arc::new(AtomicBool::new(true)),
             },
         );
     }
@@ -605,6 +673,148 @@ mod tests {
             value,
             rotation_key: Some(crate::adjustment_db::normalize_path(&request.path)),
         }
+    }
+
+    #[test]
+    fn idle_prepare_caption_display_quiet_save_reads_on_next_frame_without_repaint() {
+        use crate::ai_caption_db::CAPTION_WRITES;
+        use crate::page_edit_write_epoch::TestEpochScope;
+        let _epochs = TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("ai_caption.db");
+        let path = dir.path().join("fictional.png");
+        std::fs::write(&path, b"fictional image").unwrap();
+        let key = CaptionDb::normalize_path(&path);
+        let (reads, done) = mpsc::channel();
+        let mut cache = CaptionDisplayCache {
+            worker: Some(
+                Worker::start_with_done(Some(db_path.clone()), move || reads.send(()).unwrap())
+                    .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let initial_ctx = egui::Context::default();
+        assert!(cache.request(&initial_ctx, &key, &path, false).unwrap());
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        cache.poll();
+        assert!(cache.get(&key).unwrap().row.is_none());
+        let db = CaptionDb::open_at(&db_path).unwrap();
+        let signature = FileSignature::from_metadata(&std::fs::metadata(&path).unwrap()).unwrap();
+        db.save(&SaveRequest {
+            item_path: path.clone(),
+            signature_path: path.clone(),
+            signature,
+            rotation: crate::rotation_db::Rotation::None,
+            cover_ref: String::new(),
+            model_id: "fictional-model".into(),
+            prompt_version: 1,
+            lang: "ja".into(),
+            result: CaptionResult::Ok {
+                caption: "fictional description".into(),
+                text: String::new(),
+                keywords: vec![],
+            },
+        })
+        .unwrap();
+        drop(CAPTION_WRITES.begin_quiet(Some(&key)));
+        let ctx = egui::Context::default();
+        let (repaint, repaints) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = repaint.send(());
+        });
+        cache.poll();
+        assert!(cache.request(&ctx, &key, &path, false).unwrap());
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(repaints.try_recv().is_err());
+        cache.poll();
+        assert!(cache.get(&key).unwrap().row.is_some());
+        // A manual invalidation during a quiet read supersedes it with a loud read.
+        drop(CAPTION_WRITES.begin_quiet(Some(&key)));
+        cache.poll();
+        assert!(cache.request(&ctx, &key, &path, false).unwrap());
+        cache.invalidate(&key);
+        assert!(cache.request(&ctx, &key, &path, false).unwrap());
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        repaints.recv_timeout(Duration::from_secs(10)).unwrap();
+        cache.poll();
+        assert!(cache.get(&key).unwrap().row.is_some());
+    }
+
+    #[test]
+    fn idle_prepare_caption_display_keeps_old_caption_until_quiet_read_is_adopted() {
+        use crate::ai_caption_db::CAPTION_WRITES;
+        use crate::page_edit_write_epoch::TestEpochScope;
+        let _epochs = TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("ai_caption.db");
+        let path = dir.path().join("fictional.png");
+        std::fs::write(&path, b"fictional image").unwrap();
+        let key = CaptionDb::normalize_path(&path);
+        let db = CaptionDb::open_at(&db_path).unwrap();
+        let signature = FileSignature::from_metadata(&std::fs::metadata(&path).unwrap()).unwrap();
+        let save = |model: &str, caption: &str| {
+            db.save(&SaveRequest {
+                item_path: path.clone(),
+                signature_path: path.clone(),
+                signature,
+                rotation: crate::rotation_db::Rotation::None,
+                cover_ref: String::new(),
+                model_id: model.into(),
+                prompt_version: 1,
+                lang: "ja".into(),
+                result: CaptionResult::Ok {
+                    caption: caption.into(),
+                    text: String::new(),
+                    keywords: vec![],
+                },
+            })
+            .unwrap();
+        };
+        save("fictional-old-model", "old description");
+        let (reads, done) = mpsc::channel();
+        let mut cache = CaptionDisplayCache {
+            worker: Some(
+                Worker::start_with_done(Some(db_path), move || reads.send(()).unwrap()).unwrap(),
+            ),
+            ..Default::default()
+        };
+        assert!(
+            cache
+                .request(&egui::Context::default(), &key, &path, false)
+                .unwrap()
+        );
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(cache.poll());
+        let old = cache.get(&key).unwrap().clone();
+        assert_eq!(old.row.as_ref().unwrap().caption, "old description");
+
+        let ctx = egui::Context::default();
+        let (repaint, repaints) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = repaint.send(());
+        });
+        // The second quiet write supersedes a Pending read whose result is
+        // already queued. Neither invalidation may discard the visible value.
+        for (model, caption) in [
+            ("fictional-new-model", "new description"),
+            ("fictional-latest-model", "latest description"),
+        ] {
+            save(model, caption);
+            drop(CAPTION_WRITES.begin_quiet(Some(&key)));
+            assert!(cache.poll());
+            assert_eq!(cache.get(&key), Some(&old));
+            assert!(cache.request(&ctx, &key, &path, false).unwrap());
+            assert_eq!(cache.get(&key), Some(&old));
+            done.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(cache.get(&key), Some(&old));
+            assert!(repaints.try_recv().is_err());
+        }
+        assert!(cache.poll());
+        let latest = cache.get(&key).unwrap().row.as_ref().unwrap();
+        assert_eq!(latest.model_id, "fictional-latest-model");
+        assert_eq!(latest.caption, "latest description");
+        assert!(repaints.try_recv().is_err());
     }
 
     #[test]

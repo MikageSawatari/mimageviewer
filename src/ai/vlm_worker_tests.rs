@@ -828,3 +828,38 @@ fn real_model_serve_matches_v1_0_on_all_26_images_when_configured() {
     }
     client.shutdown();
 }
+
+#[test]
+fn idle_prepare_interruptible_exchange_stops_while_waiting_for_reply() {
+    use std::cell::Cell;
+    for stage in ["hello", "load", "caption"] {
+        let mut client =
+            VlmWorkerClient::start_with(fake_worker(), &args(&format!("stall-{stage}")), budgets())
+                .unwrap();
+        if stage != "hello" {
+            client.hello().unwrap();
+        }
+        if stage == "caption" {
+            client.load(&load_request()).unwrap();
+        }
+        // First query precedes sending the frame. Later queries execute while
+        // the same reply is pending, without resending or extending its deadline.
+        let queries = Cell::new(0);
+        let interrupted = || {
+            queries.set(queries.get() + 1);
+            queries.get() >= 3
+        };
+        let error = match stage {
+            "hello" => client.hello_while(Some(&interrupted)).unwrap_err(),
+            "load" => client
+                .load_while(&load_request(), Some(&interrupted))
+                .unwrap_err(),
+            _ => client
+                .caption_while(41, 2, 1, vec![13, 10, 0, 26, 255, 128], Some(&interrupted))
+                .unwrap_err(),
+        };
+        assert!(matches!(error, VlmError::Unavailable));
+        assert_poisoned(&client);
+        client.shutdown_and_wait();
+    }
+}

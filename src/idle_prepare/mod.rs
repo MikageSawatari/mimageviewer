@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod auto_tags;
+mod captions;
 pub(crate) mod db;
 pub(crate) mod decision;
 mod gpu;

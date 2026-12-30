@@ -1,5 +1,6 @@
 //! Kind-independent bounded review, inventory delivery and progress.
 use super::auto_tags::AutoTags;
+use super::captions::Captions;
 use super::db::{Counts, IdlePrepareDb, ItemStamp};
 #[cfg(test)]
 use super::decision::WaitReason;
@@ -8,7 +9,7 @@ use super::gpu::{GpuGate, NativeCounters};
 use super::inventory::{Changes, InventoryChanges, ListState};
 use super::list::{PAGE, Reader, Row};
 use super::observations::{Conditions, observe};
-use super::owner::{CreateOutcome, Preparation, Search, Work};
+use super::owner::{Admission, CreateOutcome, Preparation, Search, Work};
 use super::thumbnails::{SettingsSnapshot, SharedSettings, Target, Thumbnails, cutoff};
 use crate::io_semaphore::GlobalIoSemaphore;
 use crate::metadata_ownership::{contains, root_key};
@@ -40,6 +41,9 @@ pub(super) trait Backend: Send + 'static {
 
     fn targets<'a>(&self, settings: &'a SettingsSnapshot) -> &'a [Target];
     fn admission(&self) -> Self::Admission;
+    fn counts_known(&self) -> bool {
+        true
+    }
     fn reset_review(&mut self);
     fn finish_review(&mut self);
     fn folder_failed(&self, folder: &Path) -> bool;
@@ -61,6 +65,8 @@ pub(super) trait Backend: Send + 'static {
         candidate: &Candidate<Self::Admission>,
         target: Option<&Target>,
         settings: &SharedSettings,
+        admission: &Admission,
+        conditions: &Arc<dyn Conditions>,
         db: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure>;
 }
@@ -68,6 +74,7 @@ pub(super) trait Backend: Send + 'static {
 #[derive(Clone, Debug, Default)]
 struct KindProgress {
     pub counts: BTreeMap<Uuid, Counts>,
+    pub unknown_completed: bool,
     pub mean_ms: Option<f64>,
     pub(crate) targets: Vec<Target>,
 }
@@ -144,6 +151,7 @@ pub(crate) type RequestRecheck = Arc<dyn Fn(PathBuf) -> bool + Send + Sync>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Progress {
     pub counts: BTreeMap<Uuid, Counts>,
+    pub unknown_completed: bool,
     pub mean_ms: Option<f64>,
     pub skipped: usize,
     pub(crate) targets: Vec<Target>,
@@ -159,6 +167,7 @@ impl ProgressReader {
         let progress = self.kinds.get(&kind)?.lock().unwrap();
         Some(Progress {
             counts: progress.counts.clone(),
+            unknown_completed: progress.unknown_completed,
             mean_ms: progress.mean_ms,
             targets: progress.targets.clone(),
             skipped: *self.skipped.lock().unwrap(),
@@ -170,7 +179,7 @@ struct Context {
     shared_settings: SharedSettings,
     inventory: InventoryChanges,
     list_state: ReadListState,
-    conditions: Box<dyn Conditions>,
+    conditions: Arc<dyn Conditions>,
     reader: Reader,
     cache_dir: PathBuf,
     data_dir: PathBuf,
@@ -258,6 +267,7 @@ impl<B: Backend> Review<B> {
             let mut progress = self.progress.lock().unwrap();
             progress.counts.clear();
             progress.targets = self.backend.targets(&latest).to_vec();
+            progress.unknown_completed = !self.backend.counts_known();
         }
         self.settings = latest;
         self.incremental = None;
@@ -295,8 +305,15 @@ impl<B: Backend> Review<B> {
         }
         match state {
             ListState::Ready => {
-                db.save_counts(id, self.kind, count)?;
-                self.progress.lock().unwrap().counts.insert(id, count);
+                let known = self.backend.counts_known();
+                if known {
+                    db.save_counts(id, self.kind, count)?;
+                } else {
+                    db.clear_counts(id, self.kind)?;
+                }
+                let mut progress = self.progress.lock().unwrap();
+                progress.unknown_completed = !known;
+                progress.counts.insert(id, count);
             }
             ListState::Building => {
                 db.clear_counts(id, self.kind)?;
@@ -780,6 +797,7 @@ impl<B: Backend> Review<B> {
         let mut progress = self.progress.lock().unwrap();
         progress.counts = counts;
         progress.targets = self.targets().to_vec();
+        progress.unknown_completed = !self.backend.counts_known();
         Ok(())
     }
     fn discard_checks(&mut self) {
@@ -823,6 +841,7 @@ impl<B: Backend> Review<B> {
         &mut self,
         context: &Context,
         candidate: &Candidate<B::Admission>,
+        admission: &Admission,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         let target = self
@@ -830,10 +849,14 @@ impl<B: Backend> Review<B> {
             .targets(&self.settings)
             .iter()
             .find(|t| t.id == candidate.favorite);
-        match self
-            .backend
-            .create(candidate, target, &context.shared_settings, db)?
-        {
+        match self.backend.create(
+            candidate,
+            target,
+            &context.shared_settings,
+            admission,
+            &context.conditions,
+            db,
+        )? {
             Creation::Outcome(outcome) => Ok(outcome),
             Creation::MissingDrive(root) => {
                 self.missing.insert(
@@ -851,10 +874,11 @@ impl<B: Backend> Review<B> {
         &mut self,
         context: &Context,
         candidate: Candidate<B::Admission>,
+        admission: &Admission,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         let started = Instant::now();
-        let result = self.create_one(context, &candidate, db)?;
+        let result = self.create_one(context, &candidate, admission, db)?;
         if matches!(
             result,
             CreateOutcome::ModelMissing | CreateOutcome::Interrupted
@@ -918,6 +942,7 @@ pub(crate) struct PrepareWork {
     context: Context,
     review: Review<Thumbnails>,
     auto_tags: Review<AutoTags>,
+    captions: Review<Captions>,
     gpu: GpuGate,
     skipped: Arc<Mutex<usize>>,
 }
@@ -942,6 +967,16 @@ impl PrepareWork {
             io.clone(),
             raw.clone(),
         );
+        let captions = Review::new(
+            Kind::Caption,
+            Captions::new(
+                data_dir.clone(),
+                request_recheck.clone(),
+                io.clone(),
+                raw.clone(),
+            ),
+            snapshot.clone(),
+        );
         let auto_tags = Review::new(
             Kind::AutoTag,
             AutoTags::new(data_dir.clone(), request_recheck, io, raw, runtime),
@@ -953,7 +988,7 @@ impl PrepareWork {
                 shared_settings: settings,
                 inventory,
                 list_state,
-                conditions,
+                conditions: Arc::from(conditions),
                 reader: Reader::new(&data_dir),
                 cache_dir,
                 data_dir,
@@ -961,6 +996,7 @@ impl PrepareWork {
             },
             review,
             auto_tags,
+            captions,
             gpu: GpuGate::new(Box::new(NativeCounters::default())),
             skipped: Arc::new(Mutex::new(0)),
         }
@@ -971,9 +1007,14 @@ impl PrepareWork {
             kinds: BTreeMap::from([
                 (Kind::Thumbnail, self.review.progress.clone()),
                 (Kind::AutoTag, self.auto_tags.progress.clone()),
+                (Kind::Caption, self.captions.progress.clone()),
             ]),
             skipped: self.skipped.clone(),
         }
+    }
+
+    pub(crate) fn set_derived_text_epoch(&mut self, epoch: Arc<std::sync::atomic::AtomicU64>) {
+        self.captions.backend.set_epoch(epoch);
     }
 
     pub(crate) fn set_stopping(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
@@ -991,6 +1032,7 @@ impl PrepareWork {
 pub(crate) enum PrepareCandidate {
     Thumbnail(Candidate<crate::catalog::CatalogAdmission>),
     AutoTag(Candidate<()>),
+    Caption(Candidate<()>),
 }
 fn map_search<A, B>(search: Search<A>, wrap: impl FnOnce(A) -> B) -> Search<B> {
     match search {
@@ -1005,14 +1047,35 @@ impl Work for PrepareWork {
     type Candidate = PrepareCandidate;
 
     fn has_resources(&self) -> bool {
-        self.auto_tags.backend.has_resources()
+        self.auto_tags.backend.has_resources() || self.captions.backend.has_resources()
     }
     fn release_resources(&mut self) -> Result<(), Failure> {
-        self.auto_tags.backend.release_resources()
+        let tags = self.auto_tags.backend.release_resources();
+        let captions = self.captions.backend.release_resources();
+        tags.and(captions)
     }
-    fn gpu_condition(&mut self, now: Instant, running: bool) -> GpuWait {
-        self.gpu
-            .check(now, running, self.auto_tags.backend.cpu_only())
+    fn gpu_condition(&mut self, now: Instant, kind: Kind, retained: Option<Kind>) -> GpuWait {
+        let cpu = self.auto_tags.backend.cpu_only();
+        if kind == Kind::AutoTag && cpu {
+            return GpuWait {
+                bypass: KindSet::one(Kind::AutoTag),
+                ..GpuWait::default()
+            };
+        }
+        let active = self
+            .context
+            .shared_settings
+            .latest()
+            .enabled_kinds()
+            .iter()
+            .fold(KindSet::empty(), |set, &kind| set.union(KindSet::one(kind)));
+        self.gpu.check_for(
+            now,
+            retained,
+            cpu,
+            active,
+            self.captions.backend.gpu_adapter(),
+        )
     }
     fn interrupt_gpu(&mut self) {
         self.gpu.interrupt();
@@ -1021,22 +1084,32 @@ impl Work for PrepareWork {
         match kind {
             Kind::Thumbnail => Some(Preparation::Ready),
             Kind::AutoTag => self.auto_tags.backend.preparation(),
+            Kind::Caption => self.captions.backend.preparation(),
         }
     }
-    fn prepare(
-        &mut self,
-        kind: Kind,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<Preparation, Failure> {
+    fn prepare(&mut self, kind: Kind, cancel: &Admission) -> Result<Preparation, Failure> {
         Ok(match kind {
             Kind::Thumbnail => Preparation::Ready,
-            Kind::AutoTag => self.auto_tags.backend.prepare_model(cancel),
+            Kind::AutoTag => self.auto_tags.backend.prepare_model(cancel.flag()),
+            Kind::Caption => {
+                let result = self
+                    .captions
+                    .backend
+                    .prepare_model(cancel, &self.context.conditions);
+                if !self.captions.backend.counts_known() {
+                    self.captions.progress.lock().unwrap().unknown_completed = true;
+                }
+                result
+            }
         })
     }
 
     fn load_bookkeeping(&mut self, db: &IdlePrepareDb) -> Result<(), Failure> {
         self.review.load_bookkeeping(&self.context, db)?;
         self.auto_tags.load_bookkeeping(&self.context, db)?;
+        if !self.captions.targets().is_empty() {
+            self.captions.load_bookkeeping(&self.context, db)?;
+        }
         self.update_skipped_count(db)
     }
 
@@ -1064,9 +1137,11 @@ impl Work for PrepareWork {
         for kind in kinds.iter() {
             match kind {
                 Kind::Thumbnail => self.review.reset(&self.context, latest.clone(), db)?,
-                Kind::AutoTag => {
-                    self.auto_tags.backend.forget_model();
-                    self.auto_tags.reset(&self.context, latest.clone(), db)?;
+                Kind::AutoTag => self.auto_tags.reset(&self.context, latest.clone(), db)?,
+                Kind::Caption => {
+                    if !latest.caption_targets.is_empty() || !self.captions.targets().is_empty() {
+                        self.captions.reset(&self.context, latest.clone(), db)?;
+                    }
                 }
             }
         }
@@ -1076,17 +1151,37 @@ impl Work for PrepareWork {
     fn discard_checks(&mut self) {
         self.review.discard_checks();
         self.auto_tags.discard_checks();
+        self.captions.discard_checks();
     }
 
+    fn forget_models(&mut self, kinds: KindSet) {
+        if kinds.contains(Kind::AutoTag) {
+            self.auto_tags.backend.forget_model();
+        }
+        if kinds.contains(Kind::Caption) {
+            self.captions.backend.forget_model();
+        }
+    }
     fn find_step(
         &mut self,
         kind: Kind,
         db: &mut IdlePrepareDb,
     ) -> Result<Search<Self::Candidate>, Failure> {
-        distribute(
-            &self.context.inventory,
-            [&mut self.review.pending, &mut self.auto_tags.pending],
-        );
+        if self.captions.targets().is_empty() {
+            distribute(
+                &self.context.inventory,
+                [&mut self.review.pending, &mut self.auto_tags.pending],
+            );
+        } else {
+            distribute(
+                &self.context.inventory,
+                [
+                    &mut self.review.pending,
+                    &mut self.auto_tags.pending,
+                    &mut self.captions.pending,
+                ],
+            );
+        }
         match kind {
             Kind::Thumbnail => self
                 .review
@@ -1096,6 +1191,15 @@ impl Work for PrepareWork {
                 .auto_tags
                 .find_step(&self.context, db)
                 .map(|result| map_search(result, PrepareCandidate::AutoTag)),
+            Kind::Caption => {
+                if self.captions.targets().is_empty() {
+                    Ok(Search::Exhausted)
+                } else {
+                    self.captions
+                        .find_step(&self.context, db)
+                        .map(|result| map_search(result, PrepareCandidate::Caption))
+                }
+            }
         }
     }
 
@@ -1103,15 +1207,18 @@ impl Work for PrepareWork {
         &mut self,
         kind: Kind,
         candidate: Self::Candidate,
-        _cancel: &std::sync::atomic::AtomicBool,
+        cancel: &Admission,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         match (kind, candidate) {
             (Kind::Thumbnail, PrepareCandidate::Thumbnail(candidate)) => {
-                self.review.create(&self.context, candidate, db)
+                self.review.create(&self.context, candidate, cancel, db)
             }
             (Kind::AutoTag, PrepareCandidate::AutoTag(candidate)) => {
-                self.auto_tags.create(&self.context, candidate, db)
+                self.auto_tags.create(&self.context, candidate, cancel, db)
+            }
+            (Kind::Caption, PrepareCandidate::Caption(candidate)) => {
+                self.captions.create(&self.context, candidate, cancel, db)
             }
             _ => unreachable!("candidate belongs to admitted kind"),
         }

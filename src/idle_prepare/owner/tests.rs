@@ -4,6 +4,7 @@ use crate::idle_prepare::decision::{AppReason, CONDITION_INTERVAL, Power};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 // These limits are failure bounds on handshakes, not delays used to advance time.
+const TWO_KINDS: &[Kind] = &[Kind::Thumbnail, Kind::AutoTag];
 const LIMIT: Duration = Duration::from_secs(10);
 
 struct FakeClock {
@@ -104,7 +105,7 @@ impl Work for FakeWork {
         &mut self,
         kind: Kind,
         item: usize,
-        _cancel: &AtomicBool,
+        _cancel: &Admission,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         assert_eq!(item, self.cursor);
@@ -752,6 +753,7 @@ struct MultiWork {
     bookkeeping_failure: Option<(bool, Failure)>,
     gpu: Option<super::super::gpu::GpuGate>,
     missing_model: bool,
+    active: KindSet,
 }
 
 impl Work for MultiWork {
@@ -763,10 +765,10 @@ impl Work for MultiWork {
             Preparation::Ready
         })
     }
-    fn gpu_condition(&mut self, now: Instant, running: bool) -> GpuWait {
-        self.gpu
-            .as_mut()
-            .map_or_else(GpuWait::default, |gpu| gpu.check(now, running, false))
+    fn gpu_condition(&mut self, now: Instant, _: Kind, retained: Option<Kind>) -> GpuWait {
+        self.gpu.as_mut().map_or_else(GpuWait::default, |gpu| {
+            gpu.check_for(now, retained, false, self.active, None)
+        })
     }
     fn interrupt_gpu(&mut self) {
         if let Some(gpu) = &mut self.gpu {
@@ -788,9 +790,7 @@ impl Work for MultiWork {
     }
     fn reset_plan(&mut self, kinds: KindSet, _: &mut IdlePrepareDb) -> Result<(), Failure> {
         assert!(!self.retained);
-        if kinds.contains(Kind::AutoTag) {
-            self.missing_model = false;
-        }
+
         self.plan_log
             .lock()
             .unwrap()
@@ -799,6 +799,11 @@ impl Work for MultiWork {
             return Err(failure.clone());
         }
         Ok(())
+    }
+    fn forget_models(&mut self, kinds: KindSet) {
+        if kinds.contains(Kind::AutoTag) {
+            self.missing_model = false;
+        }
     }
     fn discard_checks(&mut self) {
         assert!(!self.retained);
@@ -813,11 +818,11 @@ impl Work for MultiWork {
         &mut self,
         kind: Kind,
         _: (),
-        _cancel: &AtomicBool,
+        _cancel: &Admission,
         _: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure> {
         let (tx, rx) = channel();
-        self.retained = kind == Kind::AutoTag;
+        self.retained = kind.is_ai();
         self.events.send(MultiEvent::Create(kind, tx)).unwrap();
         let result = rx.recv_timeout(LIMIT).unwrap();
         if matches!(result, Ok(CreateOutcome::ModelMissing)) {
@@ -897,6 +902,10 @@ impl MultiHarness {
                     bookkeeping_failure,
                     gpu,
                     missing_model: false,
+                    active: targets
+                        .iter()
+                        .copied()
+                        .fold(KindSet::empty(), |set, kind| set.union(KindSet::one(kind))),
                 },
                 dir.path().to_path_buf(),
             )
@@ -957,6 +966,7 @@ fn plan_changes_union_without_losing_settings_or_notifications() {
         PlanChange::ARRIVED,
         PlanChange::RECHECK,
         PlanChange::review(tag),
+        PlanChange::model_change(tag),
         PlanChange::settings(thumbnail),
         PlanChange::settings(tag),
         PlanChange::RESET,
@@ -977,11 +987,11 @@ fn plan_changes_union_without_losing_settings_or_notifications() {
     }
     for reverse in [false, true] {
         let disabled = Policy::default();
-        let owner = IdlePrepareOwner::new(disabled.clone(), Kind::PRIORITY);
+        let owner = IdlePrepareOwner::new(disabled.clone(), TWO_KINDS);
         let hold = owner.hold();
         let change_settings =
-            || owner.update_settings(disabled.clone(), Kind::PRIORITY, &[Kind::Thumbnail], || {});
-        let review_model = || owner.invalidate_kinds(tag);
+            || owner.update_settings(disabled.clone(), TWO_KINDS, &[Kind::Thumbnail], || {});
+        let review_model = || owner.model_changed(tag);
         if reverse {
             review_model();
             change_settings();
@@ -998,6 +1008,7 @@ fn plan_changes_union_without_losing_settings_or_notifications() {
             PlanChange {
                 reviews: KindSet::all(),
                 settings: thumbnail,
+                models: tag,
                 arrived: true,
                 recheck: true,
                 retry: true
@@ -1010,7 +1021,7 @@ fn plan_changes_union_without_losing_settings_or_notifications() {
 
 #[test]
 fn auto_tag_reset_preserves_exhausted_thumbnail_and_consumes_prior_recheck() {
-    let h = MultiHarness::new(Kind::PRIORITY, false);
+    let h = MultiHarness::new(TWO_KINDS, false);
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
@@ -1051,7 +1062,7 @@ fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
         PlanChange::RETRY_SKIPPED,
     ] {
         for auto_first in [false, true] {
-            let h = MultiHarness::new(Kind::PRIORITY, false);
+            let h = MultiHarness::new(TWO_KINDS, false);
             h.search(Kind::Thumbnail)
                 .send(Ok(Search::Exhausted))
                 .unwrap();
@@ -1065,7 +1076,7 @@ fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
                     h.owner.retry_skipped();
                 } else {
                     h.owner
-                        .update_settings(policy(), Kind::PRIORITY, Kind::PRIORITY, || {});
+                        .update_settings(policy(), TWO_KINDS, Kind::PRIORITY, || {});
                 }
             };
             if auto_first {
@@ -1093,7 +1104,7 @@ fn auto_tag_reset_yields_to_full_settings_and_retry_in_both_orders() {
 
 #[test]
 fn auto_tag_reset_does_not_revive_failed_kind() {
-    let h = MultiHarness::new(Kind::PRIORITY, false);
+    let h = MultiHarness::new(TWO_KINDS, false);
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
@@ -1120,7 +1131,7 @@ fn auto_tag_reset_does_not_revive_failed_kind() {
 
 #[test]
 fn model_missing_inventory_reviews_without_creating_and_thumbnail_still_runs() {
-    let h = MultiHarness::new(Kind::PRIORITY, false);
+    let h = MultiHarness::new(TWO_KINDS, false);
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
@@ -1129,9 +1140,10 @@ fn model_missing_inventory_reviews_without_creating_and_thumbnail_still_runs() {
         .unwrap();
     h.wait(|reason| {
         *reason
-            == WaitReason::Unavailable(
-                crate::idle_prepare::decision::PreparationProblem::ModelMissing,
-            )
+            == WaitReason::Unavailable {
+                kind: Kind::AutoTag,
+                reason: crate::idle_prepare::decision::PreparationProblem::ModelMissing,
+            }
     });
     h.owner.inventory_waker()();
     h.search(Kind::Thumbnail)
@@ -1140,12 +1152,13 @@ fn model_missing_inventory_reviews_without_creating_and_thumbnail_still_runs() {
     h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
     h.wait(|reason| {
         *reason
-            == WaitReason::Unavailable(
-                crate::idle_prepare::decision::PreparationProblem::ModelMissing,
-            )
+            == WaitReason::Unavailable {
+                kind: Kind::AutoTag,
+                reason: crate::idle_prepare::decision::PreparationProblem::ModelMissing,
+            }
     });
     assert!(h.events.try_recv().is_err());
-    h.owner.invalidate_kinds(KindSet::one(Kind::AutoTag));
+    h.owner.model_changed(KindSet::one(Kind::AutoTag));
     h.create(Kind::AutoTag)
         .send(Ok(CreateOutcome::Created))
         .unwrap();
@@ -1158,15 +1171,14 @@ fn model_missing_inventory_reviews_without_creating_and_thumbnail_still_runs() {
 #[test]
 fn settings_reset_only_changed_kind_and_merge_both_orders() {
     for kinds in [&[Kind::Thumbnail][..], &[Kind::AutoTag][..], Kind::PRIORITY] {
-        let h = MultiHarness::new(Kind::PRIORITY, false);
+        let h = MultiHarness::new(TWO_KINDS, false);
         h.search(Kind::Thumbnail)
             .send(Ok(Search::Exhausted))
             .unwrap();
         h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
         h.wait(|reason| *reason == WaitReason::NoRemaining);
-        h.owner
-            .update_settings(policy(), Kind::PRIORITY, kinds, || {});
-        for &kind in kinds {
+        h.owner.update_settings(policy(), TWO_KINDS, kinds, || {});
+        for &kind in kinds.iter().filter(|kind| TWO_KINDS.contains(kind)) {
             h.search(kind).send(Ok(Search::Exhausted)).unwrap();
         }
         h.wait(|reason| *reason == WaitReason::NoRemaining);
@@ -1193,7 +1205,7 @@ fn settings_reset_only_changed_kind_and_merge_both_orders() {
         (PlanChange::settings(thumb), PlanChange::review(tag)),
     ] {
         let expected = PlanChange {
-            reviews: KindSet::all(),
+            reviews: thumb.union(tag),
             settings: first.settings.union(second.settings),
             ..PlanChange::NONE
         };
@@ -1204,7 +1216,7 @@ fn settings_reset_only_changed_kind_and_merge_both_orders() {
 
 #[test]
 fn disabling_auto_tag_drops_candidate_without_creating() {
-    let h = MultiHarness::new(Kind::PRIORITY, false);
+    let h = MultiHarness::new(TWO_KINDS, false);
     h.search(Kind::Thumbnail)
         .send(Ok(Search::Exhausted))
         .unwrap();
@@ -1230,7 +1242,7 @@ fn gpu_policy_disabled_never_reads_counters() {
     use super::super::gpu::{Counters, GpuGate, Sample};
     struct Forbidden;
     impl Counters for Forbidden {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             panic!("GPU counter must remain unused")
         }
     }
@@ -1281,7 +1293,7 @@ fn kind_priority_is_reselected_after_512_creates_without_releasing_between_items
 #[test]
 fn kind_work_failure_is_local_but_shared_database_failure_stops_both() {
     for shared in [false, true] {
-        let h = MultiHarness::new(Kind::PRIORITY, false);
+        let h = MultiHarness::new(TWO_KINDS, false);
         let failure = if shared {
             Failure::Database("fictional DB".into())
         } else {
@@ -1347,7 +1359,7 @@ fn kind_work_failure_is_local_but_shared_database_failure_stops_both() {
 
 #[test]
 fn missing_source_drive_is_local_and_deadline_reenables_all_missing_kinds() {
-    let h = MultiHarness::new(Kind::PRIORITY, true);
+    let h = MultiHarness::new(TWO_KINDS, true);
     h.search(Kind::Thumbnail)
         .send(Ok(Search::MissingDrive("Q:/".into())))
         .unwrap();
@@ -1458,7 +1470,7 @@ fn all_kinds_stop_on_initial_or_reset_bookkeeping_failure() {
     for initialization in [true, false] {
         let failure = Failure::Work("fictional bookkeeping failure".into());
         let h = MultiHarness::with_bookkeeping_failure(
-            Kind::PRIORITY,
+            TWO_KINDS,
             false,
             Some((initialization, failure.clone())),
         );
@@ -1489,7 +1501,7 @@ fn gpu_checks_wait_for_other_conditions_and_new_thumbnail_preempts_gpu_wait() {
     use std::sync::atomic::AtomicUsize;
     struct Busy(Arc<AtomicUsize>);
     impl Counters for Busy {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             self.0.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
                 video_decode_busy: false,
@@ -1503,14 +1515,14 @@ fn gpu_checks_wait_for_other_conditions_and_new_thumbnail_preempts_gpu_wait() {
     blocked.app_reasons.insert(AppReason::Playback);
     let h = MultiHarness::with_options(
         blocked,
-        Kind::PRIORITY,
+        TWO_KINDS,
         false,
         None,
         Some(GpuGate::new(Box::new(Busy(reads.clone())))),
     );
     h.wait(|r| *r == WaitReason::App(AppReason::Playback));
     assert_eq!(reads.load(Ordering::SeqCst), 0);
-    h.owner.set_policy(policy(), Kind::PRIORITY);
+    h.owner.set_policy(policy(), TWO_KINDS);
     let thumb = h.search(Kind::Thumbnail);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     thumb.send(Ok(Search::Exhausted)).unwrap();
@@ -1536,7 +1548,7 @@ fn gpu_checks_wait_for_other_conditions_and_new_thumbnail_preempts_gpu_wait() {
             wait_for_gpu: false,
             ..policy()
         },
-        Kind::PRIORITY,
+        TWO_KINDS,
     );
     let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
         panic!("expected creation with GPU condition disabled");
@@ -1557,7 +1569,7 @@ fn gpu_candidate_survives_warmup_and_running_model_releases_before_next_search()
 
     struct Samples(VecDeque<f64>, Arc<AtomicUsize>);
     impl Counters for Samples {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             self.1.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
                 video_decode_busy: false,
@@ -1605,7 +1617,7 @@ fn gpu_inventory_notices_preserve_consecutive_low_samples() {
     use std::sync::atomic::AtomicUsize;
     struct Low(Arc<AtomicUsize>);
     impl Counters for Low {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             self.0.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
                 utilization: 1.0,
@@ -1692,7 +1704,7 @@ fn gpu_low_samples_survive_thumbnail_searches_and_short_creates() {
     use std::sync::atomic::AtomicUsize;
     struct Low(Arc<AtomicUsize>);
     impl Counters for Low {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             self.0.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
                 utilization: 1.0,
@@ -1711,7 +1723,7 @@ fn gpu_low_samples_survive_thumbnail_searches_and_short_creates() {
         let reads = Arc::new(AtomicUsize::new(0));
         let h = MultiHarness::with_options(
             policy(),
-            Kind::PRIORITY,
+            TWO_KINDS,
             false,
             None,
             Some(GpuGate::new(Box::new(Low(reads.clone())))),
@@ -1770,7 +1782,7 @@ fn gpu_notice_during_sampling_keeps_first_low_confirmation() {
         first: Option<(Sender<()>, Receiver<()>)>,
     }
     impl Counters for Sampling {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             if let Some((entered, resume)) = self.first.take() {
                 entered.send(()).unwrap();
                 resume.recv_timeout(LIMIT).unwrap();
@@ -1844,7 +1856,7 @@ fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders(
                 drive_problem: None,
             }
         }
-        fn gpu_condition(&mut self, _: Instant, _: bool) -> GpuWait {
+        fn gpu_condition(&mut self, _: Instant, _: Kind, _: Option<Kind>) -> GpuWait {
             if self.retained && self.gpu {
                 self.panic_now();
             }
@@ -1864,7 +1876,7 @@ fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders(
             &mut self,
             _: Kind,
             _: (),
-            _cancel: &AtomicBool,
+            _cancel: &Admission,
             _: &mut IdlePrepareDb,
         ) -> Result<CreateOutcome, Failure> {
             self.retained = true;
@@ -1908,4 +1920,93 @@ fn worker_observation_and_gpu_panics_release_retained_resources_and_all_holders(
         quiet.try_recv().unwrap();
         assert!(late.is_quiet());
     }
+}
+
+#[test]
+fn caption_gpu_confirmations_survive_thumbnail_and_tag_searches() {
+    use super::super::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    use std::sync::atomic::AtomicUsize;
+    struct Low(Arc<AtomicUsize>);
+    impl Counters for Low {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Sample::Valid {
+                utilization: 1.0,
+                video_decode_busy: false,
+                memory: MemoryByKind::auto_tag(0).with_caption(u64::MAX),
+            }
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let h = MultiHarness::with_options(
+        policy(),
+        Kind::PRIORITY,
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Low(reads.clone())))),
+    );
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.search(Kind::Caption).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|reason| *reason == WaitReason::GpuMeasuring);
+    for _ in 0..2 {
+        h.owner.inventory_waker()();
+        h.search(Kind::Thumbnail)
+            .send(Ok(Search::Exhausted))
+            .unwrap();
+        h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+        h.search(Kind::Caption).send(Ok(Search::Found(()))).unwrap();
+        h.wait(|reason| *reason == WaitReason::GpuMeasuring);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+    *h.clock.now.lock().unwrap() += Duration::from_secs(5);
+    h.owner.condition_waker()();
+    let MultiEvent::Create(Kind::Caption, reply) = h.event() else {
+        panic!("expected caption creation")
+    };
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    h.search(Kind::Caption).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.wait(|reason| *reason == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
+fn caption_runs_when_auto_tag_has_a_candidate_but_not_enough_memory() {
+    use super::super::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    struct Low;
+    impl Counters for Low {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            Sample::Valid {
+                utilization: 1.0,
+                video_decode_busy: false,
+                memory: MemoryByKind::auto_tag(0).with_caption(u64::MAX),
+            }
+        }
+    }
+    let h = MultiHarness::with_options(
+        policy(),
+        Kind::PRIORITY,
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Low))),
+    );
+    h.search(Kind::Thumbnail)
+        .send(Ok(Search::Exhausted))
+        .unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|reason| *reason == WaitReason::GpuMeasuring);
+    *h.clock.now.lock().unwrap() += Duration::from_secs(5);
+    h.owner.condition_waker()();
+    h.create(Kind::Caption)
+        .send(Ok(CreateOutcome::Created))
+        .unwrap();
+    h.search(Kind::Caption).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    // The tag still has a candidate, but the memory deadline keeps it asleep.
+    h.wait(|reason| *reason == WaitReason::GpuMemory);
+    h.finish();
 }

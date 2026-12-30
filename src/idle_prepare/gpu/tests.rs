@@ -10,7 +10,7 @@ struct FakeCounters {
     reads: Arc<AtomicUsize>,
 }
 impl Counters for FakeCounters {
-    fn sample(&mut self) -> Sample {
+    fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.rows.pop_front().expect("unexpected PDH sample")
     }
@@ -370,4 +370,85 @@ fn gpu_start_threshold_is_twenty_percent() {
             .for_kind(Kind::AutoTag),
         None
     );
+}
+
+#[test]
+fn gpu_memory_is_per_kind_and_running_model_ignores_its_memory() {
+    use super::super::decision::{Decision, KindState, Remaining, apply_gpu};
+    let now = Instant::now();
+    let sample = |caption_free| {
+        let mut memory = MemoryByKind::auto_tag(RESERVE_BYTES);
+        memory.free[Kind::Caption as usize - 1] = Some(caption_free);
+        Sample::Valid {
+            utilization: 3.0,
+            video_decode_busy: false,
+            memory,
+        }
+    };
+    let (mut gate, reads) = gate([
+        sample(8 * RESERVE_BYTES),
+        sample(8 * RESERVE_BYTES),
+        sample(0),
+        sample(0),
+    ]);
+    let kinds = [
+        KindState {
+            kind: Kind::Thumbnail,
+            has_target: true,
+            remaining: Remaining::None,
+        },
+        KindState {
+            kind: Kind::AutoTag,
+            has_target: true,
+            remaining: Remaining::Yes,
+        },
+        KindState {
+            kind: Kind::Caption,
+            has_target: true,
+            remaining: Remaining::Yes,
+        },
+    ];
+    let gpu = crate::ai::vlm_worker::Adapter {
+        name: "fictional".into(),
+        luid: "00000000:00000001".into(),
+        dedicated_bytes: 8 * RESERVE_BYTES,
+        software: false,
+    };
+    let active = KindSet::all();
+    let first = gate.check_for(now, None, false, active, Some(&gpu));
+    assert!(matches!(
+        apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &first),
+        Decision::Wait {
+            reason: WaitReason::GpuMeasuring,
+            ..
+        }
+    ));
+    let second = gate.check_for(now + SAMPLE_INTERVAL, None, false, active, Some(&gpu));
+    assert_eq!(
+        apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &second),
+        Decision::Run(Kind::Caption)
+    );
+    let running = gate.check_for(
+        now + SAMPLE_INTERVAL * 2,
+        Some(Kind::Caption),
+        false,
+        active,
+        Some(&gpu),
+    );
+    assert!(running.for_kind(Kind::Caption).is_none());
+    let blocked = gate.check_for(
+        now + SAMPLE_INTERVAL * 2 + CONDITION_INTERVAL,
+        None,
+        false,
+        active,
+        Some(&gpu),
+    );
+    assert_eq!(
+        apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &blocked),
+        Decision::Wait {
+            reason: WaitReason::GpuMemory,
+            until: Some(now + SAMPLE_INTERVAL * 2 + CONDITION_INTERVAL * 2)
+        }
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
 }

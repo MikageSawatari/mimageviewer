@@ -33,6 +33,42 @@ impl Clock for SystemClock {
     }
 }
 
+/// One admitted unit, including the monotonic time at its admission.
+#[derive(Clone)]
+pub(crate) struct Admission {
+    flag: Arc<AtomicBool>,
+    at: Instant,
+    clock: Arc<dyn Clock>,
+}
+impl Admission {
+    pub(crate) fn flag(&self) -> &AtomicBool {
+        &self.flag
+    }
+    pub(crate) fn flag_arc(&self) -> Arc<AtomicBool> {
+        self.flag.clone()
+    }
+    pub(crate) fn interrupted(&self, conditions: &dyn super::observations::Conditions) -> bool {
+        if !self.flag.load(Ordering::Acquire) {
+            let since_admission = self.clock.now().saturating_duration_since(self.at);
+            if conditions
+                .last_input_elapsed()
+                .is_some_and(|elapsed| elapsed < since_admission)
+            {
+                self.flag.store(true, Ordering::Release);
+            }
+        }
+        self.flag.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            at: Instant::now(),
+            clock: Arc::new(SystemClock),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Search<C> {
     More,
@@ -77,7 +113,7 @@ pub(crate) trait Work: Send + 'static {
         Ok(())
     }
 
-    fn gpu_condition(&mut self, _now: Instant, _running: bool) -> GpuWait {
+    fn gpu_condition(&mut self, _now: Instant, _kind: Kind, _retained: Option<Kind>) -> GpuWait {
         GpuWait::default()
     }
 
@@ -87,7 +123,7 @@ pub(crate) trait Work: Send + 'static {
     fn preparation(&self, _kind: Kind) -> Option<Preparation> {
         Some(Preparation::Ready)
     }
-    fn prepare(&mut self, _kind: Kind, _cancel: &AtomicBool) -> Result<Preparation, Failure> {
+    fn prepare(&mut self, _kind: Kind, _cancel: &Admission) -> Result<Preparation, Failure> {
         Ok(Preparation::Ready)
     }
 
@@ -109,6 +145,7 @@ pub(crate) trait Work: Send + 'static {
     /// Drop any cached "not created" checks and unconsumed candidate while
     /// retaining the review position. Re-read the current chunk on resumption.
     fn discard_checks(&mut self);
+    fn forget_models(&mut self, _kinds: KindSet) {}
 
     /// Inspect ONE bounded chunk (e.g. a catalog or a bounded DB page), then
     /// return. Never loop over the whole inventory here. Returning Found must
@@ -130,7 +167,7 @@ pub(crate) trait Work: Send + 'static {
         &mut self,
         kind: Kind,
         candidate: Self::Candidate,
-        cancel: &AtomicBool,
+        cancel: &Admission,
         db: &mut IdlePrepareDb,
     ) -> Result<CreateOutcome, Failure>;
 }
@@ -160,6 +197,7 @@ impl Status {
 struct PlanChange {
     reviews: KindSet,
     settings: KindSet,
+    models: KindSet,
     arrived: bool,
     recheck: bool,
     retry: bool,
@@ -168,6 +206,7 @@ impl PlanChange {
     const NONE: Self = Self {
         reviews: KindSet::empty(),
         settings: KindSet::empty(),
+        models: KindSet::empty(),
         arrived: false,
         recheck: false,
         retry: false,
@@ -197,10 +236,17 @@ impl PlanChange {
             ..Self::review(kinds)
         }
     }
+    const fn model_change(kinds: KindSet) -> Self {
+        Self {
+            models: kinds,
+            ..Self::review(kinds)
+        }
+    }
     fn merge(self, other: Self) -> Self {
         Self {
             reviews: self.reviews.union(other.reviews),
             settings: self.settings.union(other.settings),
+            models: self.models.union(other.models),
             arrived: self.arrived || other.arrived,
             recheck: self.recheck || other.recheck,
             retry: self.retry || other.retry,
@@ -458,9 +504,16 @@ impl IdlePrepareOwner {
             state.status = Status::Ready;
         }
         let shared = self.shared.clone();
+        #[cfg(test)]
+        let test_epochs = crate::page_edit_write_epoch::TestEpochScope::capture();
         let result = std::thread::Builder::new()
             .name("idle-prepare".into())
             .spawn(move || {
+                #[cfg(test)]
+                let _epoch_scope = test_epochs.map_or_else(
+                    crate::page_edit_write_epoch::TestEpochScope::fresh,
+                    crate::page_edit_write_epoch::TestEpochScope::enter,
+                );
                 lower_thread_priority();
                 worker(&shared, work, data_dir);
             });
@@ -572,6 +625,12 @@ impl IdlePrepareOwner {
         self.shared.changed.notify_all();
     }
 
+    #[cfg(test)]
+    pub(crate) fn model_changed(&self, kinds: KindSet) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.queue_review(PlanChange::model_change(kinds));
+        self.shared.changed.notify_all();
+    }
     pub(crate) fn invalidate_kinds(&self, kinds: KindSet) {
         let mut state = self.shared.state.lock().unwrap();
         state.request_review(kinds);
@@ -801,6 +860,11 @@ impl IdleHold {
         state.request_review(KindSet::all());
         self.shared.changed.notify_all();
     }
+    pub(crate) fn model_changed(&self, kinds: KindSet) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.queue_review(PlanChange::model_change(kinds));
+        self.shared.changed.notify_all();
+    }
     pub(crate) fn invalidate_kinds(&self, kinds: KindSet) {
         let mut state = self.shared.state.lock().unwrap();
         state.request_review(kinds);
@@ -871,6 +935,9 @@ fn apply_plan_change(
     // A reset of every kind already discards every check.
     if change.discards_checks() && change.reviews != KindSet::all() {
         work.discard_checks();
+    }
+    if !change.models.is_empty() {
+        work.forget_models(change.models);
     }
     if !change.reviews.is_empty() {
         work.reset_plan(change.reviews, db)?;
@@ -955,18 +1022,30 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             continue;
         }
         let preferred = current.filter(|_| created < 512);
-        let mut decision = state.decision(now, &observed, preferred);
+        let base = state.decision(now, &observed, preferred);
         let selects_candidate = |decision: &Decision, pending: PlanChange| {
             pending.is_empty()
                 && matches!(decision, Decision::Run(kind) if candidate.as_ref().is_some_and(|(owner, _)| owner == kind))
         };
-        let candidate_selected = selects_candidate(&decision, state.pending);
-        if candidate_selected && let Some(Preparation::Unavailable(reason)) = prepared {
-            let kind = candidate.as_ref().unwrap().0;
-            *state.remaining(kind) = Remaining::Unavailable(reason);
+        let cached = gpu_wait.active(now);
+        let select_cached = |base: Decision, state: &State| {
+            if policy.wait_for_gpu
+                && state.pending.is_empty()
+                && !(selects_candidate(&base, state.pending)
+                    && prepared != Some(Preparation::Ready))
+            {
+                apply_gpu(base, &state.kinds, &cached)
+            } else {
+                base
+            }
+        };
+        let decision = select_cached(base.clone(), &state);
+        if selects_candidate(&decision, state.pending)
+            && let Some(Preparation::Unavailable(reason)) = prepared
+        {
+            *state.remaining(candidate.as_ref().unwrap().0) = Remaining::Unavailable(reason);
             continue;
         }
-        let prepare_needed = candidate_selected && prepared.is_none();
         let ai_selected = |decision: &Decision| {
             matches!(decision, Decision::Run(kind) if kind.is_ai()) && policy.wait_for_gpu
         };
@@ -985,12 +1064,21 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             matches!(decision, Decision::Wait { .. }) || pending.discards_checks()
         };
         let check_gpu = needs_gpu(&decision, state.pending);
-        let interrupt_gpu = gpu_active && interrupts_gpu(&decision, state.pending);
+        let gpu_kind = match decision {
+            Decision::Run(kind) => Some(kind),
+            _ => None,
+        };
+        let interrupt_gpu = gpu_active && interrupts_gpu(&base, state.pending);
+        let mut decision = base;
         let mut now = now;
         if check_gpu || interrupt_gpu {
             drop(state);
             if check_gpu {
-                gpu_wait = work.gpu_condition(now, retained.is_some_and(Kind::is_ai));
+                gpu_wait = work.gpu_condition(
+                    now,
+                    gpu_kind.expect("GPU check requires an AI kind"),
+                    retained.filter(|kind| kind.is_ai()),
+                );
                 gpu_active = true;
             } else {
                 work.interrupt_gpu();
@@ -1008,7 +1096,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             // Holds and inventory notices can arrive during the PDH sample.
             // Re-evaluate against the current admission state before permitting work.
             let fresh = state.decision(now, &observed, preferred);
-            let fresh_check = needs_gpu(&fresh, state.pending);
+            let fresh_check = needs_gpu(&select_cached(fresh.clone(), &state), state.pending);
             if gpu_active && interrupts_gpu(&fresh, state.pending) {
                 drop(state);
                 work.interrupt_gpu();
@@ -1026,7 +1114,10 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         // A model may have been released because of GPU load immediately
         // before a search. Observe that wait's deadline without sampling during
         // the search; new pending work supersedes it.
-        if policy.wait_for_gpu && !prepare_needed {
+        if policy.wait_for_gpu
+            && !(selects_candidate(&decision, state.pending)
+                && prepared != Some(Preparation::Ready))
+        {
             let gpu = if check_gpu {
                 gpu_wait.clone()
             } else if state.pending.is_empty() {
@@ -1035,6 +1126,12 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 GpuWait::default()
             };
             decision = apply_gpu(decision, &state.kinds, &gpu);
+        }
+        if selects_candidate(&decision, state.pending)
+            && let Some(Preparation::Unavailable(reason)) = prepared
+        {
+            *state.remaining(candidate.as_ref().unwrap().0) = Remaining::Unavailable(reason);
+            continue;
         }
         // A committed settings change invalidates persisted counts even while
         // the feature is disabled or waiting for conditions. Explicit Retry
@@ -1128,9 +1225,12 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         };
         let releasing = matches!(step, Step::Release);
         let creating = matches!(step, Step::Create(_));
-        let cancel = matches!(step, Step::Prepare | Step::Create(_))
-            .then(|| Arc::new(AtomicBool::new(false)));
-        state.cancel = cancel.clone();
+        let cancel = matches!(step, Step::Prepare | Step::Create(_)).then(|| Admission {
+            flag: Arc::new(AtomicBool::new(false)),
+            at: now,
+            clock: shared.clock.clone(),
+        });
+        state.cancel = cancel.as_ref().map(Admission::flag_arc);
         state.status = Status::Running(kind);
         drop(state);
         if resumed {
@@ -1165,15 +1265,19 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                     work.find_step(kind, db).map(Some)
                 }
                 Step::Prepare => {
-                    if let Preparation::Unavailable(reason) =
-                        work.prepare(kind, cancel.as_deref().unwrap())?
-                    {
+                    let start = Instant::now();
+                    let prepared = work.prepare(kind, cancel.as_ref().unwrap());
+                    crate::logger::log(format!(
+                        "idle_prepare: {kind:?} preparation {prepared:?} {} ms",
+                        start.elapsed().as_millis()
+                    ));
+                    if let Preparation::Unavailable(reason) = prepared? {
                         unavailable = Some(reason);
                     }
                     Ok(None)
                 }
                 Step::Create(item) => {
-                    match work.create(kind, item, cancel.as_deref().unwrap(), db)? {
+                    match work.create(kind, item, cancel.as_ref().unwrap(), db)? {
                         CreateOutcome::Unreadable(item) => {
                             if !shared.stopping.load(Ordering::Acquire) {
                                 shared_failure = true;
@@ -1193,9 +1297,17 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 }
             }
         });
+        let started = Instant::now();
+        let first_model_item = creating && kind.is_ai() && retained != Some(kind);
         let result = std::panic::catch_unwind(unit)
             .unwrap_or_else(|_| Err(Failure::Work("worker unit panicked".into())));
 
+        if first_model_item && work.has_resources() {
+            crate::logger::log(format!(
+                "idle_prepare: {kind:?} first model item {} ms",
+                started.elapsed().as_millis()
+            ));
+        }
         if creating {
             created += 1;
         }

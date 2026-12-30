@@ -28,7 +28,7 @@ fn work_error(error: impl std::fmt::Display) -> Failure {
     Failure::Work(error.to_string())
 }
 
-fn open_optional<T>(
+pub(super) fn open_optional<T>(
     path: &Path,
     open: impl FnOnce(&Path) -> rusqlite::Result<T>,
 ) -> Result<Option<T>, Failure> {
@@ -245,12 +245,20 @@ impl AutoTags {
     }
     pub(super) fn release_resources(&mut self) -> Result<(), Failure> {
         // Remove ownership first, so a failed release or panic still drops the hold.
-        if let Some(mut resources) = self.resources.take()
-            && let Some(session) = resources.session.as_mut()
-        {
-            session.release(&resources.model)?;
-        }
-        Ok(())
+        let Some(mut resources) = self.resources.take() else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        let result = resources
+            .session
+            .as_mut()
+            .map_or(Ok(()), |session| session.release(&resources.model));
+        drop(resources);
+        crate::logger::log(format!(
+            "idle_prepare: AutoTag release {} ms",
+            started.elapsed().as_millis()
+        ));
+        result
     }
     fn probe_model(&mut self, cancel: &AtomicBool) -> Option<PathBuf> {
         #[cfg(test)]
@@ -352,6 +360,8 @@ impl Backend for AutoTags {
         candidate: &Candidate<()>,
         target: Option<&Target>,
         settings: &SharedSettings,
+        _admission: &super::owner::Admission,
+        _conditions: &Arc<dyn super::observations::Conditions>,
         db: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure> {
         let cancelled = || Creation::Outcome(CreateOutcome::Cancelled);

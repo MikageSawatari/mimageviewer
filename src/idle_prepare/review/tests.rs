@@ -136,7 +136,9 @@ impl Fixture {
             self.work.find_step(KIND, &mut self.db).unwrap(),
             |candidate| match candidate {
                 PrepareCandidate::Thumbnail(candidate) => candidate,
-                PrepareCandidate::AutoTag(_) => panic!("thumbnail candidate expected"),
+                PrepareCandidate::AutoTag(_) | PrepareCandidate::Caption(_) => {
+                    panic!("thumbnail candidate expected")
+                }
             },
         )
     }
@@ -159,7 +161,7 @@ impl Fixture {
         let result = self.work.create(
             KIND,
             PrepareCandidate::Thumbnail(candidate),
-            &std::sync::atomic::AtomicBool::new(false),
+            &Admission::for_test(),
             &mut self.db,
         )?;
         if let CreateOutcome::Unreadable(stamp) = &result {
@@ -787,11 +789,11 @@ fn review_range_starts_when_counting_first_begins_after_condition_wait() {
     save_stamp(&catalog, "recent.png", NOW - 86400, 24, b"fixture");
     drop(catalog);
     f.reset();
-    f.work.context.conditions = Box::new(FakeConditions(NOW + 2 * 86400));
+    f.work.context.conditions = Arc::new(FakeConditions(NOW + 2 * 86400));
     assert!(matches!(f.step(), Search::More));
     assert_eq!(f.work.review.review_at, (NOW + 2 * 86400) * 1000);
     // Further elapsed time within the same count must not move the cutoff.
-    f.work.context.conditions = Box::new(FakeConditions(NOW + 9 * 86400));
+    f.work.context.conditions = Arc::new(FakeConditions(NOW + 9 * 86400));
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((1, 1)));
 }
@@ -1587,6 +1589,8 @@ impl Backend for SecondBackend {
         _: &Candidate<()>,
         _: Option<&Target>,
         _: &SharedSettings,
+        _: &Admission,
+        _: &Arc<dyn Conditions>,
         _: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure> {
         Ok(Creation::Outcome(if self.complete {
@@ -1629,7 +1633,9 @@ fn interrupted_candidate_remains_in_review_and_incremental_work() {
         assert_eq!(candidate.source, source);
         assert_eq!(candidate.row.key, root_key(&path));
         assert!(matches!(
-            review.create(context, candidate, &mut f.db).unwrap(),
+            review
+                .create(context, candidate, &Admission::for_test(), &mut f.db)
+                .unwrap(),
             CreateOutcome::Interrupted
         ));
         let again = next(&mut review, &mut f.db);
@@ -1768,7 +1774,7 @@ fn unreadable_auto_tag_store_stops_only_auto_tag_and_thumbnail_notifications_con
             wait_for_gpu: false,
             ..Default::default()
         },
-        Kind::PRIORITY,
+        &[Kind::Thumbnail, Kind::AutoTag],
     );
     f.work.set_stopping(owner.stopping_flag());
     let inventory = f.work.context.inventory.clone();
@@ -1821,6 +1827,7 @@ fn product_auto_tag_snapshot_counts_without_model_and_creates_after_reset() {
     };
     let snapshot = SettingsSnapshot::from_settings(&settings, &f.dir.path().join("books"));
     assert_eq!(snapshot.enabled_kinds(), &[Kind::AutoTag]);
+    assert!(snapshot.caption_targets.is_empty());
     f.work.context.shared_settings.replace(snapshot);
     let available = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1851,7 +1858,7 @@ fn product_auto_tag_snapshot_counts_without_model_and_creates_after_reset() {
     assert_eq!((count.target, count.completed), (1, 0));
     assert!(matches!(
         f.work
-            .prepare(Kind::AutoTag, &AtomicBool::new(false))
+            .prepare(Kind::AutoTag, &Admission::for_test())
             .unwrap(),
         Preparation::Unavailable(crate::idle_prepare::decision::PreparationProblem::ModelMissing)
     ));
@@ -1859,20 +1866,39 @@ fn product_auto_tag_snapshot_counts_without_model_and_creates_after_reset() {
     assert_eq!(f.db.skipped_count().unwrap(), 0);
 
     available.store(true, Ordering::Release);
+    // A rotation/tag edit or a full retry restarts the review without rereading the model.
+    f.work
+        .reset_plan(KindSet::one(Kind::AutoTag), &mut f.db)
+        .unwrap();
+    assert!(matches!(
+        f.work
+            .prepare(Kind::AutoTag, &Admission::for_test())
+            .unwrap(),
+        Preparation::Unavailable(_)
+    ));
+    f.work.reset_plan(KindSet::all(), &mut f.db).unwrap();
+    assert!(matches!(
+        f.work
+            .prepare(Kind::AutoTag, &Admission::for_test())
+            .unwrap(),
+        Preparation::Unavailable(_)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     f.work.discard_checks();
+    f.work.forget_models(KindSet::one(Kind::AutoTag));
     f.work
         .reset_plan(KindSet::one(Kind::AutoTag), &mut f.db)
         .unwrap();
     let candidate = next(&mut f);
     assert_eq!(
         f.work
-            .prepare(Kind::AutoTag, &AtomicBool::new(false))
+            .prepare(Kind::AutoTag, &Admission::for_test())
             .unwrap(),
         Preparation::Ready
     );
     assert!(matches!(
         f.work
-            .create(Kind::AutoTag, candidate, &AtomicBool::new(false), &mut f.db)
+            .create(Kind::AutoTag, candidate, &Admission::for_test(), &mut f.db)
             .unwrap(),
         CreateOutcome::Created
     ));
@@ -1882,6 +1908,7 @@ fn product_auto_tag_snapshot_counts_without_model_and_creates_after_reset() {
         1
     );
     f.work.release_resources().unwrap();
+    assert!(!f.dir.path().join("ai_caption.db").exists());
 }
 
 #[test]
@@ -1890,7 +1917,7 @@ fn model_missing_building_inventory_ready_notification_publishes_counts_without_
     use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
     struct NoGpu;
     impl Counters for NoGpu {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             panic!("model absent must precede GPU sampling")
         }
     }
@@ -1925,9 +1952,10 @@ fn model_missing_building_inventory_ready_notification_publishes_counts_without_
         matches!(
             status,
             Status::Waiting {
-                reason: WaitReason::Unavailable(
-                    crate::idle_prepare::decision::PreparationProblem::ModelMissing
-                ),
+                reason: WaitReason::Unavailable {
+                    kind: Kind::AutoTag,
+                    reason: crate::idle_prepare::decision::PreparationProblem::ModelMissing
+                },
                 ..
             }
         )
@@ -1967,7 +1995,7 @@ fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
 
     struct BusyGpu(Arc<AtomicUsize>);
     impl Counters for BusyGpu {
-        fn sample(&mut self) -> Sample {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             self.0.fetch_add(1, Ordering::SeqCst);
             Sample::Valid {
                 video_decode_busy: false,
@@ -2016,5 +2044,437 @@ fn auto_tag_counts_finish_with_busy_gpu_and_empty_review_never_samples() {
         assert_eq!(counts.completed, 0);
         assert_eq!(reads.load(Ordering::SeqCst), usize::from(has_image));
         owner.stop();
+    }
+}
+
+fn enable_caption_only(f: &mut Fixture) {
+    let mut snapshot = (*f.work.context.shared_settings.latest()).clone();
+    snapshot.caption_targets = std::mem::take(&mut snapshot.targets);
+    snapshot.auto_tag_targets.clear();
+    f.work.context.shared_settings.replace(snapshot);
+}
+
+#[test]
+fn caption_hold_interrupts_each_stage_and_resumes_the_same_candidate() {
+    use crate::ai_caption_db::CaptionDb;
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::channel;
+
+    for stage in ["executable", "hello", "load", "decode", "reply"] {
+        let mut f = Fixture::new();
+        let path = f.image("fictional.png", true);
+        enable_caption_only(&mut f);
+        let (entered, at_stage) = channel();
+        let (resume, continue_stage) = channel();
+        let (process, process_rx) = channel();
+        f.work.captions.backend.observe_process_for_test(process);
+        let mut first = true;
+        f.work.captions.backend.install_fake(move |current| {
+            if first && current == stage {
+                first = false;
+                entered.send(()).unwrap();
+                continue_stage
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            }
+        });
+        let epoch = Arc::new(AtomicU64::new(0));
+        f.work.set_derived_text_epoch(epoch.clone());
+        let progress = f.work.progress();
+        let owner = IdlePrepareOwner::new(
+            Policy {
+                enabled: true,
+                wait_for_gpu: false,
+                ..Default::default()
+            },
+            &[Kind::Caption],
+        );
+        let data = f.dir.path().to_owned();
+        let saved = || {
+            CaptionDb::open_read_only(data.join("ai_caption.db"))
+                .unwrap()
+                .and_then(|db| db.get(&path.to_string_lossy()).unwrap())
+        };
+        drop(f.db);
+        owner.start(f.work, data.clone()).unwrap();
+        at_stage.recv_timeout(Duration::from_secs(10)).unwrap();
+        if stage == "reply" {
+            let db = rusqlite::Connection::open_with_flags(
+                data.join("idle_prepare.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM reading", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        let hold = owner.hold();
+        assert!(!hold.is_quiet());
+        let (quiet, quiet_rx) = channel();
+        hold.notify_when_quiet(move || quiet.send(()).unwrap());
+        resume.send(()).unwrap();
+        quiet_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if stage == "executable" {
+            assert!(process_rx.try_recv().is_err());
+        } else {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::{
+                Foundation::{HANDLE, WAIT_OBJECT_0},
+                System::Threading::WaitForSingleObject,
+            };
+            let process = process_rx.try_recv().unwrap();
+            assert_eq!(
+                unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) },
+                WAIT_OBJECT_0
+            );
+        }
+        assert!(saved().is_none(), "{stage}");
+        assert_eq!(epoch.load(Ordering::Acquire), 0);
+        drop(hold);
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::NoRemaining,
+                    ..
+                }
+            )
+        });
+        assert!(saved().is_some(), "{stage}");
+        assert_eq!(epoch.load(Ordering::Acquire), 1);
+        let progress = progress.snapshot(Kind::Caption).unwrap();
+        assert_eq!(progress.counts[&Uuid::from_u128(1)].completed, 1);
+        assert!(!progress.unknown_completed);
+        owner.stop();
+        owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+    }
+}
+
+#[test]
+fn caption_absent_model_counts_targets_without_opening_caption_db_or_gpu() {
+    use crate::idle_prepare::decision::PreparationProblem;
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    struct NoGpu;
+    impl super::super::gpu::Counters for NoGpu {
+        fn sample(
+            &mut self,
+            _: Option<&crate::ai::vlm_worker::Adapter>,
+        ) -> super::super::gpu::Sample {
+            panic!("no GPU probe for an absent model");
+        }
+    }
+    let mut f = Fixture::new();
+    f.put(&f.root.join("fictional.png"), NOW, 12, true);
+    enable_caption_only(&mut f);
+    f.work.gpu = GpuGate::new(Box::new(NoGpu));
+    let progress = f.work.progress();
+    let owner = IdlePrepareOwner::new(
+        Policy {
+            enabled: true,
+            ..Default::default()
+        },
+        &[Kind::Caption],
+    );
+    let data = f.dir.path().to_owned();
+    drop(f.db);
+    owner.start(f.work, data.clone()).unwrap();
+    owner.wait_for_status_for_test(|status| {
+        matches!(
+            status,
+            Status::Waiting {
+                reason: WaitReason::Unavailable {
+                    kind: Kind::Caption,
+                    reason: PreparationProblem::ModelMissing
+                },
+                ..
+            }
+        )
+    });
+    let progress = progress.snapshot(Kind::Caption).unwrap();
+    assert!(progress.unknown_completed);
+    assert_eq!(progress.counts[&Uuid::from_u128(1)].target, 1);
+    assert!(!data.join("ai_caption.db").exists());
+    owner.stop();
+    owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+}
+
+#[test]
+fn caption_writer_wait_is_interruptible_by_hold_or_input() {
+    use crate::ai_caption_db::CaptionDb;
+    use crate::idle_prepare::owner::{Clock, IdlePrepareOwner, Status};
+    use std::sync::mpsc::channel;
+
+    struct InputClock(Mutex<(Instant, Option<Instant>)>);
+    impl Clock for InputClock {
+        fn now(&self) -> Instant {
+            self.0.lock().unwrap().0
+        }
+    }
+    impl Conditions for InputClock {
+        fn last_input_elapsed(&self) -> Option<Duration> {
+            let state = self.0.lock().unwrap();
+            state.1.map(|last| state.0.duration_since(last))
+        }
+        fn power(&self) -> Power {
+            Power::Ac
+        }
+        fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+            Ok(u64::MAX)
+        }
+        fn wall_ms(&self) -> i64 {
+            NOW * 1000
+        }
+    }
+
+    for (input_only, writer_wait) in [(false, true), (true, true), (true, false)] {
+        let mut f = Fixture::new();
+        let path = f.image("fictional.png", true);
+        enable_caption_only(&mut f);
+        let clock = Arc::new(InputClock(Mutex::new((Instant::now(), None))));
+        f.work.context.conditions = clock.clone();
+        let (reply, reply_rx) = channel();
+        let (resume, resume_rx) = channel();
+        let (busy, busy_rx) = channel();
+        let mut first = true;
+        let input = clock.clone();
+        let stage_to_block = if writer_wait { "reply" } else { "decode" };
+        f.work.captions.backend.install_fake(move |stage| {
+            if !writer_wait && stage == "reply" {
+                assert!(
+                    input
+                        .last_input_elapsed()
+                        .is_some_and(|elapsed| elapsed >= Duration::from_secs(180))
+                );
+            }
+            if stage == stage_to_block && first {
+                first = false;
+                if writer_wait {
+                    crate::ai_caption_db::notify_busy_for_test(busy.clone());
+                }
+                reply.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+        });
+        let owner = IdlePrepareOwner::with_clock(
+            Policy {
+                enabled: true,
+                wait_for_gpu: false,
+                ..Default::default()
+            },
+            &[Kind::Caption],
+            clock.clone(),
+        );
+        let data = f.dir.path().to_owned();
+        let db_path = data.join("ai_caption.db");
+        drop(f.db);
+        owner.start(f.work, data.clone()).unwrap();
+        reply_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut writer = rusqlite::Connection::open(&db_path).unwrap();
+        let tx = if writer_wait {
+            Some(
+                writer
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        if writer_wait {
+            resume.send(()).unwrap();
+            busy_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        let hold = if input_only {
+            let mut state = clock.0.lock().unwrap();
+            state.0 += Duration::from_secs(1);
+            state.1 = Some(state.0);
+            None
+        } else {
+            Some(owner.hold())
+        };
+        if !writer_wait {
+            resume.send(()).unwrap();
+        }
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::Held | WaitReason::NotIdle,
+                    ..
+                }
+            )
+        });
+        assert!(
+            CaptionDb::open_read_only(&db_path)
+                .unwrap()
+                .unwrap()
+                .get(&path.to_string_lossy())
+                .unwrap()
+                .is_none()
+        );
+        if let Some(tx) = tx {
+            tx.rollback().unwrap();
+        }
+        drop(hold);
+        if input_only {
+            clock.0.lock().unwrap().0 += Duration::from_secs(3600);
+            owner.condition_waker()();
+        }
+        owner.wait_for_status_for_test(|status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::NoRemaining,
+                    ..
+                }
+            )
+        });
+        assert!(
+            CaptionDb::open_read_only(&db_path)
+                .unwrap()
+                .unwrap()
+                .get(&path.to_string_lossy())
+                .unwrap()
+                .is_some()
+        );
+        owner.stop();
+        owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+    }
+}
+
+#[test]
+fn caption_review_reuses_manual_signature_and_replaces_only_outdated_model() {
+    use crate::ai_caption_db::{CaptionDb, CaptionResult, FileSignature, SaveRequest};
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut f = Fixture::new();
+    let path = f.image("Fictional.PNG", true);
+    enable_caption_only(&mut f);
+    f.work.captions.backend.install_fake(|_| {});
+    let db = CaptionDb::open_at(f.dir.path().join("ai_caption.db")).unwrap();
+    let signature = FileSignature::from_metadata(&std::fs::metadata(&path).unwrap()).unwrap();
+    let mut request = SaveRequest {
+        item_path: path.clone(),
+        signature_path: path.clone(),
+        signature,
+        rotation: crate::rotation_db::Rotation::None,
+        cover_ref: String::new(),
+        model_id: "fictional-model".into(),
+        prompt_version: crate::ai::vlm_worker::PROMPT_VERSION,
+        lang: "ja".into(),
+        result: CaptionResult::Ok {
+            caption: "fictional description".into(),
+            text: String::new(),
+            keywords: vec![],
+        },
+    };
+    db.save(&request).unwrap();
+    let original = db.get(&path.to_string_lossy()).unwrap().unwrap();
+    let next = |f: &mut Fixture| {
+        for _ in 0..100 {
+            match f.work.find_step(Kind::Caption, &mut f.db).unwrap() {
+                Search::More => {}
+                result => return result,
+            }
+        }
+        panic!("caption review did not finish");
+    };
+    f.reset();
+    assert!(matches!(next(&mut f), Search::Exhausted));
+    assert_eq!(
+        db.get(&path.to_string_lossy()).unwrap().unwrap().rev,
+        original.rev
+    );
+    // A migrated inventory row has only second precision.
+    f.put(
+        &path,
+        signature.mtime_ms.div_euclid(1000),
+        signature.size as i64,
+        false,
+    );
+    f.reset();
+    assert!(matches!(next(&mut f), Search::Exhausted));
+    request.model_id = "fictional-old-model".into();
+    db.save(&request).unwrap();
+    f.reset();
+    let Search::Found(candidate) = next(&mut f) else {
+        panic!("old model must be replaced");
+    };
+    assert!(matches!(
+        f.work
+            .create(Kind::Caption, candidate, &Admission::for_test(), &mut f.db)
+            .unwrap(),
+        CreateOutcome::Created
+    ));
+    f.work.release_resources().unwrap();
+    assert_eq!(
+        db.get(&path.to_string_lossy()).unwrap().unwrap().model_id,
+        "fictional-model"
+    );
+    // A review must not stat the image. Its inventory row and saved signature
+    // still match even after the source disappears from the filesystem.
+    std::fs::remove_file(&path).unwrap();
+    f.reset();
+    assert!(matches!(next(&mut f), Search::Exhausted));
+    assert_eq!(
+        f.work.progress().snapshot(Kind::Caption).unwrap().counts[&Uuid::from_u128(1)].completed,
+        1
+    );
+}
+
+#[test]
+fn caption_failed_image_preserves_successful_old_model_row() {
+    use crate::ai_caption_db::{CaptionDb, CaptionResult, FileSignature, SaveRequest};
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    for mode in [None, Some("image-failure-once"), Some("fatal")] {
+        let mut f = Fixture::new();
+        let path = f.image("fictional-broken.png", mode.is_some());
+        enable_caption_only(&mut f);
+        f.work.captions.backend.install_fake(|_| {});
+        if let Some(mode) = mode {
+            f.work.captions.backend.set_fake_mode(mode);
+        }
+        let db = CaptionDb::open_at(f.dir.path().join("ai_caption.db")).unwrap();
+        let signature = FileSignature::from_metadata(&std::fs::metadata(&path).unwrap()).unwrap();
+        db.save(&SaveRequest {
+            item_path: path.clone(),
+            signature_path: path.clone(),
+            signature,
+            rotation: crate::rotation_db::Rotation::None,
+            cover_ref: String::new(),
+            model_id: "fictional-old-model".into(),
+            prompt_version: crate::ai::vlm_worker::PROMPT_VERSION,
+            lang: "ja".into(),
+            result: CaptionResult::Ok {
+                caption: "fictional description".into(),
+                text: String::new(),
+                keywords: vec![],
+            },
+        })
+        .unwrap();
+        let original = db.get(&path.to_string_lossy()).unwrap().unwrap();
+        f.reset();
+        let candidate = loop {
+            match f.work.find_step(Kind::Caption, &mut f.db).unwrap() {
+                Search::Found(candidate) => break candidate,
+                Search::More => {}
+                other => panic!("expected outdated caption: {other:?}"),
+            }
+        };
+        let result = f
+            .work
+            .create(Kind::Caption, candidate, &Admission::for_test(), &mut f.db);
+        if mode == Some("fatal") {
+            assert!(matches!(result, Err(Failure::Work(_))));
+        } else {
+            assert!(matches!(result, Ok(CreateOutcome::Unreadable(_))));
+        }
+        f.work.release_resources().unwrap();
+        let saved = db.get(&path.to_string_lossy()).unwrap().unwrap();
+        assert_eq!(saved.rev, original.rev);
+        assert_eq!(saved.model_id, original.model_id);
+        f.assert_marker_empty();
     }
 }

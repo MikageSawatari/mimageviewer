@@ -401,10 +401,14 @@ fn process_book_cover(
         .get(&path.to_string_lossy())
         .map_err(|error| error.to_string())?;
     if existing.is_some_and(|row| {
-        row.status == CaptionStatus::Ok
-            && row.matches_source(cover.signature, &cover.cover_ref, angle)
-            && row.model_id == config.model_id
-            && row.prompt_version == PROMPT_VERSION
+        created_for_signature(
+            &row,
+            cover.signature,
+            &cover.cover_ref,
+            angle,
+            &config.model_id,
+            false,
+        )
     }) {
         return Ok(CaptionItemOutcome::AlreadyCreated);
     }
@@ -545,6 +549,29 @@ fn resize_rgb(image: &image::DynamicImage) -> image::RgbImage {
         .into_rgb8()
 }
 
+pub(crate) fn created_for_signature(
+    row: &crate::ai_caption_db::CaptionRow,
+    signature: FileSignature,
+    cover_ref: &str,
+    angle: Rotation,
+    model_id: &str,
+    seconds: bool,
+) -> bool {
+    let actual = row.signature;
+    let same_time = if seconds {
+        actual.mtime_ms.div_euclid(1000) == signature.mtime_ms
+    } else {
+        actual.mtime_ms == signature.mtime_ms
+    };
+    row.status == CaptionStatus::Ok
+        && same_time
+        && actual.size == signature.size
+        && row.cover_ref == cover_ref
+        && row.rotation == angle
+        && row.model_id == model_id
+        && row.prompt_version == PROMPT_VERSION
+}
+
 fn process_item(
     config: &CaptionWorkerConfig,
     db: &CaptionDb,
@@ -578,17 +605,32 @@ fn process_item(
         .get(&path.to_string_lossy())
         .map_err(|error| error.to_string())?;
     if existing.is_some_and(|row| {
-        row.status == CaptionStatus::Ok
-            && row.matches_source(signature, "", angle)
-            && row.model_id == config.model_id
-            && row.prompt_version == PROMPT_VERSION
+        created_for_signature(&row, signature, "", angle, &config.model_id, false)
     }) {
         return Ok(CaptionItemOutcome::AlreadyCreated);
     }
+    process_prepared_image(
+        request_id,
+        &|| cancel.load(Ordering::Acquire),
+        || decode_input_at_rotation(config, angle, path, cancel),
+        infer,
+        |result| save_result(config, db, cancel, path, signature, angle, result),
+    )
+}
+
+/// Shared image decode/inference/save sequence. The idle caller bounds its read
+/// marker to decode and supplies the interruptible transport and saver.
+pub(crate) fn process_prepared_image(
+    request_id: u64,
+    interrupted: &dyn Fn() -> bool,
+    decode: impl FnOnce() -> Result<Result<image::RgbImage, String>, String>,
+    infer: &mut impl FnMut(u64, u32, u32, Vec<u8>) -> Result<CaptionOutcome, VlmError>,
+    save: impl FnOnce(CaptionResult) -> Result<CaptionItemOutcome, String>,
+) -> Result<CaptionItemOutcome, String> {
     let started = Instant::now();
-    let decoded = decode_input_at_rotation(config, angle, path, cancel);
+    let decoded = decode();
     stage_event("image_load", started, decoded.is_ok());
-    if cancel.load(Ordering::Acquire) {
+    if interrupted() {
         return Ok(CaptionItemOutcome::Cancelled);
     }
     let result = match decoded? {
@@ -596,8 +638,7 @@ fn process_item(
             let started = Instant::now();
             let inferred = infer(request_id, rgb.width(), rgb.height(), rgb.into_raw());
             stage_event("infer", started, inferred.is_ok());
-            // User cancellation never persists the current result, even failure.
-            if cancel.load(Ordering::Acquire) {
+            if interrupted() {
                 return Ok(CaptionItemOutcome::Cancelled);
             }
             match inferred.map_err(|error| error.to_string())? {
@@ -617,7 +658,7 @@ fn process_item(
             CaptionResult::Failed
         }
     };
-    save_result(config, db, cancel, path, signature, angle, result)
+    save(result)
 }
 
 /// Outer errors are fatal DB failures; inner errors belong to just this image.
@@ -637,7 +678,7 @@ fn decode_input(
     decode_input_at_rotation(config, angle, path, cancel)
 }
 
-fn decode_input_at_rotation(
+pub(crate) fn decode_input_at_rotation(
     config: &CaptionWorkerConfig,
     angle: Rotation,
     path: &Path,
@@ -661,7 +702,21 @@ fn save_result(
     if cancel.load(Ordering::Acquire) {
         return Ok(CaptionItemOutcome::Cancelled);
     }
-    let request = SaveRequest {
+    save_request(
+        db,
+        cancel,
+        image_save_request(config, path, signature, angle, result),
+    )
+}
+
+pub(crate) fn image_save_request(
+    config: &CaptionWorkerConfig,
+    path: &Path,
+    signature: FileSignature,
+    angle: Rotation,
+    result: CaptionResult,
+) -> SaveRequest {
+    SaveRequest {
         rotation: angle,
         item_path: path.to_owned(),
         signature_path: path.to_owned(),
@@ -671,8 +726,7 @@ fn save_result(
         prompt_version: PROMPT_VERSION,
         lang: "ja".into(),
         result,
-    };
-    save_request(db, cancel, request)
+    }
 }
 
 fn save_request(
@@ -684,15 +738,19 @@ fn save_request(
     let started = Instant::now();
     let saved = db.save_unless_cancelled(&request, cancel);
     stage_event("save", started, saved.is_ok());
-    match saved.map_err(|error| error.to_string())? {
-        None => Ok(CaptionItemOutcome::Cancelled),
-        Some(SaveOutcome::Discarded) => Ok(CaptionItemOutcome::Discarded),
-        Some(SaveOutcome::Written) => Ok(if failed {
-            CaptionItemOutcome::FailedWritten
-        } else {
-            CaptionItemOutcome::Created
-        }),
-        Some(SaveOutcome::KeptExistingOk) => Ok(CaptionItemOutcome::Failed),
+    Ok(saved_outcome(
+        saved.map_err(|error| error.to_string())?,
+        failed,
+    ))
+}
+
+pub(crate) fn saved_outcome(saved: Option<SaveOutcome>, failed: bool) -> CaptionItemOutcome {
+    match saved {
+        None => CaptionItemOutcome::Cancelled,
+        Some(SaveOutcome::Discarded) => CaptionItemOutcome::Discarded,
+        Some(SaveOutcome::Written) if failed => CaptionItemOutcome::FailedWritten,
+        Some(SaveOutcome::Written) => CaptionItemOutcome::Created,
+        Some(SaveOutcome::KeptExistingOk) => CaptionItemOutcome::Failed,
     }
 }
 

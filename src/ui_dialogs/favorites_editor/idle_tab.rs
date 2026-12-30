@@ -130,7 +130,15 @@ impl IdleView {
             return String::new();
         }
         if let Some((done, total)) = self.counts(kind, enabled) {
-            format!("{} / {} 枚", format_count(done), format_count(total))
+            if self
+                .progress
+                .get(&kind)
+                .is_some_and(|p| p.unknown_completed)
+            {
+                format!("対象 {} 枚 (できた数は不明)", format_count(total))
+            } else {
+                format!("{} / {} 枚", format_count(done), format_count(total))
+            }
         } else if enabled
             .iter()
             .any(|id| self.list(*id) == ListState::Building)
@@ -150,6 +158,8 @@ pub(super) fn status_text(status: &Status) -> String {
         Status::Stopping(Kind::Thumbnail | Kind::AutoTag) => {
             "現在の画像が終わるまで待っています".into()
         }
+        Status::Stopping(Kind::Caption) => "AI 説明文の作成を止めています".into(),
+        Status::Running(Kind::Caption) => "AI 説明文を作成しています".into(),
         Status::Running(Kind::AutoTag) => "AI タグを付けています".into(),
         Status::Stopped => "終了しました".into(),
         Status::Waiting {
@@ -176,19 +186,28 @@ pub(super) fn status_text(status: &Status) -> String {
             }
             WaitReason::MissingDrive(drive)
             | WaitReason::SourceDriveMissing {
-                kind: Kind::Thumbnail | Kind::AutoTag,
+                kind: Kind::Thumbnail | Kind::AutoTag | Kind::Caption,
                 drive,
             } => format!("ドライブが見つかるまで待っています ({})", drive.display()),
             WaitReason::GpuMeasuring => "GPU の状態を確認しています".into(),
             WaitReason::GpuBusy => "ほかのアプリの GPU 使用が終わるまで待っています".into(),
             WaitReason::GpuMemory => "GPU メモリが空くまで待っています".into(),
-            WaitReason::Unavailable(PreparationProblem::ModelMissing) => {
-                "AI タグのモデルがありません".into()
-            }
+            WaitReason::Unavailable {
+                reason: PreparationProblem::GpuIneligible,
+                ..
+            } => "AI 説明文に使える GPU がありません".into(),
+            WaitReason::Unavailable {
+                kind: Kind::Caption,
+                reason: PreparationProblem::ModelMissing,
+            } => "AI 説明文のモデルがありません".into(),
+            WaitReason::Unavailable {
+                kind: Kind::Thumbnail | Kind::AutoTag,
+                reason: PreparationProblem::ModelMissing,
+            } => "AI タグのモデルがありません".into(),
             WaitReason::GpuUnavailable => "GPU の状態を確認できません".into(),
             WaitReason::NoRemaining => "用意する画像はありません".into(),
             WaitReason::Failed {
-                kind: Kind::Thumbnail | Kind::AutoTag,
+                kind: Kind::Thumbnail | Kind::AutoTag | Kind::Caption,
                 failure: _failure,
             } => "続けられないので止めました。次に起動したときにやり直します".into(),
         },
@@ -270,7 +289,7 @@ pub(super) fn draw_global(
                 ui,
                 "更新日時の新しい画像から順に用意します。どのお気に入りで用意するかは「お気に入りごとの設定」で決めます。",
             );
-            for &kind in Kind::PRIORITY {
+            for &kind in &[Kind::Thumbnail, Kind::AutoTag] {
                 let ids: Vec<_> = settings.favorites.iter().filter(|f| favorite_enabled(f, kind)).map(|f| f.id).collect();
                 open_preferences |= draw_global_progress(ui, data, kind, &ids);
             }
@@ -317,12 +336,14 @@ fn favorite_enabled(favorite: &crate::settings::FavoriteEntry, kind: Kind) -> bo
     match kind {
         Kind::Thumbnail => favorite.auto_index_thumbs,
         Kind::AutoTag => favorite.idle_prepare_auto_tags,
+        Kind::Caption => false,
     }
 }
 
 fn draw_global_progress(ui: &mut egui::Ui, data: &IdleView, kind: Kind, ids: &[Uuid]) -> bool {
     let title = match kind {
         Kind::Thumbnail => "サムネイル",
+        Kind::Caption => "AI 説明文",
         Kind::AutoTag => "AI タグ",
     };
     let missing = kind == Kind::AutoTag && !ids.is_empty() && data.model_missing();
@@ -362,6 +383,10 @@ fn draw_global_progress(ui: &mut egui::Ui, data: &IdleView, kind: Kind, ids: &[U
     }
     let mut parts = Vec::new();
     if !ids.is_empty()
+        && !data
+            .progress
+            .get(&kind)
+            .is_some_and(|p| p.unknown_completed)
         && let Some((done, total)) = data.counts(kind, ids)
     {
         let remaining = total.saturating_sub(done);
@@ -625,6 +650,11 @@ mod tests {
             (Status::Ready, "準備しています"),
             (Status::Running(kind), "サムネイルを用意しています"),
             (Status::Stopping(kind), "現在の画像が終わるまで待っています"),
+            (Status::Running(Kind::Caption), "AI 説明文を作成しています"),
+            (
+                Status::Stopping(Kind::Caption),
+                "AI 説明文の作成を止めています",
+            ),
             (Status::Stopped, "終了しました"),
         ] {
             assert_eq!(status_text(&status), expected);
@@ -673,8 +703,25 @@ mod tests {
                 "ドライブが見つかるまで待っています",
             ),
             (
-                WaitReason::Unavailable(PreparationProblem::ModelMissing),
+                WaitReason::Unavailable {
+                    kind: Kind::AutoTag,
+                    reason: PreparationProblem::ModelMissing,
+                },
                 "AI タグのモデルがありません",
+            ),
+            (
+                WaitReason::Unavailable {
+                    kind: Kind::Caption,
+                    reason: PreparationProblem::ModelMissing,
+                },
+                "AI 説明文のモデルがありません",
+            ),
+            (
+                WaitReason::Unavailable {
+                    kind: Kind::Caption,
+                    reason: PreparationProblem::GpuIneligible,
+                },
+                "AI 説明文に使える GPU がありません",
             ),
             (WaitReason::NoRemaining, "用意する画像はありません"),
             (
@@ -883,6 +930,7 @@ pub(super) fn draw_favorite(
                 change: match kind {
                     Kind::Thumbnail => FavoriteChange::IdleThumbnail(value),
                     Kind::AutoTag => FavoriteChange::IdleAutoTag(value),
+                    Kind::Caption => unreachable!("caption settings are not connected"),
                 },
             });
         }

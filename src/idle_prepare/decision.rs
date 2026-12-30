@@ -10,16 +10,17 @@ pub(crate) const CONDITION_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) enum Kind {
     Thumbnail = 1,
     AutoTag = 2,
+    Caption = 3,
 }
 
 impl Kind {
     pub(crate) fn is_ai(self) -> bool {
         match self {
             Self::Thumbnail => false,
-            Self::AutoTag => true,
+            Self::AutoTag | Self::Caption => true,
         }
     }
-    pub(crate) const PRIORITY: &'static [Self] = &[Self::Thumbnail, Self::AutoTag];
+    pub(crate) const PRIORITY: &'static [Self] = &[Self::Thumbnail, Self::AutoTag, Self::Caption];
 }
 
 /// A small set of the currently supported kinds, independent of priority.
@@ -61,6 +62,7 @@ impl KindSet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreparationProblem {
     ModelMissing,
+    GpuIneligible,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -161,14 +163,23 @@ pub(crate) enum WaitReason {
     Battery,
     LowSpace(PathBuf),
     MissingDrive(PathBuf),
-    SourceDriveMissing { kind: Kind, drive: PathBuf },
+    SourceDriveMissing {
+        kind: Kind,
+        drive: PathBuf,
+    },
     GpuMeasuring,
     GpuBusy,
     GpuMemory,
     GpuUnavailable,
-    Unavailable(PreparationProblem),
+    Unavailable {
+        kind: Kind,
+        reason: PreparationProblem,
+    },
     NoRemaining,
-    Failed { kind: Kind, failure: Failure },
+    Failed {
+        kind: Kind,
+        failure: Failure,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,7 +235,7 @@ pub(crate) fn decide(
                 });
             }
             Remaining::Unavailable(reason) => {
-                unavailable.get_or_insert(*reason);
+                unavailable.get_or_insert((target.kind, *reason));
             }
             Remaining::Failed(failure) => {
                 failed.get_or_insert_with(|| WaitReason::Failed {
@@ -237,7 +248,9 @@ pub(crate) fn decide(
     if runnable.is_none() && missing.is_none() {
         return wait(
             failed
-                .or_else(|| unavailable.map(WaitReason::Unavailable))
+                .or_else(|| {
+                    unavailable.map(|(kind, reason)| WaitReason::Unavailable { kind, reason })
+                })
                 .unwrap_or(WaitReason::NoRemaining),
         );
     }
@@ -279,24 +292,31 @@ pub(crate) fn decide(
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GpuWait {
     pub(super) common: Option<(WaitReason, Instant)>,
-    pub(super) memory: Option<(KindSet, Instant)>,
+    pub(super) bypass: KindSet,
+    pub(super) memory: [Option<(WaitReason, Instant)>; Kind::PRIORITY.len()],
 }
 impl GpuWait {
+    pub(super) fn wait_for_kind(&mut self, kind: Kind, reason: WaitReason, until: Instant) {
+        self.memory[kind as usize - 1] = Some((reason, until));
+    }
+
     pub(super) fn for_kind(&self, kind: Kind) -> Option<(WaitReason, Instant)> {
-        if !kind.is_ai() {
+        if !kind.is_ai() || self.bypass.contains(kind) {
             return None;
         }
-        if let Some((kinds, until)) = self.memory
-            && kinds.contains(kind)
-        {
-            return Some((WaitReason::GpuMemory, until));
-        }
-        self.common.clone()
+        self.memory[kind as usize - 1]
+            .clone()
+            .or_else(|| self.common.clone())
     }
+
     pub(super) fn active(&self, now: Instant) -> Self {
         Self {
+            bypass: self.bypass,
             common: self.common.clone().filter(|(_, until)| now < *until),
-            memory: self.memory.filter(|(_, until)| now < *until),
+            memory: self
+                .memory
+                .clone()
+                .map(|wait| wait.filter(|(_, until)| now < *until)),
         }
     }
 }
@@ -346,10 +366,12 @@ mod tests {
                 remaining: Remaining::Yes,
             },
         ];
-        let gpu = GpuWait {
-            common: None,
-            memory: Some((KindSet::one(Kind::AutoTag), now + CONDITION_INTERVAL)),
-        };
+        let mut gpu = GpuWait::default();
+        gpu.wait_for_kind(
+            Kind::AutoTag,
+            WaitReason::GpuMemory,
+            now + CONDITION_INTERVAL,
+        );
         assert_eq!(
             apply_gpu(Decision::Run(Kind::AutoTag), &kinds, &gpu),
             Decision::Run(Kind::Thumbnail)

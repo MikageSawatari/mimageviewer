@@ -27,6 +27,7 @@ pub(crate) struct Target {
 pub(crate) struct SettingsSnapshot {
     pub targets: Vec<Target>,
     pub auto_tag_targets: Vec<Target>,
+    pub caption_targets: Vec<Target>,
     pub raw_brightness: crate::raw::RawBrightness,
     pub thumb_px: u32,
     pub thumb_quality: u8,
@@ -65,6 +66,7 @@ impl SettingsSnapshot {
         Self {
             targets: collect(&|f| f.auto_index_thumbs || enabled.contains(&f.id)),
             auto_tag_targets: collect(&|f| f.idle_prepare_auto_tags),
+            caption_targets: Vec::new(),
             raw_brightness: settings.raw_brightness,
             thumb_px: settings.thumb_px,
             thumb_quality: settings.thumb_quality,
@@ -81,15 +83,24 @@ impl SettingsSnapshot {
         match kind {
             Kind::Thumbnail => &self.targets,
             Kind::AutoTag => &self.auto_tag_targets,
+            Kind::Caption => &self.caption_targets,
         }
     }
 
     pub(crate) fn enabled_kinds(&self) -> &'static [Kind] {
-        match (!self.targets.is_empty(), !self.auto_tag_targets.is_empty()) {
-            (false, false) => &[],
-            (true, false) => &[Kind::Thumbnail],
-            (false, true) => &[Kind::AutoTag],
-            (true, true) => Kind::PRIORITY,
+        match (
+            !self.targets.is_empty(),
+            !self.auto_tag_targets.is_empty(),
+            !self.caption_targets.is_empty(),
+        ) {
+            (false, false, false) => &[],
+            (true, false, false) => &[Kind::Thumbnail],
+            (false, true, false) => &[Kind::AutoTag],
+            (true, true, false) => &[Kind::Thumbnail, Kind::AutoTag],
+            (false, false, true) => &[Kind::Caption],
+            (true, false, true) => &[Kind::Thumbnail, Kind::Caption],
+            (false, true, true) => &[Kind::AutoTag, Kind::Caption],
+            (true, true, true) => Kind::PRIORITY,
         }
     }
 
@@ -484,6 +495,8 @@ impl Backend for Thumbnails {
         candidate: &Candidate<Self::Admission>,
         target: Option<&Target>,
         settings: &SharedSettings,
+        _admission: &super::owner::Admission,
+        _conditions: &Arc<dyn super::observations::Conditions>,
         db: &mut IdlePrepareDb,
     ) -> Result<Creation, Failure> {
         self.create_one(candidate, target, settings, db)

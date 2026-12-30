@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-pub(crate) trait Conditions: Send + 'static {
+pub(crate) trait Conditions: Send + Sync + 'static {
     fn last_input_elapsed(&self) -> Option<Duration>;
     fn power(&self) -> Power;
     fn free_bytes(&self, drive: &Path) -> std::io::Result<u64>;
@@ -192,7 +192,7 @@ mod tests {
     fn idle_prepare_checks_both_destination_drives_and_reports_the_blocker() {
         struct Fake {
             second: Option<u64>,
-            calls: std::cell::RefCell<Vec<PathBuf>>,
+            calls: std::sync::Mutex<Vec<PathBuf>>,
         }
         impl Conditions for Fake {
             fn last_input_elapsed(&self) -> Option<Duration> {
@@ -202,7 +202,7 @@ mod tests {
                 Power::Unknown
             }
             fn free_bytes(&self, drive: &Path) -> std::io::Result<u64> {
-                self.calls.borrow_mut().push(drive.to_owned());
+                self.calls.lock().unwrap().push(drive.to_owned());
                 if crate::path_key::eq_keep_drive(drive, Path::new("Q:/")) {
                     Ok(20)
                 } else {
@@ -222,7 +222,7 @@ mod tests {
         ] {
             let fake = Fake {
                 second,
-                calls: std::cell::RefCell::new(Vec::new()),
+                calls: std::sync::Mutex::new(Vec::new()),
             };
             let obs = observe(
                 &fake,
@@ -234,7 +234,7 @@ mod tests {
             );
             assert_eq!(obs.drive_problem, expected);
             assert_eq!(obs.power, Power::Unknown);
-            assert_eq!(fake.calls.borrow().len(), 2);
+            assert_eq!(fake.calls.lock().unwrap().len(), 2);
         }
     }
 }

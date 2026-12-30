@@ -43,6 +43,7 @@ struct TestEpochs {
     rating: EditWriteEpoch,
     tag: EditWriteEpoch,
     auto_tag: EditWriteEpoch,
+    caption: EditWriteEpoch,
 }
 
 /// One test's write publications, shared with its reader workers but not with other tests.
@@ -71,6 +72,7 @@ impl TestEpochScope {
             rating: EditWriteEpoch::new(),
             tag: EditWriteEpoch::new(),
             auto_tag: EditWriteEpoch::new(),
+            caption: EditWriteEpoch::new(),
         }));
         Self::enter(TestEpochHandle(epochs))
     }
@@ -176,6 +178,9 @@ impl EditWriteEpoch {
             }
             if std::ptr::eq(self, &crate::auto_tags::AUTO_TAG_WRITES) {
                 return &scope.0.auto_tag;
+            }
+            if std::ptr::eq(self, &crate::ai_caption_db::CAPTION_WRITES) {
+                return &scope.0.caption;
             }
         }
         self

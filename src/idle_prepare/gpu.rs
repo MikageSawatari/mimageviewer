@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 // Provisional until the tagger's actual peak is measured.
 const AUTO_TAG_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+// Provisional until the caption worker's peak is measured.
+const CAPTION_MODEL_BYTES: u64 = 9 * 1024 * 1024 * 1024 / 2;
 const RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 const START_BELOW: f64 = 20.0;
 const VIDEO_DECODE_BUSY: f64 = 0.5;
@@ -19,19 +21,40 @@ type Engine = (Luid, u32, u32);
 pub(super) enum Sample {
     NoAdapter,
     Warming,
+    WarmingExceptAutoTag,
     Valid {
         utilization: f64,
         video_decode_busy: bool,
         memory: MemoryByKind,
     },
     Unavailable,
+    UnavailableExceptAutoTag,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct MemoryByKind([u64; Kind::PRIORITY.len()]);
+pub(super) struct MemoryByKind {
+    free: [Option<u64>; Kind::PRIORITY.len()],
+    unavailable: KindSet,
+    bypass: KindSet,
+}
 impl MemoryByKind {
+    fn new() -> Self {
+        Self {
+            free: [None; Kind::PRIORITY.len()],
+            unavailable: KindSet::empty(),
+            bypass: KindSet::empty(),
+        }
+    }
+    #[cfg(test)]
     pub(super) fn auto_tag(free: u64) -> Self {
-        Self([0, free])
+        let mut result = Self::new();
+        result.free[Kind::AutoTag as usize - 1] = Some(free);
+        result
+    }
+    #[cfg(test)]
+    pub(super) fn with_caption(mut self, free: u64) -> Self {
+        self.free[Kind::Caption as usize - 1] = Some(free);
+        self
     }
     fn insufficient(self) -> KindSet {
         Kind::PRIORITY
@@ -41,21 +64,23 @@ impl MemoryByKind {
                 let required = match kind {
                     Kind::Thumbnail => return false,
                     Kind::AutoTag => AUTO_TAG_MODEL_BYTES + RESERVE_BYTES,
+                    Kind::Caption => CAPTION_MODEL_BYTES + RESERVE_BYTES,
                 };
-                self.0[kind as usize - 1] < required
+                self.free[kind as usize - 1].is_some_and(|free| free < required)
             })
             .fold(KindSet::empty(), |set, kind| set.union(KindSet::one(kind)))
     }
 }
 
 pub(super) trait Counters: Send {
-    fn sample(&mut self) -> Sample;
+    fn sample(&mut self, caption: Option<&crate::ai::vlm_worker::Adapter>) -> Sample;
 }
 
 pub(super) struct GpuGate {
     counters: Box<dyn Counters>,
     last: Option<(Instant, Sample)>,
     low: u8,
+    caption_luid: Option<String>,
 }
 impl GpuGate {
     pub(super) fn new(counters: Box<dyn Counters>) -> Self {
@@ -63,32 +88,63 @@ impl GpuGate {
             counters,
             last: None,
             low: 0,
+            caption_luid: None,
         }
     }
     pub(super) fn interrupt(&mut self) {
         self.low = 0;
     }
-    fn waits(&self, at: Instant, sample: Sample, running: bool) -> GpuWait {
+    fn waits(&self, at: Instant, sample: Sample, retained: Option<Kind>, cpu: bool) -> GpuWait {
         let mut result = GpuWait::default();
+        if cpu {
+            result.bypass = KindSet::one(Kind::AutoTag);
+        }
         let common = match sample {
-            Sample::NoAdapter => None,
+            Sample::NoAdapter => {
+                result.bypass = result.bypass.union(KindSet::one(Kind::AutoTag));
+                None
+            }
             Sample::Warming => Some(WaitReason::GpuMeasuring),
+            Sample::WarmingExceptAutoTag => {
+                result.bypass = result.bypass.union(KindSet::one(Kind::AutoTag));
+                Some(WaitReason::GpuMeasuring)
+            }
             Sample::Unavailable => Some(WaitReason::GpuUnavailable),
+            Sample::UnavailableExceptAutoTag => {
+                result.bypass = result.bypass.union(KindSet::one(Kind::AutoTag));
+                Some(WaitReason::GpuUnavailable)
+            }
             Sample::Valid {
                 utilization,
                 video_decode_busy,
                 memory,
             } => {
-                if video_decode_busy || utilization >= if running { STOP_AT } else { START_BELOW } {
+                result.bypass = result.bypass.union(memory.bypass);
+                for kind in memory
+                    .unavailable
+                    .iter()
+                    .filter(|kind| Some(*kind) != retained)
+                {
+                    result.wait_for_kind(kind, WaitReason::GpuUnavailable, at + CONDITION_INTERVAL);
+                }
+                if video_decode_busy
+                    || utilization
+                        >= if retained.is_some() {
+                            STOP_AT
+                        } else {
+                            START_BELOW
+                        }
+                {
                     Some(WaitReason::GpuBusy)
-                } else if !running {
-                    let insufficient = memory.insufficient();
-                    if !insufficient.is_empty() {
-                        result.memory = Some((insufficient, at + CONDITION_INTERVAL));
-                    }
-                    (self.low < 2).then_some(WaitReason::GpuMeasuring)
                 } else {
-                    None
+                    for kind in memory
+                        .insufficient()
+                        .iter()
+                        .filter(|kind| Some(*kind) != retained)
+                    {
+                        result.wait_for_kind(kind, WaitReason::GpuMemory, at + CONDITION_INTERVAL);
+                    }
+                    (retained.is_none() && self.low < 2).then_some(WaitReason::GpuMeasuring)
                 }
             }
         };
@@ -98,20 +154,66 @@ impl GpuGate {
         });
         result
     }
+    #[cfg(test)]
     pub(super) fn check(&mut self, now: Instant, running: bool, cpu: bool) -> GpuWait {
-        if cpu {
-            return GpuWait::default();
+        self.check_for(
+            now,
+            running.then_some(Kind::AutoTag),
+            cpu,
+            KindSet::one(Kind::AutoTag),
+            None,
+        )
+    }
+    pub(super) fn check_for(
+        &mut self,
+        now: Instant,
+        retained: Option<Kind>,
+        cpu: bool,
+        active: KindSet,
+        caption: Option<&crate::ai::vlm_worker::Adapter>,
+    ) -> GpuWait {
+        if cpu && !active.contains(Kind::Caption) {
+            return GpuWait {
+                bypass: KindSet::one(Kind::AutoTag),
+                ..GpuWait::default()
+            };
+        }
+        if self.caption_luid.as_deref() != caption.map(|gpu| gpu.luid.as_str()) {
+            // An adapter change must not count two PDH samples less than five
+            // seconds apart. Until the next sample the newly selected adapter
+            // does not have a usable memory reading.
+            if let Some((at, sample)) = self.last {
+                let mut waits = self.waits(at, sample, retained, cpu);
+                let earliest = waits
+                    .common
+                    .as_ref()
+                    .map_or(at + SAMPLE_INTERVAL, |(_, until)| *until)
+                    .max(at + SAMPLE_INTERVAL);
+                if now < earliest {
+                    if caption.is_some() && earliest == at + SAMPLE_INTERVAL {
+                        waits.wait_for_kind(Kind::Caption, WaitReason::GpuMeasuring, earliest);
+                    }
+                    return waits;
+                }
+                if now > at + CONDITION_INTERVAL {
+                    self.low = 0;
+                }
+            }
+            self.last = None;
+            self.caption_luid = caption.map(|gpu| gpu.luid.clone());
         }
         if let Some((at, sample)) = self.last {
             // Retain the streak across other kinds only within one condition interval.
             if now > at + CONDITION_INTERVAL {
                 self.low = 0;
             }
-            let waits = self.waits(at, sample, running);
+            let waits = self.waits(at, sample, retained, cpu);
             let next = Kind::PRIORITY
                 .iter()
                 .copied()
-                .filter(|kind| kind.is_ai())
+                .filter(|&kind| {
+                    kind.is_ai() && active.contains(kind) && !(cpu && kind == Kind::AutoTag)
+                })
                 .map(|kind| {
                     waits
                         .for_kind(kind)
@@ -123,7 +225,7 @@ impl GpuGate {
                 return waits;
             }
         }
-        let sample = self.counters.sample();
+        let sample = self.counters.sample(caption);
         self.last = Some((now, sample));
         // Preserve the existing warm-up after a memory wait when no AI kind
         // has enough memory. Otherwise the low-utilization streak is shared.
@@ -134,10 +236,14 @@ impl GpuGate {
                 memory,
             } if utilization < START_BELOW => {
                 let insufficient = memory.insufficient();
-                Kind::PRIORITY
-                    .iter()
-                    .copied()
-                    .any(|kind| kind.is_ai() && !insufficient.contains(kind))
+                Kind::PRIORITY.iter().copied().any(|kind| {
+                    kind.is_ai()
+                        && active.contains(kind)
+                        && !insufficient.contains(kind)
+                        && !memory.unavailable.contains(kind)
+                        && !memory.bypass.contains(kind)
+                        && !(cpu && kind == Kind::AutoTag)
+                })
             }
             _ => false,
         };
@@ -146,7 +252,7 @@ impl GpuGate {
         } else {
             self.low = 0;
         }
-        self.waits(now, sample, running)
+        self.waits(now, sample, retained, cpu)
     }
 }
 
@@ -287,41 +393,76 @@ pub(super) struct NativeCounters {
     query: Option<native::Query>,
 }
 impl Counters for NativeCounters {
-    fn sample(&mut self) -> Sample {
+    fn sample(&mut self, caption: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
         #[cfg(windows)]
         {
-            let (selected, total) =
-                match crate::ai::runtime::directml::selected_adapter_for_pressure() {
-                    Ok(Some(adapter)) => adapter,
-                    Ok(None) => return Sample::NoAdapter,
-                    Err(()) => return Sample::Unavailable,
-                };
+            let tag_adapter = crate::ai::runtime::directml::selected_adapter_for_pressure();
+            let no_adapter = matches!(tag_adapter, Ok(None));
+            if no_adapter && caption.is_none() {
+                return Sample::NoAdapter;
+            }
+            let unavailable = if no_adapter {
+                Sample::UnavailableExceptAutoTag
+            } else {
+                Sample::Unavailable
+            };
             if self.query.is_none() {
                 self.query = native::Query::open();
                 if self.query.is_none() {
-                    return Sample::Unavailable;
+                    return unavailable;
                 }
             }
             let Some((util, mem)) = self.query.as_mut().unwrap().collect() else {
-                return Sample::Unavailable;
+                return unavailable;
             };
             let Some(util) = util else {
-                return Sample::Warming;
+                return if no_adapter {
+                    Sample::WarmingExceptAutoTag
+                } else {
+                    Sample::Warming
+                };
             };
             let Some(processes) = native::processes() else {
-                return Sample::Unavailable;
+                return unavailable;
             };
             let excluded = descendants(std::process::id(), &processes);
-            match (
-                utilization_rows(&util, &excluded),
-                memory_rows(&mem, selected, total),
-            ) {
-                (Some((utilization, video_decode_busy)), Some(free_bytes)) => Sample::Valid {
-                    utilization,
-                    video_decode_busy,
-                    memory: MemoryByKind::auto_tag(free_bytes),
-                },
-                _ => Sample::Unavailable,
+            let Some((utilization, video_decode_busy)) = utilization_rows(&util, &excluded) else {
+                return unavailable;
+            };
+            let mut memory = MemoryByKind::new();
+            let mut record = |kind: Kind, value: Option<u64>| {
+                if let Some(value) = value {
+                    memory.free[kind as usize - 1] = Some(value);
+                } else {
+                    memory.unavailable = memory.unavailable.union(KindSet::one(kind));
+                }
+            };
+            match tag_adapter {
+                Ok(Some((selected, total))) => {
+                    record(Kind::AutoTag, memory_rows(&mem, selected, total))
+                }
+                Ok(None) => {}
+                Err(()) => record(Kind::AutoTag, None),
+            }
+            if let Some(gpu) = caption {
+                let selected = gpu.luid.split_once(':').and_then(|(high, low)| {
+                    Some((
+                        u32::from_str_radix(low, 16).ok()?,
+                        u32::from_str_radix(high, 16).ok()? as i32,
+                    ))
+                });
+                record(
+                    Kind::Caption,
+                    selected.and_then(|selected| memory_rows(&mem, selected, gpu.dedicated_bytes)),
+                );
+            }
+            if matches!(tag_adapter, Ok(None)) {
+                memory.bypass = KindSet::one(Kind::AutoTag);
+            }
+            Sample::Valid {
+                utilization,
+                video_decode_busy,
+                memory,
             }
         }
         #[cfg(not(windows))]
