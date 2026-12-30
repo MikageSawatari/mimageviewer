@@ -16,6 +16,7 @@
 //! `Err` を返し、呼び出し側は SW (CPU readback + swscale) 経路にフォールバックする。
 
 use super::keyed_mutex::{acquire_keyed_mutex, acquire_reason, was_acquired};
+use crate::idle_release::{UseLease, UseTracker};
 use std::cell::UnsafeCell;
 use std::ptr;
 use std::sync::{
@@ -176,6 +177,8 @@ impl Drop for D3d11Frame {
                 let _ = windows::Win32::Foundation::CloseHandle(self.shared_handle);
             }
         }
+        // Drop the COM reference before the slot can be released and flushed.
+        drop(self.shared_output_keyed_mutex.take());
         if let Some(in_use) = self.shared_output_in_use.take() {
             in_use.store(false, Ordering::Release);
         }
@@ -434,6 +437,9 @@ pub struct GpuVideoDevice {
     /// replacing the device; cached frames contexts hold COM refs to the device
     /// that created them.
     hw_frames_pool: Mutex<HwFramesPool>,
+    use_tracker: Arc<UseTracker>,
+    #[cfg(test)]
+    release_flush_count: std::sync::atomic::AtomicUsize,
     shared_output_pool: Mutex<Vec<SharedOutputSlot>>,
     shared_output_pool_wait: Mutex<()>,
     shared_output_pool_cv: Arc<Condvar>,
@@ -611,6 +617,21 @@ impl Drop for D3dContextGuard<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReleaseReason {
+    Idle5Min,
+    Tray,
+}
+
+impl ReleaseReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle5Min => "idle_5min",
+            Self::Tray => "tray",
+        }
+    }
+}
+
 impl GpuVideoDevice {
     fn shared_output_slot_estimated_bytes(slot: &SharedOutputSlot) -> u64 {
         let bytes_per_pixel = match slot.format {
@@ -759,6 +780,9 @@ impl GpuVideoDevice {
             video_context1,
             processor_cache: Mutex::new(None),
             hw_frames_pool: Mutex::new(HwFramesPool::default()),
+            use_tracker: Arc::new(UseTracker::default()),
+            #[cfg(test)]
+            release_flush_count: std::sync::atomic::AtomicUsize::new(0),
             shared_output_pool: Mutex::new(Vec::new()),
             shared_output_pool_wait: Mutex::new(()),
             shared_output_pool_cv: Arc::new(Condvar::new()),
@@ -805,39 +829,73 @@ impl GpuVideoDevice {
         }
     }
 
-    /// Release idle video GPU pools while keeping the process-wide D3D11 device alive.
-    ///
-    /// Used when the app is hidden to the task tray. Active decoder / presenter leases remain
-    /// alive for uninterrupted playback; this drops only reusable cache ownership that would
-    /// otherwise stay resident until process exit. Slots still marked `in_use` are left alone
-    /// because their corresponding frame/presenter ownership has not been returned.
-    pub fn release_idle_pools(&self) {
-        match self.hw_frames_pool.lock() {
-            Ok(mut pool) => pool.clear("tray_hide"),
-            Err(poisoned) => poisoned.into_inner().clear("tray_hide"),
+    pub(crate) fn begin_use(&self) -> UseLease {
+        self.use_tracker.begin()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_use_count_for_test(&self) -> usize {
+        self.use_tracker.active_count_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn consume_idle_release_for_test(&self) -> bool {
+        self.use_tracker.consume_release_for_test()
+    }
+
+    pub(crate) fn start_idle_release(self: &Arc<Self>) {
+        crate::idle_release::start(
+            Arc::downgrade(self),
+            Arc::clone(&self.use_tracker),
+            "video-idle-release",
+            "[video]",
+            |device, _| device.release_unused(ReleaseReason::Idle5Min),
+        );
+    }
+
+    /// Keep active decoder and presenter ownership alive for uninterrupted playback.
+    pub(crate) fn release_unused(&self, reason: ReleaseReason) -> bool {
+        let may_release = || reason == ReleaseReason::Tray || self.use_tracker.still_idle();
+        {
+            let mut pool = self
+                .hw_frames_pool
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if may_release() {
+                pool.clear(reason.as_str());
+            }
         }
 
-        let processor_cache_cleared = match self.processor_cache.lock() {
-            Ok(mut cache) => cache.take().is_some(),
-            Err(poisoned) => poisoned.into_inner().take().is_some(),
+        let processor_cache_cleared = {
+            let mut cache = self
+                .processor_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            may_release() && cache.take().is_some()
         };
 
-        let (shared_before, shared_after) = match self.shared_output_pool.lock() {
-            Ok(mut pool) => {
-                let before = Self::shared_output_pool_stats(&pool);
+        let (shared_before, shared_after, remaining_in_use) = {
+            let mut pool = self
+                .shared_output_pool
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = Self::shared_output_pool_stats(&pool);
+            let remaining_in_use = if may_release() {
                 pool.retain(|slot| slot.in_use.load(Ordering::Acquire));
-                let after = Self::shared_output_pool_stats(&pool);
-                (before, after)
-            }
-            Err(poisoned) => {
-                let mut pool = poisoned.into_inner();
-                let before = Self::shared_output_pool_stats(&pool);
-                pool.retain(|slot| slot.in_use.load(Ordering::Acquire));
-                let after = Self::shared_output_pool_stats(&pool);
-                (before, after)
-            }
+                // A lease may return just after retain; retry to reclaim that slot too.
+                pool.len()
+            } else {
+                before.in_use
+            };
+            (
+                before,
+                Self::shared_output_pool_stats(&pool),
+                remaining_in_use,
+            )
         };
         self.shared_output_pool_cv.notify_all();
+
+        self.flush_released_resources();
 
         let released_slots = shared_before.len.saturating_sub(shared_after.len);
         let released_bytes = shared_before
@@ -845,11 +903,13 @@ impl GpuVideoDevice {
             .saturating_sub(shared_after.estimated_bytes);
         if released_slots > 0 || processor_cache_cleared {
             crate::logger::log(format!(
-                "GpuVideoDevice: released idle pools for tray hide \
-                 shared_slots={} shared_estimated_mib={} processor_cache_cleared={}",
+                "GpuVideoDevice: released idle pools reason={} \
+                 shared_slots={} shared_estimated_mib={} processor_cache_cleared={} remaining_in_use={}",
+                reason.as_str(),
                 released_slots,
                 released_bytes / (1024 * 1024),
-                processor_cache_cleared
+                processor_cache_cleared,
+                remaining_in_use
             ));
         }
         crate::perf::event(
@@ -858,6 +918,11 @@ impl GpuVideoDevice {
             None,
             0,
             &[
+                ("reason", serde_json::Value::from(reason.as_str())),
+                (
+                    "remaining_in_use",
+                    serde_json::Value::from(remaining_in_use as i64),
+                ),
                 (
                     "shared_before_len",
                     serde_json::Value::from(shared_before.len as i64),
@@ -892,6 +957,15 @@ impl GpuVideoDevice {
                 ),
             ],
         );
+        remaining_in_use > 0
+    }
+
+    fn flush_released_resources(&self) {
+        // D3D11 defers destruction even after the final reference is dropped.
+        let _guard = self.lock_d3d_context();
+        unsafe { self.context.Flush() };
+        #[cfg(test)]
+        self.release_flush_count.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Ask WDDM to trim cached video-memory allocations for this D3D11 device.
@@ -1810,6 +1884,7 @@ impl GpuVideoDevice {
 
 impl Drop for GpuVideoDevice {
     fn drop(&mut self) {
+        self.use_tracker.wake();
         match self.hw_frames_pool.get_mut() {
             Ok(pool) => pool.clear("gpu_video_device_drop"),
             Err(poisoned) => poisoned.into_inner().clear("gpu_video_device_drop"),
@@ -1911,6 +1986,179 @@ mod tests {
                     .expect("decoder NV12 texture array");
             }
             input_texture.expect("non-null decoder NV12 texture array")
+        }
+
+        fn video_idle_frame(
+            device: &GpuVideoDevice,
+            input: &ID3D11Texture2D,
+            width: u32,
+            height: u32,
+        ) -> D3d11Frame {
+            let blit = unsafe {
+                device.blit_nv12_to_rgba(
+                    input,
+                    0,
+                    1920,
+                    1080,
+                    width,
+                    height,
+                    false,
+                    VideoColorHint::Sdr,
+                    30,
+                    1,
+                    0.0,
+                )
+            }
+            .expect("NV12 blit");
+            D3d11Frame {
+                width,
+                height,
+                pts_secs: 0.0,
+                seek_serial: 0,
+                shared_handle: blit.shared_handle,
+                close_shared_handle_on_drop: blit.close_shared_handle_on_drop,
+                shared_output_in_use: blit.shared_output_in_use,
+                shared_output_notify: blit.shared_output_notify,
+                shared_output_keyed_mutex: blit.shared_output_keyed_mutex,
+                shared_output_released_to_reader: blit.shared_output_released_to_reader,
+                ten_bit: false,
+                fence_value: blit.fence_value,
+                fence_shared_handle: device.fence_shared_handle(),
+                fence_gen: device.fence_gen(),
+                shared_texture_gen: blit.shared_texture_gen,
+            }
+        }
+
+        #[test]
+        fn video_idle_1311_releases_unused_slots_and_can_blit_again() {
+            crate::test_gpu_group::assert_gpu_test_group();
+            let device = GpuVideoDevice::new().expect("D3D11 video device");
+            let input = decoder_nv12_texture(&device);
+            let lease = device.begin_use();
+            let held = video_idle_frame(&device, &input, 320, 180);
+            let unused = video_idle_frame(&device, &input, 320, 180);
+            let unused_gen = unused.shared_texture_gen;
+            drop(unused);
+            drop(lease);
+            assert!(device.use_tracker.consume_release_for_test());
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 0);
+            assert!(device.release_unused(ReleaseReason::Idle5Min));
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 1);
+            {
+                let pool = device.shared_output_pool.lock().unwrap();
+                assert_eq!(pool.len(), 1);
+                assert_eq!(pool[0].texture_gen, held.shared_texture_gen);
+                assert!(pool[0].in_use.load(Ordering::Acquire));
+            }
+            assert!(device.processor_cache.lock().unwrap().is_none());
+            assert!(device.release_unused(ReleaseReason::Idle5Min));
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 2);
+            assert_eq!(device.shared_output_pool.lock().unwrap().len(), 1);
+            drop(held);
+            assert!(!device.release_unused(ReleaseReason::Idle5Min));
+            assert_eq!(device.release_flush_count.load(Ordering::Relaxed), 3);
+            assert!(device.shared_output_pool.lock().unwrap().is_empty());
+            let lease = device.begin_use();
+            let frame = video_idle_frame(&device, &input, 320, 180);
+            assert_ne!(frame.shared_texture_gen, unused_gen);
+            assert!(device.processor_cache.lock().unwrap().is_some());
+            drop(frame);
+            drop(lease);
+        }
+
+        #[test]
+        fn video_idle_1311_new_use_after_decision_preserves_pools() {
+            crate::test_gpu_group::assert_gpu_test_group();
+            let device = GpuVideoDevice::new().expect("D3D11 video device");
+            let input = decoder_nv12_texture(&device);
+            let lease = device.begin_use();
+            let frame = video_idle_frame(&device, &input, 320, 180);
+            let generation = frame.shared_texture_gen;
+            drop(frame);
+            drop(lease);
+            assert!(device.use_tracker.consume_release_for_test());
+            let new_lease = device.begin_use();
+            assert!(!device.release_unused(ReleaseReason::Idle5Min));
+            {
+                let pool = device.shared_output_pool.lock().unwrap();
+                assert_eq!(pool.len(), 1);
+                assert_eq!(pool[0].texture_gen, generation);
+            }
+            assert!(device.processor_cache.lock().unwrap().is_some());
+            drop(new_lease);
+        }
+
+        #[test]
+        fn video_idle_1311_tray_releases_unused_slots_during_use() {
+            crate::test_gpu_group::assert_gpu_test_group();
+            let device = GpuVideoDevice::new().expect("D3D11 video device");
+            let input = decoder_nv12_texture(&device);
+            let _lease = device.begin_use();
+            let held = video_idle_frame(&device, &input, 320, 180);
+            drop(video_idle_frame(&device, &input, 320, 180));
+            assert_eq!(device.shared_output_pool.lock().unwrap().len(), 2);
+            assert!(device.release_unused(ReleaseReason::Tray));
+            let pool = device.shared_output_pool.lock().unwrap();
+            assert_eq!(pool.len(), 1);
+            assert_eq!(pool[0].texture_gen, held.shared_texture_gen);
+            assert!(pool[0].in_use.load(Ordering::Acquire));
+        }
+
+        #[test]
+        fn video_idle_1311_tray_release_concurrent_with_blits() {
+            use std::sync::mpsc;
+            use std::time::Duration;
+
+            crate::test_gpu_group::assert_gpu_test_group();
+            let device = GpuVideoDevice::new().expect("D3D11 video device");
+            let input = decoder_nv12_texture(&device);
+            let lease = device.begin_use();
+            let unused = video_idle_frame(&device, &input, 640, 360);
+            let unused_gen = unused.shared_texture_gen;
+            drop(unused);
+            drop(lease);
+
+            let worker_device = Arc::clone(&device);
+            let (started_tx, started_rx) = mpsc::channel();
+            let (stop_tx, stop_rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let _lease = worker_device.begin_use();
+                let input = decoder_nv12_texture(&worker_device);
+                let held = video_idle_frame(&worker_device, &input, 320, 180);
+                drop(video_idle_frame(&worker_device, &input, 320, 180));
+                started_tx.send(()).unwrap();
+                while matches!(stop_rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                    drop(video_idle_frame(&worker_device, &input, 320, 180));
+                }
+                drop(held);
+                drop(video_idle_frame(&worker_device, &input, 320, 180));
+            });
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let unused_existed = device
+                .shared_output_pool
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|slot| slot.texture_gen == unused_gen);
+            let remaining = device.release_unused(ReleaseReason::Tray);
+            let unused_released = !device
+                .shared_output_pool
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|slot| slot.texture_gen == unused_gen);
+            stop_tx.send(()).unwrap();
+            worker.join().unwrap();
+            assert!(unused_existed && unused_released);
+            assert!(remaining);
+            assert!(
+                device
+                    .shared_output_pool
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|slot| !slot.in_use.load(Ordering::Acquire))
+            );
         }
 
         #[test]

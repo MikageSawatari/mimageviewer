@@ -143,6 +143,7 @@
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
 | [ai-idle-release-1308-plan.md](ai-idle-release-1308-plan.md) | **§1.1308 実装済み・実機の計測は合格 (v6.7)**。AI を 5 分使わないとき、またはタスクトレイに入れたときに、AI モデルと TensorRT の worker を GPU メモリから外す仕組み。利用の時刻の持ち主、使用中の保護、Remote の結果の世代の引き継ぎ |
+| [video-gpu-idle-release-1311-plan.md](video-gpu-idle-release-1311-plan.md) | **設計 / 未実装** (§1.1311)。動画を閉じて 5 分、またはトレイに入れた時に、使い回し用の面を手放して `Flush` を呼び、GPU メモリを返す |
 | [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
 | [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 設計・未実装**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
@@ -327,6 +328,7 @@
 | [video-zoom-pan-plan.md](video-zoom-pan-plan.md) | **実装済み・Windows 実機確認待ち**。通常動画を V で拡大・パンするモード。純粋な source 矩形、入力所有、native presenter の表示領域 surface と各 resample shader の契約 |
 | [brief-seek-thumbnail-measurement.md](brief-seek-thumbnail-measurement.md) | シークバーのプレビュー待ち時間の実測。4K AV1 での seek / decode / scale 内訳と、「シーク時のズレ許容 (秒)」の既定値・効果を決めた根拠 |
 | [video-upscale-shader-plan.md](video-upscale-shader-plan.md) | **設計確定 / 未実装**。動画の拡大縮小を DWM/DComp から mIV のシェーダへ移す設計。表示解像度サーフェス、Phase A (Lanczos3/NIS/ニアレスト+縮小) と Phase B (Anime4K)、変種の一般化、実測によるモデル選択、切替で固まらせない不変条件 |
+| [rtx-vsr-1401-plan.md](rtx-vsr-1401-plan.md) | **設計 / 未実装** (§1.1401)。動画の拡大方法に「RTX VSR（NVIDIA）」を足す設計。presenter の中で BGRA のまま VideoProcessor に渡す形、使う条件を 1 か所で決めて外れたら「標準」に落とす形、試験で確かめた前提 |
 | [playback-speed-design.md](playback-speed-design.md) | 動画倍速再生機能の仕様。Signalsmith Stretch、音声 PTS/PDC/queue 秒数、native-only 速度 HUD、検証計画 |
 | [ffmpeg-lgpl-source-distribution.md](ffmpeg-lgpl-source-distribution.md) | FFmpeg LGPLv3-or-later build の配布時チェックリスト、対応ソース、同梱外部ライブラリの確認メモ |
 | [licensing-tensorrt.md](licensing-tensorrt.md) | TensorRT 対応のライセンス、再配布境界、確認事項 |

@@ -402,6 +402,7 @@ pub mod gpu_info;
 pub mod gpu_lanczos_spike;
 mod grid_input_diagnostics;
 pub mod grid_item;
+mod idle_release;
 mod ime_focus;
 pub mod indexer_manager;
 pub mod indexer_progress;
@@ -2602,6 +2603,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                             crate::logger::log(
                                 "GPU video device: created (D3D11 + video processor)".to_string(),
                             );
+                            dev.start_idle_release();
                             app.gpu_video_device = Some(dev);
                         }
                         Err(e) => {

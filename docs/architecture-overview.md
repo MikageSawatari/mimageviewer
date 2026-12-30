@@ -160,7 +160,7 @@ Remote は同じ枠を選べ、結果の拡大なしも完了として返す。M
 設定の書き出し・取り込みでは枠を移せる。コンパイル・テスト・実機確認は未実施。
 
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
-App に 1 つの `AiUseTracker` (`src/ai/idle_release.rs`) が AI の利用の有無と最後の利用の終わりを持ち、5 分使わないかトレイに入れると、
+App に 1 つの `AiUseTracker` (`src/idle_release.rs` の `UseTracker` の別名) が AI の利用の有無と最後の利用の終わりを持ち、5 分使わないかトレイに入れると、
 使っていないモデルと TensorRT worker を専用の thread が外す ([設計](ai-idle-release-1308-plan.md))。
 §1.1073 段1では `ai::model_catalog` に通常の拡大5種とDeJPGの性質を集約し、保存文字列を
 `UpscaleRequest::{None, Auto, Model, Unknown}` として解釈する。`PreparedModel` が倍率・タイル・
@@ -873,6 +873,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `https_client.rs` | HTTPS の共有 TLS 設定と証明書エラーの分類。証明書の信頼と失効の判定を Windows に委ね、各取得 worker の通信設定を保つ |
 | `main.rs` | `windows_subsystem` 属性と `mimageviewer::run()` 呼び出しだけを持つ薄い実行ファイル入口 |
 | `lib.rs` | アプリの単一 crate root。全モジュール宣言、logger / eframe 起動、worker サブコマンド分岐を所有し、unit test・integration test・実行ファイルで同じコンパイル結果を共有する |
+| `idle_release.rs` | `UseTracker` / `UseLease` / `JobHold`、最後の利用から 5 分の判定と解放 thread を共通化する。AI と共有動画 GPU は別の tracker を持つ |
 | `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行のErrは通知を抑止し、main境界で診断保存後に終了記録とexit 2（確定済みの1 / 2は維持）へ接続する。scriptの結果は保持し、成功後のErrも終了コードでは失敗とする。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
 | `app.rs` | `App` 構造体と `eframe::App` 実装。非描画の`logic`と、root Uiを受ける`ui`へ状態遷移を接続する |
 | `folder_order.rs` / `folder_order/listing.rs` | `folder_order.db` の単一 FIFO actor、読込前の索引準備と追記専用の記録索引、全順と inventory の合成、移行元優先の改名、物理一覧の共通 eligibility / resolver / context 所有状態を持つ。Remote と Agent IPC の worker も共有 handle を使う |
