@@ -1875,12 +1875,20 @@ fn mouse_cell_click_before_retired_orphan_release(details: bool) {
             .released_buttons_with_click_counts()
             .collect::<Vec<_>>()
     });
-    assert_eq!(releases.len(), 2);
-    assert!(
+    assert_eq!(
         releases
             .iter()
-            .all(|(button, click)| *button == egui::PointerButton::Primary && click.is_some()),
-        "both releases look clickable to PointerState, but only the first closes a capture"
+            .map(|(button, click)| (*button, click.map(|(_, count)| count)))
+            .collect::<Vec<_>>(),
+        [
+            (egui::PointerButton::Primary, Some(1)),
+            (egui::PointerButton::Primary, None),
+        ],
+        "both releases arrive, but only the one that ends a held button is a click"
+    );
+    assert!(
+        !response.double_clicked_by(egui::PointerButton::Primary),
+        "the orphan release must not turn one mouse click into a double click"
     );
     assert_eq!(
         env.selected,

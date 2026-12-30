@@ -2314,7 +2314,7 @@ fn touch_owner_1430_parked_mouse_takeover_activates_only_on_finger_end() {
             let mouse = egui::pos2(80.0, 100.0);
             let tap = egui::pos2(300.0, 260.0);
             for event in [touch_owner_1430_mouse_move(mouse), touch_owner_1430_mouse_button(true)] {
-                state.on_pointer_event(&event, 2.0).expect("mouse input");
+                let _ = state.on_pointer_event(&event, 2.0).expect("mouse input");
             }
             let mouse_marker = state.egui_input_mut().events.iter().find_map(|event| match event {
                 egui::Event::PointerInputProvenance(id) => Some(*id),
@@ -2327,7 +2327,7 @@ fn touch_owner_1430_parked_mouse_takeover_activates_only_on_finger_end() {
                 assert!(app.active_detached_window_id().is_none(), "{case}: mouse held");
             }
             let before = state.egui_input_mut().events.len();
-            state.on_pointer_event(&touch_owner_1430_finger(1, P::Started, tap), 2.0).expect("finger input");
+            let _ = state.on_pointer_event(&touch_owner_1430_finger(1, P::Started, tap), 2.0).expect("finger input");
             let events = state.egui_input_mut().take().events;
             let handoff = &events[before..];
             assert!(matches!(

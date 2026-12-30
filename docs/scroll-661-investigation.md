@@ -1167,6 +1167,9 @@ ordinary pointer fallbackを維持する。クリックのない場合は、従�
 
 - 両rendererの `thumbnail_mouse_click_before_retired_orphan_release_is_applied`／
   `details_mouse_click_before_retired_orphan_release_is_applied` は入力・assertを変えずに保持する。
+  （2026-12-30 追記: §1.1430 で、押していないボタンの離しは egui でクリックにしないことにした。この二件の途中の確認
+  「二つのreleaseの`Some(click)`」だけを「一つ目だけが`Some(click)`」へ直した。結果のassertは同じ。
+  理由は [touch-pointer-owner-1430-plan.md](touch-pointer-owner-1430-plan.md) §3.5）
 - 前節の反例は `mixed_retired_capture_and_uncaptured_mouse_click_keep_v410_pointer_fallback` と改名し、
   native capture／clicked ID／release序数・所属のassertを保持したまま、承認された「抑止しない」を期待する。
   §1.487の許容挙動であることをコメントに明記し、ignoreしない。
