@@ -5531,6 +5531,9 @@ struct DetailsHeaderDrag {
     latest: egui::Pos2,
 }
 
+const DETAILS_RESIZE_HANDLE_LEFT: f32 = 8.0;
+const DETAILS_RESIZE_HANDLE_RIGHT: f32 = 4.0;
+
 fn details_ordered_columns(
     settings: &crate::settings::Settings,
     column_set: DetailsColumnSet,
@@ -24385,9 +24388,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         columns: &[(DetailsColumn, egui::Rect)],
     ) -> egui::Response {
         let mut header_hit = column_rect;
-        // Keep the rightmost 8 px exclusive to the existing resize interaction.
-        if header_hit.width() > 16.0 {
-            header_hit.max.x -= 8.0;
+        let left_inset = if columns.first().is_some_and(|(first, _)| *first != column) {
+            DETAILS_RESIZE_HANDLE_RIGHT
+        } else {
+            0.0
+        };
+        // Reserve both adjacent resize handles while keeping a usable header.
+        if header_hit.width() > left_inset + DETAILS_RESIZE_HANDLE_LEFT {
+            header_hit.min.x += left_inset;
+            header_hit.max.x -= DETAILS_RESIZE_HANDLE_LEFT;
         }
         let response = ui.interact(
             header_hit,
@@ -24885,11 +24894,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         column_set: DetailsColumnSet,
         book_sort_locked: bool,
     ) {
-        // つかみ代は列の内側へ置き、隣のヘッダ操作と重ねない。詳細一覧ではソートと
-        // 並べ替え、下部情報バーでは右クリックメニューから境界操作を分離する。
+        // 境界線の両側をつかめるようにし、見出し操作と重ねない。
         let resize_rect = egui::Rect::from_min_max(
-            egui::pos2(column_rect.right() - 8.0, column_rect.top()),
-            egui::pos2(column_rect.right(), column_rect.bottom()),
+            egui::pos2(
+                column_rect.right() - DETAILS_RESIZE_HANDLE_LEFT,
+                column_rect.top(),
+            ),
+            egui::pos2(
+                column_rect.right() + DETAILS_RESIZE_HANDLE_RIGHT,
+                column_rect.bottom(),
+            ),
         );
         let resize_response = ui
             .interact(
@@ -41202,11 +41216,22 @@ mod details_header_right_click_tests {
     struct HeaderState {
         app: AppTestEnvForTest,
         header_rect: Option<egui::Rect>,
+        full_header_rect: Option<egui::Rect>,
+        column_set: DetailsColumnSet,
+        drive_touch: bool,
+        touch_derived: bool,
     }
 
     /// 詳細一覧をそのまま描く harness。ヘッダも背景右クリックも右ドラッグ短押しも
     /// `render_details_list` の中にあるので、この 1 本で全経路を通せる。
     fn details_harness(gesture: bool) -> Harness<'static, HeaderState> {
+        details_harness_for_set(gesture, DetailsColumnSet::Details)
+    }
+
+    fn details_harness_for_set(
+        gesture: bool,
+        column_set: DetailsColumnSet,
+    ) -> Harness<'static, HeaderState> {
         let mut app = setup_app_for_test();
         app.items = (0..6)
             .map(|i| GridItem::Image(PathBuf::from(format!(r"C:\details\{i}.jpg"))))
@@ -41235,19 +41260,48 @@ mod details_header_right_click_tests {
                     egui::CentralPanel::default().show(root_ui, |ui| {
                         let list_origin = ui.available_rect_before_wrap().min;
                         let header_fill = ui.visuals().extreme_bg_color;
-                        let resolved_layout = state.app.details_list_layout(ui);
-                        let _ = state.app.render_details_list(
-                            ui,
-                            ctx,
-                            false,
-                            None,
-                            false,
-                            GridClickPairingState::default(),
-                            &crate::touch_correlation::TouchFrame::default(),
-                            resolved_layout,
-                            false,
-                        );
-                        state.header_rect = ctx.graphics(|graphics| {
+                        if state.column_set == DetailsColumnSet::Details {
+                            let resolved_layout = state.app.details_list_layout(ui);
+                            let touch_frame = if state.drive_touch {
+                                crate::touch_correlation::drive_egui_grid_touch_input(
+                                    ctx,
+                                    crate::touch_input::TapZoneGeometry {
+                                        surface: ui.max_rect(),
+                                        excluded: App::details_touch_exclusions(
+                                            ui,
+                                            resolved_layout,
+                                        ),
+                                        behavior:
+                                            crate::touch_input::TouchSurfaceBehavior::DetailsGrid,
+                                    },
+                                    state.app.grid_scroll_scope(),
+                                    true,
+                                )
+                            } else {
+                                crate::touch_correlation::TouchFrame::default()
+                            };
+                            state.touch_derived = touch_frame.has_touch_derived_pointer_activity();
+                            let _ = state.app.render_details_list(
+                                ui,
+                                ctx,
+                                false,
+                                None,
+                                false,
+                                GridClickPairingState::default(),
+                                &touch_frame,
+                                resolved_layout,
+                                state.drive_touch,
+                            );
+                        } else {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), App::DETAILS_HEADER_H),
+                                egui::Sense::hover(),
+                            );
+                            state
+                                .app
+                                .draw_details_header_static(ui, rect, state.column_set);
+                        }
+                        let painted = ctx.graphics(|graphics| {
                             graphics.get(ui.layer_id()).and_then(|paint| {
                                 paint
                                     .all_entries()
@@ -41257,17 +41311,26 @@ mod details_header_right_click_tests {
                                                 && shape.rect.top() == list_origin.y
                                                 && shape.rect.height() == App::DETAILS_HEADER_H =>
                                         {
-                                            Some(shape.rect.intersect(clipped.clip_rect))
+                                            Some((
+                                                shape.rect,
+                                                shape.rect.intersect(clipped.clip_rect),
+                                            ))
                                         }
                                         _ => None,
                                     })
                             })
                         });
+                        state.full_header_rect = painted.map(|(full, _)| full);
+                        state.header_rect = painted.map(|(_, clipped)| clipped);
                     });
                 },
                 HeaderState {
                     app,
                     header_rect: None,
+                    full_header_rect: None,
+                    column_set,
+                    drive_touch: false,
+                    touch_derived: false,
                 },
             )
     }
@@ -41289,6 +41352,405 @@ mod details_header_right_click_tests {
         });
         harness.step();
         harness.step();
+    }
+
+    fn section1427_harness(
+        column_set: DetailsColumnSet,
+        preview: bool,
+    ) -> Harness<'static, HeaderState> {
+        let mut harness = details_harness_for_set(false, column_set);
+        let app = &mut harness.state_mut().app;
+        let row_count = app.items.len() as i64;
+        for (index, meta) in app.image_metas.iter_mut().enumerate() {
+            *meta = Some((1, row_count - index as i64));
+        }
+        let settings = &mut app.settings;
+        let mut visible = vec![
+            DetailsColumn::Name,
+            DetailsColumn::Size,
+            DetailsColumn::Modified,
+        ];
+        if preview {
+            visible.insert(1, DetailsColumn::Preview);
+        }
+        for &column in DetailsColumn::all() {
+            if let Some(slot) = details_column_visibility_slot(settings, column_set, column) {
+                *slot = visible.contains(&column);
+            }
+        }
+        *column_set.column_order_mut(settings) = visible.iter().map(|column| column.id()).collect();
+        set_details_name_width(settings, column_set, 160.0);
+        set_details_column_width(settings, column_set, DetailsColumn::Preview, 28.0);
+        set_details_column_width(settings, column_set, DetailsColumn::Size, 92.0);
+        set_details_column_width(settings, column_set, DetailsColumn::Modified, 138.0);
+        settings.details_sort_key = DetailsSortKey::Toolbar;
+        settings.details_sort_ascending = true;
+        if column_set == DetailsColumnSet::DedicatedBar {
+            settings.details_selection_bar_mode = DetailsSelectionBarMode::Dedicated;
+        }
+        harness.step();
+        harness.step();
+        harness
+    }
+
+    fn section1427_columns(
+        harness: &Harness<'static, HeaderState>,
+    ) -> Vec<(DetailsColumn, egui::Rect)> {
+        let state = harness.state();
+        details_column_rects_for_columns(
+            state.full_header_rect.expect("painted header"),
+            &state.app.settings,
+            state.column_set,
+            state.app.items_are_rating_view,
+            state.app.items_are_tag_view,
+        )
+    }
+
+    fn section1427_column_rect(
+        harness: &Harness<'static, HeaderState>,
+        column: DetailsColumn,
+    ) -> egui::Rect {
+        section1427_columns(harness)
+            .into_iter()
+            .find(|(candidate, _)| *candidate == column)
+            .expect("visible column")
+            .1
+    }
+
+    fn section1427_boundary(
+        harness: &Harness<'static, HeaderState>,
+        column: DetailsColumn,
+        offset: f32,
+    ) -> egui::Pos2 {
+        let pos = section1427_column_rect(harness, column).right_center() + egui::vec2(offset, 0.0);
+        assert!(
+            harness.state().header_rect.unwrap().contains(pos),
+            "header must be visible at {pos:?}"
+        );
+        pos
+    }
+
+    fn section1427_button(
+        harness: &mut Harness<'static, HeaderState>,
+        pos: egui::Pos2,
+        pressed: bool,
+    ) {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+
+    fn section1427_click(harness: &mut Harness<'static, HeaderState>, pos: egui::Pos2) {
+        harness.hover_at(pos);
+        harness.step();
+        section1427_button(harness, pos, true);
+        harness.step();
+        section1427_button(harness, pos, false);
+        harness.step();
+    }
+
+    fn section1427_touch(phase: egui::TouchPhase, pos: egui::Pos2) -> egui::Event {
+        egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        }
+    }
+
+    fn section1427_drag(
+        harness: &mut Harness<'static, HeaderState>,
+        from: egui::Pos2,
+        to: egui::Pos2,
+        finger: bool,
+    ) {
+        harness.hover_at(from);
+        harness.step();
+        if finger {
+            harness.event(section1427_touch(egui::TouchPhase::Start, from));
+            harness.event(egui::Event::PointerMoved(from));
+        }
+        section1427_button(harness, from, true);
+        harness.step();
+        if finger {
+            assert!(harness.state().touch_derived);
+            harness.event(section1427_touch(egui::TouchPhase::Move, to));
+        }
+        harness.event(egui::Event::PointerMoved(to));
+        harness.step();
+        if finger {
+            harness.event(section1427_touch(egui::TouchPhase::End, to));
+        }
+        section1427_button(harness, to, false);
+        if finger {
+            harness.event(egui::Event::PointerGone);
+        }
+        harness.step();
+        harness.step();
+    }
+
+    fn section1427_sort(
+        harness: &Harness<'static, HeaderState>,
+    ) -> (DetailsSortKey, bool, Vec<usize>) {
+        let app = &harness.state().app;
+        (
+            app.settings.details_sort_key,
+            app.settings.details_sort_ascending,
+            app.details_order.clone(),
+        )
+    }
+
+    fn section1427_assert_resize(
+        harness: &mut Harness<'static, HeaderState>,
+        column: DetailsColumn,
+        offset: f32,
+        finger: bool,
+    ) {
+        let from = section1427_boundary(harness, column, offset);
+        let columns_before = section1427_columns(harness);
+        let column_set = harness.state().column_set;
+        let order_before = column_set
+            .column_order(&harness.state().app.settings)
+            .to_vec();
+        let sort_before = section1427_sort(harness);
+        section1427_drag(harness, from, from + egui::vec2(40.0, 0.0), finger);
+        let columns_after = section1427_columns(harness);
+        assert_eq!(columns_after.len(), columns_before.len());
+        for ((before_col, before_rect), (after_col, after_rect)) in
+            columns_before.iter().zip(&columns_after)
+        {
+            assert_eq!(before_col, after_col);
+            let expected = before_rect.width() + if *before_col == column { 40.0 } else { 0.0 };
+            assert!(
+                (after_rect.width() - expected).abs() < 0.1,
+                "{column:?}, offset={offset}, {before_col:?}: expected {expected}, got {}",
+                after_rect.width()
+            );
+        }
+        assert_eq!(
+            column_set.column_order(&harness.state().app.settings),
+            order_before.as_slice()
+        );
+        assert_eq!(section1427_sort(harness), sort_before);
+    }
+
+    #[test]
+    fn section1427_resize_name_from_exact_boundary() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, false);
+    }
+
+    #[test]
+    fn section1427_resize_name_from_right_three_points() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 3.0, false);
+    }
+
+    #[test]
+    fn section1427_resize_name_from_left_three_and_seven_points() {
+        for offset in [-3.0, -7.0] {
+            let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+            section1427_assert_resize(&mut harness, DetailsColumn::Name, offset, false);
+        }
+    }
+
+    fn section1427_assert_right_header_actions(column_set: DetailsColumnSet, preview: bool) {
+        let mut harness = section1427_harness(column_set, preview);
+        let left = if preview {
+            DetailsColumn::Preview
+        } else {
+            DetailsColumn::Name
+        };
+        let from = section1427_boundary(&harness, left, 5.0);
+        let before = section1427_columns(&harness);
+        let sort_before = section1427_sort(&harness);
+        let details_order_before = harness.state().app.settings.details_column_order.clone();
+        section1427_click(&mut harness, from);
+        assert_eq!(section1427_columns(&harness), before);
+        if column_set == DetailsColumnSet::Details {
+            assert_eq!(
+                harness.state().app.settings.details_sort_key,
+                DetailsSortKey::Size
+            );
+            assert!(harness.state().app.settings.details_sort_ascending);
+            assert_eq!(
+                harness.state().app.details_order,
+                sort_before.2.iter().rev().copied().collect::<Vec<_>>()
+            );
+        } else {
+            assert_eq!(section1427_sort(&harness), sort_before);
+        }
+        let sort_after_click = section1427_sort(&harness);
+        let name = section1427_column_rect(&harness, DetailsColumn::Name);
+        let to = name.left_center() + egui::vec2(10.0, 0.0);
+        section1427_drag(&mut harness, from, to, false);
+        let after = section1427_columns(&harness);
+        let expected = std::iter::once(DetailsColumn::Size)
+            .chain(
+                before
+                    .iter()
+                    .map(|(col, _)| *col)
+                    .filter(|col| *col != DetailsColumn::Size),
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(
+            after.iter().map(|(column, _)| *column).collect::<Vec<_>>(),
+            expected
+        );
+        for (column, rect) in before {
+            assert_eq!(
+                section1427_column_rect(&harness, column).width(),
+                rect.width()
+            );
+        }
+        assert_eq!(section1427_sort(&harness), sort_after_click);
+        if column_set == DetailsColumnSet::DedicatedBar {
+            assert_eq!(
+                harness.state().app.settings.details_column_order,
+                details_order_before
+            );
+        }
+    }
+
+    #[test]
+    fn section1427_right_five_points_sorts_and_reorders() {
+        section1427_assert_right_header_actions(DetailsColumnSet::Details, false);
+    }
+
+    #[test]
+    fn section1427_right_five_points_opens_column_menu_only() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        let pos = section1427_boundary(&harness, DetailsColumn::Name, 5.0);
+        secondary_click(&mut harness, pos);
+        assert!(App::details_column_context_menu_is_open(&harness.ctx));
+        assert_eq!(harness.state().app.context_menu_idx, None);
+    }
+
+    #[test]
+    fn section1427_first_column_left_edge_still_sorts() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        let pos = section1427_column_rect(&harness, DetailsColumn::Name).left_center()
+            + egui::vec2(1.0, 0.0);
+        section1427_click(&mut harness, pos);
+        assert_eq!(
+            harness.state().app.settings.details_sort_key,
+            DetailsSortKey::Name
+        );
+    }
+
+    #[test]
+    fn section1427_last_column_right_edge_resizes() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        section1427_assert_resize(&mut harness, DetailsColumn::Modified, 0.0, false);
+    }
+
+    #[test]
+    fn section1427_minimum_preview_column_keeps_both_boundary_actions() {
+        for offset in [0.0, 3.0, -3.0, -7.0] {
+            for column in [DetailsColumn::Name, DetailsColumn::Preview] {
+                let mut harness = section1427_harness(DetailsColumnSet::Details, true);
+                assert_eq!(
+                    section1427_column_rect(&harness, DetailsColumn::Preview).width(),
+                    28.0
+                );
+                section1427_assert_resize(&mut harness, column, offset, false);
+            }
+        }
+        section1427_assert_right_header_actions(DetailsColumnSet::Details, true);
+        let mut harness = section1427_harness(DetailsColumnSet::Details, true);
+        let from = section1427_boundary(&harness, DetailsColumn::Name, 5.0);
+        let sort_before = section1427_sort(&harness);
+        section1427_click(&mut harness, from);
+        assert_eq!(section1427_sort(&harness), sort_before);
+        let name = section1427_column_rect(&harness, DetailsColumn::Name);
+        section1427_drag(
+            &mut harness,
+            from,
+            name.left_center() + egui::vec2(10.0, 0.0),
+            false,
+        );
+        assert_eq!(section1427_columns(&harness)[0].0, DetailsColumn::Preview);
+        assert_eq!(section1427_sort(&harness), sort_before);
+    }
+
+    #[test]
+    fn section1427_double_click_boundary_starts_best_fit() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        set_details_name_width(
+            &mut harness.state_mut().app.settings,
+            DetailsColumnSet::Details,
+            400.0,
+        );
+        harness.step();
+        harness.step();
+        let from = section1427_boundary(&harness, DetailsColumn::Name, 0.0);
+        let sort_before = section1427_sort(&harness);
+        section1427_click(&mut harness, from);
+        section1427_click(&mut harness, from);
+        harness.step();
+        assert!(section1427_column_rect(&harness, DetailsColumn::Name).width() < 400.0);
+        assert_eq!(section1427_sort(&harness), sort_before);
+    }
+
+    #[test]
+    fn section1427_touch_from_exact_boundary_resizes() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        harness.state_mut().drive_touch = true;
+        harness.step();
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, true);
+    }
+
+    #[test]
+    fn section1427_scrolled_exact_boundary_resizes() {
+        let mut harness = section1427_harness(DetailsColumnSet::Details, false);
+        set_details_name_width(
+            &mut harness.state_mut().app.settings,
+            DetailsColumnSet::Details,
+            650.0,
+        );
+        harness.step();
+        harness.step();
+        let before = harness.state().full_header_rect.unwrap();
+        harness.hover_at(harness.state().header_rect.unwrap().center());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-1000.0, 0.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        harness.step();
+        // The header tooltip keeps repainting, so wait a fixed number of frames.
+        harness.run_steps(40);
+        assert!(harness.state().full_header_rect.unwrap().left() < before.left() - 40.0);
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, false);
+    }
+
+    #[test]
+    fn section1427_dedicated_bar_boundary_and_header_actions() {
+        let mut harness = section1427_harness(DetailsColumnSet::DedicatedBar, false);
+        let details_name_width = harness.state().app.settings.details_name_width;
+        let details_name_auto = harness.state().app.settings.details_name_width_auto;
+        let details_order = harness.state().app.settings.details_column_order.clone();
+        section1427_assert_resize(&mut harness, DetailsColumn::Name, 0.0, false);
+        assert_eq!(
+            harness.state().app.settings.details_name_width,
+            details_name_width
+        );
+        assert_eq!(
+            harness.state().app.settings.details_name_width_auto,
+            details_name_auto
+        );
+        assert_eq!(
+            harness.state().app.settings.details_column_order,
+            details_order
+        );
+        drop(harness);
+        section1427_assert_right_header_actions(DetailsColumnSet::DedicatedBar, false);
     }
 
     /// 列ヘッダの右クリックは列メニューのものである。アイテムメニューを開いてはならない。
