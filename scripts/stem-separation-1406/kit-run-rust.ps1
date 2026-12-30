@@ -3,7 +3,7 @@
 param(
     [string]$Out = "$PSScriptRoot\..\results",
     [int]$Rounds = 3,
-    [int]$PumpSecs = 10,
+    [int]$PumpSecs = 12,
     [int]$TimeoutSec = 900
 )
 $ErrorActionPreference = 'Stop'
