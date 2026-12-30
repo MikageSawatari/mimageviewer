@@ -69,12 +69,6 @@ function Get-EnclosingGitTree([string] $ws) {
     }
     return $null
 }
-function Test-NightWindow {
-    # The sub PC runs the nightly combination test from 01:00 to 07:00. A run takes about
-    # 25 minutes, so nothing starts from 00:00 until 07:00.
-    $h = (Get-Date).Hour
-    return ($h -lt 7)
-}
 
 if ($Step -eq 'fetch') {
     New-Item -ItemType Directory -Force -Path $Kit | Out-Null
@@ -127,7 +121,6 @@ if ($Step -eq 'check') {
     if ($state -eq 'foreign') { Write-Run "STOP: $($m.workspace_root) exists and was not made by this script"; $stop = $true }
     $gitTree = Get-EnclosingGitTree $m.workspace_root
     if ($gitTree) { Write-Run "STOP: the workspace would be inside the git work tree $gitTree"; $stop = $true }
-    if (Test-NightWindow) { Write-Run 'STOP: 00:00-07:00 is reserved for the nightly test; run after 07:00'; $stop = $true }
     if ($stop) { exit 3 }
     exit 0
 }
@@ -191,7 +184,6 @@ if ($Step -eq 'start') {
     if (@(Get-CimInstance Win32_Process -Filter "Name = 'cargo-nextest.exe'" -ErrorAction SilentlyContinue).Count -gt 0) {
         Write-Run 'STOP: a cargo-nextest run is already in progress'; exit 3
     }
-    if (Test-NightWindow) { Write-Run 'STOP: 00:00-07:00 is reserved for the nightly test; run after 07:00'; exit 3 }
     if (@(Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue).Count -gt 0) {
         Write-Run 'STOP: Windows Sandbox is running (nightly test); run later'; exit 3
     }

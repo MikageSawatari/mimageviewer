@@ -5465,7 +5465,7 @@ const BOOK_VIDEO_CONFIRM_BYTES: u64 = 1_000_000_000;
 pub(crate) struct BookVideoAppendConfirmation {
     scope: crate::app::book_shelf::ShelfScope,
     pub(crate) book_name: String,
-    sources: Vec<crate::books::BookPageSource>,
+    sources: Vec<crate::books::BookAppendPage>,
     skipped_containers: usize,
     pub(crate) video_count: usize,
     pub(crate) video_bytes: u64,
@@ -12436,10 +12436,6 @@ const BOUNDARY_HINT_DURATION: f32 = 2.5;
 /// 境界ヒントより長めに取る。
 const NO_IMAGE_FOLDER_HINT_DURATION: f32 = 4.0;
 
-/// J/K でマーカー間ジャンプするときの「現在位置とみなす許容幅」(秒)。
-/// 現在位置とほぼ同じマーカーをスキップして次のマーカーへ進めるための余裕。
-const NAV_MARKER_EPSILON: f64 = 0.5;
-
 /// フルスクリーンで上部ホバーバーが表示される画面上端からの距離 (ピクセル)。
 /// `draw_fs_hover_bar` の hover 判定と、`fs_ui_is_clean` のクリーン判定で共有する。
 const TOP_BAR_HOVER_Y: f32 = 60.0;
@@ -12471,6 +12467,7 @@ struct ParkedLiveMusicWindowLayout {
 // からも参照されるため cfg(windows) を付けない。review-v2.3.0 P3)。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MusicChromeViewState {
+    pub(crate) video_time_show_millis: bool,
     pub(crate) title: String,
     pub(crate) position_secs: f64,
     pub(crate) duration_secs: f64,
@@ -12503,6 +12500,22 @@ impl MusicChromeViewState {
         self.show_back_to_video = false;
         self.show_vst = false;
         self.show_row_stepper = false;
+    }
+}
+
+#[cfg(test)]
+mod time_millis_1354_active_music_tests {
+    #[test]
+    fn time_millis_1354_active_music_chrome_receives_setting() {
+        let mut app = crate::app::setup_app_for_test();
+        for enabled in [false, true] {
+            app.settings.video_time_show_millis = enabled;
+            let chrome =
+                app.active_music_chrome_view_state(0, "Music".into(), 83.678, 30.0, false, true);
+            assert_eq!(chrome.video_time_show_millis, enabled);
+            assert_eq!(chrome.position_secs, 83.678);
+            assert_eq!(chrome.duration_secs, 30.0);
+        }
     }
 }
 
@@ -22209,24 +22222,7 @@ pub(crate) struct FsSeekInfo {
     image_indices: Arc<Vec<usize>>,
     seek_positions: Option<Arc<StillSeekPagePositions>>,
     counted_page_indices: Arc<Vec<usize>>,
-    is_compiled_book: bool,
     current_pos: usize,
-    media_count: usize,
-    video_count: usize,
-    other_count: usize,
-}
-
-impl FsSeekInfo {
-    /// Compiled books retain image tracks when videos are present; other lists must be all images.
-    /// Geometry and painting must use this same decision, including on the first frame.
-    pub(crate) fn has_page_strip_content(&self) -> bool {
-        !self.image_indices.is_empty()
-            && if self.is_compiled_book {
-                self.other_count == 0
-            } else {
-                self.media_count == self.image_indices.len()
-            }
-    }
 }
 
 /// 表示順から導出する一覧と seek 情報をまとめて所有する viewer context 単位のキャッシュ。
@@ -25061,6 +25057,7 @@ impl App {
     ) -> egui::ViewportBuilder {
         let builder = egui::ViewportBuilder::default()
             .with_title(window.title.clone())
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(always_on_top))
             .with_decorations(true)
             .with_transparent(false)
@@ -26159,6 +26156,7 @@ impl App {
         let normalize_ui_state = self.normalize_ui_state_for_player(fs_idx);
         let bookmark_secs: Vec<f64> = self.music_bookmarks.iter().map(|b| b.pts_secs).collect();
         MusicChromeViewState {
+            video_time_show_millis: self.settings.video_time_show_millis,
             title,
             position_secs,
             duration_secs,
@@ -26170,7 +26168,7 @@ impl App {
             loop_mode: self.settings.video_loop_mode,
             ab_repeat: self.player_ab_repeat(fs_idx),
             continuous_mode: self.video_continuous_mode,
-            row_secs: self.music_timeline_row_secs,
+            row_secs: self.settings.music_timeline_row_secs(),
             audio_effects: {
                 #[cfg(windows)]
                 {
@@ -26198,6 +26196,7 @@ impl App {
         info: &crate::app::ParkedLiveMusicWindowInfo,
     ) -> MusicChromeViewState {
         MusicChromeViewState {
+            video_time_show_millis: false,
             title: info.title.clone(),
             position_secs: info.position_secs,
             duration_secs: info.duration_secs,
@@ -26356,6 +26355,7 @@ impl App {
             return;
         };
         let mut chrome = Self::parked_live_music_chrome_view_state(info);
+        chrome.video_time_show_millis = self.settings.video_time_show_millis;
         chrome.audio_effects = self.audio_effects_hud_state();
         chrome.continuous_mode = self.video_continuous_mode;
         let chrome_response = self.draw_music_top_chrome(
@@ -26395,7 +26395,11 @@ impl App {
                 egui::Color32::from_gray(168),
             );
             if info.duration_secs > 0.0 {
-                let position = format_duration_mm_ss(info.position_secs);
+                let position = crate::video_jump::format_playback_position(
+                    info.position_secs,
+                    self.settings.video_time_show_millis,
+                    format_duration_mm_ss,
+                );
                 let duration = format_duration_mm_ss(info.duration_secs);
                 painter.text(
                     egui::pos2(central_rect.center().x, icon_rect.bottom() + 50.0),
@@ -27596,6 +27600,7 @@ impl App {
                     vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             });
+            self.register_viewer_drop_viewport(ctx, viewport_id);
             self.capture_detached_viewport_registration(ctx, window.id);
             if apply_initial_placement {
                 render_batch.initial_placement_applied_ids.push(window.id);
@@ -27830,6 +27835,7 @@ impl App {
                     );
                 }
             });
+            self.register_viewer_drop_viewport(ctx, viewport_id);
             #[cfg(windows)]
             self.register_detached_window_hwnd_after_show(ctx, window.id, "passive", viewport_id);
             if apply_initial_placement && self.window_visible {
@@ -28000,9 +28006,7 @@ impl App {
         let allowed = self.fullscreen_seek_overlay_allowed(fs_idx, is_video);
         let strip_visible = self.settings.still_seek_strip_visible
             && allowed
-            && self
-                .fullscreen_seek_info_cached(fs_idx)
-                .is_some_and(|info| info.has_page_strip_content());
+            && self.fullscreen_seek_info_cached(fs_idx).is_some();
         let bottom_lock = if allowed {
             self.resolved_still_chrome().bottom_lock
         } else {
@@ -28208,10 +28212,7 @@ impl App {
             return FsNavigationChromeContinuation::None;
         }
         let seek_eligible = self.fullscreen_seek_overlay_allowed(fs_idx, false);
-        let strip_has_content = seek_eligible
-            && self
-                .fullscreen_seek_info_cached(fs_idx)
-                .is_some_and(|info| info.has_page_strip_content());
+        let strip_has_content = seek_eligible && self.fullscreen_seek_info_cached(fs_idx).is_some();
         FsNavigationChromeContinuation::Still(FsNavigationStillChromeInputs {
             top_bar_eligible: self.fullscreen_top_bar_chrome_allowed(fs_idx),
             seek_eligible,
@@ -28578,43 +28579,30 @@ impl App {
                 .as_ref()?,
         );
         let current_pos = image_indices.iter().position(|&idx| idx == fs_idx)?;
-        let is_compiled_book = self.current_context_is_compiled_book();
-        let (video_count, other_count) = if is_compiled_book {
-            count_seek_overlay_non_image_items(&self.items, self.current_reader_order())
+        let seek_positions = if counted_page_indices.len() != image_indices.len() {
+            Some(Arc::clone(
+                self.viewer_navigation_caches
+                    .single_seek_positions
+                    .get_or_insert_with(|| {
+                        let ordinals: HashMap<_, _> = counted_page_indices
+                            .iter()
+                            .enumerate()
+                            .map(|(position, &idx)| (idx, position))
+                            .collect();
+                        Arc::new(StillSeekPagePositions {
+                            positions: image_indices.iter().map(|idx| ordinals[idx]).collect(),
+                            total: counted_page_indices.len(),
+                        })
+                    }),
+            ))
         } else {
-            let nav_indices = self.get_nav_indices();
-            count_seek_overlay_non_image_items(&self.items, &nav_indices)
+            None
         };
-        let media_count = image_indices.len() + video_count + other_count;
-        let seek_positions =
-            if is_compiled_book && counted_page_indices.len() != image_indices.len() {
-                Some(Arc::clone(
-                    self.viewer_navigation_caches
-                        .single_seek_positions
-                        .get_or_insert_with(|| {
-                            let ordinals: HashMap<_, _> = counted_page_indices
-                                .iter()
-                                .enumerate()
-                                .map(|(position, &idx)| (idx, position))
-                                .collect();
-                            Arc::new(StillSeekPagePositions {
-                                positions: image_indices.iter().map(|idx| ordinals[idx]).collect(),
-                                total: counted_page_indices.len(),
-                            })
-                        }),
-                ))
-            } else {
-                None
-            };
         Some(FsSeekInfo {
             image_indices,
             seek_positions,
             counted_page_indices,
-            is_compiled_book,
             current_pos,
-            media_count,
-            video_count,
-            other_count,
         })
     }
 
@@ -28634,20 +28622,6 @@ impl App {
         self.viewer_navigation_caches
             .install_fs_seek_info(fs_idx, info.clone());
         Some(info)
-    }
-
-    fn fullscreen_mixed_media_summary(info: &FsSeekInfo) -> String {
-        let mut parts = Vec::new();
-        if !info.image_indices.is_empty() {
-            parts.push(format!("画像 {} ファイル", info.image_indices.len()));
-        }
-        if info.video_count > 0 {
-            parts.push(format!("動画 {} ファイル", info.video_count));
-        }
-        if info.other_count > 0 {
-            parts.push(format!("その他 {} 件", info.other_count));
-        }
-        parts.join("、")
     }
 
     fn fullscreen_page_number_label_for_info(
@@ -29143,7 +29117,7 @@ impl App {
         let strip_visible = self.settings.still_seek_strip_visible;
         // With a visible seek bar this control belongs to the bar. When the bar is hidden
         // it overlays the page cells and must be registered after the strip body instead.
-        if bar_rect.is_some() || !info.has_page_strip_content() {
+        if bar_rect.is_some() {
             self.draw_fullscreen_still_seek_strip_toggle(ui, ctx, controls.toggle, strip_visible);
         }
         if let Some(lock_rect) = controls.bar_lock.map(|rect| rect.intersect(ui.clip_rect()))
@@ -29189,19 +29163,6 @@ impl App {
         );
         let content_scale = geometry.bar_scale().max(geometry.strip_scale());
 
-        if !info.has_page_strip_content() {
-            self.ensure_still_seek_thumbnail_requests(ctx, &[]);
-            let summary = Self::fullscreen_mixed_media_summary(&info);
-            panel_painter.text(
-                content_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                summary,
-                egui::FontId::proportional(14.0 * content_scale),
-                ui.visuals().text_color(),
-            );
-            return None;
-        }
-
         let image_total = info.image_indices.len();
         let page_total = info.counted_page_indices.len();
         let directions = resolve_still_seek_directions(
@@ -29245,14 +29206,10 @@ impl App {
         };
         let spread_units = spread_seek.as_ref().map(|(units, _)| units.as_slice());
         let seek_positions = if spread_seek.is_some() {
-            if info.is_compiled_book {
-                self.viewer_navigation_caches
-                    .image_seek_units
-                    .as_ref()
-                    .and_then(|(_, _, positions)| positions.clone())
-            } else {
-                None
-            }
+            self.viewer_navigation_caches
+                .image_seek_units
+                .as_ref()
+                .and_then(|(_, _, positions)| positions.clone())
         } else {
             info.seek_positions.clone()
         };
@@ -30032,6 +29989,7 @@ impl App {
                 self.show_sidecar_restore_dialog(vp_ctx);
                 self.service_mounted_document_open_dialogs(vp_ctx);
             });
+            self.register_viewer_drop_viewport(ctx, fs_id);
             self.register_detached_window_hwnd_after_show(
                 ctx,
                 window_id,
@@ -30155,6 +30113,7 @@ impl App {
                 self.show_sidecar_restore_dialog(ctx);
                 self.service_mounted_document_open_dialogs(ctx);
             });
+            self.register_viewer_drop_viewport(ctx, fs_id);
             #[cfg(windows)]
             if let Some(window_id) = keep_alive_window_id {
                 self.register_detached_window_hwnd_after_show(
@@ -30483,6 +30442,7 @@ impl App {
             self.service_mounted_document_open_dialogs(vp_ctx);
             inner_t0.elapsed().as_secs_f64() * 1000.0
         });
+        self.register_viewer_drop_viewport(ctx, viewport_id);
         let show_ms = show_t0.elapsed().as_secs_f64() * 1000.0;
         if crate::perf::is_enabled() && show_ms >= 20.0 {
             crate::perf::event(
@@ -30722,7 +30682,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         script_frame: Option<&mut FsScriptFrame>,
-    ) -> bool {
+    ) -> crate::ui_dialogs::context_menu::FsContextMenuResult {
         let result = self.show_fs_context_menu(ctx);
         if let Some(script_frame) = script_frame {
             self.collect_fs_script_slot(
@@ -30733,7 +30693,7 @@ impl App {
                 FsScriptEntry::ContextMenu,
             );
         }
-        result.close
+        result
     }
 
     #[cfg(test)]
@@ -30764,6 +30724,7 @@ impl App {
             // `native_video_in_window_active` で gate する。
             #[cfg(windows)]
             if self.main_embedded_fullscreen_reopen_pending() {
+                crate::app::main_drop::record_main_window_viewer_drawn(ctx);
                 self.render_embedded_fs_nav_holdover(root_ui);
             }
             finish_fs_render_perf(
@@ -30804,7 +30765,12 @@ impl App {
             } else {
                 self.hide_native_video_black_backdrop_if_shown(ctx);
             }
-            if self.present_fs_context_menu_for_frame(ctx, None) {
+            let menu = self.present_fs_context_menu_for_frame(ctx, None);
+            if let Some(request) = menu.folder_jump {
+                let accepted = self.finish_fullscreen_context_folder_jump(ctx, request);
+                outcome.exit_accepted |= accepted;
+                outcome.navigation_accepted |= accepted;
+            } else if menu.close {
                 outcome.detached_close_owner = self
                     .handle_fullscreen_close_request_immediate()
                     .detached_close_owner;
@@ -30836,6 +30802,7 @@ impl App {
             && !self.fs_music_view_active(fs_idx);
 
         let mut close_fs = false;
+        let mut context_folder_jump = None;
         let mut presentation_close_requested = false;
         let mut main_dialog_handoff_close = false;
         let mut close_to_page_list = false;
@@ -31020,6 +30987,9 @@ impl App {
             // builder に寄せる (taskbar 属性を音声ファイルと揃える、Codex 7d 検証)。
             self.build_still_fullscreen_viewport_builder()
         };
+        if !detached && !embedded {
+            fs_builder = Self::standalone_fullscreen_taskbar_on_create(fs_builder, need_show);
+        }
         if !detached && !embedded && (need_show || !self.window_visible) {
             // 新規 viewport と tray residency 中の内部 recreate は hidden で作り、
             // DWM transition 抑止属性を当ててから
@@ -31212,6 +31182,10 @@ impl App {
                         frame_exited = true;
                         return;
                     };
+                    // Nothing is painted before this point, so an earlier return leaves the list.
+                    if embedded {
+                        crate::app::main_drop::record_main_window_viewer_drawn(ctx);
+                    }
                     let (
                         mut state,
                         _page_turn_decision,
@@ -33205,11 +33179,7 @@ impl App {
                                 frame_close_response.take(),
                             Some(&mut depth_controls),
 );
-                            if view_trim_mode_edit != self.view_trim_mode {
-                                if view_trim_mode_edit && self.fs_exclusive_view.is_plane_view() {
-                                    self.show_feedback_toast("魚眼を終了してから表示トリムを編集してください".into());
-                                } else { self.view_trim_mode = view_trim_mode_edit; }
-                            }
+                            self.apply_view_trim_mode_toggle(view_trim_mode_edit);
                             if top_bar_lock_pressed {
                                 self.settings.fullscreen_top_bar_locked =
                                     !self.settings.fullscreen_top_bar_locked;
@@ -33364,7 +33334,12 @@ impl App {
                         if state.is_video {
                             self.maybe_open_native_video_secondary_long_press_menu(ctx, fs_idx);
                         }
-                        if self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame)) {
+                        let menu = self.present_fs_context_menu_for_frame(ctx, Some(&mut script_frame));
+                        if let Some(request) = menu.folder_jump {
+                            context_folder_jump = Some(request);
+                            self.discard_fs_script_request(&mut script_frame, "フォルダに移動するため実行できませんでした");
+                        }
+                        if menu.close {
                             close_fs = true;
                         }
 
@@ -33796,6 +33771,7 @@ impl App {
                 main_ctx.show_viewport_immediate(fs_id, fs_builder, |vp_ctx_ui, _class| {
                     render_fs_body(vp_ctx_ui, false);
                 });
+                self.register_viewer_drop_viewport(main_ctx, fs_id);
                 #[cfg(all(windows, feature = "test-script"))]
                 {
                     test_script_pointer_show_output = Some(test_script_pointer_show.finish());
@@ -33816,6 +33792,42 @@ impl App {
         outcome.exit_accepted |= frame_exited || self.pending_return_to_parent.is_pending();
         outcome.navigation_accepted |=
             self.fs_frame_navigation_accepted(&FsKeyAction::default(), &script_frame, false);
+        if let Some(request) = context_folder_jump {
+            #[cfg(windows)]
+            let presentation_was_transitioning =
+                self.video_presentation_transition.is_transitioning();
+            #[cfg(not(windows))]
+            let presentation_was_transitioning = false;
+            let adjustment_was_open = self.adjustment_mode.is_open();
+            let accepted = self.finish_fullscreen_context_folder_jump(ctx, request);
+            if accepted {
+                if adjustment_was_open {
+                    crate::ime_focus::record_side_panel_close(
+                        ctx,
+                        "ui_fullscreen::fullscreen_context_folder_jump",
+                    );
+                }
+                self.route_fullscreen_close_entry_focus(
+                    ctx,
+                    crate::app::FullscreenCloseRequestOutcome::ClosedNow,
+                    !presentation_was_transitioning,
+                    "ui_fullscreen::context_folder_jump_focus",
+                );
+                outcome.exit_accepted = true;
+                outcome.navigation_accepted = true;
+                self.notify_fs_script_frame(&mut script_frame);
+                finish_fs_render_perf(
+                    &mut fs_render_perf,
+                    self.frame_counter,
+                    self.input_seq,
+                    self.fullscreen_idx,
+                );
+                return outcome;
+            }
+            if self.fs_feedback_toast.is_some() {
+                ctx.request_repaint();
+            }
+        }
         if frame_path_changed || frame_exited {
             self.notify_fs_script_frame(&mut script_frame);
             finish_fs_render_perf(
@@ -36459,10 +36471,17 @@ impl App {
         };
         let fs_id = output.viewport_id();
         let builder = match output {
-            ShownViewportOutput::Standalone { .. } => self.build_fullscreen_viewport_builder(),
+            ShownViewportOutput::Standalone { .. } => {
+                Self::standalone_fullscreen_taskbar_on_create(
+                    self.build_fullscreen_viewport_builder(),
+                    false,
+                )
+            }
             // Preserve this existing window's geometry and decoration. The active runtime
             // may already describe its replacement, so never build from that runtime here.
-            ShownViewportOutput::Detached { .. } => egui::ViewportBuilder::default(),
+            ShownViewportOutput::Detached { .. } => {
+                egui::ViewportBuilder::default().with_drag_and_drop(false)
+            }
         }
         .with_visible(false);
         ctx.show_viewport_immediate(fs_id, builder, |_ctx_ui, _class| {});
@@ -36522,7 +36541,10 @@ impl App {
         let need_show = !self
             .fs_viewport_output
             .is_some_and(|shown| shown.same_output(&output));
-        let fs_builder = self.build_fullscreen_viewport_builder_with_transparency(false);
+        let fs_builder = Self::standalone_fullscreen_taskbar_on_create(
+            self.build_fullscreen_viewport_builder_with_transparency(false),
+            need_show,
+        );
         let fs_builder = if need_show || !self.window_visible {
             // Create the fullscreen backdrop HWND hidden first. The DWM
             // transition flag can only be applied after the HWND exists, so a
@@ -36612,6 +36634,7 @@ impl App {
                 });
             self.show_sidecar_restore_dialog(ctx);
         });
+        self.register_viewer_drop_viewport(ctx, fs_id);
         if self.native_video_presenter_hwnd_for_fs(fs_idx).is_none()
             && let (Some(main_hwnd), Some(expected)) = (self.main_hwnd, expected_physical_rect)
         {
@@ -36639,8 +36662,20 @@ impl App {
         self.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, false)
     }
 
-    fn build_still_fullscreen_viewport_builder(&self) -> egui::ViewportBuilder {
+    pub(crate) fn build_still_fullscreen_viewport_builder(&self) -> egui::ViewportBuilder {
         self.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, true)
+    }
+
+    fn standalone_fullscreen_taskbar_on_create(
+        mut builder: egui::ViewportBuilder,
+        need_show: bool,
+    ) -> egui::ViewportBuilder {
+        // taskbar changes recreate the HWND from its saved hidden builder. Preserve it when
+        // still/audio and the black video backdrop reuse the same Standalone viewport.
+        if !need_show {
+            builder.taskbar = None;
+        }
+        builder
     }
 
     #[cfg(all(windows, test))]
@@ -36697,14 +36732,23 @@ impl App {
                 // を維持する内部遷移。待機描画中に位置・サイズを再指定すると
                 // OS 側で既存ウィンドウが一瞬別サイズへ寄ることがあるため、
                 // 静止画 fullscreen の属性だけを合わせ、geometry は触らない。
-                egui::ViewportBuilder::default()
-                    .with_decorations(false)
-                    .with_window_level(crate::settings::viewer_window_level(
-                        self.settings.always_on_top,
-                    ))
-                    .with_transparent(true)
-                    .with_taskbar(true)
+                Self::standalone_fullscreen_taskbar_on_create(
+                    egui::ViewportBuilder::default()
+                        .with_decorations(false)
+                        .with_drag_and_drop(false)
+                        .with_window_level(crate::settings::viewer_window_level(
+                            self.settings.always_on_top,
+                        ))
+                        .with_transparent(true)
+                        .with_taskbar(true),
+                    false,
+                )
             }
+            // Recreate-after-hide still owns the live window while enumeration is pending.
+            Some(ViewerPresentation::Fullscreen) => Self::standalone_fullscreen_taskbar_on_create(
+                self.build_fullscreen_viewport_builder(),
+                false,
+            ),
             _ => self.build_fullscreen_viewport_builder(),
         }
     }
@@ -36739,6 +36783,7 @@ impl App {
 
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(
                 self.settings.always_on_top,
             ))
@@ -36849,6 +36894,7 @@ impl App {
 
         egui::ViewportBuilder::default()
             .with_decorations(false)
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(
                 self.settings.always_on_top,
             ))
@@ -36922,11 +36968,14 @@ impl App {
             if let Some(cached) = self.viewer_navigation_caches.counted_page_indices.as_ref() {
                 Arc::clone(cached)
             } else {
-                let counted = if self.current_context_is_compiled_book() {
+                let counted = if self
+                    .viewer_sequence_order()
+                    .iter()
+                    .any(|&idx| matches!(self.items.get(idx), Some(GridItem::Video(_))))
+                {
                     Arc::new(crate::ui_helpers::counted_page_display_indices(
                         &self.items,
-                        self.current_reader_order(),
-                        true,
+                        self.viewer_sequence_order(),
                     ))
                 } else {
                     Arc::clone(&indices)
@@ -36993,6 +37042,23 @@ impl App {
         fs_idx: usize,
         forward: bool,
     ) -> Option<usize> {
+        self.fullscreen_jump_target_with_amount(
+            fs_idx,
+            forward,
+            self.settings.fullscreen_jump_mode,
+            self.settings.fullscreen_jump_percent,
+            self.settings.fullscreen_fixed_jump_count,
+        )
+    }
+
+    fn fullscreen_jump_target_with_amount(
+        &mut self,
+        fs_idx: usize,
+        forward: bool,
+        mode: crate::settings::FullscreenJumpMode,
+        percent: u32,
+        fixed_count: usize,
+    ) -> Option<usize> {
         let nav = if std::ptr::eq(
             self.viewer_navigation_order(fs_idx),
             self.viewer_sequence_order(),
@@ -37007,9 +37073,9 @@ impl App {
         crate::ui_helpers::large_jump_page_idx_from_nav_indices(
             &nav,
             fs_idx,
-            self.settings.fullscreen_jump_mode,
-            self.settings.fullscreen_jump_percent,
-            self.settings.fullscreen_fixed_jump_count,
+            mode,
+            percent,
+            fixed_count,
             if self.viewer_unit_mode().is_spread() {
                 2
             } else {
@@ -39891,6 +39957,31 @@ impl App {
                 action.jump_to =
                     self.fullscreen_boundary_jump_target(fs_idx, key_action == FsJumpLast);
             }
+            FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge => {
+                if self.fs_music_view_active(fs_idx)
+                    || matches!(
+                        self.items.get(fs_idx),
+                        Some(GridItem::Video(_) | GridItem::Audio(_))
+                    )
+                {
+                    return assigned_image_action::ImageActionResult::Rejected;
+                }
+                let (forward, step) = key_action.page_jump().expect("page jump");
+                let count = self.settings.fullscreen_page_jump_count(step);
+                let target = self.fullscreen_jump_target_with_amount(
+                    fs_idx,
+                    forward,
+                    crate::settings::FullscreenJumpMode::FixedPages,
+                    0,
+                    count,
+                );
+                self.apply_image_jump_target(target, forward, action);
+            }
             FsFixedJumpPrev | FsFixedJumpNext => {
                 let rtl = self.input_advances_right_to_left();
                 let forward = if key_action == FsFixedJumpNext {
@@ -39962,6 +40053,12 @@ impl App {
                 | KeyAction::FsJumpLast
                 | KeyAction::FsFixedJumpPrev
                 | KeyAction::FsFixedJumpNext
+                | KeyAction::FsPageJumpBackSmall
+                | KeyAction::FsPageJumpForwardSmall
+                | KeyAction::FsPageJumpBackMedium
+                | KeyAction::FsPageJumpForwardMedium
+                | KeyAction::FsPageJumpBackLarge
+                | KeyAction::FsPageJumpForwardLarge
                 | KeyAction::FsCtrlNavPrev
                 | KeyAction::FsCtrlNavNext
                 | KeyAction::FsSiblingPrev
@@ -40487,7 +40584,7 @@ impl App {
 
         if !self.ime_input_active(ctx)
             && !self.is_overlay_edit_mode_active()
-            && self.consume_cvd_sim_shortcuts(ctx)
+            && self.consume_global_view_shortcuts(ctx)
         {
             return action;
         }
@@ -42869,6 +42966,7 @@ impl App {
         }
         // Geometry-changing key handlers above have finished. These local input
         // results expire in this pass, before wheel/click planning starts.
+        let mut legacy_page_scroll_received = scroll_down || scroll_up;
         if self.fs_context_menu_idx.is_none() && self.fs_in_page_scroll_surface() {
             if scroll_down {
                 self.apply_fs_page_scroll_key(ctx, KeyAction::FsPageScrollDown);
@@ -42889,6 +42987,7 @@ impl App {
                     KeyAction::FsPageNScrollPrev,
                 ] {
                     if self.keymap.consume_action(ctx, key_action) {
+                        legacy_page_scroll_received = true;
                         self.apply_fs_page_scroll_key(ctx, key_action);
                     }
                 }
@@ -42897,6 +42996,7 @@ impl App {
                     (KeyAction::FsPageScrollOrTurnPrev, false),
                 ] {
                     if let Some(input) = self.keymap.consume_action_press(ctx, key_action) {
+                        legacy_page_scroll_received = true;
                         let request = self.fs_page_scroll_or_turn_key(ctx, next, input.kind);
                         if !request.is_none() {
                             action.page_nav = request;
@@ -43219,6 +43319,97 @@ impl App {
             *navigation_operation = operation;
         }
 
+        let mut page_jump_step_action = None;
+        if navigation_allowed && !is_video_fs && !fs_music_view_active {
+            for key in [
+                KeyAction::FsPageJumpBackSmall,
+                KeyAction::FsPageJumpForwardSmall,
+                KeyAction::FsPageJumpBackMedium,
+                KeyAction::FsPageJumpForwardMedium,
+                KeyAction::FsPageJumpBackLarge,
+                KeyAction::FsPageJumpForwardLarge,
+            ] {
+                if self.keymap.consume_action(ctx, key) && page_jump_step_action.is_none() {
+                    page_jump_step_action = Some(key);
+                }
+            }
+        }
+        if !action.close
+            && !action.close_to_page_list
+            && action.ctrl_nav.is_none()
+            && action.book_nav.is_none()
+            && action.mouse_nav.is_none()
+            && action.jump_to.is_none()
+            && action.page_nav.is_none()
+            && !page_down
+            && !page_up
+            && !legacy_page_scroll_received
+            && matches!(
+                page_next_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && matches!(
+                page_prev_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && !fixed_jump_next
+            && !fixed_jump_prev
+            && !fixed_jump_next_no_rtl
+            && !fixed_jump_prev_no_rtl
+            && !stack_jump_next
+            && !stack_jump_prev
+            && !key_home
+            && !key_end
+            && matches!(
+                spread_step_next_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && matches!(
+                spread_step_prev_input,
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            )
+            && let Some(key) = page_jump_step_action
+        {
+            *navigation_operation = self.page_turn_navigation_key_operation(ctx, key);
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, key, &mut action);
+        }
+
+        #[cfg(windows)]
+        if is_video_fs || fs_music_view_active {
+            let surface = if fs_music_view_active {
+                VideoKeyActionSurface::EguiMusic
+            } else {
+                VideoKeyActionSurface::EguiVideo
+            };
+            for range_action in [
+                KeyAction::VideoTimelineRangeNarrower,
+                KeyAction::VideoTimelineRangeWider,
+            ] {
+                if self.assigned_egui_video_owner_allowed(ctx, fs_idx, range_action, false)
+                    && self.keymap.consume_action_no_repeat(ctx, range_action)
+                {
+                    self.apply_assigned_egui_video_action(
+                        ctx,
+                        fs_idx,
+                        range_action,
+                        surface,
+                        &mut action,
+                        false,
+                    );
+                }
+            }
+        }
+        let reset_view_allowed = self.fs_reset_view_input_allowed(ctx, fs_idx);
+        #[cfg(windows)]
+        let reset_view_allowed = reset_view_allowed
+            && (!current_item_is_video || !self.normalize_scan_is_modal_for_current_player(fs_idx));
+        if reset_view_allowed
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::FsResetView)
+        {
+            self.reset_fs_view_for_input(ctx, fs_idx, false);
+        }
         action
     }
 
@@ -47968,9 +48159,7 @@ impl App {
             // 分析モード: 左クリックでのナビを無効化（パン用のドラッグは analysis_panel 側）
             // ダブルクリックでズームリセット
             if input.double_clicked {
-                self.analysis_zoom = 1.0;
-                self.analysis_pan = egui::Vec2::ZERO;
-                self.maybe_rerender_pdf(1.0);
+                self.reset_fs_analysis_transform();
             }
             // 右クリックは analysis_panel 側で処理
         } else if input.plane_drag_owned {
@@ -48207,6 +48396,215 @@ impl App {
         }
     }
 
+    /// Keep click navigation and the assigned reset on the same transform policy.
+    fn fs_canvas_transform_reset_facts(
+        &self,
+        is_video: bool,
+        continuous_active: bool,
+        zoom: f32,
+        pan: egui::Vec2,
+        plane_active: bool,
+    ) -> (bool, bool) {
+        let rotation = self.fs_free_rotation;
+        let has_transform = plane_active
+            || zoom_differs_from_fit(zoom)
+            || rotation.abs() > TRANSFORM_EPSILON
+            || pan.length_sq() > PAN_EPSILON_SQ;
+        // Dedicated media, continuous, zoom-mode and editing surfaces retain
+        // their released click/reset policy.
+        let ordinary_still = !is_video && !continuous_active && self.fs_in_page_scroll_surface();
+        let belongs_to_view = plane_active
+            || if ordinary_still {
+                self.fs_view_has_moved(zoom, pan, rotation)
+            } else {
+                zoom > ZOOM_NEAR_ONE || rotation.abs() > TRANSFORM_EPSILON
+            };
+        let can_reset = if ordinary_still {
+            belongs_to_view
+        } else {
+            has_transform
+        };
+        (belongs_to_view, can_reset)
+    }
+
+    fn reset_fs_canvas_transform(&mut self) {
+        if self.fs_exclusive_view.is_plane_view() {
+            self.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::None,
+                "plane_reset",
+            );
+        }
+        self.clear_fs_initial_placement_request();
+        self.fs_automatic_initial_view = None;
+        self.fs_zoom = 1.0;
+        self.fs_pan = egui::Vec2::ZERO;
+        self.fs_free_rotation = 0.0;
+        self.maybe_rerender_pdf(1.0);
+    }
+
+    fn reset_fs_analysis_transform(&mut self) {
+        self.analysis_zoom = 1.0;
+        self.analysis_pan = egui::Vec2::ZERO;
+        self.maybe_rerender_pdf(1.0);
+    }
+
+    fn reset_fs_panorama_transform(&mut self, ctx: &egui::Context) {
+        if let Some(pano) = self.panorama_state_mut() {
+            pano.reset();
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn fs_reset_view_surface_allowed(&self, idx: usize) -> bool {
+        self.fullscreen_idx == Some(idx)
+            && self.items.get(idx).is_some()
+            && !self.fs_music_view_active(idx)
+            && self.video_audio_mode != Some(idx)
+            && self.page_overview.session().is_none()
+            && !self.is_overlay_edit_mode_active()
+            && self.capture_region_selection.is_none()
+            && !self.fs_zoom_mode_effective()
+    }
+
+    /// Only start-relative drags of the visible surface can overwrite a reset.
+    /// A stored start may survive a release delivered to a different surface.
+    fn fs_reset_view_drag_active(&self, ctx: &egui::Context, idx: usize) -> bool {
+        #[cfg(windows)]
+        if self.native_video_assigned_surface(idx) {
+            return false;
+        }
+        let owner = self.fs_zoom_owner();
+        let viewport = self.fs_page_scroll_destination_viewport();
+        ctx.input_for(viewport, |input| {
+            let live =
+                |button| input.pointer.button_down(button) || input.pointer.button_released(button);
+            let primary = live(egui::PointerButton::Primary);
+            if self.is_panorama_mode_active(idx) {
+                return match self.fullscreen_navigator_interaction.panorama() {
+                    Some(PanoramaNavigatorInteraction::Pan { .. }) => primary,
+                    Some(PanoramaNavigatorInteraction::Select { .. }) => {
+                        live(egui::PointerButton::Secondary)
+                    }
+                    _ => false,
+                };
+            }
+            let zoom = self.fs_middle_zoom_drag.as_ref().is_some_and(|drag| {
+                drag.owner == owner
+                    && drag.surface == ZoomDragSurface::Viewer
+                    && live(match drag.input {
+                        ZoomDragInput::Middle => egui::PointerButton::Middle,
+                        ZoomDragInput::Scrub => egui::PointerButton::Primary,
+                    })
+            });
+            if owner == FsZoomOwner::Analysis {
+                return zoom || (primary && self.analysis_pan_drag_start.is_some());
+            }
+            let canvas = primary
+                && !self.continuous_reading_active_for_idx(idx)
+                && (self.fs_canvas_drag.pan_start().is_some()
+                    || self.fs_canvas_drag.rotation_start().is_some()
+                    || self.fs_canvas_drag.is_plane_drag());
+            let navigator = !self.fs_exclusive_view.is_depth()
+                && !self.fs_exclusive_view.is_plane_view()
+                && self
+                    .fullscreen_navigator_interaction
+                    .flat()
+                    .is_some_and(|interaction| match interaction.gesture {
+                        FsNavigatorPointerGesture::Pan { .. }
+                        | FsNavigatorPointerGesture::AwaitingPan { .. } => primary,
+                        FsNavigatorPointerGesture::Select { .. } => {
+                            live(egui::PointerButton::Secondary)
+                        }
+                        _ => false,
+                    });
+            zoom || canvas || navigator
+        })
+    }
+
+    pub(super) fn fs_reset_view_input_allowed(&self, ctx: &egui::Context, idx: usize) -> bool {
+        self.fs_reset_view_surface_allowed(idx) && !self.fs_reset_view_drag_active(ctx, idx)
+    }
+
+    /// All assigned and physical reset inputs select exactly one visible owner.
+    pub(crate) fn reset_fs_view_for_input(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        native: bool,
+    ) -> bool {
+        if !self.fs_reset_view_surface_allowed(idx) {
+            return false;
+        }
+        let video = matches!(self.items.get(idx), Some(GridItem::Video(_)));
+        if native && !video {
+            return false;
+        }
+        #[cfg(windows)]
+        if video {
+            // The egui keyboard can also own a press during native focus handoff.
+            let native_view = native || self.native_video_assigned_surface(idx);
+            if native_view {
+                if self.native_video_panorama_input_active(idx) && self.fs_panorama_has_transform()
+                {
+                    self.reset_native_video_panorama(ctx, idx);
+                } else if self.native_video_zoom_input_active(idx)
+                    && self
+                        .video_zoom_state
+                        .is_some_and(|state| state != Default::default())
+                {
+                    self.reset_native_video_zoom(ctx, idx);
+                }
+                return true;
+            }
+        }
+        if self.analysis_mode {
+            if self.analysis_zoom != 1.0 || self.analysis_pan != egui::Vec2::ZERO {
+                self.reset_fs_analysis_transform();
+                ctx.request_repaint();
+            }
+        } else if self.is_panorama_mode_active(idx) {
+            if self.fs_panorama_has_transform() {
+                self.reset_fs_panorama_transform(ctx);
+            }
+        } else {
+            // A completed navigator selection may still be waiting for a new layout.
+            // An explicit reset supersedes that center without changing pointer ownership.
+            if let Some(mut interaction) = self.fullscreen_navigator_interaction.flat()
+                && matches!(
+                    interaction.geometry,
+                    FsNavigatorGeometryIntent::Center { .. }
+                )
+            {
+                interaction.geometry = FsNavigatorGeometryIntent::None;
+                self.fullscreen_navigator_interaction
+                    .set_flat(Some(interaction));
+            }
+            if self
+                .fs_canvas_transform_reset_facts(
+                    video,
+                    self.continuous_reading_active_for_idx(idx),
+                    self.fs_zoom,
+                    self.fs_pan,
+                    self.fs_exclusive_view.is_plane_view(),
+                )
+                .1
+            {
+                self.reset_fs_canvas_transform();
+                self.fs_page_scroll_animation = None;
+                ctx.request_repaint();
+            }
+        }
+        true
+    }
+
+    fn fs_panorama_has_transform(&self) -> bool {
+        self.panorama_state().is_some_and(|pano| {
+            let mut initial = pano.clone();
+            initial.reset();
+            (pano.yaw, pano.pitch, pano.fov_y) != (initial.yaw, initial.pitch, initial.fov_y)
+        })
+    }
+
     /// Both the regular proposal and focus-reclaim early return apply the same
     /// canvas action, including initial-placement retirement and PDF rerendering.
     fn apply_fs_canvas_click(
@@ -48220,20 +48618,7 @@ impl App {
         match canvas_click {
             FsCanvasClickAction::None | FsCanvasClickAction::DepthFocusAt(_) => {}
             FsCanvasClickAction::CloseViewer => close = true,
-            FsCanvasClickAction::ResetTransform => {
-                if self.fs_exclusive_view.is_plane_view() {
-                    self.set_fs_exclusive_view(
-                        crate::fs_exclusive_view::FsExclusiveView::None,
-                        "plane_reset",
-                    );
-                }
-                self.clear_fs_initial_placement_request();
-                self.fs_automatic_initial_view = None;
-                self.fs_zoom = 1.0;
-                self.fs_pan = egui::Vec2::ZERO;
-                self.fs_free_rotation = 0.0;
-                self.maybe_rerender_pdf(1.0);
-            }
+            FsCanvasClickAction::ResetTransform => self.reset_fs_canvas_transform(),
             FsCanvasClickAction::ToggleVideo(idx) => {
                 if let Some(player) = self.fs_video_player(idx) {
                     player.toggle_play();
@@ -48789,25 +49174,13 @@ impl App {
             }
             return self.plan_music_background_click(idx);
         }
-        let rotation = self.fs_free_rotation;
-        let has_transform = plane_active
-            || zoom_differs_from_fit(zoom)
-            || rotation.abs() > TRANSFORM_EPSILON
-            || pan.length_sq() > PAN_EPSILON_SQ;
-        // Dedicated media, continuous, zoom-mode and editing surfaces retain
-        // their released click/reset policy.
-        let ordinary_still = !is_video && !continuous_active && self.fs_in_page_scroll_surface();
-        let belongs_to_view = plane_active
-            || if ordinary_still {
-                self.fs_view_has_moved(zoom, pan, rotation)
-            } else {
-                zoom > ZOOM_NEAR_ONE || rotation.abs() > TRANSFORM_EPSILON
-            };
-        let can_reset = if ordinary_still {
-            belongs_to_view
-        } else {
-            has_transform
-        };
+        let (belongs_to_view, can_reset) = self.fs_canvas_transform_reset_facts(
+            is_video,
+            continuous_active,
+            zoom,
+            pan,
+            plane_active,
+        );
         if close_mode {
             let surface = FsCloseClickSurface {
                 blocked: self.fs_overflow_panel_state.is_open()
@@ -55352,29 +55725,29 @@ impl App {
             let left_idx = unit.presentation[0].idx;
             let right_idx = unit.presentation[1].idx;
             if self.get_rotation(left_idx).is_none() && self.get_rotation(right_idx).is_none() {
-                Some(
-                    if let Some(sources) = sources
-                        && self.effective_view_trim_apply_mode_for_idx(left_idx)
-                            == crate::view_trim::ViewTrimApplyMode::Auto
-                        && self.effective_view_trim_apply_mode_for_idx(right_idx)
+                Some(if let Some(sources) = sources {
+                    let left = self.continuous_reference_content_bbox(
+                        left_idx,
+                        Some(crate::view_trim::ViewTrimSpreadSide::Left),
+                        &sources[0],
+                    );
+                    let right = self.continuous_reference_content_bbox(
+                        right_idx,
+                        Some(crate::view_trim::ViewTrimSpreadSide::Right),
+                        &sources[1],
+                    );
+                    if self.resolved_view_trim_base_mode_for_idx(left_idx)
+                        == crate::view_trim::ViewTrimApplyMode::Auto
+                        && self.resolved_view_trim_base_mode_for_idx(right_idx)
                             == crate::view_trim::ViewTrimApplyMode::Auto
                     {
-                        crate::view_trim::harmonize_spread_auto_bboxes(
-                            self.continuous_reference_content_bbox(
-                                left_idx,
-                                Some(crate::view_trim::ViewTrimSpreadSide::Left),
-                                &sources[0],
-                            ),
-                            self.continuous_reference_content_bbox(
-                                right_idx,
-                                Some(crate::view_trim::ViewTrimSpreadSide::Right),
-                                &sources[1],
-                            ),
-                        )
+                        crate::view_trim::harmonize_spread_auto_bboxes(left, right)
                     } else {
-                        self.view_trim_spread_content_bboxes(left_idx, right_idx)
-                    },
-                )
+                        (left, right)
+                    }
+                } else {
+                    self.view_trim_spread_content_bboxes(left_idx, right_idx)
+                })
             } else {
                 None
             }
@@ -58069,11 +58442,10 @@ impl App {
                     ctx.request_repaint();
                 }
             }
-            // ダブルクリック → 初期視点に戻す (GPano hint or 0)
-            if double_clicked {
-                pano.reset();
-                ctx.request_repaint();
-            }
+        }
+        // Double click restores the initial direction and field of view.
+        if double_clicked {
+            self.reset_fs_panorama_transform(ctx);
         }
         true
     }
@@ -61948,9 +62320,9 @@ impl App {
             }
             let camera_resp = camera_resp.hover_tip_dark(camera_tip);
             if camera_resp.clicked() {
-                let ctrl_held = crate::keyboard_input::focused_key_state_permit(ctx)
-                    .is_some_and(ctrl_held_via_os);
-                if ctx.input(|i| i.modifiers.ctrl) || ctrl_held {
+                if crate::ui_helpers::click_modifiers(&camera_resp, egui::PointerButton::Primary)
+                    .ctrl
+                {
                     *copy_capture_region_pressed = true;
                 } else {
                     *copy_capture_pressed = true;
@@ -65154,6 +65526,20 @@ impl App {
         Some((path, player.screenshot_target_secs(), rotation))
     }
 
+    pub(crate) fn step_video_frames(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        direction: i32,
+        step: crate::settings::VideoSeekStep,
+    ) {
+        let count = self.settings.video_frame_jump_count(step);
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.step_frames(direction, count);
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
     pub(crate) fn step_video_frame(&mut self, ctx: &egui::Context, fs_idx: usize, direction: i32) {
         if let Some(player) = self.fs_video_player(fs_idx) {
             player.step_frame(direction);
@@ -66275,13 +66661,17 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
+        let scope = self.shelf_scope();
+        if self.book_append_rename_reflection_pending(&scope.root) {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return;
+        }
         let indices = self.grid_selection_indices();
         if indices.is_empty() {
             self.show_feedback_warning("追加する画像・動画・ページを選択してください".to_string());
             return;
         }
 
-        let scope = self.shelf_scope();
         let target_folder = crate::books::book_folder(&scope.root, &book_name);
         let mut sources = Vec::new();
         let mut errors = Vec::new();
@@ -66422,15 +66812,23 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let source = crate::books::BookPageSource::ClipboardImage {
-            basename: "clipboard".to_string(),
-            format: self.settings.capture_format,
-            jpeg_matte: crate::capture::JpegMatte::from_fs_transparent_bg_mode(
-                self.fs_transparent_bg_mode,
-            ),
-        };
-        self.start_book_append(ctx, vec![source]);
-        self.show_feedback_warning("クリップボードの画像を追加先の本へ追加中".to_string());
+        let page = self.clipboard_book_append_page();
+        if self.start_book_append(ctx, vec![page]) {
+            self.show_feedback_warning("クリップボードの画像を追加先の本へ追加中".to_string());
+        }
+    }
+
+    fn clipboard_book_append_page(&self) -> crate::books::BookAppendPage {
+        crate::books::BookAppendPage {
+            source: crate::books::BookPageSource::ClipboardImage {
+                basename: "clipboard".to_string(),
+                format: self.settings.capture_format,
+                jpeg_matte: crate::capture::JpegMatte::from_fs_transparent_bg_mode(
+                    self.fs_transparent_bg_mode,
+                ),
+            },
+            origin: crate::book_page_origin::BookPageOrigin::None,
+        }
     }
 
     pub(crate) fn add_fullscreen_image_to_active_book(
@@ -66442,7 +66840,9 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let active_folder = self.active_book_folder_path();
+        let scope = self.shelf_scope();
+        let book_name = self.active_book_name();
+        let active_folder = crate::books::book_folder(&scope.root, &book_name);
         let source = match self.book_page_source_for_idx(
             ctx,
             fs_idx,
@@ -66455,9 +66855,9 @@ impl App {
                 return;
             }
         };
-        let book_name = self.active_book_name();
-        self.start_book_append_to_named(ctx, book_name, vec![source], 0);
-        self.show_feedback_warning("追加先の本へ追加中".to_string());
+        if self.start_book_append_to_named_with_scope(ctx, scope, book_name, vec![source], 0) {
+            self.show_feedback_warning("追加先の本へ追加中".to_string());
+        }
     }
 
     pub(crate) fn add_current_video_frame_to_active_book(
@@ -66469,15 +66869,28 @@ impl App {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
-        let Some((path, target_secs, user_rotation)) = self.video_frame_capture_request(fs_idx)
-        else {
+        let scope = self.shelf_scope();
+        let book_name = self.active_book_name();
+        let Some(page) = self.video_frame_book_append_page(&scope.root, fs_idx) else {
             self.show_feedback_warning("動画フレームを追加できません".to_string());
             return;
         };
+        if self.start_book_append_to_named_with_scope(ctx, scope, book_name, vec![page], 0) {
+            self.show_feedback_warning("動画フレームを追加先の本へ追加中".to_string());
+        }
+    }
+
+    fn video_frame_book_append_page(
+        &self,
+        root: &std::path::Path,
+        fs_idx: usize,
+    ) -> Option<crate::books::BookAppendPage> {
+        let (path, target_secs, user_rotation) = self.video_frame_capture_request(fs_idx)?;
         let format = self.settings.capture_format;
         let jpeg_matte =
             crate::capture::JpegMatte::from_fs_transparent_bg_mode(self.fs_transparent_bg_mode);
         let basename = crate::capture::basename_for_path(&path);
+        let origin = Self::book_origin_for_file(root, &path);
         let source = crate::books::BookPageSource::VideoFrame {
             path,
             target_secs,
@@ -66486,8 +66899,7 @@ impl App {
             format,
             jpeg_matte,
         };
-        self.start_book_append(ctx, vec![source]);
-        self.show_feedback_warning("動画フレームを追加先の本へ追加中".to_string());
+        Some(crate::books::BookAppendPage { source, origin })
     }
 
     /// 集約グリッドの `GridItem::Stack` セルが指すスタックのメンバー画像 (実ファイル) のパス列を返す。
@@ -66512,7 +66924,7 @@ impl App {
         &mut self,
         path: &std::path::Path,
         target_book_folder: &std::path::Path,
-    ) -> Result<crate::books::BookPageSource, String> {
+    ) -> Result<crate::books::BookAppendPage, String> {
         let original_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -66520,11 +66932,19 @@ impl App {
             .unwrap_or_else(|| "page".to_string());
         // 同じ本への自己追加だけを拒否する。別本のページも後段編集があれば通常画像と
         // 同じ full composite 判定へ通す。
-        if let Some(book_folder) = self.compiled_book_page_folder(path) {
+        let origin = if let Some(book_folder) = target_book_folder
+            .parent()
+            .and_then(|root| Self::compiled_book_page_folder(root, path))
+        {
             if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                 return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
             }
-        }
+            crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path.to_path_buf())
+        } else {
+            crate::book_page_origin::BookPageOrigin::Recorded(
+                crate::book_page_origin::PageOrigin::File(path.to_path_buf()),
+            )
+        };
         let key = crate::adjustment_db::normalize_path(path);
         let rotation = self
             .rotation_db
@@ -66573,6 +66993,7 @@ impl App {
                 edits,
             })
         }
+        .map(|source| crate::books::BookAppendPage { source, origin })
     }
 
     /// メンバーパスの有効補正パラメータ (`effective_params(idx)` のパスベース版)。
@@ -66854,42 +67275,86 @@ impl App {
         idx: usize,
         mode: BookAddMode,
         target_book_folder: &std::path::Path,
-    ) -> Result<crate::books::BookPageSource, String> {
+    ) -> Result<crate::books::BookAppendPage, String> {
         let item = self
             .items
             .get(idx)
             .cloned()
             .ok_or_else(|| "このアイテムは追加できません".to_string())?;
-        if let GridItem::Video(path) = &item {
-            if mode != BookAddMode::Grid {
-                return Err("動画は再生中のフレーム追加を使ってください".to_string());
-            }
-            if path
-                .parent()
-                .is_some_and(|parent| crate::folder_tree::path_eq(parent, target_book_folder))
-            {
-                return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
-            }
-            return Ok(crate::books::BookPageSource::File {
-                src: path.clone(),
-                original_name: path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("page")
-                    .to_owned(),
-            });
+        if matches!(&item, GridItem::Video(_)) && mode != BookAddMode::Grid {
+            return Err("動画は再生中のフレーム追加を使ってください".to_string());
         }
-        if let GridItem::Image(path) = &item
-            && let Some(book_folder) = self.compiled_book_page_folder(path)
-        {
-            if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
-                return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
+        // K1: images and videos from a compiled book inherit the page's origin.
+        let origin = match &item {
+            GridItem::Image(path) | GridItem::Video(path) => {
+                if let Some(book_folder) = target_book_folder
+                    .parent()
+                    .and_then(|root| Self::compiled_book_page_folder(root, path))
+                {
+                    if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
+                        return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
+                    }
+                    crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path.clone())
+                } else {
+                    crate::book_page_origin::BookPageOrigin::Recorded(
+                        crate::book_page_origin::PageOrigin::File(path.clone()),
+                    )
+                }
             }
+            GridItem::ZipImage {
+                zip_path,
+                entry_name,
+            } => {
+                let archive = if self
+                    .current_folder
+                    .as_ref()
+                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, zip_path))
+                {
+                    self.archive_source_override.as_ref().unwrap_or(zip_path)
+                } else {
+                    zip_path
+                };
+                crate::book_page_origin::BookPageOrigin::Recorded(
+                    crate::book_page_origin::PageOrigin::ArchiveEntry {
+                        archive: archive.clone(),
+                        entry: entry_name.clone(),
+                    },
+                )
+            }
+            GridItem::PdfPage {
+                pdf_path, page_num, ..
+            } => crate::book_page_origin::BookPageOrigin::Recorded(
+                crate::book_page_origin::PageOrigin::DocumentPage {
+                    document: pdf_path.clone(),
+                    page: *page_num,
+                },
+            ),
+            _ => return Err("このアイテムは本へ追加できません".to_string()),
+        };
+        if let GridItem::Video(path) = &item {
+            return Ok(crate::books::BookAppendPage {
+                source: crate::books::BookPageSource::File {
+                    src: path.clone(),
+                    original_name: path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("page")
+                        .to_owned(),
+                },
+                origin,
+            });
         }
         let key = self
             .page_path_key(idx)
             .ok_or_else(|| "このアイテムは追加できません".to_string())?;
-        let params = self.effective_params(idx).clone();
+        let params = self
+            .effective_params_with_compiled_book_page(idx, || {
+                matches!(
+                    &origin,
+                    crate::book_page_origin::BookPageOrigin::CopyFromBookPage(_)
+                )
+            })
+            .clone();
         let rotation = self.get_rotation(idx);
         let needs_composite = crate::books::page_requires_full_composite(
             &params,
@@ -66993,7 +67458,10 @@ impl App {
             }
             _ => Err("このアイテムは本へ追加できません".to_string()),
         }
-        .map(|source| source.qualify(composition_check))
+        .map(|source| crate::books::BookAppendPage {
+            source: source.qualify(composition_check),
+            origin,
+        })
     }
 
     /// グリッド選択を一括エクスポートの入力へ変換する。戻り値は
@@ -67296,10 +67764,25 @@ impl App {
         }
     }
 
-    fn compiled_book_page_folder(&self, path: &std::path::Path) -> Option<std::path::PathBuf> {
-        let root = self.book_root_path();
+    fn book_origin_for_file(
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> crate::book_page_origin::BookPageOrigin {
+        if Self::compiled_book_page_folder(root, path).is_some() {
+            crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path.to_path_buf())
+        } else {
+            crate::book_page_origin::BookPageOrigin::Recorded(
+                crate::book_page_origin::PageOrigin::File(path.to_path_buf()),
+            )
+        }
+    }
+
+    fn compiled_book_page_folder(
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Option<std::path::PathBuf> {
         path.parent()
-            .filter(|parent| crate::books::is_direct_book_folder(&root, parent))
+            .filter(|parent| crate::books::is_direct_book_folder(root, parent))
             .map(std::path::Path::to_path_buf)
     }
 
@@ -67864,9 +68347,9 @@ impl App {
                     "EXIF の縮小画像は外します。外せなかったときや、XMP などに縮小画像が残っていそうなときは、",
                     "書き出しの後で知らせます (隠した部分が縮小画像に残ることがあります)。",
                 ));
-                if !metadata_possible {
-                    ui.small("形式変換、PDF、見開き合成、魚眼ではメタデータ保持は無効です");
-                }
+                ui.small(if metadata_possible { " " } else {
+                    "形式変換、PDF、見開き合成、魚眼ではメタデータ保持は無効です"
+                });
 
                 ui.add_space(6.0);
                 ui.label("出力サイズ");
@@ -68522,7 +69005,7 @@ impl App {
             return key_action;
         }
 
-        if self.consume_cvd_sim_shortcuts(ctx) {
+        if self.consume_global_view_shortcuts(ctx) {
             return key_action;
         }
 
@@ -68750,7 +69233,25 @@ impl App {
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::VideoFrameStepForward);
-        let frame_step_key = ctrl_shift_left || ctrl_shift_right;
+        let frame_jump_action = if !ctrl_shift_left
+            && !ctrl_shift_right
+            && tile_left_ctrl.is_none()
+            && tile_right_ctrl.is_none()
+        {
+            [
+                KeyAction::VideoFrameJumpBackSmall,
+                KeyAction::VideoFrameJumpForwardSmall,
+                KeyAction::VideoFrameJumpBackMedium,
+                KeyAction::VideoFrameJumpForwardMedium,
+                KeyAction::VideoFrameJumpBackLarge,
+                KeyAction::VideoFrameJumpForwardLarge,
+            ]
+            .into_iter()
+            .find(|action| self.keymap.consume_action(ctx, *action))
+        } else {
+            None
+        };
+        let frame_step_key = ctrl_shift_left || ctrl_shift_right || frame_jump_action.is_some();
         let shift_left = !frame_step_key
             && self
                 .keymap
@@ -69015,6 +69516,10 @@ impl App {
                 VideoKeyActionSurface::EguiVideo,
             );
         }
+        if let Some(action) = frame_jump_action {
+            let (direction, step) = action.video_frame_jump().expect("frame jump action");
+            self.step_video_frames(ctx, fs_idx, direction, step);
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             #[cfg(not(windows))]
             if play_pause {
@@ -69276,27 +69781,20 @@ impl App {
         // 何らかの動画ショートカット入力があれば HUD のフェードタイマをリセット
         // (= HUD を再表示)。マウス活動と同様の扱い。
         // J/K: マーカー (チャプター/ブックマーク/ピン) 間の前後ジャンプ。
-        // 現在再生位置 ± epsilon を境にした最近接探索で「現在マーカーで足踏み」を防ぐ。
-        // J で前のマーカーが見つからないときは動画先頭 (0.0) へ seek (= 既に先頭に
-        // 居る場合だけ何もしない、閾値は ALREADY_AT_START_TOL)。K のときは何もしない。
-        const ALREADY_AT_START_TOL: f64 = 0.05;
         if prev_marker_key || next_marker_key {
             let markers = self.collect_video_nav_markers(fs_idx);
-            let current = self
-                .fs_video_player(fs_idx)
-                .map(|p| p.user_seek_base_secs())
-                .unwrap_or(0.0);
-            let target: Option<NavMarker> = if next_marker_key {
-                markers
-                    .iter()
-                    .find(|m| m.pts > current + NAV_MARKER_EPSILON)
-                    .cloned()
-            } else {
-                markers
-                    .iter()
-                    .rev()
-                    .find(|m| m.pts < current - NAV_MARKER_EPSILON)
-                    .cloned()
+            let player = self.fs_video_player(fs_idx);
+            let current = player.map_or(0.0, |p| p.user_seek_base_secs());
+            let landed = player.and_then(|p| p.marker_landed_secs());
+            let starts: Vec<_> = markers
+                .iter()
+                .map(|m| player.map_or(m.pts, |p| p.clamp_seek_target(m.pts)))
+                .collect();
+            let decision =
+                crate::video_bookmarks::marker_target(&starts, current, landed, next_marker_key);
+            let target = match decision {
+                Some(crate::video_bookmarks::MarkerTarget::Marker(i)) => Some(markers[i].clone()),
+                _ => None,
             };
             match target {
                 Some(m) => {
@@ -69337,7 +69835,7 @@ impl App {
                     };
                     self.show_feedback_toast(toast);
                 }
-                None if !next_marker_key && current > ALREADY_AT_START_TOL => {
+                None if decision == Some(crate::video_bookmarks::MarkerTarget::Start) => {
                     // J キーで前のマーカーが見つからない (= 最初のマーカー手前または空) かつ
                     // 既に先頭に居なければ動画先頭へ seek。
                     if let Some(p) = self.fs_video_player(fs_idx) {
@@ -69370,39 +69868,10 @@ impl App {
             self.close_video_tile_mode();
         }
 
-        // Phase 5.4.1: ブックマーク追加。現在位置 + 動画パスを取得して DB に挿入。
-        // 借用衝突を避けるため `if let Some(player)` 短いスコープで pos / path を抜く。
-        // Codex P5.4 M2 反映: Loading / エラー状態では追加させない (= 0.0s に
-        // ゴミブックマークが入るのを防ぐ)。info() が来ている = duration / has_audio が
-        // 確定 = 1 フレーム以上は decoder が動いている前提。
+        // B キーも他の追加入口と同じ重複判定・通知を使う。
         if bookmark_key {
-            let snapshot = match self.fs_cache.get(&fs_idx) {
-                Some(FsCacheEntry::Video { player, .. }) => {
-                    if player.error().is_some() || player.info().is_none() {
-                        None
-                    } else {
-                        Some((player.path().clone(), player.current_marker_secs()))
-                    }
-                }
-                _ => None,
-            };
-            if let Some((path, pts)) = snapshot {
-                let Some(db) = self.user_video_bookmark_db() else {
-                    return key_action;
-                };
-                if let Err(e) = db.add(&path, pts, None, &[]) {
-                    crate::logger::log(format!("video bookmark add failed: {e}"));
-                } else {
-                    crate::logger::log(format!(
-                        "video bookmark added: pts={pts:.2}s {}",
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                    ));
-                    self.notify_bookmarks_changed();
-                    self.refresh_fullscreen_video_marker_cache(fs_idx);
-                    #[cfg(windows)]
-                    self.sync_native_video_timeline_markers(fs_idx);
-                }
-            }
+            #[cfg(windows)]
+            self.add_native_video_bookmark(fs_idx, None);
         }
         key_action
     }
@@ -69492,11 +69961,12 @@ impl App {
     }
 
     fn set_music_timeline_row_secs_from_input(&mut self, new_secs: f64) -> bool {
-        if (new_secs - self.music_timeline_row_secs).abs() < f64::EPSILON {
+        if (new_secs - self.settings.music_timeline_row_secs()).abs() < f64::EPSILON {
             return false;
         }
-        self.music_timeline_row_secs = new_secs;
+        self.settings.music_timeline_row_secs = new_secs as u32;
         self.music_timeline_reanchor_playhead_once = true;
+        self.settings.save();
         true
     }
 
@@ -69544,7 +70014,12 @@ impl App {
 
     fn apply_music_timeline_ctrl_wheel_delta(&mut self, wheel_y: f32) {
         let delta = if wheel_y > 0.0 { -1 } else { 1 };
-        let new_secs = crate::ui_music_timeline::step_row_secs(self.music_timeline_row_secs, delta);
+        self.step_music_timeline_row_secs(delta);
+    }
+
+    fn step_music_timeline_row_secs(&mut self, delta: i32) {
+        let new_secs =
+            crate::ui_music_timeline::step_row_secs(self.settings.music_timeline_row_secs(), delta);
         if self.set_music_timeline_row_secs_from_input(new_secs) {
             self.show_feedback_toast(crate::ui_music_timeline::format_row_secs(new_secs));
         }
@@ -70094,7 +70569,7 @@ impl App {
             );
             child.set_clip_rect(timeline_rect);
             crate::os_theme::apply_dark_ui(&mut child);
-            let row_secs = self.music_timeline_row_secs;
+            let row_secs = self.settings.music_timeline_row_secs();
             let analysis_version = self.music_analysis_version;
             // ScrollArea と同じ保存 ID で、スクロール位置の所有者の交代だけを検出する。
             // ScrollArea は salt を IdSalt で包んでから ID を作るので、同じ形で計算する。
@@ -70123,6 +70598,23 @@ impl App {
                 .music_timeline_scroll_cooldown_until
                 .is_none_or(|t| now >= t);
             let analysis = self.music_analysis.as_ref().unwrap();
+            // Borrow metadata; use the source match from music_bookmark_starts_for.
+            let marker_player = match self.fs_cache.get(&fs_idx) {
+                Some(FsCacheEntry::Video { player, .. }) if self.fullscreen_idx == Some(fs_idx) => {
+                    Some(player)
+                }
+                _ => None,
+            };
+            let chapters = marker_player
+                .and_then(|p| p.info())
+                .map(|i| i.chapters.as_slice())
+                .unwrap_or(&[]);
+            let markers = crate::ui_music_timeline::music_timeline_markers_for_source(
+                marker_player.map(|p| p.path().as_path()),
+                self.music_bookmarks_loaded_for.as_deref(),
+                &self.music_bookmarks,
+                chapters,
+            );
             let cache = &mut self.music_timeline_cache;
             let mut outcome = crate::ui_music_timeline::MusicTimelineOutcome::default();
             #[cfg(test)]
@@ -70177,6 +70669,7 @@ impl App {
                         dark,
                         left_gutter,
                         self.settings.music_note_color_scheme,
+                        markers,
                     );
                     if let Some(offset) = center_offset
                         && outcome.seek_request.is_none()
@@ -71500,6 +71993,296 @@ mod music_full_width_hud_tests {
                 assert!(app.fs_info_panel.locked);
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod standalone_taskbar_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct Backend {
+        saved: Option<(egui::ViewportId, egui::ViewportBuilder)>,
+        builders: Vec<egui::ViewportBuilder>,
+        commands: Vec<egui::ViewportCommand>,
+        recreations: usize,
+    }
+
+    fn renderer(ctx: &egui::Context) -> Rc<RefCell<Backend>> {
+        let backend = Rc::new(RefCell::new(Backend::default()));
+        let captured = backend.clone();
+        ctx.set_embed_viewports(false);
+        install_fs_navigator_input_tracking(ctx);
+        ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            {
+                let mut backend = captured.borrow_mut();
+                backend.builders.push(viewport.builder.clone());
+                if let Some((id, saved)) = &mut backend.saved {
+                    assert_eq!(*id, viewport.ids.this, "must reuse the same viewport");
+                    let (commands, recreate) = saved.patch(viewport.builder.clone());
+                    backend.commands.extend(commands);
+                    backend.recreations += usize::from(recreate);
+                } else {
+                    backend.saved = Some((viewport.ids.this, viewport.builder.clone()));
+                }
+            }
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    viewport_id: viewport.ids.this,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 480.0),
+                    )),
+                    viewports: [
+                        (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                        (
+                            viewport.ids.this,
+                            egui::ViewportInfo {
+                                parent: Some(egui::ViewportId::ROOT),
+                                focused: Some(true),
+                                ..Default::default()
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+                |ui| (viewport.viewport_ui_cb)(ui),
+            );
+            output.drop_without_applying_deltas();
+        });
+        backend
+    }
+
+    fn image_app(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        page_turn_submission_tests::install_ready_pages(&mut app, ctx, SpreadMode::Single);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.window_visible = true;
+        app.native_video_in_window_active = false;
+        assert!(app.main_hwnd.is_none());
+        assert!(app.fs_viewport_output.is_none());
+        app
+    }
+
+    fn collect_outer_commands(backend: &Rc<RefCell<Backend>>, output: egui::FullOutput) {
+        let mut backend = backend.borrow_mut();
+        let id = backend.saved.as_ref().expect("viewport was rendered").0;
+        // Child end_pass leaves commands queued until the outermost immediate pass ends.
+        backend
+            .commands
+            .extend(output.viewport_output[&id].commands.iter().cloned());
+        output.drop_without_applying_deltas();
+    }
+
+    fn still_frame(ctx: &egui::Context, app: &mut App, backend: &Rc<RefCell<Backend>>) {
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.render_fullscreen_viewport_with_outcome(ui);
+        });
+        collect_outer_commands(backend, output);
+    }
+
+    fn backdrop_frame(ctx: &egui::Context, app: &mut App, backend: &Rc<RefCell<Backend>>) {
+        // Enter the production cover renderer directly: no native player/GPU is needed
+        // to model the interval before the presenter's HWND becomes available.
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.show_native_video_black_backdrop(ui.ctx(), 0);
+        });
+        collect_outer_commands(backend, output);
+    }
+
+    #[test]
+    fn image_to_video_backdrop_two_frames_preserves_window() {
+        std::thread::spawn(|| {
+            let ctx = egui::Context::default();
+            let mut app = image_app(&ctx);
+            let backend = renderer(&ctx);
+            still_frame(&ctx, &mut app, &backend);
+            assert_eq!(backend.borrow().builders[0].taskbar, Some(true));
+            backend.borrow_mut().builders.clear();
+            backend.borrow_mut().commands.clear();
+            app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
+            backdrop_frame(&ctx, &mut app, &backend);
+            backdrop_frame(&ctx, &mut app, &backend);
+            let backend = backend.borrow();
+            assert!(backend.builders.len() >= 2);
+            assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
+            assert_eq!(
+                backend.recreations, 0,
+                "taskbar true -> false recreated a hidden HWND"
+            );
+            assert!(
+                !backend
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn fresh_video_backdrop_then_image_preserves_window() {
+        std::thread::spawn(|| {
+            let ctx = egui::Context::default();
+            let mut app = image_app(&ctx);
+            let backend = renderer(&ctx);
+            let image = app.items[0].clone();
+            app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
+            backdrop_frame(&ctx, &mut app, &backend);
+            {
+                let backend = backend.borrow();
+                assert_eq!(backend.builders[0].taskbar, Some(false));
+                assert_eq!(backend.builders[0].visible, Some(false));
+                assert!(
+                    backend
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+                );
+            }
+            backend.borrow_mut().builders.clear();
+            backend.borrow_mut().commands.clear();
+            app.items[0] = image;
+            still_frame(&ctx, &mut app, &backend);
+            let backend = backend.borrow();
+            assert!(!backend.builders.is_empty());
+            assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
+            assert_eq!(
+                backend.recreations, 0,
+                "taskbar false -> true recreated the backdrop HWND"
+            );
+            assert!(
+                !backend
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn inactive_and_hide_preserve_standalone_taskbar() {
+        std::thread::spawn(|| {
+            for from_video in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = image_app(&ctx);
+                let backend = renderer(&ctx);
+                if from_video {
+                    backdrop_frame(&ctx, &mut app, &backend);
+                } else {
+                    still_frame(&ctx, &mut app, &backend);
+                    assert_eq!(backend.borrow().builders[0].taskbar, Some(true));
+                    assert_eq!(backend.borrow().builders[0].visible, Some(false));
+                    assert!(
+                        backend
+                            .borrow()
+                            .commands
+                            .iter()
+                            .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+                    );
+                }
+                backend.borrow_mut().builders.clear();
+                backend.borrow_mut().commands.clear();
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let builder = app.build_inactive_fullscreen_viewport_builder(0);
+                    ui.ctx().show_viewport_immediate(
+                        app.fs_viewport_output.unwrap().viewport_id(),
+                        builder,
+                        |_, _| {},
+                    );
+                    app.hide_owned_viewport_output(ui.ctx(), "taskbar_test", false);
+                });
+                collect_outer_commands(&backend, output);
+                let backend = backend.borrow();
+                assert_eq!(backend.builders.len(), 2);
+                assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
+                assert_eq!(
+                    backend.recreations, 0,
+                    "inactive/hide must preserve either creation policy"
+                );
+                assert!(
+                    backend
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Visible(false)))
+                );
+                assert!(
+                    !backend
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+                );
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn image_backdrop_then_recreate_after_hide_wait_preserves_window() {
+        std::thread::spawn(|| {
+            let ctx = egui::Context::default();
+            let mut app = image_app(&ctx);
+            let backend = renderer(&ctx);
+            still_frame(&ctx, &mut app, &backend);
+            app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
+            backdrop_frame(&ctx, &mut app, &backend);
+            let output = app.fs_viewport_output.as_mut().unwrap();
+            let crate::app::ShownViewportOutput::Standalone {
+                recreate_after_hide,
+                ..
+            } = output
+            else {
+                panic!("expected Standalone backdrop");
+            };
+            *recreate_after_hide = true;
+            app.fullscreen_idx = None;
+            backend.borrow_mut().builders.clear();
+            backend.borrow_mut().commands.clear();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let builder = app.build_inactive_fullscreen_viewport_builder_with_source(
+                    0,
+                    "keep_alive_holdover",
+                );
+                ui.ctx().show_viewport_immediate(
+                    app.fs_viewport_output.unwrap().viewport_id(),
+                    builder,
+                    |_, _| {},
+                );
+            });
+            collect_outer_commands(&backend, output);
+            let backend = backend.borrow();
+            assert_eq!(backend.builders.len(), 1);
+            assert_eq!(
+                backend.recreations, 0,
+                "waiting before hide must not change the inherited taskbar=true"
+            );
+            assert_eq!(backend.builders[0].taskbar, None);
+            assert_eq!(backend.saved.as_ref().unwrap().1.taskbar, Some(true));
+            assert!(
+                !backend
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Visible(_)))
+            );
+            assert!(matches!(
+                app.fs_viewport_output,
+                Some(crate::app::ShownViewportOutput::Standalone {
+                    recreate_after_hide: true,
+                    ..
+                })
+            ));
+        })
+        .join()
+        .unwrap();
     }
 }
 
@@ -73046,6 +73829,87 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn viewer_drop_1301_active_inactive_and_hidden_builders_keep_drop_disabled() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let hidden = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured = hidden.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            *captured.borrow_mut() = Some(viewport.builder.clone());
+            let raw = egui::RawInput {
+                viewport_id: viewport.ids.this,
+                viewports: std::iter::once((viewport.ids.this, egui::ViewportInfo::default()))
+                    .collect(),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui));
+            crate::egui_output::discard_headless_output(output);
+        });
+        for detached in [false, true] {
+            let output = if detached {
+                crate::app::ShownViewportOutput::Detached { window_id: 1301 }
+            } else {
+                crate::app::ShownViewportOutput::Standalone {
+                    owner: app.projected_viewer_context_id_for_test(),
+                    generation: app.fs_viewport_generation,
+                    recreate_after_hide: false,
+                }
+            };
+            app.fs_viewport_output = Some(output);
+            let active = if detached {
+                app.build_detached_viewer_viewport_builder(
+                    0,
+                    None,
+                    DetachedViewportBuilderVisibility::Preserve,
+                    false,
+                    None,
+                    "drop_1301_test",
+                )
+            } else {
+                app.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, false)
+            };
+            assert_eq!(active.drag_and_drop, Some(false));
+            let inactive =
+                app.build_inactive_fullscreen_viewport_builder_with_source(0, "drop_1301_test");
+            assert_eq!(inactive.drag_and_drop, Some(false));
+            let frame = ctx.run_ui(Default::default(), |ui| {
+                app.hide_owned_viewport_output(ui.ctx(), "drop_1301_test", false)
+            });
+            crate::egui_output::discard_headless_output(frame);
+            let hidden = hidden
+                .borrow_mut()
+                .take()
+                .expect("hide uses the existing viewport builder");
+            assert_eq!(hidden.drag_and_drop, Some(false));
+            let mut previous = active.clone();
+            for next in [inactive, hidden, active] {
+                // Other creation-only attributes can legitimately differ between these paths.
+                // Compare against the identical patch with D&D left unchanged to isolate its cause.
+                let mut without_drop = next.clone();
+                without_drop.drag_and_drop = None;
+                let mut baseline = previous.clone();
+                let expected = baseline.patch(without_drop).1;
+                assert_eq!(previous.patch(next).1, expected);
+                assert_eq!(previous.drag_and_drop, Some(false));
+            }
+        }
+        for transparent in [false, true] {
+            for taskbar in [false, true] {
+                assert_eq!(
+                    app.build_fullscreen_viewport_builder_with_transparency_and_taskbar(
+                        transparent,
+                        taskbar
+                    )
+                    .drag_and_drop,
+                    Some(false)
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn active_and_inactive_viewer_builders_follow_saved_window_level() {
         let mut app = crate::app::setup_app_for_test();
         for enabled in [false, true] {
@@ -73797,7 +74661,6 @@ mod tests {
         app.page_identity_index = Arc::new(identity_index);
         app.viewer_navigation_caches.invalidate();
         let info = app.fullscreen_seek_info_cached(3).unwrap();
-        assert!(info.has_page_strip_content());
         assert_eq!(info.current_pos, 1);
         assert_eq!(*info.image_indices, vec![1, 3]);
         assert_eq!(*info.counted_page_indices, vec![0, 1, 2, 3, 4]);
@@ -73829,18 +74692,20 @@ mod tests {
         app.visible_indices = (0..5).collect();
         assert_ne!(app.items_generation, old_generation);
         let ordinary = app.fullscreen_seek_info_cached(3).unwrap();
-        assert!(!ordinary.has_page_strip_content());
         app.fullscreen_idx = Some(3);
-        assert!(!app.open_page_overview(viewport, Default::default()));
-        assert!(app.page_overview.session().is_none());
-        assert!(Arc::ptr_eq(
-            &ordinary.image_indices,
-            &ordinary.counted_page_indices
-        ));
+        assert!(app.open_page_overview(viewport, Default::default()));
+        let view = app.page_overview.session().unwrap().view();
+        assert_eq!(view.projection.reader_order().as_slice(), &[1, 3]);
+        assert_eq!(view.projection.page_total(), 5);
+        assert_eq!(view.projection.page_number(0), Some(2));
+        assert_eq!(view.projection.page_number(1), Some(4));
+        assert_eq!(view.capture_select(0).unwrap().target.items_idx, 1);
+        assert_eq!(view.capture_select(1).unwrap().target.items_idx, 3);
+        app.close_page_overview();
         assert_eq!(
             app.still_seek_label_for_prepared_units(3, &ordinary, false, None)
                 .as_deref(),
-            Some("2 / 2")
+            Some("4 / 5")
         );
         let items = app.items.clone();
         let identity_index = Arc::clone(&app.page_identity_index);
@@ -73853,10 +74718,78 @@ mod tests {
         app.visible_indices = (0..5).collect();
         let restored = app.fullscreen_seek_info_cached(3).unwrap();
         assert_eq!(*restored.counted_page_indices, vec![0, 1, 2, 3, 4]);
-        assert!(restored.has_page_strip_content());
         app.fullscreen_idx = Some(3);
         assert!(app.open_page_overview(viewport, Default::default()));
         app.close_page_overview();
+    }
+
+    #[test]
+    fn section1416_mixed_listing_seek_and_overview_count_video_but_land_on_images() {
+        use crate::app::book_materialization::ProjectionRecipe;
+        let mut app = crate::app::setup_app_for_test();
+        app.current_folder = Some(app.tmp.path().join("mixed"));
+        app.projection_recipe = ProjectionRecipe::OrdinaryList;
+        app.items = vec![
+            GridItem::Video("first.mp4".into()),
+            GridItem::Image("first.png".into()),
+            GridItem::Video("second.mp4".into()),
+            GridItem::Image("second.png".into()),
+            GridItem::Audio("track.mp3".into()),
+            GridItem::Folder("child".into()),
+            GridItem::ZipFile("book.zip".into()),
+        ];
+        app.visible_indices = (0..app.items.len()).collect();
+        app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
+        app.image_metas = vec![None; app.items.len()];
+        app.page_identity_index = Arc::new(
+            crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+                &app.items,
+                None,
+                Default::default(),
+            ),
+        );
+        for (idx, label) in [(1, "2 / 4"), (3, "4 / 4")] {
+            let info = app.fullscreen_seek_info_cached(idx).unwrap();
+            assert_eq!(*info.image_indices, vec![1, 3]);
+            assert_eq!(*info.counted_page_indices, vec![0, 1, 2, 3]);
+            assert_eq!(
+                app.still_seek_label_for_prepared_units(idx, &info, true, None)
+                    .as_deref(),
+                Some(label)
+            );
+        }
+        app.fullscreen_idx = Some(3);
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        assert!(app.open_page_overview(viewport, Default::default()));
+        let view = app.page_overview.session().unwrap().view();
+        assert_eq!(view.projection.page_total(), 4);
+        for (ordinal, idx, page) in [(0, 1, 2), (1, 3, 4)] {
+            assert_eq!(view.projection.page_number(ordinal), Some(page));
+            assert_eq!(view.capture_select(ordinal).unwrap().target.items_idx, idx);
+        }
+        app.close_page_overview();
+        for idx in [0, 2, 4, 5, 6] {
+            assert!(app.fullscreen_seek_info_cached(idx).is_none());
+        }
+        app.fullscreen_idx = Some(0);
+        assert!(!app.open_page_overview(viewport, Default::default()));
+        app.visible_indices = vec![1, 3, 4, 5, 6];
+        app.viewer_navigation_caches.invalidate();
+        let images_only = app.fullscreen_seek_info_cached(3).unwrap();
+        assert!(Arc::ptr_eq(
+            &images_only.image_indices,
+            &images_only.counted_page_indices
+        ));
+        assert!(images_only.seek_positions.is_none());
+        assert_eq!(
+            app.still_seek_label_for_prepared_units(3, &images_only, true, None)
+                .as_deref(),
+            Some("2 / 2")
+        );
+        app.visible_indices = vec![0, 2];
+        app.viewer_navigation_caches.invalidate();
+        assert!(app.fullscreen_seek_info_cached(0).is_none());
+        assert!(!app.open_page_overview(viewport, Default::default()));
     }
 
     #[test]
@@ -73873,28 +74806,34 @@ mod tests {
         app.visible_indices = (0..5).collect();
         app.projection_recipe =
             ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book")));
-        let info = app.fullscreen_seek_info_cached(1).unwrap();
         let units = [
             SpreadDisplayUnit::paired(1, 1, 2),
             SpreadDisplayUnit::singleton(4, 4, SpreadDisplaySingletonCause::ExplicitAlone),
         ];
-        for (mode, expected) in [(SpreadMode::Ltr, "2, 3 / 5"), (SpreadMode::Rtl, "3, 2 / 5")] {
-            app.spread_mode = mode;
-            assert_eq!(
-                app.still_seek_label_for_prepared_units(1, &info, false, Some(&units))
-                    .as_deref(),
-                Some(expected)
-            );
-            assert_eq!(
-                app.still_seek_label_for_prepared_units(1, &info, true, Some(&units))
-                    .as_deref(),
-                Some("2 / 5")
-            );
-            assert_eq!(
-                app.still_seek_label_for_prepared_units(4, &info, true, Some(&units))
-                    .as_deref(),
-                Some("5 / 5")
-            );
+        for compiled in [true, false] {
+            if !compiled {
+                app.projection_recipe = ProjectionRecipe::OrdinaryList;
+            }
+            app.viewer_navigation_caches.invalidate();
+            let info = app.fullscreen_seek_info_cached(1).unwrap();
+            for (mode, expected) in [(SpreadMode::Ltr, "2, 3 / 5"), (SpreadMode::Rtl, "3, 2 / 5")] {
+                app.spread_mode = mode;
+                assert_eq!(
+                    app.still_seek_label_for_prepared_units(1, &info, false, Some(&units))
+                        .as_deref(),
+                    Some(expected)
+                );
+                assert_eq!(
+                    app.still_seek_label_for_prepared_units(1, &info, true, Some(&units))
+                        .as_deref(),
+                    Some("2 / 5")
+                );
+                assert_eq!(
+                    app.still_seek_label_for_prepared_units(4, &info, true, Some(&units))
+                        .as_deref(),
+                    Some("5 / 5")
+                );
+            }
         }
     }
 
@@ -73916,8 +74855,7 @@ mod tests {
                 ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book")));
             app.viewer_navigation_caches.invalidate();
             let info = app.fullscreen_seek_info_cached(0).unwrap();
-            assert_eq!(info.other_count, 1);
-            assert!(!info.has_page_strip_content());
+            assert_eq!(*info.image_indices, vec![0]);
             assert_eq!(*info.counted_page_indices, vec![0, 1]);
         }
         app.items = vec![GridItem::Video(PathBuf::new())];
@@ -73935,18 +74873,21 @@ mod tests {
             GridItem::Video(PathBuf::new()),
             GridItem::Image(PathBuf::new()),
         ];
-        app.items = items.clone();
+        app.items = items;
         app.visible_indices = vec![0, 1];
         app.projection_recipe =
             ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book")));
         let main = app.fullscreen_seek_info_cached(1).unwrap();
         let sibling = app.build_window_context_for_test(1200175, |owner| {
-            owner.items = items;
-            owner.visible_indices = vec![0, 1];
+            owner.items = (0..3)
+                .map(|idx| GridItem::Image(PathBuf::from(format!("/ordinary/{idx}.png"))))
+                .collect();
+            owner.visible_indices = vec![0, 1, 2];
             owner.projection_recipe = ProjectionRecipe::OrdinaryList;
             let info = owner.fullscreen_seek_info_cached(1).unwrap();
-            assert_eq!(*info.counted_page_indices, vec![1]);
-            assert!(!info.has_page_strip_content());
+            assert_eq!(*info.counted_page_indices, vec![0, 1, 2]);
+            assert!(Arc::ptr_eq(&info.image_indices, &info.counted_page_indices));
+            assert!(info.seek_positions.is_none());
         });
         let after = app.fullscreen_seek_info_cached(1).unwrap();
         assert!(Arc::ptr_eq(
@@ -73955,15 +74896,17 @@ mod tests {
         ));
         app.with_window_context_for_test(sibling, |owner| {
             let info = owner.fullscreen_seek_info_cached(1).unwrap();
-            assert_eq!(*info.counted_page_indices, vec![1]);
+            assert_eq!(*info.counted_page_indices, vec![0, 1, 2]);
             assert!(Arc::ptr_eq(&info.image_indices, &info.counted_page_indices));
+            assert!(info.seek_positions.is_none());
         });
         let after = app.fullscreen_seek_info_cached(1).unwrap();
         assert!(Arc::ptr_eq(
             &main.counted_page_indices,
             &after.counted_page_indices
         ));
-        assert!(after.has_page_strip_content());
+        assert_eq!(*after.image_indices, vec![1]);
+        assert!(after.seek_positions.is_some());
     }
 
     #[test]
@@ -74148,11 +75091,7 @@ mod tests {
                 image_indices: Arc::new(vec![0]),
                 seek_positions: None,
                 counted_page_indices: Arc::new(vec![0]),
-                is_compiled_book: false,
                 current_pos: 0,
-                media_count: 2,
-                video_count: 1,
-                other_count: 0,
             },
         );
 
@@ -74191,57 +75130,40 @@ mod tests {
                 })
                 .collect();
             app.visible_indices = (0..5).collect();
-            app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
-            app.viewer_navigation_caches.invalidate();
             let image = if leading_video { 1 } else { 2 };
-            let info = app.fullscreen_seek_info_cached(image).unwrap();
-            let map = info.seek_positions.as_ref().unwrap();
-            assert_eq!(map.total, 5);
-            assert_eq!(
-                map.fraction(if leading_video { 0 } else { 1 }),
-                if leading_video { 0.25 } else { 0.5 }
-            );
             let expected = if leading_video {
                 [1, 1, 1, 3, 3]
             } else {
                 [0, 0, 2, 2, 2]
             };
-            for (fraction, expected) in [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().zip(expected) {
-                let target = resolve_still_seek_target_with_positions(
-                    &info.image_indices,
-                    None,
-                    None,
-                    StillSeekPosition::TrackFraction(fraction),
-                    Some(map),
-                )
-                .unwrap();
-                assert_eq!(target.landing_idx, expected);
-            }
-            let next = app
-                .fullscreen_seek_info_cached(if leading_video { 3 } else { 0 })
-                .unwrap();
-            assert!(Arc::ptr_eq(map, next.seek_positions.as_ref().unwrap()));
-            app.projection_recipe = ProjectionRecipe::OrdinaryList;
-            app.viewer_navigation_caches.invalidate();
-            let ordinary = app.fullscreen_seek_info_cached(image).unwrap();
-            assert!(ordinary.seek_positions.is_none());
-            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                let old = resolve_still_seek_target(
-                    &ordinary.image_indices,
-                    None,
-                    None,
-                    StillSeekPosition::TrackFraction(fraction),
-                )
-                .unwrap();
-                let unchanged = resolve_still_seek_target_with_positions(
-                    &ordinary.image_indices,
-                    None,
-                    None,
-                    StillSeekPosition::TrackFraction(fraction),
-                    None,
-                )
-                .unwrap();
-                assert_eq!(old.landing_idx, unchanged.landing_idx);
+            for recipe in [
+                ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone())),
+                ProjectionRecipe::OrdinaryList,
+            ] {
+                app.projection_recipe = recipe;
+                app.viewer_navigation_caches.invalidate();
+                let info = app.fullscreen_seek_info_cached(image).unwrap();
+                let map = info.seek_positions.as_ref().unwrap();
+                assert_eq!(map.total, 5);
+                assert_eq!(
+                    map.fraction(if leading_video { 0 } else { 1 }),
+                    if leading_video { 0.25 } else { 0.5 }
+                );
+                for (fraction, expected) in [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().zip(expected) {
+                    let target = resolve_still_seek_target_with_positions(
+                        &info.image_indices,
+                        None,
+                        None,
+                        StillSeekPosition::TrackFraction(fraction),
+                        Some(map),
+                    )
+                    .unwrap();
+                    assert_eq!(target.landing_idx, expected);
+                }
+                let next = app
+                    .fullscreen_seek_info_cached(if leading_video { 3 } else { 0 })
+                    .unwrap();
+                assert!(Arc::ptr_eq(map, next.seek_positions.as_ref().unwrap()));
             }
         }
         app.items = vec![
@@ -90807,6 +91729,191 @@ mod tests {
         assert!(!app.fullscreen_navigator_interaction.is_active());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn reset_view_1391_panorama_navigator_pan_and_select_reject_until_release() {
+        use crate::app::assigned_action::{
+            AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
+        };
+        use crate::keymap::OperationScreenId as Screen;
+        let _serial = crate::key_input::lock_test_input();
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        let ctx = egui::Context::default();
+        let (mut app, image_rect, idx) = setup_panorama_navigator_input_test(&ctx);
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.native_video_in_window_active = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsResetView = F16\n");
+        install_fs_navigator_input_tracking(&ctx);
+        crate::key_input::install_operation_input_plugin(&ctx);
+        let assigned = AssignedPress {
+            surface: AssignedSurface::Image,
+            screen: Screen::Image,
+            action: KeyAction::FsResetView,
+            operation_id: None,
+            repeat: false,
+            source: "reset-view-panorama-navigator-test",
+        };
+        let key_pair = || {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::F16,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        let mut time = 0.0;
+        let mut frame = |app: &mut App,
+                         events: Vec<egui::Event>,
+                         key_allowed: Option<bool>,
+                         assignment_allowed: Option<bool>| {
+            time += 0.05;
+            crate::test_ui::run_1212_ui(&ctx, navigator_ordered_input(events, time), |ui| {
+                let ctx = ui.ctx().clone();
+                app.handle_fs_key_input(&ctx, idx, false);
+                if let Some(allowed) = key_allowed {
+                    let unconsumed = ctx.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::F16,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    assert_eq!(unconsumed, !allowed);
+                }
+                if let Some(allowed) = assignment_allowed {
+                    let result =
+                        app.run_assigned_action(&ctx, assigned, RingScriptPhase::DrawOwned);
+                    if allowed {
+                        assert!(matches!(result, AssignedOutcome::Fullscreen { .. }));
+                    } else {
+                        assert!(matches!(result, AssignedOutcome::Rejected(_)));
+                    }
+                }
+                app.handle_fs_navigator_input(ui, &ctx, image_rect, idx, None);
+            })
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        };
+        let pose = |app: &App| {
+            let pano = app.panorama_state().unwrap();
+            (pano.yaw, pano.pitch, pano.fov_y)
+        };
+        let initial = pose(&app);
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            app.panorama_state_mut().unwrap().yaw = 0.65;
+            let content = app
+                .panorama_navigator_layout(image_rect, idx)
+                .unwrap()
+                .content_rect;
+            let start = content.min + content.size() * 0.25;
+            let end = content.min + content.size() * 0.50;
+            let later = content.min + content.size() * 0.72;
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    navigator_button_event(start, button, true),
+                ],
+                None,
+                None,
+            );
+            frame(&mut app, vec![egui::Event::PointerMoved(end)], None, None);
+            let before = pose(&app);
+            assert!(app.fullscreen_navigator_interaction.panorama().is_some());
+            frame(&mut app, key_pair(), Some(false), Some(false));
+            assert_eq!(pose(&app), before);
+            frame(&mut app, vec![egui::Event::PointerMoved(later)], None, None);
+            match app.fullscreen_navigator_interaction.panorama() {
+                Some(PanoramaNavigatorInteraction::Pan { .. }) => {
+                    assert_eq!(button, egui::PointerButton::Primary);
+                    assert_ne!(pose(&app), before);
+                }
+                Some(PanoramaNavigatorInteraction::Select { current, .. }) => {
+                    assert_eq!(button, egui::PointerButton::Secondary);
+                    assert_eq!(current, later);
+                }
+                other => panic!("navigator gesture lost: {other:?}"),
+            }
+            let mut release = vec![navigator_button_event(later, button, false)];
+            release.extend(key_pair());
+            frame(&mut app, release, Some(false), Some(false));
+            assert!(app.fullscreen_navigator_interaction.panorama().is_none());
+            assert_ne!(pose(&app), initial);
+            if button == egui::PointerButton::Primary {
+                frame(&mut app, key_pair(), Some(true), None);
+            } else {
+                frame(&mut app, vec![], None, Some(true));
+            }
+            assert_eq!(pose(&app), initial);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reset_view_1391_pending_navigator_center_is_superseded_even_at_fit() {
+        let _serial = crate::key_input::lock_test_input();
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        let ctx = egui::Context::default();
+        let (mut app, image_rect, idx) = setup_flat_navigator_input_test();
+        app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+        app.native_video_in_window_active = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsCommon]\nFsResetView = F16\n");
+        crate::key_input::install_operation_input_plugin(&ctx);
+        for (time, zoom) in [(0.1, 2.0), (0.2, 1.0)] {
+            app.fs_zoom = zoom;
+            app.fs_pan = egui::Vec2::ZERO;
+            app.fullscreen_navigator_interaction
+                .set_flat(Some(FsNavigatorInteraction {
+                    geometry: FsNavigatorGeometryIntent::Center {
+                        page_idx: idx,
+                        source_uv: egui::pos2(0.8, 0.25),
+                    },
+                    gesture: FsNavigatorPointerGesture::Idle,
+                }));
+            let events = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::F16,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            crate::test_ui::run_1212_ui(&ctx, navigator_ordered_input(events, time), |ui| {
+                let ctx = ui.ctx().clone();
+                app.handle_fs_key_input(&ctx, idx, false);
+                assert!(!ctx.input(|input| input.events.iter().any(|event| matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::F16,
+                        pressed: true,
+                        ..
+                    }
+                ))));
+                assert!(!app.fullscreen_navigator_interaction.is_active());
+                assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+                app.draw_fs_navigator(
+                    ui,
+                    &ctx,
+                    image_rect,
+                    idx,
+                    &FsNavigatorTextureSources::default(),
+                );
+                assert_eq!((app.fs_zoom, app.fs_pan), (1., egui::Vec2::ZERO));
+            })
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
+    }
+
     #[test]
     fn panorama_navigator_header_release_respects_focus_event_order() {
         #[cfg(windows)]
@@ -91215,7 +92322,7 @@ mod tests {
                 },
             ] {
                 let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
-                let before_row_secs = app.music_timeline_row_secs;
+                let before_row_secs = app.settings.music_timeline_row_secs();
                 let result = run_normal_wheel_handler_test(
                     &mut app,
                     &ctx,
@@ -91242,7 +92349,7 @@ mod tests {
                 );
                 assert!(!media_wheel_seek_player(&app).intent_playing());
                 if !is_video && modifiers.ctrl {
-                    assert_ne!(app.music_timeline_row_secs, before_row_secs);
+                    assert_ne!(app.settings.music_timeline_row_secs(), before_row_secs);
                 }
             }
         }
@@ -91854,7 +92961,7 @@ mod tests {
                     app.music_playback_popup, popup,
                     "{popup:?} {modifiers:?}: opened by actual buttons"
                 );
-                let row = app.music_timeline_row_secs;
+                let row = app.settings.music_timeline_row_secs();
                 assert_eq!(
                     draw(
                         &mut app,
@@ -91873,7 +92980,8 @@ mod tests {
                     "{popup:?} {modifiers:?}: seek base"
                 );
                 assert_eq!(
-                    app.music_timeline_row_secs, row,
+                    app.settings.music_timeline_row_secs(),
+                    row,
                     "{popup:?} {modifiers:?}: row seconds"
                 );
                 assert_eq!(
@@ -92064,7 +93172,7 @@ mod tests {
             audio_before_modified
         );
 
-        let row_secs_before = app.music_timeline_row_secs;
+        let row_secs_before = app.settings.music_timeline_row_secs();
         assert_eq!(
             run_normal_wheel_handler_test(
                 &mut app,
@@ -92077,7 +93185,7 @@ mod tests {
             ),
             (FsPageNav::None, false)
         );
-        assert_ne!(app.music_timeline_row_secs, row_secs_before);
+        assert_ne!(app.settings.music_timeline_row_secs(), row_secs_before);
         assert_eq!(
             normal_wheel_test_player_volume(&app, 1),
             audio_before_modified
@@ -98018,11 +99126,725 @@ mod tests {
         let source = app
             .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
             .unwrap();
-        assert!(matches!(source, crate::books::BookPageSource::File { src, .. } if src == video));
+        assert!(
+            matches!(source.source, crate::books::BookPageSource::File { src, .. } if src == video)
+        );
+        assert!(
+            matches!(source.origin, crate::book_page_origin::BookPageOrigin::Recorded(crate::book_page_origin::PageOrigin::File(path)) if path == video)
+        );
         assert!(
             app.book_page_source_for_idx(&ctx, 0, BookAddMode::Fullscreen, &target)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn book_page_origins_follow_real_grid_fullscreen_and_stack_sources() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        let target = root.join("target");
+        let outside = app.tmp.path().join("source.jpg");
+        let other_page = root.join("other/0001.jpg");
+        let ctx = egui::Context::default();
+        for path in [outside, other_page] {
+            let expected = if path.parent() == Some(root.join("other").as_path()) {
+                BookPageOrigin::CopyFromBookPage(path.clone())
+            } else {
+                BookPageOrigin::Recorded(PageOrigin::File(path.clone()))
+            };
+            app.items = vec![GridItem::Image(path.clone())];
+            for composited in [false, true] {
+                let params = crate::adjustment::AdjustParams {
+                    brightness: if composited { 20.0 } else { 0.0 },
+                    ..Default::default()
+                };
+                app.adjustment_page_params.insert(0, params.clone());
+                app.settings.global_preset = params;
+                for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                    let page = app
+                        .book_page_source_for_idx(&ctx, 0, mode, &target)
+                        .unwrap();
+                    assert_eq!(page.origin, expected);
+                    assert_eq!(
+                        matches!(page.source, crate::books::BookPageSource::Composited { .. }),
+                        composited
+                    );
+                }
+                // The stack path resolves global defaults when there is no page DB entry.
+                let page = app
+                    .book_page_source_for_stack_member(&path, &target)
+                    .unwrap();
+                assert_eq!(page.origin, expected);
+            }
+        }
+        let same_page = target.join("0001.jpg");
+        for item in [
+            GridItem::Image(same_page.clone()),
+            GridItem::Video(target.join("0002.mp4")),
+        ] {
+            app.items = vec![item];
+            assert_eq!(
+                app.book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                    .err()
+                    .unwrap(),
+                BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT
+            );
+        }
+        assert_eq!(
+            app.book_page_source_for_stack_member(&same_page, &target)
+                .err()
+                .unwrap(),
+            BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT
+        );
+        let other_video = root.join("other/0002.mp4");
+        app.items = vec![GridItem::Video(other_video.clone())];
+        let page = app
+            .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+            .unwrap();
+        assert_eq!(page.origin, BookPageOrigin::CopyFromBookPage(other_video));
+    }
+
+    #[test]
+    fn book_page_origins_keep_archive_entry_and_document_identity_before_baking() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let cached = app.tmp.path().join("cache.zip");
+        let original = app.tmp.path().join("original.rar");
+        let other = app.tmp.path().join("another.zip");
+        let document = app.tmp.path().join("converted-epub.pdf");
+        let target = app.tmp.path().join("books/target");
+        app.current_folder = Some(cached.clone());
+        app.archive_source_override = Some(original.clone());
+        let ctx = egui::Context::default();
+        for composited in [false, true] {
+            app.settings.global_preset.brightness = if composited { 20.0 } else { 0.0 };
+            for (zip, expected) in [
+                (cached.clone(), original.clone()),
+                (other.clone(), other.clone()),
+            ] {
+                app.items = vec![GridItem::ZipImage {
+                    zip_path: zip,
+                    entry_name: "nested.zip/A.jpg".into(),
+                }];
+                for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                    let page = app
+                        .book_page_source_for_idx(&ctx, 0, mode, &target)
+                        .unwrap();
+                    assert_eq!(
+                        page.origin,
+                        BookPageOrigin::Recorded(PageOrigin::ArchiveEntry {
+                            archive: expected.clone(),
+                            entry: "nested.zip/A.jpg".into()
+                        })
+                    );
+                    assert_eq!(
+                        matches!(page.source, crate::books::BookPageSource::Composited { .. }),
+                        composited
+                    );
+                }
+            }
+        }
+        app.items = vec![GridItem::PdfPage {
+            pdf_path: document.clone(),
+            page_num: 7,
+            content_type: None,
+        }];
+        for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+            let page = app
+                .book_page_source_for_idx(&ctx, 0, mode, &target)
+                .unwrap();
+            assert_eq!(
+                page.origin,
+                BookPageOrigin::Recorded(PageOrigin::DocumentPage {
+                    document: document.clone(),
+                    page: 7
+                })
+            );
+        }
+        // An override is only meaningful for its current ZIP, even when rows are gathered elsewhere.
+        app.current_folder = Some(other);
+        app.items = vec![GridItem::ZipImage {
+            zip_path: cached.clone(),
+            entry_name: "A.jpg".into(),
+        }];
+        let page = app
+            .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+            .unwrap();
+        assert_eq!(
+            page.origin,
+            BookPageOrigin::Recorded(PageOrigin::ArchiveEntry {
+                archive: cached,
+                entry: "A.jpg".into()
+            })
+        );
+    }
+
+    // Persist values returned by the product entry producers, rather than constructing
+    // a parallel test-only origin selection path.
+    fn persist_book_entry_origin(
+        data: &std::path::Path,
+        destination: &std::path::Path,
+        page: crate::books::BookAppendPage,
+        expected: Option<crate::book_page_origin::PageOrigin>,
+    ) {
+        crate::book_page_origin::OriginWriter::new(data)
+            .prepare_destination(destination, page.origin)
+            .unwrap();
+        assert_eq!(
+            crate::book_page_origin::read(data, destination).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn book_entry_file_stack_and_clipboard_origins_persist_and_replace_stale_rows() {
+        use crate::book_page_origin::{BookPageOrigin, OriginWriter, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let root = app.tmp.path().join("books");
+        let target = root.join("target");
+        app.settings.book_root = Some(root.clone());
+        let source = app.tmp.path().join("MixedCase.JPG");
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Image(source.clone())];
+        for composited in [false, true] {
+            app.settings.global_preset.brightness = if composited { 20.0 } else { 0.0 };
+            for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                let page = app
+                    .book_page_source_for_idx(&ctx, 0, mode, &target)
+                    .unwrap();
+                persist_book_entry_origin(
+                    &data,
+                    &target.join("image.jpg"),
+                    page,
+                    Some(PageOrigin::File(source.clone())),
+                );
+            }
+            let page = app
+                .book_page_source_for_stack_member(&source, &target)
+                .unwrap();
+            persist_book_entry_origin(
+                &data,
+                &target.join("stack.jpg"),
+                page,
+                Some(PageOrigin::File(source.clone())),
+            );
+        }
+        let inherited = PageOrigin::ArchiveEntry {
+            archive: app.tmp.path().join("before.rar"),
+            entry: "Nested/Page.JPG".into(),
+        };
+        for (name, video) in [("image.jpg", false), ("video.mp4", true)] {
+            let book_page = root.join("source").join(name);
+            OriginWriter::new(&data)
+                .prepare_destination(&book_page, BookPageOrigin::Recorded(inherited.clone()))
+                .unwrap();
+            app.items = vec![if video {
+                GridItem::Video(book_page.clone())
+            } else {
+                GridItem::Image(book_page.clone())
+            }];
+            let page = app
+                .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                .unwrap();
+            persist_book_entry_origin(&data, &target.join(name), page, Some(inherited.clone()));
+            if !video {
+                let page = app
+                    .book_page_source_for_stack_member(&book_page, &target)
+                    .unwrap();
+                persist_book_entry_origin(
+                    &data,
+                    &target.join("copied-stack.jpg"),
+                    page,
+                    Some(inherited.clone()),
+                );
+            }
+        }
+        let stale = target.join("clipboard.jpg");
+        OriginWriter::new(&data)
+            .prepare_destination(&stale, BookPageOrigin::Recorded(inherited))
+            .unwrap();
+        persist_book_entry_origin(&data, &stale, app.clipboard_book_append_page(), None);
+    }
+
+    #[test]
+    fn book_entry_converted_archive_origins_persist_for_current_and_gathered_rows() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let original = app.tmp.path().join("Original.RAR");
+        std::fs::write(&original, b"archive source fixture").unwrap();
+        let db = crate::archive_cache::ArchiveCacheDb::open().unwrap();
+        let cached = db.reserve_cache_zip_path(&original).unwrap();
+        std::fs::write(&cached, b"converted ZIP fixture").unwrap();
+        let metadata = std::fs::metadata(&original).unwrap();
+        db.record(
+            &original,
+            crate::ui_helpers::mtime_secs(&metadata),
+            metadata.len() as i64,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &cached,
+            std::fs::metadata(&cached).unwrap().len() as i64,
+            1,
+            false,
+        )
+        .unwrap();
+        assert!(db.snapshot_for_cached_zip(&cached).unwrap().is_current());
+        let target = app.tmp.path().join("books/target");
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        let ctx = egui::Context::default();
+        for current in [
+            cached.clone(),
+            PathBuf::from(cached.to_string_lossy().to_uppercase()),
+            app.tmp.path().join("gathered-stars"),
+        ] {
+            app.current_folder = Some(current.clone());
+            app.archive_source_override = Some(original.clone());
+            app.items = vec![GridItem::ZipImage {
+                zip_path: cached.clone(),
+                entry_name: "inner.zip/MixedCase.JPG".into(),
+            }];
+            for composited in [false, true] {
+                app.settings.global_preset.brightness = if composited { 20.0 } else { 0.0 };
+                for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+                    let page = app
+                        .book_page_source_for_idx(&ctx, 0, mode, &target)
+                        .unwrap();
+                    let expected_input = if crate::folder_tree::path_eq(&current, &cached) {
+                        original.clone()
+                    } else {
+                        cached.clone()
+                    };
+                    assert_eq!(
+                        page.origin,
+                        BookPageOrigin::Recorded(PageOrigin::ArchiveEntry {
+                            archive: expected_input,
+                            entry: "inner.zip/MixedCase.JPG".into()
+                        })
+                    );
+                    persist_book_entry_origin(
+                        &data,
+                        &target.join("archive.jpg"),
+                        page,
+                        Some(PageOrigin::ArchiveEntry {
+                            archive: original.clone(),
+                            entry: "inner.zip/MixedCase.JPG".into(),
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn book_entry_pdf_password_stays_in_render_source_and_out_of_origin_database() {
+        use crate::book_page_origin::PageOrigin;
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let document = app.tmp.path().join("Original.PDF");
+        let password = "entry-origin-secret-must-not-persist";
+        app.pdf_passwords.set(&document, password);
+        assert_eq!(app.pdf_open_password(&document).as_deref(), Some(password));
+        app.current_folder = Some(document.clone());
+        // A stale archive override must never replace the row's PDF path.
+        app.archive_source_override = Some(app.tmp.path().join("unrelated.epub"));
+        app.items = vec![GridItem::PdfPage {
+            pdf_path: document.clone(),
+            page_num: 7,
+            content_type: None,
+        }];
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        let destination = root.join("target/document.jpg");
+        for mode in [BookAddMode::Grid, BookAddMode::Fullscreen] {
+            let page = app
+                .book_page_source_for_idx(&egui::Context::default(), 0, mode, &root.join("target"))
+                .unwrap();
+            let crate::books::BookPageSource::Composited {
+                source:
+                    crate::books::CompositeSource::PdfPage {
+                        pdf_path,
+                        password: render_password,
+                        ..
+                    },
+                ..
+            } = &page.source
+            else {
+                panic!("expected PDF render source");
+            };
+            assert_eq!(pdf_path, &document);
+            assert_eq!(render_password.as_deref(), Some(password));
+            persist_book_entry_origin(
+                &data,
+                &destination,
+                page,
+                Some(PageOrigin::DocumentPage {
+                    document: document.clone(),
+                    page: 7,
+                }),
+            );
+        }
+        let connection = rusqlite::Connection::open(data.join("book_page_origin.db")).unwrap();
+        let row: (String, String, String, String) = connection
+            .query_row(
+                "SELECT page_key,container,kind,page FROM book_page_origins",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row.1, document.to_string_lossy());
+        assert_eq!(row.2, "document_page");
+        assert_eq!(row.3, "7");
+        assert!(!format!("{row:?}").contains(password));
+        let bytes = std::fs::read(data.join("book_page_origin.db")).unwrap();
+        assert!(
+            !bytes
+                .windows(password.len())
+                .any(|window| window == password.as_bytes())
+        );
+    }
+
+    fn origin1345_refusing_book_entry() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        app.settings.active_book_name = "target".into();
+        app.rename_migration_queue.push_back(
+            crate::rename_key_migration::PathMigrationJob::shell_rename(
+                root.join("old"),
+                root.join("new"),
+                true,
+            ),
+        );
+        app
+    }
+
+    #[test]
+    fn origin1345_clipboard_rejection_keeps_final_refusal_notice() {
+        let mut app = origin1345_refusing_book_entry();
+        app.add_clipboard_image_to_active_book(&egui::Context::default());
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "名前変更の反映中です。完了後にやり直してください"
+        );
+    }
+
+    #[test]
+    fn origin1345_fullscreen_image_rejection_keeps_final_refusal_notice() {
+        let mut app = origin1345_refusing_book_entry();
+        app.items = vec![GridItem::Image(app.tmp.path().join("source.jpg"))];
+        app.add_fullscreen_image_to_active_book(&egui::Context::default(), 0);
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "名前変更の反映中です。完了後にやり直してください"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn origin1345_video_frame_rejection_keeps_final_refusal_notice() {
+        let mut app = origin1345_refusing_book_entry();
+        let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(
+            app.tmp.path().join("source.mp4"),
+        );
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.add_current_video_frame_to_active_book(&egui::Context::default(), 0);
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "名前変更の反映中です。完了後にやり直してください"
+        );
+    }
+
+    #[test]
+    fn origin1345_book_source_reuses_shelf_classification_and_preserves_adjustment_priority() {
+        use crate::adjustment::AdjustParams;
+        use crate::app::{
+            main_drop::take_books_root_resolutions_for_test, with_effective_params_count_for_test,
+        };
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("shelf");
+        let outside = app.tmp.path().join("pictures");
+        let favorite = crate::settings::FavoriteEntry::new("outside".into(), outside.clone());
+        let favorite_id = favorite.id;
+        app.settings.favorites.push(favorite);
+        app.settings.book_root = Some(root.clone());
+        app.settings.global_preset = AdjustParams {
+            brightness: 29.0,
+            ..Default::default()
+        };
+        for compiled in [true, false] {
+            app.items = vec![GridItem::Image(if compiled {
+                root.join("source/0001.jpg")
+            } else {
+                outside.join("image.jpg")
+            })];
+            for favorite_on in [true, false] {
+                app.adjustment_favorite_params.clear();
+                if favorite_on {
+                    app.adjustment_favorite_params.insert(
+                        favorite_id,
+                        AdjustParams {
+                            brightness: 17.0,
+                            ..Default::default()
+                        },
+                    );
+                }
+                for individual in [false, true] {
+                    app.adjustment_page_params.clear();
+                    if individual {
+                        app.adjustment_page_params.insert(
+                            0,
+                            AdjustParams {
+                                brightness: 41.0,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    let (expected, ordinary_calls) =
+                        with_effective_params_count_for_test(|| app.effective_params(0).clone());
+                    assert_eq!(ordinary_calls, 1);
+                    assert_eq!(
+                        expected.brightness,
+                        if individual {
+                            41.0
+                        } else if compiled {
+                            0.0
+                        } else if favorite_on {
+                            17.0
+                        } else {
+                            29.0
+                        }
+                    );
+                    take_books_root_resolutions_for_test();
+                    let (page, calls) = with_effective_params_count_for_test(|| {
+                        app.book_page_source_for_idx(
+                            &egui::Context::default(),
+                            0,
+                            BookAddMode::Grid,
+                            &root.join("target"),
+                        )
+                        .unwrap()
+                    });
+                    let resolutions = take_books_root_resolutions_for_test();
+                    // Baking edits also looks up the source size, which resolves the
+                    // adjustments on its own. Only that lookup may add to the counts.
+                    let (_, size_calls) =
+                        with_effective_params_count_for_test(|| app.source_dims_for_idx(0));
+                    let size_resolutions = take_books_root_resolutions_for_test();
+                    let (size_calls, size_resolutions) = match page.source {
+                        crate::books::BookPageSource::Composited { .. } => {
+                            (size_calls, size_resolutions)
+                        }
+                        _ => (0, 0),
+                    };
+                    assert_eq!(calls, 1 + size_calls);
+                    assert_eq!(resolutions, size_resolutions);
+                    match page.source {
+                        crate::books::BookPageSource::File { .. } => {
+                            assert_eq!(expected, AdjustParams::default())
+                        }
+                        crate::books::BookPageSource::Composited { edits, .. } => {
+                            assert_eq!(edits.params, expected)
+                        }
+                        _ => panic!("unexpected image source"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn origin1345_effective_params_keeps_individual_before_lazy_book_classification() {
+        let mut app = crate::app::setup_app_for_test();
+        let params = crate::adjustment::AdjustParams {
+            brightness: 41.0,
+            ..Default::default()
+        };
+        app.adjustment_page_params.insert(0, params.clone());
+        let (actual, calls) = crate::app::with_effective_params_count_for_test(|| {
+            app.effective_params_with_compiled_book_page(0, || {
+                panic!("individual must precede classification")
+            })
+            .clone()
+        });
+        assert_eq!(actual, params);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn origin1345_fullscreen_image_resolves_shelf_once_for_origin_and_append() {
+        use crate::app::main_drop::take_books_root_resolutions_for_test;
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("captured-shelf");
+        let source_folder = root.join("source");
+        std::fs::create_dir_all(&source_folder).unwrap();
+        let source = source_folder.join("0001.jpg");
+        std::fs::write(&source, b"raw-copy-fixture").unwrap();
+        app.settings.book_root = Some(root.clone());
+        app.settings.active_book_name = "target".into();
+        app.items = vec![GridItem::Image(source)];
+        take_books_root_resolutions_for_test();
+        app.add_fullscreen_image_to_active_book(&egui::Context::default(), 0);
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        let pending = app.book_op_pending.take().expect("accepted append");
+        let crate::books::BookOpIntent::Append {
+            target_folder,
+            copy_source_books,
+            ..
+        } = &pending.intent
+        else {
+            panic!("expected append");
+        };
+        assert_eq!(target_folder, &root.join("target"));
+        assert_eq!(copy_source_books, &vec![source_folder]);
+        pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn origin1345_video_frame_resolves_shelf_once_for_origin_and_append() {
+        use crate::app::main_drop::take_books_root_resolutions_for_test;
+        let mut app = origin1345_refusing_book_entry();
+        let root = app.settings.book_root.clone().unwrap();
+        let source = root.join("source/0001.mp4");
+        let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(source.clone());
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        assert_eq!(
+            app.video_frame_book_append_page(&root, 0).unwrap().origin,
+            crate::book_page_origin::BookPageOrigin::CopyFromBookPage(source)
+        );
+        take_books_root_resolutions_for_test();
+        app.add_current_video_frame_to_active_book(&egui::Context::default(), 0);
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        assert!(app.book_op_pending.is_none());
+        assert!(app.fs_feedback_toast.is_some());
+    }
+
+    #[test]
+    fn origin1345_grid_sources_use_destination_shelf_without_configured_book_root() {
+        use crate::book_page_origin::BookPageOrigin;
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = None;
+        let root = app.tmp.path().join("captured-shelf");
+        let target = root.join("target");
+        let other = root.join("other/0001.jpg");
+        let ctx = egui::Context::default();
+        for item in [
+            GridItem::Image(other.clone()),
+            GridItem::Video(other.clone()),
+        ] {
+            app.items = vec![item];
+            assert_eq!(
+                app.book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                    .unwrap()
+                    .origin,
+                BookPageOrigin::CopyFromBookPage(other.clone())
+            );
+        }
+        assert_eq!(
+            app.book_page_source_for_stack_member(&other, &target)
+                .unwrap()
+                .origin,
+            BookPageOrigin::CopyFromBookPage(other)
+        );
+        let same = target.join("0001.mp4");
+        app.items = vec![GridItem::Video(same)];
+        assert_eq!(
+            app.book_page_source_for_idx(&ctx, 0, BookAddMode::Fullscreen, &target)
+                .err()
+                .unwrap(),
+            "動画は再生中のフレーム追加を使ってください"
+        );
+        assert_eq!(
+            app.book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+                .err()
+                .unwrap(),
+            BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT
+        );
+        assert!(app.settings.book_root.is_none());
+    }
+
+    #[test]
+    fn clipboard_book_page_has_no_origin_without_reading_clipboard() {
+        let app = crate::app::setup_app_for_test();
+        let page = app.clipboard_book_append_page();
+        assert!(matches!(
+            page.source,
+            crate::books::BookPageSource::ClipboardImage { .. }
+        ));
+        assert_eq!(page.origin, crate::book_page_origin::BookPageOrigin::None);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn video_frame_book_page_origin_uses_player_path_including_current_book() {
+        use crate::book_page_origin::{BookPageOrigin, PageOrigin};
+        let mut app = crate::app::setup_app_for_test();
+        let data = crate::data_dir::get();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        app.settings.active_book_name = "current".into();
+        // Numeric slots may already describe a different navigation target.
+        app.items = vec![GridItem::Video(app.tmp.path().join("stale.mp4"))];
+        for path in [
+            app.tmp.path().join("playing.mp4"),
+            root.join("other/0001.mp4"),
+            root.join("current/0001.mp4"),
+        ] {
+            let player =
+                crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            let inherited = PageOrigin::File(app.tmp.path().join("original-before-book.mp4"));
+            if path.starts_with(&root) {
+                crate::book_page_origin::OriginWriter::new(&data)
+                    .prepare_destination(&path, BookPageOrigin::Recorded(inherited.clone()))
+                    .unwrap();
+            }
+            let page = app.video_frame_book_append_page(&root, 0).unwrap();
+            let expected = if path.starts_with(&root) {
+                BookPageOrigin::CopyFromBookPage(path.clone())
+            } else {
+                BookPageOrigin::Recorded(PageOrigin::File(path.clone()))
+            };
+            assert_eq!(page.origin, expected);
+            assert!(
+                matches!(&page.source, crate::books::BookPageSource::VideoFrame { path: source, .. } if source == &path)
+            );
+            let persisted = if path.starts_with(&root) {
+                inherited
+            } else {
+                PageOrigin::File(path)
+            };
+            persist_book_entry_origin(&data, &root.join("target/frame.jpg"), page, Some(persisted));
+        }
     }
 
     #[test]
@@ -98248,7 +100070,7 @@ mod tests {
         use crate::video::audio_track_ui::AudioTrackRow;
 
         let mut app = crate::app::setup_app_for_test();
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let rows = [
             AudioTrackRow {
                 label: "1: 日本語 — aac 2ch".into(),
@@ -98309,7 +100131,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
         ctx.run_pass(
             egui::RawInput {
                 predicted_dt: 1.0 / 165.0,
@@ -98348,7 +100170,7 @@ mod tests {
                 });
             })
             .drop_without_applying_deltas();
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let _ = ctx
             .run_pass(
                 egui::RawInput {
@@ -98383,7 +100205,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
     }
 
     #[test]
@@ -98395,7 +100217,7 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
         crate::ime_focus::install_ime_input_policy(&ctx);
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let _ = ctx
             .run_pass(
                 egui::RawInput {
@@ -98430,7 +100252,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
     }
 
     #[test]
@@ -98467,7 +100289,7 @@ mod tests {
         });
         assert!(app.music_normalize_modal_active(0));
         let ctx = egui::Context::default();
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         let _ = ctx
             .run_pass(
                 egui::RawInput {
@@ -98494,7 +100316,7 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-        assert_eq!(app.music_timeline_row_secs, before);
+        assert_eq!(app.settings.music_timeline_row_secs(), before);
     }
 
     #[test]
@@ -101836,16 +103658,17 @@ mod tests {
             crate::settings::FULLSCREEN_FIXED_BAR_GAP_MAX_PX;
         mixed.settings.still_seek_bar_with_strip = StillSeekBarWithStrip::Show;
         mixed.settings.set_still_bottom_lock(BottomBarLock::BarOnly);
+        let ordinary_geometry = mixed.still_seek_geometry_for_idx(full, 3, false);
         mixed.items[9] = GridItem::Video(PathBuf::from("c:/seek/movie.mp4"));
+        mixed.viewer_navigation_caches.invalidate();
         let mixed_geometry = mixed.still_seek_geometry_for_idx(full, 3, false);
-        let mixed_panel = mixed_geometry.panel_rect(full);
-        let mixed_frame =
-            still_seek_edge_frame(&mut mixed, &egui::Context::default(), full, vec![]);
-        assert_still_seek_overlay_text_is_fitted(
-            &mixed_frame,
-            "画像 9 ファイル、動画 1 ファイル",
-            mixed_panel,
-            14.0 * mixed_geometry.bar_scale(),
+        assert_eq!(
+            mixed_geometry.panel_rect(full),
+            ordinary_geometry.panel_rect(full)
+        );
+        assert_eq!(
+            mixed_geometry.reserved_height,
+            ordinary_geometry.reserved_height
         );
         drop(mixed);
 
@@ -102338,14 +104161,11 @@ mod tests {
                 // Query real fit geometry before the first overlay frame (cold navigation cache).
                 let media = app.fullscreen_media_rect(full, 3, false);
                 let geometry = app.still_seek_geometry_for_idx(full, 3, false);
-                let expected_strip = if mixed {
-                    0.0
-                } else {
-                    app.settings
-                        .still_seek_strip_height_values
-                        .points(app.settings.still_seek_strip_height)
-                };
-                let expected_bar = if mixed || bar == StillSeekBarWithStrip::Show {
+                let expected_strip = app
+                    .settings
+                    .still_seek_strip_height_values
+                    .points(app.settings.still_seek_strip_height);
+                let expected_bar = if bar == StillSeekBarWithStrip::Show {
                     FS_SEEK_BAR_HEIGHT
                 } else {
                     0.0
@@ -102361,8 +104181,12 @@ mod tests {
                 );
                 let frame =
                     still_seek_edge_frame(&mut app, &egui::Context::default(), full, vec![]);
-                assert_eq!(frame.strip.is_some(), !mixed);
-                assert_eq!(frame.track.is_some(), !mixed && expected_bar > 0.0);
+                assert!(frame.strip.is_some());
+                assert_eq!(frame.track.is_some(), expected_bar > 0.0);
+                assert!(!frame.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Text(text) if text.galley.text() == "画像 9 ファイル、動画 1 ファイル"
+                )));
             }
         }
     }
@@ -113023,7 +114847,7 @@ mod specified_scale_consumer_tests {
             crate::view_trim::ViewTrimBookPreference::FollowGlobal
         );
         assert_eq!(
-            app.resolved_view_trim_base_mode(),
+            app.resolved_view_trim_base_mode_for_idx(0),
             crate::view_trim::ViewTrimApplyMode::None
         );
     }
@@ -117083,6 +118907,7 @@ mod music_overflow_tests {
 
     fn chrome() -> MusicChromeViewState {
         MusicChromeViewState {
+            video_time_show_millis: false,
             title: "音楽の配色・長いタイトル.flac".to_owned(),
             position_secs: 30.0,
             duration_secs: 120.0,
@@ -117657,7 +119482,7 @@ mod music_overflow_tests {
         let expected = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
             position,
             3600.0,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             probe.clip.height(),
         )
         .unwrap();
@@ -118099,7 +119924,7 @@ mod music_overflow_tests {
                 fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
             let before = (
                 app.music_timeline_last_scroll_offset,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app),
                 volume(&app),
             );
@@ -118110,7 +119935,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app),
                     volume(&app)
                 ),
@@ -118131,7 +119956,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app),
                     volume(&app)
                 ),
@@ -118143,7 +119968,7 @@ mod music_overflow_tests {
                 let _ = frame(&mut app, &ctx, vec![], modifiers);
             }
             if modifiers.ctrl {
-                assert_ne!(app.music_timeline_row_secs, before.1);
+                assert_ne!(app.settings.music_timeline_row_secs(), before.1);
             } else {
                 assert_ne!(
                     volume(&app),
@@ -118173,7 +119998,7 @@ mod music_overflow_tests {
             let _ = open(&mut app, &ctx);
             let panel =
                 fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
-            let before_row = app.music_timeline_row_secs;
+            let before_row = app.settings.music_timeline_row_secs();
             let mut events = wheel(panel.center(), egui::Modifiers::CTRL);
             events.push(egui::Event::Key {
                 key: egui::Key::Escape,
@@ -118188,7 +120013,7 @@ mod music_overflow_tests {
                 app.fullscreen_idx, None,
                 "Escape retains its fullscreen-close operation"
             );
-            assert_eq!(app.music_timeline_row_secs, before_row);
+            assert_eq!(app.settings.music_timeline_row_secs(), before_row);
         }
     }
 
@@ -118404,7 +120229,7 @@ mod music_overflow_tests {
             let before = (
                 volume(&app),
                 app.fullscreen_idx,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app),
                 app.music_timeline_last_scroll_offset,
             );
@@ -118421,7 +120246,7 @@ mod music_overflow_tests {
                 (
                     volume(&app),
                     app.fullscreen_idx,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app),
                     app.music_timeline_last_scroll_offset
                 ),
@@ -118480,7 +120305,7 @@ mod music_overflow_tests {
             fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
         let before = (
             app.music_timeline_last_scroll_offset,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             position(&app),
         );
         let start = panel.center();
@@ -118524,7 +120349,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app)
                 ),
                 before,
@@ -118546,7 +120371,7 @@ mod music_overflow_tests {
         assert_eq!(
             (
                 app.music_timeline_last_scroll_offset,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app)
             ),
             before
@@ -119061,7 +120886,7 @@ mod music_overflow_tests {
             .center();
         let before = (
             app.music_timeline_last_scroll_offset,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             position(&app),
         );
         let touch = |phase, pos| egui::Event::Touch {
@@ -119101,7 +120926,7 @@ mod music_overflow_tests {
             assert_eq!(
                 (
                     app.music_timeline_last_scroll_offset,
-                    app.music_timeline_row_secs,
+                    app.settings.music_timeline_row_secs(),
                     position(&app)
                 ),
                 before
@@ -119129,7 +120954,7 @@ mod music_overflow_tests {
             fs_overflow_panel_rect(ctx.content_rect(), app.fs_overflow_panel_state).unwrap();
         let before = (
             app.music_timeline_last_scroll_offset,
-            app.music_timeline_row_secs,
+            app.settings.music_timeline_row_secs(),
             position(&app),
         );
         let old_loop = app.settings.video_loop_mode;
@@ -119156,7 +120981,7 @@ mod music_overflow_tests {
         assert_eq!(
             (
                 app.music_timeline_last_scroll_offset,
-                app.music_timeline_row_secs,
+                app.settings.music_timeline_row_secs(),
                 position(&app)
             ),
             before

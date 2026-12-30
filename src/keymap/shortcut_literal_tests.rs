@@ -311,7 +311,7 @@ fn unassigned_hints_preserve_sentences_and_fixed_escape() {
     );
     let mut empty = Keymap::default();
     for action in super::KeyAction::all() {
-        empty.overrides.insert(*action, vec![]);
+        empty.set_override_for_test(*action, vec![]);
     }
     assert_eq!(empty.container_rating_phrase(), "への");
     assert!(empty.folder_advance_hint().starts_with("次のフォルダ"));
@@ -373,7 +373,7 @@ fn saved_mask_slot_hints_keep_keys_and_slot_numbers_paired() {
             (false, false, ""),
         ] {
             let mut map = Keymap::default();
-            map.overrides.insert(
+            map.set_override_for_test(
                 actions[0],
                 if first {
                     vec![super::Chord::key(super::KeyName::F13)]
@@ -381,7 +381,7 @@ fn saved_mask_slot_hints_keep_keys_and_slot_numbers_paired() {
                     vec![]
                 },
             );
-            map.overrides.insert(
+            map.set_override_for_test(
                 actions[1],
                 if second {
                     vec![super::Chord::key(super::KeyName::F14)]
@@ -500,13 +500,19 @@ const SCANNED_FILES: &[&str] = &[
     "src/global_search_ui.rs",
     "src/app/snapshot_ops.rs",
     "src/ui_dialogs/preferences/operation_customize/mod.rs",
-    "src/ui_dialogs/preferences/operation_customize/by_operation.rs",
-    "src/ui_dialogs/preferences/operation_customize/by_input.rs",
-    "src/ui_dialogs/preferences/operation_customize/behavior.rs",
     "src/ui_dialogs/preferences/operation_customize/candidates.rs",
     "src/ui_dialogs/preferences/operation_customize/controls.rs",
     "src/ui_dialogs/preferences/operation_customize/model.rs",
-    "src/ui_dialogs/preferences/operation_customize/snapshots.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/mod.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/detail.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/input.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/input_add.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/action_pick.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/key_pick.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/gesture.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/input_windows.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/settings_page.rs",
+    "src/ui_dialogs/preferences/operation_customize/screen/snapshots.rs",
 ];
 const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
     (
@@ -672,21 +678,15 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
         1,
     ),
     (
-        "src/ui_dialogs/preferences/operation_customize/controls.rs",
-        r####""PageUp""####,
-        "キーボード図のキー寸法分類用の名前。操作案内ではない",
-        1,
-    ),
-    (
-        "src/ui_dialogs/preferences/operation_customize/controls.rs",
-        r####""PageDown""####,
-        "キーボード図のキー寸法分類用の名前。操作案内ではない",
-        1,
-    ),
-    (
-        "src/ui_dialogs/preferences/operation_customize/controls.rs",
-        r####""例: Ctrl+F / F13 / none""####,
+        "src/ui_dialogs/preferences/operation_customize/screen/key_pick.rs",
+        r####""使えるキーの名前を入力します (例: Ctrl+K)""####,
         "キー割り当て文法の設定例。実行操作の案内ではない",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/operation_customize/screen/settings_page.rs",
+        r####""Alt+ホイール:""####,
+        "固定のマウス修飾・ドラッグ・ホイール操作。変更可能なキーは補間する",
         1,
     ),
     (

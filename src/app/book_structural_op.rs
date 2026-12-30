@@ -394,10 +394,15 @@ impl App {
                 let worker_trims = Arc::clone(&trims);
                 let (tx, rx) = mpsc::channel();
                 let activity = self.idle_file_activity();
+                #[cfg(test)]
+                let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
                 match std::thread::Builder::new()
                     .name(name.into())
                     .spawn(move || {
                         let _activity = activity;
+                        #[cfg(test)]
+                        let _test_epoch =
+                            test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
                         let result = (|| {
                             {
                                 // Until this pre-FS save succeeds, the original dirty payload
@@ -405,11 +410,10 @@ impl App {
                                 let mut unsaved =
                                     worker_trims.lock().unwrap_or_else(|e| e.into_inner());
                                 for (_, pending) in unsaved.iter() {
-                                    crate::view_trim_db::ViewTrimDb::open_at(
-                                        &data_dir.join("view_trim.db"),
-                                    )
-                                    .and_then(|mut db| db.apply_write_batch(&pending.batch))
-                                    .map_err(|e| e.to_string())?;
+                                    pending
+                                        .detached_write()
+                                        .write_at(&data_dir)
+                                        .map_err(|e| e.to_string())?;
                                 }
                                 unsaved.clear();
                             }
@@ -1369,7 +1373,7 @@ mod tests {
         app.items = vec![GridItem::Image(folder.join("0001.jpg"))];
         app.view_trim_page_overrides.insert(0, Default::default());
         app.view_trim_dirty_page_overrides.insert(0);
-        app.view_trim_save_pending = true;
+        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         let blocked = app.tmp.path().join("not-a-directory");
         std::fs::write(&blocked, b"blocked").unwrap();
         app.rename_migration_data_dir_override = Some(blocked);
@@ -1387,7 +1391,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(!called.load(Ordering::Acquire));
-        assert!(app.view_trim_save_pending);
+        assert!(app.view_trim_save_pending.is_pending());
         assert!(app.view_trim_dirty_page_overrides.contains(&0));
     }
 

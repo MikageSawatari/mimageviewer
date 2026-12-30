@@ -175,7 +175,7 @@ mod container_icon_scroll_tests {
 // scroll_settle 計装の helper 群は inherent impl (trait method ではない)
 impl App {
     /// `App::update` 冒頭で 1 回呼ぶ。同フレーム内の wheel / arrow keys / Page / Home / End と
-    /// thumbnail grid 上で解釈され得る Touch Move / End を ctx.input から拾い、prefetch 用
+    /// 一覧 (サムネイル・詳細表示) 上で解釈され得る Touch Move / End を ctx.input から拾い、prefetch 用
     /// timestamp を即時更新する。End も対象にすることで、指を止めてから離した frame に
     /// snap glide が始まる前の gate が一瞬開くことを防ぐ。
     ///
@@ -190,7 +190,6 @@ impl App {
     /// `note_grid_touch_scroll_activity` を明示的に呼ぶ。
     pub(super) fn detect_scroll_input_intent(&mut self, ctx: &egui::Context) {
         let grid_touch_scroll_intent = !crate::touch_correlation::touch_gestures_disabled()
-            && self.settings.grid_view_mode != crate::settings::GridViewMode::Details
             && !self.viewer_session_blocks_main_window()
             && !self.any_dialog_open()
             && ctx.input(|input| {

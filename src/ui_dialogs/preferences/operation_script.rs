@@ -1,6 +1,7 @@
 //! The preferences draft owns consent; the App loader owns committed results.
 use super::*;
 use crate::operation_script::{OperationScriptState, ScriptSlot};
+use crate::ui_dialogs::steady_modal;
 
 const NOTICE: &str = "スクリプトは mIV の画面の状態を読み、許可された mIV の操作 (ページ送り・表示の切り替え・レーティングやピン留めタグの付け外し・キャプチャ保存など) を自動で実行します。本を開いたときやページが変わったときに、表示の切り替えを自動で行うこともできます。ファイルの削除・移動、ほかのプログラムの起動、インターネットへの接続はできません。\n人から受け取ったスクリプトは、何をするか確かめてから使ってください。";
 
@@ -132,7 +133,7 @@ pub(super) fn draw_confirmation(
     let mut accept = false;
     let mut cancel = false;
     let response =
-        egui::Modal::new(egui::Id::unique("operation_script_confirmation")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("operation_script_confirmation")).show(ctx, |ui| {
             ui.set_width(420.0_f32.min((ctx.content_rect().width() - 48.0).max(0.0)));
             let heading = ui.heading(match confirmation {
                 Confirmation::Enable => "操作のスクリプトを使いますか？",

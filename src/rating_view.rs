@@ -15,6 +15,30 @@ pub enum RatingViewSort {
     RatedAtAsc,
 }
 
+/// Captured rating order, including the seed only for a shuffled normal listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RatingViewOrderRequest {
+    Normal(crate::rating_sort::ListingOrderRequest),
+    RatedAtDesc,
+    RatedAtAsc,
+}
+
+impl Default for RatingViewOrderRequest {
+    fn default() -> Self {
+        Self::RatedAtDesc
+    }
+}
+
+impl RatingViewOrderRequest {
+    pub(crate) fn sort(self) -> RatingViewSort {
+        match self {
+            Self::Normal(order) => RatingViewSort::Normal(order.standard_fallback()),
+            Self::RatedAtDesc => RatingViewSort::RatedAtDesc,
+            Self::RatedAtAsc => RatingViewSort::RatedAtAsc,
+        }
+    }
+}
+
 impl Default for RatingViewSort {
     fn default() -> Self {
         Self::RatedAtDesc
@@ -22,6 +46,16 @@ impl Default for RatingViewSort {
 }
 
 impl RatingViewSort {
+    pub(crate) fn order_request(self, seed: u64) -> RatingViewOrderRequest {
+        match self {
+            Self::Normal(order) => RatingViewOrderRequest::Normal(
+                crate::rating_sort::ListingOrderRequest::from_sort(order, Default::default(), seed),
+            ),
+            Self::RatedAtDesc => RatingViewOrderRequest::RatedAtDesc,
+            Self::RatedAtAsc => RatingViewOrderRequest::RatedAtAsc,
+        }
+    }
+
     pub(crate) fn normalized_for_rating_view(self) -> Self {
         match self {
             Self::Normal(order) if order.is_rating() => {
@@ -92,6 +126,7 @@ pub(crate) struct RatingViewPreparedItems {
 }
 
 pub(crate) struct RatingViewPrepareOptions {
+    pub(crate) listing_shuffle_seed: u64,
     pub(crate) rating_preview: crate::rating_membership::RatingPreviewRecipe,
     pub(crate) sort: RatingViewSort,
     pub(crate) visibility: crate::file_type_visibility::FileTypeVisibility,
@@ -123,7 +158,7 @@ pub struct RatingViewPending {
     pub rating_write_generation: u64,
     pub(crate) rating_preview: crate::rating_membership::RatingPreviewRecipe,
     pub(crate) rating_adoption: crate::rating_membership::RatingAdoptionIntent,
-    pub sort: RatingViewSort,
+    pub(crate) sort: RatingViewOrderRequest,
     pub(crate) membership_only: bool,
     /// Direct/history entry keeps its outgoing grid mounted until prepared rows are adopted.
     /// Ordinary reorder and membership refreshes leave this empty.
@@ -147,7 +182,7 @@ pub(crate) fn spawn_rating_view_build(
     rating_write_generation: u64,
     options: RatingViewPrepareOptions,
 ) -> RatingViewPending {
-    let options_sort = options.sort;
+    let options_sort = options.sort.order_request(options.listing_shuffle_seed);
     let rating_preview = options.rating_preview.clone();
     let membership_only = matches!(options.intent, RatingViewBuildIntent::Membership { .. });
     let cancel = Arc::new(AtomicBool::new(false));
@@ -296,6 +331,7 @@ fn prepare_rating_view(
         &mut result.rows,
         options.sort.normalized_for_rating_view(),
         &options.display_order,
+        options.listing_shuffle_seed,
     );
     if let RatingViewBuildIntent::Membership { survivor_keys } = options.intent {
         retain_rating_view_survivors_and_append_candidates(&mut result.rows, &survivor_keys);
@@ -461,7 +497,7 @@ fn retain_rating_view_survivors_and_append_candidates(
     }
 }
 
-pub fn sort_rows(rows: &mut [RatingViewRow], sort: RatingViewSort) {
+pub fn sort_rows(rows: &mut [RatingViewRow], sort: RatingViewSort, seed: u64) {
     match sort {
         RatingViewSort::RatedAtDesc => rows.sort_by(|a, b| {
             cmp_optional_i64_none_last(a.rated_at_ms, b.rated_at_ms, false)
@@ -473,7 +509,30 @@ pub fn sort_rows(rows: &mut [RatingViewRow], sort: RatingViewSort) {
         }),
         RatingViewSort::Normal(order) => {
             let order = crate::app::listing_sort::without_lazy_metric_order(order);
-            rows.sort_by(|a, b| compare_row_names(a, b, order));
+            if order == crate::settings::SortOrder::Shuffle {
+                let request = crate::rating_sort::ListingOrderRequest::Shuffle { seed };
+                let keys = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.key.clone(),
+                            request.row_key(row.item.name().as_ref(), Path::new(&row.key)),
+                        )
+                    })
+                    .collect::<std::collections::HashMap<_, _>>();
+                rows.sort_by(|a, b| {
+                    order
+                        .compare_listing_keys(
+                            &keys[&a.key],
+                            crate::settings::ListingSortMetadata::new(0, None),
+                            &keys[&b.key],
+                            crate::settings::ListingSortMetadata::new(0, None),
+                        )
+                        .then_with(|| a.key.cmp(&b.key))
+                });
+            } else {
+                rows.sort_by(|a, b| compare_row_names(a, b, order));
+            }
         }
     }
 }
@@ -487,8 +546,9 @@ pub fn sort_and_materialize_rows(
     rows: &mut Vec<RatingViewRow>,
     sort: RatingViewSort,
     display_order: &crate::settings::GridDisplayOrder,
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
-    sort_and_materialize_rows_with_visibility(rows, sort, display_order, &Default::default())
+    sort_and_materialize_rows_with_visibility(rows, sort, display_order, &Default::default(), seed)
 }
 
 pub fn sort_and_materialize_rows_with_visibility(
@@ -496,9 +556,10 @@ pub fn sort_and_materialize_rows_with_visibility(
     sort: RatingViewSort,
     display_order: &crate::settings::GridDisplayOrder,
     visibility: &crate::file_type_visibility::FileTypeVisibility,
+    seed: u64,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
     rows.retain(|row| visibility.allows_grid_item(&row.item));
-    sort_rows(rows, sort);
+    sort_rows(rows, sort, seed);
     crate::grid_item::materialize_view_rows(
         rows,
         display_order,
@@ -515,8 +576,8 @@ fn compare_row_names(
 ) -> std::cmp::Ordering {
     let name_a = a.item.name();
     let name_b = b.item.name();
-    let key_a = order.name_key(name_a.as_ref());
-    let key_b = order.name_key(name_b.as_ref());
+    let key_a = order.row_key_without_shuffle(name_a.as_ref());
+    let key_b = order.row_key_without_shuffle(name_b.as_ref());
     let meta_a = crate::grid_item::listing_sort_metadata_for_item(
         &a.item,
         crate::settings::ListingSortMetadata::new(
@@ -843,6 +904,53 @@ fn mtime_secs(meta: &std::fs::Metadata) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn normal_rating_sort_keeps_equal_names_in_input_order() {
+        let mut rows = ["c:/z/same.jpg", "c:/a/same.jpg"].map(|path| RatingViewRow {
+            key: path.to_owned(),
+            item: GridItem::Image(path.into()),
+            image_meta: None,
+            rated_at_ms: None,
+        });
+        let expected = rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>();
+        sort_rows(
+            &mut rows,
+            RatingViewSort::Normal(crate::settings::SortOrder::FileName),
+            17,
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn shuffle_rating_rows_keeps_survivor_order_and_uses_seed() {
+        let base = (0..30)
+            .map(|i| RatingViewRow {
+                key: format!("c:/rating/{i}.jpg"),
+                item: GridItem::Image(PathBuf::from(format!("c:/rating/{i}.jpg"))),
+                image_meta: None,
+                rated_at_ms: None,
+            })
+            .collect::<Vec<_>>();
+        let sort = RatingViewSort::Normal(crate::settings::SortOrder::Shuffle);
+        let mut a = base.clone();
+        sort_rows(&mut a, sort, 17);
+        let mut b = base.clone();
+        b.reverse();
+        sort_rows(&mut b, sort, 17);
+        assert_eq!(keys(&a), keys(&b));
+        sort_rows(&mut b, sort, 23);
+        assert_ne!(keys(&a), keys(&b));
+        let removed = a[4].key.clone();
+        b = base;
+        b.retain(|row| row.key != removed);
+        sort_rows(&mut b, sort, 17);
+        a.retain(|row| row.key != removed);
+        assert_eq!(keys(&a), keys(&b));
+    }
+
     use super::*;
     use crate::rating_db::{RatingItemKind, RatingRow};
     use std::io::Write;
@@ -851,6 +959,7 @@ mod tests {
         recipe: crate::rating_membership::RatingPreviewRecipe,
     ) -> RatingViewPrepareOptions {
         RatingViewPrepareOptions {
+            listing_shuffle_seed: 0,
             rating_preview: recipe,
             sort: RatingViewSort::default(),
             visibility: Default::default(),
@@ -1266,6 +1375,7 @@ mod tests {
                 }
             };
             let options = || RatingViewPrepareOptions {
+                listing_shuffle_seed: 0,
                 rating_preview: Default::default(),
                 sort: RatingViewSort::default(),
                 include_epub: true,
@@ -1339,6 +1449,7 @@ mod tests {
             &mut rows,
             RatingViewSort::Normal(crate::settings::SortOrder::DateDesc)
                 .normalized_for_rating_view(),
+            0,
         );
         assert_eq!(
             rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
@@ -1348,6 +1459,7 @@ mod tests {
             &mut rows,
             RatingViewSort::Normal(crate::settings::SortOrder::RatingDesc)
                 .normalized_for_rating_view(),
+            0,
         );
         assert_eq!(
             rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
@@ -1364,7 +1476,7 @@ mod tests {
                 RatingViewSort::Normal(crate::settings::SortOrder::FileName)
             );
             rows.reverse();
-            sort_rows(&mut rows, RatingViewSort::Normal(order));
+            sort_rows(&mut rows, RatingViewSort::Normal(order), 0);
             assert_eq!(
                 rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
                 ["a", "b"]
@@ -1373,6 +1485,7 @@ mod tests {
         sort_rows(
             &mut rows,
             RatingViewSort::RatedAtDesc.normalized_for_rating_view(),
+            0,
         );
         assert_eq!(
             rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
@@ -1483,7 +1596,7 @@ mod tests {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let display_order = crate::settings::GridDisplayOrder::default();
         let mut expected = mixed_rows();
-        sort_rows(&mut expected, RatingViewSort::RatedAtDesc);
+        sort_rows(&mut expected, RatingViewSort::RatedAtDesc, 0);
         assert_eq!(
             keys(&expected),
             vec!["img-new", "zip-mid", "img-old", "dir-old", "zip-null"],
@@ -1492,7 +1605,7 @@ mod tests {
 
         let mut rows = mixed_rows();
         let (items, metas) =
-            sort_and_materialize_rows(&mut rows, RatingViewSort::RatedAtDesc, &display_order);
+            sort_and_materialize_rows(&mut rows, RatingViewSort::RatedAtDesc, &display_order, 0);
 
         assert_eq!(keys(&rows), keys(&expected));
         assert_eq!(item_keys(&items, &rows), keys(&expected));
@@ -1505,7 +1618,7 @@ mod tests {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let display_order = crate::settings::GridDisplayOrder::default();
         let mut expected = mixed_rows();
-        sort_rows(&mut expected, RatingViewSort::RatedAtAsc);
+        sort_rows(&mut expected, RatingViewSort::RatedAtAsc, 0);
         assert_eq!(
             keys(&expected),
             vec!["dir-old", "img-old", "zip-mid", "img-new", "zip-null"]
@@ -1513,7 +1626,7 @@ mod tests {
 
         let mut rows = mixed_rows();
         let (items, _) =
-            sort_and_materialize_rows(&mut rows, RatingViewSort::RatedAtAsc, &display_order);
+            sort_and_materialize_rows(&mut rows, RatingViewSort::RatedAtAsc, &display_order, 0);
         assert_eq!(item_keys(&items, &rows), keys(&expected));
     }
 
@@ -1527,6 +1640,7 @@ mod tests {
             &mut rows,
             RatingViewSort::Normal(crate::settings::SortOrder::FileName),
             &display_order,
+            0,
         );
 
         assert_eq!(
@@ -1567,6 +1681,7 @@ mod tests {
         sort_rows(
             &mut rows,
             RatingViewSort::Normal(crate::settings::SortOrder::SizeAsc),
+            0,
         );
         assert_eq!(keys(&rows), ["zero", "ten", "virtual"]);
     }
@@ -1593,7 +1708,7 @@ mod tests {
             crate::settings::SortOrder::NumericDesc,
         ] {
             let mut rows = base.clone();
-            sort_rows(&mut rows, RatingViewSort::Normal(order));
+            sort_rows(&mut rows, RatingViewSort::Normal(order), 0);
             assert_eq!(keys(&rows), ["ten", "two"], "{order:?}");
         }
     }
@@ -1735,12 +1850,12 @@ mod tests {
             },
         ];
 
-        sort_rows(&mut rows, RatingViewSort::RatedAtDesc);
+        sort_rows(&mut rows, RatingViewSort::RatedAtDesc, 0);
         assert_eq!(rows[0].rated_at_ms, Some(20));
         assert_eq!(rows[1].rated_at_ms, Some(10));
         assert_eq!(rows[2].rated_at_ms, None);
 
-        sort_rows(&mut rows, RatingViewSort::RatedAtAsc);
+        sort_rows(&mut rows, RatingViewSort::RatedAtAsc, 0);
         assert_eq!(rows[0].rated_at_ms, Some(10));
         assert_eq!(rows[1].rated_at_ms, Some(20));
         assert_eq!(rows[2].rated_at_ms, None);
@@ -1767,6 +1882,7 @@ mod tests {
             RatingViewSort::RatedAtDesc,
             &Default::default(),
             &visibility,
+            0,
         );
         assert_eq!(result.rows.len(), 1);
         assert_eq!(items, vec![result.rows[0].item.clone()]);
@@ -1820,6 +1936,7 @@ mod tests {
                 db_path.clone(),
                 3,
                 RatingViewPrepareOptions {
+                    listing_shuffle_seed: 0,
                     rating_preview: Default::default(),
                     sort: RatingViewSort::default(),
                     visibility: settings.file_type_visibility.clone(),
@@ -1884,6 +2001,7 @@ mod tests {
                 db_path.clone(),
                 3,
                 RatingViewPrepareOptions {
+                    listing_shuffle_seed: 0,
                     rating_preview: Default::default(),
                     sort: RatingViewSort::default(),
                     visibility: settings.file_type_visibility.clone(),

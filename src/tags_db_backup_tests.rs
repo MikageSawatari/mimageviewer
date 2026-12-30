@@ -5,6 +5,198 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 #[test]
+fn backup_recency_includes_exactly_24_hours_but_excludes_future() {
+    let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(3 * 24 * 60 * 60);
+    for seconds in [0, 24 * 60 * 60 - 1, 24 * 60 * 60] {
+        assert!(backup_is_recent(now - Duration::from_secs(seconds), now));
+    }
+    assert!(!backup_is_recent(
+        now - Duration::from_secs(24 * 60 * 60 + 1),
+        now
+    ));
+    assert!(!backup_is_recent(now + Duration::from_secs(1), now));
+}
+
+#[test]
+fn rotation_keeps_two_generations_in_newest_first_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+    for generation in 1usize..=4 {
+        // claim 経路を通さず、各 snapshot の内容を区別する。
+        db.conn
+            .execute(
+                "INSERT OR REPLACE INTO tag_meta VALUES ('generation', ?1)",
+                [generation.to_string()],
+            )
+            .unwrap();
+        db.rotate_backups().unwrap();
+        for n in 1..=generation.min(2) {
+            let bak = Connection::open_with_flags(
+                dir.path().join(format!("tags.db.bak{n}")),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                bak.query_row(
+                    "SELECT value FROM tag_meta WHERE key = 'generation'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                (generation + 1 - n).to_string()
+            );
+        }
+        for n in 3..=10 {
+            assert!(!dir.path().join(format!("tags.db.bak{n}")).exists());
+        }
+    }
+}
+
+#[test]
+fn recent_backup_preserves_all_generations_and_claims_path_for_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tags.db");
+    let mut db = TagsDb::open_at(&path).unwrap();
+    for n in 1..=10 {
+        std::fs::write(
+            dir.path().join(format!("tags.db.bak{n}")),
+            format!("generation {n}"),
+        )
+        .unwrap();
+    }
+    db.set_item_tags("first", ["alpha"], source::EDIT).unwrap();
+    wait(&path);
+    assert!(!backup_in_flight_for_path(&path));
+    assert!(matches!(
+        backup_registry().paths.lock().unwrap().get(&path),
+        Some(BackupState::Done)
+    ));
+    for n in 1..=10 {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(format!("tags.db.bak{n}"))).unwrap(),
+            format!("generation {n}")
+        );
+    }
+    // 日付を古くしても、このプロセスでの claim は消費済み。
+    let bak1 = dir.path().join("tags.db.bak1");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&bak1)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 60 * 60))
+        .unwrap();
+    db.set_item_tags("second", ["beta"], source::EDIT).unwrap();
+    wait(&path);
+    assert!(!backup_in_flight_for_path(&path));
+    assert_eq!(db.display_tags_for_item("second"), vec!["#beta"]);
+    for n in 1..=10 {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(format!("tags.db.bak{n}"))).unwrap(),
+            format!("generation {n}")
+        );
+    }
+    assert!(!dir.path().join("tags.db.bak.tmp-snapshot").exists());
+}
+
+#[test]
+fn future_backup_timestamp_does_not_skip_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tags.db");
+    let mut db = TagsDb::open_at(&path).unwrap();
+    let bak1 = dir.path().join("tags.db.bak1");
+    std::fs::write(&bak1, b"future backup").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&bak1)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(48 * 60 * 60))
+        .unwrap();
+    db.set_item_tags("first", ["alpha"], source::EDIT).unwrap();
+    wait(&path);
+    assert!(!backup_in_flight_for_path(&path));
+    let bak =
+        Connection::open_with_flags(&bak1, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        bak.query_row("SELECT count(*) FROM item_tags", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("tags.db.bak2")).unwrap(),
+        b"future backup"
+    );
+}
+
+#[test]
+fn old_backup_rotates_then_prunes_only_exact_surplus_names_before_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tags.db");
+    let mut db = TagsDb::open_at(&path).unwrap();
+    for n in 1..=10 {
+        std::fs::write(
+            dir.path().join(format!("tags.db.bak{n}")),
+            format!("generation {n}"),
+        )
+        .unwrap();
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("tags.db.bak1"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 60 * 60))
+        .unwrap();
+    let preserved = [
+        "tags.db.bak11",
+        "tags.db.bak03",
+        "tags.db.bak3.old",
+        "tags.db.bak3-wal",
+        "tags.db.bak",
+        "mytags.db.bak3",
+        "settings.db.bak3",
+        "collection.db.bak3",
+        "tags.db.preupgrade-v5.16.0",
+    ];
+    for name in preserved {
+        std::fs::write(dir.path().join(name), name).unwrap();
+    }
+    db.conn
+        .execute("INSERT INTO tag_meta VALUES ('before', 'kept')", [])
+        .unwrap();
+    db.set_item_tags("first", ["alpha"], source::EDIT).unwrap();
+    wait(&path);
+    assert!(!backup_in_flight_for_path(&path));
+    let bak = Connection::open_with_flags(
+        dir.path().join("tags.db.bak1"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        bak.query_row("SELECT value FROM tag_meta WHERE key = 'before'", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "kept"
+    );
+    assert_eq!(
+        bak.query_row("SELECT count(*) FROM item_tags", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("tags.db.bak2")).unwrap(),
+        "generation 1"
+    );
+    for n in 3..=10 {
+        assert!(!dir.path().join(format!("tags.db.bak{n}")).exists());
+    }
+    for name in preserved {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(name)).unwrap(),
+            name
+        );
+    }
+}
+
+#[test]
 fn pinned_snapshot_precedes_commit_and_first_write_does_not_wait_for_copy() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tags.db");
@@ -74,6 +266,12 @@ fn failed_snapshot_pin_keeps_claim_and_allows_writes_without_rotation() {
     let path = dir.path().join("tags.db");
     let bak1 = dir.path().join("tags.db.bak1");
     std::fs::write(&bak1, b"previous").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&bak1)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 60 * 60))
+        .unwrap();
     let mut db = TagsDb::open_at(&path).unwrap();
     install(
         &path,
@@ -159,6 +357,12 @@ fn incomplete_backup_steps_preserve_generations_and_clear_in_flight() {
             )
             .unwrap();
         }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("tags.db.bak1"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 60 * 60))
+            .unwrap();
         let mut db = TagsDb::open_at(&path).unwrap();
         install(
             &path,

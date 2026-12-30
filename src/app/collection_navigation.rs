@@ -3881,6 +3881,24 @@ impl App {
                     cancel.cancel();
                     self.restart_collection_navigation(ctx, request);
                 }
+                _ if self.sidecar_restore_active()
+                    && target_kind == CollectionNavigationTargetKind::OuterContainer
+                    && self.collection_navigation_request_is_current(&request) =>
+                {
+                    // Retain the accepted reply in its receiver until the current
+                    // list hydration permits visible installation, as history does.
+                    self.top_level_grid_view
+                        .set_collection_navigation_pending(Some(
+                            CollectionNavigationPending::Preflighting {
+                                request,
+                                watch,
+                                prepared,
+                                target_kind,
+                                cancel,
+                                receiver,
+                            },
+                        ));
+                }
                 _ => match receiver.try_recv() {
                     Ok(Ok(Some(ready))) => {
                         // Re-observe after the filesystem worker reply. The worker result is not
@@ -3989,6 +4007,19 @@ impl App {
                     }
                     _ => {}
                 }
+                if self.sidecar_restore_active() {
+                    self.top_level_grid_view
+                        .set_collection_navigation_pending(Some(
+                            CollectionNavigationPending::InspectingAcceptedArchive {
+                                request,
+                                watch,
+                                prepared,
+                                ready,
+                                preflight,
+                            },
+                        ));
+                    return;
+                }
                 match preflight.poll() {
                     PhysicalHistoryPreflightPoll::Pending => {
                         self.top_level_grid_view
@@ -4073,6 +4104,20 @@ impl App {
                 ) {
                     cancel.cancel();
                     self.restart_collection_navigation(ctx, request);
+                } else if self.sidecar_restore_active() {
+                    self.top_level_grid_view
+                        .set_collection_navigation_pending(Some(
+                            CollectionNavigationPending::PdfPasswordPreflighting {
+                                request,
+                                watch,
+                                prepared,
+                                target,
+                                password,
+                                save,
+                                cancel,
+                                receiver,
+                            },
+                        ));
                 } else {
                     match receiver.try_recv() {
                         Ok(Ok(pages)) if !pages.pages.is_empty() => {
@@ -6057,6 +6102,11 @@ mod tests {
     use crate::grid_item::GridItem;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
+
+    #[cfg(windows)]
+    mod whole_hydration_tests {
+        include!("collection_whole_hydration_tests.rs");
+    }
 
     mod scroll_landing_tests {
         include!("../ui_fullscreen/in_page_scroll/collection_scroll_tests.rs");

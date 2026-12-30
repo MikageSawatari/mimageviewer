@@ -2865,6 +2865,7 @@ pub enum SortOrder {
     PageCountDesc, // 本のページ数順（降順、不明は末尾）
     RatingAsc,     // 評価順（低い順）
     RatingDesc,    // 評価順（高い順）
+    Shuffle,       // パスと種から決まる一覧順
 }
 
 /// worker で後から取得する一覧の並べ替えキー。
@@ -2926,6 +2927,12 @@ impl ListingSortMetadata {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ListingRowKey {
+    pub(crate) name: crate::filename_sort::SortNameKey,
+    pub(crate) shuffle_rank: Option<u64>,
+}
+
 impl SortOrder {
     pub fn label(self) -> &'static str {
         match self {
@@ -2943,6 +2950,7 @@ impl SortOrder {
             Self::PageCountDesc => "ページ数（多い順）",
             Self::RatingAsc => "評価（低い順）",
             Self::RatingDesc => "評価（高い順）",
+            Self::Shuffle => "シャッフル（再選択で並べ直す）",
         }
     }
 
@@ -2962,11 +2970,13 @@ impl SortOrder {
             Self::PageCountDesc => "ページ↓",
             Self::RatingAsc => "評価↑",
             Self::RatingDesc => "評価↓",
+            Self::Shuffle => "シャッフル",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::Shuffle => "ランダムな順で並び替えます。もう一度選ぶと新しい順に並べ直します",
             Self::FileName => "Windows に近い名前の昇順で並び替えます",
             Self::FileNameDesc => "Windows に近い名前の降順で並び替えます",
             Self::Numeric => "記号・空白などの区切りを無視して連番を昇順で比較し、並び替えます",
@@ -3012,6 +3022,7 @@ impl SortOrder {
             Self::PageCountDesc,
             Self::RatingAsc,
             Self::RatingDesc,
+            Self::Shuffle,
         ]
     }
 
@@ -3089,6 +3100,17 @@ impl SortOrder {
         self.compare_name_keys(&key_a, mtime_a, &key_b, mtime_b)
     }
 
+    pub(crate) fn row_key_without_shuffle(self, name: &str) -> ListingRowKey {
+        debug_assert!(
+            self != Self::Shuffle,
+            "shuffle requires a ranked listing row"
+        );
+        ListingRowKey {
+            name: self.name_key(name),
+            shuffle_rank: None,
+        }
+    }
+
     pub fn name_key(self, name: &str) -> crate::filename_sort::SortNameKey {
         match self {
             Self::Numeric | Self::NumericDesc => {
@@ -3110,6 +3132,10 @@ impl SortOrder {
         mtime_b: i64,
     ) -> std::cmp::Ordering {
         match self {
+            Self::Shuffle => {
+                debug_assert!(false, "shuffle list sort requires ranked listing rows");
+                name_a.compare_file_name(name_b)
+            }
             Self::FileName => name_a.compare_file_name(name_b),
             Self::FileNameDesc => name_b.compare_file_name(name_a),
             Self::Numeric => name_a.compare_natural(name_b),
@@ -3143,15 +3169,27 @@ impl SortOrder {
     /// 事前に作った名前keyとtyped metadataで一覧項目を比較する。
     pub(crate) fn compare_listing_keys(
         self,
-        name_a: &crate::filename_sort::SortNameKey,
+        key_a: &ListingRowKey,
         meta_a: ListingSortMetadata,
-        name_b: &crate::filename_sort::SortNameKey,
+        key_b: &ListingRowKey,
         meta_b: ListingSortMetadata,
     ) -> std::cmp::Ordering {
         use std::cmp::Ordering;
 
+        let name_a = &key_a.name;
+        let name_b = &key_b.name;
         let name_tie = || name_a.compare_file_name(name_b);
         match self {
+            Self::Shuffle => {
+                debug_assert!(
+                    key_a.shuffle_rank.is_some() && key_b.shuffle_rank.is_some(),
+                    "shuffle listing rows require ranks"
+                );
+                match (key_a.shuffle_rank, key_b.shuffle_rank) {
+                    (Some(a), Some(b)) => a.cmp(&b).then_with(name_tie),
+                    _ => name_tie(),
+                }
+            }
             Self::FileName => name_tie(),
             Self::FileNameDesc => name_b.compare_file_name(name_a),
             Self::Numeric => name_a.compare_natural(name_b).then_with(name_tie),
@@ -5985,6 +6023,9 @@ pub struct Settings {
     /// サムネイルグリッドのソート順
     #[serde(default)]
     pub sort_order: SortOrder,
+    /// 全一覧で共有する種。表示状態の復元では変更しない。
+    #[serde(default)]
+    pub listing_shuffle_seed: u64,
     /// ★1〜★5 のレーティング一覧で共通に使うソート順。
     #[serde(default)]
     pub rating_view_sort: crate::rating_view::RatingViewSort,
@@ -6880,6 +6921,12 @@ pub struct Settings {
     /// `fullscreen_jump_mode == FixedPages` のときだけ使う。旧設定互換のため名前は維持する。
     #[serde(default = "default_fullscreen_fixed_jump_count")]
     pub fullscreen_fixed_jump_count: usize,
+    #[serde(default = "default_fullscreen_page_jump_small_pages")]
+    pub fullscreen_page_jump_small_pages: u32,
+    #[serde(default = "default_fullscreen_page_jump_medium_pages")]
+    pub fullscreen_page_jump_medium_pages: u32,
+    #[serde(default = "default_fullscreen_page_jump_large_pages")]
+    pub fullscreen_page_jump_large_pages: u32,
     /// 連結読みのホイール 1 ノッチあたりスクロール量 (画面サイズ比 %)。
     #[serde(default = "default_continuous_reading_wheel_scroll_percent")]
     pub continuous_reading_wheel_scroll_percent: u32,
@@ -7094,6 +7141,9 @@ pub struct Settings {
     /// 旧既定12候補だけにページ数順を一度追加する。変更済み候補は保持する。
     #[serde(default)]
     pub(crate) toolbar_sort_page_count_options_migrated: bool,
+    /// 旧既定14候補だけにシャッフルを一度追加する。
+    #[serde(default)]
+    pub(crate) toolbar_sort_shuffle_option_migrated: bool,
     /// スマートフィルタバーに表示するボタン。
     /// 空 Vec は「ボタンを全部隠す」。アクティブ条件のチップと全解除は引き続き表示する。
     /// 内容の区分は絞り込み中だけ、この一覧に無くても表示する。
@@ -7434,10 +7484,19 @@ pub struct Settings {
     /// every consumer resolves them through `video_seek_seconds`.
     #[serde(default = "default_video_seek_small_secs")]
     pub video_seek_small_secs: u32,
+    #[serde(default)]
+    pub video_time_show_millis: bool,
     #[serde(default = "default_video_seek_medium_secs")]
     pub video_seek_medium_secs: u32,
     #[serde(default = "default_video_seek_large_secs")]
     pub video_seek_large_secs: u32,
+    #[serde(default = "default_video_frame_jump_small_frames")]
+    pub video_frame_jump_small_frames: u32,
+    #[serde(default = "default_video_frame_jump_medium_frames")]
+    pub video_frame_jump_medium_frames: u32,
+    #[serde(default = "default_video_frame_jump_large_frames")]
+    pub video_frame_jump_large_frames: u32,
+
     /// シークバー上のプレビューで許容する表示位置との差 (秒)。
     #[serde(default = "default_video_seek_thumbnail_tolerance_secs")]
     pub video_seek_thumbnail_tolerance_secs: f64,
@@ -7583,6 +7642,9 @@ pub struct Settings {
     /// Pitch-class palette selected from the music HUD.
     #[serde(default)]
     pub music_note_color_scheme: crate::music_note_color::MusicNoteColorScheme,
+    /// Music waveform row duration, shared by all viewers.
+    #[serde(default = "default_music_timeline_row_secs")]
+    pub music_timeline_row_secs: u32,
     /// Full-song bass/key analysis policy, captured when the next song opens.
     #[serde(default)]
     pub music_bass_analysis: MusicBassAnalysis,
@@ -8234,6 +8296,21 @@ fn default_video_playback_speed() -> f64 {
     1.0
 }
 
+pub const VIDEO_FRAME_JUMP_MIN: u32 = 1;
+pub const VIDEO_FRAME_JUMP_MAX: u32 = 300;
+pub const VIDEO_FRAME_JUMP_SMALL_DEFAULT: u32 = 5;
+pub const VIDEO_FRAME_JUMP_MEDIUM_DEFAULT: u32 = 10;
+pub const VIDEO_FRAME_JUMP_LARGE_DEFAULT: u32 = 30;
+fn default_video_frame_jump_small_frames() -> u32 {
+    VIDEO_FRAME_JUMP_SMALL_DEFAULT
+}
+fn default_video_frame_jump_medium_frames() -> u32 {
+    VIDEO_FRAME_JUMP_MEDIUM_DEFAULT
+}
+fn default_video_frame_jump_large_frames() -> u32 {
+    VIDEO_FRAME_JUMP_LARGE_DEFAULT
+}
+
 pub const VIDEO_SEEK_SECONDS_MIN: u32 = 1;
 pub const VIDEO_SEEK_SECONDS_MAX: u32 = 600;
 pub const VIDEO_SEEK_SMALL_DEFAULT_SECS: u32 = 1;
@@ -8856,6 +8933,8 @@ pub const FULLSCREEN_SPECIFIED_SCALE_MAX_MAX_TENTHS: u32 = 200;
 pub const FULLSCREEN_FIXED_JUMP_MIN: usize = 1;
 pub const FULLSCREEN_FIXED_JUMP_MAX: usize = 100;
 pub const FULLSCREEN_FIXED_JUMP_DEFAULT: usize = 10;
+pub const FULLSCREEN_PAGE_JUMP_MIN: u32 = 1;
+pub const FULLSCREEN_PAGE_JUMP_MAX: u32 = 9999;
 pub const FULLSCREEN_CURSOR_HIDE_DELAY_MIN_SECS: f32 = 0.1;
 pub const FULLSCREEN_CURSOR_HIDE_DELAY_MAX_SECS: f32 = 5.0;
 pub const FULLSCREEN_CURSOR_HIDE_DELAY_DEFAULT_SECS: f32 = 1.0;
@@ -9183,6 +9262,15 @@ fn default_fullscreen_jump_percent() -> u32 {
 fn default_fullscreen_fixed_jump_count() -> usize {
     FULLSCREEN_FIXED_JUMP_DEFAULT
 }
+fn default_fullscreen_page_jump_small_pages() -> u32 {
+    10
+}
+fn default_fullscreen_page_jump_medium_pages() -> u32 {
+    100
+}
+fn default_fullscreen_page_jump_large_pages() -> u32 {
+    500
+}
 pub(crate) fn default_toolbar_cols_items() -> Vec<usize> {
     (MIN_GRID_COLS..=MAX_GRID_COLS).collect()
 }
@@ -9207,6 +9295,23 @@ const TOOLBAR_SORT_ITEMS_BEFORE_PAGE_COUNT: [SortOrder; 12] = [
     SortOrder::SizeDesc,
     SortOrder::DurationAsc,
     SortOrder::DurationDesc,
+    SortOrder::RatingAsc,
+    SortOrder::RatingDesc,
+];
+
+const TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE: [SortOrder; 14] = [
+    SortOrder::FileName,
+    SortOrder::FileNameDesc,
+    SortOrder::Numeric,
+    SortOrder::NumericDesc,
+    SortOrder::DateAsc,
+    SortOrder::DateDesc,
+    SortOrder::SizeAsc,
+    SortOrder::SizeDesc,
+    SortOrder::DurationAsc,
+    SortOrder::DurationDesc,
+    SortOrder::PageCountAsc,
+    SortOrder::PageCountDesc,
     SortOrder::RatingAsc,
     SortOrder::RatingDesc,
 ];
@@ -9425,6 +9530,7 @@ impl Default for Settings {
             folder_skip_limit: default_folder_skip_limit(),
             show_hidden_files: false,
             sort_order: SortOrder::default(),
+            listing_shuffle_seed: 0,
             rating_view_sort: crate::rating_view::RatingViewSort::default(),
             tag_view_sort: crate::tag_view::TagViewSort::default(),
             facet_tag_sort: FacetTagSort::default(),
@@ -9607,6 +9713,9 @@ impl Default for Settings {
             fullscreen_jump_mode: FullscreenJumpMode::Percent,
             fullscreen_jump_percent: FULLSCREEN_JUMP_PERCENT_DEFAULT,
             fullscreen_fixed_jump_count: FULLSCREEN_FIXED_JUMP_DEFAULT,
+            fullscreen_page_jump_small_pages: default_fullscreen_page_jump_small_pages(),
+            fullscreen_page_jump_medium_pages: default_fullscreen_page_jump_medium_pages(),
+            fullscreen_page_jump_large_pages: default_fullscreen_page_jump_large_pages(),
             continuous_reading_wheel_scroll_percent:
                 default_continuous_reading_wheel_scroll_percent(),
             continuous_reading_key_scroll_percent: default_continuous_reading_key_scroll_percent(),
@@ -9721,6 +9830,7 @@ impl Default for Settings {
             toolbar_sort_rating_options_migrated: true,
             toolbar_sort_duration_options_migrated: true,
             toolbar_sort_page_count_options_migrated: true,
+            toolbar_sort_shuffle_option_migrated: true,
             toolbar_facet_filter_items: default_toolbar_facet_filter_items(),
             toolbar_facet_duration_options_migrated: true,
             toolbar_facet_page_count_options_migrated: true,
@@ -9797,6 +9907,11 @@ impl Default for Settings {
             video_playback_speed: default_video_playback_speed(),
             video_speed_cycle: default_video_speed_cycle(),
             video_seek_small_secs: default_video_seek_small_secs(),
+            video_frame_jump_small_frames: default_video_frame_jump_small_frames(),
+            video_frame_jump_medium_frames: default_video_frame_jump_medium_frames(),
+            video_frame_jump_large_frames: default_video_frame_jump_large_frames(),
+
+            video_time_show_millis: false,
             video_seek_medium_secs: default_video_seek_medium_secs(),
             video_seek_large_secs: default_video_seek_large_secs(),
             video_seek_thumbnail_tolerance_secs: default_video_seek_thumbnail_tolerance_secs(),
@@ -9839,6 +9954,7 @@ impl Default for Settings {
             music_open_resume: ResumeMode::FromStart,
             music_nav_resume: ResumeMode::FromStart,
             music_note_color_scheme: Default::default(),
+            music_timeline_row_secs: default_music_timeline_row_secs(),
             music_bass_analysis: MusicBassAnalysis::default(),
             reading_history_enabled: true,
             reading_history_limit: default_reading_history_limit(),
@@ -9980,6 +10096,17 @@ static MAIN_UNREADABLE_THIS_SESSION: AtomicBool = AtomicBool::new(false);
 /// 項目)。これは本仕組み以前からある挙動で、先送りの判定としては正しく働く
 /// (上書き後の live 値こそが保存すべき値になるため)。
 static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static SAVE_ATTEMPTS_FOR_TEST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts full-save entry on this test thread, including suppressed/failed saves.
+#[cfg(test)]
+pub(crate) fn save_attempts_for_test() -> u64 {
+    SAVE_ATTEMPTS_FOR_TEST.with(|attempts| attempts.get())
+}
 
 // Serializes the user-save backup claim together with the write. Browser saves
 // only hold this during persistence, never during registration, picking or copy.
@@ -10487,7 +10614,21 @@ pub(crate) fn legacy_json_family_presence(data_dir: &Path) -> crate::settings_db
 // migration / decision tree は data_dir 引数を唯一の真として `data_dir.join("settings.json")`
 // を使うので、`data_dir::get()` 経由のパス計算は不要になった。
 
+fn default_music_timeline_row_secs() -> u32 {
+    crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT as u32
+}
+
 impl Settings {
+    /// Invalid stored values use the default without modifying the stored value.
+    pub fn music_timeline_row_secs(&self) -> f64 {
+        let value = self.music_timeline_row_secs as f64;
+        if crate::ui_music_timeline::MUSIC_ROW_SECS_CHOICES.contains(&value) {
+            value
+        } else {
+            crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT
+        }
+    }
+
     /// 取り込みでループと本の移動が有効になった場合は、本の移動を優先する。
     pub fn fullscreen_manual_nav_end_action(&self) -> FsManualNavEndAction {
         if self.fullscreen_manual_nav_advance_folder && self.fullscreen_manual_nav_advance_backward
@@ -10564,6 +10705,7 @@ pub(crate) fn apply_load_time_migrations(settings: &mut Settings) {
     settings.migrate_toolbar_sort_rating_options();
     settings.migrate_toolbar_sort_duration_options();
     settings.migrate_toolbar_sort_page_count_options();
+    settings.migrate_toolbar_sort_shuffle_option();
     settings.migrate_toolbar_facet_duration_options();
     settings.migrate_toolbar_facet_page_count_options();
     settings.migrate_toolbar_folder_section();
@@ -10888,6 +11030,26 @@ impl Settings {
             || favorite_states
                 .into_iter()
                 .any(|state| is_page_count(state.sort_order))
+    }
+
+    /// Resolve a page-jump count without rewriting the stored value.
+    pub fn fullscreen_page_jump_count(&self, step: VideoSeekStep) -> usize {
+        let count = match step {
+            VideoSeekStep::Small => self.fullscreen_page_jump_small_pages,
+            VideoSeekStep::Medium => self.fullscreen_page_jump_medium_pages,
+            VideoSeekStep::Large => self.fullscreen_page_jump_large_pages,
+        };
+        count.clamp(FULLSCREEN_PAGE_JUMP_MIN, FULLSCREEN_PAGE_JUMP_MAX) as usize
+    }
+
+    /// Resolve a frame-jump count without rewriting the stored value.
+    pub fn video_frame_jump_count(&self, step: VideoSeekStep) -> usize {
+        let count = match step {
+            VideoSeekStep::Small => self.video_frame_jump_small_frames,
+            VideoSeekStep::Medium => self.video_frame_jump_medium_frames,
+            VideoSeekStep::Large => self.video_frame_jump_large_frames,
+        };
+        count.clamp(VIDEO_FRAME_JUMP_MIN, VIDEO_FRAME_JUMP_MAX) as usize
     }
 
     /// Resolve a configurable relative-seek step without rewriting a stored
@@ -11354,9 +11516,33 @@ impl Settings {
             return false;
         }
         if self.toolbar_sort_items == TOOLBAR_SORT_ITEMS_BEFORE_PAGE_COUNT {
-            self.toolbar_sort_items = default_toolbar_sort_items();
+            self.toolbar_sort_items = TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE.to_vec();
         }
         self.toolbar_sort_page_count_options_migrated = true;
+        true
+    }
+
+    /// User selections change the shared seed; restoration uses the saved value.
+    pub(crate) fn choose_sort_order(&mut self, order: SortOrder) {
+        self.sort_order = order;
+        if order == SortOrder::Shuffle {
+            let seed = crate::collection_store::new_shuffle_seed();
+            self.listing_shuffle_seed = if seed == self.listing_shuffle_seed {
+                seed.wrapping_add(1)
+            } else {
+                seed
+            };
+        }
+    }
+
+    fn migrate_toolbar_sort_shuffle_option(&mut self) -> bool {
+        if self.toolbar_sort_shuffle_option_migrated {
+            return false;
+        }
+        if self.toolbar_sort_items == TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE {
+            self.toolbar_sort_items.push(SortOrder::Shuffle);
+        }
+        self.toolbar_sort_shuffle_option_migrated = true;
         true
     }
 
@@ -11513,6 +11699,7 @@ impl Settings {
             settings.migrate_toolbar_sort_duration_options();
         let toolbar_sort_page_count_options_migrated =
             settings.migrate_toolbar_sort_page_count_options();
+        let toolbar_sort_shuffle_option_migrated = settings.migrate_toolbar_sort_shuffle_option();
         let toolbar_facet_duration_options_migrated =
             settings.migrate_toolbar_facet_duration_options();
         let toolbar_facet_page_count_options_migrated =
@@ -11685,6 +11872,7 @@ impl Settings {
             || toolbar_sort_rating_options_migrated
             || toolbar_sort_duration_options_migrated
             || toolbar_sort_page_count_options_migrated
+            || toolbar_sort_shuffle_option_migrated
             || toolbar_facet_duration_options_migrated
             || toolbar_facet_page_count_options_migrated
             || toolbar_folder_section_migrated
@@ -12664,6 +12852,7 @@ impl Settings {
         self.thumb_aspect = src.thumb_aspect;
         self.thumb_aspect_auto = src.thumb_aspect_auto;
         self.sort_order = src.sort_order;
+        self.listing_shuffle_seed = src.listing_shuffle_seed;
         self.rating_view_sort = src.rating_view_sort;
         self.tag_view_sort = src.tag_view_sort;
         self.facet_tag_sort = src.facet_tag_sort;
@@ -12682,6 +12871,7 @@ impl Settings {
         self.ui_scale_factor = src.ui_scale_factor;
         // Music HUD edits must survive an older preferences snapshot.
         self.music_note_color_scheme = src.music_note_color_scheme;
+        self.music_timeline_row_secs = src.music_timeline_row_secs;
         // ── ツールバー カスタマイズ (v2.0.0: 環境設定ではなくツールバー右クリックで編集) ──
         // 表示/非表示・並び順・行頭・表示形式・出す項目は、環境設定ダイアログを開いている
         // 間にも右クリックメニューから変更できる。OK 押下時に旧 snapshot で巻き戻らないよう、
@@ -12729,6 +12919,7 @@ impl Settings {
         self.toolbar_sort_duration_options_migrated = src.toolbar_sort_duration_options_migrated;
         self.toolbar_sort_page_count_options_migrated =
             src.toolbar_sort_page_count_options_migrated;
+        self.toolbar_sort_shuffle_option_migrated = src.toolbar_sort_shuffle_option_migrated;
         self.toolbar_facet_duration_options_migrated = src.toolbar_facet_duration_options_migrated;
         self.toolbar_facet_page_count_options_migrated =
             src.toolbar_facet_page_count_options_migrated;
@@ -12925,6 +13116,8 @@ impl Settings {
     /// [`SAVE_GENERATION`] を進める唯一の場所。抑止による早期 return も、DB エラーも、
     /// 同じ返り値 1 本を通るので「書けていないのに世代が進む」経路を作れない。
     fn save_internal(&self, allow_rotation: bool) -> bool {
+        #[cfg(test)]
+        SAVE_ATTEMPTS_FOR_TEST.with(|attempts| attempts.set(attempts.get() + 1));
         let Ok(_write) = SETTINGS_WRITE_GATE.lock() else {
             settings_diag_log("settings: write gate poisoned");
             return false;
@@ -14622,6 +14815,32 @@ mod tests {
             // This preference belongs to the draft, unlike live music HUD choices.
             draft.overwrite_non_preferences_from(&mut live);
             assert_eq!(draft.music_bass_analysis, mode);
+        }
+    }
+
+    #[test]
+    fn timeline_range_1297_defaults_invalid_values_and_preferences_merge() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.music_timeline_row_secs(), 30.0);
+        for stored in [0, 7, 999, 10, 15, 30, 60, 120] {
+            let mut live = Settings {
+                music_timeline_row_secs: stored,
+                ..Settings::default()
+            };
+            let expected = if [0, 7, 999].contains(&stored) {
+                30.0
+            } else {
+                stored as f64
+            };
+            assert_eq!(live.music_timeline_row_secs(), expected);
+            assert_eq!(live.music_timeline_row_secs, stored);
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&live).unwrap()).unwrap();
+            assert_eq!(restored.music_timeline_row_secs, stored);
+            assert_eq!(restored.music_timeline_row_secs(), expected);
+            let mut draft = Settings::default().preferences_snapshot();
+            draft.overwrite_non_preferences_from(&mut live);
+            assert_eq!(draft.music_timeline_row_secs, stored);
         }
     }
 
@@ -21559,6 +21778,40 @@ mod tests {
     }
 
     #[test]
+    fn load_time_migrations_keep_the_released_order() {
+        // Order of v6.9.0. Add new steps after these, and before sanitize.
+        let source = include_str!("settings.rs");
+        let start = source
+            .find("pub(crate) fn apply_load_time_migrations")
+            .unwrap();
+        let body = &source[start..start + source[start..].find("\n}").unwrap()];
+        let steps = body
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("settings.")?.strip_suffix("();"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            steps,
+            [
+                "migrate_startup_list_restore",
+                "migrate_vst3_legacy",
+                "migrate_legacy_video_loop",
+                "migrate_legacy_archive_file_handling",
+                "migrate_toolbar_cols_20_options",
+                "migrate_toolbar_sort_size_options",
+                "migrate_toolbar_sort_name_numeric_desc_options",
+                "migrate_toolbar_sort_rating_options",
+                "migrate_toolbar_sort_duration_options",
+                "migrate_toolbar_sort_page_count_options",
+                "migrate_toolbar_sort_shuffle_option",
+                "migrate_toolbar_facet_duration_options",
+                "migrate_toolbar_facet_page_count_options",
+                "migrate_toolbar_folder_section",
+                "sanitize",
+            ]
+        );
+    }
+
+    #[test]
     fn idle_prepare_favorite_json_roundtrip_and_unknown_days() {
         let old: FavoriteEntry =
             serde_json::from_value(serde_json::json!({"name":"fiction", "path":"Q:/fiction"}))
@@ -22043,32 +22296,133 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_listing_comparator_uses_rank_then_filename() {
+        let row = |name, rank| ListingRowKey {
+            name: SortOrder::Shuffle.name_key(name),
+            shuffle_rank: Some(rank),
+        };
+        let metadata = ListingSortMetadata::new(0, None);
+        let alpha = row("alpha", 20);
+        let beta = row("beta", 10);
+        assert_eq!(
+            SortOrder::Shuffle.compare_listing_keys(&alpha, metadata, &beta, metadata),
+            std::cmp::Ordering::Greater
+        );
+        let tied_beta = row("beta", 20);
+        assert_eq!(
+            SortOrder::Shuffle.compare_listing_keys(&alpha, metadata, &tied_beta, metadata),
+            std::cmp::Ordering::Less
+        );
+        assert!(!SortOrder::collection_options().contains(&SortOrder::Shuffle));
+        assert_eq!(
+            SortOrder::Shuffle.sanitized_for_folder_thumb(),
+            SortOrder::FileName
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "shuffle listing rows require ranks")]
+    fn shuffle_listing_missing_rank_panics() {
+        let missing = SortOrder::FileName.row_key_without_shuffle("alpha");
+        let metadata = ListingSortMetadata::new(0, None);
+        SortOrder::Shuffle.compare_listing_keys(&missing, metadata, &missing, metadata);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "shuffle requires a ranked listing row")]
+    fn shuffle_cannot_use_unranked_row_constructor() {
+        SortOrder::Shuffle.row_key_without_shuffle("alpha");
+    }
+
+    #[test]
+    fn shuffle_selection_changes_seed_only_on_selection() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.listing_shuffle_seed, 0);
+        settings.choose_sort_order(SortOrder::Shuffle);
+        let first = settings.listing_shuffle_seed;
+        assert_eq!(settings.sort_order, SortOrder::Shuffle);
+        settings.choose_sort_order(SortOrder::FileName);
+        assert_eq!(settings.listing_shuffle_seed, first);
+        settings.choose_sort_order(SortOrder::Shuffle);
+        assert_ne!(settings.listing_shuffle_seed, first);
+        let second = settings.listing_shuffle_seed;
+        settings.choose_sort_order(SortOrder::Shuffle);
+        assert_ne!(settings.listing_shuffle_seed, second);
+        let saved_seed = settings.listing_shuffle_seed;
+        let favorite = FavoriteViewState::from_settings(&settings);
+        settings.choose_sort_order(SortOrder::DateDesc);
+        favorite.apply_to_settings(&mut settings);
+        assert_eq!(settings.listing_shuffle_seed, saved_seed);
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored.listing_shuffle_seed, saved_seed);
+        assert_eq!(restored.sort_order, SortOrder::Shuffle);
+        let mut draft = Settings::default();
+        draft.overwrite_non_preferences_from(&mut settings);
+        assert_eq!(draft.listing_shuffle_seed, saved_seed);
+    }
+
+    #[test]
+    fn shuffle_toolbar_migration_preserves_custom_options_and_marker() {
+        for items in [
+            TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE.to_vec(),
+            vec![],
+            vec![SortOrder::Numeric],
+            TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE
+                .iter()
+                .rev()
+                .copied()
+                .collect(),
+        ] {
+            let mut old: Settings =
+                serde_json::from_value(serde_json::json!({"toolbar_sort_items": items})).unwrap();
+            assert_eq!(old.listing_shuffle_seed, 0);
+            assert!(old.migrate_toolbar_sort_shuffle_option());
+            let expected = if items == TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE {
+                SortOrder::all().to_vec()
+            } else {
+                items
+            };
+            assert_eq!(old.toolbar_sort_items, expected);
+            old.toolbar_sort_items
+                .retain(|sort| *sort != SortOrder::Shuffle);
+            let expected = old.toolbar_sort_items.clone();
+            let mut restored: Settings =
+                serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+            assert!(!restored.migrate_toolbar_sort_shuffle_option());
+            assert_eq!(restored.toolbar_sort_items, expected);
+        }
+    }
+
+    #[test]
     fn name_and_numeric_desc_reverse_only_the_primary_key() {
         let metadata = ListingSortMetadata::new(0, None);
 
-        let two = SortOrder::NumericDesc.name_key("page2.jpg");
-        let ten = SortOrder::NumericDesc.name_key("page10.jpg");
+        let two = SortOrder::NumericDesc.row_key_without_shuffle("page2.jpg");
+        let ten = SortOrder::NumericDesc.row_key_without_shuffle("page10.jpg");
         assert_eq!(
             SortOrder::NumericDesc.compare_listing_keys(&two, metadata, &ten, metadata),
             std::cmp::Ordering::Greater,
             "descending numeric primary key must put page10 before page2"
         );
 
-        let delimited = SortOrder::NumericDesc.name_key("#2.jpg");
-        let plain = SortOrder::NumericDesc.name_key("2.jpg");
+        let delimited = SortOrder::NumericDesc.row_key_without_shuffle("#2.jpg");
+        let plain = SortOrder::NumericDesc.row_key_without_shuffle("2.jpg");
         assert_eq!(
-            delimited.compare_natural_primary(&plain),
+            delimited.name.compare_natural_primary(&plain.name),
             std::cmp::Ordering::Equal,
             "numeric comparison must continue to ignore delimiters"
         );
         assert_eq!(
             SortOrder::NumericDesc.compare_listing_keys(&delimited, metadata, &plain, metadata),
-            delimited.compare_file_name(&plain),
+            delimited.name.compare_file_name(&plain.name),
             "equal descending numeric keys must retain an ascending filename tie-break"
         );
 
-        let alpha = SortOrder::FileNameDesc.name_key("alpha.jpg");
-        let beta = SortOrder::FileNameDesc.name_key("beta.jpg");
+        let alpha = SortOrder::FileNameDesc.row_key_without_shuffle("alpha.jpg");
+        let beta = SortOrder::FileNameDesc.row_key_without_shuffle("beta.jpg");
         assert_eq!(
             SortOrder::FileNameDesc.compare_listing_keys(&alpha, metadata, &beta, metadata),
             std::cmp::Ordering::Greater
@@ -22148,8 +22502,8 @@ mod tests {
         let sorted = |order: SortOrder| {
             let mut rows = rows;
             rows.sort_by(|(a_name, a_meta), (b_name, b_meta)| {
-                let a_key = order.name_key(a_name);
-                let b_key = order.name_key(b_name);
+                let a_key = order.row_key_without_shuffle(a_name);
+                let b_key = order.row_key_without_shuffle(b_name);
                 order.compare_listing_keys(&a_key, *a_meta, &b_key, *b_meta)
             });
             rows.map(|(name, _)| name)
@@ -22203,9 +22557,9 @@ mod tests {
                     ..ListingSortMetadata::new(0, None)
                 };
                 order.compare_listing_keys(
-                    &order.name_key(a_name),
+                    &order.row_key_without_shuffle(a_name),
                     a_meta,
-                    &order.name_key(b_name),
+                    &order.row_key_without_shuffle(b_name),
                     b_meta,
                 )
             });
@@ -22238,12 +22592,12 @@ mod tests {
             let mut rows = rows;
             rows.sort_by(|(a_name, a), (b_name, b)| {
                 order.compare_listing_keys(
-                    &order.name_key(a_name),
+                    &order.row_key_without_shuffle(a_name),
                     ListingSortMetadata {
                         page_count: *a,
                         ..ListingSortMetadata::new(0, None)
                     },
-                    &order.name_key(b_name),
+                    &order.row_key_without_shuffle(b_name),
                     ListingSortMetadata {
                         page_count: *b,
                         ..ListingSortMetadata::new(0, None)
@@ -22303,13 +22657,15 @@ mod tests {
         let legacy: Vec<_> = SortOrder::all()
             .iter()
             .copied()
-            .filter(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount))
+            .filter(|sort| {
+                sort.lazy_metric() != Some(LazyMetric::PageCount) && *sort != SortOrder::Shuffle
+            })
             .collect();
         assert_eq!(legacy.len(), 12);
         let mut old: Settings =
             serde_json::from_value(serde_json::json!({ "toolbar_sort_items": legacy })).unwrap();
         assert!(old.migrate_toolbar_sort_page_count_options());
-        assert_eq!(old.toolbar_sort_items, SortOrder::all());
+        assert_eq!(old.toolbar_sort_items, TOOLBAR_SORT_ITEMS_BEFORE_SHUFFLE);
         old.toolbar_sort_items = legacy.clone();
         let mut loaded: Settings =
             serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
@@ -22653,7 +23009,7 @@ mod tests {
 
     #[test]
     fn duration_sort_wire_and_candidate_allowlists() {
-        assert_eq!(SortOrder::all().len(), 14);
+        assert_eq!(SortOrder::all().len(), 15);
         for &order in SortOrder::all() {
             let wire = serde_json::to_string(&order).unwrap();
             assert_eq!(serde_json::from_str::<SortOrder>(&wire).unwrap(), order);
@@ -22708,7 +23064,7 @@ mod tests {
         let legacy = SortOrder::all()
             .iter()
             .copied()
-            .filter(|sort| sort.lazy_metric().is_none())
+            .filter(|sort| sort.lazy_metric().is_none() && *sort != SortOrder::Shuffle)
             .collect::<Vec<_>>();
         let mut old: Settings =
             serde_json::from_value(serde_json::json!({ "toolbar_sort_items": legacy })).unwrap();
@@ -22716,11 +23072,13 @@ mod tests {
         let duration_defaults: Vec<_> = SortOrder::all()
             .iter()
             .copied()
-            .filter(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount))
+            .filter(|sort| {
+                sort.lazy_metric() != Some(LazyMetric::PageCount) && *sort != SortOrder::Shuffle
+            })
             .collect();
         assert_eq!(old.toolbar_sort_items, duration_defaults);
         old.toolbar_sort_items
-            .retain(|sort| sort.lazy_metric().is_none());
+            .retain(|sort| sort.lazy_metric().is_none() && *sort != SortOrder::Shuffle);
         let mut loaded: Settings =
             serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
         assert!(!loaded.migrate_toolbar_sort_duration_options());
@@ -22873,7 +23231,7 @@ mod tests {
 
         let current = Settings::default();
         assert!(current.toolbar_sort_name_numeric_desc_options_migrated);
-        assert_eq!(current.toolbar_sort_items.len(), 14);
+        assert_eq!(current.toolbar_sort_items.len(), 15);
     }
 
     #[test]
@@ -23399,6 +23757,7 @@ mod tests {
         previous_release.toolbar_sort_rating_options_migrated = false;
         previous_release.toolbar_sort_duration_options_migrated = false;
         previous_release.toolbar_sort_page_count_options_migrated = false;
+        previous_release.toolbar_sort_shuffle_option_migrated = false;
         previous_release.save();
 
         reset_backup_state_for_test();
@@ -23422,6 +23781,7 @@ mod tests {
         old.toolbar_sort_rating_options_migrated = false;
         old.toolbar_sort_duration_options_migrated = false;
         old.toolbar_sort_page_count_options_migrated = false;
+        old.toolbar_sort_shuffle_option_migrated = false;
         old.save();
 
         reset_backup_state_for_test();
@@ -23505,7 +23865,7 @@ mod tests {
         let _env = setup_backup_env();
         let mut old = Settings::default();
         old.toolbar_sort_items
-            .retain(|sort| sort.lazy_metric().is_none());
+            .retain(|sort| sort.lazy_metric().is_none() && *sort != SortOrder::Shuffle);
         old.toolbar_facet_filter_items.retain(|item| {
             !matches!(
                 item,
@@ -23514,6 +23874,7 @@ mod tests {
         });
         old.toolbar_sort_duration_options_migrated = false;
         old.toolbar_sort_page_count_options_migrated = false;
+        old.toolbar_sort_shuffle_option_migrated = false;
         old.toolbar_facet_duration_options_migrated = false;
         old.save();
 
@@ -23547,9 +23908,11 @@ mod tests {
     fn toolbar_page_count_marker_survives_db_reload_without_restoring_hidden_options() {
         let _env = setup_backup_env();
         let mut old = Settings::default();
-        old.toolbar_sort_items
-            .retain(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount));
+        old.toolbar_sort_items.retain(|sort| {
+            sort.lazy_metric() != Some(LazyMetric::PageCount) && *sort != SortOrder::Shuffle
+        });
         old.toolbar_sort_page_count_options_migrated = false;
+        old.toolbar_sort_shuffle_option_migrated = false;
         old.save();
         reset_backup_state_for_test();
         let mut loaded = Settings::load();
@@ -24412,6 +24775,143 @@ mod tests {
             drop(conn);
             reset_backup_state_for_test();
             assert_eq!(Settings::load().slideshow_order, SlideshowOrder::List);
+        }
+
+        #[test]
+        fn page_jump_1312_settings_defaults_clamp_and_kv_roundtrip() {
+            for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+                assert_eq!(
+                    (
+                        settings.fullscreen_page_jump_count(VideoSeekStep::Small),
+                        settings.fullscreen_page_jump_count(VideoSeekStep::Medium),
+                        settings.fullscreen_page_jump_count(VideoSeekStep::Large)
+                    ),
+                    (10, 100, 500)
+                );
+            }
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let settings = Settings {
+                fullscreen_page_jump_small_pages: 0,
+                fullscreen_page_jump_medium_pages: 19,
+                fullscreen_page_jump_large_pages: 10000,
+                ..Settings::default()
+            };
+            assert_eq!(settings.fullscreen_page_jump_count(VideoSeekStep::Small), 1);
+            assert_eq!(
+                settings.fullscreen_page_jump_count(VideoSeekStep::Medium),
+                19
+            );
+            assert_eq!(
+                settings.fullscreen_page_jump_count(VideoSeekStep::Large),
+                9999
+            );
+            settings.save();
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.fullscreen_page_jump_small_pages,
+                    loaded.fullscreen_page_jump_medium_pages,
+                    loaded.fullscreen_page_jump_large_pages
+                ),
+                (0, 19, 10000)
+            );
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key LIKE 'fullscreen_page_jump_%'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.fullscreen_page_jump_small_pages,
+                    loaded.fullscreen_page_jump_medium_pages,
+                    loaded.fullscreen_page_jump_large_pages
+                ),
+                (10, 100, 500)
+            );
+        }
+
+        #[test]
+        fn frame_jump_1354_settings_defaults_clamp_and_kv_roundtrip() {
+            for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+                assert_eq!(
+                    (
+                        settings.video_frame_jump_count(VideoSeekStep::Small),
+                        settings.video_frame_jump_count(VideoSeekStep::Medium),
+                        settings.video_frame_jump_count(VideoSeekStep::Large)
+                    ),
+                    (5, 10, 30)
+                );
+            }
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let settings = Settings {
+                video_frame_jump_small_frames: 0,
+                video_frame_jump_medium_frames: 19,
+                video_frame_jump_large_frames: 301,
+                ..Settings::default()
+            };
+            assert_eq!(settings.video_frame_jump_count(VideoSeekStep::Small), 1);
+            assert_eq!(settings.video_frame_jump_count(VideoSeekStep::Medium), 19);
+            assert_eq!(settings.video_frame_jump_count(VideoSeekStep::Large), 300);
+            settings.save();
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.video_frame_jump_small_frames,
+                    loaded.video_frame_jump_medium_frames,
+                    loaded.video_frame_jump_large_frames
+                ),
+                (0, 19, 301)
+            );
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key LIKE 'video_frame_jump_%'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            let loaded = Settings::load();
+            assert_eq!(
+                (
+                    loaded.video_frame_jump_small_frames,
+                    loaded.video_frame_jump_medium_frames,
+                    loaded.video_frame_jump_large_frames
+                ),
+                (5, 10, 30)
+            );
+        }
+
+        #[test]
+        fn time_millis_1354_settings_kv_roundtrip_and_missing_default() {
+            assert!(!Settings::default().video_time_show_millis);
+            let missing: Settings = serde_json::from_str("{}").unwrap();
+            assert!(!missing.video_time_show_millis);
+
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let mut settings = Settings::default();
+            settings.video_time_show_millis = true;
+            settings.save();
+            reset_backup_state_for_test();
+            assert!(Settings::load().video_time_show_millis);
+
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key='video_time_show_millis'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            assert!(!Settings::load().video_time_show_millis);
         }
 
         #[test]

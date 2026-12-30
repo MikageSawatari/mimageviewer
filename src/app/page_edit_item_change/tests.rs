@@ -99,6 +99,9 @@ impl Drop for PreviewSaveTrace {
 fn seed_local_preview(app: &mut App) {
     app.local_adjust_mode = true;
     app.local_adjust_pages.insert(1);
+    // Production always records the page key together with the row flag.
+    app.local_adjust_page_keys
+        .insert(app.page_path_key(1).unwrap());
     app.image_metas[1] = Some((1, 5));
     app.settings.edit_preview_cache_enabled = true;
     app.edit_preview_cache =

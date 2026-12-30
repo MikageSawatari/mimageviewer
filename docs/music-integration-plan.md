@@ -268,6 +268,13 @@ gate と同一制約のため据え置き。実機検証 (音が鳴る / seek / 
   invalidate（`docs/ui-responsiveness.md` §4 準拠）。
 
 ### 5.4 音楽ビュー（フルスクリーン）— timeline canvas + 上情報バー + 下シークバー
+
+§1.1360: ブックマーク・チャプターの印は、可視行の波形・拍線の後、再生位置線の前に painter で重ねる。
+行画像、TimelineTextureCacheKey、analysis_version、再ラスタ要求には含めない。
+読み込み済みの現在のファイルのブックマークと player.info().chapters を借用し、名前を複製しない。
+1.5 px 未満の印をまとめ、波形部分（下のすき間を含む）の印にホバーすると名前と時刻（最大5件と残数）を示す。
+値の帯では従来どおり解析値だけを示す。
+入力 widget は追加せず、K1 により既存のシーク・スクロール操作を維持する。
 - 音声フルスクリーンは通常 egui viewport に描く（D3）。構成:
   - **上情報バー（常時）**: ファイル名 / 再生位置・長さ / 音量・ミュート / **VST3 トグル** /
     normalize / Row 秒数切替。動画は `native_presenter/overlay_draw.rs` の `draw_native_top_bar`
@@ -1393,14 +1400,28 @@ presenter の hard close 検出で音楽ビューへ復帰、`CloseFullscreen` /
     `music_seek_to`）。**従来 ←→ はファイル移動だったが動画同様シークに変更**、前後ファイル移動は
     ↑↓（`VideoPrevFile/NextFile`）へ集約（generic arrow consume に `!current_item_is_audio` ガード）。
   - **前後ブックマーク**（`VideoMarkerPrev/Next` = J/K）。seek 先決定は純関数
-    `music_marker_target(starts, pos, forward) -> Option<MusicMarkerJump>`（unit test 3 本）。マーカー集合は
-    freshness gate 付き `music_bookmark_starts_for`（path 一致 + 昇順 filter/dedup）。EPSILON = 0.3 は
-    HUD 前後ボタンと揃える（動画 J/K の 0.5 とは音声 UI 内一貫性を優先して意図的に別、Codex P3）。
+    `video_bookmarks::marker_target` を動画と共有し、音楽の下バーも `music_marker_jump` に渡す。
+    マーカー集合は freshness gate 付き `music_bookmark_starts_for`（path 一致 + 昇順 filter/dedup）。
   - **ミュート**（`VideoMute` = M）。`toggle_video_session_mute_for_fs_idx`（音声 player set_muted +
     settings.video_muted）。
   - 全 seek / 頭出しは `music_seek_to` 経由でブックマーク区間ループ target を再計算。
 
 ### 7.5 ブックマーク（左パネル、動画機構を再利用 D5.1。5c-A で動画 UI を共有）
+
+§1.1359 / §1.1413: 手動追加と一括登録は `video_bookmarks.rs` の同じ位置
+(`SAME_POSITION_SECS` = 0.001 秒以内) の判定を共有する (K1)。
+一括登録では、登録前の一覧を `format_chapter_lines(…, true)` で書き出し、
+`parse_chapter_text` で解析した行と時刻・タイトル・表記精度が一致する行も重複として飛ばす。
+書き出しの照合対象はトランザクション内で追加前に一度だけ作る。
+同じ貼り付け内で追加した行とは同じ位置だけで比較する。
+前後移動の判断は `video_bookmarks::marker_target` に集約する (K1: 画面・入力間で統一)。
+`VideoPlayer::marker_landed_secs` は pending または中断されていない最後の seek 先を読むだけで、状態を追加しない。
+現在位置から 0.5 秒以内の着地点を使い、次は現在位置と着地点の大きい方から 0.001 秒超先、
+前は着地点から 0.001 秒超手前へ進む。着地点がなければ現在位置以前の最近の印を使い、
+その印から 0.5 秒未満なら一つ前へ進む。前がなければ 0.05 秒超で先頭へ戻る。
+比較する印は `clamp_seek_target` と同じ時刻に丸め、末尾で同じ位置への次ジャンプを繰り返さない。
+音楽はブックマークだけを対象にし、下バーも `music_marker_jump` に押下を渡して通知する。
+
 - [x] 一覧表示（通常音声はブックマークのみ。player がチャプターを持つ動画→音声モード等では
   チャプター節も表示。代表サムネなし）（Inc 5 → 5c-A で `draw_native_jump_panel_body` 共有、
   チャプター表示は 2026-07-14 追加）
@@ -1747,3 +1768,8 @@ presenter の hard close 検出で音楽ビューへ復帰、`CloseFullscreen` /
 非交差・同一配置・実時間・音量drag終端回帰も維持する。3トラックの実row snapshotを543 / 360ptで
 追加する。native動画の同じ不具合のv4.4.0照合・固定省略順は
 [動画HUD追補](video-architecture.md#複数トラックと狭いnative動画hud2026-10-09)を参照。
+
+
+## シークストリップ・音楽の波形の表示範囲 (§1.1297)
+
+音楽と動画の音声モードの行長は App から Settings へ移した。`Settings::music_timeline_row_secs()` が唯一の読み口で、不正値は保存値を残して 30 秒として使う。ホイールと新しい 2 操作は `step_music_timeline_row_secs` を共有する (K1)。上部バーは従来どおり setter に直接渡し、知らせを出さない。setter は変更時だけ再アンカーして 1 回保存する。別の保存待ちは設けない (K5)。印も波形もこの getter の値を受け取る。入力条件は [キー仕様](keymap-spec.md#シークストリップ音楽の波形の表示範囲-11297) を参照。

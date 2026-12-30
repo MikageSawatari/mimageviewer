@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_MENU, VK_PROCESSKEY, VK_SHIFT,
+    VK_CONTROL, VK_F10, VK_LMENU, VK_MENU, VK_PROCESSKEY, VK_RMENU, VK_SHIFT,
 };
 use windows::Win32::UI::Input::Pointer::{
     GetPointerInfo, GetPointerType, POINTER_FLAG_CANCELED, POINTER_INFO,
@@ -725,6 +725,13 @@ impl NativeHeldMouseButtons {
         self.captured_bits = 0;
         std::mem::take(&mut self.reported_bits)
     }
+}
+
+/// §1.1361: `SetCapture` を持っている窓がもう一度呼ぶと (右を押したまま左を押した時など)、OS は
+/// 同じ窓を lparam に入れた `WM_CAPTURECHANGED` を送る。キャプチャは失っていないので、押している
+/// ボタンの離しを作ってはいけない。presenter と HUD の両方がこの判定を使う。
+pub(super) fn capture_retaken_by_same_window(hwnd: HWND, lparam: LPARAM) -> bool {
+    lparam.0 != 0 && lparam.0 == hwnd.0 as isize
 }
 
 pub(super) fn emit_synthetic_mouse_button_cleanup(
@@ -2644,6 +2651,9 @@ unsafe extern "system" fn wnd_proc(
                 crate::key_debug::record_native_video_key(key, false);
                 sink.send(NativeVideoWindowEvent::KeyUp(key));
             }
+            if native_menu_keyup_message_handled(wparam.0 as u32) {
+                return LRESULT(0);
+            }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_APPCOMMAND => {
@@ -2948,6 +2958,9 @@ unsafe extern "system" fn wnd_proc(
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+        WM_CAPTURECHANGED if capture_retaken_by_same_window(hwnd, lparam) => unsafe {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             if let Some(state) = window_state_mut(hwnd) {
                 state
@@ -3301,6 +3314,14 @@ const fn native_browser_keydown_message_handled(msg: u32, virtual_key: u32) -> b
     matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && matches!(virtual_key, 0xA6 | 0xA7)
 }
 
+/// Prevent default Alt/F10 release handling from starting the root's menu loop.
+const fn native_menu_keyup_message_handled(virtual_key: u32) -> bool {
+    virtual_key == VK_MENU.0 as u32
+        || virtual_key == VK_LMENU.0 as u32
+        || virtual_key == VK_RMENU.0 as u32
+        || virtual_key == VK_F10.0 as u32
+}
+
 fn mouse_shift(wparam: WPARAM) -> bool {
     (wparam.0 & 0x0004) != 0
 }
@@ -3338,7 +3359,11 @@ fn signed_high_word(value: isize) -> i32 {
 
 #[cfg(test)]
 #[path = "native_browser_key_echo_tests.rs"]
-mod browser_key_echo_tests;
+pub(crate) mod browser_key_echo_tests;
+
+#[cfg(test)]
+#[path = "native_menu_key_tests.rs"]
+mod menu_key_tests;
 
 #[cfg(test)]
 mod tests {

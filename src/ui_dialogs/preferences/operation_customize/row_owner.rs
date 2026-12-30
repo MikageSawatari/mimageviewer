@@ -88,8 +88,47 @@ pub(super) fn accepts(
             .is_ok()
 }
 
-pub(super) fn stored(
-    state: &PreferencesState,
+pub(super) fn resolved_target(
+    assigned: &route::ResolvedAssignment,
+    screen: Screen,
+    kind: route::AssignmentInput,
+) -> Target {
+    let owner = match assigned.source {
+        route::AssignmentSource::Image => Screen::Image,
+        route::AssignmentSource::EditCommon => Screen::Erase,
+        _ => screen,
+    };
+    target(
+        &route::canonical(assigned.action.clone(), owner, kind),
+        owner,
+    )
+}
+pub(super) fn common_execution(
+    action: &RingActionId,
+    kind: route::AssignmentInput,
+    opened: &[Screen],
+) -> Result<String, route::Unavailable> {
+    let mut result = Err(route::Unavailable::WrongScreen(Screen::Erase));
+    for screen in Screen::all().filter(|s| s.is_edit()) {
+        let r = route::inherited_route(action, screen, kind, opened);
+        match r.execution {
+            Ok(execution) => return Ok(execution.condition.inline_message().into()),
+            Err(reason) => result = Err(reason),
+        }
+    }
+    result
+}
+pub(super) fn inherited_label(assigned: &route::ResolvedAssignment, screen: Screen) -> String {
+    let name = label(&assigned.action, screen);
+    match assigned.source {
+        route::AssignmentSource::Image => format!("画像と同じ ({name})"),
+        route::AssignmentSource::EditCommon => format!("共通と同じ ({name})"),
+        _ => name,
+    }
+}
+pub(super) fn stored_settings(
+    settings: &Settings,
+    opened: &[Screen],
     target: &Target,
     screen: Screen,
     kind: route::AssignmentInput,
@@ -109,21 +148,23 @@ pub(super) fn stored(
             .map(Input::Ring)
             .collect(),
         route::AssignmentInput::Gesture => {
-            return model::gesture_rows(&state.settings.ring_shortcuts, screen)
+            return change::gesture_patterns(&settings.ring_shortcuts, opened)
                 .iter()
-                .any(|b| self::target(&b.action, screen) == *target);
+                .any(|pattern| {
+                    let input = Input::Gesture(pattern.clone());
+                    resolved_target(
+                        &model::resolved(&settings.ring_shortcuts, screen, &input, opened),
+                        screen,
+                        kind,
+                    ) == *target
+                });
         }
     };
     inputs.iter().any(|i| {
-        self::target(
-            &model::resolved(
-                &state.settings.ring_shortcuts,
-                screen,
-                i,
-                state.assignment_screens,
-            )
-            .action,
+        resolved_target(
+            &model::resolved(&settings.ring_shortcuts, screen, i, opened),
             screen,
+            kind,
         ) == *target
     })
 }

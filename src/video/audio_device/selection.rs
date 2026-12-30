@@ -183,9 +183,7 @@ pub(crate) fn open_selected_fake_for_test(
     current_rate: u32,
 ) -> OutputState {
     struct Stream;
-    impl PhysicalOutput for Stream {
-        fn pause(&self) {}
-    }
+    impl PhysicalOutput for Stream {}
     let (tx, _) = unbounded();
     let service = AudioDeviceService::spawn();
     service.resolve_rate(Box::new(move || RunningOutput {
@@ -198,34 +196,46 @@ pub(crate) fn open_selected_fake_for_test(
         service,
         selection.clone(),
     );
-    let weak = Arc::downgrade(&request);
     let source = Arc::new(Mutex::new(super::super::audio::AudioBuffer::empty(
         current_rate,
     )));
     let opened_source = source.clone();
     request.arm(
-        Box::new(SharedCpal(move || {
-            let (id, ()) = selection.resolve_device(|| None, |_| Some(()))?;
-            connection::open(
-                weak,
-                &selection,
-                connection::Target {
-                    endpoint: id,
-                    label: selection.label.clone(),
-                    rate: running_sample_rate(),
-                },
-                &opened_source,
-                |kind, target, _lost| {
-                    let mut format = OpenedFormat::shared(
-                        target.rate,
-                        target.endpoint.clone(),
-                        target.label.clone(),
-                    );
-                    format.backend = kind;
-                    Ok((Box::new(Stream) as PhysicalStream, format))
-                },
-            )
-        })),
+        Box::new(ConnectionJob(
+            move |ledger: &mut ledger::Ledger, request: &Arc<AudioOutputRequest>| {
+                let (id, ()) = selection.resolve_device(|| None, |_| Some(()))?;
+                connection::open(
+                    ledger,
+                    request,
+                    &selection,
+                    connection::Target {
+                        endpoint: id,
+                        label: selection.label.clone(),
+                        rate: running_sample_rate(),
+                        mix_sample_rate: None,
+                    },
+                    &opened_source,
+                    |_| {
+                        feed::Source::new(
+                            request,
+                            Arc::new(crate::video::audio_diagnostics::AudioDiagnostics::new(
+                                Instant::now(),
+                            )),
+                            |out| out.fill(0.0),
+                        )
+                    },
+                    |kind, target, _feed, _stream_id| {
+                        let mut format = OpenedFormat::shared(
+                            target.rate,
+                            target.endpoint.clone(),
+                            target.label.clone(),
+                        );
+                        format.backend = kind;
+                        Ok((Box::new(Stream) as PhysicalStream, format))
+                    },
+                )
+            },
+        )),
         Box::new(move || {
             super::super::audio::revoke_candidate_buffer(&source);
         }),

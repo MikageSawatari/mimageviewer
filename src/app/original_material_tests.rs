@@ -1564,6 +1564,7 @@ fn original_material_switch_joins_ready_display_worker_with_immutable_input_iden
                 }
             } else {
                 EditMaterializePayload::ConcealDisplayEmpty {
+                    edit_error: None,
                     source,
                     source_kind: "fs",
                 }

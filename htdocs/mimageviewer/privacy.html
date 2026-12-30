@@ -136,6 +136,10 @@
 
   <section>
     <h2>端末内に保存されるデータ</h2>
+    <h3 id="book-page-origin-data">本のページの元の場所</h3>
+    <p>本に追加したページの元の場所をたどるため、元のファイルの絶対パス（書庫の中の画像は書庫の絶対パスと内部名、PDF・EPUB は文書の絶対パスとページ番号）を、mImageViewer のデータフォルダの <code>book_page_origin.db</code> に記録します。クリップボードの画像と、パラパラ再生・ループアニメーションの書き出しには記録しません。</p>
+    <p>mImageViewer 内でページや本を削除したとき、または追加を取り消したときに、そのページの記録も削除します。記録は設定の持ち運び・メタ情報の移行には含みません。</p>
+    <p>記録をすべて削除するには、mImageViewer を終了してから、データフォルダの <code>book_page_origin.db</code> を手動で削除してください。通常版では <code>%APPDATA%\mimageviewer\</code>、ポータブル版では実行ファイルと同じ場所の <code>data</code> フォルダにあります。別のデータフォルダを指定している場合は、その場所のファイルを削除します。本のページや元のファイル自体は残ります。</p>
     <h3 id="image-combine-data">画像の結合の構成</h3>
     <p>画像を結合して書き出すと、元の画像の絶対パス（ZIP・PDF は本体の場所と画像名・ページ番号）、並び、ラベルの文字、配置や出力の設定を、mImageViewer のデータフォルダの <code>combine.db</code> だけに保存します。「結合をやり直す」で読み直すための記録です。結合した画像そのものやフォルダの <code>mimageviewer.dat</code> にはこの構成を書かず、元の画像の EXIF・AI プロンプトなども出力へ転記しません。見た目として描いたラベルは出力画像に残ります。</p>
     <p>mImageViewer 内で結合した画像を改名・移動すると記録を引き継ぎ、削除すると構成の記録も削除します。構成は設定の持ち運び・メタ情報の移行には含みません。元の画像を改名・移動しても構成内のパスは変えません。<a href="manual/image-combine.html#reopen">結合のやり直しの使い方</a>もご覧ください。</p>
@@ -186,6 +190,7 @@
       <li>本ごとの見開き1ページずらしの調整（記憶をOFFにしても保存済み調整は保持し、明示的に解除できます。メタ情報の移行で持ち運べます）</li>
       <li>音響調整 (mIV Sound) の調整状態、プリセット、設定、取り込んだ IR ファイル・測定データ、ビジュアライザーのレイアウト・背景画像。AI に許可した並びの変更と「MCP: 」で始まるプリセットの保存も、同じ音響調整の保存先に残ります。編集のロックと AI の取り消し用の状態は保存せず、解除時に消えます。Headphone EQ でダウンロードまたは読み込んだ測定カーブとターゲットカーブは、エフェクトの保存済み状態やプリセットに含まれます</li>
       <li>登録した SFZ 音源の名前と保存場所。サンプルファイルはコピーしません</li>
+      <li>音響調整 (mIV Sound) の「診断情報…」で保存したときだけ、選んだ場所に作るファイル（版、サンプルレートなどの処理条件、CPU 使用率、処理エラー）。曲名やファイルの場所は含めず、自動では送信しません</li>
       <li>空き時間のサムネイル・AI タグ・AI 説明文の用意の記録（<code>idle_prepare.db</code>。お気に入りと種類ごとの対象枚数・作成済み枚数・計数日時、作れなかった画像の場所・日時・大きさ・理由、作成途中の画像の記録を保存します）</li>
       <li>サムネイルキャッシュ（コレクションの一覧用も元フォルダ単位で保存・共有します。登録解除では削除せず、キャッシュ管理から削除できます。動画・音声の長さ、解像度、形式、読取可否の情報、動画の場面と音声波形の解析結果を含みます。AI アプリとの連携で読んだ動画・音声のタイトル・説明文などの埋め込み情報と動画に埋め込まれた投稿の情報も保存します。mIV で開いていないフォルダでも、AI が読んだ場合や空き時間にサムネイルを用意した場合は保存します）</li>
       <li>EPUB を変換した閲覧用 PDF（キャッシュ管理画面でその場で削除できます。表示中など使用中の本は削除されず、理由が表示されます）</li>
@@ -332,6 +337,7 @@
 
   <section>
     <h2>ネットワーク通信</h2>
+    <p>安全な接続を確かめるため、Windows が証明書の発行元の公開先へ、証明書が取り消されていないかを問い合わせることがあります。</p>
     <p>本アプリでは、次のような通信が発生します。</p>
     <p>ブラウザ連携のために、mIV 本体が画像サイトへ接続することはありません。画像はブラウザの中の拡張機能が取得し、同じ PC の中継プログラムが保存した画像ファイルを mIV が受け取って開きます。
       拡張機能の通信と取り扱う情報は、下の「<a href="#browser-extension">ブラウザ拡張機能「mIV で見る」</a>」をご覧ください。</p>
@@ -340,7 +346,7 @@
       <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai またはその高速化用エンジンの追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶと選んだモデルまたはエンジンを取得します。AI 着色モデル Sana・V6 も、未導入時の取得画面を開くと同じ配布元から配布一覧を取得し、確認画面で「ダウンロード」を選んだときだけモデルを取得します。高画質モードの追加モデルも、取得画面で「ダウンロード」を選んだときだけ mImageViewer の GitHub Releases から取得します。AI 説明文・AI タグ付け・文字起こし・3D 写真のモデルも、利用者が確認画面で「ダウンロード」を選んだときだけ mImageViewer の GitHub Releases から取得します。画像の拡大・着色・説明文の作成・タグ付け・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
       <li><strong>撮影地点を地図で開く</strong>: 情報パネルの GPS 欄で「Google マップで開く」を押したときだけ、既定のブラウザーが開き、撮影位置の緯度・経度が Google に渡ります。写真そのものやファイル名は渡しません。<a href="manual/fullscreen.html#exif">操作方法を見る</a></li>
       <li><strong>利用者が追加したユーザー VST</strong>: プラグイン独自の通信は各プラグインの動作に従います。利用前に提供元の説明をご確認ください。</li>
-      <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだときに測定 CSV を取得します。
+      <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだとき、チェック欄や Add URL で測定を追加したときに測定 CSV を取得します。
         取得先は GitHub の AutoEQ プロジェクトのファイル配信用ホスト（<code>raw.githubusercontent.com/jaakkopasanen/AutoEq/</code>）です。他のリポジトリやサイトへのリンクは使えません。
         通信は本文のない GET 要求です。入力した検索語は PC 内で照合し、送信しません。音声、設定、PC 内のファイル名や内容も送信しません。
         通信先には IP アドレスと、ブラウザーの通常の要求情報（User-Agent、音響調整の PC 内ページを示す Origin / Referer）が伝わります。
@@ -508,6 +514,10 @@
 
   <section>
     <h2>Data stored on your device</h2>
+    <h3 id="book-page-origin-data-en">Original locations of book pages</h3>
+    <p>To keep track of where pages added to a book came from, mImageViewer records the original file's absolute path in <code>book_page_origin.db</code> in its data folder. For images inside archives, this includes the archive's absolute path and the entry name; for PDF and EPUB pages, it includes the document's absolute path and page number. Clipboard images and flipbook or loop animation exports have no origin record.</p>
+    <p>Deleting a page or book within mImageViewer, or undoing an addition, also deletes the affected pages' records. These records are not included in settings portability or metadata transfer.</p>
+    <p>To remove all these records, exit mImageViewer and manually delete <code>book_page_origin.db</code> from its data folder. Normally this is <code>%APPDATA%\mimageviewer\</code>; the portable edition uses the <code>data</code> folder next to the executable. If you selected a different data folder, delete the file there instead. Book pages and original files remain intact.</p>
     <h3 id="image-combine-data-en">Image combine layouts</h3>
     <p>When you combine images and save the result, the App saves the absolute paths of the source images (for ZIP and PDF, the location of the file plus the image name or page number), their order, the label text, and the layout and output settings only in <code>combine.db</code> in the App's data folder. This record lets you reopen the layout with "Redo combine" (結合をやり直す). The layout is not written into the combined image itself or into the folder's <code>mimageviewer.dat</code>, and EXIF, AI prompts and similar information from the source images are not copied to the output. Labels drawn as part of the picture remain in the output image.</p>
     <p>Renaming or moving a combined image within mImageViewer carries the record over; deleting it also deletes the layout record. Layouts are not included in settings portability or metadata transfer. Renaming or moving the source images does not change the paths stored in the layout. See also <a href="manual/image-combine.html#reopen">how to redo a combine</a>.</p>
@@ -554,6 +564,7 @@
       <li>Per-book spread-pairing adjustments (saved adjustments remain when remembering is turned off and can be explicitly cleared or moved using metadata transfer)</li>
       <li>mIV Sound adjustment state, presets, configuration, imported IR files and measurements, and visualizer layouts and background images. Authorized AI changes to effect chains and presets whose names start with "MCP: " are saved in the same audio-adjustment storage. The editing lock and the state for AI undo are not saved and are cleared when the lock is released. Measurement and target curves downloaded or loaded in Headphone EQ are included in the effect's saved state and presets</li>
       <li>Registered SFZ instrument names and locations. Sample files are not copied</li>
+      <li>A file created only when you save from "Diagnostic Information…" in mIV Sound, in the location you choose (version, sample rate and other processing conditions, CPU usage, and processing errors). It contains no track names or file locations and is not sent automatically</li>
       <li>Thumbnail cache (including video and audio durations, dimensions, formats and readability, video frames and audio waveform analysis). Embedded video and audio titles, descriptions and other information, as well as embedded video post information, read through AI app integration are also cached. This applies even to folders you have not opened in mIV if an AI app reads them</li>
       <li>PDFs converted from EPUBs for reading (you can delete them in the cache manager immediately; books in use remain and the App shows why they could not be deleted)</li>
       <li>Tags, ratings, rotation info, and reading history</li>
@@ -676,6 +687,7 @@
 
   <section>
     <h2>Network communication</h2>
+    <p>To verify a secure connection, Windows may contact locations published by the certificate issuer to check whether the certificate has been revoked.</p>
     <p>For browser integration, mIV itself does not connect to image sites. The extension in your browser fetches the image, and mIV opens the image file saved by the handoff program on the same PC.
       For the extension's network activity and the information it handles, see <a href="#browser-extension-en">Browser extension "View in mIV"</a> below.</p>
     <p>Network activity includes the following:</p>
@@ -684,7 +696,7 @@
       <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai model or acceleration-engine add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the selected models or engines. For the Sana and V6 AI coloring models, opening a model's download dialog while it is not installed also fetches the file list from the same source; the model is downloaded only when you choose Download in the confirmation dialog. High-quality mode models are downloaded from mImageViewer's GitHub Releases only when you choose Download in their confirmation dialog. AI caption, AI tagging, transcription and 3D photo models are also downloaded from mImageViewer's GitHub Releases only when you choose Download in their confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, coloring, caption generation, tagging, transcription or depth calculation.</li>
       <li><strong>Opening a shooting location on a map</strong>: only when you press "Google マップで開く" (Open in Google Maps) in the GPS field of the information panel, your default browser opens and the latitude and longitude of the shooting location are passed to Google. The photo itself and its file name are not passed. <a href="manual/fullscreen.html#exif">Read the manual</a></li>
       <li><strong>User VST plug-ins you add</strong>: independent network activity follows each plug-in’s behavior. Check the provider’s documentation before use.</li>
-      <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone or loading an AutoEQ link retrieves its measurement CSV.
+      <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone, loading an AutoEQ link, or adding a measurement with a checkbox or Add URL retrieves its measurement CSV.
         Downloads come from GitHub's raw content host for the AutoEQ project (<code>raw.githubusercontent.com/jaakkopasanen/AutoEq/</code>). Links to other repositories or sites are refused.
         These are GET requests with no body. Search text is matched on your PC and is not sent. Audio, settings, and local file names or contents are not sent either.
         The destination receives your IP address and the usual browser request information (User-Agent and Origin / Referer identifying the plug-in's local page).

@@ -511,16 +511,11 @@ impl App {
         }
     }
 
-    fn pending_composition_trim_batch(
-        &mut self,
-    ) -> Option<crate::view_trim_db::ViewTrimWriteBatch> {
+    fn pending_composition_trim_batch(&self) -> Option<crate::view_trim_db::ViewTrimWriteBatch> {
         if self.view_trim_db.is_none() {
             return None;
         }
-        let pending = self.take_pending_view_trim_transfer()?;
-        let batch = pending.batch.clone();
-        self.restore_pending_view_trim_transfer(pending);
-        Some(batch)
+        Some(self.pending_view_trim_transfer(true)?.batch)
     }
     pub(crate) fn install_book_composition_runtime(
         &mut self,
@@ -740,6 +735,7 @@ impl App {
     }
 
     pub(super) fn poll_book_composition_service(&mut self, ctx: &egui::Context) {
+        self.poll_view_trim_books(ctx);
         // A save completion owns the sole shared-resume write. Publication can
         // precede its receipt; do not start any affected reload before harvesting it.
         if self.composition_editor_writes_pending() {
@@ -1154,6 +1150,21 @@ impl App {
                     .as_ref()
                     .map(|service| service.save_view_trim(batch.clone()))
             });
+        if trim_receipt.is_some()
+            && let Some(batch) = &pending_trim
+        {
+            self.publish_saved_view_trim(
+                batch
+                    .book
+                    .as_ref()
+                    .map(|(key, fallback, state)| (key.as_path(), fallback.as_deref(), *state)),
+                batch
+                    .pages
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), Some(*value))),
+                false,
+            );
+        }
         #[cfg(test)]
         let epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
         let (sender, receiver) = mpsc::channel();
@@ -1341,8 +1352,12 @@ impl App {
         };
         // A same-book projection is not a leave/save operation. Preserve pending
         // edits by identity and keep the install helper's flush path I/O-free.
-        let pending_trim = std::mem::replace(&mut self.view_trim_save_pending, false)
-            && reply.saved_trim.is_none();
+        let pending_trim = std::mem::take(&mut self.view_trim_save_pending);
+        let pending_trim = if reply.saved_trim.is_none() {
+            pending_trim
+        } else {
+            Default::default()
+        };
         let dirty_trim = std::mem::take(&mut self.view_trim_dirty_page_overrides)
             .into_iter()
             .filter(|_| reply.saved_trim.is_none())
@@ -1373,7 +1388,24 @@ impl App {
         }
         let selected = self.selected.and_then(new_index);
         let previous_generation = self.items_generation;
-        self.install_prepared_aggregate_items(recipe, items, metas, page_identities);
+        self.prepare_origin_page_row_replacement();
+        self.install_prepared_aggregate_items_with_page_edits(
+            recipe,
+            items,
+            metas,
+            page_identities,
+            super::item_rows::RowPageEdits::Carry(Box::new(super::item_rows::CarriedPageEdits {
+                projection: super::page_edit_snapshot::PageEditProjection {
+                    local_adjust: layers
+                        .iter()
+                        .filter_map(|(&idx, doc)| (!doc.is_empty()).then_some(idx))
+                        .collect(),
+                    ..Default::default()
+                },
+                local_documents: layers,
+                selected_layers,
+            })),
+        );
         // Replacement cancels the old generation's asynchronous reader as well.
         if let CompositionProjectionOutcome::Composed(projection) = &mut composition {
             let projection = Arc::make_mut(projection);
@@ -1388,15 +1420,13 @@ impl App {
         }
         self.rotation_cache = rotations.into();
         self.rating_cache = ratings;
-        self.clear_page_edit_state();
         if let Some(edits) = reply.edits {
             self.install_prepared_page_edits(edits);
         } else {
-            self.prepare_page_edits_for_current_virtual_items();
+            self.schedule_row_page_edit_prepare(0, None);
         }
-        self.local_adjust_page_layers = layers;
-        self.local_adjust_selected_layers = selected_layers;
         self.move_grid_cursor(selected, super::GridCursorIntent::Automatic);
+        self.carry_origin_page_projection(previous_generation);
         for (index, layers) in &self.local_adjust_page_layers {
             if layers.is_empty() {
                 self.local_adjust_pages.remove(index);
@@ -1873,3 +1903,6 @@ mod page_edit_composition_tests;
 #[cfg(test)]
 #[path = "spread_step_projection_tests.rs"]
 mod spread_step_projection_tests;
+#[cfg(all(test, windows))]
+#[path = "view_trim_multi_window_tests.rs"]
+mod view_trim_multi_window_tests;

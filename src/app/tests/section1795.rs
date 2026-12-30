@@ -153,6 +153,7 @@ fn section1795_off_stack_load_hints_survive_final_aggregation() {
                 StartupListIntent::ExplicitList
             }
             "startup" => StartupListIntent::RestoreList {
+                origin_page: None,
                 target: crate::settings::StartupListTarget::PhysicalList {
                     logical_path: folder.clone(),
                     zip_prefix: None,
@@ -256,6 +257,7 @@ fn section1804_stack_hidden_load_hints_do_not_request_deselection() {
             env.settings.facet_filter.exts.insert("gif".into());
             let intent = match hint {
                 "startup" => StartupListIntent::RestoreList {
+                    origin_page: None,
                     target: crate::settings::StartupListTarget::PhysicalList {
                         logical_path: folder.clone(),
                         zip_prefix: None,
@@ -757,6 +759,7 @@ fn section1795_off_startup_cursor_remains_independent() {
             env.settings.last_cursor_name = Some("28.png".into());
             let intent = if previous {
                 StartupListIntent::RestoreList {
+                    origin_page: None,
                     target: StartupListTarget::PhysicalList {
                         logical_path: a.clone(),
                         zip_prefix: None,

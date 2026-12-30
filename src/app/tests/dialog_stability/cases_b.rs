@@ -17,7 +17,7 @@ fn case(
 ) -> Case {
     Case {
         exercise: None,
-        watch_parent: false,
+
         expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
@@ -597,6 +597,7 @@ pub(super) fn cases() -> Vec<Case> {
     // Same dialog as the empty case, so the modal block reason is shared.
     favorites_three.reason = Some("favorites_editor");
     favorites_three.row_families.push(RowFamily {
+        may_be_absent: false,
         role: Role::Button,
         prefix: "A2 fixture ",
         reason: "Row selection and UUID stability are exercised by the dedicated A2 harness",

@@ -143,8 +143,9 @@ pub struct AudioDiagnostics {
     /// 起動時刻。`wall_ns_now()` の基準。
     started_at: Instant,
 
-    /// Process-monotonic identity of the actual CPAL output stream. Zero means that stream
-    /// construction has not succeeded and must never be presented as a live stream.
+    /// Identity of the player request and the physical output assigned to it.
+    /// Zero means that the respective identity has not been assigned yet.
+    audio_request_id: AtomicU64,
     pub audio_stream_id: AtomicU64,
 
     /// RT callback cadence and time spent around the one existing audio-buffer lock. These are
@@ -242,6 +243,7 @@ impl AudioDiagnostics {
         Self {
             lyrics_trial_lead: LyricsTrialLead::default(),
             started_at,
+            audio_request_id: AtomicU64::new(0),
             audio_stream_id: AtomicU64::new(0),
             callback_count: AtomicU64::new(0),
             exclusive_written_frames_total: AtomicU64::new(0),
@@ -297,7 +299,16 @@ impl AudioDiagnostics {
         self.audio_stream_id.store(id, Ordering::Release);
     }
 
-    #[cfg(test)]
+    pub(crate) fn publish_request_id(&self, id: u64) {
+        debug_assert_ne!(id, 0);
+        self.audio_request_id.store(id, Ordering::Release);
+    }
+
+    pub(crate) fn request_id(&self) -> Option<u64> {
+        let id = self.audio_request_id.load(Ordering::Acquire);
+        (id != 0).then_some(id)
+    }
+
     pub(crate) fn stream_id(&self) -> Option<u64> {
         match self.audio_stream_id.load(Ordering::Acquire) {
             0 => None,
@@ -619,10 +630,22 @@ mod tests {
         assert!(second_id > first_id);
         assert_eq!(first.stream_id(), None);
         assert_eq!(second.stream_id(), None);
-        first.publish_stream_id(first_id);
-        second.publish_stream_id(second_id);
-        assert_eq!(first.stream_id(), Some(first_id));
-        assert_eq!(second.stream_id(), Some(second_id));
+        first.publish_request_id(first_id);
+        second.publish_request_id(second_id);
+        assert_eq!(first.request_id(), Some(first_id));
+        assert_eq!(second.request_id(), Some(second_id));
+        assert_eq!(first.stream_id(), None);
+        assert_eq!(
+            serde_json::Value::from(first.stream_id()),
+            serde_json::Value::Null
+        );
+        let physical_id = AudioDiagnostics::allocate_stream_id();
+        first.publish_stream_id(physical_id);
+        second.publish_stream_id(physical_id);
+        assert_eq!(first.stream_id(), Some(physical_id));
+        assert_eq!(second.stream_id(), Some(physical_id));
+        assert_eq!(first.request_id(), Some(first_id));
+        assert_eq!(second.request_id(), Some(second_id));
     }
 
     #[test]

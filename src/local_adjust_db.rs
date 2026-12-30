@@ -105,11 +105,18 @@ impl LocalAdjustDb {
     /// worker 側で SQLite 読み込みと JSON 復元を別々に計測するため、
     /// 永続化された JSON 文字列だけを取得する。
     pub fn get_layers_json(&self, page_key: &str) -> Option<String> {
+        self.get_layers_json_checked(page_key).ok().flatten()
+    }
+
+    pub(crate) fn get_layers_json_checked(&self, page_key: &str) -> Result<Option<String>, String> {
+        use rusqlite::OptionalExtension as _;
         let mut stmt = self
             .conn
             .prepare_cached("SELECT layers_json FROM local_adjust_pages WHERE page_path = ?1")
-            .ok()?;
-        stmt.query_row([page_key], |row| row.get(0)).ok()
+            .map_err(|error| error.to_string())?;
+        stmt.query_row([page_key], |row| row.get(0))
+            .optional()
+            .map_err(|error| error.to_string())
     }
 
     /// ページの補正レイヤー配列を書き込む。空配列は削除として扱う。

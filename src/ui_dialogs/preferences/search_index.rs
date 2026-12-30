@@ -721,7 +721,11 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "ファイル",
             "表示",
             "非表示",
-            "並べ替え"
+            "並べ替え",
+            "シャッフル",
+            "ランダム",
+            "shuffle",
+            "random"
         ]
     ),
     entry!(
@@ -1747,6 +1751,19 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "spread/page-jump-steps",
+        SpreadMode,
+        "複数ページ移動の数",
+        [
+            "複数ページ",
+            "ページ移動",
+            "10 ページ",
+            "100 ページ",
+            "500 ページ",
+            "小中大"
+        ]
+    ),
+    entry!(
         "spread/page-jump",
         SpreadMode,
         "ページジャンプ量",
@@ -1957,6 +1974,42 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "音楽",
             "鍵盤",
             "スペクトラム"
+        ]
+    ),
+    entry!(
+        "video/time-millis",
+        Video,
+        "再生時間を小数点以下 3 桁まで表示する",
+        [
+            "動画",
+            "音楽",
+            "音声",
+            "再生位置",
+            "時間",
+            "小数秒",
+            "ミリ秒",
+            "millis",
+            "ms"
+        ]
+    ),
+    entry!(
+        "video/frame-jump-steps",
+        Video,
+        "複数フレーム移動の数",
+        [
+            "動画",
+            "小",
+            "中",
+            "大",
+            "コマ送り",
+            "コマ戻し",
+            "フレーム移動",
+            "コマ数",
+            "キー",
+            "リング",
+            "マウスジェスチャ",
+            "マウスボタン",
+            "ゲームパッド"
         ]
     ),
     entry!(
@@ -2974,6 +3027,19 @@ mod tests {
     }
 
     #[test]
+    fn time_millis_1354_search_anchor_and_terms() {
+        for query in ["小数秒", "ミリ秒", "音楽 再生位置", "millis"] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "video/time-millis")
+                .unwrap();
+            assert_eq!(entry.page, PreferencesPage::Video);
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"video/time-millis\""));
+        assert!(PAGES_SOURCE.contains("&mut state.settings.video_time_show_millis"));
+    }
+
+    #[test]
     fn new_seek_and_wheel_settings_are_searchable_at_their_real_pages() {
         let seek_steps = search_preferences("シーク 秒数", test_tree_position)
             .into_iter()
@@ -3015,6 +3081,17 @@ mod tests {
                 .find(|entry| entry.anchor == anchor)
                 .expect("ページ内スクロール設定が検索できる");
             assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn listing_shuffle_is_searchable_in_context_menu_configuration() {
+        for query in ["ランダム", "シャッフル", "並べ替え random", "shuffle"] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "context-menu/layout")
+                .expect("shuffle menu configuration is searchable");
+            assert_eq!(entry.page, PreferencesPage::ContextMenuLayout);
         }
     }
 
@@ -3385,5 +3462,50 @@ mod tests {
                 "{anchor}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn frame_jump_1354_search_aliases() {
+    for query in ["コマ送り", "コマ戻し", "フレーム移動", "コマ数"] {
+        assert!(
+            search_preferences(query, |page| (
+                "カテゴリ",
+                0,
+                PreferencesPage::ALL
+                    .iter()
+                    .position(|p| *p == page)
+                    .unwrap()
+            ))
+            .iter()
+            .any(|e| e.anchor == "video/frame-jump-steps")
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn page_jump_1312_search_aliases() {
+    for query in [
+        "複数ページ",
+        "ページ移動",
+        "10 ページ",
+        "100 ページ",
+        "500 ページ",
+        "小中大",
+    ] {
+        assert!(
+            search_preferences(query, |page| (
+                "カテゴリ",
+                0,
+                PreferencesPage::ALL
+                    .iter()
+                    .position(|p| *p == page)
+                    .unwrap()
+            ))
+            .iter()
+            .any(|e| e.anchor == "spread/page-jump-steps")
+        );
     }
 }

@@ -462,6 +462,7 @@ fn book_shelf_root_change_keeps_captured_mutation_receiver() {
         let (reply, rx) = mpsc::channel();
         let intent = if append {
             crate::books::BookOpIntent::Append {
+                copy_source_books: Vec::new(),
                 origin: crate::books::BookAppendOrigin::User,
                 operation_id: 1683,
                 source_context: app.projected_viewer_context_id(),
@@ -558,6 +559,7 @@ fn book_shelf_first_order_edit_waits_for_pending_and_unadopted_book_results() {
             let (reply, rx) = mpsc::channel();
             let intent = if append {
                 crate::books::BookOpIntent::Append {
+                    copy_source_books: Vec::new(),
                     origin: crate::books::BookAppendOrigin::User,
                     operation_id: 1683,
                     source_context: app.projected_viewer_context_id(),
@@ -786,6 +788,7 @@ fn book_shelf_returned_book_append_then_order_conflict_reloads_and_next_save_suc
         app.book_op_pending = Some(crate::books::BookOpPending {
             rx,
             intent: crate::books::BookOpIntent::Append {
+                copy_source_books: Vec::new(),
                 origin: crate::books::BookAppendOrigin::User,
                 operation_id: 1683,
                 source_context: app.projected_viewer_context_id(),
@@ -811,10 +814,10 @@ fn book_shelf_returned_book_append_then_order_conflict_reloads_and_next_save_suc
             data.clone(),
             root.clone(),
             "B".into(),
-            vec![crate::books::BookPageSource::File {
+            crate::books::pages_without_origin(vec![crate::books::BookPageSource::File {
                 src: source,
                 original_name: "returned-source.jpg".into(),
-            }],
+            }]),
             crate::book_append_undo::AppendMetadataStores::existing_at(&data),
             None,
         )

@@ -3,7 +3,7 @@
 Source of truth: `grid_keys()` enumerates `action_screens` and the actual per-screen
 `canonical` result (not the existence of a canonical match arm).
 `assigned_grid_inventory_uses_screen_canonical_results` compares this table with that
-runtime enumeration, including the total of 155 user-facing Grid Press operations
+runtime enumeration, including the total of 156 user-facing Grid Press operations
 (150 from A2 and five D2 menu commands).
 The test is written but has not been executed here.
 
@@ -141,6 +141,7 @@ Desktop HWND/IME/hardware checks and test execution remain pending.
 | `GridDeleteEraseMask` | `DeleteErase` | existing function |
 | `GridDeleteConcealMask` | `DeleteConceal` | existing function |
 | `ToggleAlwaysOnTop` | `AlwaysOnTop` | existing function |
+| `ToggleOtherMediaPlayback` | `SharedMedia` | existing function |
 | `ViewCvdSimToggle` | `Cvd` | existing function |
 | `ViewCvdSimCycle` | `Cvd` | existing function |
 | `ViewCvdSimProtan` | `Cvd` | existing function |
@@ -177,4 +178,4 @@ Desktop HWND/IME/hardware checks and test execution remain pending.
 | `HelpShowContextShortcuts` | `Help` | existing function |
 | `ToggleDetachedViewerMode` | `DetachedMode` | existing function |
 
-D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は706。
+D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は712。

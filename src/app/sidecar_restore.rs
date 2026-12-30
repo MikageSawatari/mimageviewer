@@ -8,6 +8,10 @@ use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 #[cfg(test)]
+#[path = "stale_context_edit_tests.rs"]
+mod stale_context_edit_tests;
+
+#[cfg(test)]
 #[path = "edit_preview_import_tests.rs"]
 mod edit_preview_import_tests;
 #[cfg(test)]

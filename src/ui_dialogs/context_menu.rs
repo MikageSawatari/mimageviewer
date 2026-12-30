@@ -6,6 +6,7 @@ mod d2_tests;
 
 #[path = "context_menu/d2_action.rs"]
 mod d2_action;
+use crate::ui_dialogs::steady_modal;
 use d2_action::{bookmark_explorer_target, explorer_target, launch_explorer};
 use eframe::egui;
 
@@ -22,8 +23,8 @@ mod plane_copy_tests;
 pub(crate) use plane_copy_tests::intercept_capture_clipboard_work_for_test;
 use std::path::{Path, PathBuf};
 
-use crate::app::DisplayMirrorSource;
 use crate::app::is_synthetic_view_path;
+use crate::app::{ContextMenuAnchor, DisplayMirrorSource};
 use crate::context_menu_model::{
     AssociatedAppMenuEntry, CheckedFileOperationSelection, ContextMenuActionState,
     ContextMenuInput, ContextMenuItemKind, ContextMenuSurface, ContextMenuViewFlags,
@@ -31,15 +32,19 @@ use crate::context_menu_model::{
 };
 use crate::grid_item::{GridItem, checked_virtual_selection_message};
 use crate::native_context_menu::{
-    NativeContextMenuRequest, NativeContextMenuResult, ShellMenuPlacement,
+    NativeContextMenuRequest, NativeContextMenuResult, NativeMenuAnchor, ShellMenuPlacement,
 };
 
+/// Adopt only a canceled video menu's interval; no desktop menu is needed here.
 #[cfg(windows)]
-fn primary_mouse_button_physically_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-
-    // Mouse state is outside the keyboard-only synthetic timeline.
-    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+fn canceled_video_menu_ticks(
+    is_video: bool,
+    result: &NativeContextMenuResult,
+) -> Option<crate::native_context_menu::NativeContextMenuTicks> {
+    match (is_video, result) {
+        (true, NativeContextMenuResult::Canceled { shown_ticks }) => *shown_ticks,
+        _ => None,
+    }
 }
 
 /// `show_context_menu` の戻り値。単なる `Option<PathBuf>` ではなくアクション種別を
@@ -266,7 +271,7 @@ fn show_delete_confirm_modal(
     let dialog_width = (content_rect.width() - 32.0).clamp(240.0, 520.0);
     let target_list_height = (content_rect.height() - 180.0).clamp(100.0, 320.0);
     let has_target_list = label.contains("\n\n対象:");
-    egui::Modal::new(egui::Id::unique("delete_confirm_modal")).show(ctx, |ui| {
+    steady_modal(ctx, egui::Id::unique("delete_confirm_modal")).show(ctx, |ui| {
         ui.set_min_width(dialog_width.min(320.0));
         ui.set_max_width(dialog_width);
         ui.heading("削除の確認");
@@ -425,6 +430,7 @@ enum NativeGridContextMenuOutcome {
 pub(crate) struct FsContextMenuResult {
     pub(crate) close: bool,
     pub(crate) script_slot: Option<u8>,
+    pub(crate) folder_jump: Option<JumpToFolderRequest>,
 }
 
 /// このコマンドを実行する前にフルスクリーンを抜けるか。
@@ -1209,6 +1215,18 @@ impl crate::app::App {
             && owner.items_generation == self.items_generation
     }
 
+    fn record_grid_context_menu_shown(ctx: &egui::Context) {
+        let id = egui::Id::unique(("grid_context_menu_shown_frame", ctx.viewport_id()));
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|data| data.insert_temp(id, frame));
+    }
+
+    pub(crate) fn grid_context_menu_shown_this_frame(ctx: &egui::Context) -> bool {
+        let id = egui::Id::unique(("grid_context_menu_shown_frame", ctx.viewport_id()));
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data(|data| data.get_temp::<u64>(id) == Some(frame))
+    }
+
     fn show_bookmark_grid_context_menu(
         &mut self,
         ctx: &egui::Context,
@@ -1221,10 +1239,12 @@ impl crate::app::App {
         let mut open_bookmark = false;
         let mut delete_bookmark = false;
         let mut open_explorer = false;
+        let folder_jump = d2_action::bookmark_folder_jump(&row, !self.checked.is_empty());
+        let mut jump_request = None;
         let mut copy_path = false;
         let checked_count = self.checked.len();
-        let pos = self.context_menu_pos;
-        egui::Window::new("bookmark-grid-context")
+        let pos = self.context_menu_anchor.pos();
+        let shown = egui::Window::new("bookmark-grid-context")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("bookmark_grid_context_menu"))
             .title_bar(false)
@@ -1242,6 +1262,17 @@ impl crate::app::App {
                 }
                 if ui.button("パスをコピー").clicked() {
                     copy_path = true;
+                    close = true;
+                }
+                if let Some((key, label, request)) = &folder_jump
+                    && ui
+                        .button(crate::context_menu_model::with_key(
+                            label,
+                            self.keymap.first_chord_label(*key).as_ref(),
+                        ))
+                        .clicked()
+                {
+                    jump_request = Some(request.clone());
                     close = true;
                 }
                 if explorer_target.is_some()
@@ -1281,6 +1312,9 @@ impl crate::app::App {
                     close = true;
                 }
             });
+        if shown.is_some() {
+            Self::record_grid_context_menu_shown(ctx);
+        }
         if copy_path {
             let target = self.context_menu_target(
                 idx,
@@ -1309,7 +1343,7 @@ impl crate::app::App {
         if close || !open {
             self.context_menu_idx = None;
         }
-        None
+        jump_request.map(ContextMenuAction::JumpToFolder)
     }
 
     /// コンテキストメニューを表示する。
@@ -1347,26 +1381,24 @@ impl crate::app::App {
             return None;
         };
         let mut nav: Option<ContextMenuAction> = None;
-        // 検索結果ビュー中だけ「フォルダに移動」を出す。タグビューも対象 —
-        // ディスク中に散在するタグ付きヒットから収納フォルダへ飛ぶのは
-        // タグビューの主要動線そのもの (UX レビュー【🟧11】)。
-        let in_search = self.context_menu_is_search_context();
+        let mixed_folder_listing = self.context_menu_is_mixed_folder_listing();
         // 実フォルダ背景に対する mIV 管理操作 (新規フォルダ作成など) は
         // 「検索結果グリッドを表示中」だけ無効化する (外部 D&D と同じ判定)。
         // 検索前の実フォルダへ誤って作用しないよう、`active` ではなく on-results-grid で判定する。
         let mut close = false;
 
         // 記録済みの座標に固定表示
-        let pos = self.context_menu_pos;
+        let anchor = self.context_menu_anchor;
+        let pos = anchor.pos();
         if !self.items_are_reading_history_view {
             match self.try_show_native_grid_context_menu(
                 ctx,
-                pos,
+                anchor,
                 idx,
                 item.clone(),
                 is_folder_context,
                 has_checked,
-                in_search,
+                mixed_folder_listing,
                 folder_command_target.clone(),
                 ContextMenuSurface::Grid,
             ) {
@@ -1387,10 +1419,10 @@ impl crate::app::App {
             ContextMenuSurface::Grid,
             explorer_folder,
         );
-        let nodes = self.context_menu_nodes(ctx, &target, in_search);
+        let nodes = self.context_menu_nodes(ctx, &target, mixed_folder_listing);
         let mut selected_command = None;
         let mut open = true;
-        egui::Window::new("context_menu")
+        let shown = egui::Window::new("context_menu")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("grid_ctx_menu"))
             .title_bar(false)
@@ -1410,6 +1442,9 @@ impl crate::app::App {
                     close = true;
                 }
             });
+        if shown.is_some() {
+            Self::record_grid_context_menu_shown(ctx);
+        }
         if let Some(command) = selected_command {
             nav = self.dispatch_grid_context_command(
                 ctx,
@@ -1429,12 +1464,12 @@ impl crate::app::App {
     fn try_show_native_grid_context_menu(
         &mut self,
         ctx: &egui::Context,
-        pos: egui::Pos2,
+        anchor: ContextMenuAnchor,
         idx: usize,
         item: GridItem,
         is_folder_context: bool,
         has_checked: bool,
-        in_search: bool,
+        mixed_folder_listing: bool,
         folder_command_target: Option<PathBuf>,
         surface: ContextMenuSurface,
     ) -> NativeGridContextMenuOutcome {
@@ -1442,11 +1477,12 @@ impl crate::app::App {
         if surface == ContextMenuSurface::Fullscreen
             && let Some(result) =
                 crate::app::native_video_context_menu_tests::intercept_native_fullscreen_menu(
-                    idx, pos,
+                    idx,
+                    anchor.pos(),
                 )
         {
             return NativeGridContextMenuOutcome::Consumed {
-                nav: None,
+                nav: result.folder_jump.map(ContextMenuAction::JumpToFolder),
                 close_fullscreen: result.close,
                 script_slot: result.script_slot,
             };
@@ -1471,7 +1507,7 @@ impl crate::app::App {
             explorer_folder,
         );
         let shell_paths = target.shell_paths.clone().unwrap_or_default();
-        let miv_items = self.context_menu_nodes(ctx, &target, in_search);
+        let miv_items = self.context_menu_nodes(ctx, &target, mixed_folder_listing);
         let miv_count = menu_leaf_count(&miv_items);
         let target_kind = native_grid_context_menu_target_kind(&target);
         let prepare_ms = prepare_t0.elapsed().as_secs_f64() * 1000.0;
@@ -1509,7 +1545,12 @@ impl crate::app::App {
             .flatten();
         let request = NativeContextMenuRequest {
             hwnd,
-            screen_pos: (pos.x.round() as i32, pos.y.round() as i32),
+            anchor: match anchor {
+                ContextMenuAnchor::Mouse(_) => NativeMenuAnchor::OsCursor,
+                ContextMenuAnchor::Touch(pos) => {
+                    NativeMenuAnchor::from_egui_client_point(pos, ctx.pixels_per_point())
+                }
+            },
             background_folder,
             paths: target.native_menu_paths(),
             miv_items,
@@ -1521,17 +1562,23 @@ impl crate::app::App {
         let native_result = crate::native_context_menu::show_native_context_menu(request, || {
             self.admit_book_append_followup_mutation()
         });
-        Self::resync_egui_modifiers_from_os(ctx);
-        #[cfg(windows)]
-        if matches!(&native_result, NativeContextMenuResult::Canceled)
-            && target.is_fullscreen_video()
-            && primary_mouse_button_physically_down()
+        if surface == ContextMenuSurface::Grid
+            && matches!(
+                &native_result,
+                NativeContextMenuResult::Canceled {
+                    shown_ticks: Some(_)
+                } | NativeContextMenuResult::ShellCommandInvoked
+                    | NativeContextMenuResult::MivCommand(_)
+            )
         {
-            // TrackPopupMenuEx を動画 HWND 上の左クリックで閉じると、その同じ click
-            // sequence が presenter に遅れて届く。menu dismissal の down 時刻を所有し、
-            // native video input 側で対応する down/up だけを消費する。
-            self.begin_native_video_context_menu_dismiss_click();
+            Self::record_grid_context_menu_shown(ctx);
         }
+        #[cfg(windows)]
+        if let Some(ticks) = canceled_video_menu_ticks(target.is_fullscreen_video(), &native_result)
+        {
+            self.record_native_video_context_menu_ticks(ticks);
+        }
+        Self::resync_egui_modifiers_from_os(ctx);
         self.dispatch_native_context_menu_result(ctx, native_result, &target)
     }
 
@@ -1544,7 +1591,8 @@ impl crate::app::App {
         target: &NativeGridContextMenuTarget,
     ) -> NativeGridContextMenuOutcome {
         match native_result {
-            NativeContextMenuResult::Canceled | NativeContextMenuResult::ShellCommandInvoked => {
+            NativeContextMenuResult::Canceled { .. }
+            | NativeContextMenuResult::ShellCommandInvoked => {
                 NativeGridContextMenuOutcome::Consumed {
                     nav: None,
                     close_fullscreen: false,
@@ -1699,7 +1747,7 @@ impl crate::app::App {
         &mut self,
         ctx: &egui::Context,
         target: &NativeGridContextMenuTarget,
-        in_search: bool,
+        mixed_folder_listing: bool,
     ) -> Vec<MenuNode> {
         self.ensure_loop_anim_index(ctx);
         let external_items = crate::external_tool::external_tool_menu_items(
@@ -1725,7 +1773,8 @@ impl crate::app::App {
             .collect();
         let associated_apps = self.context_menu_associated_apps(&target.item);
         let view = ContextMenuViewFlags {
-            in_search,
+            compiled_book: self.context_menu_is_compiled_book(),
+            mixed_folder_listing,
             search: self.items_are_global_search_view
                 || self.global_search.drill.is_some()
                 || self.favsearch.on_results_grid()
@@ -2525,7 +2574,16 @@ impl crate::app::App {
                 }
                 None
             }
-            MenuCommand::JumpToFolder => self.dispatch_context_jump_request(target, false),
+            MenuCommand::JumpToFolder => {
+                if self.book_origin_jump_target(target) {
+                    let page = target.item.drag_source_path()?.to_path_buf();
+                    self.context_menu_idx = None;
+                    self.request_book_page_origin_jump(ctx, page)
+                        .map(ContextMenuAction::ScriptNavigation)
+                } else {
+                    self.dispatch_context_jump_request(target, false)
+                }
+            }
             MenuCommand::JumpToBookFolder => self.dispatch_context_jump_request(target, true),
             MenuCommand::OpenContainerAsPage => {
                 target
@@ -2717,6 +2775,24 @@ impl crate::app::App {
         }
     }
 
+    pub(super) fn context_menu_is_compiled_book(&self) -> bool {
+        !self.context_menu_is_search_context()
+            && matches!(
+                &self.projection_recipe,
+                crate::app::book_materialization::ProjectionRecipe::Book(
+                    crate::app::book_materialization::BookScope::CompiledFolder(_)
+                )
+            )
+    }
+
+    fn book_origin_jump_target(&self, target: &NativeGridContextMenuTarget) -> bool {
+        target.surface == ContextMenuSurface::Grid
+            && !target.has_checked
+            && !target.is_folder_context
+            && self.context_menu_is_compiled_book()
+            && matches!(target.item, GridItem::Image(_) | GridItem::Video(_))
+    }
+
     fn dispatch_context_jump_request(
         &mut self,
         target: &NativeGridContextMenuTarget,
@@ -2869,28 +2945,34 @@ impl crate::app::App {
         let mut close = false;
         let mut close_fullscreen = false;
         let mut script_slot = None;
+        let mut folder_jump = None;
+        let mixed_folder_listing = self.fullscreen_context_menu_is_mixed_folder_listing();
         let pos = self.fs_context_menu_pos;
         match self.try_show_native_grid_context_menu(
             ctx,
-            pos,
+            ContextMenuAnchor::Mouse(pos),
             idx,
             item.clone(),
             false,
             false,
-            false,
+            mixed_folder_listing,
             None,
             ContextMenuSurface::Fullscreen,
         ) {
             NativeGridContextMenuOutcome::Consumed {
                 close_fullscreen,
                 script_slot,
-                ..
+                nav,
             } => {
                 self.fs_context_menu_idx = None;
                 ctx.request_repaint();
                 return FsContextMenuResult {
                     close: close_fullscreen,
                     script_slot,
+                    folder_jump: match nav {
+                        Some(ContextMenuAction::JumpToFolder(request)) => Some(request),
+                        _ => None,
+                    },
                 };
             }
             NativeGridContextMenuOutcome::Fallback => {}
@@ -2904,7 +2986,7 @@ impl crate::app::App {
             ContextMenuSurface::Fullscreen,
             explorer_folder,
         );
-        let nodes = self.context_menu_nodes(ctx, &target, false);
+        let nodes = self.context_menu_nodes(ctx, &target, mixed_folder_listing);
         let mut selected_command = None;
         let mut open = true;
         egui::Window::new("fs_context_menu")
@@ -2939,12 +3021,16 @@ impl crate::app::App {
                 && self.dialog_entry_allowed();
             script_slot = self.take_fullscreen_context_script_slot(&command, target.surface);
             if script_slot.is_none() {
-                let _ = self.dispatch_grid_context_command(
-                    ctx,
-                    command,
-                    &target,
-                    DisplayMirrorSource::EguiContextMenu,
-                );
+                if let Some(ContextMenuAction::JumpToFolder(request)) = self
+                    .dispatch_grid_context_command(
+                        ctx,
+                        command,
+                        &target,
+                        DisplayMirrorSource::EguiContextMenu,
+                    )
+                {
+                    folder_jump = Some(request);
+                }
             }
             close = true;
         }
@@ -2954,7 +3040,15 @@ impl crate::app::App {
         FsContextMenuResult {
             close: close_fullscreen,
             script_slot,
+            folder_jump,
         }
+    }
+
+    fn fullscreen_context_menu_is_mixed_folder_listing(&self) -> bool {
+        self.fullscreen_close_return_is_main_context()
+            && !self.current_viewer_session_is_detached_or_switching()
+            && !self.current_context_is_compiled_book()
+            && self.context_menu_is_mixed_folder_listing()
     }
 
     fn take_fullscreen_context_script_slot(
@@ -3113,7 +3207,7 @@ impl crate::app::App {
         let canceling = pending.cancel.load(std::sync::atomic::Ordering::Relaxed);
 
         let mut cancel_requested = false;
-        egui::Modal::new(egui::Id::unique("delete_progress_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("delete_progress_modal")).show(ctx, |ui| {
             ui.set_min_width(280.0);
             ui.heading("削除中");
             ui.add_space(4.0);
@@ -4207,7 +4301,7 @@ mod caption_menu_tests {
             let (worker, _commands, _events) = CaptionWorker::test_channels(cancel.clone());
             app.caption_job = Some(CaptionJob::new(worker, cancel));
         }
-        app.context_menu_pos = egui::pos2(24.0, 24.0);
+        app.context_menu_anchor = ContextMenuAnchor::Mouse(egui::pos2(24.0, 24.0));
         app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
         assert!(app.common_modal_dialog_open());
         assert!(!app.main_chrome_pointer_blocked());
@@ -4695,12 +4789,161 @@ mod copy_action_tests {
     }
 
     #[test]
+    fn section1415_history_and_bookmark_keys_select_exact_source_in_parent() {
+        use crate::keymap::KeyAction::{GridJumpToBookFolder, GridJumpToFolder};
+        use crate::ui_main::AddressBarNav;
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let video = native_nav_path(&app.tmp.path().join("clip.mp4"));
+        app.items = vec![GridItem::Video(video.clone())];
+        app.selected = Some(0);
+        app.items_are_reading_history_view = true;
+        let result = app.execute_d2_key_action(&ctx, GridJumpToFolder);
+        let Ok(Some(AddressBarNav::ContextJump(request))) = result else {
+            panic!("expected history video jump");
+        };
+        assert_eq!(
+            request.destination,
+            JumpToFolderDestination::PhysicalDirectory(video.parent().unwrap().to_path_buf())
+        );
+        assert_eq!(request.selection, JumpToFolderSelection::ExactPath(video));
+        assert!(
+            app.execute_d2_key_action(&ctx, GridJumpToBookFolder)
+                .is_err()
+        );
+        app.checked.insert(0);
+        assert!(app.execute_d2_key_action(&ctx, GridJumpToFolder).is_err());
+        app.checked.clear();
+        app.items_are_reading_history_view = false;
+        app.items_are_bookmark_view = true;
+        app.bookmark_browser_rows = bookmark_rows();
+        app.items = app
+            .bookmark_browser_rows
+            .iter()
+            .map(|row| row.item.clone())
+            .collect();
+        for idx in 0..app.items.len() {
+            app.selected = Some(idx);
+            let row = &app.bookmark_browser_rows[idx];
+            let source = native_nav_path(row.source_path());
+            let book = matches!(
+                &row.source,
+                crate::bookmark_browser::BookmarkRowSource::Book(_)
+            );
+            let (key, other) = if book {
+                (GridJumpToBookFolder, GridJumpToFolder)
+            } else {
+                (GridJumpToFolder, GridJumpToBookFolder)
+            };
+            let Ok(Some(AddressBarNav::ContextJump(request))) =
+                app.execute_d2_key_action(&ctx, key)
+            else {
+                panic!("expected bookmark jump {idx}");
+            };
+            assert_eq!(
+                request.destination,
+                JumpToFolderDestination::PhysicalDirectory(source.parent().unwrap().to_path_buf())
+            );
+            assert_eq!(request.selection, JumpToFolderSelection::ExactPath(source));
+            assert!(app.execute_d2_key_action(&ctx, other).is_err());
+            app.checked.insert(idx);
+            assert!(app.execute_d2_key_action(&ctx, key).is_err());
+            assert!(
+                d2_action::bookmark_folder_jump(&app.bookmark_browser_rows[idx], true).is_none()
+            );
+            app.checked.clear();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1415_fullscreen_folder_jump_menu_is_main_viewer_only() {
+        use crate::app::ViewerPresentation;
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let item = GridItem::Video(app.tmp.path().join("clip.mp4"));
+        let mount = |app: &mut crate::app::App| {
+            app.items = vec![item.clone()];
+            app.items_are_reading_history_view = true;
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+        };
+        let has_jump = |app: &mut crate::app::App| {
+            let target = app.context_menu_target(
+                0,
+                item.clone(),
+                false,
+                false,
+                None,
+                ContextMenuSurface::Fullscreen,
+                None,
+            );
+            let mixed = app.fullscreen_context_menu_is_mixed_folder_listing();
+            app.context_menu_nodes(&ctx, &target, mixed)
+                .iter()
+                .any(|node| {
+                    matches!(
+                        node,
+                        MenuNode::Item {
+                            command: MenuCommand::JumpToFolder,
+                            ..
+                        }
+                    )
+                })
+        };
+        mount(&mut app);
+        assert!(has_jump(&mut app));
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        assert!(!has_jump(&mut app));
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        let sibling = app.build_window_context_for_test(1415_001, mount);
+        app.with_window_context_for_test(sibling, |mounted| {
+            assert!(!has_jump(mounted));
+        });
+        assert!(has_jump(&mut app));
+
+        app.items_are_reading_history_view = false;
+        let folder = app.tmp.path().to_path_buf();
+        app.current_folder = Some(folder.clone());
+        for origin in ["search", "favorite search", "tag"] {
+            app.global_search.drill =
+                (origin == "search").then(|| crate::global_search_ui::DrillState {
+                    container_root: folder.clone(),
+                    current_path: folder.clone(),
+                    is_zip: false,
+                });
+            app.favsearch.active = origin == "favorite search";
+            app.favsearch.nav_stack = if app.favsearch.active {
+                vec![folder.clone()]
+            } else {
+                Vec::new()
+            };
+            app.tag_view.active = origin == "tag";
+            app.tag_view.nav_stack = if app.tag_view.active {
+                vec![folder.clone()]
+            } else {
+                Vec::new()
+            };
+            assert!(app.context_menu_is_search_context(), "{origin}");
+            app.projection_recipe =
+                ProjectionRecipe::Book(BookScope::CompiledFolder(folder.clone()));
+            assert!(!app.context_menu_is_compiled_book(), "{origin}");
+            assert!(!has_jump(&mut app), "{origin}: compiled book");
+            app.projection_recipe = ProjectionRecipe::OrdinaryList;
+            assert!(has_jump(&mut app), "{origin}: ordinary folder");
+        }
+    }
+
+    #[test]
     fn bookmark_menu_keeps_its_existing_entries_and_copy_click_result() {
         use egui_kittest::kittest::{NodeT, Queryable};
         for (checked, missing) in [(false, false), (true, false), (true, true)] {
             let mut app = crate::app::setup_app_for_test();
             app.items_are_bookmark_view = true;
             app.bookmark_browser_rows = bookmark_rows();
+            app.keymap =
+                crate::keymap::Keymap::from_ini_str("[Grid]\nGridJumpToBookFolder = F13\n");
             app.bookmark_browser_rows[1].missing = missing;
             app.items = app
                 .bookmark_browser_rows
@@ -4752,6 +4995,14 @@ mod copy_action_tests {
                     .windows(2)
                     .all(|pair| pair[0].bottom() <= pair[1].top())
             );
+            let jump_label = "この本のフォルダに移動 (F13)";
+            if checked {
+                assert!(harness.query_by_label(jump_label).is_none());
+            } else {
+                let jump_rect = harness.get_by_label(jump_label).rect();
+                assert!(rects[1].bottom() <= jump_rect.top());
+                assert!(jump_rect.bottom() <= rects[2].top());
+            }
             assert_eq!(
                 harness
                     .get_by_label(labels[0])
@@ -6194,6 +6445,42 @@ mod delete_confirm_tests {
         let mut labels = Vec::new();
         visit(nodes, &mut labels);
         labels
+    }
+
+    #[test]
+    fn origin1345_book_origin_menu_and_assigned_action_share_deferred_admission() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        for assigned in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let folder = app.tmp.path().join("compiled-book");
+            let page = folder.join("00001.png");
+            app.current_folder = Some(folder.clone());
+            app.items = vec![GridItem::Image(page.clone())];
+            app.selected = Some(0);
+            app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(folder));
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            let navigation = if assigned {
+                app.run_d2_grid_key_action(&ctx, crate::keymap::KeyAction::GridJumpToFolder)
+                    .unwrap()
+            } else {
+                let target = target(&app, GridItem::Image(page), ContextMenuSurface::Grid);
+                match app.dispatch_native_grid_context_command(
+                    &ctx,
+                    MenuCommand::JumpToFolder,
+                    &target,
+                ) {
+                    Some(ContextMenuAction::ScriptNavigation(navigation)) => Some(navigation),
+                    other => panic!("unexpected book origin action: {other:?}"),
+                }
+            };
+            assert!(matches!(
+                navigation,
+                Some(crate::ui_main::AddressBarNav::DriveJump(_))
+            ));
+            assert!(!app.drive_jump_pending());
+            ctx.end_pass().drop_without_applying_deltas();
+        }
     }
 
     #[test]
@@ -8950,7 +9237,7 @@ mod search_by_name_menu_tests {
         {
             app.main_hwnd = None;
         }
-        app.context_menu_pos = egui::pos2(24.0, 24.0);
+        app.context_menu_anchor = ContextMenuAnchor::Mouse(egui::pos2(24.0, 24.0));
         app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
         app
     }
@@ -9763,6 +10050,53 @@ mod search_by_name_menu_tests {
                     assert!(harness.state().context_menu_idx.is_some());
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod menu_dismiss_1335_tests {
+    use super::*;
+
+    #[test]
+    fn menu_dismiss_1335_only_canceled_video_records_interval() {
+        let ticks = crate::native_context_menu::NativeContextMenuTicks {
+            opened: u32::MAX - 5,
+            closed: 10,
+        };
+        let canceled = NativeContextMenuResult::Canceled {
+            shown_ticks: Some(ticks),
+        };
+        assert_eq!(canceled_video_menu_ticks(true, &canceled), Some(ticks));
+        assert_eq!(canceled_video_menu_ticks(false, &canceled), None);
+        for is_video in [false, true] {
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::Canceled { shown_ticks: None }
+                ),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(is_video, &NativeContextMenuResult::ShellCommandInvoked),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::MivCommand(MenuCommand::ToggleDisplayMirror)
+                ),
+                None
+            );
+            assert_eq!(
+                canceled_video_menu_ticks(
+                    is_video,
+                    &NativeContextMenuResult::Fallback {
+                        reason: String::from("test")
+                    }
+                ),
+                None
+            );
         }
     }
 }

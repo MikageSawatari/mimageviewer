@@ -150,19 +150,19 @@ impl ConcealDb {
 
     /// SQLite/BLOB read だけを行う。deflate と JSON 復元を含めない。
     pub(crate) fn get_raw(&self, key: &str) -> Option<ConcealRawEntry> {
+        self.get_raw_checked(key).ok().flatten()
+    }
+
+    pub(crate) fn get_raw_checked(&self, key: &str) -> Result<Option<ConcealRawEntry>, String> {
+        use rusqlite::OptionalExtension as _;
         let mut stmt = self
             .conn
             .prepare_cached(
                 "SELECT bitmap_data, bitmap_w, bitmap_h, shapes
                  FROM conceal_entries WHERE page_path = ?1",
             )
-            .ok()?;
-        let (bitmap_data, bitmap_w, bitmap_h, shapes_json): (
-            Vec<u8>,
-            usize,
-            usize,
-            Option<String>,
-        ) = stmt
+            .map_err(|error| error.to_string())?;
+        let row: Option<(Vec<u8>, usize, usize, Option<String>)> = stmt
             .query_row([key], |row| {
                 Ok((
                     row.get::<_, Vec<u8>>(0)?,
@@ -171,13 +171,33 @@ impl ConcealDb {
                     row.get::<_, Option<String>>(3)?,
                 ))
             })
-            .ok()?;
-        Some(ConcealRawEntry {
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some((bitmap_data, bitmap_w, bitmap_h, shapes_json)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(ConcealRawEntry {
             bitmap_data,
             bitmap_w,
             bitmap_h,
             shapes_json,
-        })
+        }))
+    }
+
+    pub(crate) fn materialize_raw_for_display(
+        raw: ConcealRawEntry,
+        w: usize,
+        h: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<((Vec<bool>, Vec<Shape>), Option<String>), String> {
+        let edit_error = raw
+            .shapes_json
+            .as_deref()
+            .and_then(|json| crate::mask_db::try_shapes_from_json(json).err())
+            .map(|error| format!("conceal shapes JSON is invalid: {error}"));
+        Self::materialize_raw(raw, w, h, cancel)
+            .map(|mask| (mask, edit_error))
+            .ok_or_else(|| "conceal mask decompression failed or cancelled".to_owned())
     }
 
     /// raw entry の deflate / JSON 復元と期待解像度への追従を行う。

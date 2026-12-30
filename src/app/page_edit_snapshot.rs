@@ -122,10 +122,10 @@ pub(crate) struct PageEditSnapshot {
 
 /// The accepted page order without another key-to-index map or a clone of `GridItem`.
 /// Empty adjacent offsets denote structural items, which have no page edit key.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PageKeyOrder {
-    bytes: Vec<u8>,
-    offsets: Vec<u32>,
+    pub(super) bytes: Vec<u8>,
+    pub(super) offsets: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -189,6 +189,26 @@ impl PageKeyOrder {
     #[cfg(test)]
     pub(crate) fn retained_bytes(&self) -> usize {
         self.bytes.capacity() + self.offsets.capacity() * std::mem::size_of::<u32>()
+    }
+
+    /// Follow a removal of listing rows. `removed` is ascending.
+    pub(crate) fn without_indices(&self, removed: &[usize]) -> Self {
+        let mut next = Self {
+            bytes: Vec::with_capacity(self.bytes.len()),
+            offsets: Vec::with_capacity(self.offsets.len()),
+        };
+        next.offsets.push(0);
+        for index in 0..self.len() {
+            if removed.binary_search(&index).is_ok() {
+                continue;
+            }
+            let (start, end) = (self.offsets[index], self.offsets[index + 1]);
+            next.bytes
+                .extend_from_slice(&self.bytes[start as usize..end as usize]);
+            next.offsets
+                .push(next.offsets[next.offsets.len() - 1] + (end - start));
+        }
+        next
     }
 
     pub(crate) fn subset_for_keys(
@@ -441,6 +461,16 @@ impl PageEditSnapshot {
             }
         }
         projection
+    }
+
+    pub(crate) fn project_local_adjust(&self) -> HashSet<usize> {
+        (0..self.order.len())
+            .filter(|&index| {
+                self.order
+                    .key_at(index)
+                    .is_some_and(|key| self.local_adjust.contains(key))
+            })
+            .collect()
     }
 
     pub(crate) fn merge_from(&mut self, other: Self) {

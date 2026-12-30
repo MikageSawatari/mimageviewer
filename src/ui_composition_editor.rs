@@ -3,6 +3,7 @@
 use crate::book_composition::{
     PageOverride, PageSide, ReadingDirection, ScreenSlot, SinglePlacement,
 };
+use crate::ui_dialogs::steady_modal;
 use egui::{Color32, RichText, Sense};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,7 +267,7 @@ fn show_confirmation(
     let margin = frame.total_margin();
     let size = (screen.size() - margin.sum() - egui::vec2(24.0, 24.0)).max(egui::vec2(1.0, 1.0));
     let mut choice = None;
-    let response = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
+    let response = steady_modal(ctx, id).frame(frame).show(ctx, |ui| {
         ui.set_width(size.x.min(420.0));
         let heading = ui.add(egui::Label::new(RichText::new(title).heading()).wrap());
         let font = egui::TextStyle::Button.resolve(ui.style());

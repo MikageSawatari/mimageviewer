@@ -22,7 +22,7 @@ fn partial_append_failure_reloads_published_loop_recipe_index() {
     app.start_book_append_to_named(
         &ctx,
         "target".into(),
-        vec![
+        crate::books::pages_without_origin(vec![
             crate::books::BookPageSource::File {
                 src: source,
                 original_name: "first.mp4".into(),
@@ -31,7 +31,7 @@ fn partial_append_failure_reloads_published_loop_recipe_index() {
                 src: missing,
                 original_name: "missing.mp4".into(),
             },
-        ],
+        ]),
         0,
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

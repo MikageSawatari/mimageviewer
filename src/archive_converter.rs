@@ -586,6 +586,20 @@ pub fn convert_to_zip_with_password(
     progress: Option<&dyn Fn(ConvertProgress)>,
     options: ConvertOptions,
 ) -> Result<ArchiveImageSummary, ConvertError> {
+    let is_cache = crate::archive_cache::is_under_cache_root(dst);
+    let source_modified = if is_cache {
+        match std::fs::metadata(src).and_then(|metadata| metadata.modified()) {
+            Ok(modified) => Some(modified),
+            Err(error) => {
+                crate::logger::log(format!(
+                    "archive_converter: cannot read source mtime src={src:?}: {error}"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let tmp_path = dst.with_extension("zip.part");
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -608,7 +622,7 @@ pub fn convert_to_zip_with_password(
         cancel,
         progress,
         options.verify,
-        crate::archive_cache::is_under_cache_root(dst),
+        is_cache,
     )
     .map_err(|error| {
         log_conversion_failure("convert", src, &tmp_path, dst, &error);
@@ -626,6 +640,20 @@ pub fn convert_to_zip_with_password(
             log_conversion_failure("verify_output", src, &tmp_path, dst, &error);
             error
         })?;
+    }
+
+    // 同じ元書庫・同じサイズの再変換では通常、列挙結果も同じになる。
+    // 元書庫の日時・サイズと ZIP のサイズによる snapshot の照合はそのままで、
+    // 編集プレビューが再変換後も一致するよう ZIP の日時を元書庫にそろえる。
+    if let Some(modified) = source_modified
+        && let Err(error) = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp_path)
+            .and_then(|file| file.set_modified(modified))
+    {
+        crate::logger::log(format!(
+            "archive_converter: cannot set cache ZIP mtime src={src:?} tmp={tmp_path:?}: {error}"
+        ));
     }
 
     // publish 直前の最終キャンセルチェック。検証中 / 検証後にキャンセルされたのに
@@ -1755,6 +1783,79 @@ mod tests {
         }
         w.finish().unwrap();
         std::fs::read(&path).unwrap()
+    }
+
+    #[test]
+    fn converted_cache_zip_keeps_source_mtime_after_regeneration() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let src = data.path().join("book.7z");
+        let dst = crate::archive_cache::cache_zip_path_for_data_dir(data.path(), &src);
+        std::fs::write(&src, build_7z_bytes(&[("page.jpg", b"IMAGE")])).unwrap();
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&src)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        let source_time = std::fs::metadata(&src).unwrap().modified().unwrap();
+        let cancel = AtomicBool::new(false);
+
+        convert_to_zip(&src, &dst, ArchiveFormat::SevenZ, &cancel, None).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dst).unwrap().modified().unwrap(),
+            source_time
+        );
+
+        std::fs::remove_file(&dst).unwrap();
+        convert_to_zip_with_password(
+            &src,
+            &dst,
+            ArchiveFormat::SevenZ,
+            None,
+            &cancel,
+            None,
+            ConvertOptions {
+                verify: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(&dst).unwrap().modified().unwrap(),
+            source_time
+        );
+    }
+
+    #[test]
+    fn conversion_outside_cache_does_not_inherit_source_mtime() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let src = data.path().join("book.7z");
+        let dst = data.path().join("book.zip");
+        std::fs::write(&src, build_7z_bytes(&[("page.jpg", b"IMAGE")])).unwrap();
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&src)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        let source_time = std::fs::metadata(&src).unwrap().modified().unwrap();
+
+        convert_to_zip_with_password(
+            &src,
+            &dst,
+            ArchiveFormat::SevenZ,
+            None,
+            &AtomicBool::new(false),
+            None,
+            ConvertOptions {
+                no_clobber: true,
+                verify: true,
+            },
+        )
+        .unwrap();
+        assert!(std::fs::metadata(&dst).unwrap().modified().unwrap() > source_time);
     }
 
     /// `src_bytes` を `format` として変換し、出力 ZIP の (エントリ名, 中身) を返す。

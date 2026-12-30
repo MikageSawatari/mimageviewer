@@ -555,7 +555,7 @@ impl App {
                 .push(crate::main_drop_target::DropRequest::GridFiles(paths));
         }
         self.refresh_main_drop_admission(ctx);
-        self.consume_main_drops(ctx);
+        self.consume_main_drops_at_frame_start(ctx);
 
         // 入力があればバックグラウンドインデクサを一時停止させる。
         // `keys_down` は「今押されている」セットなので、Ctrl や Shift を指で押しっぱなしに
@@ -1052,7 +1052,7 @@ impl App {
             && !self.any_dialog_open()
         {
             self.consume_saved_position_clear_shortcuts(ctx, ActionSurface::MainWindow);
-            self.consume_cvd_sim_shortcuts(ctx);
+            self.consume_global_view_shortcuts(ctx);
         }
 
         if !self.address_has_focus
@@ -1829,6 +1829,9 @@ impl App {
                         epub_restore,
                         navigation: ready_navigation,
                     } = ready;
+                    if self.consume_missing_origin_scan(&path, &purpose, &scan) {
+                        return;
+                    }
                     match (purpose, scan) {
                         (FolderOpenScanPurpose::SnapshotEntryOpen(call), Ok(scan)) => {
                             self.resume_snapshot_entry_scan(path, scan, *call, ready_navigation);
@@ -2160,6 +2163,7 @@ impl App {
 
     pub(super) fn service_update_registered_writers(&mut self, ctx: &egui::Context) {
         crate::page_edit_write_epoch::PAGE_EDIT_WRITES.register_repaint_context(ctx);
+        crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.register_repaint_context(ctx);
         crate::rating_db::RATING_WRITES.register_repaint_context(ctx);
         crate::tags_db::TAG_WRITES.register_repaint_context(ctx);
         crate::auto_tags::AUTO_TAG_WRITES.register_repaint_context(ctx);
@@ -2192,6 +2196,7 @@ impl App {
         // Run at the old post-presentation position, including early-return frames.
         self.poll_composition_editor_operations(ctx);
         self.poll_book_composition_service(ctx);
+        self.poll_origin_page_landing(ctx);
     }
 
     pub(crate) fn foreground_archive_convert_dialog(&mut self, ctx: &egui::Context) {

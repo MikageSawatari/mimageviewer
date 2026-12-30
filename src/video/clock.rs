@@ -132,6 +132,20 @@ enum VideoEos {
     Complete(u64),
 }
 
+struct VideoEpochState {
+    eos: VideoEos,
+    /// Exclusive PTS limit for ordinary native presentation in this seek epoch.
+    loop_picture_end: Option<f64>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+pub(super) struct FrameSelectionSnapshot {
+    pub(super) is_seeking: bool,
+    pub(super) serial: u64,
+    pub(super) loop_picture_end: Option<f64>,
+}
+
 #[cfg(test)]
 type DecoderTestGate<T> = Mutex<
     Option<(
@@ -220,7 +234,8 @@ pub struct AvClock {
     audio_eos: Mutex<AudioEos>,
     /// Decode/filter drain and output consumption acknowledge the same seek epoch.
     /// An empty channel alone cannot prove that the last frame has been produced.
-    video_eos: Mutex<VideoEos>,
+    /// Also serializes seek publication and the native picture limit with frame selection.
+    video_epoch: Mutex<VideoEpochState>,
     /// 直近のシーク要求の世代。`request_seek` のたびに +1。
     /// 音声 RT コールバック (`fill_output`) と UI の `tick` がポーリングで読むので
     /// atomic で公開する。Mutex を取らずに「自分が処理中の世代より新しい seek が
@@ -360,14 +375,23 @@ pub(super) fn with_audio_output_wall_for_test<T>(wall: Instant, body: impl FnOnc
     body()
 }
 
+/// 音声の無い再生で、表示したフレームの時刻へ時計を合わせ直してよいか。
+///
+/// `decoder_ahead` は、そのフレームを選んだ時点で次のフレームがもう届いていたか。届いているなら
+/// デコードは間に合っており、表示が時計より遅れたのは画面の更新を待った分なので、時計を戻さない
+/// (§1.1362: 毎回戻すと、画面の更新回数より速く再生できない)。届いていなければデコードが
+/// 間に合っていないので、遅れに合わせて時計を戻す (§1.1114 から残している動き)。
 pub(crate) fn fallback_anchor_allowed(
     pts: f64,
     now: f64,
     seeking: bool,
     first_of_serial: bool,
+    decoder_ahead: bool,
 ) -> bool {
     pts_clears_seek_override(pts, now)
-        && (seeking || first_of_serial || pts <= now + DISPLAY_LEAD_TOLERANCE_SECS)
+        && (seeking
+            || first_of_serial
+            || (!decoder_ahead && pts <= now + DISPLAY_LEAD_TOLERANCE_SECS))
 }
 
 /// `clear_seek_target_override` の 4 通りの結果を 1 つの perf event で記録するヘルパ。
@@ -443,7 +467,10 @@ impl AvClock {
             fail_next_audio_flush: AtomicBool::new(false),
             audio_worker_exited: AtomicBool::new(false),
             audio_eos: Mutex::new(AudioEos::Decoding),
-            video_eos: Mutex::new(VideoEos::Decoding),
+            video_epoch: Mutex::new(VideoEpochState {
+                eos: VideoEos::Decoding,
+                loop_picture_end: None,
+            }),
             seek_serial,
             seek_target_override_bits: AtomicU64::new(SEEK_NONE),
             seek_override_serial: AtomicU64::new(0),
@@ -1123,21 +1150,21 @@ impl AvClock {
     }
 
     pub(super) fn note_video_decoded_eos(&self, serial: u64) {
-        let mut state = self.video_eos.lock().unwrap();
-        if serial == self.current_seek_serial() && *state == VideoEos::Decoding {
-            *state = VideoEos::Decoded(serial);
+        let mut state = self.video_epoch.lock().unwrap();
+        if serial == self.current_seek_serial() && state.eos == VideoEos::Decoding {
+            state.eos = VideoEos::Decoded(serial);
         }
     }
 
     pub(super) fn video_decoded_eos(&self, serial: u64) -> bool {
-        let state = self.video_eos.lock().unwrap();
-        serial == self.current_seek_serial() && *state == VideoEos::Decoded(serial)
+        let state = self.video_epoch.lock().unwrap();
+        serial == self.current_seek_serial() && state.eos == VideoEos::Decoded(serial)
     }
 
     pub(super) fn complete_video_tail(&self, serial: u64) -> bool {
-        let mut state = self.video_eos.lock().unwrap();
-        if serial == self.current_seek_serial() && *state == VideoEos::Decoded(serial) {
-            *state = VideoEos::Complete(serial);
+        let mut state = self.video_epoch.lock().unwrap();
+        if serial == self.current_seek_serial() && state.eos == VideoEos::Decoded(serial) {
+            state.eos = VideoEos::Complete(serial);
             true
         } else {
             false
@@ -1145,17 +1172,18 @@ impl AvClock {
     }
 
     pub(super) fn video_tail_complete(&self) -> bool {
-        let state = self.video_eos.lock().unwrap();
-        *state == VideoEos::Complete(self.current_seek_serial())
+        let state = self.video_epoch.lock().unwrap();
+        state.eos == VideoEos::Complete(self.current_seek_serial())
     }
 
     fn begin_seek_audio_eos(&self, target_secs: f64) -> u64 {
         let mut state = self.audio_eos.lock().unwrap();
-        let mut video_state = self.video_eos.lock().unwrap();
+        let mut video_state = self.video_epoch.lock().unwrap();
         self.demux_exhausted.store(false, Ordering::Release);
         let serial = self.seek_serial.fetch_add(1, Ordering::AcqRel) + 1;
         *state = AudioEos::Decoding;
-        *video_state = VideoEos::Decoding;
+        video_state.eos = VideoEos::Decoding;
+        video_state.loop_picture_end = None;
         self.seek_override_serial.store(serial, Ordering::Release);
         self.seek_target_override_bits
             .store(target_secs.to_bits(), Ordering::Release);
@@ -1313,6 +1341,24 @@ impl AvClock {
     /// な世代に追いついているか」を判定するために使う。
     pub fn current_seek_serial(&self) -> u64 {
         self.seek_serial.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn frame_selection_snapshot(&self) -> FrameSelectionSnapshot {
+        let state = self.video_epoch.lock().unwrap();
+        // Override clearing only changes true to false in the same epoch; an old serial stays stale.
+        FrameSelectionSnapshot {
+            is_seeking: self.is_seeking(),
+            serial: self.current_seek_serial(),
+            loop_picture_end: state.loop_picture_end,
+        }
+    }
+
+    pub(crate) fn set_loop_picture_end(&self, serial: u64, end: Option<f64>) {
+        let mut state = self.video_epoch.lock().unwrap();
+        if serial == self.current_seek_serial() && state.loop_picture_end != end {
+            state.loop_picture_end = end;
+        }
     }
 
     /// シーク完了通知。デコーダが seek 後の最初のフレームを送出した時点で呼ぶ。
@@ -1645,6 +1691,78 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     #[test]
+    fn loop_end_1389_seek_clears_the_picture_end_and_rejects_the_old_serial() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.set_loop_picture_end(0, Some(19.999));
+        assert_eq!(
+            clock.frame_selection_snapshot().loop_picture_end,
+            Some(19.999)
+        );
+        clock.request_seek(10.0);
+        assert_eq!(
+            clock.frame_selection_snapshot(),
+            FrameSelectionSnapshot {
+                is_seeking: true,
+                serial: 1,
+                loop_picture_end: None,
+            }
+        );
+
+        clock.set_loop_picture_end(0, Some(19.999));
+        assert_eq!(clock.frame_selection_snapshot().loop_picture_end, None);
+        clock.set_loop_picture_end(1, Some(15.999));
+        clock.set_loop_picture_end(0, None);
+        assert_eq!(
+            clock.frame_selection_snapshot(),
+            FrameSelectionSnapshot {
+                is_seeking: true,
+                serial: 1,
+                loop_picture_end: Some(15.999),
+            }
+        );
+    }
+
+    #[test]
+    fn loop_end_1389_selection_snapshot_never_mixes_two_seeks() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.set_loop_picture_end(0, Some(0.0));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                start.wait();
+                for serial in 1..=30_000 {
+                    clock.request_seek(10.0);
+                    clock.set_loop_picture_end(serial, Some(serial as f64));
+                    clock.clear_seek_target_override(serial);
+                }
+            });
+            start.wait();
+            let mut saw_settled = false;
+            loop {
+                let finished = writer.is_finished();
+                let snapshot = clock.frame_selection_snapshot();
+                if let Some(end) = snapshot.loop_picture_end {
+                    assert_eq!(end, snapshot.serial as f64, "{snapshot:?}");
+                }
+                if !snapshot.is_seeking {
+                    assert_eq!(
+                        snapshot.loop_picture_end,
+                        Some(snapshot.serial as f64),
+                        "{snapshot:?}"
+                    );
+                    saw_settled = true;
+                }
+                // Take one final snapshot after completion even if the reader was descheduled.
+                if finished {
+                    break;
+                }
+            }
+            writer.join().unwrap();
+            assert!(saw_settled);
+        });
+    }
+
+    #[test]
     fn pending_frame_step_requires_live_override_and_matching_serial() {
         let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
         clock
@@ -1711,11 +1829,13 @@ mod tests {
                     (9.25, true, true),
                     (9.249, true, false),
                 ] {
-                    assert_eq!(
-                        fallback_anchor_allowed(pts, 10.0, seeking, first),
-                        eligible && (seeking || first || near),
-                        "pts={pts}, seeking={seeking}, first={first}"
-                    );
+                    for ahead in [false, true] {
+                        assert_eq!(
+                            fallback_anchor_allowed(pts, 10.0, seeking, first, ahead),
+                            eligible && (seeking || first || (near && !ahead)),
+                            "pts={pts}, seeking={seeking}, first={first}, ahead={ahead}"
+                        );
+                    }
                 }
             }
         }

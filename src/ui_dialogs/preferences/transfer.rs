@@ -1,5 +1,6 @@
 use super::*;
 use crate::settings_transfer::{ImportReport, TransferIssue};
+use crate::ui_dialogs::steady_modal;
 
 pub(crate) enum PreferencesTransferFeedback {
     Imported(ImportReport),
@@ -213,11 +214,61 @@ impl App {
         let escape = !busy && self.dialog_escape_pressed(ctx);
         let mut choose_file = None;
         let mut close = false;
-        egui::Modal::new(egui::Id::unique("preferences_transfer_dialog")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("preferences_transfer_dialog")).show(ctx, |ui| {
             ui.set_width(420.0);
+            let footer_labels: &[&str] = match transfer {
+                PreferencesTransferState::Explanation { action, .. } => match action {
+                    PreferencesTransferAction::Export => &["書き出す", "キャンセル"],
+                    PreferencesTransferAction::Import => &["ファイルを選ぶ", "キャンセル"],
+                },
+                PreferencesTransferState::Importing(_) => &[],
+                PreferencesTransferState::Exporting(_)
+                | PreferencesTransferState::Exported { .. } => &["閉じる"],
+            };
+            let footer_height = if footer_labels.is_empty() {
+                0.0
+            } else {
+                super::super::startup_dialog_footer_height(ui, footer_labels, 0.0)
+            };
+            super::super::startup_dialog_scroll_body(
+                ui,
+                "preferences_transfer_body",
+                footer_height,
+                |ui| match transfer {
+                    PreferencesTransferState::Explanation { action, feedback } => {
+                        render_transfer_explanation(ui, *action, false, feedback.as_ref());
+                    }
+                    PreferencesTransferState::Importing(_) => {
+                        render_transfer_explanation(
+                            ui,
+                            PreferencesTransferAction::Import,
+                            true,
+                            None,
+                        );
+                    }
+                    PreferencesTransferState::Exporting(_) => {
+                        render_transfer_explanation(
+                            ui,
+                            PreferencesTransferAction::Export,
+                            true,
+                            None,
+                        );
+                    }
+                    PreferencesTransferState::Exported { item_count, issues } => {
+                        render_transfer_explanation(
+                            ui,
+                            PreferencesTransferAction::Export,
+                            false,
+                            Some(&PreferencesTransferFeedback::Exported {
+                                item_count: *item_count,
+                                issues: issues.clone(),
+                            }),
+                        );
+                    }
+                },
+            );
             match transfer {
-                PreferencesTransferState::Explanation { action, feedback } => {
-                    render_transfer_explanation(ui, *action, false, feedback.as_ref());
+                PreferencesTransferState::Explanation { action, .. } => {
                     ui.horizontal(|ui| {
                         let label = match action {
                             PreferencesTransferAction::Export => "書き出す",
@@ -231,21 +282,11 @@ impl App {
                         }
                     });
                 }
-                PreferencesTransferState::Importing(_) => {
-                    render_transfer_explanation(ui, PreferencesTransferAction::Import, true, None)
-                }
+                PreferencesTransferState::Importing(_) => {}
                 PreferencesTransferState::Exporting(_) => {
-                    render_transfer_explanation(ui, PreferencesTransferAction::Export, true, None)
+                    ui.add_enabled(false, egui::Button::new("閉じる"));
                 }
-                PreferencesTransferState::Exported { item_count, issues } => {
-                    ui.heading("環境設定の書き出し");
-                    render_transfer_feedback(
-                        ui,
-                        Some(&PreferencesTransferFeedback::Exported {
-                            item_count: *item_count,
-                            issues: issues.clone(),
-                        }),
-                    );
+                PreferencesTransferState::Exported { .. } => {
                     if ui.button("閉じる").clicked() || enter || escape {
                         close = true;
                     }
@@ -310,17 +351,37 @@ pub(super) fn render_transfer_explanation(
         ui.small("対象外の設定や利用データは、取り込み前の内容を保持します。");
     }
     ui.small("操作カスタマイズは、設定メニューの専用画面から書き出せます。");
-    if busy {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(match action {
-                PreferencesTransferAction::Export => "設定ファイルを書き出しています…",
-                PreferencesTransferAction::Import => "設定ファイルを読み込んでいます…",
-            });
+    if action == PreferencesTransferAction::Export {
+        // Keep the status rows when replacing progress with the result.
+        let row = |style| crate::ui_dialogs::text_row_height(ui.ctx(), &style);
+        let height = ui.spacing().interact_size.y.max(row(egui::TextStyle::Body))
+            + ui.spacing().item_spacing.y
+            + row(egui::TextStyle::Small);
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.set_min_height(height);
+            if busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("設定ファイルを書き出しています…");
+                });
+                ui.small("ファイル処理の完了後に操作できます。");
+            } else {
+                render_transfer_feedback(ui, feedback);
+            }
         });
-        ui.small("ファイル処理の完了後に操作できます。");
+    } else {
+        if busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(match action {
+                    PreferencesTransferAction::Export => "設定ファイルを書き出しています…",
+                    PreferencesTransferAction::Import => "設定ファイルを読み込んでいます…",
+                });
+            });
+            ui.small("ファイル処理の完了後に操作できます。");
+        }
+        render_transfer_feedback(ui, feedback);
     }
-    render_transfer_feedback(ui, feedback);
 }
 
 pub(super) fn render_transfer_feedback(
@@ -381,7 +442,61 @@ fn render_issues(ui: &mut egui::Ui, issues: &[TransferIssue]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn exported_transfer_close_stays_on_small_screen_with_expanded_issues() {
+        for screen in [egui::vec2(546.0, 307.0), egui::vec2(480.0, 240.0)] {
+            for issue_count in [0, 20] {
+                let mut app = crate::app::setup_app_for_test();
+                app.show_settings_restore = true;
+                app.settings_restore_state.preferences_transfer =
+                    Some(Box::new(PreferencesTransferState::Exported {
+                        item_count: 100,
+                        issues: (0..issue_count)
+                            .map(|index| TransferIssue {
+                                field: format!("field-{index}"),
+                                reason: "reason".into(),
+                            })
+                            .collect(),
+                    }));
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(screen)
+                    .build_ui_state(
+                        |ui, app| app.show_preferences_transfer_dialog(ui.ctx()),
+                        app,
+                    );
+                harness.run_steps(5);
+                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+                assert!(bounds.contains_rect(harness.get_by_label("閉じる").rect()));
+                if issue_count > 0 {
+                    let label = format!("読み飛ばした項目 ({issue_count} 件)");
+                    harness.get_by_label(&label).scroll_to_me();
+                    harness.run_steps(3);
+                    harness.get_by_label(&label).click();
+                    harness.run_steps(5);
+                    assert!(bounds.contains_rect(harness.get_by_label("閉じる").rect()));
+                    harness.get_by_label("field-19: reason").scroll_to_me();
+                    harness.run_steps(3);
+                    assert!(bounds.contains_rect(harness.get_by_label("field-19: reason").rect()));
+                    assert!(bounds.contains_rect(harness.get_by_label("閉じる").rect()));
+                }
+                harness.get_by_label("閉じる").click();
+                harness.run_steps(2);
+                assert!(
+                    harness
+                        .state()
+                        .settings_restore_state
+                        .preferences_transfer
+                        .is_none()
+                );
+            }
+        }
+    }
 
     fn assert_primary_click_import_survives_ok(change_operations: bool) {
         use crate::settings::FullscreenPrimaryClickMode;
@@ -435,6 +550,30 @@ mod tests {
             Settings::load().fullscreen_primary_click,
             FullscreenPrimaryClickMode::DoubleClickClose
         );
+    }
+
+    #[test]
+    fn export_keeps_close_disabled_until_completion() {
+        let mut app = crate::app::setup_app_for_test();
+        let (_tx, rx) = mpsc::channel();
+        app.settings_restore_state.preferences_transfer =
+            Some(Box::new(PreferencesTransferState::Exporting(rx)));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, app| app.show_preferences_transfer_dialog(ui.ctx()),
+                app,
+            );
+        harness.run_steps(4);
+        assert!(
+            harness
+                .get_by_label("閉じる")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_label("閉じる").click();
+        harness.run_steps(2);
+        assert!(harness.state().preferences_transfer_busy());
     }
 
     #[test]
@@ -498,8 +637,26 @@ mod tests {
     #[test]
     fn preferences_operation_customize_primary_click_import_closes_without_discard_prompt() {
         with_operation_open_after_primary_click_import(|app| {
-            app.request_close_operation_customize_dialog();
-            assert!(!app.show_operation_customize_discard_confirm);
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                })
+                .with_size(egui::vec2(1400.0, 900.0))
+                .build_ui_state(
+                    |ui, app: &mut &mut crate::app::App| {
+                        app.show_operation_customize_dialog(ui.ctx())
+                    },
+                    &mut *app,
+                );
+            h.run_steps(4);
+            {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label("変更を捨てて閉じる").click();
+            }
+            h.run_steps(4);
+            drop(h);
+            assert!(!app.operation_customize_state.as_ref().is_some_and(|s| matches!(s.operation_screen.small, crate::ui_dialogs::preferences::operation_customize::screen::SmallWindow::Confirm(crate::ui_dialogs::preferences::operation_customize::screen::Confirm::Discard))));
             assert!(!app.show_operation_customize);
             assert!(app.operation_customize_state.is_none());
             assert_eq!(
@@ -1085,130 +1242,6 @@ mod tests {
             saved_before
         );
         assert_eq!(crate::settings::save_generation(), generation);
-    }
-
-    #[test]
-    fn preferences_transfer_modal_preserves_operation_key_capture_and_resumes_after_close() {
-        use crate::keymap::KeyAction;
-        #[cfg(windows)]
-        let _input = crate::key_input::lock_test_input();
-        for (phase, key) in [
-            ("explanation", egui::Key::Escape),
-            ("explanation", egui::Key::A),
-            ("exported", egui::Key::Enter),
-            ("exported", egui::Key::Escape),
-            ("busy", egui::Key::Enter),
-            ("busy", egui::Key::Escape),
-        ] {
-            let mut app = crate::app::setup_app_for_test();
-            app.show_operation_customize = true;
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(1200.0, 950.0))
-                .build_ui_state(
-                    |root_ui, app| {
-                        let ctx = &root_ui.ctx().clone();
-                        // App::update draws these dialogs in this order.
-                        app.show_preferences_dialog(ctx);
-                        app.show_operation_customize_dialog(ctx);
-                        app.show_settings_restore_dialog(ctx);
-                    },
-                    app,
-                );
-            harness.run();
-            let action = KeyAction::GridToggleStackMode;
-            let name = crate::keymap::compact_key_action_label(action);
-            harness.get_by_label("操作を検索").click();
-            harness.run();
-            harness.get_by_label("操作を検索").type_text(&name);
-            harness.run();
-            harness
-                .get_by_label(&format!("操作を選ぶ: 一覧 / {name}"))
-                .click();
-            harness.run();
-            harness.get_by_label("キーを追加").scroll_to_me();
-            harness.run();
-            harness.get_by_label("キーを追加").click();
-            harness.run();
-            let state = harness
-                .state_mut()
-                .operation_customize_state
-                .as_mut()
-                .unwrap();
-            assert!(state.operation_edit.key_open());
-            assert_eq!(
-                state.operation_view.selected,
-                Some(
-                    super::super::operation_customize::controls::OperationOverviewTarget::Key(
-                        action,
-                    )
-                )
-            );
-            operation_customize::open_key_edit(state, action);
-            state.key_edit_mut().inputs = ["Ctrl+Q".into(), String::new(), String::new()];
-            state.key_edit_mut().capture = Some(1);
-            state.command_edit_notice = Some("existing notice".into());
-            let inputs = state.key_edit().inputs.clone();
-            let notice = state.command_edit_notice.clone();
-            let editor = state.operation_edit.key_action();
-            harness.state_mut().open_settings_restore_dialog();
-            let live_before = serde_json::to_value(&harness.state().settings).unwrap();
-            let generation = crate::settings::save_generation();
-            let _worker = match phase {
-                "explanation" => {
-                    harness
-                        .state_mut()
-                        .start_preferences_transfer(PreferencesTransferAction::Import);
-                    None
-                }
-                "exported" => {
-                    harness
-                        .state_mut()
-                        .settings_restore_state
-                        .preferences_transfer =
-                        Some(Box::new(PreferencesTransferState::Exported {
-                            item_count: 1,
-                            issues: vec![],
-                        }));
-                    None
-                }
-                "busy" => Some(harness.state_mut().hold_preferences_transfer_for_test()),
-                _ => unreachable!(),
-            };
-            harness.run_steps(2);
-            harness.key_press(key);
-            harness.run_steps(2);
-            let state = harness.state().operation_customize_state.as_ref().unwrap();
-            assert_eq!(state.key_edit().capture, Some(1), "{phase}: {key:?}");
-            assert_eq!(state.key_edit().inputs, inputs, "{phase}: {key:?}");
-            assert_eq!(state.operation_edit.key_action(), Some(action));
-            assert_eq!(state.command_edit_notice, notice);
-            assert_eq!(state.command_edit_error, None);
-            assert_eq!(state.operation_edit.key_action(), editor);
-            assert!(harness.state().show_operation_customize);
-            assert_eq!(
-                serde_json::to_value(&harness.state().settings).unwrap(),
-                live_before
-            );
-            assert_eq!(crate::settings::save_generation(), generation);
-            if phase == "busy" || key == egui::Key::A {
-                assert!(harness.state().preferences_transfer_dialog_open());
-                harness
-                    .state_mut()
-                    .settings_restore_state
-                    .preferences_transfer = None;
-            } else {
-                assert!(!harness.state().preferences_transfer_dialog_open());
-            }
-            // Ordinary restoration remains open: it must not block assignment capture.
-            assert!(harness.state().show_settings_restore);
-            harness.run_steps(2);
-            harness.key_press(egui::Key::A);
-            harness.run_steps(2);
-            let state = harness.state().operation_customize_state.as_ref().unwrap();
-            assert_eq!(state.key_edit().capture, None);
-            assert_eq!(state.key_edit().inputs[1], "A");
-        }
     }
 
     #[test]

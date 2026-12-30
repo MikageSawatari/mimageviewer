@@ -4,6 +4,7 @@
 //! 非同期 ownership を接続する。Collection Grid を通常 folder に擬装せず、元ファイルも
 //! 変更しない。
 
+use crate::ui_dialogs::steady_modal;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
@@ -4454,7 +4455,7 @@ impl App {
             CollectionDialogOperation::Name { action, mut draft } => {
                 let mut keep = true;
                 let mut submit = false;
-                egui::Modal::new(egui::Id::unique("collection_name_modal")).show(ctx, |ui| {
+                steady_modal(ctx, egui::Id::unique("collection_name_modal")).show(ctx, |ui| {
                     let field_label = ui.heading(match action {
                         NameAction::Create => "コレクションを作成",
                         NameAction::Rename { .. } => "コレクション名を変更",
@@ -4489,7 +4490,7 @@ impl App {
                 name,
             } => {
                 let mut decision = None;
-                egui::Modal::new(egui::Id::unique("collection_delete_modal")).show(ctx, |ui| {
+                steady_modal(ctx, egui::Id::unique("collection_delete_modal")).show(ctx, |ui| {
                     ui.heading("コレクションを削除");
                     ui.label(format!("「{name}」の定義と参照を削除します。"));
                     ui.label("元のファイルやフォルダは削除しません。");
@@ -4565,7 +4566,7 @@ impl App {
                     return;
                 }
                 let mut decision = None;
-                egui::Modal::new(egui::Id::unique("collection_import_preview_modal")).show(ctx, |ui| {
+                steady_modal(ctx, egui::Id::unique("collection_import_preview_modal")).show(ctx, |ui| {
                     ui.heading("インポート内容の確認");
                     ui.label(format!("追加先: {}", self.collection_ui.catalog.as_ref().and_then(|catalog| catalog.definitions.iter().find(|item| item.id == collection_id)).map(|item| item.name.as_str()).unwrap_or("不明")));
                     ui.weak("この確認までは対象ファイルやフォルダへアクセスしていません。確認後に存在と種類を調べます。");
@@ -5104,13 +5105,17 @@ impl App {
                                                     ui.weak(kind.as_str());
                                                 });
                                                 if !busy && response.clicked() {
-                                                    let (ctrl, shift) = ui.input(|input| {
+                                                    let (ctrl, shift) = {
+                                                        let modifiers =
+                                                            crate::ui_helpers::click_modifiers(
+                                                                &response,
+                                                                egui::PointerButton::Primary,
+                                                            );
                                                         (
-                                                            input.modifiers.ctrl
-                                                                || input.modifiers.command,
-                                                            input.modifiers.shift,
+                                                            modifiers.ctrl || modifiers.command,
+                                                            modifiers.shift,
                                                         )
-                                                    });
+                                                    };
                                                     if shift {
                                                         collection_reorder_select_range(
                                                             state, index,
@@ -5326,7 +5331,7 @@ fn draw_collection_remove_confirm(
     escape_pressed: bool,
 ) -> Option<bool> {
     let mut decision = None;
-    let response = egui::Modal::new(egui::Id::unique("collection_remove_modal")).show(ctx, |ui| {
+    let response = steady_modal(ctx, egui::Id::unique("collection_remove_modal")).show(ctx, |ui| {
         match kind {
             CollectionRemoveConfirmKind::Selection => {
                 ui.heading("コレクションから外す");
@@ -6495,6 +6500,53 @@ mod tests {
         assert_eq!(state.selection_anchor, Some(0));
         assert_eq!(state.dragging, Some(0));
         assert!(state.drag_auto_scroll_enabled);
+    }
+
+    #[test]
+    fn collection_reorder_click_uses_release_modifiers_after_resync() {
+        let mut app = crate::app::setup_app_for_test();
+        app.collection_ui.reorder = Some(reorder_test_state(&["A", "B", "C"]));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut crate::app::App, events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+                    app.draw_collection_reorder(ctx);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let pos = ctx.data(|data| {
+            data.get_temp::<egui::Rect>(egui::Id::unique(("collection_reorder_test_rect", 1usize)))
+                .unwrap()
+                .center()
+        });
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+            );
+        }
+        let state = app.collection_ui.reorder.as_ref().unwrap();
+        assert_eq!(state.selected_ids.len(), 2);
+        assert_eq!(state.selected, Some(1));
     }
 
     #[test]

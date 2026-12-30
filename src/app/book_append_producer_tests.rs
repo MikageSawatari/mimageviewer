@@ -51,6 +51,7 @@ pub(crate) fn followup_fixture(
     app.book_append_undo_receipt = Some(append.clone());
     let intent = match phase {
         "append" => Some(BookOpIntent::Append {
+            copy_source_books: Vec::new(),
             origin: crate::books::BookAppendOrigin::User,
             operation_id: append.operation_id,
             source_context: append.source_context,
@@ -95,6 +96,7 @@ pub(crate) fn assert_followup_terminal(
             worker
                 .unwrap()
                 .send(Ok(BookOpResult::Append(crate::books::BookAppendSummary {
+                    origin_recording_failed: false,
                     ai_notes: Default::default(),
                     shelf: None,
                     book_name: "book".into(),
@@ -200,11 +202,12 @@ fn section1373_shared_media_write_entrances_gate_every_bookmark_and_pin_operatio
                             db.add(&path, 8.0, None, &[]).unwrap();
                         }
                         "dedup" => {
-                            db.add_if_no_duplicate(&path, 8.0, None, 1.0).unwrap();
+                            db.add_if_no_duplicate(&path, 8.0, None).unwrap();
                         }
                         "bulk" => {
-                            db.bulk_add_if_no_duplicate(&path, &[(8.0, None)], 1.0)
-                                .unwrap();
+                            let (entries, _) =
+                                crate::video_bookmarks_parser::parse_chapter_text("0:08");
+                            db.bulk_add_if_no_duplicate(&path, &entries).unwrap();
                         }
                         "title" => {
                             db.update_title(id, Some("after")).unwrap();
@@ -595,7 +598,8 @@ fn section1373_uncollected_writer_completion_and_pending_flush_keep_receipt_avai
                 },
             );
         } else {
-            app.view_trim_save_pending = true;
+            app.view_trim_save_pending =
+                crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         }
         assert!(app.try_undo_book_append(&egui::Context::default()));
         assert!(app.book_op_pending.is_none());

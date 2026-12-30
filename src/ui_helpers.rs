@@ -116,6 +116,57 @@ pub(crate) fn button_press_origin(
         })
 }
 
+/// Modifiers of the last accepted click release near this response in this pass.
+/// Without a pointer click by this button, or with consumed/mismatched events, retain the current modifiers.
+/// Releases outside the expanded rect (including distant releases without a move event) fall back to current modifiers.
+pub(crate) fn click_modifiers(
+    response: &egui::Response,
+    button: egui::PointerButton,
+) -> egui::Modifiers {
+    if !response.clicked_by(button) {
+        return response.ctx.input(|input| input.modifiers);
+    }
+    let radius = response.ctx.global_style().interaction.interact_radius
+        + response.ctx.options(|o| o.input_options.max_click_dist);
+    // The press selects the target within interact_radius; the release may move up to max_click_dist.
+    let release_rect = response.interact_rect.expand(radius);
+    response.ctx.input(|input| {
+        let mut releases = input.pointer.released_buttons_with_click_counts();
+        let mut clicked = None;
+        for event in &input.events {
+            let (released, modifiers, position) = match event {
+                egui::Event::PointerButton {
+                    button,
+                    pressed: false,
+                    modifiers,
+                    pos,
+                    ..
+                } => (*button, *modifiers, Some(*pos)),
+                egui::Event::PointerButtonReleased { button, modifiers } => {
+                    (*button, *modifiers, None)
+                }
+                _ => continue,
+            };
+            let Some((adjudicated, click)) = releases.next() else {
+                return input.modifiers;
+            };
+            if released != adjudicated {
+                return input.modifiers;
+            }
+            if released == button
+                && click.is_some()
+                && position.is_some_and(|pos| release_rect.contains(pos))
+            {
+                clicked = Some(modifiers);
+            }
+        }
+        if releases.next().is_some() {
+            return input.modifiers;
+        }
+        clicked.unwrap_or(input.modifiers)
+    })
+}
+
 /// Popup dismissal accepts the last press of any button in this pass.
 pub(crate) fn any_button_press_origin(input: &egui::InputState) -> Option<egui::Pos2> {
     input
@@ -3354,39 +3405,25 @@ pub fn still_image_display_indices(items: &[GridItem], display_order: &[usize]) 
             display_order
                 .iter()
                 .copied()
-                .filter(|&i| {
-                    items
-                        .get(i)
-                        .is_some_and(|item| is_counted_page(item, false))
-                })
+                .filter(|&i| items.get(i).is_some_and(GridItem::has_page_data))
                 .collect()
         },
     )
 }
 
-/// Shared eligibility for page numbers and page-history contexts.
-pub(crate) fn is_counted_page(item: &GridItem, is_compiled_book: bool) -> bool {
-    item.has_page_data() || (is_compiled_book && matches!(item, GridItem::Video(_)))
+/// Page-number eligibility is shared by all reader lists.
+pub(crate) fn is_counted_page(item: &GridItem) -> bool {
+    item.has_page_data() || matches!(item, GridItem::Video(_))
 }
 
-/// Page-number order: compiled books count images and videos; other contexts retain
-/// their still-image numbering. Navigation continues to use the still-image order.
 pub(crate) fn counted_page_display_indices(
     items: &[GridItem],
     display_order: &[usize],
-    is_compiled_book: bool,
 ) -> Vec<usize> {
-    if !is_compiled_book {
-        return still_image_display_indices(items, display_order);
-    }
     display_order
         .iter()
         .copied()
-        .filter(|&idx| {
-            items
-                .get(idx)
-                .is_some_and(|item| is_counted_page(item, is_compiled_book))
-        })
+        .filter(|&idx| items.get(idx).is_some_and(is_counted_page))
         .collect()
 }
 
@@ -5078,23 +5115,16 @@ mod tests {
         let items = manual_nav_wrap_mixed_items();
         let order = [3, 0, 5, 4, 2, 1, 999];
         assert_eq!(
-            counted_page_display_indices(&items, &order, true),
+            counted_page_display_indices(&items, &order),
             vec![5, 4, 2, 1]
-        );
-        assert_eq!(
-            counted_page_display_indices(&items, &order, false),
-            vec![5, 4, 1]
         );
         assert_eq!(still_image_display_indices(&items, &order), vec![5, 4, 1]);
         assert_eq!(
-            image_reading_position(&counted_page_display_indices(&items, &order, true), 1),
+            image_reading_position(&counted_page_display_indices(&items, &order), 1),
             Some(4)
         );
-        assert_eq!(
-            counted_page_display_indices(&items, &[2, 1], true),
-            vec![2, 1]
-        );
-        assert!(counted_page_display_indices(&items, &[0, 3, 999], true).is_empty());
+        assert_eq!(counted_page_display_indices(&items, &[2, 1]), vec![2, 1]);
+        assert!(counted_page_display_indices(&items, &[0, 3, 999]).is_empty());
         let virtual_items = vec![
             GridItem::ZipImage {
                 zip_path: "/a/book.zip".into(),
@@ -5108,11 +5138,11 @@ mod tests {
             GridItem::Video("/a/3.mp4".into()),
         ];
         assert_eq!(
-            counted_page_display_indices(&virtual_items, &[2, 0, 1], true),
+            counted_page_display_indices(&virtual_items, &[2, 0, 1]),
             vec![2, 0, 1]
         );
         assert_eq!(
-            counted_page_display_indices(&virtual_items, &[2, 0, 1], false),
+            still_image_display_indices(&virtual_items, &[2, 0, 1]),
             vec![0, 1]
         );
     }
@@ -5356,5 +5386,423 @@ mod gesture_row_geometry_tests {
             }
         })
         .drop_without_applying_deltas();
+    }
+}
+
+#[cfg(test)]
+mod click_modifier_tests {
+    use super::click_modifiers;
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+
+    fn edge(button: PointerButton, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::PointerButton {
+            pos: Pos2::new(20.0, 20.0),
+            button,
+            pressed,
+            modifiers,
+        }
+    }
+
+    fn test_response(ui: &mut egui::Ui) -> egui::Response {
+        ui.interact(
+            egui::Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(40.0, 40.0)),
+            ui.scope_id().with("click-modifiers"),
+            egui::Sense::click(),
+        )
+    }
+
+    fn warmed_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            test_response(ui);
+        })
+        .drop_without_applying_deltas();
+        ctx
+    }
+
+    fn check(events: Vec<Event>, current: Modifiers, button: PointerButton, expected: Modifiers) {
+        warmed_context()
+            .run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.ctx().input_mut(|i| i.modifiers = current);
+                    let response = test_response(ui);
+                    assert_eq!(
+                        response.clicked_by(button),
+                        ui.input(|i| i.pointer.button_clicked(button))
+                    );
+                    assert_eq!(click_modifiers(&response, button), expected);
+                },
+            )
+            .drop_without_applying_deltas();
+    }
+
+    fn button_pass(ctx: &egui::Context, events: Vec<Event>) -> [egui::Response; 2] {
+        button_pass_with_other_left(ctx, events, 220.0)
+    }
+
+    fn button_pass_with_other_left(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        other_left: f32,
+    ) -> [egui::Response; 2] {
+        let mut responses = None;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let target = ui.put(
+                    egui::Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(120.0, 50.0)),
+                    egui::Button::new("star 5"),
+                );
+                let other = ui.put(
+                    egui::Rect::from_min_max(
+                        Pos2::new(other_left, 20.0),
+                        Pos2::new(other_left + 100.0, 50.0),
+                    ),
+                    egui::Button::new("other"),
+                );
+                responses = Some([target, other]);
+            },
+        )
+        .drop_without_applying_deltas();
+        responses.unwrap()
+    }
+
+    fn click_at(pos: Pos2, modifiers: Modifiers) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            },
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            },
+        ]
+    }
+
+    #[test]
+    fn click_modifiers_ignores_later_ctrl_click_on_blank() {
+        let ctx = egui::Context::default();
+        let [target, _] = button_pass(&ctx, vec![]);
+        let mut events = click_at(target.rect.center(), Modifiers::NONE);
+        events.push(Event::ModifiersChanged(Modifiers::CTRL));
+        events.extend(click_at(Pos2::new(500.0, 400.0), Modifiers::CTRL));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        let [target, other] = button_pass(&ctx, events);
+        assert!(target.clicked());
+        assert!(!other.clicked());
+        // The old button-only lookup returned the blank click's CTRL here.
+        assert_eq!(
+            click_modifiers(&target, PointerButton::Primary),
+            Modifiers::NONE
+        );
+    }
+
+    #[test]
+    fn click_modifiers_ignores_other_ctrl_click_during_accesskit_activation() {
+        let ctx = egui::Context::default();
+        let [target, other] = button_pass(&ctx, vec![]);
+        let mut events = click_at(other.rect.center(), Modifiers::CTRL);
+        events.push(Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node: target.id.accesskit_id(),
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: None,
+            },
+        ));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        let [target, other] = button_pass(&ctx, events);
+        assert!(other.clicked_by(PointerButton::Primary));
+        assert!(target.clicked_with_keyboard_or_accessibility());
+        assert!(!target.clicked_by(PointerButton::Primary));
+        assert_eq!(
+            click_modifiers(&target, PointerButton::Primary),
+            Modifiers::NONE
+        );
+    }
+
+    #[test]
+    fn click_modifiers_ignores_other_ctrl_click_during_keyboard_activation() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never);
+        let [target, other] = button_pass(&ctx, vec![]);
+        target.request_focus();
+        let mut events = click_at(other.rect.center(), Modifiers::CTRL);
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        events.push(Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let [target, other] = button_pass(&ctx, events);
+        assert!(other.clicked_by(PointerButton::Primary));
+        assert!(target.clicked_with_keyboard_or_accessibility());
+        assert!(!target.clicked_by(PointerButton::Primary));
+        assert_eq!(
+            click_modifiers(&target, PointerButton::Primary),
+            Modifiers::NONE
+        );
+    }
+
+    #[test]
+    fn click_modifiers_ignores_adjacent_ctrl_click_during_accesskit_activation() {
+        let ctx = egui::Context::default();
+        let [target, other] = button_pass_with_other_left(&ctx, vec![], 124.0);
+        assert_eq!(
+            other.interact_rect.left() - target.interact_rect.right(),
+            4.0
+        );
+        let pos = Pos2::new(other.interact_rect.left() + 1.0, other.rect.center().y);
+        let radius = ctx.global_style().interaction.interact_radius
+            + ctx.options(|o| o.input_options.max_click_dist);
+        assert!(target.interact_rect.expand(radius).contains(pos));
+        let mut events = click_at(pos, Modifiers::CTRL);
+        events.push(Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node: target.id.accesskit_id(),
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: None,
+            },
+        ));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        let [target, other] = button_pass_with_other_left(&ctx, events, 124.0);
+        assert!(other.clicked_by(PointerButton::Primary));
+        assert!(target.clicked_with_keyboard_or_accessibility());
+        assert!(!target.clicked_by(PointerButton::Primary));
+        assert_eq!(ctx.input(|input| input.modifiers), Modifiers::NONE);
+        assert_eq!(
+            click_modifiers(&target, PointerButton::Primary),
+            Modifiers::NONE
+        );
+    }
+
+    #[test]
+    fn click_modifiers_accepts_release_outside_widget_edge() {
+        let ctx = egui::Context::default();
+        // Non-default values ensure both configured margins participate.
+        ctx.global_style_mut(|style| style.interaction.interact_radius = 3.0);
+        ctx.options_mut(|o| o.input_options.max_click_dist = 8.0);
+        let [target, _] = button_pass(&ctx, vec![]);
+        // Also cover a press in egui's hit margin, followed by a legal movement.
+        for press_offset in [0.0, 2.0] {
+            let press = Pos2::new(
+                target.interact_rect.right() + press_offset,
+                target.rect.center().y,
+            );
+            let release = press + egui::vec2(7.0, 0.0);
+            let events = vec![
+                Event::PointerMoved(press),
+                Event::PointerButton {
+                    pos: press,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerMoved(release),
+                Event::PointerButton {
+                    pos: release,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::CTRL,
+                },
+                Event::ModifiersChanged(Modifiers::NONE),
+            ];
+            let [response, _] = button_pass(&ctx, events);
+            assert!(response.clicked());
+            assert!(!response.interact_rect.contains(release));
+            assert_eq!(
+                click_modifiers(&response, PointerButton::Primary),
+                Modifiers::CTRL
+            );
+        }
+    }
+
+    #[test]
+    fn click_modifiers_uses_last_click_on_same_widget() {
+        let ctx = egui::Context::default();
+        let [target, _] = button_pass(&ctx, vec![]);
+        let mut events = click_at(target.rect.center(), Modifiers::SHIFT);
+        events.extend(click_at(target.rect.center(), Modifiers::CTRL));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        let [target, _] = button_pass(&ctx, events);
+        assert!(target.clicked());
+        assert_eq!(
+            click_modifiers(&target, PointerButton::Primary),
+            Modifiers::CTRL
+        );
+    }
+
+    #[test]
+    fn click_modifiers_distant_release_without_move_falls_back() {
+        let ctx = egui::Context::default();
+        let [target, _] = button_pass(&ctx, vec![]);
+        let mut events = click_at(target.rect.center(), Modifiers::CTRL);
+        if let Some(Event::PointerButton { pos, .. }) = events.last_mut() {
+            *pos = Pos2::new(500.0, 400.0);
+        }
+        events.push(Event::ModifiersChanged(Modifiers::SHIFT));
+        let [target, _] = button_pass(&ctx, events);
+        assert!(target.clicked());
+        assert_eq!(
+            click_modifiers(&target, PointerButton::Primary),
+            Modifiers::SHIFT
+        );
+    }
+
+    #[test]
+    fn click_modifiers_retains_ctrl_after_release() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::CTRL),
+                edge(PointerButton::Primary, false, Modifiers::CTRL),
+                Event::ModifiersChanged(Modifiers::NONE),
+            ],
+            Modifiers::NONE,
+            PointerButton::Primary,
+            Modifiers::CTRL,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_ignores_ctrl_pressed_after_click() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::NONE),
+                edge(PointerButton::Primary, false, Modifiers::NONE),
+                Event::ModifiersChanged(Modifiers::CTRL),
+            ],
+            Modifiers::CTRL,
+            PointerButton::Primary,
+            Modifiers::NONE,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_matches_mixed_buttons_and_last_accepted_release() {
+        let events = vec![
+            edge(PointerButton::Primary, true, Modifiers::NONE),
+            edge(PointerButton::Primary, false, Modifiers::NONE),
+            edge(PointerButton::Secondary, true, Modifiers::SHIFT),
+            edge(PointerButton::Secondary, false, Modifiers::SHIFT),
+            edge(PointerButton::Primary, true, Modifiers::CTRL),
+            edge(PointerButton::Primary, false, Modifiers::CTRL),
+        ];
+        check(
+            events.clone(),
+            Modifiers::NONE,
+            PointerButton::Primary,
+            Modifiers::CTRL,
+        );
+        check(
+            events,
+            Modifiers::NONE,
+            PointerButton::Secondary,
+            Modifiers::SHIFT,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_falls_back_for_drag_and_keyboard_activation() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::CTRL),
+                Event::PointerMoved(Pos2::new(200.0, 200.0)),
+                edge(PointerButton::Primary, false, Modifiers::CTRL),
+            ],
+            Modifiers::SHIFT,
+            PointerButton::Primary,
+            Modifiers::SHIFT,
+        );
+        check(
+            vec![Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }],
+            Modifiers::SHIFT,
+            PointerButton::Primary,
+            Modifiers::SHIFT,
+        );
+    }
+
+    #[test]
+    fn click_modifiers_falls_back_for_consumed_or_mismatched_releases() {
+        for mismatch in [0, 1, 2] {
+            warmed_context()
+                .run_ui(
+                    egui::RawInput {
+                        events: vec![
+                            edge(PointerButton::Primary, true, Modifiers::CTRL),
+                            edge(PointerButton::Primary, false, Modifiers::CTRL),
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.ctx().input_mut(|i| {
+                            i.modifiers = Modifiers::SHIFT;
+                            match mismatch {
+                                0 => i.events.clear(),
+                                1 => {
+                                    if let Some(Event::PointerButton { button, .. }) =
+                                        i.events.last_mut()
+                                    {
+                                        *button = PointerButton::Secondary;
+                                    }
+                                }
+                                _ => i.events.push(edge(
+                                    PointerButton::Secondary,
+                                    false,
+                                    Modifiers::CTRL,
+                                )),
+                            }
+                        });
+                        let response = test_response(ui);
+                        assert!(response.clicked_by(PointerButton::Primary));
+                        assert_eq!(
+                            click_modifiers(&response, PointerButton::Primary),
+                            Modifiers::SHIFT
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn click_modifiers_positionless_release_is_not_a_click() {
+        check(
+            vec![
+                edge(PointerButton::Primary, true, Modifiers::CTRL),
+                Event::PointerButtonReleased {
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::CTRL,
+                },
+            ],
+            Modifiers::SHIFT,
+            PointerButton::Primary,
+            Modifiers::SHIFT,
+        );
     }
 }

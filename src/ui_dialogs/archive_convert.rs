@@ -2715,6 +2715,19 @@ mod tests {
         }
     }
 
+    impl App {
+        pub(crate) fn origin1345_install_pending_conversion_for_test(
+            &mut self,
+            intent: crate::app::StartupListIntent,
+        ) {
+            let mut state = state_for_password_resume(ArchivePasswordResume::Convert);
+            state.completion =
+                ArchiveConvertCompletionPolicy::Navigation(self.archive_convert_context_id());
+            state.restore_intent = intent;
+            self.archive_convert = Some(Box::new(state));
+        }
+    }
+
     #[test]
     fn help_refuses_hidden_rar_probe_and_preserves_password_owner() {
         for (direct, suppressed) in [(true, false), (false, true)] {
@@ -2992,6 +3005,7 @@ mod tests {
     fn prepare_password_retry_keeps_convert_resume() {
         let mut state = state_for_password_resume(ArchivePasswordResume::Convert);
         state.restore_intent = crate::app::StartupListIntent::RestoreList {
+            origin_page: None,
             target: crate::settings::StartupListTarget::PhysicalList {
                 logical_path: state.src_path.clone(),
                 zip_prefix: Some("chapter/".into()),
@@ -3028,6 +3042,7 @@ mod tests {
             rx,
         }));
         let intent = crate::app::StartupListIntent::RestoreList {
+            origin_page: None,
             target: crate::settings::StartupListTarget::PhysicalList {
                 logical_path: PathBuf::from("C:/books/source.rar"),
                 zip_prefix: Some("chapter/".into()),
@@ -3066,6 +3081,7 @@ mod tests {
                 rows_above: Some(0),
             };
             let intent = StartupListIntent::RestoreList {
+                origin_page: None,
                 target: target.clone(),
                 cursor: Some(cursor.clone()),
             };

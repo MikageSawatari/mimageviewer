@@ -645,7 +645,7 @@ fn egui037_wheel_frame_intermediate_audio_ctrl_uses_timeline_owner_once() {
             load_seq: 1,
         },
     );
-    let before = app.music_timeline_row_secs;
+    let before = app.settings.music_timeline_row_secs();
     frame(
         &ctx,
         vec![
@@ -665,7 +665,8 @@ fn egui037_wheel_frame_intermediate_audio_ctrl_uses_timeline_owner_once() {
                 "the first interval adopted the cached audio page"
             );
             assert_ne!(
-                app.music_timeline_row_secs, before,
+                app.settings.music_timeline_row_secs(),
+                before,
                 "Ctrl belongs to the intermediate timeline"
             );
             assert_eq!(
@@ -673,10 +674,11 @@ fn egui037_wheel_frame_intermediate_audio_ctrl_uses_timeline_owner_once() {
                 "timeline wheel cannot change hidden image zoom"
             );
             assert_eq!(result.page_nav, FsPageNav::Delta(1));
-            let after = app.music_timeline_row_secs;
+            let after = app.settings.music_timeline_row_secs();
             app.handle_music_timeline_ctrl_wheel_after_hud(ui.ctx(), 1, true);
             assert_eq!(
-                app.music_timeline_row_secs, after,
+                app.settings.music_timeline_row_secs(),
+                after,
                 "the ordinary after-HUD owner cannot replay claimed input"
             );
         },
@@ -1379,7 +1381,7 @@ fn egui037_wheel_frame_actual_immediate_child_music_gate_uses_child_focus() {
                 wheel(120.0, egui::Modifiers::CTRL),
             ],
         );
-        let before = app.music_timeline_row_secs;
+        let before = app.settings.music_timeline_row_secs();
         frame(&ctx, vec![wheel(73.0, egui::Modifiers::CTRL)], |_| {
             let root_before = ctx.input(|input| {
                 (
@@ -1411,7 +1413,10 @@ fn egui037_wheel_frame_actual_immediate_child_music_gate_uses_child_focus() {
             let _ =
                 app.apply_fs_wheel_frame_proposal(proposal.take().unwrap(), false, &mut operation);
             assert_eq!(app.fullscreen_idx, Some(1));
-            assert_eq!(app.music_timeline_row_secs != before, child_focused);
+            assert_eq!(
+                app.settings.music_timeline_row_secs() != before,
+                child_focused
+            );
             assert_eq!(
                 ctx.input(|input| (
                     input.events.clone(),

@@ -12,7 +12,7 @@ fn case(
 ) -> Case {
     Case {
         exercise: None,
-        watch_parent: false,
+
         expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
@@ -331,7 +331,7 @@ pub(super) fn cases() -> Vec<Case> {
         name: "Confirm",
         marker: "既にタグがある画像は飛ばします。動画・音声は対象外です。",
         apply: folder_confirm,
-        anchors: vec![Anchor::Row(Role::Button, "中止", "タグを付ける")],
+        anchors: vec![Anchor::Row(Role::Button, "キャンセル", "キャンセル")],
     }];
 
     let mut caption = case(

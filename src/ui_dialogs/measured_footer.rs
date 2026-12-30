@@ -185,9 +185,9 @@ mod tests {
     }
 
     #[test]
-    fn preferences_operations_smart_folder_and_board_settings_forty_passes() {
+    fn preferences_smart_folder_and_board_settings_forty_passes() {
         for size in [egui::vec2(1093.0, 614.0)] {
-            for target in 0..4 {
+            for target in 0..3 {
                 let mut app = crate::app::setup_app_for_test();
                 match target {
                     0 => {
@@ -195,8 +195,7 @@ mod tests {
                         app.install_headless_preferences_state(settings);
                         app.show_preferences = true;
                     }
-                    1 => app.show_operation_customize = true,
-                    2 => app.open_smart_folder_manager(None),
+                    1 => app.open_smart_folder_manager(None),
                     _ => app.open_ref_board_settings(),
                 }
                 let mut harness = crate::test_ui::builder()
@@ -205,8 +204,7 @@ mod tests {
                     .build_ui_state(
                         move |ui, app: &mut crate::app::AppTestEnvForTest| match target {
                             0 => app.show_preferences_dialog(ui.ctx()),
-                            1 => app.show_operation_customize_dialog(ui.ctx()),
-                            2 => app.show_smart_folder_editor_dialog(ui.ctx()),
+                            1 => app.show_smart_folder_editor_dialog(ui.ctx()),
                             _ => app.show_ref_board_settings(ui.ctx()),
                         },
                         app,

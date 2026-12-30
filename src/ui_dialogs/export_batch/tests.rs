@@ -1,4 +1,107 @@
 use super::*;
+
+#[test]
+fn batch_destination_radios_keep_their_positions_after_selection() {
+    let mut h = window_harness(egui::vec2(1093.0, 1100.0), 1.0, false);
+    h.run_steps(12);
+    let folder = h.get_by_label("フォルダ").rect();
+    let same = h.get_by_label("元と同じフォルダ").rect();
+    assert_eq!(folder.top(), same.top());
+    for label in ["元と同じフォルダ", "フォルダ"] {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert_eq!(folder, h.get_by_label("フォルダ").rect());
+        assert_eq!(same, h.get_by_label("元と同じフォルダ").rect());
+    }
+}
+
+#[test]
+fn batch_destination_changes_keep_filename_actions_and_window_stable() {
+    for size in [egui::vec2(1093.0, 2000.0), egui::vec2(1093.0, 614.0)] {
+        let mut h = window_harness(size, 1.0, false);
+        h.run_steps(12);
+        let labels = [
+            "フォルダ",
+            "元と同じフォルダ",
+            "ファイル名",
+            "書き出す",
+            "キャンセル",
+        ];
+        let before = labels.map(|label| h.get_by_label(label).rect());
+        let window_id = egui::Id::unique(Some("一括エクスポート"));
+        let window = h.ctx.memory(|memory| memory.area_rect(window_id).unwrap());
+        if size.y > 1000.0 {
+            let layout = h.ctx.data(|data| {
+                data.get_temp::<ScrollLayout>(egui::Id::unique("batch_export_layout"))
+                    .unwrap()
+            });
+            assert!(layout.content.y <= layout.inner.height() + 0.5);
+        }
+        for _ in 0..3 {
+            for target in ["元と同じフォルダ", "フォルダ"] {
+                h.get_by_label(target).click();
+                h.run_steps(6);
+                for (label, expected) in labels.into_iter().zip(before) {
+                    let actual = h.get_by_label(label).rect();
+                    assert!(
+                        (actual.min - expected.min).abs().max_elem() <= 0.5
+                            && (actual.max - expected.max).abs().max_elem() <= 0.5,
+                        "screen={size:?}, target={target}, {label}: {expected:?} -> {actual:?}"
+                    );
+                }
+                let actual = h.ctx.memory(|memory| memory.area_rect(window_id).unwrap());
+                assert!(
+                    (actual.min - window.min).abs().max_elem() <= 0.5
+                        && (actual.max - window.max).abs().max_elem() <= 0.5,
+                    "screen={size:?}, target={target}: {window:?} -> {actual:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_same_source_reserved_checkbox_is_hidden_and_skipped_by_pointer_and_tab() {
+    let mut h = window_harness(egui::vec2(1093.0, 2000.0), 1.0, false);
+    h.run_steps(12);
+    let reserved = h.get_by_label("元のフォルダ構造を保つ").rect();
+    h.get_by_label("元と同じフォルダ").click();
+    h.run_steps(6);
+    assert!(h.query_by_label("元のフォルダ構造を保つ").is_none());
+    let pos = reserved.center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    if let Some(focused) = h.ctx.memory(|memory| memory.focused()) {
+        assert!(
+            !h.ctx
+                .read_response(focused)
+                .is_some_and(|response| response.rect.contains(pos))
+        );
+    }
+    assert!(matches!(
+        h.state().dialog.options.destination,
+        BatchDestination::SameAsSource { .. }
+    ));
+    h.get_by_label("サブフォルダ (空なら元のフォルダの直下)")
+        .focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("ファイル名").is_focused());
+    assert!(h.query_by_label("元のフォルダ構造を保つ").is_none());
+}
 use crate::export_dialog::{ExportEnd, ExportEvent, ExportFailure, ExportPending, ExportSuccess};
 use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
 use egui_kittest::{

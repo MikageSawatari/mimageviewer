@@ -737,6 +737,18 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 
 **入力 3 層化**:
 
+§1.1371: 共通の動画窓処理は Alt (左右を含む)・F10 の `WM_KEYUP` / `WM_SYSKEYUP` を、`KeyUp` 転送後に処理済みとする。
+winit が自分のメニュー無しの窓でする扱いにそろえる。既定処理が最外窓へ `SC_KEYMENU` を送ることは Microsoft の `WM_SYSKEYUP` の説明にある。それで本体の UI スレッドが
+メニューループに入ったままになったという部分は推定 (サブ PC2 の Claude が v6.7.0 で見た記録の menu owner が本体の窓だったことと合う)。配置で分けない (K1・K5)。
+Shift+F10 の割り当ては押した時に動くので変わらない。動画の窓も本体の窓も `WM_CONTEXTMENU` は使っていない。
+`WM_SYSKEYDOWN` (Alt+F4)・`WM_SYSCHAR` (Alt+Space)・IME・他の key-up・HUD の処理は維持する。
+
+動画の native メニューが `Canceled` で戻った場合、`TrackPopupMenuEx` の呼出直前から戻った直後までの `GetTickCount` を結果の `shown_ticks` で返す。組み立て・Shell 問い合わせ・後片付けを範囲に含めず、表示せず取り消した結果には範囲を付けない。左押下の `GetMessageTime` が両端を含む範囲内なら捨てる（32 bit の折り返し対応、§1.1335）。閉じた直後の同じ tick の押下は区別しない。物理ボタン状態・処理時点の経過時間には依存しない。
+`NativeVideoPrimaryPressUse` は「直前の左押下を普通の押下として受け取った (`Idle`)／取り消したメニューの tick 範囲 (`CanceledMenu`)／直前の左押下は他の役目、またはこの出力ではまだ左押下を受け取っていない (`Spent`)」の一つを持つ。初期値と出力破棄後の値は `Default::default()` の `Spent` とし、開くのに使った押しの組の 2 打目を数えない。左押下を一つの判定へ渡し、範囲内なら、または `Spent` で OS の `double_click` なら、押下を捨てて `Spent` に進める。範囲より前の押下は通常のクリックとして離しまで数え、範囲は残す。組み立て中の古い押下が先に届いても、後から届くメニュー閉鎖の押下を判定できるようにするためで、前後は符号付きの32 bit折り返し差で判断する。範囲より後の押下・時刻なしの押下は `Idle` に戻して通常処理へ渡す。前面化の `MouseActivationEaten`、ParkedLive の左押下、egui 代替メニューを閉じた左押下、右ドラッグの取り消しに使った左押下も同じ状態を進める。1 打目が再生なら 2 打目も数え、組でない次の押下は最初から効く（§1.1292、K1・K5）。範囲を持つ押下判定だけ `[native-video] menu dismiss press: time=.. opened=.. closed=.. spent=..` を一行記録し、通常のクリックでは記録しない。
+対応する離しは押下記録が無いため再生・ズーム・パノラマ操作を起こさない。状態は `MouseLeave` では消さず、出力破棄では消す。同じ出力の復帰・移譲では保持し、兄弟 context の開閉では変えない。復帰要求・右ドラッグ取消・Remote の受付は変えない。
+
+overlay は `handle_window_events` で batch の outcome を確定する際、左押下を順番に見て「直前の左押下を App へ送ったか」を batch をまたいで保持する。送っていなければ OS の組の 2 打目も `OverlayRegion` として送らない。領域が消えてもこの判定を保ち、組でない押下は現在の routing に従う。離し・移動・他のボタンと overlay 内の egui 入力は変えない。`MouseActivationEaten` は送ったと数えて App の `Spent` に任せる。新しい overlay は「App に任せる」から始め、開いた直後の抑止は App だけが持つ。実際の転送と smoke の `raw_forwarded` はともにこの outcome を読む。時間窓や開く入口別の印は追加せず、既存の押下の所有境界で扱う (K1・K5)。
+
 native 出力の実破棄では `reset_native_video_input_press_state` が押下・メニュー閉鎖相関・last_move・前面復旧状態を終える。close は入口で捕捉した所有事実を渡して1回だけ呼び、同じ reader の動画→静止画ホスト交換でも出力を捨てる前に呼ぶ。同じ presenter を移譲する source swap と ParkedLive の移行・復帰では呼ばない。破棄／移譲の棚卸しは [§1.1149 設計書 §3.2](activate-click-1149-plan.md) を参照。
 
 native の右ドラッグ取消後の右離しは、既存フィールドを型置換した `NativeVideoSecondaryPress::Consumed` が所有する。一覧の egui idle で消える抑止印には依存せず、ParkedLive の復帰をまたいでも native の右離しを消費する。通常の左押下と前面化クリックは同じ取消関数を通し、所有する player または source-swap pending 出力の ring/gesture ガイドも消す。
@@ -1049,6 +1061,10 @@ raise 経路で **allowlist 判定**):
   (`GA_ROOT` で正規化、`IsWindow` + `IsWindowVisible` で stale 排除)
 - **skip**: VST plugin の右クリックメニュー / file dialog / 独自 popup (`GetLastActivePopup(editor)`
   で検出)、mIV の設定ダイアログ等の未登録 mIV HWND、別 process
+
+mIV の UI スレッドが OS のメニューモード (`GUI_INMENUMODE` / `GUI_POPUPMENUMODE`) の間は、前面判定を通っても `try_raise_hud_to_top` だけで `raise_menu_open` を返して前面化を抑止する。
+拒否した burst slot は消費し、閉じた後の次の Hover / WindowPos / VstHook 要求で通常どおり前面化する (K5: メニュー状態や保留要求を増やさない)。
+region と共有する前面判定には含めない。含めると `apply_latest_visual` が全画面 overlay の region を空にし、固定 HUD まで消えてしまう。
 
 背景クリックの VST による抑止は静止画と native 動画の両方で `DspBridge::has_visible_editor()` を使う (§1.901、未取り込み・実行未確認)。
 保存トグルでなく、既存 snapshot の全登録 container HWND→PID と OS の現在の可視・非最小化を読む。
@@ -1526,13 +1542,16 @@ pre-roll し、参照 frame を復号してから同じ DTS → packet PTS → b
 通常素材は従来の keyframe-only 高速経路だけを通る。
 
 axis resolver は decode request より先に index 統計を確定する。complete index の最大 raw GOP が
-15.0 秒を越えた場合は `KeyframesTooSparse` の material unavailable とし、thumbnail decoder も
-waveform decoder も開かない。この preflight は waveform session でも同じ thumbnail worker の
-axis-only 前段を使う。結果は `VideoPlayer` が video-local な typed availability として所有し、App の
-session open、全 strip KeyAction、presenter の film button、シーク行の上ドラッグが同じ値を参照する。
-最初に判明した frame で既存の unavailable toast surfaceへ 1 回だけ理由を送り、strip の persisted
-3 値は `none` へ閉じる。presenter への `SetSeekStrip` command は payload と availability を同時に渡し、
-source session reset で `Unknown` へ戻すため、前ファイルの unavailable が次の動画へ漏れない。
+15.0 秒を越えた場合は `KeyframesTooSparse` の material unavailable とし、thumbnail decoder を開かない。
+**止めるのは場面だけで、波形は軸を待たずに wave worker を始め、軸が `Unavailable` / `Failed` でも出し続ける** (§1.1291)。
+waveform session でも同じ thumbnail worker の axis-only 前段を動かし、場面の可否だけを先に調べる。
+結果は `VideoPlayer` が video-local な typed availability として所有し、`allows(mode)` で問い合わせる。
+全 strip KeyAction・メニュー・上ドラッグは `set_video_seek_strip_view` の同じ判定を通り、presenter はメニューの場面の行を
+灰色にするために同じ値を見る (フィルム形ボタンが無効になるのは、長さの分からない動画だけ)。
+場面の表示中に初めて判明した時は、既存の toast surface へ 1 回だけ理由を送って session を閉じる。設定の選択は残す。
+presenter への `SetSeekStrip` command は payload・availability・選んでいる種類 (`SeekStripMaterialState`) を同時に渡し、
+source session reset で初期値へ戻すため、前ファイルの unavailable が次の動画へ漏れない。選んでいる種類は、固定中の
+場所取り (`seek_strip_reserves_space`) を、payload が一瞬外れる間も波形のために保つのに使う。
 
 波形モードの `SeekStripWaveWorker` は既に完成済みの `TimelineAnalysis` が現在ファイルまたは
 音楽解析 LRU にあれば対象時間窓を切り出す。いずれも path と音声 stream index が一致する結果だけを使う。無ければ、動画と `applied` トラックごとに 1 回だけ開く
@@ -2124,8 +2143,8 @@ fast-swap 連発時 (= 解像度違い動画をホイールで連射) に `wgpu 
 | `MAX_NATIVE_SOURCE_QUEUE` (presenter 内) | 無制限 | **8** | (pool slot 占有) |
 
 加えて `SwitchSource` ハンドラで `presenter.clear_shared_texture_cache()` を呼び、
-動画切替時に前動画の共有 texture キャッシュを即時破棄する (4K で 1 動画 ~256 MB を
-解放)。
+動画切替時に前動画の共有 texture キャッシュを即時破棄する。1 件以上破棄したときは表示側の context で
+`Flush` を 1 回呼ぶ。音声モードのまま切り替えて `Present` が無い場合にも GPU メモリを返すため (§1.1311)。
 
 **`source.queue` の back-pressure**: 旧コードは `video_rx.try_recv()` を空になるまで
 drain して queue に積み込んでいたため queue が 23 frame まで肥大化。`MAX_NATIVE_SOURCE_QUEUE`
@@ -2341,8 +2360,15 @@ IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以�
 排他の既定レートは DEVICE_STATE_ACTIVE の機器だけから取る。render が全ゼロのブロックにはディザを加えず、種も進めない。
 開始前の失敗は exclusive_open_failed に理由を残し、stream_open に対応する stream だけ stream_end を出す。
 失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
-service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
+service の `ledger.rs` は、開いている物理の出力の一覧を 1 つ所有する (endpoint ごとの共有本数と排他の有無はここから数える)。既存の排他があれば新要求だけ音なし、
 共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
+**閉じた後 3 秒は無音で待機し、次へ使い回す (§1.1408)。** 一覧の各出力は「使用中」か「待機」。`Release` や次の命令、期限で一覧を整理し、
+終わった要求の出力を待機へ移して、最初の失効から 3 秒で破棄する。機器の callback と player の間には `feed.rs` の口が 1 つあり、
+待機中は旧 player を参照せずにゼロを書く。3 秒以内に同じ endpoint・同じ方式の要求が来れば、口の中身を新しい player に替えて使い回す。
+共有と排他は同じ経路。同じ endpoint を別の方式で開くときは、閉じてから 1.1 秒たつまで待ち、待機中の出力を破棄してから開く。
+機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限は 停止の判定 + バッファ 2 つ分。超えたら放して 1 度だけ排他で開き直し、それも動き出さなければ共有へ戻る)。
+設計: [audio-standby-1408-plan.md](audio-standby-1408-plan.md)。旧 player を捨てる入口を `request.close()` に揃える規則は
+[audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) §3.3。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
 設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
@@ -2487,6 +2513,9 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   解除条件を満たさない送りの serial は時計を書かず override だけ解除する分岐を追加した
   （下の「送りの既存の不具合の直し」参照）。上部ボタン長押しは
   UI/overlay 側の 100ms repeat state だけで実現し、decoder 側には通常の seek として流す。
+- §1.1359 / §1.1413: 手動追加と一括登録の同じ位置の判定、および前後移動 (`marker_target`) は
+  `src/video_bookmarks.rs` に置き、動画と音楽で共有する。一括登録では追加前の印を秒単位で
+  書き出して解析した行と一致する行も飛ばす。規則は `docs/music-integration-plan.md` の §7.5。
 - 動画ブックマークの任意名称は `video_bookmarks.title` に保存する。左ジャンプパネルの
   ✏ 操作だけが名称を更新し、追加時は従来通り title=NULL のままにする。native DComp
   overlay 側は `WM_CHAR` から egui `Event::Text` を渡すだけでなく、`WM_IME_*` を
@@ -2657,9 +2686,9 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 旧容量 8 は全 miss で PDH +2,408 MiB、製品容量 16 は miss 12 回で +112 MiB だった。
 新 decoder の spawn → `SwitchSource` → render thread の clear の間に旧 cache が pool から退去した割り当てを
 保持すると、保持の上限は 4K BGRA 換算で最大 約 256 MiB/core 増える。タスクトレイへの格納時も同じで、
-`release_idle_pools` は pool の未使用 slot を退去するが、presenter の cache は消さないので、非表示・一時停止の間も
-最大 16 枚分 (旧容量より 8 枚多い) の参照が残る。これらの有限の増加を設計担当は許容している。
-`SwitchSource` の clear、pool の大きさ、中間 RT の作成方法は維持する。
+`release_unused(Tray)` は worker で pool の未使用 slot を退去して `Flush` するが、presenter の cache は消さないので、
+非表示・一時停止の間も最大 16 枚分 (旧容量より 8 枚多い) の参照が残る。これらの有限の増加を設計担当は許容している。
+`SwitchSource` の clear の直後にも、1 件以上破棄した場合に `Flush` を 1 回呼ぶ (§1.1311)。pool の大きさ、中間 RT の作成方法は維持する。
 動画をまたいだ開き直しを減らすために cache を slot の寿命へ対応させる構造は、別件として残る。
 
 #### `gpu_renderer/ffmpeg_d3d11.rs`
@@ -3036,6 +3065,7 @@ prime の提示成功時は GPU の所有だけを更新する。`NativePresentC
 
 - startup timeline の成功確定、present の wall / PTS 記録、drift / offset / underrun 診断、present 統計・HUD の perf sample・summary / fullscreen_present の出力。
 - `last_displayed_pts_bits` / `displayed_frame_seq`、`first_presented_out`、engine の `FirstFrameReady` と既存の満杯時の保留、seek override / fallback anchor の更新。
+  音の無い再生で遅れて出たフレームへ時計を戻すのは、選んだ時点で次のフレームが届いていない (デコードが間に合っていない) 時だけ (§1.1362、[§1.1114 の計画](audio-output-1114-plan.md) §9.5)。
 - source の初回提示で navigation preview の clear を 40ms 後へ予約、output の `first present probe` を 1 回記録 (記録する開始時刻は prime の開始)。
 
 再生状態の通知は `publish_native_frame_readiness` を hidden hold とも共有する。hidden hold は既存どおり
@@ -3426,11 +3456,14 @@ UI に出す解像度表記 (動画情報パネル等) は MediaInfo / VLC / FFm
 - **VideoPlayer の Drop**: `cancel.store(true)` → decoder thread が exit、`audio.take()` で cpal stream 停止
 - **VideoPlayer.shutdown() の用途**: 動画切替時に Drop より早く audio を切るため (= 残音を防ぐ)
 - **GpuVideoDevice の Drop**: D3D11 リソース全解放、fence の NT shared handle を `CloseHandle`
-- **GpuVideoDevice::release_idle_pools()**: タスクトレイ格納時の residency 削減用。process-wide
-  D3D11 device 自体は残しつつ、cache 所有の `hw_frames_pool` ref、`in_use=false` の
-  `shared_output_pool` slot、`processor_cache` を解放する。稼働中 decoder / presenter が持つ lease と
-  frame は解放せず、必要な cache は通常の acquire 経路で lazy に再作成される。VST3 bridge /
-  plugin chain は停止しない。
+- **GpuVideoDevice::release_unused(reason)** (§1.1311): 共有 D3D11 device を使う `HwDevice` が `UseLease` を持つ。
+  最後の返却から 5 分で `video-idle-release` が解放する。判定後に新しい利用が始まった場合は、各 cache の lock 内で
+  `still_idle()` を見て残りの解放を中止する。トレイ格納時は `video-tray-release` が再生中でも解放する。
+  device 自体は残しつつ、cache 所有の `hw_frames_pool` ref、`processor_cache`、`in_use=false` の
+  `shared_output_pool` slot の順に解放する。各 cache の lock を放してから D3D11 context を lock し、`Flush` を 1 回呼ぶ。
+  5 分の解放で使用中の面が残れば、さらに 5 分後に外す。稼働中 decoder / presenter の参照は保護され、必要な cache は
+  通常の acquire 経路で lazy に再作成される。VST3 bridge / plugin chain は停止しない。
+  詳細は [設計](video-gpu-idle-release-1311-plan.md)。
 - **タスクトレイ格納時の hidden lifecycle**: `hide_to_tray()` は transport を変更しない。mounted
   context、active detached context、全 ParkedLive bundle と source-swap pending が所有する native output へ
   `SetWindowVisible(false)` を FIFO で送り、既存 `WindowHostState::Hidden` へ遷移させる。動画→音声モードと
@@ -3583,9 +3616,13 @@ viewer session の表示先は `ViewerPresentation::{MainWindow, Fullscreen, Det
 detached が有効なときは画像・動画とも `DetachedWindow` を優先し、閉じた session は
 Enter / ダブルクリック等で次に開くまで再表示しない。
 `Settings.detached_viewer_open_images_in_window` が ON のときも、動画 / 音声の新規 open は
-`DetachedWindow` を既定にする。ただしメディアは静止画 always-new のように複数 window を増やさず、
-既存の detached メディア host を再利用して source を差し替える。動画 / 音声表示中の F12 は現在のメディアだけの
-一時的な migration で、この永続既定は変更しない。
+`DetachedWindow` を既定にする。メディアは静止画 always-new のように複数 window を増やさない。
+通常用途でメイン一覧に結び付いた閉じかけでないメディア窓は、同じ一覧から次の動画・音声を開くときに
+host と配置・F11 の状態を維持し、前のメディアを退役して一覧用の通常 open を行う (§1.1407 段 1)。
+画像を開くときは従来どおり再生を続ける窓へ退避し、その後に最初に開くメディアは窓を作り直す。外部表示用途の窓、スタック展開や一覧の読み直し、
+別フォルダへの移動後に独立した context となった窓は従来の窓の作り直し経路を通る。
+独立した context からメイン一覧への host の移譲は [段 2](media-window-reuse-1407-plan.md#6-段-2-今回は入れない) の対象。
+動画 / 音声表示中の F12 は現在のメディアだけの一時的な migration で、この永続既定は変更しない。
 
 | | Fullscreen | MainWindow | DetachedWindow |
 | --- | --- | --- | --- |
@@ -3878,6 +3915,25 @@ serial 変化や巻き戻り時は baseline 更新のみで誤爆 seek を防ぐ
 正規化済み `&[f64]` を作り、`start_at` / `first_boundary_after` (`settings.rs`) は
 この正規化前提で動く。
 
+§1.1389: 次の区間の絵を出さないため、native presenter の通常のフレーム選択では
+「指定時刻以上の PTS を queue に残す」という共通の決まりを使う (K1)。CH/BM の指定時刻は
+次の区間の開始時刻 − 1 ms (`DISPLAY_LEAD_TOLERANCE_SECS`、チャプター時刻の丸めを吸収)。
+`AvClock` は既存の動画 EOS の Mutex (`video_epoch`) で EOS と表示制限時刻を管理する。境界 tick は
+`schedule_from` とその次の境界から求めた時刻を最後に一度だけ、tick 開始時の serial が現世代に
+一致する場合に更新する。停止中も着地済みなら `cur` から同じ制限時刻を求め、
+次の tick を挟まずに再開しても効くようにする (baseline 更新のみ、予約・戻り seek は無し)。
+停止中の seek override 有効時・Off/Full・データ無し・次境界無し・連続再生・音声側の境界 tick
+では無しにする。coalesce 中は効き続け、実際の seek で serial を進める際に同じ lock 内で上限を
+無しにする。選択側は `frame_selection_snapshot` で seek 中の印・serial・上限を同じ lock 内で
+写し取る。override の解除は同世代の true → false なので、音声 callback の atomic 操作は従来どおり。
+初回フレーム待ちと seek 中の強制提示、
+hidden 中の選択には適用しない。止めているフレームも decoder が先へ進んだ証拠なので、音声なし
+動画の時計補正の `decoder_ahead` 判定では従来どおり queue の残りを数える。
+境界判定の 20 ms、次の tick の予約、seek、音声は従来の処理を使う。UI が長く止まれば最後の絵を
+保持したまま音が進む。Remote headless・一覧プレビュー・非 native の egui 経路は対象外。
+区間の先頭へ戻る間は、最後の絵を保持したまま音も止まる。戻りは通常の seek と同じで、手前の
+キーフレームから戻り先までを復号して捨てるため、その間隔が長い動画ほど止まる時間が延びる。
+
 `poll_video` (`app.rs`) は 4 段階構成: Phase 0 で `ensure_fullscreen_video_marker_cache`
 (= 毎 tick の DB クエリを避ける)、Phase 1 で `iter_mut` 中に `set_loop_enabled` / `set_native_loop_mode`
 を effective + display_mode 分離で push + `active_video_indices` 収集 + `native_events` drain、
@@ -4004,6 +4060,10 @@ L の循環に A/B を決める操作を混ぜることもできない。
     1 tick で区間全体を跨いだ場合も B を跨いだので A へ戻る。
   - B より後 (利用者が B より後へ seek した) → 何もしない。EOF で A へ戻る (上の loop target)。
   - 次の repaint deadline は `playback_position_deadline(schedule_from, b, speed)`。
+  - §1.1389: 動画では B に置いた絵も区間に含める。共通の表示制限時刻は B + 1 ms とする
+    (次のコマの PTS は調べない)。`schedule_from < b` の時だけ (着地済みの停止中は `cur` を使う)、境界 tick の最後に CH/BM と同じ
+    `AvClock` の表示制限時刻を更新する。B 以降から進む場合は無し。戻り seek 待ちの有効期間、初回提示・
+    hidden の扱い、UI 停止中の割り切りも CH/BM と共通。
   - 停止中・コマ送りは `!is_playing` の baseline 更新を先に通るので、内部の `StartPlayback` を出さない。
     seek の coalesce で serial がまだ変わらない間の扱いは今の CH/BM ループと同じ (A-B のために変えない)。
 - **A だけの状態 (APending)** は再生に影響しない (今のループ設定のまま)。シークバーに A の印だけ出す。
@@ -4296,8 +4356,9 @@ clock に追従しているが (= pacing は 0)、audio は clock より数秒�
 
 ### `AudioOutput::drop` の pump join は UI thread をブロックしない
 
-`AudioOutput::drop` は (a) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、
-(b) cpal `Stream` を pause + drop、(c) pump thread を join、の 3 段で終了する。
+`AudioOutput::drop` は (a) 要求を `close()` して source を失効させ (以後の callback は無音だけを書く)、`audio-device` スレッドへ
+`Release` を送る、(b) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、(c) pump thread を join、の 3 段で終了する。
+物理 stream は service が無音のまま 3 秒待機させ、次に使い回されなければ破棄する (§1.1408)。UI はその待ちに関わらない。
 
 (c) を **同期 join** で行うと、pump 自身が back-pressure deadlock (decoder/engine
 side の停滞で `audio_tx` を drain できず、demux も詰まる連鎖) に陥っていた場合に
@@ -4316,13 +4377,13 @@ if let Some(p) = self.pump.take() {
 ```
 
 `NativeVideoOutput::drop` で先行採用していたパターンと揃える。万一 pump が exit
-できなくても join thread が park 状態で残るだけで UI には影響しない。pause + drop
-で cpal callback は確実に止まっているので音は二重再生されない。
+できなくても join thread が park 状態で残るだけで UI には影響しない。callback は (a) の失効の後は
+無音しか書かないので、流し切りの間に次の動画が始まっても旧い音は加わらない。
 
 ### audio buffer clear の atomic 整合性
 
-`AudioOutput::clear_buffer` は seek / Norm / fast-swap / shutdown で呼ばれる。
-clear 直後は **新しい audio frame が届くまで `audio_audible_pts` の旧値を残してはいけない**
+`AudioOutput::clear_buffer` は seek など、player を使い続けるときに呼ばれる。player を捨てる fast-swap / shutdown は
+`request.close()` による失効を使い、キューと残量は pump の終了処理が片付ける。どちらでも、音を捨てた直後は **新しい audio frame が届くまで `audio_audible_pts` の旧値を残してはいけない**
 (さもないと次の present が旧 audio_pts と新 video_pts を比較して偽の巨大 offset を
 出す)。`AudioDiagnostics::clear_audio_position()` で
 `audio_audible_pts_valid=false` / `audio_audible_pts=NaN` / `av_offset_ms=NaN` /
@@ -4459,6 +4520,10 @@ VRAM 診断は最初に return して、どちらにも入らない。比べる�
 `gpu_memory/video_surface_swap` までの差を除く。cloak 中に見えるのは `show_native_video_black_backdrop` の黒い全画面 viewport で、
 一覧ではない (main は描かない)。サブ PC の数値と読みは backlog §1.916 の「サブ PC の確認 2026-12-07」。録画が無く、黒一色の長さは未確認。
 
+Standalone 全画面の taskbar は作成時だけ決める (動画の黒い覆いは false、画像・音楽は true)。
+覆いは直前の画像・音楽の窓をそのまま引き継ぎ、既存窓への builder では taskbar を省く。
+逆向きの画像・音楽への移行、待機・非表示でも同じ属性を保ち、隠れた窓の再生成を防ぐ (§1.1309)。
+
 窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
 一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
 
@@ -4526,14 +4591,14 @@ r4 を cargo fmt した 0100f5814 は、設計担当が関連 nextest 52 件成�
 | `underrun_begin` | pump (callback edge) | silence 出力開始 (active false → true) | `edge_wall_ns`, `edge_age_ms` |
 | `underrun_end` | pump (callback edge) | silence 出力終了 (active true → false) | `edge_wall_ns`, `edge_age_ms` |
 | `audio_pts_jump` | pump (callback edge) | `set_audio_pts` 大ジャンプ (\|requested\|>5ms or cap 乖離) | `requested_pts`, `prev_now`, `after_now`, `requested_delta_ms`, `applied_delta_ms`, `edge_wall_ns`, `edge_age_ms` |
-| `buffer_clear` | UI スレッド (`clear_audio_output_buffer`) | seek / fast-swap / shutdown 共通の汎用名。旧版では Norm でも発火していたが 2026-05-11 に削除 (= 5+ 秒 A/V offset バグの直接原因だったため) | `processed_secs_before`, `raw_pending_secs_before`, `audio_tx_queued_before`, `now_secs_at_clear` |
+| `buffer_clear` | UI スレッド (`clear_audio_output_buffer`) | player を使い続ける seek など共通の汎用名 (player を捨てる fast-swap / shutdown は失効で止め、この event は出ない。§1.1351)。旧版では Norm でも発火していたが 2026-05-11 に削除 (= 5+ 秒 A/V offset バグの直接原因だったため) | `processed_secs_before`, `raw_pending_secs_before`, `audio_tx_queued_before`, `now_secs_at_clear` |
 
 ### 音声途切れの診断追補 (dupe / 2026-09-09)
 
 実装・検証の記録は [dupe 実機フィードバック](duplicate-detection-feedback-20260909.md)。`--perf-log` 有効時に、既存の zero-fill 計装へ次を追加する。再生処理・Normalize・VST・検索アルゴリズムの動作は変えない。
 
-- `audio_out.stream_open` / `stream_end`: CPAL stream 寿命ごとの `stream_id`。新しい成功 stream は新 ID。source の変更や viewer 移動は stream の作り直しと同一視しない。
-- `audio_out.bind`: `stream_id` を `viewer_context_id`、source key/epoch、window/native placement、seek serial、engine state、再生意図・速度、Normalize 初期状態/scan、VST 状態へ非 RT 側で関連付ける。`fs_idx` 単独で所有者を決めない。
+- `audio_out.stream_open` / `stream_end`: 物理の stream (共有・排他) の寿命ごとの `stream_id`。新しい stream は新 ID。§1.1408 から、1 本を続けて複数の player が使う。player ごとの event は `request_id` と、使っている `stream_id` (決まるまでは null) を出す。player の終わりは `output_source_end`、待機の終わりは `output_standby_end`。source の変更や viewer 移動は stream の作り直しと同一視しない。
+- `audio_out.bind`: `request_id` と `stream_id` を `viewer_context_id`、source key/epoch、window/native placement、seek serial、engine state、再生意図・速度、Normalize 初期状態/scan、VST 状態へ非 RT 側で関連付ける。`fs_idx` 単独で所有者を決めない。
 - `audio_out.snapshot`: 従来の processed/audio_tx に `raw_pending_secs` を追加。underrun begin/end の累積 seq と前回差分、silence 量を併記し、poll 間の複数回の不足を回数として残す。全ての区間の開始/終了時刻を完全復元するものではない。
 - callback の count/delta、expected period、latest/max interval、late count/max、buffer lock wait 最大、fill 所要最大を snapshot へ出す。最大値は集計区間の観測値で、同じ callback で同時に起きたとは限らない。`engine_state` / `seek_serial` と併読し、pause/seek/EOF を音飛びと自動判定しない。
 - `audio_out.device_error`: CPAL が通知した error の category/count/wall と stream を記録する。device/error callback の format/logger や stale/PDC 診断出力は atomic 記録と外側の集約へ分ける。
@@ -4564,7 +4629,7 @@ WDDM `GPU Process Memory` performance counter の current process dedicated/shar
 | `video_surface_swap` | `NativeRenderCore::present_with_surface_swap` | 動画解像度変更で swap chain を差し替えた直後 | `surface_width`, `surface_height`, `retired_video_surfaces_len` |
 | `native_output_drop` / `native_output_drop_join` | `NativeVideoOutput::drop` | detached join 型 shutdown が完了しているかの確認 | `join_ok` (join 後のみ), `pdh_skipped` |
 | `idxgi_trim_invoked` | D3D11VA decoder teardown | `--perf-log` 測定時だけ `IDXGIDevice3::Trim()` を呼んだ直後 | `trim_ok`, `trim_error`, `tracking_ref_released`, `estimated_pool_mib`, `pdh_skipped=true` |
-| `gpu_idle_pools_release` | タスクトレイ格納時 | `GpuVideoDevice::release_idle_pools()` で idle shared output slot / processor cache を解放した結果 | `shared_before_len`, `shared_after_len`, `shared_released_slots`, `shared_released_mib`, `processor_cache_cleared` |
+| `gpu_idle_pools_release` | 共有 GPU の利用終了から 5 分 / タスクトレイ格納時 | `GpuVideoDevice::release_unused(reason)` で未使用の面と processor cache を解放し `Flush` した結果 | `reason=idle_5min/tray`, `shared_before_len`, `shared_after_len`, `shared_released_slots`, `shared_released_mib`, `processor_cache_cleared`, `remaining_in_use` |
 
 `video.shared_output_pool_grow` / `video.shared_output_pool_evict` には
 `pool_in_use`, `pool_estimated_bytes`, `pool_estimated_mib` も載せる。これは
@@ -4630,7 +4695,7 @@ SW decode の経路はこの pool 調整の対象外。
 | kind | 発火元 | 説明 | 主な extras |
 |---|---|---|---|
 | `acquire` | FFmpeg `get_format` callback | D3D11VA hwframes context の cache hit/miss | `result=hit/miss/...`, `coded_w`, `coded_h`, `format`, `sw_format`, `initial_pool_size`, `bind_flags`, `misc_flags`, `estimated_pool_mib`, `pool_entries_before/after`, `pool_total_mib_before/after`, `cache_ref_count` |
-| `evict` | cache capacity / device drop / tray hide | LRU eviction または明示 clear | `reason=capacity/stale_ref/gpu_video_device_drop/tray_hide`, key fields, `pool_entries_before`, `pool_total_mib_before` |
+| `evict` | cache capacity / device drop / 5 分の解放 / tray hide | LRU eviction または明示 clear | `reason=capacity/stale_ref/gpu_video_device_drop/idle_5min/tray`, key fields, `pool_entries_before`, `pool_total_mib_before` |
 | `attach_fallback` | FFmpeg `get_format` callback | cache 経路で ctx を渡せず FFmpeg 自動生成へ戻した | `error` |
 | `pool_size_adjusted` | FFmpeg `get_format` callback | shared hwframes pool を `max(initial*2,32)` へ拡張 | `before`, `after` |
 
@@ -4676,15 +4741,19 @@ unity に reset し、全 request を epoch で失効させる。全体 ON で�
 グローバル Norm が ON で選択トラックの測定値が無い動画は、lookup 完了後、open / source swap /
 seek / play toggle 等で `VideoPlayer::intent_playing()` が true になった時点で自動スキャンを
 開始する。判定は `maybe_start_normalize_scan_for_play_intent` に集約し、
-`OnUnmeasured` / fullscreen 中 / スキャン未実行 / auto-scan 抑止なし、の条件を満たす場合だけ
+`OnUnmeasured` / fullscreen 中 / 同一対象のスキャン未実行 / auto-scan 抑止なし、の条件を満たす場合だけ
 `start_normalize_scan` へ進む。
 トラック選択の `desired` と `applied` が一致する確定状態だけを自動スキャン対象にする。
 切り替え中の旧トラックには再起動せず、新トラックが applied になった poll で
 旧トラックのブロッキング scan が残っていれば cancel して preroll suspension を解く。
 スキャン開始時の再開可否も `is_playing()` ではなく
 `intent_playing()` を保存するため、Loading / Buffering 中の autoplay でも scan 完了後に再生を
-正しく再開できる。ユーザーキャンセルや scan 失敗後は fs_idx・path・stream 単位で自動再発火を抑止し、
-手動 Norm クリックだけで再試行できる。同 fs_idx への新規
+正しく再開できる。ユーザーキャンセルや scan 失敗後は所有 context の fs_idx・path・stream 単位で
+自動再発火を抑止する。別 context に scan を譲った時も、測定対象が適用中の stream と一致し、
+再生中だった場合 (`was_playing` または復帰前の `intent_playing()`) は同じ抑止を行う。
+動画の Norm ボタンは仮 gain 未適用ならクリックで
+再試行できる。音楽の Norm ボタンでは OFF → ON で再試行する。別 context へ譲った時に
+一時停止中で仮 gain 未適用だった対象は、次回再生時の自動 scan を許可する。同 fs_idx への新規
 open / source swap、fullscreen 終了、または全体 OFF で解除する。
 
 未測定かつ open/source-swap 時点で autoplay する動画は、worker lookup の結果を
@@ -4725,7 +4794,10 @@ Buffering に残る。既に同じ動画の仮 gain 適用前 scan が進行中�
 `NormalizeScanState.was_playing=true` に更新して playback / preroll を抑止したまま
 scan 完了または仮 gain 適用後に再開する。仮 gain 適用後のバックグラウンド scan は再生 intent
 を再度横取りしない。仮 gain で実際に再生を戻した時点で `was_playing` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
-cancel して旧対象の UI state を `OnUnmeasured` へ戻してから、現在動画の scan を開始する。
+cancel して旧対象の再生と preroll を復帰してから、現在動画の scan を開始する。同じ context 内の切り替え、
+または旧対象が適用中の stream と異なる場合は UI state を `OnUnmeasured` に戻し、自動 scan の抑止は行わない。別 context への譲渡では、
+旧対象が適用中の stream と一致する場合に仮 gain 適用済みの `ProvisionalApplied` を維持し (K2)、
+再生中だった旧対象の自動 scan を抑止して測定の取り合いを防ぐ。既存の抑止集合を利用する (K5)。
 auto-scan 抑止などで deferred scan を開始できない場合だけ、保険として再生 intent と
 preroll suspension を復帰し、未補正でも再生不能にしない。
 全体 OFF も in-flight scan を cancel して同じ復帰処理を行う。
@@ -5139,6 +5211,12 @@ codex exec --sandbox read-only -o /tmp/codex-video.txt \
 
 ## Appendix: Phase 2 撤回理由
 
+> **2026-12-29 訂正**: 下の結論 1・4〜6 のうち、「VSR には MPO が要る」「ドライバが process 単位で選んでいる」は誤り。
+> 当時のコードの GUID は末尾を写し間違えており (`…C3C253775E6F`、正しくは `…C3C25375E6F7`)、誤った値でも
+> `SetStreamExtension` は成功を返すため気づけなかった。正しい GUID では、窓を持たない自作の試験用プログラムの
+> VideoProcessorBlt で絵が変わることを統括が測定した。RTX Video SDK を Maxine VFX SDK と同じものとした記述も誤り。
+> 再開は next-release-backlog.md §1.1401。
+
 ### 経緯
 2026-04 に「NVIDIA コンパネで RTX VSR を『アクティブ』表示にしたい」目標で Phase 2
 (DComp overlay 経路) の実装を開始。`docs/archive/video/archive-dcomp-video-overlay.md` (= 撤回後 archived) に
@@ -5186,6 +5264,34 @@ codex exec --sandbox read-only -o /tmp/codex-video.txt \
 - mIV のメイン用途が動画 viewer に大きくシフト (= eframe マルチビューポート構造を捨てる正当性が出る)
 
 ### 複数トラックと狭いnative動画HUD（2026-10-09）
+
+§1.1354 の小数秒表示は `Settings::video_time_show_millis`（既定 false）で指定する。
+`native_chrome_snapshot_for_generation` → `NativeChromePolicy` → 既存の
+`SetChromeSnapshot` → `set_chrome_state` で native HUD に渡す。生成時と更新時、別窓・
+待機中の出力も同じ policy を使用し、値が変われば既存 dirty 通知で停止中も描き直す。
+オンかつ停止中は表示ミリ秒の変化でも dirty にする。再生中の位置変化 0.25 秒・
+シーク世代などの dirty 条件、オフ時の動き、再描画の予約は変更しない。
+動画下段の `LabelKey::Time` / `Position` は有効フラグと、オンなら四捨五入した
+位置のミリ秒、オフなら従来の丸め秒を含む。
+
+動画下段（全体 / 現在位置へ短縮した表示）・動画上段2行目・音楽下段（同2種類）・
+待機窓の「クリックで操作に戻る」の位置にだけ適用する。音楽の `MusicChromeViewState`
+にも現在の設定を投影し、待機窓も描画時の共有設定を使う。オン時は共通の
+`video_jump::format_time_millis` で3桁にする。位置の総ミリ秒を四捨五入し、
+秒 / 分 / 時の繰り上がりを扱う。記録された長さが実際より短い動画でも位置が止まって
+見えないように、長さでの上限は設けない。長さが分からない場合の分岐も設けない。
+長さとオフ時の文字列は各表示箇所の従来の関数を使う。AB・ブックマーク / チャプター・
+シークプレビュー・タイル・音楽タイムライン・一覧の長さ・文字起こし・Remote は対象外。
+
+オン時の下段時間枠は動画・音楽共通の `playback_time_widths` で予約する。
+現在の HUD フォントの `glyph_width` から最も広い数字を選び、位置と長さの長い方の
+時刻の数字をすべてその数字へ置き換える。全体・短縮を1回ずつ計測する。長さの表示部分も
+同じ数字へ置き換える。桁数が同じ間は同じ文字列となり egui のキャッシュを使えるので、
+動画独自の幅保持は不要。長さが分からない場合や位置の桁が長さより多い場合も幅を確保し、
+桁数が同じなら位置の数字が変わっても隣の部品は動かない。既存の省略順序に渡した実測幅で
+狭幅へ切り替える（K1・K4）。新しい compact 状態・同期 owner・周期 repaint は足さない（K5）。
+ウィンドウ所有・detached 述語・viewport 経路は変更しない。
+回帰テストは `time_millis_1354_`。結果はバックログの §1.1354。実機は未確認。
 
 利用者がeef62147fの約820px窓で、3音声トラックの動画の時間とループ / 連続再生が
 重なり、「音声 N」も消えることを実機確認した。これは音楽ビューとは別のnative動画HUD。
@@ -5554,6 +5660,55 @@ step_frame は境界・表示待ちで拒否する判定の後に、再生開始
 presenter の時計書き込みの競合など、変更しない経路は [設計書 §8](framestep-1151-plan.md#8-割り切りと残件-統括へ報告)、
 音楽ビュー切替は同 §5 を参照。実装後のビルド・テスト・実機確認は設計担当へ引き継ぐ。
 
+## N コマ移動の基盤 (§1.1354、4版)
+
+小・中・大の `VideoFrameJumpBack/ForwardSmall/Medium/Large` は FsVideo / Press・既定キーなし。設定 `video_frame_jump_small/medium/large_frames` は既定 5・10・30、使用時に `video_frame_jump_count(VideoSeekStep)` で 1〜300 に丸める。native・egui のキーとリング・ジェスチャ・マウスボタン・ゲームパッドは `step_video_frames` を共有する (K1)。割り当ての保存は `RingActionId::Key`。音楽・音声モードなどの利用資格は 1 フレーム操作と同じ。既存の 1 フレームのキーとバーの経路は維持する。
+
+`step_frames` は N≤1 を既存 `step_frame` へ渡し、N≥2 は `frame_jump` の補助入力で
+パケット PTS を数える。表示順に重複を除き、discard・VP8 非表示・H.264 の対のフィールドを
+扱う。DTSは使わず、戻る時の基準・進む時の現在のN番目の候補以上の表示コマを17枚見たら止める。
+候補が小さくなれば観測済み時刻から枚数を数え直す。重複・非表示・discard・対の2フィールド目は枚数に入れない。
+先頭からでも最初のキーを待ち、キー前はPTS検査・フィールドの組にも使わない。
+キーのPTS欠落・キーなしの終端は未確定。headは探索幅を広げられないことだけを表し、戻る候補なしなら基準に留まる。
+逆方向で不足すると探索幅を倍にする。映像ストリームは本体と共通の `decoder::select_video_stream` で添付画像を除く。
+要求全体の128 MB判定は AVIO の累積 `bytes_read` を使い、open/probe・`PacketReader::seek` の
+確認読み出し・探索幅の拡大を合算する。確認中も既存の取消コールバックで上限を確認する。
+`pb` は各観測時に生存中のInputのformat contextから取り直す。
+FFmpeg の1回の open/seek/read 内の読み出しは途中で分割せず、戻った境界で上限を検出する。
+`video/frame_jump` perf は open/count 時間・読み出し量・パケット数・確定可否を記録し、失敗理由は通常ログへ残す。
+
+player は受信口・取消印・基準・方向・N・開始時のseek世代を1つの `Option` に持つ。
+数えている間は停止以外の時計・音声・seek世代を変更せず、連打を捨てる (K1/K5)。
+再生開始・位置変更の受付で所有値を破棄し、Dropで裏の仕事を取り消す。
+要求ロックを保持して他のplayerメソッドを呼ばない。完了は既存 root wake、回収は `tick` の DSP 回収の隣。
+tickでも結果未着のまま世代違い・再生意図・DSP取得待ちを検出して破棄する。開始時と同じ世代で停止意図なら
+確定PTSへ停止シークを1回発行し、未確定なら平均fpsの概算を使う。丸め後に方向を逆転させない。
+確定Pは `clamp_exact_frame_target`、未確定の概算は通常の `clamp_seek_target` で丸める。
+durationを越える実在Pも、engineの `handle_seek_request` の丸めと行き先をそろえるため [0,duration] に丸める。
+この時はPより手前の絵で止まることがある。外すにはengineとの整合が別途必要。通常の `seek_paused` と発行後の処理を共用し、
+発行時に、既存の `frame_step_base` へ**動く前の位置** (1コマと同じ。行き先ではない) を、あわせて表示seqを登録する。
+絵が出ないまま待ちが解けた時は、次の押下がまだ表示中の絵から始まる。1コマ・Nコマ双方を絵が来るまで拒否し、
+override解除で待ちも解ける点は既存1コマと同じ。UIでjoin・待機・再試行はしない。
+demux/clock/engine/audio/decoderの動作は変更せず、decoderでは映像ストリーム選択関数だけを切り出す。
+
+通常は `poll_main_video_context`、active detached は mounted context の `poll_video`、
+ParkedLive は `poll_parked_live_detached_windows` から各playerをtickする。
+`LogicOnly` はtickしない。非表示rootの停止中playerは常駐メディアwakeの対象外で、
+vendorの無い作業場所では完了時のroot wakeが描画パスへ届くかまでは未確認。
+実装時の確認はソースのみ。`frame_jump_1354_` テストは純粋なパケット列、既存playerの接続道具、
+既存TS/MP4素材の連続復号PTS正解列・本体復号出力の画素番号を使用する。結果はバックログの §1.1354。
+操作・設定・小数秒表示は後段。HEVC非表示指定・不対フィールド等による数コマの差は設計の許容範囲。
+
 ## 音響調整の FX (§1.1142)
 
 native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。
+
+
+## 表示位置・倍率・視点のリセット (§1.1391)
+
+`FsResetView` は拡大表示と 360 度表示で上バーのリセット処理を共用し、egui 描画の通常動画では画像と同じ表示リセットを使う。
+native の動画と 360 度の画面そのものは移動量を差分で加えるためドラッグ中も受け付け、リセット後は次の移動量を戻した視点から加える。egui で描く通常動画と 360 度のナビゲーターのドラッグ中には受け付けない。メニューを開いている間の扱いは各動画の既存の表示操作と同じで、専用の判定は持たない。native のキーと割り当てからのリセットでは HUD の再描画だけを要求し、カーソルの活動時刻を更新しない。
+
+## シークストリップ・音楽の波形の表示範囲 (§1.1297)
+
+`VideoTimelineRangeNarrower` / `VideoTimelineRangeWider` は native と egui のキー・割り当てから受ける。`apply_video_timeline_range_action` は有効な範囲の端でも受理し、値の変化とは区別する。ホイールと操作は `apply_video_seek_strip_range_steps` で HUD 活動と strip 同期を共有する (K1)。`step_video_seek_strip_ranges` 自体が所有者・周辺表示・設定モード・VST を検査する。描画側の has_range_setting はホイール消費の判断として残す (K2)。保存は既存の編集世代と閉じる時の 1 回のまま。音楽の場合の翻訳・拒否条件は [キー仕様](keymap-spec.md#シークストリップ音楽の波形の表示範囲-11297) を参照。

@@ -1,0 +1,16 @@
+# Stand-alone tool of the 1.1433 trial. Copy this folder to <work>\bench and build it there:
+# the path below expects the approved rustmigemo checkout in <work>\download\rustmigemo\src.
+[package]
+name = "migemo-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rustmigemo = { path = "../download/rustmigemo/src" }
+regex = "=1.13.2"
+
+[profile.release]
+debug = 1

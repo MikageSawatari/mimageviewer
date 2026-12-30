@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum LabelKey {
-    Time(u64, u64),
-    Position(u64),
+    Time(bool, u64, u64),
+    Position(bool, u64),
     Speed(u64),
     Track(usize),
     Db(u64),
@@ -56,6 +56,7 @@ impl TextCache {
         button: f32,
         position: f64,
         duration: f64,
+        show_millis: bool,
         speed: f64,
         volume: f64,
         ordinal: Option<usize>,
@@ -83,17 +84,29 @@ impl TextCache {
                 0
             }
         };
-        let p = seconds(position);
+        let p = if show_millis {
+            crate::video_jump::playback_position_millis(position)
+        } else {
+            seconds(position)
+        };
         let d = seconds(duration);
-        let time = self.label(painter, 0, LabelKey::Time(p, d), 14.0, || {
+        let time = self.label(painter, 0, LabelKey::Time(show_millis, p, d), 14.0, || {
             format!(
                 "{} / {}",
-                super::overlay_draw::format_overlay_time(position),
+                crate::video_jump::format_playback_position(
+                    position,
+                    show_millis,
+                    super::overlay_draw::format_overlay_time
+                ),
                 super::overlay_draw::format_overlay_time(duration)
             )
         });
-        let short = self.label(painter, 1, LabelKey::Position(p), 14.0, || {
-            super::overlay_draw::format_overlay_time(position)
+        let short = self.label(painter, 1, LabelKey::Position(show_millis, p), 14.0, || {
+            crate::video_jump::format_playback_position(
+                position,
+                show_millis,
+                super::overlay_draw::format_overlay_time,
+            )
         });
         let speed = crate::video::clock::clamp_playback_speed(speed);
         let speed = self.label(painter, 2, LabelKey::Speed(speed.to_bits()), 12.0, || {
@@ -106,7 +119,7 @@ impl TextCache {
             super::render_core::format_video_volume_db_compact(volume)
         });
         let norm = self.label(painter, 5, LabelKey::Norm, 11.0, || "Norm".into());
-        Metrics::from_labels(
+        let mut metrics = Metrics::from_labels(
             button,
             time,
             short,
@@ -117,7 +130,19 @@ impl TextCache {
                 norm,
             },
             strip,
-        )
+        );
+        if show_millis {
+            let widths = crate::video_jump::playback_time_widths(
+                painter,
+                position,
+                duration,
+                &super::overlay_draw::format_overlay_time(duration),
+            );
+            metrics.widths[Item::Time as usize] =
+                Some(widths.0.max(metrics.time.size().x).max(132.0));
+            metrics.short_width = widths.1.max(metrics.short.size().x);
+        }
+        metrics
     }
 
     pub(super) fn fit_time(
@@ -229,6 +254,117 @@ pub(super) struct Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_millis_1354_unknown_duration_keeps_position() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut cache = TextCache::default();
+            for (position, expected) in [
+                (83.678, "1:23.678"),
+                (599.0, "9:59.000"),
+                (600.0, "10:00.000"),
+                (3600.0, "1:00:00.000"),
+                (5025.678, "1:23:45.678"),
+            ] {
+                let metrics = cache.measure(
+                    ui.painter(),
+                    28.0,
+                    position,
+                    0.0,
+                    true,
+                    1.0,
+                    1.0,
+                    None,
+                    true,
+                );
+                assert_eq!(metrics.short.text(), expected);
+                assert_eq!(metrics.time.text(), format!("{expected} / 0:00"));
+                assert!(metrics.widths[Item::Time as usize].unwrap() >= metrics.time.size().x);
+                assert!(metrics.short_width >= metrics.short.size().x);
+                let mut saw_full = false;
+                let mut saw_short = false;
+                for width in 100..=2000 {
+                    let layout = Layout::resolve(
+                        Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 28.0)),
+                        28.0,
+                        metrics.clone(),
+                    );
+                    if let Some(rect) = layout.get(Item::Time) {
+                        assert!(layout.time.size().x <= rect.width() + 0.001);
+                        saw_full |= Arc::ptr_eq(&layout.time, &metrics.time);
+                        saw_short |= Arc::ptr_eq(&layout.time, &metrics.short);
+                    }
+                }
+                assert!(saw_full && saw_short);
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
+    fn time_millis_1354_cache_identity_and_long_duration_widths() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut cache = TextCache::default();
+            let mut measure = |position, millis| {
+                cache.measure(
+                    ui.painter(),
+                    28.0,
+                    position,
+                    9296.0,
+                    millis,
+                    1.0,
+                    1.0,
+                    None,
+                    true,
+                )
+            };
+            let off = measure(83.111, false);
+            let off_next = measure(83.144, false);
+            assert!(Arc::ptr_eq(&off.time, &off_next.time));
+            assert!(Arc::ptr_eq(&off.short, &off_next.short));
+            let on = measure(83.111, true);
+            assert!(!Arc::ptr_eq(&off.time, &on.time));
+            assert!(!Arc::ptr_eq(&off.short, &on.short));
+            let on_same_ms = measure(83.1111, true);
+            assert!(Arc::ptr_eq(&on.time, &on_same_ms.time));
+            let on_next = measure(83.144, true);
+            assert!(!Arc::ptr_eq(&on.time, &on_next.time));
+            assert!(!Arc::ptr_eq(&on.short, &on_next.short));
+            let long = measure(5025.678, true);
+            assert_eq!(long.time.text(), "1:23:45.678 / 2:34:56");
+            assert_eq!(
+                on.widths, long.widths,
+                "position digits must not move controls"
+            );
+            assert_eq!(on.short_width, long.short_width);
+            assert!(long.widths[Item::Time as usize].unwrap() >= long.time.size().x);
+            let mut saw_short = false;
+            for width in 100..=2000 {
+                let layout = Layout::resolve(
+                    Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 28.0)),
+                    28.0,
+                    long.clone(),
+                );
+                saw_short |=
+                    Arc::ptr_eq(&layout.time, &long.short) && layout.get(Item::Time).is_some();
+                for (i, a) in layout.rects.iter().enumerate() {
+                    if let Some(a) = a {
+                        assert!(a.left() >= -0.001 && a.right() <= width as f32 + 0.001);
+                        for b in layout.rects.iter().skip(i + 1).flatten() {
+                            let overlap = a.intersect(*b);
+                            assert!(overlap.width() <= 0.001 || overlap.height() <= 0.001);
+                        }
+                    }
+                }
+            }
+            assert!(saw_short, "narrow row must retain the millis position");
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
 
     #[test]
     fn native_tracks_hud_legacy_coordinates_and_monotonic_drop_order() {

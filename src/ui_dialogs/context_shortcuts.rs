@@ -425,6 +425,7 @@ impl ShortcutHelpContext {
             Self::FsPageOverview => true,
             Self::FsImage => {
                 row.spec.scope != CommandScope::Global
+                    || row.spec.action == KeyAction::ToggleOtherMediaPlayback
                     || row.spec.action == KeyAction::ToggleDetachedViewerMode
                     || row.spec.action.is_location_navigation_action()
             }
@@ -526,6 +527,20 @@ impl App {
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let dialog_pos = ctx.content_rect().min + egui::vec2(72.0, 52.0);
         let scroll_max_h = (ctx.content_rect().height() - 180.0).min(620.0).max(160.0);
+        let style = ctx.global_style();
+        let text_height = super::text_row_height(ctx, &egui::TextStyle::Body);
+        let button_height = style
+            .spacing
+            .interact_size
+            .y
+            .max(text_height + 2.0 * style.spacing.button_padding.y);
+        let footer_height = 8.0 + 6.0 + 4.0 + button_height + 3.0 * style.spacing.item_spacing.y;
+        let initial_height = text_height
+            + style.spacing.item_spacing.y
+            + 6.0
+            + scroll_max_h
+            + footer_height
+            + super::window_decoration_height(ctx);
         let rows = if matches!(help_context, ShortcutHelpContext::FsPageOverview) {
             self.keymap
                 .command_display_rows_for_actions(&self.page_overview_executable_actions(), true)
@@ -558,7 +573,7 @@ impl App {
             .resizable(true)
             .default_pos(dialog_pos)
             .min_width(520.0)
-            .default_height(520.0)
+            .default_height(initial_height.min(ctx.content_rect().bottom() - dialog_pos.y))
             .show(ctx, |ui| {
                 ui.label(format!("現在のコンテキスト: {}", help_context.title()));
                 ui.add_space(6.0);
@@ -568,7 +583,7 @@ impl App {
                         ..Default::default()
                     })
                     .id_salt("context_shortcuts_scroll")
-                    .max_height(scroll_max_h)
+                    .max_height(scroll_max_h.min((ui.available_height() - footer_height).max(1.0)))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for scope in help_context.active_scopes() {
@@ -664,6 +679,7 @@ impl App {
 
 fn video_help_includes_row(row: &CommandDisplayRow) -> bool {
     match row.spec.action {
+        KeyAction::ToggleOtherMediaPlayback => true,
         KeyAction::ToggleDetachedViewerMode
         | KeyAction::FsToggleWindowMode
         | KeyAction::FsJumpFirst
@@ -799,6 +815,34 @@ fn draw_supplemental_action_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_media_shift_space_help_follows_yielding_defaults() {
+        use super::*;
+        for context in [
+            ShortcutHelpContext::Grid,
+            ShortcutHelpContext::FsImage,
+            ShortcutHelpContext::FsVideo,
+            ShortcutHelpContext::FsPageOverview,
+        ] {
+            let defaults = crate::keymap::Keymap::default();
+            let rows =
+                defaults.command_display_rows_for_active_scopes(context.active_scopes(), false);
+            let row = rows
+                .iter()
+                .find(|r| r.spec.action == KeyAction::ToggleOtherMediaPlayback)
+                .unwrap();
+            assert!(context.includes_row(row));
+            assert_eq!(row.shortcut_labels, vec!["Shift+Space"]);
+            let yielded =
+                crate::keymap::Keymap::from_ini_str("[Grid]\nGridToggleCheck = Shift+Space\n");
+            assert!(
+                !yielded
+                    .command_display_rows_for_active_scopes(context.active_scopes(), false)
+                    .iter()
+                    .any(|r| r.spec.action == KeyAction::ToggleOtherMediaPlayback)
+            );
+        }
+    }
     use super::{ShortcutHelpContext, supplemental_action_shortcut_label};
     use crate::keymap::{Chord, KeyAction, Keymap, KeymapSettings, ModKind};
 

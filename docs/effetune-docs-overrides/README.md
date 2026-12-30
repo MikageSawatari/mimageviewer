@@ -8,9 +8,9 @@
 名称・クレジットは §2、保存と初回コピーは §4〜5、ポータブルの有効化は F4、統合文書と Counter 復帰は §19。
 原文 EffeTune / EffeTune Mixwright（Frieve、MIT）の名前は転載注記・license に残す。
 
-現行版は **0.19.0-miv.1**（上流説明書 **v0.19.0**）。既定 snapshot は
-`third_party/effetune-docs/0ffa5c70/`、公開出力は135 HTML＋4画像。
-更新記録は [派生版計画 §21](../effetune-fork-plan.md#21-0190-miv1-への更新-2026-11-26) を参照。
+現行版は **0.24.0-miv.4**（上流説明書 **v0.24.0**）。既定 snapshot は
+`third_party/effetune-docs/87c8771a/`、公開出力は143 HTML＋4画像。
+更新記録は派生版計画 §23 を参照。
 
 2026-10-10 の v0.13.0 実装レビュー訂正（履歴）:
 
@@ -137,9 +137,34 @@ SoundFont Note Player の旧アンカーは、重複しないよう h2 へ移し
 | オーディオファイルの処理、エフェクトチェーンの共有 | 原文には Web音声処理と独立デスクトップのファイルメニューによる書き出しの説明が含まれるため、節全体は転載しない。URL共有は同梱 VST でも実装されており、ドラッグ＆ドロップ読み込み・名前付き保存・バックアップとともに「プリセットの使用」で案内。`.effetune_preset` ファイルの書き出しは無効 |
 | オーディオのリセット、周波数特性測定と補正 | 同梱版で各入口が非表示。保存済み測定を使う Room EQ の説明は既存ページに残す |
 | トラブルシューティングとFAQ、技術情報（ブラウザ互換性、ブラウザサポートの詳細、推奨サンプルレート） | ブラウザ／独立アプリの要件・設定。mIV の利用条件は mIV ページで案内 |
-| 利用可能なエフェクト、開発ガイド | エフェクト一覧は生成目次に全111件掲載済み。開発ガイドは利用者向け操作の対象外 |
+| 利用可能なエフェクト、開発ガイド | エフェクト一覧は生成目次に全122件掲載済み。開発ガイドは利用者向け操作の対象外 |
 
-## 同梱版更新 (2026-11-26)
+## 同梱版更新 (2026-12-25)
+
+- snapshot `87c8771ab952a8018d7373c8a5c8baa865ddecab` は Mixwright v0.24.0
+  (`6046e6f0e1ab4bf8a4e62166a2059964b5fe04f2`) の原文。旧写しは保持する。
+- Swing、Mode Swap、Speaker Virtualizer、Just Intonation、F0 Saturation、Harmonic EQ、
+  Pitch Correction、Tuning Meter の8ページを追加。削除ページはなく、143 HTML＋4画像。
+- Room Tuning Reverb と room-tuning.md は測定・生成画面がなく、追加候補にもないので除外。
+  au.md・vst3.md・platform-comparison.md は独立版の導入・設定の説明のため除外。
+  Live Audio・Distortion Correction・SoundFont Player・独立版の画面やMIDI再生の従来の除外も維持。
+- Speaker Virtualizer は2.0のみ。サラウンド配置・専用角度・LFE・独立版のチャンネル設定を除外。
+  Rhythm Analyzer・Swing・Visualizerの拍は音声検出へ訂正。独立版の書き出し操作も除外。
+- Visualizerの3D、ふりがな、Headphone EQの複数測定と一覧のキー操作を掲載。
+  初回はmIV Original（鍵盤の谷の3D）、mIV Original 2Dは以前の配置。
+  既存利用者がどちらを見るかは派生版計画 §23.12。公開文には初めて開いたときの表示だけを書く。
+- 原文の `{#3d-graphs}` の明示IDを変換器で扱い、新規効果の小見出しは専用IDにして
+  既存ページのフラグメントを維持する。生成HTMLは直接編集しない。
+- 通信先はAutoEQのまま。派生版 tools/build-ui-assets.mjs のCSPとURL制限、
+  headphone_eq.js の一覧・CSVのfetchと選択保存、Speaker Virtualizerの同梱HRIR、
+  Visualizerの既存の配置保存をソースで照合した。新しい通信先・保存先は見つからなかった。
+  privacy日英は測定を追加するときのCSV取得だけ補足。実機の通信・表示は未確認。
+- MCP一覧の生成スクリプトもRoom Tuning Reverbを除き、Speaker Virtualizerの選択肢を2.0に限定。
+  su・ra・ha・lgは一覧から除外。承認済み配布物が必要なので再生成はせず、構文検査のみ行う。
+- `.htaccess` の生成一覧は増えた8ページを含む。sitemapはファイル走査で列挙するため
+  専用の固定一覧はない。公開用sitemapの再生成と日付確定は公開担当へ残す。
+
+## 同梱版更新 (2026-11-26、履歴)
 
 既定 snapshot は `0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d`（EffeTune 2.19.0）。
 Mixwright v0.19.0 release `855ca5a9c931cfc67055c0f4aed77f157a0f7b38` の submodule に対応する。

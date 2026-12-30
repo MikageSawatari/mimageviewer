@@ -17,10 +17,13 @@ fn audio(stream_index: usize) -> crate::video::SavedAudioTrackChoice {
 fn adopt_shell_success(app: &mut App, old: &Path, new: &Path) {
     let (tx, rx) = mpsc::channel();
     app.rename_pending = Some(RenamePending {
+        source_path: old.to_path_buf(),
+        destination_path: new.to_path_buf(),
         rx: rx.into(),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
     });
     tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+        origin_destination_was_absent: false,
         target: old.to_path_buf(),
         new_path: new.to_path_buf(),
         operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),

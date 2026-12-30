@@ -114,7 +114,7 @@ impl App {
             || self.local_adjust_segmentation_pending.is_some()
             || self.mask_detect.context.pending.is_some()
             || self.stamp_embed_pending.is_some()
-            || self.view_trim_save_pending
+            || self.view_trim_save_pending.is_pending()
             || !self.view_trim_dirty_page_overrides.is_empty()
             || self.tag_maintenance_rx.is_some()
             || self.new_folder_pending.is_some()
@@ -362,6 +362,7 @@ mod tests {
         let destination = receipt.files.created[0].path.clone();
         let key = crate::adjustment_db::normalize_path(&destination);
         crate::books::BookAppendSummary {
+            origin_recording_failed: false,
             ai_notes: Default::default(),
             shelf: None,
             book_name: receipt.files.book_name.clone(),
@@ -518,6 +519,7 @@ mod tests {
             rx,
             shelf_scope: None,
             intent: BookOpIntent::Append {
+                copy_source_books: Vec::new(),
                 origin: crate::books::BookAppendOrigin::User,
                 operation_id: receipt.operation_id,
                 source_context: receipt.source_context,

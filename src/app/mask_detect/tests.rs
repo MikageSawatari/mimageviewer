@@ -268,6 +268,7 @@ fn mask_detect_page_edit_920_continuing_local_adoption_discards_old_result() {
             GridItem::Image(app.tmp.path().join("next-mask-detect.png")),
         ];
         assert!(app.local_page_edit_survives_items_adoption(&items));
+        let materialized = app.local_adjust_page_layers[&0].clone();
         // The real adoption boundary retains local mode but advances the item
         // generation. The captured request must never be reprojected with it.
         app.install_new_items(items, vec![None; 2]);
@@ -297,11 +298,10 @@ fn mask_detect_page_edit_920_continuing_local_adoption_discards_old_result() {
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
         );
-        if change_displayed_page {
-            let layers = app.local_adjust_page_layers[&0].clone();
-            app.adopt_materialized_local_layers(idx, layers);
-            app.local_adjust_selected_layers.insert(idx, 0);
-        }
+        // Replacing the rows drops the loaded layers; publish the reread ones too.
+        assert!(app.local_adjust_page_layers.is_empty());
+        app.adopt_materialized_local_layers(idx, materialized);
+        app.local_adjust_selected_layers.insert(idx, 0);
         let (source_idx, source, _, _) =
             app.mask_detect_source(MaskDetectTool::LocalAdjust).unwrap();
         assert_eq!(source_idx, idx);

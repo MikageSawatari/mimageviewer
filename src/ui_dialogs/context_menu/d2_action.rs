@@ -74,7 +74,7 @@ pub(super) struct ContextTargetSeed {
     pub(super) explorer_folder: Option<PathBuf>,
 }
 impl App {
-    pub(super) fn context_menu_is_search_context(&self) -> bool {
+    pub(crate) fn context_menu_is_search_context(&self) -> bool {
         self.items_are_global_search_view
             || self.global_search.drill.is_some()
             || self.favsearch.on_results_grid()
@@ -178,13 +178,19 @@ impl App {
             return Err(());
         }
         if surface == ContextMenuSurface::Grid && self.items_are_bookmark_view {
-            if command != MenuCommand::OpenFolderInExplorer {
+            let row = self.bookmark_browser_rows.get(idx.ok_or(())?).ok_or(())?;
+            if command == MenuCommand::OpenFolderInExplorer {
+                let target = bookmark_explorer_target(row, !self.checked.is_empty()).ok_or(())?;
+                launch_explorer(&target);
+                return Ok(None);
+            }
+            let (key, _, request) = bookmark_folder_jump(row, !self.checked.is_empty()).ok_or(())?;
+            if action != key {
                 return Err(());
             }
-            let row = self.bookmark_browser_rows.get(idx.ok_or(())?).ok_or(())?;
-            let target = bookmark_explorer_target(row, !self.checked.is_empty()).ok_or(())?;
-            launch_explorer(&target);
-            return Ok(None);
+            return Ok(Some(crate::ui_main::AddressBarNav::ContextJump(Box::new(
+                request,
+            ))));
         }
         let ContextTargetSeed {
             item,
@@ -203,14 +209,15 @@ impl App {
             explorer,
         );
         let kind = ContextMenuItemKind::from_grid_item(&target.item);
-        let in_search = self.context_menu_is_search_context();
+        let mixed_folder_listing = self.context_menu_is_mixed_folder_listing();
         let (jump, book) = crate::context_menu_model::context_folder_jump_commands(
             kind,
             surface,
-            in_search,
+            mixed_folder_listing,
             self.items_are_reading_history_view,
             background,
             target.collection_root_delete.is_collection_root(),
+            self.context_menu_is_compiled_book(),
         );
         let available = match command {
             MenuCommand::OpenFolderInExplorer => target.explorer_folder.is_some(),
@@ -244,10 +251,37 @@ impl App {
             ContextMenuAction::JumpToFolder(request) => {
                 crate::ui_main::AddressBarNav::ContextJump(Box::new(request))
             }
+            ContextMenuAction::ScriptNavigation(navigation) => navigation,
             _ => unreachable!("D2 command result"),
         }))
     }
 }
+pub(super) fn bookmark_folder_jump(
+    row: &crate::bookmark_browser::BookmarkBrowserRow,
+    checked: bool,
+) -> Option<(crate::keymap::KeyAction, &'static str, JumpToFolderRequest)> {
+    use crate::bookmark_browser::BookmarkRowSource;
+    use crate::keymap::KeyAction;
+    if checked {
+        return None;
+    }
+    let (key, label) = match &row.source {
+        BookmarkRowSource::Media { .. } => (KeyAction::GridJumpToFolder, "フォルダに移動"),
+        BookmarkRowSource::Book(_) => (KeyAction::GridJumpToBookFolder, "この本のフォルダに移動"),
+    };
+    let exact_path = native_nav_path(row.source_path());
+    let destination = parent_folder_for_nav(&exact_path)?;
+    Some((
+        key,
+        label,
+        JumpToFolderRequest {
+            destination: JumpToFolderDestination::PhysicalDirectory(destination),
+            selection: JumpToFolderSelection::ExactPath(exact_path),
+            origin: None,
+        },
+    ))
+}
+
 pub(super) fn bookmark_explorer_target(
     row: &crate::bookmark_browser::BookmarkBrowserRow,
     checked: bool,

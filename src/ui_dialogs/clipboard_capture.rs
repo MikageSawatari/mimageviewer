@@ -259,17 +259,39 @@ impl App {
         let mut open = true;
         let mut close = can_close && escape;
         let mut save = false;
-        let mut window = egui::Window::new("クリップボードの画像を選んで保存")
+        let style = ctx.global_style();
+        let text_height = super::text_row_height(ctx, &egui::TextStyle::Body);
+        let button_height = style
+            .spacing
+            .interact_size
+            .y
+            .max(text_height + 2.0 * style.spacing.button_padding.y);
+        let label_rows = if selection.snapshot.html.omitted > 0 {
+            3.0
+        } else {
+            2.0
+        };
+        let footer_height = 6.0 + button_height + 2.0 * style.spacing.item_spacing.y;
+        let initial_height = (ctx.content_rect().height() - 260.0).clamp(160.0, 460.0)
+            + label_rows * (text_height + style.spacing.item_spacing.y)
+            + button_height
+            + 6.0
+            + 2.0 * style.spacing.item_spacing.y
+            + footer_height
+            + super::window_decoration_height(ctx);
+        let default_pos = ctx.content_rect().min + egui::vec2(60.0, 40.0);
+        let window = egui::Window::new("クリップボードの画像を選んで保存")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("clipboard-capture-selection"))
-            .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
+            .default_pos(default_pos)
             .default_width(720.0)
+            .default_height(initial_height.min(ctx.content_rect().bottom() - default_pos.y))
             .min_width(450.0)
             .resizable(true)
-            .collapsible(false);
-        if can_close {
-            window = window.open(&mut open);
-        }
+            .collapsible(false)
+            // Removing the button while saving would also change the title height.
+            .open(&mut open)
+            .close_button_enabled(can_close);
         let domain = url::Url::parse(&selection.snapshot.html.page_url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
@@ -383,7 +405,16 @@ fn draw_selection_contents(
         .collect();
     let columns = ((ui.available_width() / 150.0) as usize).max(1);
     let rows = visible.len().div_ceil(columns);
-    let height = (ctx.content_rect().height() - 260.0).clamp(160.0, 460.0);
+    let text_height = super::text_row_height(ui.ctx(), &egui::TextStyle::Body);
+    let button_height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(text_height + 2.0 * ui.spacing().button_padding.y);
+    let footer_height = 6.0 + button_height + 2.0 * ui.spacing().item_spacing.y;
+    let height = (ctx.content_rect().height() - 260.0)
+        .clamp(160.0, 460.0)
+        .min((ui.available_height() - footer_height).max(1.0));
     ui.style_mut().spacing.scroll =
         super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
     egui::ScrollArea::vertical()
@@ -410,26 +441,23 @@ fn draw_selection_contents(
             }
         });
     ui.separator();
-    match phase {
-        SelectionPhase::Fetching => {
-            let selected = selected_count(cells, *minimum);
-            ui.horizontal(|ui| {
-                let label = format!("選んだ {selected} 枚を保存");
-                let save = ui.add_enabled(
-                    fetch_complete && selected > 0,
-                    egui::Button::new(label.as_str()),
-                );
-                #[cfg(all(windows, feature = "test-script"))]
-                crate::test_script::register_clickable_widget(&label, &save);
-                actions.save = save.clicked();
-                actions.close |= ui.button("閉じる").clicked();
-            });
-        }
-        SelectionPhase::Saving { completed, total } => {
+    let selected = selected_count(cells, *minimum);
+    ui.horizontal(|ui| {
+        let label = format!("選んだ {selected} 枚を保存");
+        let save = ui.add_enabled(
+            can_close && fetch_complete && selected > 0,
+            egui::Button::new(label.as_str()),
+        );
+        #[cfg(all(windows, feature = "test-script"))]
+        crate::test_script::register_clickable_widget(&label, &save);
+        actions.save = save.clicked();
+        actions.close |= ui
+            .add_enabled(can_close, egui::Button::new("閉じる"))
+            .clicked();
+        if let SelectionPhase::Saving { completed, total } = phase {
             ui.label(format!("保存中: {completed} / {total} 枚"));
-            ui.add_enabled(false, egui::Button::new("閉じる"));
         }
-    }
+    });
 
     actions
 }
@@ -539,17 +567,270 @@ fn draw_capture_cell(ui: &mut egui::Ui, cell: &mut CaptureCell, enabled: bool) {
 mod tests {
     use super::*;
     use base64::Engine;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn clipboard_saving_buttons_are_disabled_and_do_not_request_actions() {
+        let app = crate::app::setup_app_for_test();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, (app, actions): &mut (crate::app::AppTestEnvForTest, SelectionActions)| {
+                    let ctx = ui.ctx().clone();
+                    if app.capture_selection.is_none() {
+                        app.dialog_stability_clipboard(&ctx, true);
+                    }
+                    let selection = app.capture_selection.as_mut().unwrap();
+                    let next = draw_selection_contents(
+                        ui,
+                        &ctx,
+                        "example.invalid",
+                        0,
+                        &mut selection.cells,
+                        &mut selection.minimum,
+                        selection.phase,
+                        selection.fetched,
+                        selection.fetch_complete,
+                    );
+                    actions.save |= next.save;
+                    actions.close |= next.close;
+                },
+                (app, SelectionActions::default()),
+            );
+        harness.run_steps(4);
+        for label in ["選んだ 1 枚を保存", "閉じる"] {
+            assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            assert!(!harness.state().1.save);
+            assert!(!harness.state().1.close);
+        }
+    }
+
+    #[test]
+    fn clipboard_saving_keeps_both_action_buttons_in_place() {
+        assert_saving_keeps_action_buttons_in_place(false);
+    }
+
+    #[test]
+    fn clipboard_saving_keeps_both_action_buttons_in_place_after_dragging_taller() {
+        assert_saving_keeps_action_buttons_in_place(true);
+    }
+
+    fn assert_saving_keeps_action_buttons_in_place(drag_taller: bool) {
+        let app = crate::app::setup_app_for_test();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, if drag_taller { 1200.0 } else { 700.0 }))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    if app.capture_selection.is_none() {
+                        app.dialog_stability_clipboard(ui.ctx(), false);
+                        let selection = app.capture_selection.as_mut().unwrap();
+                        let CaptureCell::Ready { image, texture, .. } = &selection.cells[0] else {
+                            unreachable!()
+                        };
+                        let (image, texture) = (image.clone(), texture.clone());
+                        selection.cells.extend((1..20).map(|_| CaptureCell::Ready {
+                            image: image.clone(),
+                            texture: texture.clone(),
+                            selected: false,
+                        }));
+                        selection.fetched = selection.cells.len();
+                    }
+                    app.show_capture_selection_dialog(ui.ctx());
+                },
+                app,
+            );
+        harness.run_steps(8);
+        let id = egui::Id::unique("clipboard-capture-selection");
+        let window_rect = |harness: &egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>| {
+            harness.ctx.memory(|memory| memory.area_rect(id)).unwrap()
+        };
+        if drag_taller {
+            // Drag the real bottom edge; do not seed remembered Window sizes. The drawn
+            // frame follows its contents and the list stops at 460 points, so the frame
+            // itself cannot get taller. The size asked for by the drag is still kept, and
+            // that spare room is what used to let an added row push the buttons down.
+            // Shrinking first shows that the drag really holds the edge.
+            let opened = window_rect(&harness);
+            let start = opened.center_bottom();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            harness.hover_at(start);
+            harness.run_steps(2);
+            harness.event(button(start, true));
+            harness.run_steps(1);
+            harness.event(egui::Event::PointerMoved(start - egui::vec2(0.0, 120.0)));
+            harness.run_steps(4);
+            let shrunk = window_rect(&harness);
+            assert!(
+                (opened.height() - shrunk.height() - 120.0).abs() <= 2.0,
+                "dragging the bottom edge up 120 must shrink the window: opened={} shrunk={}",
+                opened.height(),
+                shrunk.height()
+            );
+            let end = start + egui::vec2(0.0, 220.0);
+            harness.event(egui::Event::PointerMoved(end));
+            harness.run_steps(4);
+            harness.event(button(end, false));
+            harness.run_steps(8);
+            let dragged = window_rect(&harness);
+            assert!(
+                (dragged.height() - opened.height()).abs() <= 2.0,
+                "the frame must follow its contents: opened={} dragged={}",
+                opened.height(),
+                dragged.height()
+            );
+        }
+        let window = window_rect(&harness);
+        let save = harness.get_by_label("選んだ 1 枚を保存").rect();
+        let close = harness.get_by_label("閉じる").rect();
+        let list = harness.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+        if drag_taller {
+            assert!(
+                (list.height() - 460.0).abs() <= 1.0,
+                "the list must be at its limit: height={}",
+                list.height()
+            );
+        }
+        harness
+            .state_mut()
+            .capture_selection
+            .as_mut()
+            .unwrap()
+            .phase = SelectionPhase::Saving {
+            completed: 0,
+            total: 1,
+        };
+        harness.run_steps(8);
+        assert_eq!(
+            harness.get_by_label("閉じる").rect(),
+            close,
+            "saving moved the close button"
+        );
+        assert_eq!(
+            harness.get_by_label("選んだ 1 枚を保存").rect(),
+            save,
+            "saving moved the save button"
+        );
+        assert_eq!(
+            window_rect(&harness),
+            window,
+            "saving changed the window (heights: {} -> {})",
+            window.height(),
+            window_rect(&harness).height()
+        );
+        assert_eq!(
+            harness.get_by_role(egui::accesskit::Role::ScrollBar).rect(),
+            list,
+            "saving changed the list"
+        );
+        for label in ["選んだ 1 枚を保存", "閉じる"] {
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label} must be disabled while saving"
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_saving_thousand_images_progress_fits_450_point_body() {
+        let app = crate::app::setup_app_for_test();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(600.0, 700.0))
+            .build_ui_state(
+                |ui, (app, bounds): &mut (crate::app::AppTestEnvForTest, egui::Rect)| {
+                    let ctx = ui.ctx().clone();
+                    if app.capture_selection.is_none() {
+                        app.dialog_stability_clipboard(&ctx, true);
+                        let selection = app.capture_selection.as_mut().unwrap();
+                        let CaptureCell::Ready { image, texture, .. } = &selection.cells[0] else {
+                            unreachable!()
+                        };
+                        let (mut image, texture) = (image.clone(), texture.clone());
+                        image.thumbnail = egui::ColorImage::new([0, 0], Vec::new());
+                        selection
+                            .cells
+                            .extend((1..1000).map(|_| CaptureCell::Ready {
+                                image: image.clone(),
+                                texture: texture.clone(),
+                                selected: true,
+                            }));
+                        selection.phase = SelectionPhase::Saving {
+                            completed: 1000,
+                            total: 1000,
+                        };
+                        selection.fetched = 1000;
+                    }
+                    let response = egui::Window::new("クリップボードの画像を選んで保存")
+                        .id(egui::Id::unique("clipboard-capture-width-fixture"))
+                        .default_width(450.0)
+                        .min_width(450.0)
+                        .max_width(450.0)
+                        .default_height(650.0)
+                        .collapsible(false)
+                        .show(&ctx, |ui| {
+                            let selection = app.capture_selection.as_mut().unwrap();
+                            let actions = draw_selection_contents(
+                                ui,
+                                &ctx,
+                                "example.invalid",
+                                0,
+                                &mut selection.cells,
+                                &mut selection.minimum,
+                                selection.phase,
+                                selection.fetched,
+                                selection.fetch_complete,
+                            );
+                            assert!(!actions.save && !actions.close);
+                        })
+                        .unwrap();
+                    *bounds = response.response.rect;
+                },
+                (app, egui::Rect::NOTHING),
+            );
+        harness.run_steps(8);
+        let bounds = harness.state().1;
+        assert!(bounds.width() <= 450.5, "window={bounds:?}");
+        let save = harness.get_by_label("選んだ 1000 枚を保存").rect();
+        let close = harness.get_by_label("閉じる").rect();
+        let progress = harness.get_by_label("保存中: 1000 / 1000 枚").rect();
+        for rect in [save, close, progress] {
+            assert!(
+                bounds.contains_rect(rect),
+                "bounds={bounds:?}, rect={rect:?}"
+            );
+        }
+        assert!(progress.left() >= close.right());
+        assert!(progress.top() >= save.top() && progress.bottom() <= save.bottom());
+        assert!(
+            harness
+                .get_by_label("選んだ 1000 枚を保存")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            harness
+                .get_by_label("閉じる")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
 
     fn settle_pointer_target(
         harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
         label: &str,
     ) {
-        // Window sizes are outer sizes in egui 0.37. Resize expands to the last
-        // content size, while the non-shrinking ScrollArea initially fills its
-        // available height before the footer is laid out. `run` only waits for
-        // repaint requests; it does not establish that this layout has converged.
-        // Keep the real pointer route, but measure its target after convergence.
+        // `run` only waits for repaint requests; it does not establish that this
+        // layout has converged. Keep the real pointer route, but measure its target
+        // after convergence. A dialog that keeps growing must fail here.
         let mut previous = harness.get_by_label(label).rect();
         let mut stable_passes = 0;
         for _ in 0..16 {
@@ -891,7 +1172,12 @@ mod tests {
         harness.get_by_label("閉じる").click();
         harness.run();
         assert!(harness.state().capture_selection_open());
-        assert!(harness.query_by_label("Close window").is_none());
+        assert!(
+            harness
+                .get_by_label("Close window")
+                .accesskit_node()
+                .is_disabled()
+        );
         let ctx = harness.ctx.clone();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while harness.state().capture_selection_open() {
@@ -932,8 +1218,8 @@ impl App {
             session: CaptureFetchSession::dialog_stability_fixture(ctx.clone()),
             phase: if saving {
                 SelectionPhase::Saving {
-                    completed: 1,
-                    total: 2,
+                    completed: 0,
+                    total: 1,
                 }
             } else {
                 SelectionPhase::Fetching

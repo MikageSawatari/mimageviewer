@@ -183,7 +183,10 @@ fn sort_hold_838_sort_replacement_keeps_gate_until_latest_adoption() {
     else {
         panic!("B owns wait")
     };
-    assert_eq!(order.sort_order, SortOrder::DurationDesc);
+    assert_eq!(
+        order.listing_order,
+        crate::rating_sort::ListingOrderRequest::Standard(SortOrder::DurationDesc)
+    );
     b.release();
     h.settle();
     assert!(h.env.items_generation > generation);

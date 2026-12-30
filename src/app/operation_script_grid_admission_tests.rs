@@ -289,7 +289,11 @@ fn script_grid_open_same_media_acceptance_is_distinct_from_presentation_guard() 
     app.last_viewer_sync_stamp = app.viewer_sync_stamp_for_idx(0);
     assert!(app.last_viewer_sync_stamp.is_some());
     assert!(matches!(
-        app.prepare_detached_context_for_grid_open_with_admission(&ctx, 0),
+        app.prepare_detached_context_for_grid_open_with_admission(
+            &ctx,
+            0,
+            GridOpenListChange::Preserve
+        ),
         ControlFlow::Break(ActionAdmission::Accepted)
     ));
     assert!(!app.prepare_detached_context_for_grid_open(&ctx, 0));
@@ -309,7 +313,11 @@ fn script_grid_open_same_media_acceptance_is_distinct_from_presentation_guard() 
             .z_order_recovery_permitted()
     );
     assert!(matches!(
-        app.prepare_detached_context_for_grid_open_with_admission(&ctx, 0),
+        app.prepare_detached_context_for_grid_open_with_admission(
+            &ctx,
+            0,
+            GridOpenListChange::Preserve
+        ),
         ControlFlow::Break(ActionAdmission::Rejected)
     ));
     assert!(!app.prepare_detached_context_for_grid_open(&ctx, 0));

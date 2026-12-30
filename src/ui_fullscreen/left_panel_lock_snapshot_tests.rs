@@ -379,7 +379,7 @@ fn music_snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: b
                         &ctx,
                         app.music_analysis.as_ref().unwrap(),
                         app.music_bass.as_deref(),
-                        app.music_timeline_row_secs,
+                        app.settings.music_timeline_row_secs(),
                         app.settings.music_note_color_scheme,
                     );
                 });

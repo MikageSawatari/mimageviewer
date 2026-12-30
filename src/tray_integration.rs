@@ -539,7 +539,15 @@ impl App {
         // that are not currently leased, including when the active session is detached.
         #[cfg(windows)]
         if let Some(device) = self.gpu_video_device.as_ref() {
-            device.release_idle_pools();
+            let device = std::sync::Arc::clone(device);
+            if let Err(error) = std::thread::Builder::new()
+                .name("video-tray-release".into())
+                .spawn(move || {
+                    device.release_unused(crate::video::gpu_renderer::ReleaseReason::Tray);
+                })
+            {
+                crate::logger::log(format!("[video] tray release thread spawn failed: {error}"));
+            }
         }
         if keep_detached_viewer_alive {
             crate::logger::log(

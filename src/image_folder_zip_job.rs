@@ -25,7 +25,7 @@ pub(crate) struct Inputs {
         crate::settings::FavoriteEntry,
         crate::settings::FavoriteEntry,
     )>,
-    pub trims: Vec<crate::view_trim_db::ViewTrimWriteBatch>,
+    pub trims: Vec<crate::view_trim_db::DetachedViewTrimWrite>,
     pub observer: Option<crate::content_identity::ContentIdentityProducer>,
 }
 #[derive(Clone)]
@@ -336,10 +336,7 @@ fn run(
     }
     validate_source_directory(resources, &input.manifest)?;
     for batch in &input.trims {
-        crate::view_trim_db::ViewTrimDb::open_at(&input.data_dir.join("view_trim.db"))
-            .map_err(|e| e.to_string())?
-            .apply_write_batch(batch)
-            .map_err(|e| e.to_string())?;
+        batch.write_at(&input.data_dir).map_err(|e| e.to_string())?;
         resources.saved_trims += 1;
     }
     // Captured user saves above must finish even when cancellation arrived while

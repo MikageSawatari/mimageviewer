@@ -373,7 +373,20 @@ fn run_job(queue: &Arc<Queue>, job: Job) {
                 return;
             }
             let class = page_class(&session.page_url, &bare_resolve);
-            let agent = ureq::AgentBuilder::new()
+            let builder = match crate::https_client::agent_builder() {
+                Ok(builder) => builder,
+                Err(error) => {
+                    for index in 0..candidates.len() {
+                        session.publish(CaptureFetchEvent::Fetched {
+                            index,
+                            result: Err(error.clone()),
+                        });
+                    }
+                    session.publish(CaptureFetchEvent::FetchComplete);
+                    return;
+                }
+            };
+            let agent = builder
                 .redirects(0)
                 .try_proxy_from_env(false)
                 .timeout_connect(Duration::from_secs(10))
@@ -659,7 +672,14 @@ fn fetch_image(
                     Err(ureq::Error::Status(status, _)) => {
                         return Err(format!("取得できませんでした ({status})"));
                     }
-                    Err(error) => return Err(format!("取得できませんでした: {error}")),
+                    Err(error) => {
+                        let failure = crate::https_client::classify(&error);
+                        return Err(if !failure.retryable {
+                            failure.message
+                        } else {
+                            format!("取得できませんでした: {error}")
+                        });
+                    }
                 };
                 if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
                     if redirects >= 5 {

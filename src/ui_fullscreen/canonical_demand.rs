@@ -452,8 +452,8 @@ impl App {
                 .fs_seek_info
                 .as_ref()
                 .filter(|(cached_anchor, _)| *cached_anchor == anchor)
-                .map(|(_, info)| info.has_page_strip_content())
-                .ok_or(Missing::Chrome)?
+                .ok_or(Missing::Chrome)?;
+            true
         } else {
             false
         };
@@ -507,9 +507,12 @@ impl App {
             inputs.push((rotation, fit));
             layouts.push(layout);
         }
-        let base_trim_mode = self.resolved_view_trim_base_mode();
-        let linked_pair_trim =
-            occurrences.len() == 2 && inputs.iter().all(|(rotation, _)| rotation.is_none());
+        let linked_pair_trim = occurrences.len() == 2
+            && inputs.iter().all(|(rotation, _)| rotation.is_none())
+            && occurrences.iter().all(|occurrence| {
+                self.resolved_view_trim_base_mode_for_idx(occurrence.idx)
+                    == crate::view_trim::ViewTrimApplyMode::Auto
+            });
         let mut content = Vec::with_capacity(occurrences.len());
         for (position, occurrence) in occurrences.iter().enumerate() {
             let side = if occurrences.len() == 2 {
@@ -523,13 +526,7 @@ impl App {
                 self.composed_blank_spread_side(occurrence.idx)
             };
             content.push(if linked_pair_trim {
-                match base_trim_mode {
-                    crate::view_trim::ViewTrimApplyMode::None => None,
-                    crate::view_trim::ViewTrimApplyMode::Auto => {
-                        self.resident_canonical_auto_trim(occurrence.idx)?
-                    }
-                    _ => self.view_trim_spread_bbox(occurrence.idx, side.ok_or(Missing::Geometry)?),
-                }
+                self.resident_canonical_auto_trim(occurrence.idx)?
             } else if occurrences.len() == 2 && !inputs[position].0.is_none() {
                 None
             } else {
@@ -537,17 +534,8 @@ impl App {
             });
         }
         if linked_pair_trim {
-            // Preserve the ordinary Pair's *base* apply-mode policy, including
-            // its existing handling of page rows and auto vertical harmonization.
-            match base_trim_mode {
-                crate::view_trim::ViewTrimApplyMode::None => content = vec![None, None],
-                crate::view_trim::ViewTrimApplyMode::Auto => {
-                    let pair =
-                        crate::view_trim::harmonize_spread_auto_bboxes(content[0], content[1]);
-                    content = vec![pair.0, pair.1];
-                }
-                _ => {}
-            }
+            let pair = crate::view_trim::harmonize_spread_auto_bboxes(content[0], content[1]);
+            content = vec![pair.0, pair.1];
         }
         let gap = quantize_points_to_physical_pixels(
             self.settings.spread_page_gap_px.min(200) as f32,

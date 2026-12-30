@@ -61,6 +61,12 @@ impl App {
             FsContinuousScrollForward | FsContinuousScrollBack => {
                 image && self.continuous_reading_active_for_idx(idx)
             }
+            FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge => image,
             FsFixedJumpNextNoRtl | FsFixedJumpPrevNoRtl => {
                 (image || audio_page) && !self.continuous_reading_active_for_idx(idx)
             }
@@ -77,6 +83,7 @@ impl App {
             FsSeekStripToggle => self.fullscreen_seek_overlay_state_allowed(idx, !image),
             FsSpaceCheck | FsClose => route == ArrowRoute::Image,
             FsScrubZoomHold => self.scrub_zoom_canvas_allowed(idx),
+            FsResetView => self.fs_reset_view_surface_allowed(idx),
             VideoPlayPause => route != ArrowRoute::Image,
             VideoAddToCollectionTarget => self.fullscreen_idx == Some(idx),
             UndoLastAction => route != ArrowRoute::NativeVideo,
@@ -110,14 +117,16 @@ impl App {
         use KeyAction::*;
         if matches!(
             key,
-            FsPanorama | FsPanoramaProjection | FsDisplayMirrorToggle
+            FsPanorama | FsPanoramaProjection | FsResetView | FsDisplayMirrorToggle
         ) {
             return false;
         }
         key.context() != crate::keymap::KeyContext::FsVideo
             || matches!(
                 key,
-                VideoAddToCollectionTarget
+                VideoTimelineRangeNarrower
+                    | VideoTimelineRangeWider
+                    | VideoAddToCollectionTarget
                     | VideoCloseFullscreen
                     | VideoToggleAudioMode
                     | VideoNextAudioTrack
@@ -399,15 +408,12 @@ impl App {
         let order = self.viewer_navigation_order(idx);
         if std::ptr::eq(order, self.viewer_sequence_order())
             && self.viewer_navigation_caches.source == Some(self.viewer_navigation_source())
+            && self.viewer_navigation_caches.fs_seek_info(idx).is_some()
         {
-            if let Some(info) = self.viewer_navigation_caches.fs_seek_info(idx) {
-                return info.has_page_strip_content();
-            }
+            return true;
         }
         let images = crate::ui_helpers::still_image_display_indices(&self.items, order);
-        let nav = build_nav_indices(&self.items, order);
-        let (video, other) = count_seek_overlay_non_image_items(&self.items, &nav);
-        images.contains(&idx) && !images.is_empty() && video == 0 && other == 0
+        images.contains(&idx)
     }
 }
 

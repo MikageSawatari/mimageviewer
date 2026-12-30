@@ -554,9 +554,15 @@ fn spawn_delete_thread(
     tx: mpsc::Sender<WorkerResult>,
     fallback_tx: mpsc::Sender<WorkerResult>,
 ) {
+    #[cfg(test)]
+    let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
     let result = std::thread::Builder::new()
         .name("metadata-cleanup-delete".into())
-        .spawn(move || delete_worker(data_dir, books_root, scan, cancel, progress, tx));
+        .spawn(move || {
+            #[cfg(test)]
+            let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
+            delete_worker(data_dir, books_root, scan, cancel, progress, tx)
+        });
     if let Err(error) = result {
         let _ = fallback_tx.send(WorkerResult::Delete(DeleteReport {
             errors: vec![format!("worker spawn failed: {error}")],
@@ -984,6 +990,11 @@ where
             )
         })
         .then(|| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin());
+    let trim_book_write = scan
+        .selected_candidates()
+        .filter_map(|candidate| STORES.get(candidate.descriptor_index))
+        .any(|descriptor| descriptor.table == "view_trim_books")
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let rating_write = scan
         .selected_candidates()
         .filter_map(|candidate| STORES.get(candidate.descriptor_index))
@@ -1061,6 +1072,7 @@ where
     drop(tag_write);
     drop(auto_tag_write);
     drop(page_edit_write);
+    drop(trim_book_write);
     report
 }
 
@@ -1122,6 +1134,8 @@ fn delete_descriptor<F>(
     let _rating_write =
         (descriptor.file == "rating.db").then(|| crate::rating_db::RATING_WRITES.begin());
     let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
+    let _trim_book_write = (descriptor.table == "view_trim_books")
+        .then(|| crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin());
     let _page_edit_write = matches!(
         descriptor.file,
         "adjustment.db"
@@ -1316,6 +1330,7 @@ fn store_label_for_file(file: &str) -> Option<&'static str> {
         "comic.db" => "テキスト注釈",
         "combine.db" => "画像の結合の設定",
         "loop_animation.db" => "ループアニメーションの設定",
+        "book_page_origin.db" => "本のページの元の場所",
         "export_crop.db" => "書き出し範囲",
         "edit_preview_cache.db" => "編集後の表示キャッシュ",
         "tags.db" => "タグ",
@@ -2111,6 +2126,65 @@ mod tests {
         assert_eq!(report.deleted_total(), 1);
         assert!(!crate::tags_db::TAG_WRITES.accepts(hand_before));
         assert_eq!(crate::auto_tags::AUTO_TAG_WRITES.sample(), auto_before);
+    }
+
+    #[test]
+    fn view_trim_book_cleanup_advances_book_write_epoch() {
+        use crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES;
+        use crate::view_trim::{ViewTrimBookPreference, ViewTrimBookState};
+        use crate::view_trim_db::{ViewTrimBookLoad, ViewTrimDb};
+
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-book");
+        let key = crate::path_key::normalize(&missing);
+        let db = ViewTrimDb::open_at(&temp.path().join("view_trim.db")).unwrap();
+        db.set_book_state(
+            &missing,
+            None,
+            ViewTrimBookState {
+                preference: ViewTrimBookPreference::Manual,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Drive-stripped stores are excluded by the scanner, so supply the deletion candidate directly.
+        let scan = ScanReport {
+            candidates: vec![CleanupCandidate {
+                descriptor_index: descriptor_index("view_trim.db", "view_trim_books"),
+                key,
+                physical_path: missing.clone(),
+                rows: 1,
+                store: "表示トリム".into(),
+                classification: PathClassification::Orphan,
+            }],
+            ..ScanReport::default()
+        };
+        let before = VIEW_TRIM_BOOK_WRITES.sample();
+        assert_eq!(before.active_writers, 0);
+        let mut observed_write = false;
+        let report = run_delete_with_hook(
+            temp.path(),
+            &temp.path().join("books"),
+            &scan,
+            &AtomicBool::new(false),
+            &progress(PHASE_DELETING),
+            || {
+                observed_write = true;
+                assert!(VIEW_TRIM_BOOK_WRITES.sample().active_writers > 0);
+            },
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        assert!(observed_write);
+        assert!(matches!(
+            db.load_book_preference_with_fallback(&missing, None),
+            ViewTrimBookLoad::Missing
+        ));
+        let after = VIEW_TRIM_BOOK_WRITES.sample();
+        assert_eq!(after.active_writers, 0);
+        assert!(after.completed_writes > before.completed_writes);
     }
 
     #[test]
@@ -3172,6 +3246,59 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn book_page_origin_orphan_cleanup_preserves_other_pages_and_origin_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        crate::book_page_origin::initialize_database_at(&data.join("book_page_origin.db")).unwrap();
+        let absent = tmp.path().join("missing-page.png");
+        let present = tmp.path().join("present-page.png");
+        std::fs::write(&present, b"page bytes").unwrap();
+        let absent_key = crate::adjustment_db::normalize_path(&absent);
+        let present_key = crate::adjustment_db::normalize_path(&present);
+        let conn = rusqlite::Connection::open(data.join("book_page_origin.db")).unwrap();
+        for key in [&absent_key, &present_key] {
+            conn.execute("INSERT INTO book_page_origins VALUES (?1, 'c:/missing-original.zip', 'archive_entry', 'chapter/page.png')", [key]).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let scan = run_scan_at(&data, Path::new(""), &cancel, &progress(PHASE_SCANNING)).unwrap();
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        assert_eq!(scan.scanned_rows, 2);
+        assert_eq!(scan.orphan_total(), 1);
+        assert_eq!(scan.candidates[0].key, absent_key);
+        assert_eq!(scan.candidates[0].store, "本のページの元の場所");
+        let report = run_delete_at(
+            &data,
+            Path::new(""),
+            &scan,
+            &cancel,
+            &progress(PHASE_DELETING),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 1);
+        let rows: Vec<(String, String, String, String)> = conn
+            .prepare(
+                "SELECT page_key, container, kind, page FROM book_page_origins ORDER BY page_key",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(
+                present_key,
+                "c:/missing-original.zip".into(),
+                "archive_entry".into(),
+                "chapter/page.png".into()
+            )]
+        );
+    }
+
     #[test]
     fn loop_animation_orphan_cleanup_removes_draft_and_recipe_and_marks_output_index() {
         use crate::loop_anim::store;

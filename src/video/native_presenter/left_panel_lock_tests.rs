@@ -1455,6 +1455,7 @@ fn snapshot_scene(
                     size.y,
                     5.0,
                     metadata.duration_secs,
+                    false,
                     Some(&metadata),
                     None,
                     None,

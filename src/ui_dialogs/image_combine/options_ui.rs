@@ -154,27 +154,32 @@ fn draw_layout(ui: &mut egui::Ui, state: &mut CombineDialogState) {
             if let Some(columns) = &mut o.grid_columns {
                 number(ui, "列数", columns, 1..=20);
             }
-            if o.canvas_ratio.is_some() {
-                ui.add_enabled(false, egui::Label::new("セルの比率: 全体の比率に合わせる"));
-            } else {
-                let mut ratio = match o.cell_ratio {
-                    CellRatio::FirstImage => None,
-                    CellRatio::Ratio(w, h) => Some((w, h)),
-                };
-                let choices = RATIOS
-                    .iter()
-                    .map(|(ratio, label)| {
-                        (
-                            *ratio,
-                            if ratio.is_none() {
-                                "先頭の画像に合わせる"
-                            } else {
-                                *label
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>();
+            let follows_canvas = o.canvas_ratio.is_some();
+            let mut ratio = match o.cell_ratio {
+                CellRatio::FirstImage => None,
+                CellRatio::Ratio(w, h) => Some((w, h)),
+            };
+            let mut choices = RATIOS
+                .iter()
+                .map(|(ratio, label)| {
+                    (
+                        *ratio,
+                        if ratio.is_none() {
+                            "先頭の画像に合わせる"
+                        } else {
+                            *label
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            if follows_canvas {
+                ratio = Some((0, 0));
+                choices.push((ratio, "全体の比率に合わせる"));
+            }
+            ui.add_enabled_ui(!follows_canvas, |ui| {
                 combo(ui, "セルの比率", &mut ratio, &choices);
+            });
+            if !follows_canvas {
                 o.cell_ratio = ratio.map_or(CellRatio::FirstImage, |(w, h)| CellRatio::Ratio(w, h));
             }
             combo(
@@ -299,9 +304,6 @@ fn draw_canvas(ui: &mut egui::Ui, o: &mut CombineOptions) {
         !jpeg,
         egui::Checkbox::new(&mut o.transparent_background, "透明な背景"),
     );
-    if jpeg {
-        ui.small("JPEG は透明にできないため、背景色で保存します");
-    }
     ui.strong("角丸・枠線");
     number(ui, "角丸の半径 (px)", &mut o.corner_radius, 0..=500);
     number(ui, "枠線の太さ (px)", &mut o.border.width_px, 0..=100);
@@ -452,6 +454,9 @@ fn draw_output(ui: &mut egui::Ui, state: &mut CombineDialogState, action: &mut A
             _ => CombineFormat::Png,
         };
     }
+    if matches!(o.format, CombineFormat::Jpeg { .. }) {
+        ui.small("JPEG は透明にできないため、背景色で保存します");
+    }
     match &mut o.format {
         CombineFormat::Jpeg { quality } | CombineFormat::Webp { quality, .. } => {
             let mut n = *quality as u32;
@@ -493,6 +498,37 @@ fn draw_output(ui: &mut egui::Ui, state: &mut CombineDialogState, action: &mut A
 mod image_combine_tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn canvas_ratio_keeps_cell_selector_and_saved_ratio() {
+        let ctx = egui::Context::default();
+        let mut state = super::super::fixture_state(&ctx, false);
+        state.options.layout = CombineLayout::Grid;
+        state.options.cell_ratio = CellRatio::Ratio(4, 5);
+        state.options.canvas_ratio = None;
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(700.0, 1100.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(draw_layout, state);
+        h.run();
+        let before = h.get_by_label("全体の比率").rect();
+        h.state_mut().options.canvas_ratio = Some((1, 1));
+        h.run();
+        assert_eq!(before, h.get_by_label("全体の比率").rect());
+        assert!(h.get_by_label("セルの比率").accesskit_node().is_disabled());
+        assert_eq!(
+            h.get_by_label("セルの比率")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("全体の比率に合わせる")
+        );
+        assert_eq!(h.state().options.cell_ratio, CellRatio::Ratio(4, 5));
+        h.state_mut().options.canvas_ratio = None;
+        h.run();
+        assert!(!h.get_by_label("セルの比率").accesskit_node().is_disabled());
+        assert_eq!(h.state().options.cell_ratio, CellRatio::Ratio(4, 5));
+    }
 
     #[test]
     fn image_combine_transparency_toggle_and_jpeg_selection_preserve_color() {

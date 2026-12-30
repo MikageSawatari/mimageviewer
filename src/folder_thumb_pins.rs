@@ -38,6 +38,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_FOLDER_PIN_DB_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
+const PIN_CHAIN_LIMIT: usize = 64;
+
 const CLEAR_STALE_COVER_CROP_TRIGGER: &str =
     "CREATE TRIGGER folder_thumb_pin_clear_stale_cover_crop
     AFTER UPDATE OF source_kind, source_rel, source_entry, source_page ON folder_thumb_pins
@@ -1417,11 +1419,11 @@ where
 /// 仕様: 解決結果が子コンテナ (`Folder` / `ZipFirstImage` /
 /// `PdfFirstPage` / `ArchiveFirstImage` / `ZipDirRepresentative`) なら `lookup` でそのコンテナ自身の
 /// pin を取り、見つかれば cascade 続行。非コンテナ kind に到達 / lookup 失敗 /
-/// サイクル / `max_depth` 超過のいずれかで停止し、最後の
+/// サイクル / `PIN_CHAIN_LIMIT` 超過のいずれかで停止し、最後の
 /// `ResolvedPinTarget` を返す。
 ///
-/// `max_depth` は **追加 cascade 段数** (= immediate を 0 段目とする)。例えば `max_depth=3`
-/// で A→B→C→D の 3 段 cascade まで追跡可能。`Settings.folder_thumb_depth` と揃える。
+/// `max_depth` は `Settings.folder_thumb_depth` を受け取り、0 のときだけ cascade を無効化する。
+/// それ以外は探索深度と独立した `PIN_CHAIN_LIMIT` を追加 cascade 段数の上限に使う。
 pub(crate) fn resolve_pin_target_cascaded_via<F>(
     container: &Path,
     immediate_source: &impl PinSpec,
@@ -1464,7 +1466,7 @@ where
         source: immediate_source.pin_source().clone(),
         cover_crop: immediate_source.pin_crop(),
     };
-    let mut cascades_remaining = max_depth;
+    let mut cascades_remaining = if max_depth == 0 { 0 } else { PIN_CHAIN_LIMIT };
     let mut route_source_ids: Vec<String> = Vec::new();
     let mut route_ids_without_crop: Vec<String> = Vec::new();
     let mut followed_child_pin = false;
@@ -2517,6 +2519,143 @@ mod tests {
         assert_eq!(resolved.abs_path, zip);
         assert_eq!(resolved.zip_dir_prefix.as_deref(), Some("bookA/"));
         assert!(resolved.source_id.starts_with("zipdir||bookA/|-|"));
+    }
+
+    #[test]
+    fn cascade_pin_chains_one_to_eight_reach_pinned_leaf_with_linear_work() {
+        use std::cell::Cell;
+        use std::io::Write;
+
+        for pin_count in 1..=8 {
+            for (file_name, expected_kind, expected_entry) in [
+                ("chosen.jpg", ResolvedKind::Image, None),
+                ("chosen.mp4", ResolvedKind::Video, None),
+                ("chosen.zip", ResolvedKind::ZipFirstImage, None),
+                ("chosen.zip", ResolvedKind::ZipEntry, Some("chosen.jpg")),
+            ] {
+                let temp = tempfile::tempdir().unwrap();
+                let db = open_in_memory();
+                let mut container = temp.path().to_path_buf();
+                // immediate の固定も含め、固定を持つコンテナが pin_count 個。
+                for _ in 1..pin_count {
+                    let child = container.join("child");
+                    std::fs::create_dir(&child).unwrap();
+                    db.set(
+                        &container,
+                        &FolderPinSource::File {
+                            rel: "child".into(),
+                            kind: FileKind::Folder,
+                        },
+                    )
+                    .unwrap();
+                    container = child;
+                }
+                let target = container.join(file_name);
+                if file_name.ends_with(".zip") {
+                    let mut zip = zip::ZipWriter::new(std::fs::File::create(&target).unwrap());
+                    let options: zip::write::FileOptions<()> = zip::write::FileOptions::default()
+                        .compression_method(zip::CompressionMethod::Stored);
+                    zip.start_file("first.jpg", options).unwrap();
+                    zip.write_all(b"first image fixture").unwrap();
+                    zip.start_file("chosen.jpg", options).unwrap();
+                    zip.write_all(b"chosen image fixture").unwrap();
+                    zip.finish().unwrap();
+                } else {
+                    // この解決処理は decode せず、実ファイルの metadata だけ読む。
+                    std::fs::write(&target, b"chosen media fixture").unwrap();
+                }
+                let leaf = match expected_kind {
+                    ResolvedKind::Image => FolderPinSource::File {
+                        rel: file_name.into(),
+                        kind: FileKind::Image,
+                    },
+                    ResolvedKind::Video => FolderPinSource::File {
+                        rel: file_name.into(),
+                        kind: FileKind::Video,
+                    },
+                    ResolvedKind::ZipFirstImage => FolderPinSource::File {
+                        rel: file_name.into(),
+                        kind: FileKind::ZipFile,
+                    },
+                    ResolvedKind::ZipEntry => FolderPinSource::ZipEntry {
+                        zip_rel: file_name.into(),
+                        entry: expected_entry.unwrap().into(),
+                    },
+                    _ => unreachable!(),
+                };
+                db.set(&container, &leaf).unwrap();
+                let immediate = db.lookup(temp.path()).unwrap();
+                let mut lookup_calls = 0;
+                let metadata_calls = Cell::new(0);
+                let resolved = super::resolve_pin_target_cascaded_via_with_metadata(
+                    temp.path(),
+                    &immediate,
+                    |path| {
+                        lookup_calls += 1;
+                        db.lookup(path)
+                    },
+                    |path| {
+                        metadata_calls.set(metadata_calls.get() + 1);
+                        let meta = std::fs::metadata(path).ok()?;
+                        Some((crate::ui_helpers::mtime_secs(&meta), meta.len() as i64))
+                    },
+                    3,
+                )
+                .unwrap();
+                let case = format!("pins={pin_count}, kind={expected_kind:?}");
+                assert_eq!(resolved.kind, expected_kind, "{case}");
+                assert_eq!(resolved.abs_path, target, "{case}");
+                assert_eq!(resolved.zip_entry.as_deref(), expected_entry, "{case}");
+                assert_eq!(metadata_calls.get(), pin_count, "{case}");
+                // ZIP ファイルが末端なら、その ZIP 自身の固定が無いことを 1 回確認する。
+                let terminal_lookup = usize::from(expected_kind == ResolvedKind::ZipFirstImage);
+                assert_eq!(lookup_calls, pin_count - 1 + terminal_lookup, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn cascade_cycle_stops_before_repeating_lookup() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip = temp.path().join("book.zip");
+        std::fs::write(&zip, b"ZIP metadata fixture").unwrap();
+        // ZIP 内の A → B → A は、親への相対パスを使わず DB に保存できる循環。
+        let a = zip_dir_container_key(&zip, "A/");
+        let b = zip_dir_container_key(&zip, "B/");
+        let db = open_in_memory();
+        db.set(
+            &a,
+            &FolderPinSource::ZipDir {
+                zip_rel: String::new(),
+                dir_prefix: "B/".into(),
+            },
+        )
+        .unwrap();
+        db.set(
+            &b,
+            &FolderPinSource::ZipDir {
+                zip_rel: String::new(),
+                dir_prefix: "A/".into(),
+            },
+        )
+        .unwrap();
+        let immediate = db.lookup(&a).unwrap();
+        let mut lookup_calls = 0;
+        let resolved = super::resolve_pin_target_cascaded_via(
+            &a,
+            &immediate,
+            |path| {
+                lookup_calls += 1;
+                assert_eq!(path, b);
+                db.lookup(path)
+            },
+            3,
+        )
+        .unwrap();
+        assert_eq!(resolved.kind, ResolvedKind::ZipDirRepresentative);
+        assert_eq!(resolved.abs_path, zip);
+        assert_eq!(resolved.zip_dir_prefix.as_deref(), Some("A/"));
+        assert_eq!(lookup_calls, 1, "visited の A を再 lookup せず停止する");
     }
 
     #[test]

@@ -994,6 +994,7 @@ fn folder_rows_share_size_sort_rating_mask_and_kind_tag_facets() {
         &ratings,
         &mask,
         &Default::default(),
+        0,
     );
     assert_eq!(
         items,
@@ -1002,7 +1003,8 @@ fn folder_rows_share_size_sort_rating_mask_and_kind_tag_facets() {
     );
     assert_eq!(metas, vec![Some((10, 0))]);
     for sort in [SortOrder::SizeAsc, SortOrder::SizeDesc] {
-        let (items, _) = project_dataset(&result, sort, &ratings, &[true; 6], &Default::default());
+        let (items, _) =
+            project_dataset(&result, sort, &ratings, &[true; 6], &Default::default(), 0);
         assert_eq!(
             items,
             vec![image.clone(), folder.clone()],
@@ -1991,4 +1993,65 @@ fn main_search_adoption_and_cancel_preserve_detached_same_pdf_resources() {
         assert!(Arc::ptr_eq(&mounted.cancel_token, &cancel));
         assert!(!cancel.load(Ordering::Relaxed));
     });
+}
+
+#[test]
+fn shuffle_projection_is_repeatable_and_changes_with_seed() {
+    let items = (0..30)
+        .map(|i| GridItem::Image(PathBuf::from(format!("c:/search/{i}.jpg"))))
+        .collect::<Vec<_>>();
+    let result = dataset(items.clone());
+    let ratings = HashMap::new();
+    let (first, _) = project_dataset(
+        &result,
+        SortOrder::Shuffle,
+        &ratings,
+        &[true; 6],
+        &Default::default(),
+        17,
+    );
+    let mut reversed = items;
+    reversed.reverse();
+    let result = dataset(reversed);
+    let (repeat, _) = project_dataset(
+        &result,
+        SortOrder::Shuffle,
+        &ratings,
+        &[true; 6],
+        &Default::default(),
+        17,
+    );
+    assert_eq!(first, repeat);
+    let (changed, _) = project_dataset(
+        &result,
+        SortOrder::Shuffle,
+        &ratings,
+        &[true; 6],
+        &Default::default(),
+        23,
+    );
+    assert_ne!(first, changed);
+}
+
+#[test]
+fn non_shuffle_equal_projection_keys_keep_dataset_order() {
+    let input = vec![
+        GridItem::Image(PathBuf::from("c:/z/same.jpg")),
+        GridItem::Image(PathBuf::from("c:/a/same.jpg")),
+    ];
+    let mut result = dataset(input.clone());
+    for row in &mut Arc::get_mut(&mut result).unwrap().rows {
+        row.sort_meta = ListingSortMetadata::new(11, Some(19));
+    }
+    for sort in [SortOrder::FileName, SortOrder::DateDesc, SortOrder::SizeAsc] {
+        let (items, _) = project_dataset(
+            &result,
+            sort,
+            &HashMap::new(),
+            &[true; 6],
+            &Default::default(),
+            17,
+        );
+        assert_eq!(items, input, "{sort:?}");
+    }
 }

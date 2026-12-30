@@ -229,6 +229,8 @@ fn rect(left: f32, top: f32, right: f32, bottom: f32) -> egui::Rect {
 
 fn geometry(path: &str, ppp: f32) -> DropGeometry {
     DropGeometry {
+        list_presented: true,
+        viewer_presented: false,
         grid_input_blocked: None,
         pane_rect: rect(0.0, 0.0, 200.0, 400.0),
         tree_clip: rect(0.0, 30.0, 185.0, 390.0),
@@ -242,6 +244,67 @@ fn geometry(path: &str, ppp: f32) -> DropGeometry {
         client_size_px: [800, 600],
         dpi: 96,
         pixels_per_point: ppp,
+    }
+}
+
+#[test]
+fn viewer_drop_1301_presented_viewer_opens_external_and_rejects_internal_sources() {
+    let source = internal(&[r"C:\src\a"]);
+    let mut listing = geometry(r"C:\tree", 1.0);
+    listing.grid_clip = rect(200., 0., 800., 600.);
+    listing.grid_folders.push(DropRow {
+        rect: rect(220., 40., 400., 90.),
+        path: r"C:\folder".into(),
+    });
+    let mut viewer = listing.clone();
+    viewer.list_presented = false;
+    viewer.viewer_presented = true;
+    let geometries = VecDeque::from([(1, listing), (2, viewer)]);
+    let metrics = WindowMetrics {
+        client_size_px: [800, 600],
+        dpi: 96,
+    };
+    for (point, expected) in [
+        ([50, 50], tree_hit(r"C:\tree".into())),
+        ([190, 200], Hit::TreeNonTarget),
+        (
+            [250, 50],
+            Hit::Folder {
+                path: r"C:\folder".into(),
+                place: DropPlace::Grid,
+            },
+        ),
+        ([600, 400], Hit::ExistingDropArea),
+        ([900, 700], Hit::ExistingDropArea),
+    ] {
+        let listing_hit = hit_test(&geometries, Some(1), metrics, point);
+        assert_eq!(listing_hit, Some(expected));
+        // A newer, unpublished viewer pass must not change the displayed list's eligibility.
+        if matches!(
+            listing_hit,
+            Some(Hit::Folder { .. } | Hit::ExistingDropArea)
+        ) {
+            assert!(decide(listing_hit, true, None, true, true, 0).accepted());
+        }
+        let hit = hit_test(&geometries, Some(2), metrics, point);
+        assert_eq!(hit, Some(Hit::ViewerOpen));
+        for internal in [None, Some(&source)] {
+            for keys in [0, CONTROL, SHIFT, ALT, CONTROL | SHIFT] {
+                let _ = keys; // Viewer open ignores transfer modifiers.
+                let decision = decide_viewer(&Ok(()), internal.is_some(), true, true, false);
+                assert_eq!(decision.accepted(), internal.is_none());
+                assert!(
+                    !decide_viewer(
+                        &Err("編集中のため開けません".into()),
+                        internal.is_some(),
+                        true,
+                        true,
+                        false
+                    )
+                    .accepted()
+                );
+            }
+        }
     }
 }
 
@@ -871,4 +934,82 @@ fn main_drop_external_requests_copy_or_grid_and_only_description_writes_change()
             .is_none()
     );
     assert_eq!(data.reads.get(), 2);
+}
+
+#[test]
+fn viewer_drop_1294_presented_viewer_is_distinct_from_an_undrawn_list() {
+    let mut viewer = geometry("unused", 1.0);
+    viewer.list_presented = false;
+    viewer.viewer_presented = true;
+    assert_eq!(
+        hit_test(
+            &VecDeque::from([(1, viewer.clone())]),
+            Some(1),
+            metrics(),
+            [400, 100]
+        ),
+        Some(Hit::ViewerOpen)
+    );
+    viewer.viewer_presented = false;
+    assert_eq!(
+        hit_test(
+            &VecDeque::from([(1, viewer)]),
+            Some(1),
+            metrics(),
+            [400, 100]
+        ),
+        Some(Hit::ViewerNonTarget)
+    );
+}
+
+#[test]
+fn viewer_drop_1294_admission_effect_description_and_source() {
+    for copy in [false, true] {
+        for link in [false, true] {
+            for internal in [false, true] {
+                for paths in [false, true] {
+                    for admission in [
+                        Ok(()),
+                        Err("編集中のため開けません".into()),
+                        Err("確認中のため開けません".into()),
+                    ] {
+                        let decision = decide_viewer(&admission, internal, paths, copy, link);
+                        let eligible = !internal && paths && (copy || link);
+                        assert_eq!(decision.accepted(), eligible && admission.is_ok());
+                        if eligible && admission.is_ok() {
+                            assert!(
+                                matches!(decision, Decision::ViewerOpen { link: selected } if selected == link)
+                            );
+                            assert_eq!(decision.description(), Description::ViewerOpen);
+                        } else if eligible {
+                            assert_eq!(
+                                decision.description(),
+                                Description::ViewerBlocked(admission.unwrap_err())
+                            );
+                        } else {
+                            assert_eq!(decision.description(), Description::None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn viewer_drop_1294_video_class_process_and_root_boundary() {
+    for class in ["mIVNativeVideoWindow", "mIVHudOverlay"] {
+        assert!(video_window_chain(1, 3, 42, |hwnd| {
+            if hwnd == 3 {
+                (42, "child".into(), 2)
+            } else {
+                (42, class.into(), 1)
+            }
+        }));
+        assert!(!video_window_chain(1, 2, 42, |_| (17, class.into(), 1)));
+        assert!(!video_window_chain(1, 3, 42, |_| (42, "other".into(), 1)));
+        assert!(!video_window_chain(1, 1, 42, |_| panic!(
+            "must stop before root"
+        )));
+    }
 }

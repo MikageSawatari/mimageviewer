@@ -311,7 +311,9 @@ impl Slot {
             Self::RightDrag(context) => format!("右ドラッグ ({})", context.label()),
             Self::ShortClick(context) => format!("短い右クリック ({})", context.label()),
             Self::Option(option) => match option {
-                OptionSlot::SelectGrid => "右ドラッグ開始時に一覧の項目を選ぶ",
+                OptionSlot::SelectGrid => {
+                    "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う"
+                }
                 OptionSlot::RingHelp => "リングの案内を表示",
                 OptionSlot::GestureHelp => "ジェスチャーの案内を表示",
                 OptionSlot::GestureToast => "ジェスチャーの結果を通知",
@@ -374,6 +376,7 @@ impl Slot {
                     .mouse_gesture_profile(context)
                     .bindings
                     .iter()
+                    .filter(|b| b.action != RingActionId::None)
                     .map(
                         |b| json!({"pattern":pattern_name(&b.pattern), "action":b.action.as_str()}),
                     )
@@ -474,7 +477,7 @@ impl Slot {
                     label: format!("{value} ピクセル"),
                 })
                 .collect(),
-            Self::Option(OptionSlot::SeekbarWheelReverse) => [false, true]
+            Self::Option(OptionSlot::SeekbarWheelReverse) => [true, false]
                 .into_iter()
                 .map(|value| OperationChoice {
                     value: json!(value),
@@ -608,6 +611,9 @@ impl Slot {
                     Self::Gesture(c) => {
                         bundle.ring_shortcuts.mouse_gesture_profile_mut(c).bindings =
                             binding_actions
+                                .into_iter()
+                                .filter(|row| row.action != RingActionId::None)
+                                .collect()
                     }
                     _ => unreachable!(),
                 }
@@ -649,7 +655,7 @@ impl Slot {
             }
             Self::Gesture(context) => {
                 let mut bindings = Vec::new();
-                for (pattern, mut action) in gesture_rows(value).map_err(|_| invalid())? {
+                for (pattern, mut action) in gesture_rows(value)? {
                     if context == RightDragContext::EditMode && opened.iter().any(|s| s.is_edit()) {
                         action = assigned_route::edit_common_action(action)
                             .map_err(|r| bad(r.message()))?;
@@ -659,7 +665,10 @@ impl Slot {
                     }
                     bindings.push(MouseGestureBinding::new(pattern, action));
                 }
-                ring.mouse_gesture_profile_mut(context).bindings = bindings;
+                ring.mouse_gesture_profile_mut(context).bindings = bindings
+                    .into_iter()
+                    .filter(|row| row.action != RingActionId::None)
+                    .collect();
             }
             Self::RightDrag(context) => {
                 let text = value.as_str().ok_or_else(invalid)?;
@@ -729,6 +738,7 @@ impl Slot {
 fn gesture_rows(
     value: &Value,
 ) -> Result<Vec<(Vec<MouseGestureDirection>, RingActionId)>, AgentError> {
+    let mut seen = std::collections::HashSet::new();
     value
         .as_array()
         .ok_or_else(|| bad("ジェスチャーの並びを指定してください"))?
@@ -743,6 +753,9 @@ fn gesture_rows(
                 .and_then(Value::as_str)
                 .and_then(parse_pattern)
                 .ok_or_else(|| bad("不明なジェスチャーです"))?;
+            if !seen.insert(pattern.clone()) {
+                return Err(bad("同じ形が 2 回あります"));
+            }
             let action = object
                 .get("action")
                 .and_then(ring_action)
@@ -997,8 +1010,7 @@ fn prepare_edits_with_screens(
             label: slot.label(),
             before: slot.value(before),
             after: if slot.assignment().is_some_and(|(s, _)| opened.contains(&s))
-                || (matches!(slot, Slot::Gesture(RightDragContext::EditMode))
-                    && opened.iter().any(|s| s.is_edit()))
+                || (matches!(slot, Slot::Gesture(_)))
             {
                 slot.value(&validated)
             } else {
@@ -1404,6 +1416,35 @@ mod tests;
 #[cfg(test)]
 mod input_assignment_1212_agent {
     use super::*;
+    #[test]
+    fn shared_media_get_operations_reports_yielded_default_without_customization() {
+        let mut bundle = OperationCustomizeBundle::defaults();
+        bundle.keymap.set_override_chords(
+            KeyAction::GridToggleCheck,
+            vec![Chord::shift(crate::keymap::KeyName::Space)],
+        );
+        let query: OperationsQuery =
+            serde_json::from_value(json!({"view":"keys","actions":["ToggleOtherMediaPlayback"]}))
+                .unwrap();
+        let page = get_operations_with_screens(
+            &bundle,
+            &query,
+            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+        )
+        .unwrap();
+        let row = page
+            .items
+            .into_iter()
+            .find_map(|row| match row {
+                PageRow::Value(OperationRow::Key(row)) => Some(row),
+                _ => None,
+            })
+            .unwrap();
+        assert!(row.keys.is_empty());
+        assert!(!row.customized);
+        assert_eq!(row.default, vec!["Shift+Space"]);
+        assert_eq!(bundle.keymap.overrides.len(), 1);
+    }
     #[test]
     fn input_assignment_1212_edit_common_reverse_lookup() {
         let open = [OperationScreenId::Text];

@@ -2,6 +2,9 @@
 #[path = "app/d2_action_tests.rs"]
 mod d2_action_tests;
 mod main_window_dialog;
+#[cfg(test)]
+#[path = "app/undo_path_moves_tests.rs"]
+mod undo_path_moves_tests;
 pub(crate) use crate::ai::final_pipeline::FinalAiStages;
 pub(crate) use main_window_dialog::{MainWindowDialogOpen, MainWindowDialogRequest};
 mod ai_failure_feedback;
@@ -593,6 +596,7 @@ mod browser818_close_tests;
 #[cfg(windows)]
 mod browser_presentation;
 mod external_view_dialog;
+mod shared_media_playback;
 pub(crate) use external_view_dialog::MainContextDialog;
 #[cfg(all(test, windows))]
 pub(crate) use external_view_dialog::test_effects as root_dialog_test_effects;
@@ -709,7 +713,9 @@ pub(crate) use gamepad_input::{
 };
 #[cfg(test)]
 use grid_scroll::GridAspectLayout;
-pub(crate) use grid_scroll::{GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState};
+pub(crate) use grid_scroll::{
+    GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState, ResolvedGridScroll,
+};
 pub(crate) use quick_folder_missing::QuickFolderMissingPrompt;
 mod container_type_icon_fixture;
 mod folder_background_fixture;
@@ -833,7 +839,11 @@ pub(crate) mod page_edit_item_change;
 mod page_edit_non_grid_tests;
 mod page_edit_owner;
 mod page_edit_pivot;
+#[cfg(test)]
+#[path = "app/unreadable_edit_record_tests.rs"]
+mod unreadable_edit_record_tests;
 use page_edit_pivot::LocalPageEditSpreadPivot;
+mod item_rows;
 #[cfg(test)]
 mod page_edit_owner_tests;
 #[cfg(test)]
@@ -883,6 +893,12 @@ mod pinned_search;
 pub(crate) mod root_lifecycle;
 mod search_request;
 mod startup_ops;
+mod viewer_drop_open;
+#[cfg(test)]
+mod viewer_drop_probe_tests;
+#[cfg(test)]
+mod viewer_drop_routing_tests;
+mod viewer_drop_startup;
 pub(crate) use external_open::{
     ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenDisplayPolicy, ViewerOpenIntent,
     ViewerOpenNavigation, ViewerOpenRequest,
@@ -930,6 +946,8 @@ pub(crate) use book_export::BOOK_EXPORT_SUCCESS_NOTICE;
 #[cfg(test)]
 mod book_export_stage3b_tests;
 #[cfg(test)]
+mod book_origin1345_admission_tests;
+#[cfg(test)]
 mod book_partial_append_tests;
 pub(crate) mod book_shelf;
 #[cfg(test)]
@@ -937,8 +955,12 @@ mod book_shelf_tests;
 mod book_structural_op;
 #[cfg(test)]
 mod book_video_completion_tests;
+#[cfg(test)]
+mod origin1345_journal_tests;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
+#[cfg(test)]
+pub(crate) use startup_list_restore::OriginPageTarget;
 pub(crate) mod top_level_grid_view;
 pub(crate) use startup_list_restore::StartupListIntent;
 mod agent_favorite;
@@ -953,7 +975,14 @@ mod agent_sound_chain_tests;
 #[cfg(test)]
 mod agent_stack_script_tests;
 mod agent_view_state;
+mod book_origin_jump;
+#[cfg(all(test, windows))]
+mod book_origin_jump_tests;
 mod drive_jump;
+#[cfg(all(test, windows))]
+mod grid_finger_drag_1418_tests;
+#[cfg(all(test, windows))]
+mod grid_scroll_cover_1380_tests;
 mod list_order_navigation;
 #[cfg(test)]
 mod list_order_tests;
@@ -962,6 +991,10 @@ mod list_order_virtual_tests;
 #[cfg(test)]
 mod list_order_worker_tests;
 mod location_jump;
+#[cfg(all(test, windows))]
+mod origin1345_adoption_tests;
+#[cfg(all(test, windows))]
+mod origin1345_preflight_tests;
 pub(crate) use drive_jump::DriveJumpInput;
 #[cfg(all(test, windows))]
 mod drive_jump_priority_tests;
@@ -974,6 +1007,7 @@ pub(crate) mod rating_membership_tests;
 mod tag_view_list_order_tests;
 #[cfg(test)]
 mod tag_view_open_supersession_tests;
+pub(crate) mod view_trim_books;
 mod viewer_context_registry;
 pub(crate) use list_order_navigation::{
     AfterLoadSelection, FavsearchNavAdmission, ListOrderScope, ListOrderSnapshot,
@@ -1136,7 +1170,7 @@ enum RatingNavigationIntent {
 pub(crate) struct RatingNavigationTransition {
     navigation: MainListNavigation,
     target_stars: u8,
-    target_sort: crate::rating_view::RatingViewSort,
+    target_sort: crate::rating_view::RatingViewOrderRequest,
     target_display_order: crate::settings::GridDisplayOrder,
     return_to: Option<Box<top_level_grid_view::TopLevelGridOrigin>>,
     select_opened_path: Option<PathBuf>,
@@ -2524,6 +2558,13 @@ pub(crate) enum GridContainerOpenMode {
     PageList,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GridOpenListChange {
+    Preserve,
+    Replace,
+}
+
 impl GridContainerOpenMode {
     pub(crate) fn auto_fullscreen(self) -> bool {
         matches!(self, Self::PageFullscreen)
@@ -3278,8 +3319,12 @@ impl App {
                 | Some(GridItem::Video(_))
                 | Some(GridItem::Audio(_)) => {
                     #[cfg(windows)]
-                    if let std::ops::ControlFlow::Break(admission) =
-                        self.prepare_detached_context_for_grid_open_with_admission(ctx, idx)
+                    if let std::ops::ControlFlow::Break(admission) = self
+                        .prepare_detached_context_for_grid_open_with_admission(
+                            ctx,
+                            idx,
+                            GridOpenListChange::Preserve,
+                        )
                     {
                         return result(Break(None), admission);
                     }
@@ -5805,6 +5850,56 @@ enum NativeVideoSecondaryPress {
 }
 
 #[cfg(windows)]
+use crate::native_context_menu::NativeContextMenuTicks as NativeVideoContextMenuTicks;
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NativeVideoPrimaryPressUse {
+    /// The previous left press was accepted as ordinary input; count its OS second press too.
+    Idle,
+    /// Classify queued left presses against the cancelled native menu's display interval.
+    CanceledMenu(NativeVideoContextMenuTicks),
+    /// The previous left press was used elsewhere, or this output has received none yet.
+    #[default]
+    Spent,
+}
+
+#[cfg(windows)]
+impl NativeVideoPrimaryPressUse {
+    fn is_spent(
+        &mut self,
+        press: &crate::video::native_window::NativeVideoMouseButtonEvent,
+    ) -> bool {
+        debug_assert!(
+            press.down && press.button == crate::video::native_window::NativeVideoMouseButton::Left
+        );
+        let spent = match *self {
+            Self::CanceledMenu(ticks) => {
+                let time = press.receipt.mouse_button_message_time;
+                let spent = time.is_some_and(|time| ticks.contains(time));
+                crate::logger::log(format!(
+                    "[native-video] menu dismiss press: time={} opened={} closed={} spent={spent}",
+                    time.map_or_else(|| "none".to_owned(), |time| time.to_string()),
+                    ticks.opened,
+                    ticks.closed,
+                ));
+                // An older queued press is ordinary input, but must not erase
+                // the interval needed by the later menu-closing press. Signed
+                // wrapping differences order nearby OS ticks across u32 wrap.
+                if !spent && time.is_some_and(|time| (time.wrapping_sub(ticks.opened) as i32) < 0) {
+                    return false;
+                }
+                spent
+            }
+            Self::Spent => press.double_click,
+            Self::Idle => false,
+        };
+        *self = if spent { Self::Spent } else { Self::Idle };
+        spent
+    }
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 enum NativeVideoPointerDown {
     PlaybackClick {
@@ -5952,8 +6047,14 @@ fn folder_projection_key_with_presentation(
     // Facets project visible_indices after physical rows have been recorded.
     // rebuild_visible_indices applies the current facets; including them here
     // would reload an unchanged listing on every filter edit.
+    let sort = presentation.map_or(settings.sort_order, |state| state.sort_order);
+    let sort = if sort == crate::settings::SortOrder::Shuffle {
+        serde_json::json!([sort, settings.listing_shuffle_seed])
+    } else {
+        serde_json::json!(sort)
+    };
     let value = serde_json::json!({
-        "sort": presentation.map_or(settings.sort_order, |state| state.sort_order),
+        "sort": sort,
         "order": presentation.map_or(&settings.grid_display_order, |state| &state.grid_display_order),
         "visibility": settings.file_type_visibility,
         "same_name_folder_book": settings.same_name_folder_book,
@@ -6363,20 +6464,31 @@ impl EditMaterializeRequest {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LocalAdjustLoadState {
+    Requested,
+    Unreadable,
+}
+
 pub(crate) enum EditMaterializePayload {
     LocalReady {
         layers: local_adjust_core::LocalAdjustmentLayers,
         image: egui::ColorImage,
     },
+    LocalUnreadable {
+        error: String,
+    },
     LocalInactive {
         layers: local_adjust_core::LocalAdjustmentLayers,
     },
     ConcealDisplayReady {
+        edit_error: Option<String>,
         image: egui::ColorImage,
         source_kind: &'static str,
         shape_count: usize,
     },
     ConcealDisplayEmpty {
+        edit_error: Option<String>,
         source: Arc<egui::ColorImage>,
         source_kind: &'static str,
     },
@@ -6395,6 +6507,11 @@ pub(crate) enum EditMaterializeResult {
     },
     Cancelled {
         request: EditMaterializeRequest,
+    },
+    UnreadableConceal {
+        request: EditMaterializeRequest,
+        error: String,
+        source: Arc<egui::ColorImage>,
     },
     Failed {
         request: EditMaterializeRequest,
@@ -6776,13 +6893,23 @@ fn run_local_materialize(
             let db = match crate::local_adjust_db::LocalAdjustDb::open_readonly(&path) {
                 Ok(db) => db,
                 Err(err) => {
-                    return EditMaterializeResult::Failed {
+                    return EditMaterializeResult::Ready {
                         request,
-                        error: format!("local adjust DB open failed: {err}"),
+                        payload: EditMaterializePayload::LocalUnreadable {
+                            error: format!("local adjust DB open failed: {err}"),
+                        },
                     };
                 }
             };
-            let json = db.get_layers_json(&page_key);
+            let json = match db.get_layers_json_checked(&page_key) {
+                Ok(json) => json,
+                Err(error) => {
+                    return EditMaterializeResult::Ready {
+                        request,
+                        payload: EditMaterializePayload::LocalUnreadable { error },
+                    };
+                }
+            };
             emit_edit_materialize_ms(
                 "db_read",
                 "local",
@@ -6818,8 +6945,8 @@ fn run_local_materialize(
                     ));
                     return EditMaterializeResult::Ready {
                         request,
-                        payload: EditMaterializePayload::LocalInactive {
-                            layers: local_adjust_core::LocalAdjustmentLayers::default(),
+                        payload: EditMaterializePayload::LocalUnreadable {
+                            error: err.to_string(),
                         },
                     };
                 }
@@ -6878,6 +7005,7 @@ fn run_conceal_materialize(
     if cancel.load(Ordering::Relaxed) {
         return EditMaterializeResult::Cancelled { request };
     }
+    let mut edit_error = None;
     let loaded = match mask_source {
         ConcealMaterializeMask::Memory {
             mut bitmap,
@@ -6904,16 +7032,9 @@ fn run_conceal_materialize(
         }
         ConcealMaterializeMask::Database { path, page_key } => {
             let db_t0 = std::time::Instant::now();
-            let db = match crate::conceal_db::ConcealDb::open_readonly(&path) {
-                Ok(db) => db,
-                Err(err) => {
-                    return EditMaterializeResult::Failed {
-                        request,
-                        error: format!("conceal DB open failed: {err}"),
-                    };
-                }
-            };
-            let raw = db.get_raw(&page_key);
+            let raw = crate::conceal_db::ConcealDb::open_readonly(&path)
+                .map_err(|error| format!("conceal DB open failed: {error}"))
+                .and_then(|db| db.get_raw_checked(&page_key));
             emit_edit_materialize_ms(
                 "db_read",
                 "conceal",
@@ -6921,20 +7042,42 @@ fn run_conceal_materialize(
                 request.input_seq,
                 db_t0,
             );
-            if let Some(raw) = raw {
-                let decode_t0 = std::time::Instant::now();
-                let decoded =
-                    crate::conceal_db::ConcealDb::materialize_raw(raw, w, h, Some(&cancel));
-                emit_edit_materialize_ms(
-                    "decode",
-                    "conceal_deflate_json",
-                    Some(&page_key),
-                    request.input_seq,
-                    decode_t0,
-                );
-                decoded
-            } else {
-                None
+            let decoded = match raw {
+                Ok(Some(raw)) => {
+                    let decode_t0 = std::time::Instant::now();
+                    let decoded = crate::conceal_db::ConcealDb::materialize_raw_for_display(
+                        raw,
+                        w,
+                        h,
+                        Some(&cancel),
+                    );
+                    emit_edit_materialize_ms(
+                        "decode",
+                        "conceal_deflate_json",
+                        Some(&page_key),
+                        request.input_seq,
+                        decode_t0,
+                    );
+                    decoded.map(|(mask, error)| {
+                        edit_error = error;
+                        Some(mask)
+                    })
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return EditMaterializeResult::Cancelled { request };
+            }
+            match decoded {
+                Ok(entry) => entry,
+                Err(error) => {
+                    return EditMaterializeResult::UnreadableConceal {
+                        request,
+                        error,
+                        source,
+                    };
+                }
             }
         }
     };
@@ -6950,6 +7093,13 @@ fn run_conceal_materialize(
             ..
         }
     ) {
+        if let Some(error) = edit_error {
+            return EditMaterializeResult::UnreadableConceal {
+                request,
+                error,
+                source,
+            };
+        }
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealEnter {
@@ -6964,6 +7114,7 @@ fn run_conceal_materialize(
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealDisplayEmpty {
+                edit_error,
                 source,
                 source_kind,
             },
@@ -6998,12 +7149,14 @@ fn run_conceal_materialize(
         payload: match image {
             Ok(image) if !Arc::ptr_eq(&image, &source) => {
                 EditMaterializePayload::ConcealDisplayReady {
+                    edit_error,
                     image: (*image).clone(),
                     source_kind,
                     shape_count: shapes.len(),
                 }
             }
             _ => EditMaterializePayload::ConcealDisplayEmpty {
+                edit_error,
                 source,
                 source_kind,
             },
@@ -7015,6 +7168,7 @@ fn edit_materialize_result_request(result: &EditMaterializeResult) -> EditMateri
     match result {
         EditMaterializeResult::Ready { request, .. }
         | EditMaterializeResult::Cancelled { request }
+        | EditMaterializeResult::UnreadableConceal { request, .. }
         | EditMaterializeResult::Failed { request, .. } => *request,
     }
 }
@@ -7569,7 +7723,7 @@ impl FolderPaneOpenPending {
 
 #[derive(Clone)]
 pub(crate) struct CurrentViewOrderSnapshot {
-    sort_order: crate::settings::SortOrder,
+    listing_order: crate::rating_sort::ListingOrderRequest,
     grid_display_order: crate::settings::GridDisplayOrder,
     order_revision: u64,
 }
@@ -7577,14 +7731,14 @@ pub(crate) struct CurrentViewOrderSnapshot {
 impl CurrentViewOrderSnapshot {
     fn from_settings(settings: &crate::settings::Settings) -> Self {
         Self {
-            sort_order: settings.sort_order,
+            listing_order: crate::rating_sort::ListingOrderRequest::from_settings(settings),
             grid_display_order: settings.grid_display_order.clone(),
             order_revision: 0,
         }
     }
 
     fn matches(&self, settings: &crate::settings::Settings) -> bool {
-        self.sort_order == settings.sort_order
+        self.listing_order == crate::rating_sort::ListingOrderRequest::from_settings(settings)
             && self.grid_display_order == settings.grid_display_order
     }
 }
@@ -14848,6 +15002,7 @@ pub(crate) enum ExternalChangeCheck {
 ///   DB と Undo stack が乖離しない。
 #[derive(Debug, Clone)]
 pub(crate) struct PendingTagUndo {
+    pub path_events: Vec<std::sync::Arc<crate::undo_stack::UndoPathEvent>>,
     pub summary: String,
     /// 投入したジョブ数。`accumulated.len() + failures` がこの値に達したら確定する。
     pub expected_total: usize,
@@ -17608,6 +17763,27 @@ pub(crate) enum GridClickSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ContextMenuAnchor {
+    Mouse(egui::Pos2),
+    Touch(egui::Pos2),
+}
+
+impl ContextMenuAnchor {
+    pub(crate) fn pos(self) -> egui::Pos2 {
+        match self {
+            Self::Mouse(pos) | Self::Touch(pos) => pos,
+        }
+    }
+
+    pub(crate) fn set_mouse_pos(&mut self, pos: egui::Pos2) {
+        // A mouse release that did not open a menu cannot replace the finger's point.
+        if let Self::Mouse(current) = self {
+            *current = pos;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GridBackgroundClickContext {
     pub(crate) items_generation: u64,
     pub(crate) view_mode: crate::settings::GridViewMode,
@@ -18694,7 +18870,8 @@ pub struct App {
     pub(crate) view_trim_page_overrides:
         std::collections::HashMap<usize, crate::view_trim::ViewTrimPageOverride>,
     pub(crate) view_trim_dirty_page_overrides: std::collections::HashSet<usize>,
-    pub(crate) view_trim_save_pending: bool,
+    pub(crate) view_trim_save_pending: view_trim_books::PendingViewTrimSave,
+    pub(crate) view_trim_books: view_trim_books::ViewTrimBookTable,
     /// 表示トリム DB ハンドル。本ごとの適用モード / 本全体設定とページ個別設定を保存する。
     pub(crate) view_trim_db: Option<crate::view_trim_db::ViewTrimDb>,
     /// 編集・表示状態・★・タグの commit 後に、対象の物理ファイルを ledger worker へ渡す。
@@ -19051,7 +19228,6 @@ pub struct App {
     pub(crate) show_operation_customize: bool,
     pub(crate) operation_customize_state:
         Option<Box<crate::ui_dialogs::preferences::PreferencesState>>,
-    pub(crate) show_operation_customize_discard_confirm: bool,
 
     // ── 設定の復元ダイアログ ───────────────────────────────────────
     /// `設定` メニュー →「設定の復元…」で開くダイアログの可視フラグ。
@@ -19080,8 +19256,8 @@ pub struct App {
     // ── 右クリックコンテキストメニュー ─────────────────────────
     /// コンテキストメニューの対象アイテムインデックス
     pub(crate) context_menu_idx: Option<crate::ui_dialogs::context_menu::GridContextMenuOwner>,
-    /// コンテキストメニューの表示座標 (右クリック時に記録)
-    pub(crate) context_menu_pos: egui::Pos2,
+    /// 一覧メニューを開いた入力源と egui の表示座標。
+    pub(crate) context_menu_anchor: ContextMenuAnchor,
     /// マウス右ドラッグのリングフリック状態。グリッド / フルスクリーンで共通。
     pub(crate) mouse_ring_flick: Option<crate::ring_shortcut::MouseFlickState>,
     /// グリッドで右フリックを開始したセル。背景開始なら None。
@@ -19499,6 +19675,10 @@ pub struct App {
     /// Monotonic switch intent identity; even a same-path Current shortcut retires older replay.
     /// Shared main surface-switch epoch; row publication and phase handoff never advance it.
     pub(crate) quick_folder_switch_sequence: u64,
+    /// Shared missing-original prompt; paths are probed by the requesting worker.
+    pub(crate) origin_missing_prompt:
+        Option<Box<crate::ui_dialogs::origin_missing::OriginMissingPrompt>>,
+    pub(super) origin_page_landing: Option<startup_list_restore::OriginPageLanding>,
     /// §1.949: boxed so the rarely-open prompt keeps `App` under its stack footprint bound.
     pub(crate) quick_folder_missing_prompt: Option<Box<QuickFolderMissingPrompt>>,
     /// 検索クローズで検索前フォルダへ復帰する `load_folder` を履歴に積まないための
@@ -19669,8 +19849,9 @@ pub struct App {
         crate::app::normalize::NormalizeTargetKey,
         crate::video::normalize_types::NormalizeUiState,
     >,
-    /// ユーザーキャンセル / スキャン失敗後に、同じ fullscreen セッションで自動スキャンを
-    /// 即再発火させないための fs_idx 集合。手動 Norm クリックでは再試行できる。
+    /// ユーザーキャンセル / スキャン失敗 / 再生中に別の窓へ測定を譲った後に、同じ fullscreen
+    /// セッションで自動スキャンを即再発火させないための対象 (fs_idx・path・stream) の集合。
+    /// OnUnmeasured の対象は手動 Norm クリックで再試行できる。
     pub(crate) normalize_auto_scan_suppressed:
         std::collections::HashSet<crate::app::normalize::NormalizeTargetKey>,
     pub(crate) normalize_lookup_tx:
@@ -20686,6 +20867,7 @@ pub struct App {
     /// `local_adjust.db` の `page_path` exact lookup だけで復元し、サムネイルには
     /// 補正レイヤー結果自体を反映しない。
     pub(crate) local_adjust_pages: std::collections::HashSet<usize>,
+    pub(crate) local_adjust_load_states: std::collections::HashMap<String, LocalAdjustLoadState>,
     /// ページ個別の最後段 crop 設定: item_idx → CropSettings。
     pub(crate) export_crop_page_settings:
         std::collections::HashMap<usize, crate::export_crop::CropSettings>,
@@ -20808,7 +20990,7 @@ pub struct App {
     /// Exact-key owner for the prepared cross-folder page-edit generation. The idx maps above
     /// and below are projections of this snapshot only while it is present.
     pub(crate) page_edit_snapshot: Option<Box<page_edit_snapshot::PageEditSnapshot>>,
-    page_edit_reconcile_pending: Option<page_edit_snapshot::ReconcileStatus>,
+    pub(crate) page_edit_reconcile_pending: Option<page_edit_snapshot::ReconcileStatus>,
     /// 現フォルダでテキスト注釈 (comic) を持つページの item_idx 集合 (サムネイル「文」
     /// バッジ描画用)。フォルダロード時に comic_db.load_comic_keys から一括取得し、
     /// save_comic_objects で idx 単位にメンテナンスする (mask_pages と同形)。
@@ -20998,8 +21180,6 @@ pub struct App {
     pub(crate) music_analysis_pending: Option<MusicAnalysisPending>,
     /// row raster worker + texture cache。開くファイルが変わったら clear。
     pub(crate) music_timeline_cache: crate::ui_music_timeline::TimelineTextureCache,
-    /// タイムライン 1 行あたりの秒数 (Row 切替で巡回)。
-    pub(crate) music_timeline_row_secs: f64,
     /// 再生カーソル行の自動追従を一時停止する期限。▲▼ボタン / ホイール / ドラッグ /
     /// スクロールバー操作で `now + 1s` にセットし、その間は自動スクロールしない (手動閲覧を
     /// 邪魔しない、実機 FB 2026-07-03)。期限経過後、playhead が画面内にあって画面外へ出かけて
@@ -21803,8 +21983,9 @@ pub struct App {
     /// `ViewportCommand::Visible(false)` を使うと eframe が update を呼ばなくなり
     /// トレイメニューから復帰できなくなるため、Win32 直叩きに切り替えた。
     pub(crate) main_hwnd: Option<isize>,
-    /// ROOT-only OLE snapshots and requests; callbacks never borrow App.
+    /// ROOT geometry and shared OLE requests; callbacks never borrow App.
     pub(crate) main_drop: crate::main_drop_target::SharedMainDrop,
+    viewer_drop_open: viewer_drop_open::ViewerDropOpen,
     /// フレーム末尾で実行する native ファイル D&D の予約 (`docs/file-drag-drop-design.md`)。
     pub(crate) pending_native_drag: Option<PendingNativeDrag>,
     /// 直前フレームで native ドラッグ (`SHDoDragDrop`) を実行したか。
@@ -21883,10 +22064,8 @@ pub struct App {
     /// 暫定 transport 操作用で、drag と click を release 時に分ける。
     native_video_pointer_down: Option<NativeVideoPointerDown>,
     #[cfg(windows)]
-    /// Win32 context menu を動画上の左クリックで閉じたとき、その click sequence が
-    /// presenter の再生トグルへ遅延配送されるのを弾く。時刻は menu close 時に記録し、
-    /// 対応する left up または短い stale 上限で破棄する。
-    native_video_context_menu_dismiss_click_started_at: Option<std::time::Instant>,
+    /// The single owner of canceled-menu presses and their OS double-click continuation.
+    native_video_primary_press_use: NativeVideoPrimaryPressUse,
     #[cfg(windows)]
     /// Native presenter の右押下。長押し候補と左押下による取消の終端を所有し、
     /// egui の idle や ParkedLive 復帰をまたいでも native の右離しで終える。
@@ -21977,6 +22156,8 @@ pub struct App {
         std::sync::Arc<crate::video::dsp::coordinator::DspProcessingCoordinator>,
     #[cfg(windows)]
     pub(crate) effetune: Box<crate::effetune::EffetuneController>,
+    #[cfg(windows)]
+    effetune_latency_over: bool,
     #[cfg(windows)]
     pub(crate) audio_effects_bypass: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(windows)]
@@ -23150,7 +23331,8 @@ impl App {
             view_trim_book_settings: crate::view_trim::ViewTrimBookSettings::default(),
             view_trim_page_overrides: std::collections::HashMap::new(),
             view_trim_dirty_page_overrides: std::collections::HashSet::new(),
-            view_trim_save_pending: false,
+            view_trim_save_pending: Default::default(),
+            view_trim_books: Default::default(),
             view_trim_db,
             content_identity_recorder,
             spread_shift_settings_generation: 0,
@@ -23291,7 +23473,6 @@ impl App {
             preferences_requested_page: None,
             show_preferences_discard_confirm: false,
             show_operation_customize: false,
-            show_operation_customize_discard_confirm: false,
             show_settings_restore: false,
             settings_restore_state: Box::default(),
             settings_boot_problem_source,
@@ -23304,7 +23485,7 @@ impl App {
             shell_paste_service: crate::shell_paste::ShellPasteService::default(),
             shell_paste_request: None,
             context_menu_idx: None,
-            context_menu_pos: egui::Pos2::ZERO,
+            context_menu_anchor: ContextMenuAnchor::Mouse(egui::Pos2::ZERO),
             mouse_ring_flick: None,
             mouse_ring_grid_target_idx: None,
             mouse_gesture: None,
@@ -23486,6 +23667,8 @@ impl App {
             quick_folder_workspaces,
             active_quick_folder_slot,
             quick_folder_switch_sequence: 0,
+            origin_missing_prompt: None,
+            origin_page_landing: None,
             quick_folder_missing_prompt: None,
             suppress_nav_record_for_search_restore: false,
             folder_history: std::collections::HashMap::new(),
@@ -23921,6 +24104,7 @@ impl App {
             favorite_view_writes: crate::favorite_view_state::FavoriteViewWriteDebounce::default(),
             favorite_view_store_writer: None,
             local_adjust_page_layers: std::collections::HashMap::new(),
+            local_adjust_load_states: Default::default(),
             local_adjust_pages: std::collections::HashSet::new(),
             export_crop_page_settings: std::collections::HashMap::new(),
             export_crop_pages: std::collections::HashSet::new(),
@@ -24044,7 +24228,6 @@ impl App {
             music_analysis_error: None,
             music_analysis_pending: None,
             music_timeline_cache: crate::ui_music_timeline::TimelineTextureCache::default(),
-            music_timeline_row_secs: crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT,
             music_timeline_scroll_cooldown_until: None,
             music_timeline_last_scroll_offset: 0.0,
             music_timeline_last_scroll_id: None,
@@ -24341,6 +24524,7 @@ impl App {
             show_update_dialog: false,
             main_hwnd: None,
             main_drop: Default::default(),
+            viewer_drop_open: Default::default(),
             pending_native_drag: None,
             native_drag_just_finished: false,
             #[cfg(windows)]
@@ -24375,7 +24559,7 @@ impl App {
             #[cfg(windows)]
             native_video_pointer_down: None,
             #[cfg(windows)]
-            native_video_context_menu_dismiss_click_started_at: None,
+            native_video_primary_press_use: Default::default(),
             #[cfg(windows)]
             native_video_secondary_press_start: NativeVideoSecondaryPress::Idle,
             #[cfg(windows)]
@@ -24434,6 +24618,8 @@ impl App {
             )),
             #[cfg(windows)]
             audio_plugin_migration,
+            #[cfg(windows)]
+            effetune_latency_over: false,
             show_vst3_manager: false,
             #[cfg(windows)]
             vst3_discovered: Vec::new(),
@@ -25770,7 +25956,7 @@ impl App {
     pub(crate) fn push_grid_item_pending(&mut self, item: GridItem) -> usize {
         self.close_page_overview();
         let idx = self.items.len();
-        self.items.push(item);
+        self.push_tail_item_row(item);
         self.thumbnails.push(ThumbnailState::Pending);
         self.viewer_navigation_caches.invalidate();
         self.invalidate_facet_name_cache();
@@ -26538,14 +26724,13 @@ impl App {
             self.collection_manager_open() => "collection_manager",
             self.collection_reorder_open() => "collection_reorder",
             self.show_settings_boot_problem_notice => "settings_boot_problem_notice",
-            self.operation_customize_reset_confirm_visible() => "operation_customize_reset_confirm",
             self.show_operation_customize => "operation_customize",
-            self.show_operation_customize_discard_confirm => "operation_customize_discard_confirm",
             self.mouse_nav_migration_prompt_visible() => "mouse_nav_migration_prompt",
             self.whats_new_visible() => "whats_new",
             self.network_data_dir_notice_visible() => "network_data_dir_notice",
             self.show_context_shortcuts_help => "context_shortcuts_help",
             self.show_toolbar_reset_confirm => "toolbar_reset_confirm",
+            self.origin_missing_prompt.is_some() => "origin_missing",
             self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
             self.ref_board_manager_visible() => "ref_board_manager",
@@ -31801,11 +31986,12 @@ impl App {
                 self.bookmark_view_sort,
                 crate::bookmark_browser::BookmarkViewSort::Normal(_)
             ) {
-                if let crate::rating_sort::ListingOrderRequest::Standard(sort) =
-                    crate::rating_sort::ListingOrderRequest::from_settings(&self.settings)
-                {
-                    self.bookmark_view_sort =
-                        crate::bookmark_browser::BookmarkViewSort::Normal(sort);
+                let request =
+                    crate::rating_sort::ListingOrderRequest::from_settings(&self.settings);
+                if !matches!(request, crate::rating_sort::ListingOrderRequest::Rating(_)) {
+                    self.bookmark_view_sort = crate::bookmark_browser::BookmarkViewSort::Normal(
+                        request.standard_fallback(),
+                    );
                 }
             }
             self.install_bookmark_view_rows();
@@ -32220,6 +32406,15 @@ impl App {
         key: &std::path::Path,
         fallback: Option<&std::path::Path>,
     ) {
+        self.apply_view_trim_for_key_with_pending(key, fallback, false);
+    }
+
+    fn apply_view_trim_for_key_with_pending(
+        &mut self,
+        key: &Path,
+        fallback: Option<&Path>,
+        include_pending: bool,
+    ) {
         let loaded = self.view_trim_db.as_ref().map_or_else(
             || {
                 crate::view_trim_db::ViewTrimBookLoad::Error(rusqlite::Error::SqliteFailure(
@@ -32227,7 +32422,17 @@ impl App {
                     Some("view_trim.db を利用できません".to_string()),
                 ))
             },
-            |db| db.load_book_preference_with_fallback(key, fallback),
+            |db| {
+                db.load_book_preference_with_pending(key, fallback, |path| {
+                    if include_pending {
+                        self.book_composition_service
+                            .as_ref()
+                            .and_then(|service| service.pending_view_trim_book_state(path))
+                    } else {
+                        None
+                    }
+                })
+            },
         );
         self.notify_view_trim_load_failure(&loaded);
         let state = loaded.state_or_default();
@@ -32272,6 +32477,11 @@ impl App {
                         ));
                     }
                 }
+                self.publish_saved_view_trim(
+                    Some((key, fallback, migrated)),
+                    std::iter::empty(),
+                    false,
+                );
             }
         }
     }
@@ -32293,23 +32503,107 @@ impl App {
         );
     }
 
+    /// Publish the values handed to view-trim persistence. Remote writes have
+    /// no originating viewer, so their publication includes the mounted one.
+    pub(crate) fn publish_saved_view_trim<'a>(
+        &mut self,
+        book: Option<(&Path, Option<&Path>, crate::view_trim::ViewTrimBookState)>,
+        pages: impl IntoIterator<Item = (&'a str, Option<crate::view_trim::ViewTrimPageOverride>)>,
+        include_mounted: bool,
+    ) {
+        let book = book.map(|(key, fallback, state)| {
+            let key = crate::path_key::normalize(key);
+            let previous = self
+                .view_trim_books
+                .publish(&key, fallback.is_some(), state);
+            (key, state, previous)
+        });
+        let pages: HashMap<_, _> = pages.into_iter().collect();
+        let apply = |app: &mut Self| {
+            let mut affects_display = false;
+            if let Some((key, _, previous)) = &book {
+                affects_display = app.view_trim_source_display_changed_by_row(key, *previous);
+            }
+            if let Some((key, state, _)) = &book
+                && !app.view_trim_uses_source_books()
+                && !app.view_trim_save_pending.is_pending()
+                && app
+                    .spread_container_key_with_fallback()
+                    .is_some_and(|container| crate::path_key::normalize(&container.exact) == *key)
+            {
+                affects_display = app.apply_shared_view_trim_book_state(*state);
+            }
+            if !pages.is_empty() {
+                for idx in 0..app.items.len() {
+                    if app.view_trim_dirty_page_overrides.contains(&idx) {
+                        continue;
+                    }
+                    let value = if let Some(snapshot) = &app.page_edit_snapshot {
+                        snapshot.order.key_at(idx).and_then(|key| pages.get(key))
+                    } else {
+                        app.page_path_key(idx)
+                            .as_deref()
+                            .and_then(|key| pages.get(key))
+                    };
+                    let Some(&value) = value else {
+                        continue;
+                    };
+                    if app.view_trim_page_overrides.get(&idx).copied() == value {
+                        continue;
+                    }
+                    if let Some(value) = value {
+                        app.view_trim_page_overrides.insert(idx, value);
+                    } else {
+                        app.view_trim_page_overrides.remove(&idx);
+                    }
+                    app.sync_prepared_page_edit_key_for_idx(idx);
+                    affects_display |= app.fullscreen_idx == Some(idx)
+                        || app
+                            .fullscreen_page_layout
+                            .page_indices()
+                            .any(|page| page == idx);
+                }
+            }
+            if affects_display && let Some(idx) = app.fullscreen_idx {
+                app.reanchor_continuous_reading_after_view_trim_change(idx);
+            }
+        };
+        if include_mounted {
+            apply(self);
+        }
+        #[cfg(windows)]
+        for id in self.other_viewer_context_ids() {
+            let _ = self.with_viewer_context_state(id, |app| apply(app));
+        }
+    }
+
     pub(crate) fn persist_current_view_trim_book_state(&mut self) {
-        if self.view_trim_db.is_none() || self.spread_container_key().is_none() {
+        if self.view_trim_db.is_none() {
             return;
         }
         if !self.admit_book_append_followup_mutation() {
             return;
         }
-        let (Some(db), Some(key)) = (
-            &self.view_trim_db,
-            self.spread_container_key_with_fallback(),
-        ) else {
+        let book = self.pending_view_trim_book().or_else(|| {
+            if self.view_trim_save_pending.is_pending() || self.view_trim_uses_source_books() {
+                return None;
+            }
+            Some((
+                self.spread_container_key_with_fallback()?,
+                self.view_trim_current_book_state(),
+            ))
+        });
+        let Some((key, state)) = book else {
             return;
         };
-        let state = crate::view_trim::ViewTrimBookState {
-            preference: self.view_trim_book_preference,
-            book_settings: self.view_trim_book_settings,
+        let Some(db) = &self.view_trim_db else {
+            return;
         };
+        let source_book = matches!(
+            &self.view_trim_save_pending,
+            view_trim_books::PendingViewTrimSave::SourceBook { .. }
+        );
+        let identity_path = key.fallback.as_ref().unwrap_or(&key.exact).clone();
         if let Some(service) = &self.book_composition_service {
             let receipt = service.save_view_trim(crate::view_trim_db::ViewTrimWriteBatch {
                 book: Some((key.exact, key.fallback, state)),
@@ -32318,18 +32612,26 @@ impl App {
             if let Ok(Err(error)) = receipt.try_recv() {
                 crate::logger::log(format!("view_trim: failed to enqueue book state: {error}"));
             } else {
-                self.record_current_container_content_identity(
-                    crate::content_identity::ContentIdentityTrigger::Edit,
-                );
+                if source_book {
+                    self.record_view_trim_source_book_identity(&identity_path);
+                } else {
+                    self.record_current_container_content_identity(
+                        crate::content_identity::ContentIdentityTrigger::Edit,
+                    );
+                }
             }
             return;
         }
         if let Err(err) = db.set_book_state(&key.exact, key.fallback.as_deref(), state) {
             crate::logger::log(format!("view_trim: failed to save book state: {err}"));
         } else {
-            self.record_current_container_content_identity(
-                crate::content_identity::ContentIdentityTrigger::Edit,
-            );
+            if source_book {
+                self.record_view_trim_source_book_identity(&identity_path);
+            } else {
+                self.record_current_container_content_identity(
+                    crate::content_identity::ContentIdentityTrigger::Edit,
+                );
+            }
         }
     }
 
@@ -36612,7 +36914,11 @@ impl App {
         ) {
             order_request
         } else {
-            crate::rating_sort::ListingOrderRequest::Standard(folder_sort)
+            crate::rating_sort::ListingOrderRequest::from_sort(
+                folder_sort,
+                self.settings.rating_sort_unrated_position,
+                self.settings.listing_shuffle_seed,
+            )
         };
         let stack_async_prep = if stack_on {
             // スクリプト本文の読み込み (ファイル I/O) はワーカー側で行うので、ここでは
@@ -37475,13 +37781,15 @@ impl App {
         crate::video::audio::AudioEffectsHudState {
             bypassed: self.audio_effects_bypassed(),
             configured: (self.dsp_bridge.is_enabled() && self.dsp_bridge.active_slot_count() > 0)
-                || (matches!(
-                    self.effetune.runtime,
-                    crate::effetune::EffetuneRuntime::Running { .. }
-                ) && matches!(
-                    self.effetune.effective_state(),
-                    Some(crate::effetune::EffectiveState::Effective)
-                )),
+                || (self.effetune_latency_exceeded().is_none()
+                    && matches!(
+                        self.effetune.runtime,
+                        crate::effetune::EffetuneRuntime::Running { .. }
+                    )
+                    && matches!(
+                        self.effetune.effective_state(),
+                        Some(crate::effetune::EffectiveState::Effective)
+                    )),
         }
     }
 
@@ -37529,6 +37837,48 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(crate) fn effetune_latency_exceeded(&self) -> Option<u64> {
+        use crate::effetune::{EffetuneRuntime, composition};
+        if !matches!(self.effetune.runtime, EffetuneRuntime::Running { .. }) {
+            return None;
+        }
+        let bridge = self.effetune.bridge()?;
+        let user = if self.dsp_bridge.is_enabled() {
+            self.dsp_bridge.projected_latency_samples()
+        } else {
+            0
+        };
+        let sound = bridge.projected_latency_samples();
+        let ur = self.dsp_bridge.sample_rate();
+        let ur = if ur == 0 { 48_000 } else { ur };
+        let sr = bridge.sample_rate();
+        let sr = if sr == 0 { 48_000 } else { sr };
+        composition::admit_effetune(user as f64 / ur as f64, sound as f64 / sr as f64)
+            .err()
+            .map(|_| composition::latency_hundredths(user, ur, sound, sr))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn poll_effetune_latency(&mut self) {
+        use crate::effetune::composition;
+        let exceeded = self.effetune_latency_exceeded();
+        let running = matches!(
+            self.effetune.runtime,
+            crate::effetune::EffetuneRuntime::Running { .. }
+        );
+        if let Some(over) = composition::latency_transition(
+            &mut self.effetune_latency_over,
+            running.then_some(exceeded.is_some()),
+        ) {
+            if over {
+                self.show_feedback_warning(composition::latency_text(exceeded.unwrap(), true));
+            } else {
+                self.show_feedback_toast("音の遅れが上限内に戻りました。".to_owned());
+            }
+        }
+    }
+
+    #[cfg(windows)]
     pub(crate) fn effetune_toolbar_available(&self) -> bool {
         self.audio_plugin_migration.gate().sound_allowed()
             && !self.remote_session_blocks_local_control()
@@ -37538,6 +37888,7 @@ impl App {
     #[cfg(windows)]
     pub(crate) fn effetune_toolbar_active(&self) -> bool {
         !self.audio_effects_bypassed()
+            && self.effetune_latency_exceeded().is_none()
             && matches!(
                 self.effetune.runtime,
                 crate::effetune::EffetuneRuntime::Running { .. }
@@ -37639,8 +37990,10 @@ impl App {
                 format!("音響調整は停止しました: {}", reason.user_reason())
             }
             EffetuneRuntime::Running { .. } => {
-                let mut text =
-                    crate::effetune::running_gui_tooltip(self.effetune.effective_state());
+                let mut text = self.effetune_latency_exceeded().map_or_else(
+                    || crate::effetune::running_gui_tooltip(self.effetune.effective_state()),
+                    |value| crate::effetune::composition::latency_text(value, false),
+                );
                 if self.effetune.sound_locked() {
                     text.push_str("\nAI が編集中です");
                 }
@@ -37921,6 +38274,10 @@ impl App {
         if self.effetune.has_pending_ui_work() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        if self.dsp_bridge.is_enabled() {
+            self.dsp_bridge.sync_auto_bypass_to_host();
+        }
+        self.poll_effetune_latency();
         // Same snapshot path for user-hide, checked button Hide, and exit saving.
         self.save_effetune_gui_rect();
         if !was_failed
@@ -38016,7 +38373,7 @@ impl App {
                     // soak test deterministic by injecting a one-off video item after
                     // the parent folder has already been loaded.
                     let idx = self.items.len();
-                    self.items.push(GridItem::Video(config.path.clone()));
+                    self.push_tail_item_row(GridItem::Video(config.path.clone()));
                     self.image_metas.push(None);
                     self.thumbnails.push(ThumbnailState::Pending);
                     self.bump_items_generation();
@@ -39235,12 +39592,14 @@ impl App {
         let kind_filter = self.tag_view.kind_filter;
         let settings = self.settings.thumbnail_source_discovery_snapshot();
         let auto_context = self.auto_tag_read_context().map(Arc::new);
+        let page_edit_availability = page_edit_snapshot::PageEditAvailability::for_app(self);
         let submitted = self.tag_view_search_service.submit(
             data_dir,
             query,
             kind_filter,
             settings,
             auto_context,
+            page_edit_availability,
         );
         match submitted {
             Ok(pending) => self.tag_view_pending = Some(pending),
@@ -39412,6 +39771,9 @@ impl App {
             return;
         }
 
+        // Each branch below checks the stamp where it adopts the edits, after leaving the old
+        // list has saved whatever was still open there.
+        let page_edits = result.page_edits;
         let applied_times = result.applied_times;
         let prepared_search::PreparedSearchRows {
             items,
@@ -39476,12 +39838,16 @@ impl App {
             // identity転送で、待っている間に開いた画像・動画・音声も新しい位置へ渡す。
             self.finish_rating_membership_edit_boundary();
             let viewer = self.prepare_rating_membership_items_swap(&items);
+            let overlay = self
+                .page_edit_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.volatile_overlay())
+                .filter(|overlay| !overlay.volatile_keys.is_empty());
             let selected_key = self
                 .selected
                 .and_then(|idx| self.items.get(idx))
                 .map(GridItem::perf_key);
             self.save_departing_session_grid_positions();
-            self.clear_page_edit_state();
             self.bump_render_epoch_only();
             self.install_new_items(items, image_metas);
             self.items_are_tag_view = true;
@@ -39523,7 +39889,18 @@ impl App {
                     Arc::new(pin_blobs),
                 );
             }
-            self.prepare_page_edits_for_current_virtual_items();
+            self.clear_page_edit_state();
+            if let Some(mut prepared) = page_edits.filter(|prepared| {
+                crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(prepared.stamp)
+            }) {
+                if let Some(overlay) = overlay.as_ref() {
+                    prepared.snapshot.apply_volatile_overlay(overlay);
+                    prepared.projection.local_adjust = prepared.snapshot.project_local_adjust();
+                }
+                self.install_prepared_page_edits(prepared);
+            } else {
+                self.schedule_row_page_edit_prepare(0, overlay);
+            }
             self.finish_rating_membership_viewer_swap(viewer);
         } else {
             self.start_loading_extracted_items(
@@ -39537,6 +39914,7 @@ impl App {
                 video_items,
                 None,
                 Some(page_identity_index),
+                page_edits.map(|prepared| (prepared.snapshot, prepared.projection)),
             );
         }
         self.items_are_tag_view = true;
@@ -40044,6 +40422,7 @@ impl App {
             video_items,
             None,
             Some(page_identity_index),
+            None,
         );
         self.update_favsearch_address();
         self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Adopted;
@@ -40982,6 +41361,9 @@ impl App {
     ) {
         if !self.main_folder_history_available() {
             return;
+        }
+        if explicit_request {
+            self.cancel_origin_page_landing();
         }
         // Iterate the same inventory as the read-only admission query. Do not skip an
         // inactive entry: native cleanup also retires progress and sibling return owners.
@@ -42446,6 +42828,7 @@ impl App {
                     crate::logger::log(format!(
                         "converted history backing preflight failed: {error}"
                     ));
+                    self.cancel_origin_page_landing_for_intent(&request.restore_intent);
                     self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                     self.release_failed_physical_navigation_lock(
                         request.fs_navigation_lock_owner(),
@@ -42809,6 +43192,7 @@ impl App {
                 ));
                 self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                 if let HistoryNavigationTransition::Physical(request) = &transition {
+                    self.cancel_origin_page_landing_for_intent(&request.restore_intent);
                     self.foreground_consumed_external_view_terminal(
                         request.navigation.viewer_adoption(),
                     );
@@ -43783,6 +44167,7 @@ impl App {
             payload,
             collection_navigation::PhysicalHistoryPreflightPayload::Zip(_)
         ) {
+            self.cancel_origin_page_landing_for_intent(&request.restore_intent);
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
@@ -43795,6 +44180,7 @@ impl App {
                 Some(backing_path),
             );
         } else {
+            self.cancel_origin_page_landing_for_intent(&request.restore_intent);
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
         }
     }
@@ -43984,7 +44370,11 @@ impl App {
             }
             return;
         }
-        let chosen_sort = self.settings.rating_view_sort.normalized_for_rating_view();
+        let chosen_sort = self
+            .settings
+            .rating_view_sort
+            .normalized_for_rating_view()
+            .order_request(self.settings.listing_shuffle_seed);
         let chosen_display_order = self.rating_view_destination_display_order();
         if chosen_sort != transition.target_sort
             || chosen_display_order != transition.target_display_order
@@ -43993,7 +44383,7 @@ impl App {
             transition.target_display_order = chosen_display_order;
             self.start_rating_build(
                 transition.target_stars,
-                chosen_sort,
+                chosen_sort.sort(),
                 crate::rating_view::RatingViewBuildIntent::Reorder,
                 Some(transition),
             );
@@ -44023,7 +44413,7 @@ impl App {
                 } else {
                     self.start_rating_build(
                         transition.target_stars,
-                        transition.target_sort,
+                        transition.target_sort.sort(),
                         crate::rating_view::RatingViewBuildIntent::Reorder,
                         Some(transition),
                     );
@@ -44037,7 +44427,7 @@ impl App {
                 {
                     self.start_rating_build(
                         transition.target_stars,
-                        transition.target_sort,
+                        transition.target_sort.sort(),
                         crate::rating_view::RatingViewBuildIntent::Reorder,
                         Some(transition),
                     );
@@ -44119,7 +44509,7 @@ impl App {
                 }
                 app.gamepad_location_picker = None;
                 app.rating_view_stars = transition.target_stars;
-                app.rating_view_sort = transition.target_sort;
+                app.rating_view_sort = transition.target_sort.sort();
                 app.rating_view_return_to = transition.return_to;
                 app.rating_view_nav_stack.clear();
                 app.pending_rating_view_zipdir_open = None;
@@ -44182,7 +44572,10 @@ impl App {
             return;
         }
         let stale = pending.sequence != self.rating_view_request_sequence
-            || pending.sort != self.rating_view_sort
+            || pending.sort
+                != self
+                    .rating_view_sort
+                    .order_request(self.settings.listing_shuffle_seed)
             || pending.stars != self.rating_view_stars
             || pending.source_generation != self.items_generation
             || pending.rating_write_generation != self.rating_session_write_generation
@@ -44422,14 +44815,18 @@ impl App {
         let transition = RatingNavigationTransition {
             navigation,
             target_stars: stars,
-            target_sort: self.settings.rating_view_sort.normalized_for_rating_view(),
+            target_sort: self
+                .settings
+                .rating_view_sort
+                .normalized_for_rating_view()
+                .order_request(self.settings.listing_shuffle_seed),
             target_display_order: self.rating_view_destination_display_order(),
             return_to,
             select_opened_path,
         };
         self.start_rating_build(
             transition.target_stars,
-            transition.target_sort,
+            transition.target_sort.sort(),
             crate::rating_view::RatingViewBuildIntent::Reorder,
             Some(transition),
         );
@@ -44462,6 +44859,7 @@ impl App {
             self.projected_viewer_context_id(),
             self.rating_session_write_generation,
             crate::rating_view::RatingViewPrepareOptions {
+                listing_shuffle_seed: self.settings.listing_shuffle_seed,
                 rating_preview: self.rating_preview_recipe(),
                 visibility: self.settings.file_type_visibility.clone(),
                 sidecar_settings: self.settings.thumbnail_source_discovery_snapshot(),
@@ -44516,13 +44914,15 @@ impl App {
             _ => None,
         };
         let sort = sort.normalized_for_rating_view();
-        let effective_changed = self.rating_view_sort != sort;
-        let persisted_changed = self.settings.rating_view_sort != sort
+        let reshuffle = requested_normal == Some(crate::settings::SortOrder::Shuffle);
+        let effective_changed = self.rating_view_sort != sort || reshuffle;
+        let persisted_changed = reshuffle
+            || self.settings.rating_view_sort != sort
             || requested_normal.is_some_and(|order| self.settings.sort_order != order);
         self.rating_view_sort = sort;
         self.settings.rating_view_sort = sort;
         if let Some(order) = requested_normal {
-            self.settings.sort_order = order;
+            self.settings.choose_sort_order(order);
         }
         if persisted_changed {
             self.settings.save();
@@ -44637,6 +45037,7 @@ impl App {
             &mut self.rating_view_rows,
             self.rating_view_sort.normalized_for_rating_view(),
             &destination_display_order,
+            self.settings.listing_shuffle_seed,
         );
         let video_items: Vec<(usize, PathBuf, u64)> = items
             .iter()
@@ -45642,31 +46043,37 @@ impl App {
     ) -> PreparedZipGrid {
         let sort = BOOK_READING_PAGE_ORDER;
         existing_keys.extend(pinned_keys);
-        let (nav, refresh_position) = match restore_intent.materialization_intent() {
-            StartupListIntent::RefreshList {
-                target:
-                    crate::settings::StartupListTarget::PhysicalList {
-                        zip_prefix: Some(prefix),
-                        ..
-                    },
-                ..
-            } => crate::zip_tree::ZipNavState::refresh_prefix(tree, prefix),
-            StartupListIntent::RestoreList {
-                target:
-                    crate::settings::StartupListTarget::PhysicalList {
-                        zip_prefix: Some(prefix),
-                        ..
-                    },
-                ..
-            } => (
-                crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), prefix)
-                    .unwrap_or_else(|| crate::zip_tree::ZipNavState::new(tree)),
-                crate::zip_tree::ZipRefreshPosition::Open,
-            ),
-            _ => (
-                crate::zip_tree::ZipNavState::new(tree),
-                crate::zip_tree::ZipRefreshPosition::Open,
-            ),
+        let (nav, refresh_position) = if let Some(nav) =
+            startup_list_restore::origin_page_zip_nav(tree.clone(), &restore_intent)
+        {
+            (nav, crate::zip_tree::ZipRefreshPosition::Open)
+        } else {
+            match restore_intent.materialization_intent() {
+                StartupListIntent::RefreshList {
+                    target:
+                        crate::settings::StartupListTarget::PhysicalList {
+                            zip_prefix: Some(prefix),
+                            ..
+                        },
+                    ..
+                } => crate::zip_tree::ZipNavState::refresh_prefix(tree, prefix),
+                StartupListIntent::RestoreList {
+                    target:
+                        crate::settings::StartupListTarget::PhysicalList {
+                            zip_prefix: Some(prefix),
+                            ..
+                        },
+                    ..
+                } => (
+                    crate::zip_tree::ZipNavState::restore_prefix(tree.clone(), prefix)
+                        .unwrap_or_else(|| crate::zip_tree::ZipNavState::new(tree)),
+                    crate::zip_tree::ZipRefreshPosition::Open,
+                ),
+                _ => (
+                    crate::zip_tree::ZipNavState::new(tree),
+                    crate::zip_tree::ZipRefreshPosition::Open,
+                ),
+            }
         };
         let (items, image_metas) = book_materialization::materialize_archive_level(
             &nav.tree,
@@ -45955,6 +46362,10 @@ impl App {
         has_foreign_archives: bool,
         restore_intent: StartupListIntent,
     ) {
+        if has_foreign_archives && let Some(page) = restore_intent.origin_page() {
+            self.queue_origin_page_landing(page.clone());
+            self.mark_origin_page_unverified();
+        }
         let offer_foreign = has_foreign_archives
             && self
                 .zip_nav
@@ -46056,11 +46467,20 @@ impl App {
             };
             let request_id = NEXT_HISTORY_ARCHIVE_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
             let phase = if let Some(backing_path) = self.try_archive_cache_lookup(zip_path) {
-                let Ok(preflight) =
-                    self.start_physical_history_preflight(backing_path.clone(), None)
-                else {
-                    return;
-                };
+                let preflight =
+                    match self.start_physical_history_preflight(backing_path.clone(), None) {
+                        Ok(preflight) => preflight,
+                        Err(error) => {
+                            if restore_intent.origin_page().is_some() {
+                                self.cancel_origin_page_landing_for_intent(&restore_intent);
+                                crate::logger::log(format!(
+                                    "converted origin backing preflight could not start: {error}"
+                                ));
+                                self.show_feedback_warning("[書庫を読み込めませんでした]".into());
+                            }
+                            return;
+                        }
+                    };
                 PhysicalHistoryPhase::ArchivePreflighting {
                     backing_path,
                     preflight,
@@ -48374,6 +48794,8 @@ impl App {
         )>,
     ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
+        self.prepare_origin_page_row_replacement();
+        let origin_landing_generation = self.items_generation;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
         let placeholder_count = self.pdf_placeholder_count.take();
         let need_rebuild = !rows_already_installed
@@ -48596,6 +49018,7 @@ impl App {
             let outcome = self.open_deferred_fullscreen_after_enumerate(deferred);
             self.handle_deferred_fs_open_outcome(outcome);
         }
+        self.carry_origin_page_projection(origin_landing_generation);
         self.finish_main_list_open(restore_intent);
         Ok(())
     }
@@ -48643,6 +49066,10 @@ impl App {
         // ここに None で到達するが、将来 pending を cancel 後に再利用する経路が
         // 追加されても古い結果を適用しないための念押し。
         if handle.cancel.load(Ordering::Relaxed) {
+            let origin_request = self.origin_page_request_for_pdf(pdf_path, phase);
+            if let Some(id) = origin_request {
+                self.finish_origin_page_landing(id);
+            }
             let mut pending = self.pdf_enumerate_pending.take().unwrap();
             let restore = pending.4.take();
             let phase = pending.5;
@@ -48684,6 +49111,10 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => {
                 // ワーカーが切断 (通常起きない)
                 let path = pdf_path.clone();
+                let origin_request = self.origin_page_request_for_pdf(pdf_path, phase);
+                if let Some(id) = origin_request {
+                    self.finish_origin_page_landing(id);
+                }
                 self.foreground_consumed_external_view_terminal(viewer_adoption);
                 let mut pending = self.pdf_enumerate_pending.take().unwrap();
                 let restore = pending.4.take();
@@ -48803,6 +49234,9 @@ impl App {
                     self.fs_nav_after_pdf_enumerate = None;
                     self.finish_visible_container_fs_nav_failed();
                     return;
+                }
+                if matches!(phase, PdfOpenPhase::CommittedVerification { .. }) {
+                    self.cancel_origin_page_landing_for_pdf(&pdf_path, &phase);
                 }
                 let route = self.route_pdf_open_failure(
                     owner.as_ref().clone(),
@@ -49592,6 +50026,10 @@ impl App {
         video_items: Vec<(usize, PathBuf, u64)>,
         folder_signature: Option<crate::app::folder_scan::FolderScanSignature>,
         prepared_search_index: Option<Arc<file_type_resume::PreparedPageIdentityIndex>>,
+        prepared_page_edits: Option<(
+            page_edit_snapshot::PageEditSnapshot,
+            page_edit_snapshot::PageEditProjection,
+        )>,
     ) {
         self.start_loading_items_inner(
             source_path,
@@ -49601,7 +50039,7 @@ impl App {
             video_items,
             folder_signature,
             None,
-            None,
+            prepared_page_edits,
             None,
             None,
             None,
@@ -50296,8 +50734,6 @@ impl App {
         self.retire_smart_folder_payloads([
             Box::new(previous_page_index) as smart_folder::RetiredSmartFolderPayload
         ]);
-        self.page_edit_snapshot = None;
-
         if let Some(inherited) = synthetic_inherited_view {
             // Publish the destination presentation in the new visible context, after saving
             // the departing position and before seeding/layout. A late frame-end reconcile
@@ -50488,7 +50924,12 @@ impl App {
         if !retained_physical_order {
             self.retire_folder_order_for_listing();
         }
-        self.install_new_items_inner(items, image_metas, !has_prepared_aggregate);
+        self.install_new_items_inner(
+            items,
+            image_metas,
+            !has_prepared_aggregate,
+            item_rows::RowPageEdits::Reset,
+        );
         self.spread_presentation_source = spread_presentation_source;
         if let SpreadPresentationSource::PhysicalDirectory { classification, .. }
         | SpreadPresentationSource::PhysicalListing { classification, .. } =
@@ -50747,6 +51188,7 @@ impl App {
         self.sns_split = None;
         self.sns_split_spread_ctx = None;
         self.local_adjust_page_layers.clear();
+        self.local_adjust_load_states.clear();
         self.local_adjust_pages.clear();
         self.export_crop_page_settings.clear();
         self.export_crop_pages.clear();
@@ -50911,11 +51353,39 @@ impl App {
             cancel,
             restore_started_at,
         } = continuation;
+        // Leaving the old list may have saved an edit after these were read. A list that came
+        // with exact edits re-reads them on the worker, also for a real folder's stacks.
+        let had_direct_page_edits = direct_page_edits.is_some();
+        // The trim editor stays open to input during that read and overlays its own changes,
+        // so the values already in hand serve until then instead of a read on this thread.
+        let mut outdated_view_trim = None;
+        let direct_page_edits = direct_page_edits.and_then(|(snapshot, projection)| {
+            if snapshot
+                .stamp
+                .is_some_and(|stamp| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp))
+            {
+                Some((snapshot, projection))
+            } else {
+                outdated_view_trim = Some(projection.view_trim);
+                None
+            }
+        });
         let mut prepared_page_edits = direct_page_edits.or_else(|| {
             prepared_subfolder
                 .as_mut()
                 .and_then(|metadata| metadata.page_edits.take())
         });
+        let prepare_exact_edits = prepared_page_edits.is_none()
+            && prepared_aggregate.is_none()
+            && (had_direct_page_edits || is_synthetic_view_path(&source_path));
+        if prepare_exact_edits {
+            // Carried row values cannot stand in for an accepted saved-edit baseline.
+            self.clear_page_edit_state();
+            self.schedule_row_page_edit_prepare(0, None);
+        }
+        if let Some((snapshot, _)) = prepared_page_edits.as_ref() {
+            self.adopt_read_page_edit_presence(snapshot);
+        }
         self.page_edit_snapshot = prepared_page_edits
             .as_mut()
             .map(|(snapshot, _)| Box::new(std::mem::take(snapshot)));
@@ -50925,13 +51395,14 @@ impl App {
             self.adjustment_page_params = std::mem::take(&mut projection.adjustment);
         } else if let Some(metadata) = prepared_aggregate.as_mut() {
             self.adjustment_page_params = std::mem::take(&mut metadata.adjustment_page_params);
-        } else if let Some(db) = &self.adjustment_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.adjustment_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let page_map = db.load_page_params(&prefix);
             if !page_map.is_empty() {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(params) = page_map.get(&key) {
+                            self.adjusted_page_keys.insert(key.clone());
                             self.adjustment_page_params.insert(idx, params.clone());
                         }
                     }
@@ -50957,6 +51428,7 @@ impl App {
         let local_adjust_t0 = std::time::Instant::now();
         if let Some(prepared) = prepared_subfolder.as_mut() {
             self.local_adjust_page_layers.clear();
+            self.local_adjust_load_states.clear();
             self.local_adjust_pages = std::mem::take(&mut prepared.local_adjust_pages);
             self.local_adjust_selected_layers.clear();
         } else {
@@ -50986,13 +51458,14 @@ impl App {
             self.export_crop_page_settings =
                 std::mem::take(&mut metadata.export_crop_page_settings);
             self.export_crop_pages = self.export_crop_page_settings.keys().copied().collect();
-        } else if let Some(db) = &self.export_crop_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.export_crop_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let page_map = db.load_by_prefix(&prefix);
             if !page_map.is_empty() {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(settings) = page_map.get(&key) {
+                            self.export_crop_page_keys.insert(key.clone());
                             self.export_crop_page_settings.insert(idx, *settings);
                             self.export_crop_pages.insert(idx);
                         }
@@ -51018,6 +51491,8 @@ impl App {
             self.view_trim_page_overrides = std::mem::take(&mut projection.view_trim);
         } else if let Some(metadata) = prepared_aggregate.as_mut() {
             self.view_trim_page_overrides = std::mem::take(&mut metadata.view_trim_page_overrides);
+        } else if let Some(view_trim) = outdated_view_trim {
+            self.view_trim_page_overrides = view_trim;
         } else {
             self.hydrate_view_trim_page_overrides_for_current_items();
         }
@@ -51044,13 +51519,14 @@ impl App {
             self.mask_pages = std::mem::take(&mut metadata.mask_pages);
             self.conceal_pages = std::mem::take(&mut metadata.conceal_pages);
             self.comic_pages = std::mem::take(&mut metadata.comic_pages);
-        } else if let Some(db) = &self.mask_db {
+        } else if !prepare_exact_edits && let Some(db) = &self.mask_db {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
             let mask_keys = db.load_mask_keys(&prefix);
             if !mask_keys.is_empty() {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if mask_keys.contains(&key) {
+                            self.mask_page_keys.insert(key.clone());
                             self.mask_pages.insert(idx);
                         }
                     }
@@ -51061,6 +51537,7 @@ impl App {
         // 隠蔽加工マスク: バッジ用に「マスクを持つページ」を集合化 (mask_db と同様)
         if prepared_aggregate.is_none()
             && prepared_page_edits.is_none()
+            && !prepare_exact_edits
             && let Some(db) = &self.conceal_db
         {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
@@ -51069,6 +51546,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if conceal_keys.contains(&key) {
+                            self.conceal_page_keys.insert(key.clone());
                             self.conceal_pages.insert(idx);
                         }
                     }
@@ -51079,6 +51557,7 @@ impl App {
         // テキスト注釈 (comic): バッジ用に「注釈を持つページ」を集合化 (mask_db と同様)。
         if prepared_aggregate.is_none()
             && prepared_page_edits.is_none()
+            && !prepare_exact_edits
             && let Some(db) = &self.comic_db
         {
             let prefix = crate::adjustment_db::normalize_path(&source_path);
@@ -51087,6 +51566,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if comic_keys.contains(&key) {
+                            self.comic_page_keys.insert(key.clone());
                             self.comic_pages.insert(idx);
                         }
                     }
@@ -51106,6 +51586,9 @@ impl App {
             );
         }
         // visible_indices はアイテム設定後 (下の行) に再計算される
+
+        // The DB reads above replaced the values projected at the row boundary.
+        self.reproject_page_edit_owners();
 
         // ── カタログを開く + cache_map ロード + 削除掃除 ──
         let catalog_open_t0 = std::time::Instant::now();
@@ -51683,17 +52166,12 @@ impl App {
             );
             let projection = &session.view().projection;
             projection.reader_order().as_slice() != images.as_slice()
-                || if self.current_context_is_compiled_book() {
-                    projection.counted_order().as_slice()
-                        != crate::ui_helpers::counted_page_display_indices(
-                            &self.items,
-                            self.viewer_sequence_order(),
-                            true,
-                        )
-                        .as_slice()
-                } else {
-                    projection.counted_order().as_slice() != images.as_slice()
-                }
+                || projection.counted_order().as_slice()
+                    != crate::ui_helpers::counted_page_display_indices(
+                        &self.items,
+                        self.viewer_sequence_order(),
+                    )
+                    .as_slice()
         });
         if changed {
             self.close_page_overview();
@@ -51800,7 +52278,7 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
     ) {
         self.retire_folder_order_for_listing();
-        self.install_new_items_inner(items, image_metas, true);
+        self.install_new_items_inner(items, image_metas, true, item_rows::RowPageEdits::Reset);
     }
 
     /// Installs an asynchronously prepared aggregate without consulting container databases on
@@ -51812,41 +52290,13 @@ impl App {
         image_metas: Vec<Option<(i64, i64)>>,
         page_identity_index: Arc<file_type_resume::PreparedPageIdentityIndex>,
     ) {
-        if !matches!(recipe, book_materialization::ProjectionRecipe::OrdinaryList)
-            || !matches!(
-                self.top_level_grid_view.surface(),
-                top_level_grid_view::TopLevelGridSurface::Folder
-            )
-        {
-            self.retire_folder_order_for_listing();
-        }
-        // Only a same-document book reprojection retains direction evidence. Other
-        // aggregate owners (Search/Collection) keep their existing source retirement.
-        let retained_source = match (&recipe, &self.spread_presentation_source) {
-            (
-                book_materialization::ProjectionRecipe::Book(
-                    book_materialization::BookScope::Document(path),
-                ),
-                SpreadPresentationSource::Document { key, .. },
-            ) if crate::folder_tree::path_eq(path, key)
-                && self
-                    .current_folder
-                    .as_deref()
-                    .is_some_and(|folder| crate::folder_tree::path_eq(folder, key)) =>
-            {
-                Some(self.spread_presentation_source.clone())
-            }
-            _ => None,
-        };
-        self.install_new_items_inner(items, image_metas, false);
-        if let Some(source) = retained_source {
-            self.spread_presentation_source = source;
-        }
-        self.projection_recipe = recipe;
-        let previous = std::mem::replace(&mut self.page_identity_index, page_identity_index);
-        self.retire_smart_folder_payloads([
-            Box::new(previous) as smart_folder::RetiredSmartFolderPayload
-        ]);
+        self.install_prepared_aggregate_items_with_page_edits(
+            recipe,
+            items,
+            image_metas,
+            page_identity_index,
+            item_rows::RowPageEdits::Reset,
+        );
     }
 
     fn install_new_items_inner(
@@ -51854,10 +52304,9 @@ impl App {
         items: Vec<GridItem>,
         image_metas: Vec<Option<(i64, i64)>>,
         refresh_container_metadata: bool,
+        edits: item_rows::RowPageEdits,
     ) {
         self.end_page_edit_tools_before_items_adoption("install_new_items", &items);
-        self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
-        self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         debug_assert_eq!(items.len(), image_metas.len());
         if matches!(
             self.top_level_grid_view.surface(),
@@ -51869,8 +52318,7 @@ impl App {
         if !self.navigation_scope.is_detached_physical() {
             self.cancel_content_identity_detection();
         }
-        self.persist_pending_view_trim_state();
-        self.items = items;
+        self.replace_item_rows(items, edits);
         self.spread_presentation_source = SpreadPresentationSource::Other;
         self.global_search.clear_projection_branches();
         self.tag_view_applied_times.clear();
@@ -51886,18 +52334,13 @@ impl App {
                 _ => ThumbnailState::Pending,
             })
             .collect();
-        self.bump_items_generation();
         self.invalidate_facet_name_cache();
         // 一覧全体の差し替えでは同じ index が別アイテムを指し得るため、クリック範囲選択の
         // 起点を失効させる。Ctrl+G streaming のように内容 identity で追従できる経路だけ、
         // 呼び出し側が旧 key を保存して新世代へ明示的に再マップする。
         self.grid_click_selection_anchor = None;
         self.view_trim_mode = false;
-        self.view_trim_page_apply_root_idx = None;
-        self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
-        self.view_trim_page_overrides.clear();
-        self.view_trim_dirty_page_overrides.clear();
-        self.view_trim_save_pending = false;
+        self.view_trim_save_pending = Default::default();
         if let Some(pending) = self.details_meta_pending.take() {
             pending.cancel.store(true, Ordering::Relaxed);
         }
@@ -54166,31 +54609,42 @@ impl App {
     pub(crate) fn clear_page_edit_state(&mut self) {
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
-        self.page_edit_reconcile_pending = None;
-        self.page_edit_snapshot = None;
-        self.adjustment_page_params.clear();
-        self.local_adjust_page_layers.clear();
-        self.local_adjust_pages.clear();
-        self.local_adjust_selected_layers.clear();
-        self.export_crop_page_settings.clear();
-        self.export_crop_pages.clear();
-        self.view_trim_page_apply_root_idx = None;
-        self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
         self.persist_pending_view_trim_state();
-        self.view_trim_page_overrides.clear();
-        self.view_trim_dirty_page_overrides.clear();
-        self.mask_pages.clear();
-        self.conceal_pages.clear();
-        self.comic_pages.clear();
-        // 進行中のスタンプ埋め込み worker は別フォルダ/別ページへ移ったので破棄 (R2-6)。
-        if let Some(p) = self.stamp_embed_pending.take() {
-            p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.discard_row_page_edits();
         self.reproject_page_edit_owners();
     }
 
     pub(crate) fn virtual_list_context_id(&self) -> ViewerContextId {
         self.projected_viewer_context_id()
+    }
+
+    // Called only as a read result is adopted into its accepted viewer/list projection.
+    // Legacy ZIP migration can introduce spellings missing from the startup rollup.
+    fn adopt_read_page_edit_presence(&mut self, snapshot: &page_edit_snapshot::PageEditSnapshot) {
+        if !snapshot
+            .stamp
+            .is_some_and(|stamp| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp))
+        {
+            return;
+        }
+        self.adjusted_page_keys
+            .extend(snapshot.adjustment.keys().cloned());
+        self.export_crop_page_keys
+            .extend(snapshot.export_crop.keys().cloned());
+        self.mask_page_keys.extend(snapshot.mask.iter().cloned());
+        self.conceal_page_keys
+            .extend(snapshot.conceal.iter().cloned());
+        self.comic_page_keys.extend(snapshot.comic.iter().cloned());
+        self.local_adjust_page_keys.extend(
+            snapshot
+                .local_adjust
+                .iter()
+                .filter(|key| {
+                    !snapshot.volatile_keys.contains(*key)
+                        && !self.local_adjust_write_pending.contains_key(*key)
+                })
+                .cloned(),
+        );
     }
 
     pub(crate) fn install_prepared_page_edits(
@@ -54205,6 +54659,7 @@ impl App {
             projection,
             ..
         } = prepared;
+        self.adopt_read_page_edit_presence(&snapshot);
         self.page_edit_snapshot = Some(Box::new(snapshot));
         self.adjustment_page_params = projection.adjustment;
         self.export_crop_page_settings = projection.export_crop;
@@ -54215,15 +54670,22 @@ impl App {
         self.comic_pages = projection.comic;
         self.local_adjust_pages = projection.local_adjust;
         self.reproject_page_edit_owners();
+        self.refresh_open_picker_adjustment_values();
     }
 
     /// Reconcile only the mounted bundle. Parked bundles retain their compact order and check
     /// the process-wide write stamp on remount; no database query runs on this thread.
-    fn poll_page_edit_reconciliation(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_page_edit_reconciliation(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
 
         const KEY_ORDER_ITEMS_PER_FRAME: usize = 2048;
         const KEY_ORDER_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
+
+        // An overlay drag keeps its draft in the values that adoption replaces. The read
+        // stays pending until the drag ends and is then checked against later writes.
+        if self.page_edit_reconcile_pending.is_some() && self.page_edit_overlay_drag_active() {
+            return;
+        }
 
         if matches!(
             self.page_edit_reconcile_pending,
@@ -54236,9 +54698,13 @@ impl App {
             };
             if self.virtual_list_context_id() != build.context_id
                 || self.items_generation != build.items_generation
-                || self.page_edit_revision != build.page_edit_revision
                 || self.items.len() != build.item_count
             {
+                // Replacing the rows discards this request. One that survived belongs to rows
+                // changed in place, which still have no saved values.
+                if self.page_edit_snapshot.is_none() {
+                    self.schedule_row_page_edit_prepare(0, build.overlay);
+                }
                 return;
             }
             let started = std::time::Instant::now();
@@ -54265,6 +54731,18 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
+            // A read cannot be accepted while a writer runs. Its guard repaints on completion.
+            if crate::page_edit_write_epoch::PAGE_EDIT_WRITES
+                .sample()
+                .active_writers
+                != 0
+            {
+                self.page_edit_reconcile_pending =
+                    Some(page_edit_snapshot::ReconcileStatus::Building(build));
+                return;
+            }
+            // Only the row keys are read so far; an edit accepted meanwhile is read below.
+            build.page_edit_revision = self.page_edit_revision;
             self.spawn_virtual_page_edit_prepare_from_order(build);
             return;
         }
@@ -54280,7 +54758,8 @@ impl App {
         {
             let still_current = self.virtual_list_context_id() == *context_id
                 && self.items_generation == *items_generation
-                && self.page_edit_revision == *page_edit_revision;
+                && (self.page_edit_snapshot.is_none()
+                    || self.page_edit_revision == *page_edit_revision);
             let stamp = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
             // The writer guard repaints on completion, which resumes this retry.
             // Polling here would keep an idle view updating while a writer runs.
@@ -54298,11 +54777,11 @@ impl App {
             }
             let retry_attempt = *retry_attempt;
             self.page_edit_reconcile_pending = None;
-            if !still_current {
+            if self.page_edit_snapshot.is_none() {
+                self.schedule_row_page_edit_prepare(retry_attempt, None);
                 return;
             }
-            if self.page_edit_snapshot.is_none() {
-                self.prepare_page_edits_for_current_virtual_items_with_attempt(retry_attempt);
+            if !still_current {
                 return;
             }
             self.spawn_existing_page_edit_reconciliation(ctx, true, retry_attempt);
@@ -54311,10 +54790,9 @@ impl App {
         if let Some(page_edit_snapshot::ReconcileStatus::Running(pending)) =
             self.page_edit_reconcile_pending.as_ref()
         {
-            let retry_initial = pending.order.is_none()
-                && self.virtual_list_context_id() == pending.context_id
-                && self.items_generation == pending.items_generation
-                && self.page_edit_revision == pending.page_edit_revision;
+            // An accepted edit or a row changed in place makes the first read stale, but the
+            // list still has no snapshot to reconcile, so that read has to run again.
+            let retry_initial = pending.order.is_none() && self.page_edit_snapshot.is_none();
             match pending.receiver.try_recv() {
                 Ok(Ok(Some(ready))) => {
                     let current = self.virtual_list_context_id() == pending.context_id
@@ -54362,7 +54840,7 @@ impl App {
                         return;
                     }
                     if retry_initial {
-                        self.prepare_page_edits_for_current_virtual_items();
+                        self.schedule_row_page_edit_prepare(0, None);
                         return;
                     }
                     ctx.request_repaint();
@@ -54370,7 +54848,7 @@ impl App {
                 Ok(Ok(None)) => {
                     self.page_edit_reconcile_pending = None;
                     if retry_initial {
-                        self.prepare_page_edits_for_current_virtual_items();
+                        self.schedule_row_page_edit_prepare(0, None);
                         return;
                     }
                     ctx.request_repaint();
@@ -54380,22 +54858,27 @@ impl App {
                         Ok(Err(error)) => error,
                         _ => "worker disconnected".to_owned(),
                     };
-                    let current = self.virtual_list_context_id() == pending.context_id
-                        && self.items_generation == pending.items_generation
-                        && self.page_edit_revision == pending.page_edit_revision;
+                    let rows_current = self.virtual_list_context_id() == pending.context_id
+                        && self.items_generation == pending.items_generation;
+                    let current = rows_current
+                        && (retry_initial || self.page_edit_revision == pending.page_edit_revision);
                     let started_stamp = pending.started_stamp;
                     let context_id = pending.context_id;
                     let items_generation = pending.items_generation;
                     let page_edit_revision = pending.page_edit_revision;
                     let retry_attempt = pending.retry_attempt.saturating_add(1);
                     self.page_edit_reconcile_pending = None;
+                    if retry_initial && !rows_current {
+                        self.schedule_row_page_edit_prepare(0, None);
+                        return;
+                    }
                     let now = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
                     if current
                         && (now.active_writers != 0
                             || now.completed_writes != started_stamp.completed_writes)
                     {
                         if retry_initial {
-                            self.prepare_page_edits_for_current_virtual_items();
+                            self.schedule_row_page_edit_prepare(0, None);
                         } else {
                             ctx.request_repaint();
                         }
@@ -54664,6 +55147,12 @@ impl App {
             }
         }
         current.stamp = Some(prepared.stamp);
+        // Only the reread keys are fresh. The rest of `current` can name keys that a
+        // sibling removed and this list's order cannot reconcile (e.g. search hits).
+        let mut read = prepared.snapshot;
+        read.stamp = Some(prepared.stamp);
+        read.volatile_keys = current.volatile_keys.clone();
+        self.adopt_read_page_edit_presence(&read);
         self.page_edit_snapshot = Some(current);
         for index in changed {
             self.bump_erase_mask_generation(index);
@@ -54675,32 +55164,12 @@ impl App {
     /// Rebuild an exact-key owner after a virtual list changes its index space without going
     /// through a Phase A/B install (Snapshot Lock and its saved-list return).
     fn prepare_page_edits_for_current_virtual_items(&mut self) {
-        self.prepare_page_edits_for_current_virtual_items_with_attempt(0);
-    }
-
-    fn prepare_page_edits_for_current_virtual_items_with_attempt(&mut self, retry_attempt: u8) {
         let overlay = self
             .page_edit_snapshot
             .as_ref()
             .map(|snapshot| snapshot.volatile_overlay());
         self.clear_page_edit_state();
-        // Only a fixed batch of GridItem keys is normalized per frame. The compact order is
-        // finalized and queried on a worker, without cloning the whole item list on the UI.
-        self.page_edit_reconcile_pending = Some(page_edit_snapshot::ReconcileStatus::Building(
-            page_edit_snapshot::ReconcileBuild {
-                context_id: self.virtual_list_context_id(),
-                items_generation: self.items_generation,
-                page_edit_revision: self.page_edit_revision,
-                item_count: self.items.len(),
-                builder: page_edit_snapshot::PageKeyOrderBuilder::new(),
-                overlay,
-                availability: page_edit_snapshot::PageEditAvailability::for_app(self),
-                retry_attempt,
-            },
-        ));
-        if let Some(ctx) = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.repaint_context() {
-            ctx.request_repaint();
-        }
+        self.schedule_row_page_edit_prepare(0, overlay);
     }
 
     fn spawn_virtual_page_edit_prepare_from_order(
@@ -54858,6 +55327,7 @@ impl App {
 
     fn hydrate_local_adjust_layer_keys_for_current_items(&mut self) {
         self.local_adjust_page_layers.clear();
+        self.local_adjust_load_states.clear();
         self.local_adjust_pages.clear();
         self.local_adjust_selected_layers.clear();
 
@@ -54882,6 +55352,9 @@ impl App {
 
         for (idx, key) in key_by_idx {
             if existing.contains(&key) {
+                if !self.local_adjust_write_pending.contains_key(&key) {
+                    self.local_adjust_page_keys.insert(key.clone());
+                }
                 self.local_adjust_pages.insert(idx);
             }
         }
@@ -54900,15 +55373,29 @@ impl App {
             self.local_adjust_selected_layers.remove(&idx);
             return false;
         };
-        let Some(layers) = self
+        let layers = match self
             .local_adjust_db
             .as_ref()
-            .and_then(|db| db.get_layers(&key))
-        else {
-            self.local_adjust_pages.remove(&idx);
-            self.local_adjust_selected_layers.remove(&idx);
-            Self::set_page_key_presence(&mut self.local_adjust_page_keys, &key, false);
-            return false;
+            .ok_or_else(|| "local adjust DB unavailable".to_owned())
+            .and_then(|db| db.get_layers_checked(&key))
+        {
+            Ok(Some(layers)) => {
+                self.local_adjust_load_states.remove(&key);
+                layers
+            }
+            Ok(None) => {
+                self.local_adjust_pages.remove(&idx);
+                self.local_adjust_selected_layers.remove(&idx);
+                Self::set_page_key_presence(&mut self.local_adjust_page_keys, &key, false);
+                return false;
+            }
+            Err(error) => {
+                crate::logger::log(format!("local_adjust: unreadable key={key}: {error}"));
+                self.local_adjust_pages.remove(&idx);
+                self.local_adjust_load_states
+                    .insert(key, LocalAdjustLoadState::Unreadable);
+                return false;
+            }
         };
 
         let loaded = !layers.is_empty();
@@ -54935,6 +55422,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(params) = page_map.get(&key) {
+                            self.adjusted_page_keys.insert(key.clone());
                             self.adjustment_page_params.insert(idx, params.clone());
                         }
                     }
@@ -54948,6 +55436,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if let Some(settings) = page_map.get(&key) {
+                            self.export_crop_page_keys.insert(key.clone());
                             self.export_crop_page_settings.insert(idx, *settings);
                             self.export_crop_pages.insert(idx);
                         }
@@ -54962,6 +55451,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if mask_keys.contains(&key) {
+                            self.mask_page_keys.insert(key.clone());
                             self.mask_pages.insert(idx);
                         }
                     }
@@ -54974,6 +55464,7 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if conceal_keys.contains(&key) {
+                            self.conceal_page_keys.insert(key.clone());
                             self.conceal_pages.insert(idx);
                         }
                     }
@@ -54986,12 +55477,15 @@ impl App {
                 for idx in 0..self.items.len() {
                     if let Some(key) = self.page_path_key(idx) {
                         if comic_keys.contains(&key) {
+                            self.comic_page_keys.insert(key.clone());
                             self.comic_pages.insert(idx);
                         }
                     }
                 }
             }
         }
+        // Accepted writes take precedence over the DB presence read above.
+        self.reproject_page_edit_owners();
     }
 
     /// Apply ownership and true-close cleanup after choosing a surviving target.
@@ -55145,7 +55639,15 @@ impl App {
                 self.image_metas.remove(i);
             }
         }
+        // The snapshot names rows by position, so its order shifts with them.
+        if let Some(snapshot) = self.page_edit_snapshot.as_mut() {
+            snapshot.order = Arc::new(snapshot.order.without_indices(&sorted_asc));
+        }
         self.bump_items_generation();
+        // The first read named the rows before this removal, so it starts over.
+        if self.page_edit_snapshot.is_none() && self.page_edit_reconcile_pending.is_some() {
+            self.schedule_row_page_edit_prepare(0, None);
+        }
         self.adopt_book_composition_item_removal(composition_remap);
         self.remove_paths_from_subfolder_expansion_snapshot(&removed_snapshot_paths);
         self.remove_paths_from_smart_folder_snapshots(&removed_snapshot_paths);
@@ -55763,15 +56265,7 @@ impl App {
         &mut self,
         removed: &[std::path::PathBuf],
     ) {
-        self.purge_video_resume_positions_for_rename_scope(removed, true, false);
-    }
-
-    fn purge_video_resume_positions_for_rename_destination(
-        &mut self,
-        removed: &[PathBuf],
-        include_shared: bool,
-    ) {
-        self.purge_video_resume_positions_for_rename_scope(removed, include_shared, true);
+        self.purge_video_resume_positions_for_rename_scope(removed, true, false, None);
     }
 
     fn purge_video_resume_positions_for_rename_scope(
@@ -55779,6 +56273,7 @@ impl App {
         removed: &[PathBuf],
         include_shared: bool,
         file_only: bool,
+        cache_roots: Option<&HashSet<String>>,
     ) {
         if removed.is_empty() {
             return;
@@ -55791,13 +56286,27 @@ impl App {
             }
         } else if include_shared {
             self.book_resume_meters.remove_scopes(removed);
+        } else {
+            self.book_resume_meters.remove_archive_scopes(removed);
         }
-        let tree_matches = removed_path_key_matcher(removed);
+        let tree_matches = removed_path_key_matcher(if cache_roots.is_some() {
+            &removed[..1]
+        } else {
+            removed
+        });
+        let parked_matches = rename_stale_destination::destination_matcher(
+            removed.first().map(PathBuf::as_path),
+            cache_roots,
+            file_only,
+        );
         let roots: Vec<_> = removed
             .iter()
             .map(|path| crate::adjustment_db::normalize_path(path))
             .collect();
         let matches_key = |key: &str| {
+            if cache_roots.is_some() {
+                return parked_matches(key);
+            }
             if file_only {
                 roots.iter().any(|root| {
                     key == root
@@ -55876,9 +56385,11 @@ impl App {
             true,
             true,
             false,
+            None,
         );
     }
 
+    #[cfg(test)]
     fn purge_shared_metadata_for_rename_destination(
         &mut self,
         removed: &[PathBuf],
@@ -55886,7 +56397,14 @@ impl App {
     ) {
         // Exact and virtual sidecar roots were parked before this boundary. Never purge
         // slash descendants belonging to an older directory with the same name.
-        self.purge_shared_metadata_for_rename_scope(removed, &[], include_shared, false, true);
+        self.purge_shared_metadata_for_rename_scope(
+            removed,
+            &[],
+            include_shared,
+            false,
+            true,
+            None,
+        );
     }
 
     fn purge_shared_metadata_for_rename_scope(
@@ -55896,13 +56414,26 @@ impl App {
         include_shared: bool,
         sidecars: bool,
         file_only: bool,
+        cache_roots: Option<&HashSet<String>>,
     ) {
-        let tree_matches = removed_path_key_matcher(removed);
+        let tree_matches = removed_path_key_matcher(if cache_roots.is_some() {
+            &removed[..1]
+        } else {
+            removed
+        });
+        let parked_matches = rename_stale_destination::destination_matcher(
+            removed.first().map(PathBuf::as_path),
+            cache_roots,
+            file_only,
+        );
         let roots: Vec<_> = removed
             .iter()
             .map(|path| crate::adjustment_db::normalize_path(path))
             .collect();
         let matches_key = |key: &str| {
+            if cache_roots.is_some() {
+                return parked_matches(key);
+            }
             if file_only {
                 roots.iter().any(|root| {
                     key == root
@@ -55950,13 +56481,15 @@ impl App {
                         key,
                         crate::book_resume_key::BookResumeKey::ArchiveLevel { .. }
                     ))
-                    && removed.iter().any(|path| {
+                    && (removed.iter().any(|path| {
                         if file_only {
                             key.matches_file_family(path)
                         } else {
                             key.matches_source_family(path, true)
                         }
-                    })
+                    }) || cache_roots.is_some_and(|roots| {
+                        rename_stale_destination::resume_cache_root_contains(roots, key, file_only)
+                    }))
             })
         {
             self.last_book_resume = None;
@@ -57040,6 +57573,7 @@ impl App {
                 self.adjustment_page_params = page.adjustment_page_params;
                 self.local_adjust_pages = page.local_adjust_pages;
                 self.local_adjust_page_layers.clear();
+                self.local_adjust_load_states.clear();
                 self.local_adjust_selected_layers.clear();
                 self.export_crop_pages = page.export_crop_page_settings.keys().copied().collect();
                 self.export_crop_page_settings = page.export_crop_page_settings;
@@ -57904,6 +58438,7 @@ impl App {
         {
             if suppress_generic(job) {
                 job.generic_pending = false;
+                job.origin_destination_was_absent = false;
                 changed += 1;
             }
         }
@@ -57934,6 +58469,7 @@ impl App {
             scope,
             Vec::new(),
             false,
+            false,
         );
     }
 
@@ -57944,6 +58480,7 @@ impl App {
         scope: crate::collection_store::CollectionSourceMigrationScope,
         converted_archive_rels: Vec<PathBuf>,
         shell_memory_adopted: bool,
+        origin_destination_was_absent: bool,
     ) {
         self.ensure_rename_migration_journal_loaded();
         let mut job = crate::rename_key_migration::PathMigrationJob::shell_rename(
@@ -57953,6 +58490,7 @@ impl App {
         );
         job.converted_archive_rels = converted_archive_rels;
         job.shell_memory_adopted = shell_memory_adopted;
+        job.origin_destination_was_absent = origin_destination_was_absent;
         job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
@@ -58080,7 +58618,7 @@ impl App {
             };
             let old_path = old_path.to_path_buf();
             let new_path = new_path.to_path_buf();
-            let job = self
+            let mut job = self
                 .rename_migration_queue
                 .pop_front()
                 .expect("front exists");
@@ -58090,6 +58628,8 @@ impl App {
             let worker_new = new_path;
             let worker_tree = job.mappings[0].tree;
             let worker_rels = job.converted_archive_rels.clone();
+            let worker_origin_destination_was_absent =
+                std::mem::take(&mut job.origin_destination_was_absent);
             #[cfg(test)]
             let test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
             match std::thread::Builder::new()
@@ -58099,12 +58639,13 @@ impl App {
                     let _test_epoch_scope =
                         test_epoch_scope.map(crate::page_edit_write_epoch::TestEpochScope::enter);
                     let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        crate::rename_key_migration::run_at_with_converted_archives(
+                        crate::rename_key_migration::run_at_with_origin_destination(
                             &data_dir,
                             &worker_old,
                             &worker_new,
                             worker_tree,
                             &worker_rels,
+                            worker_origin_destination_was_absent,
                         )
                     }))
                     .unwrap_or_else(|_| {
@@ -58125,6 +58666,7 @@ impl App {
                 }
                 Err(e) => {
                     crate::logger::log(format!("[RENAME-MIG] spawn failed (requeue): {e}"));
+                    job.origin_destination_was_absent = worker_origin_destination_was_absent;
                     self.rename_migration_queue.push_front(job);
                 }
             }
@@ -58226,7 +58768,11 @@ impl App {
             && self.adjustment_standard_drag_session.is_none()
         {
             self.rename_rehydrate_main_deferred = false;
+            let synchronous = self.page_edit_snapshot.is_none() && self.current_folder.is_some();
             self.rehydrate_mounted_context_after_rename();
+            if synchronous {
+                self.reproject_page_edit_owners();
+            }
         }
         if let Some(in_flight) = self.rename_migration_in_flight.take() {
             match in_flight {
@@ -58506,6 +59052,26 @@ impl App {
     /// mounted 文脈の per-page 編集 state (idx キー) と★/タグ表示キャッシュを DB から
     /// 再構築する。`rehydrate_page_edit_state_for_current_items` は移行後の DB を読むので
     /// 値は正しくなる。
+    pub(crate) fn rehydrate_main_after_viewer_mode_change(&mut self) {
+        if self.page_edit_snapshot.is_some() {
+            return;
+        }
+        let Some(folder) = self
+            .current_folder
+            .clone()
+            .filter(|path| !is_synthetic_view_path(path))
+        else {
+            return;
+        };
+        if self.adjustment_drag_session.is_some() || self.adjustment_standard_drag_session.is_some()
+        {
+            self.rename_rehydrate_main_deferred = true;
+        } else {
+            self.rehydrate_page_edit_state_for_current_items(&folder);
+            self.reproject_page_edit_owners();
+        }
+    }
+
     fn rehydrate_mounted_context_after_rename(&mut self) {
         let Some(folder) = self.current_folder.clone() else {
             return;
@@ -58900,6 +59466,7 @@ impl App {
         }
         self.apply_content_identity_store_mutations(store_mutations);
         let succeeded = pending.succeeded;
+        self.discard_undo_paths(&succeeded);
         let succeeded_scopes = pending
             .source_scopes
             .into_iter()
@@ -59735,7 +60302,6 @@ impl App {
                 &crate::ui_helpers::counted_page_display_indices(
                     &self.items,
                     self.current_reader_order(),
-                    self.current_context_is_compiled_book(),
                 ),
                 idx,
             )? - 1,
@@ -61031,6 +61597,12 @@ impl App {
             .flatten()
     }
 
+    pub(crate) fn choose_bookmark_view_sort(&mut self, order: crate::settings::SortOrder) {
+        self.settings.choose_sort_order(order);
+        self.settings.save();
+        self.set_bookmark_view_sort(crate::bookmark_browser::BookmarkViewSort::Normal(order));
+    }
+
     pub(crate) fn set_bookmark_view_sort(
         &mut self,
         sort: crate::bookmark_browser::BookmarkViewSort,
@@ -61061,6 +61633,7 @@ impl App {
                 self.bookmark_view_sort,
                 &self.settings.grid_display_order,
                 &self.settings.file_type_visibility,
+                self.settings.listing_shuffle_seed,
             );
         let Ok(token) = self.prepare_visible_install(&bookmark_view_synthetic_path(), &items, None)
         else {
@@ -62163,11 +62736,42 @@ impl App {
             return;
         }
         let root = self.book_root_path();
+        let memory_has_rows = self.stale_destination_memory_has_rows(
+            &crate::books::book_folder(&root, &crate::books::normalize_book_name(&new_name)),
+            crate::rename_key_migration::StaleDestinationRange::Folder,
+        );
+        let backup =
+            self.settings.sidecar_backup_enabled || self.settings.tag_sidecar_backup_enabled;
+        let mut loaded_names = std::collections::HashMap::<String, Vec<String>>::new();
+        if backup {
+            for (parent, sidecar) in &self.sidecars {
+                let names = loaded_names
+                    .entry(crate::path_key::normalize_keep_drive(parent))
+                    .or_default();
+                names.extend(
+                    sidecar
+                        .items()
+                        .keys()
+                        .map(|name| name.split("::").next().unwrap_or(name).to_owned()),
+                );
+                names.sort();
+                names.dedup();
+            }
+        }
         self.start_book_op(
             ctx,
             "book-rename",
             crate::books::BookOpIntent::SourceMutation,
-            move || crate::books::rename_book(&root, &old_name, &new_name),
+            move || {
+                crate::books::rename_book_with_backup(
+                    &root,
+                    &old_name,
+                    &new_name,
+                    backup,
+                    loaded_names,
+                    memory_has_rows,
+                )
+            },
         );
     }
 
@@ -62191,10 +62795,10 @@ impl App {
     pub(crate) fn start_book_append(
         &mut self,
         ctx: &egui::Context,
-        sources: Vec<crate::books::BookPageSource>,
-    ) {
+        sources: Vec<crate::books::BookAppendPage>,
+    ) -> bool {
         let book_name = self.active_book_name();
-        self.start_book_append_to_named(ctx, book_name, sources, 0);
+        self.start_book_append_to_named(ctx, book_name, sources, 0)
     }
 
     /// `start_book_append` の本名指定版 (ツールバーのピン留め本へ追加する用)。
@@ -62202,9 +62806,9 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         book_name: String,
-        sources: Vec<crate::books::BookPageSource>,
+        sources: Vec<crate::books::BookAppendPage>,
         skipped_containers: usize,
-    ) {
+    ) -> bool {
         let scope = self.shelf_scope();
         self.start_book_append_to_named_with_scope(
             ctx,
@@ -62212,7 +62816,7 @@ impl App {
             book_name,
             sources,
             skipped_containers,
-        );
+        )
     }
 
     pub(crate) fn start_book_append_to_named_with_scope(
@@ -62220,7 +62824,7 @@ impl App {
         ctx: &egui::Context,
         scope: book_shelf::ShelfScope,
         book_name: String,
-        sources: Vec<crate::books::BookPageSource>,
+        sources: Vec<crate::books::BookAppendPage>,
         skipped_containers: usize,
     ) -> bool {
         if !self.admit_existing_book_name(&book_name) {
@@ -62234,13 +62838,28 @@ impl App {
             self.show_feedback_warning("製本処理中です".into());
             return false;
         }
+        if self.book_append_rename_reflection_pending(&scope.root) {
+            self.show_feedback_warning("名前変更の反映中です。完了後にやり直してください".into());
+            return false;
+        }
         if !self.admit_book_append_followup_mutation() {
             return false;
         }
         self.book_append_operation_sequence =
             self.book_append_operation_sequence.wrapping_add(1).max(1);
         let root = scope.root.clone();
+        let mut seen = std::collections::HashSet::new();
+        let copy_source_books = sources
+            .iter()
+            .filter_map(|page| match &page.origin {
+                crate::book_page_origin::BookPageOrigin::CopyFromBookPage(path) => path.parent(),
+                _ => None,
+            })
+            .filter(|folder| seen.insert(crate::path_key::normalize_keep_drive(folder)))
+            .map(Path::to_path_buf)
+            .collect();
         let intent = crate::books::BookOpIntent::Append {
+            copy_source_books,
             origin: crate::books::BookAppendOrigin::User,
             operation_id: self.book_append_operation_sequence,
             source_context: self.projected_viewer_context_id(),
@@ -62353,6 +62972,43 @@ impl App {
         bookmark_migration_journal_id: Option<&str>,
         collection_tree_migration: Option<(&Path, &Path)>,
     ) {
+        self.apply_book_page_edit_moves_with_journal_and_cache(
+            mappings,
+            bookmark_migration_journal_id,
+            collection_tree_migration,
+            &[],
+        );
+    }
+
+    fn apply_book_page_edit_moves_with_journal_and_cache(
+        &mut self,
+        mappings: &[crate::books::BookPathMapping],
+        bookmark_migration_journal_id: Option<&str>,
+        collection_tree_migration: Option<(&Path, &Path)>,
+        cache_pairs: &[(PathBuf, PathBuf)],
+    ) {
+        let mut undo_moves: Vec<_> = mappings
+            .iter()
+            .map(|m| crate::undo_stack::UndoPathMove {
+                from: m.from.clone(),
+                to: m.to.clone(),
+            })
+            .collect();
+        if let Some((from, to)) = collection_tree_migration {
+            undo_moves.push(crate::undo_stack::UndoPathMove {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+            });
+        }
+        undo_moves.extend(
+            cache_pairs
+                .iter()
+                .map(|(from, to)| crate::undo_stack::UndoPathMove {
+                    from: from.clone(),
+                    to: to.clone(),
+                }),
+        );
+        self.apply_undo_path_moves(&undo_moves);
         self.migrate_book_page_bookmarks(mappings, bookmark_migration_journal_id);
         // Capture the final filesystem map once; SQLite and snapshot publication
         // stay in the shift FIFO, before subsequent opens or maintenance.
@@ -62695,7 +63351,14 @@ impl App {
                 if append.is_none() {
                     self.loop_anim_index_stale = true;
                 }
-                let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
+                let origin_recording_failed = append
+                    .as_ref()
+                    .is_some_and(|summary| summary.origin_recording_failed);
+                let mut result = self.apply_loop_anim_export_outcome_with_book_origin(
+                    outcome,
+                    effects,
+                    origin_recording_failed,
+                );
                 if result.published.is_some() && result.notice.is_empty() {
                     result.notice = book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
                     self.show_feedback_toast(result.notice.clone());
@@ -62721,7 +63384,10 @@ impl App {
                 applied,
             }) => {
                 self.loop_anim_index_stale = true;
-                self.complete_flipbook_book_export(outcome, applied);
+                let origin_recording_failed = append
+                    .as_ref()
+                    .is_some_and(|summary| summary.origin_recording_failed);
+                self.complete_flipbook_book_export(outcome, applied, origin_recording_failed);
                 if let Some(summary) = append {
                     return self.complete_book_op_result(
                         ctx,
@@ -62809,6 +63475,7 @@ impl App {
                 }
             }
             Ok(crate::books::BookOpResult::UndoAppend(result)) => {
+                self.discard_undo_paths(&result.succeeded);
                 let video_paths: Vec<_> = result
                     .succeeded
                     .iter()
@@ -62876,6 +63543,14 @@ impl App {
                 self.show_feedback_toast(format!("本を作成しました: {name}"));
                 crate::logger::log(format!("book created: {}", path.display()));
             }
+            Ok(crate::books::BookOpResult::RenamePreparationFailed {
+                destination,
+                parking,
+                error,
+            }) => {
+                self.adopt_stale_destination_parking(&destination, *parking);
+                self.show_feedback_error(error);
+            }
             Ok(crate::books::BookOpResult::Renamed {
                 old_name,
                 new_name,
@@ -62884,14 +63559,31 @@ impl App {
                 edit_moves,
                 video_moves,
                 bookmark_migration_journal_id,
-                metadata,
+                mut metadata,
+                parking,
             }) => {
+                if let Some(parking) = parking
+                    && !crate::rename_key_migration::same_metadata_key(
+                        &source_folder,
+                        &target_folder,
+                    )
+                {
+                    self.adopt_stale_destination_parking(&target_folder, *parking);
+                }
                 self.complete_changed_book_video_moves(ctx, &video_moves);
+                let cache_pairs = std::mem::take(&mut metadata.converted_cache_pairs);
                 self.adopt_book_store_summary(metadata);
-                self.apply_book_page_edit_moves_with_journal(
+                if !cache_pairs.is_empty() {
+                    self.invalidate_book_bookmarks_after_path_migration();
+                    self.adopt_book_converted_archive_rename(&cache_pairs);
+                }
+                // The ordinary book adoption reloads the resume meters after
+                // both its logical scopes and the cache scopes are invalidated.
+                self.apply_book_page_edit_moves_with_journal_and_cache(
                     &edit_moves,
                     bookmark_migration_journal_id.as_deref(),
                     Some((&source_folder, &target_folder)),
+                    &cache_pairs,
                 );
                 if shelf_current {
                     if self.settings.active_book_name == old_name {
@@ -62927,6 +63619,7 @@ impl App {
                 leftover,
                 metadata,
             }) => {
+                self.discard_undo_paths(std::slice::from_ref(&path));
                 self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
                 self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
                 self.adopt_book_store_summary(metadata);
@@ -68075,7 +68768,7 @@ impl App {
     /// Dispatch a winning context-menu jump with its source and success-only exit intent.
     /// The source rows remain owned and visible during classification, scan and conversion;
     /// the common adoption boundary dismisses a temporary view only when usable rows install.
-    fn begin_context_jump_to_folder(
+    pub(crate) fn begin_context_jump_to_folder(
         &mut self,
         request: crate::ui_dialogs::context_menu::JumpToFolderRequest,
     ) -> Option<PathBuf> {
@@ -68084,6 +68777,7 @@ impl App {
             None,
             None,
             MainListRequestStage::Admission,
+            StartupListIntent::ExplicitList,
         )
     }
 
@@ -68095,6 +68789,7 @@ impl App {
         kind: OpenPathKind,
         navigation: MainListNavigation,
         stage: MainListRequestStage,
+        restore_intent: StartupListIntent,
     ) {
         use crate::ui_dialogs::context_menu::{
             JumpToFolderDestination, JumpToFolderRequest, JumpToFolderSelection,
@@ -68115,6 +68810,7 @@ impl App {
             Some(kind),
             Some(navigation),
             stage,
+            restore_intent,
         );
     }
 
@@ -68124,6 +68820,7 @@ impl App {
         classified_kind: Option<OpenPathKind>,
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
+        restore_intent: StartupListIntent,
     ) -> Option<PathBuf> {
         use crate::ui_dialogs::context_menu::JumpToFolderDestination;
 
@@ -68199,7 +68896,7 @@ impl App {
                             Some(navigation),
                             None,
                             classified_kind,
-                            StartupListIntent::ExplicitList,
+                            restore_intent,
                             stage,
                             DirectoryScanRoute::MainWorker,
                         );
@@ -68210,7 +68907,7 @@ impl App {
                             OpenRequestOwner::Navigation,
                             Some(navigation),
                             None,
-                            StartupListIntent::ExplicitList,
+                            restore_intent,
                         );
                     }
                     None
@@ -68768,6 +69465,13 @@ impl App {
             self.folder_order
                 .listing_input_for_stack(self.stack_mode_requested)
         });
+        let collection_source = match purpose {
+            FolderOpenScanPurpose::JumpToPhysicalFolder {
+                selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::ExactPath(source),
+                origin: Some(_),
+            } => Some(source.clone()),
+            _ => None,
+        };
         let (tx, rx) = mpsc::channel();
         let seq = self.input_seq;
         let perf_purpose = purpose.perf_tag();
@@ -68808,7 +69512,28 @@ impl App {
         };
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let (scan, policy_mixed) = policy.scan_checked(&path, Some(&cancel));
+            let missing = collection_source.and_then(|source| {
+                let origin = crate::book_page_origin::PageOrigin::File(source);
+                let (exists, parent_exists) = crate::book_page_origin::probe_origin(&origin);
+                (!exists).then(|| {
+                    book_origin_jump::missing_prompt(
+                        origin,
+                        crate::ui_dialogs::origin_missing::OriginMissingKind::Collection,
+                        parent_exists,
+                    )
+                })
+            });
+            let (scan, policy_mixed) = if let Some(prompt) = missing {
+                (
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        book_origin_jump::OriginMissingScan(prompt),
+                    )),
+                    false,
+                )
+            } else {
+                policy.scan_checked(&path, Some(&cancel))
+            };
             let scan = scan.map(|mut scan| {
                 scan.folder_order_input = folder_order_snapshot.unwrap_or_else(|| {
                     crate::folder_order::FolderOrderListingInput::read_worker(
@@ -69163,6 +69888,9 @@ impl App {
         ctx: &egui::Context,
         mut ready: FolderPaneOpenReady,
     ) -> Option<ResolvedMainFolderOpen> {
+        if self.consume_missing_origin_scan(&ready.path, &ready.purpose, &ready.scan) {
+            return None;
+        }
         let detached_lease = ready.purpose.detached_loading_lease();
         let scan = match ready.scan {
             Ok(scan) => scan,
@@ -71158,22 +71886,30 @@ impl App {
         true
     }
 
-    fn process_scroll(&mut self, ctx: &egui::Context) {
-        // ダイアログ / popup / フルスクリーン表示中はスクロールを消費しない
-        // (ダイアログや ComboBox popup 内の ScrollArea が正しく動くようにする)。
-        // PDF/ZIP enumerate や確認なしアーカイブ変換の deferred reopen 待ち中も
-        // 「フルスクリーン継続中」と同じ扱いにする: 静止画 in-window モードでは
-        // holdover が main ctx を覆っているのに、その背後で grid がホイールスクロール /
-        // Ctrl+ホイール列数変更を受け付けてしまうのを防ぐ。
-        if self.viewer_session_blocks_main_window()
+    pub(crate) fn grid_scroll_covered(&self, ctx: &egui::Context) -> bool {
+        // ダイアログや popup 内の ScrollArea へ入力を残し、背面の一覧を動かさない。
+        // 入力機器ごとの例外は設けない。開いたまま一覧を操作する modeless な窓は判定に含めない。
+        // PDF/ZIP 列挙・確認なし変換の deferred reopen 待ちも全画面の続きとして扱う。
+        // 静止画 in-window の holdover の背後で一覧のスクロールや列数変更を受けないため。
+        self.viewer_session_blocks_main_window()
             || self.fs_nav_deferred_reopen_wait_active()
             || self.any_dialog_open()
+            // 描画順に依存せず、同じ pass で閉じた popup も覆いに含める。
+            || egui::Popup::is_any_open(ctx)
             || ctx.any_popup_open()
-            // 新しい egui::Window / Modal を共通状態述語へ追加し忘れても、ポインタ直下が
-            // floating layer なら背面グリッドへ wheel を渡さない最終安全網。Tooltip は
-            // hover 中の通常グリッドスクロールを妨げるため対象外にする。
-            || Self::floating_ui_blocks_background_scroll(ctx)
-        {
+            || Self::details_column_context_menu_is_open(ctx)
+            || Self::grid_context_menu_shown_this_frame(ctx)
+    }
+
+    pub(crate) fn grid_scroll_input_allowed(&self, ctx: &egui::Context) -> bool {
+        // ホイールとタッチの唯一の共通の判定。片方だけに条件を足さない。
+        self.grid_item_input_allowed() && !self.grid_scroll_covered(ctx)
+    }
+
+    fn process_scroll(&mut self, ctx: &egui::Context) {
+        // 共通述語への登録漏れがあっても、ポインタ直下が floating layer なら背面へ
+        // wheel を渡さない最終安全網。Tooltip は通常の hover スクロールを妨げるので除く。
+        if !self.grid_scroll_input_allowed(ctx) || Self::floating_ui_blocks_background_scroll(ctx) {
             return;
         }
 
@@ -72001,10 +72737,9 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
-        // A shuffled playback keeps the saved position in the listing order. Compiled books are
-        // never shuffled, so the listing order here always counts still images only.
+        // A shuffled playback keeps the saved position in the original listing order.
         let indices = if self.slideshow_shuffle_active() {
-            Arc::new(crate::ui_helpers::still_image_display_indices(
+            Arc::new(crate::ui_helpers::counted_page_display_indices(
                 &self.items,
                 self.current_reader_order(),
             ))
@@ -72177,7 +72912,8 @@ impl App {
         let mut total = 0_i64;
         let mut position = None;
         for &candidate in self.current_reader_order() {
-            if !crate::ui_helpers::is_counted_page(self.items.get(candidate)?, compiled) {
+            let item = self.items.get(candidate)?;
+            if !(item.has_page_data() || (compiled && matches!(item, GridItem::Video(_)))) {
                 return None;
             }
             total += 1;
@@ -74554,7 +75290,7 @@ impl App {
                 _ => crate::video::AbRepeatState::Off,
             },
             continuous_mode: self.video_continuous_mode,
-            row_secs: self.music_timeline_row_secs,
+            row_secs: self.settings.music_timeline_row_secs(),
             normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
             bookmark_secs,
             bookmarks_loaded: context.music_bookmarks_loaded(),
@@ -76218,6 +76954,29 @@ impl App {
                     image_metas,
                     Arc::clone(&plan.page_identity_index),
                 );
+                let snapshot = plan
+                    .presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.page_edit_snapshot.as_ref())
+                    .map(|snapshot| snapshot.as_ref().clone());
+                if let Some(snapshot) = snapshot {
+                    if let Some(stamp) = snapshot.stamp.filter(|stamp| {
+                        crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(*stamp)
+                    }) {
+                        let projection = snapshot.project_order();
+                        app.install_prepared_page_edits(
+                            page_edit_snapshot::StablePageEditProjection {
+                                snapshot,
+                                projection,
+                                stamp,
+                            },
+                        );
+                    } else {
+                        app.schedule_row_page_edit_prepare(0, Some(snapshot));
+                    }
+                } else {
+                    app.schedule_row_page_edit_prepare(0, None);
+                }
                 app.rebuild_visible_indices();
                 let idx = plan
                     .prepared
@@ -79790,6 +80549,18 @@ impl App {
         use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
         let hwnd = self.detached_viewer_host_hwnd_alive()?;
+        #[cfg(test)]
+        if let Some((outer, _)) = self
+            .active_detached_hwnd_window_id()
+            .and_then(detached_placement::host_geometry_for_test)
+        {
+            return (outer.width() > 0 && outer.height() > 0).then_some(RECT {
+                left: 0,
+                top: 0,
+                right: outer.width(),
+                bottom: outer.height(),
+            });
+        }
         let mut rect = RECT::default();
         if unsafe { GetClientRect(HWND(hwnd as *mut _), &mut rect) }.is_err() {
             return None;
@@ -80412,7 +81183,11 @@ impl App {
         idx: usize,
     ) -> bool {
         matches!(
-            self.prepare_detached_context_for_grid_open_with_admission(ctx, idx),
+            self.prepare_detached_context_for_grid_open_with_admission(
+                ctx,
+                idx,
+                GridOpenListChange::Preserve,
+            ),
             std::ops::ControlFlow::Continue(())
         )
     }
@@ -80422,6 +81197,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         idx: usize,
+        list_change: GridOpenListChange,
     ) -> std::ops::ControlFlow<ActionAdmission> {
         if self.remote_session_blocks_local_control() {
             crate::logger::log("remote_ipc: rejected detached context open outside Local phase");
@@ -80431,11 +81207,50 @@ impl App {
         if route.handled {
             return std::ops::ControlFlow::Break(route.admission);
         }
-        if self.park_active_detached_context_for_new_grid_open(ctx, idx) {
+        if self.park_active_detached_context_for_new_grid_open_with_list_change(
+            ctx,
+            idx,
+            list_change,
+        ) {
             std::ops::ControlFlow::Continue(())
         } else {
             std::ops::ControlFlow::Break(ActionAdmission::Rejected)
         }
+    }
+
+    /// A normal media window bound to the main list can keep its host for the next item.
+    #[cfg(windows)]
+    fn can_reuse_linked_media_window_for_grid_open(
+        &self,
+        idx: usize,
+        list_change: GridOpenListChange,
+    ) -> bool {
+        if list_change != GridOpenListChange::Preserve
+            || !self.settings.effective_media_in_media_window()
+            || !self.viewer_session_is_detached()
+            || self.projected_viewer_context_id() != self.viewer_context_main()
+            || !self.current_viewer_context_contains_video()
+            || !self.viewer_item_is_media(idx)
+            || !self
+                .fullscreen_idx
+                .is_some_and(|old| self.viewer_item_is_media(old))
+            || self
+                .video_presentation_transition
+                .has_pending_terminal_close()
+        {
+            return false;
+        }
+        let Some(session) = self.active_detached_session else {
+            return false;
+        };
+        self.detached_viewer_window_id() == Some(session.window_id)
+            && self
+                .detached_window_manager
+                .runtime(session.window_id)
+                .is_some_and(|runtime| {
+                    runtime.purpose() == detached_window_manager::DetachedWindowPurpose::Normal
+                        && runtime.state != DetachedWindowState::Closing
+                })
     }
 
     /// grid から別の画像/動画を明示 open するとき、独立 active context は passive /
@@ -80447,6 +81262,20 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         opening_idx: usize,
+    ) -> bool {
+        self.park_active_detached_context_for_new_grid_open_with_list_change(
+            ctx,
+            opening_idx,
+            GridOpenListChange::Preserve,
+        )
+    }
+
+    #[cfg(windows)]
+    fn park_active_detached_context_for_new_grid_open_with_list_change(
+        &mut self,
+        ctx: &egui::Context,
+        opening_idx: usize,
+        list_change: GridOpenListChange,
     ) -> bool {
         self.log_detached_image_window_debug(format!(
             "park_active_context_for_grid_open begin active_context={} session={:?} \
@@ -80482,16 +81311,22 @@ impl App {
         {
             return self.park_and_close_current_active_detached_viewer_for_media_handoff(ctx);
         }
-        // §1.7 メディア別窓: bundle 化前の連動 detached メディアセッション (grid から
-        // 動画/音声を開いた直後で main 文脈のまま) も、次の grid open が presentation を
-        // 取り戻す前に live-park する。これを落とすと `prepare_viewer_presentation_open`
-        // の open_non_detached 経路がメディアセッションごと閉じて再生が止まる。
+        // §1.7 / §1.1407: bundle 化前のメディア別窓を次の項目で引き続き使える場合は
+        // そのまま残す。画像や一覧差し替えなどでは、次の grid open が presentation を
+        // 取り戻す前に live-park する。open_non_detached 経路で再生が止まるのを防ぐ。
         // 注: `current_viewer_context_contains_video` は名前に反して**音声も含む**
         // (音声再生も `FsCacheEntry::Video` を使うため)。音声だけ判定から漏らさないこと。
         if self.settings.effective_media_in_media_window()
             && self.viewer_session_is_detached()
             && self.current_viewer_context_contains_video()
         {
+            if self.can_reuse_linked_media_window_for_grid_open(opening_idx, list_change) {
+                if self.document_open_modal_admission_blocked() {
+                    self.record_document_open_modal_refusal("park_detached_handoff");
+                    return false;
+                }
+                return true;
+            }
             let ok = self.park_and_close_current_active_detached_viewer(ctx);
             self.log_detached_image_window_debug(format!(
                 "park_active_context_for_grid_open result={ok} reason=unbundled_media \
@@ -80996,6 +81831,32 @@ impl App {
         self.begin_active_detached_session(window_id, self.detached_source_for_idx(idx));
     }
 
+    /// Retire the admitted previous media item while preserving its linked window.
+    #[cfg(windows)]
+    fn retire_linked_media_item_for_grid_open(&mut self, ctx: &egui::Context, idx: usize) {
+        if !self.fs_open_intent_from_grid.is_from_grid()
+            || self.fullscreen_idx == Some(idx)
+            || !self.can_reuse_linked_media_window_for_grid_open(idx, GridOpenListChange::Preserve)
+        {
+            return;
+        }
+        let previous_idx = self.fullscreen_idx.expect("linked media item");
+        let window_id = self
+            .detached_viewer_window_id()
+            .expect("linked media window");
+        if self.current_context_owns_ready_native_video_swap() {
+            self.native_video_deferred_nav_delta = None;
+        }
+        self.cancel_media_navigation_pending_for_current_context("linked_media_grid_open");
+        self.close_video_tile_mode();
+        self.retire_media_item_for_detached_host_exchange(previous_idx);
+        self.fullscreen_idx = None;
+        // Video presentation clears the egui focus flag. Music consumes that flag itself.
+        if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+            self.request_detached_window_visibility(ctx, window_id, true, None, true);
+        }
+    }
+
     #[cfg(windows)]
     fn take_detached_folder_nav_reuse_window_for_open(&mut self, idx: usize) -> bool {
         if !self.detached_viewer_folder_nav_reuse_window_once {
@@ -81458,7 +82319,11 @@ impl App {
         if viewer_adoption.is_main_new() {
             if !Self::browser_overlay_adoption(viewer_adoption)
                 && let std::ops::ControlFlow::Break(admission) = self
-                    .prepare_detached_context_for_grid_open_with_admission(&composition_ctx, idx)
+                    .prepare_detached_context_for_grid_open_with_admission(
+                        &composition_ctx,
+                        idx,
+                        GridOpenListChange::Preserve,
+                    )
             {
                 return admission;
             }
@@ -81536,6 +82401,7 @@ impl App {
         #[cfg(windows)]
         if resumed_still_snapshot.is_none() {
             self.exchange_independent_media_window_for_still(idx);
+            self.retire_linked_media_item_for_grid_open(&composition_ctx, idx);
         }
 
         // This is the first common boundary after any cross-viewer routing. Cancel an older
@@ -85152,13 +86018,33 @@ impl App {
         false
     }
 
+    fn thumbnail_edit_preview_key(&self, idx: usize, explicit_key: Option<&str>) -> Option<String> {
+        if !self.settings.edit_preview_cache_enabled
+            || self.edit_preview_cache.is_none()
+            || matches!(self.items.get(idx), Some(GridItem::Audio(_)))
+        {
+            return None;
+        }
+        if let Some(key) = explicit_key {
+            return Some(key.to_owned());
+        }
+        let badges = self.grid_edit_badges(idx);
+        // 色調補正は thumb_adjust_tex で再現し、永続プレビューには含めない。
+        if badges.local_adjust || badges.mask || badges.conceal || badges.comic || badges.crop {
+            self.page_path_key(idx)
+        } else {
+            None
+        }
+    }
+
     fn attach_edit_preview_to_request(&mut self, req: &mut LoadRequest) {
         if self.attach_audio_thumbnail_source_to_request(req) {
             return;
         }
         req.relative_page_provenance = self.relative_page_provenance_for_idx(req.idx);
-        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
-            req.edit_preview_key = None;
+        req.edit_preview_key =
+            self.thumbnail_edit_preview_key(req.idx, req.edit_preview_key.as_deref());
+        if req.edit_preview_key.is_none() {
             req.edit_preview_validate_container = false;
             if let Some(key) = req.pinned_page_adjustment_key.as_ref() {
                 self.thumb_edit_preview_keys.insert(req.idx, key.clone());
@@ -85166,14 +86052,6 @@ impl App {
                 self.thumb_edit_preview_keys.remove(&req.idx);
             }
             return;
-        }
-        if req.edit_preview_key.is_none() {
-            let badges = self.grid_edit_badges(req.idx);
-            // 色調補正は既存の thumb_adjust_tex が安価に再現する。永続プレビューには
-            // source 解像度の edit-result + 注釈 + 最後段 crop だけを含める。
-            if badges.local_adjust || badges.mask || badges.conceal || badges.comic || badges.crop {
-                req.edit_preview_key = self.page_path_key(req.idx);
-            }
         }
         if let Some(key) = req
             .edit_preview_key
@@ -87590,6 +88468,28 @@ impl App {
             Some(Ok(())) => EditStoreOutcome::Committed,
             Some(Err(error)) => EditStoreOutcome::Failed(error.to_string()),
         }
+    }
+
+    /// The mounted context has no accepted saved-edit baseline yet (including Failed retries).
+    pub(crate) fn saved_page_edits_pending(&self) -> bool {
+        self.page_edit_snapshot.is_none() && self.page_edit_reconcile_pending.is_some()
+    }
+
+    /// Ask at the entry of an edit whose new value is built from the displayed one. Writers
+    /// that already hold a complete value (a finished drag, a standard) do not ask.
+    pub(crate) fn admit_saved_page_edits(&mut self) -> bool {
+        if self.saved_page_edits_pending() {
+            const MESSAGE: &str = "保存した編集を読み込んでいます。終わってから編集してください";
+            if !self
+                .fs_feedback_toast
+                .as_ref()
+                .is_some_and(|(text, _, _)| text == MESSAGE)
+            {
+                self.show_feedback_toast(MESSAGE.to_string());
+            }
+            return false;
+        }
+        true
     }
 
     /// 正本が受理したときだけ真。偽なら sidecar ミラーを書かずに戻ること。
@@ -95595,14 +96495,14 @@ impl App {
             has_annotations,
             has_crop,
         };
-        // Do not resurrect previews from a context that has not adopted newly added edits.
+        // Do not resurrect previews from a context that has not adopted added or removed edits.
         if (self.comic_page_keys.contains(&item_key) && !self.comic_docs.contains_key(&item_key))
             || (self.local_adjust_page_keys.contains(&item_key)
-                && !self.local_adjust_pages.contains(&idx))
-            || (self.mask_page_keys.contains(&item_key) && !self.mask_pages.contains(&idx))
-            || (self.conceal_page_keys.contains(&item_key) && !self.conceal_pages.contains(&idx))
+                != self.local_adjust_pages.contains(&idx))
+            || (self.mask_page_keys.contains(&item_key) != self.mask_pages.contains(&idx))
+            || (self.conceal_page_keys.contains(&item_key) != self.conceal_pages.contains(&idx))
             || (self.export_crop_page_keys.contains(&item_key)
-                && !self.export_crop_pages.contains(&idx))
+                != self.export_crop_pages.contains(&idx))
         {
             return Some(EditPreviewCloseUpdate::Skip {
                 observation: EditPreviewCloseObservation {
@@ -95939,6 +96839,21 @@ impl App {
                 }
                 continue;
             }
+            let matching: Vec<usize> = matching
+                .into_iter()
+                .filter(|&idx| {
+                    // Direct pages must recheck their current edits. Only a parent inherits
+                    // an explicit key from the request that resolved its manual representative.
+                    let explicit_key = self
+                        .page_path_key(idx)
+                        .is_none()
+                        .then(|| self.thumb_edit_preview_keys.get(&idx).map(String::as_str))
+                        .flatten();
+                    self.thumbnail_edit_preview_key(idx, explicit_key)
+                        .as_deref()
+                        == Some(item_key.as_str())
+                })
+                .collect();
             let all_previews_loaded = matching.iter().all(|&idx| {
                 matches!(
                     self.thumbnails.get(idx),
@@ -96685,6 +97600,9 @@ impl App {
         idx: usize,
         layers: local_adjust_core::LocalAdjustmentLayers,
     ) {
+        if let Some(key) = self.page_path_key(idx) {
+            self.local_adjust_load_states.remove(&key);
+        }
         if layers.is_empty() {
             self.local_adjust_page_layers.remove(&idx);
             self.local_adjust_pages.remove(&idx);
@@ -96739,8 +97657,22 @@ impl App {
         settings: Option<crate::export_crop::CropSettings>,
         image_size: [usize; 2],
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         // A panel/auto-crop/other persisted edit supersedes a canvas gesture.
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::SettingsChanged);
+        self.store_export_crop_for_idx(idx, settings, image_size);
+    }
+
+    /// Stores a complete value. A drag that has already started ends here without asking
+    /// `admit_saved_page_edits` again: its draft was built from loaded values.
+    pub(crate) fn store_export_crop_for_idx(
+        &mut self,
+        idx: usize,
+        settings: Option<crate::export_crop::CropSettings>,
+        image_size: [usize; 2],
+    ) {
         let key = match self.page_path_key(idx) {
             Some(key) => key,
             None => return,
@@ -97481,6 +98413,13 @@ impl App {
         {
             return;
         }
+        let document_requested = !self.local_adjust_page_layers.contains_key(&idx)
+            && self.page_path_key(idx).is_some_and(|key| {
+                matches!(
+                    self.local_adjust_load_states.get(&key),
+                    Some(LocalAdjustLoadState::Requested)
+                )
+            });
         let key = self.current_local_adjust_key(idx);
         let request = EditMaterializeRequest {
             items_generation: self.items_generation,
@@ -97529,20 +98468,22 @@ impl App {
         let Some(source) = self.current_local_adjust_source_pixels(idx) else {
             // Without source there is no new resize evidence. A current stage
             // or known inactive layers require no producer or original load.
-            if self.current_local_adjust_pixels(idx).is_some()
-                || self
-                    .local_adjust_page_layers
-                    .get(&idx)
-                    .is_some_and(|layers| {
-                        !layers
-                            .iter()
-                            .any(|layer| layer.enabled && layer.opacity > 0.0)
-                    })
+            if !document_requested
+                && (self.current_local_adjust_pixels(idx).is_some()
+                    || self
+                        .local_adjust_page_layers
+                        .get(&idx)
+                        .is_some_and(|layers| {
+                            !layers
+                                .iter()
+                                .any(|layer| layer.enabled && layer.opacity > 0.0)
+                        }))
             {
                 return;
             }
-            if self.exact_complete_final_composite_entry(idx).is_none()
-                && !self.has_retained_pdf_final_ai_for_current_params(idx)
+            if document_requested
+                || self.exact_complete_final_composite_entry(idx).is_none()
+                    && !self.has_retained_pdf_final_ai_for_current_params(idx)
             {
                 self.ensure_original_material_for_entry(idx, OriginalMaterialEntry::MaterialOnly);
             }
@@ -97568,7 +98509,10 @@ impl App {
         if loaded_layers_are_inactive && !masks_need_resize {
             return;
         }
-        if self.current_local_adjust_pixels(idx).is_some() && !masks_need_resize {
+        if !document_requested
+            && self.current_local_adjust_pixels(idx).is_some()
+            && !masks_need_resize
+        {
             return;
         }
         if masks_need_resize {
@@ -97826,8 +98770,68 @@ impl App {
             return false;
         }
 
+        let display_edit_error = match &result {
+            EditMaterializeResult::Ready {
+                payload:
+                    EditMaterializePayload::ConcealDisplayReady { edit_error, .. }
+                    | EditMaterializePayload::ConcealDisplayEmpty { edit_error, .. },
+                ..
+            } => edit_error.clone(),
+            _ => None,
+        };
+        if let Some(error) = &display_edit_error {
+            crate::logger::log(format!(
+                "conceal display edit rejected: idx={idx} error={error}"
+            ));
+            if matches!(
+                request.kind,
+                EditMaterializeKind::Conceal {
+                    purpose: ConcealMaterializePurpose::ResumeAfterDisplaySwitch { .. },
+                    ..
+                }
+            ) {
+                self.warn_unreadable_saved_edit("隠蔽加工", "モザイク", error);
+                ctx.request_repaint();
+            }
+        }
+        let unreadable = matches!(
+            &result,
+            EditMaterializeResult::Ready {
+                payload: EditMaterializePayload::LocalUnreadable { .. },
+                ..
+            }
+        );
+        let result = match result {
+            EditMaterializeResult::Ready {
+                request,
+                payload: EditMaterializePayload::LocalUnreadable { error },
+            } => {
+                crate::logger::log(format!("local_adjust: unreadable idx={idx}: {error}"));
+                if let Some(key) = self.page_path_key(idx) {
+                    self.local_adjust_load_states
+                        .insert(key, LocalAdjustLoadState::Unreadable);
+                }
+                EditMaterializeResult::Ready {
+                    request,
+                    payload: EditMaterializePayload::LocalInactive {
+                        layers: Default::default(),
+                    },
+                }
+            }
+            other => other,
+        };
+        if matches!(request.kind, EditMaterializeKind::Local { .. })
+            && let Some(key) = self.page_path_key(idx)
+            && (matches!(
+                self.local_adjust_load_states.get(&key),
+                Some(LocalAdjustLoadState::Requested)
+            ) || (!unreadable && matches!(&result, EditMaterializeResult::Ready { .. })))
+        {
+            self.local_adjust_load_states.remove(&key);
+        }
         let applied = match result {
             EditMaterializeResult::Ready { payload, .. } => match payload {
+                EditMaterializePayload::LocalUnreadable { .. } => unreachable!(),
                 EditMaterializePayload::LocalReady { layers, image } => {
                     let continuation = match request.kind {
                         EditMaterializeKind::Local { continuation, .. } => continuation,
@@ -97896,8 +98900,17 @@ impl App {
                         _ => return false,
                     };
                     let layers_empty = layers.is_empty();
-                    self.adopt_materialized_local_layers(idx, layers);
-                    if layers_empty && let Some(page_key) = self.page_path_key(idx) {
+                    if unreadable {
+                        // Keep durable presence (including the exact-key snapshot).
+                        // Only stop the display producer; an explicit reset may delete it.
+                        self.local_adjust_pages.remove(&idx);
+                    } else {
+                        self.adopt_materialized_local_layers(idx, layers);
+                    }
+                    if layers_empty
+                        && !unreadable
+                        && let Some(page_key) = self.page_path_key(idx)
+                    {
                         Self::set_page_key_presence(
                             &mut self.local_adjust_page_keys,
                             &page_key,
@@ -97931,6 +98944,7 @@ impl App {
                     image,
                     source_kind,
                     shape_count,
+                    edit_error: _,
                 } => {
                     let key = match request.kind {
                         EditMaterializeKind::Conceal { key, .. } => key,
@@ -97975,6 +98989,7 @@ impl App {
                 EditMaterializePayload::ConcealDisplayEmpty {
                     source,
                     source_kind,
+                    edit_error,
                 } => {
                     let key = match request.kind {
                         EditMaterializeKind::Conceal { key, .. } => key,
@@ -97983,7 +98998,9 @@ impl App {
                     let editing_this_idx = self.conceal_mode && self.fullscreen_idx == Some(idx);
                     if !editing_this_idx {
                         self.conceal_pages.remove(&idx);
-                        if let Some(page_key) = self.page_path_key(idx) {
+                        if edit_error.is_none()
+                            && let Some(page_key) = self.page_path_key(idx)
+                        {
                             Self::set_page_key_presence(
                                 &mut self.conceal_page_keys,
                                 &page_key,
@@ -98039,6 +99056,38 @@ impl App {
                 },
             },
             EditMaterializeResult::Cancelled { .. } => false,
+            EditMaterializeResult::UnreadableConceal { error, source, .. } => {
+                let mut display_applied = false;
+                if let EditMaterializeKind::Conceal { key, purpose } = request.kind {
+                    // A switch can join an existing display worker. Retire that failed
+                    // display too, while leaving the current tool and its draft untouched.
+                    if !purpose.entry_mask() {
+                        crate::logger::log(format!(
+                            "conceal display unreadable: idx={idx} error={error}"
+                        ));
+                        self.conceal_pages.remove(&idx);
+                        self.edit_result_cache.insert(
+                            key,
+                            EditResultEntry {
+                                display_basis: self.accept_current_producer_display_basis(
+                                    idx,
+                                    material_sampler_size(source.resolution()),
+                                    source.resolution(),
+                                    false,
+                                ),
+                                pixels: source,
+                                texture: None,
+                            },
+                        );
+                        display_applied = matches!(purpose, ConcealMaterializePurpose::Display);
+                    }
+                    if !matches!(purpose, ConcealMaterializePurpose::Display) {
+                        self.warn_unreadable_saved_edit("隠蔽加工", "モザイク", &error);
+                        ctx.request_repaint();
+                    }
+                }
+                display_applied
+            }
             EditMaterializeResult::Failed { error, .. } => {
                 crate::logger::log(format!(
                     "edit_materialize: worker failed idx={idx} error={error}"
@@ -98047,7 +99096,7 @@ impl App {
                 false
             }
         };
-        if applied {
+        if applied && display_edit_error.is_none() {
             if let EditMaterializeKind::Conceal {
                 purpose: ConcealMaterializePurpose::ResumeAfterDisplaySwitch { request },
                 ..
@@ -103567,6 +104616,78 @@ impl App {
 
     // ── テキスト注釈 (comic) オーバーレイ (Inc 1、最前面 D1) ─────────────
 
+    /// Editing admission must distinguish an unreadable row from an absent one.
+    pub(crate) fn load_comic_doc_for_edit(&mut self, key: &str) -> bool {
+        let Some(db) = self.comic_db.as_ref() else {
+            return true;
+        };
+        match db.get_checked_strict(key) {
+            Err(error) => {
+                self.warn_unreadable_saved_edit("テキスト注釈", "注釈", &error);
+                false
+            }
+            Ok(Some(objects)) => {
+                if self.comic_docs.get(key).is_none_or(Vec::is_empty) {
+                    self.comic_docs.insert(key.to_owned(), objects);
+                }
+                true
+            }
+            Ok(None) => {
+                self.comic_docs.entry(key.to_owned()).or_default();
+                true
+            }
+        }
+    }
+
+    pub(crate) fn warn_unreadable_saved_edit(&mut self, kind: &str, reset_kind: &str, error: &str) {
+        crate::logger::log(format!("saved edit unreadable: kind={kind} error={error}"));
+        self.show_feedback_warning(format!(
+            "保存済みの{kind}を読み取れないため、編集を開始できません。作り直すときは、右クリックの「編集内容をリセット…」で{reset_kind}を消してください"
+        ));
+    }
+
+    /// Tool state is global; resolve its page in the foreground owner's payload.
+    ///
+    /// Only erase, conceal and text keep a private draft that would overwrite a bundle
+    /// when the tool closes. Local adjustment folds its draft before a bundle and, like
+    /// crop, receives the accepted value; SNS split owns no edit record.
+    pub(crate) fn foreground_edit_tool_page_key(&self) -> Option<String> {
+        if !(self.erase_mode || self.conceal_mode || self.text_mode) {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            let owner = self.foreground_viewer_context_id()?;
+            self.with_viewer_context_ref(owner, |context| {
+                crate::edit_source::page_key_for_grid_item(
+                    context.items().get(context.fullscreen_idx()?)?,
+                )
+            })
+            .flatten()
+        }
+        #[cfg(not(windows))]
+        {
+            self.fullscreen_idx.and_then(|idx| self.page_path_key(idx))
+        }
+    }
+
+    pub(crate) fn reject_edit_tool_page_targets<'a>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let Some(editing) = self.foreground_edit_tool_page_key() else {
+            return false;
+        };
+        if keys.into_iter().any(|key| key == editing) {
+            self.show_feedback_warning(
+                "編集中の画像が含まれています。編集ツールを閉じてから、もう一度お試しください"
+                    .to_owned(),
+            );
+            return true;
+        }
+        false
+    }
+
     /// 注釈ドキュメントを comic.db からメモリキャッシュ (`comic_docs`、page_path_key 別)
     /// へ遅延ロードする。1 キーにつき DB は 1 度だけ引き、以降はメモリ参照。no-row /
     /// 壊れ JSON は空 Vec として記録する (= 「読み込み済みだが注釈なし」)。
@@ -105510,6 +106631,15 @@ impl App {
     ///
     /// 所有権が必要な呼び出し側は `.clone()` する。毎フレーム呼ばれるので無用なクローンを避ける。
     pub(crate) fn effective_params(&self, idx: usize) -> &crate::adjustment::AdjustParams {
+        self.effective_params_with_compiled_book_page(idx, || self.idx_is_compiled_book_page(idx))
+    }
+
+    /// Reuse a caller's shelf classification; evaluate it only after page overrides.
+    pub(crate) fn effective_params_with_compiled_book_page(
+        &self,
+        idx: usize,
+        compiled_book_page: impl FnOnce() -> bool,
+    ) -> &crate::adjustment::AdjustParams {
         #[cfg(test)]
         EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| {
             if let Some(value) = count.get() {
@@ -105518,7 +106648,12 @@ impl App {
         });
         resolve_effective_params(
             self.adjustment_page_params.get(&idx),
-            || self.location_default_adjust_params(idx),
+            || {
+                self.location_default_adjust_params_with_compiled_book_page(
+                    idx,
+                    compiled_book_page(),
+                )
+            },
             &self.settings.global_preset,
         )
     }
@@ -105529,7 +106664,18 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<&crate::adjustment::AdjustParams> {
-        if self.idx_is_compiled_book_page(idx) {
+        self.location_default_adjust_params_with_compiled_book_page(
+            idx,
+            self.idx_is_compiled_book_page(idx),
+        )
+    }
+
+    fn location_default_adjust_params_with_compiled_book_page(
+        &self,
+        idx: usize,
+        compiled_book_page: bool,
+    ) -> Option<&crate::adjustment::AdjustParams> {
+        if compiled_book_page {
             return Some(Self::book_page_default_adjust_params());
         }
         self.favorite_default_for_idx(idx)
@@ -105566,7 +106712,14 @@ impl App {
 
     /// 指定 idx に適用される、最近祖先の ON お気に入り標準への参照を返す。
     fn favorite_default_for_idx(&self, idx: usize) -> Option<&crate::adjustment::AdjustParams> {
-        let fav_id = self.active_favorite_default_id_for_idx(idx)?;
+        // Called only after the compiled-book case has already been handled.
+        let container_path = self.non_book_adjust_container_path_for_idx(idx)?;
+        let fav_id = active_favorite_default_id_for_path(
+            &container_path,
+            &self.settings.favorites,
+            None,
+            |id| self.adjustment_favorite_params.contains_key(&id),
+        )?;
         self.adjustment_favorite_params.get(&fav_id)
     }
 
@@ -105576,6 +106729,10 @@ impl App {
         if self.idx_is_compiled_book_page(idx) {
             return None;
         }
+        self.non_book_adjust_container_path_for_idx(idx)
+    }
+
+    fn non_book_adjust_container_path_for_idx(&self, idx: usize) -> Option<std::path::PathBuf> {
         match self.items.get(idx)? {
             GridItem::Image(p) | GridItem::Video(p) => Some(p.parent()?.to_path_buf()),
             GridItem::ZipImage { zip_path, .. } => Some(zip_path.clone()),
@@ -105662,6 +106819,9 @@ impl App {
         scope: crate::ui_fullscreen::AdjustScope,
         params: crate::adjustment::AdjustParams,
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         use crate::ui_fullscreen::AdjustScope;
         match scope {
             AdjustScope::PageOverride => self.set_page_params(fs_idx, params),
@@ -105791,6 +106951,9 @@ impl App {
     /// グローバルが AI ON の状態で個別に「AI OFF」を設定したいケースを取りこぼしたため、
     /// 標準との等価比較に変更した。お気に入り標準もこれで同じ扱いになる。
     pub(crate) fn set_page_params(&mut self, idx: usize, params: crate::adjustment::AdjustParams) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if let Some(target) = self.page_adjustment_target_for_idx(idx) {
             let result = self.set_page_params_for_target(&target, params);
             let _ = self.edit_store_write_succeeded("補正", result);
@@ -105843,6 +107006,9 @@ impl App {
     /// 失敗マーカ / pending をクリアして次フレームで再実行されるようにする。
     /// 色調 (adjustment) キャッシュは常にクリアする。
     pub(crate) fn clear_page_params(&mut self, idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if let Some(target) = self.page_adjustment_target_for_idx(idx) {
             let result = self.clear_page_params_for_target(&target);
             let _ = self.edit_store_write_succeeded("補正の解除", result);
@@ -105906,6 +107072,10 @@ impl App {
             store_changes: crate::undo_ops::AdjustmentStoreChanges::default(),
             operation,
         };
+        if !self.admit_saved_page_edits() {
+            result.outcome = AlignAllOutcome::Refused;
+            return result;
+        }
         if keys.is_empty() {
             return result;
         }
@@ -106849,6 +108019,9 @@ impl App {
     /// 保存スロット slot_idx のパラメータを `idx` のページに適用する。
     /// 見開き L/R 切替を考慮するため、適用先 idx は呼び出し元が決定する。
     pub(crate) fn apply_slot_to_idx(&mut self, slot_idx: usize, idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let Some(slot) = self.settings.preset_slots.slots[slot_idx].clone() else {
             return;
         };
@@ -106869,6 +108042,9 @@ impl App {
     /// 対象ページがお気に入り配下ならお気に入り標準を、そうでなければアプリ全体標準を置き換え、
     /// いずれの場合もそのページの個別設定は解除する。
     pub(crate) fn apply_slot_to_default_scope(&mut self, slot_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if let Some(idx) = self.current_adjust_target_idx() {
             self.apply_slot_to_default_scope_for(
                 &[shortcut_adjust::ShortcutAdjustPage::single(idx)],
@@ -106902,6 +108078,9 @@ impl App {
     /// 保存スロットをグリッド上の対象に適用する。対象はページ単位のみ
     /// (`ratable_page_targets`; 補正プリセットはコンテナに適用できない)。
     pub(crate) fn apply_slot_to_grid_selection(&mut self, slot_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let targets = self.ratable_page_targets();
         if targets.is_empty() {
             self.show_feedback_warning("[適用対象なし]".to_string());
@@ -106947,6 +108126,9 @@ impl App {
     /// Q / Ctrl+Backspace から呼ばれる。フルスクリーン側の単発版 (`clear_page_params`) と同じく
     /// AI 設定が変わる idx については AI キャッシュ / pending も落とす (clear_page_params 内で処理)。
     pub(crate) fn clear_page_params_for_selection(&mut self) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let targets = self.ratable_page_targets();
         if targets.is_empty() {
             self.show_feedback_warning("[対象なし]".to_string());
@@ -109368,6 +110550,9 @@ impl App {
     /// 見開き表示で `src_idx` の有効な補正値を `dst_idx` にコピーし、Undo に積む。
     /// コピー先がカスケード解決後のデフォルトと一致するなら page_params エントリは作られない。
     pub(crate) fn copy_spread_adjust(&mut self, src_idx: usize, dst_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         if src_idx == dst_idx {
             return;
         }
@@ -112219,6 +113404,9 @@ impl App {
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.set_loop_picture_end(player.current_seek_serial(), None);
+        }
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
@@ -112243,7 +113431,9 @@ impl App {
             return None;
         }
         if let crate::video::AbRepeatState::Active { a, b } = ab {
-            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+            return self
+                .tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b)
+                .0;
         }
         let starts = self.music_bookmark_starts_for(fs_idx);
         let has_bm = !starts.is_empty();
@@ -113111,6 +114301,9 @@ impl App {
             // resumes from its current position instead of crossing the disabled interval.
             for idx in &active_video_indices {
                 self.last_loop_pos.remove(idx);
+                if let Some(player) = self.fs_video_player(*idx) {
+                    player.set_loop_picture_end(player.current_seek_serial(), None);
+                }
             }
         }
         // ピン留め時に thumb worker キャッシュが空だった場合、後続フレームで完了を
@@ -113723,6 +114916,7 @@ impl App {
         // of fullscreen_idx or main_viewer_blocked. Fullscreen input saw its modal gate.
         self.discard_stale_quick_folder_missing_prompt();
         self.show_quick_folder_missing_dialog(ctx);
+        self.show_origin_missing_dialog(ctx);
         // Esc/Enter/短い右クリックは root/embedded/fullscreen viewport のどこで処理されても
         // `pending_return_to_parent` を立てる。`handle_keyboard` だけで消化すると、
         // フルスクリーン入力が root 側で処理されたフレームや専用 viewport の repaint だけが
@@ -114082,10 +115276,7 @@ impl App {
         // Close the stack transition before any grid wheel or cell input sees the flat order.
         self.stack_reconcile_after_fullscreen_close(ctx);
         mark_pre_grid_perf(&mut pre_grid_perf, PreGridPerfStage::StackReconcile);
-        if self.grid_item_input_allowed()
-            && !folder_pane_blocks_grid_scroll
-            && !details_column_menu_open
-        {
+        if !folder_pane_blocks_grid_scroll {
             self.process_scroll(ctx);
         }
         mark_pre_grid_perf(&mut pre_grid_perf, PreGridPerfStage::ProcessScroll);
@@ -114704,9 +115895,17 @@ impl App {
             && !self.any_modal_dialog_open_for_fullscreen_keys()
     }
 
-    pub(crate) fn consume_cvd_sim_shortcuts(&mut self, ctx: &egui::Context) -> bool {
+    pub(crate) fn consume_global_view_shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if !self.cvd_sim_shortcuts_allowed(ctx) {
             return false;
+        }
+        if self.saved_position_clear_shortcuts_allowed()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::ToggleOtherMediaPlayback)
+        {
+            self.toggle_other_media_playback(ctx);
+            return true;
         }
         for action in Self::CVD_SIM_ACTIONS {
             if self.keymap.consume_action_no_repeat(ctx, action) {
@@ -115408,7 +116607,7 @@ impl eframe::App for App {
             &mut self.breadcrumb_listings,
             ctx.cumulative_pass_nr(),
         );
-        let main_drop_geometry = self.capture_main_drop_geometry(ctx);
+        let main_drop_geometry = self.capture_main_drop_geometry(ctx, main_chrome_drawn);
         self.finish_folder_pane_presentation(ctx, main_chrome_drawn);
         self.render_update_after_frame(ctx);
         self.render_update_owner_dialogs(ctx);
@@ -115462,6 +116661,9 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.idle_prepare.stop();
         self.cc.cancel.store(true, Ordering::Release);
+        if let Some(listener) = &self.activation_listener {
+            listener.request_stop();
+        }
         self.ref_board_service.retire();
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
@@ -117432,12 +118634,11 @@ fn pin_source_compatible_with_container(
 /// - 1 段目: `pin_map` 由来の immediate_source を使う (UI スレッドで lookup 済み)
 /// - 2 段目以降: `pin_db` で直接 DB lookup (cheap single-row)
 /// - 終了条件: 非コンテナ kind に到達 / pin 無しコンテナに到達 / サイクル検出 /
-///   `max_depth` 超過
+///   固定連鎖専用の上限超過
 /// - サイクル A↔B の場合は visited HashSet で 2 周目を検知して停止
 ///
-/// `max_depth` は `Settings.folder_thumb_depth` (規定 3、範囲 0〜10) と揃える。
-/// pin が無いときに `resolve_folder_thumb_image` がサブフォルダを何階層まで辿るかと
-/// 同じ上限。0 のとき cascade は完全に無効化される (= 旧 Phase B 互換挙動)。
+/// `max_depth` は `Settings.folder_thumb_depth` を受け取り、0 のときだけ cascade を無効化する。
+/// それ以外は、サブフォルダ探索深度と独立した固定連鎖専用の上限まで辿る。
 ///
 /// 返値: 最終 leaf の `ResolvedPinTarget`。
 /// - 固定 leaf (Image / Video / ZipEntry / PdfPage):
@@ -117564,8 +118765,8 @@ fn apply_folder_thumb_pin(
         return base_req;
     }
     // cascade 解決: Folder / ZipFile / PdfFile / ZipDir の pin 連鎖を leaf まで辿る。
-    // max_depth は base_req の folder_thumb_depth (= Settings.folder_thumb_depth) に揃える。
-    // pin 無し時の `resolve_folder_thumb_image` のサブフォルダ探索上限と同じ仕様にする。
+    // max_depth には base_req の folder_thumb_depth (= Settings.folder_thumb_depth) を渡す。
+    // 0 で連鎖を無効化し、それ以外は探索深度と独立した固定連鎖専用の上限を使う。
     let resolved = if matches!(container_kind, ContainerKindForPin::ConvertibleArchive) {
         resolve_pin_target_cascaded_with_root_metadata(
             container,
@@ -120168,6 +121369,23 @@ mod favorite_view_state_tests {
         settings.grid_cols = grid_cols;
         settings.sort_order = sort_order;
         FavoriteViewState::from_settings(&settings)
+    }
+
+    #[test]
+    fn listing_shuffle_favorite_restore_preserves_global_seed() {
+        let mut app = setup_app_for_test();
+        app.settings.remember_favorite_view_state = true;
+        app.settings.choose_sort_order(SortOrder::Shuffle);
+        let seed = app.settings.listing_shuffle_seed;
+        let favorite = FavoriteEntry::new("shuffle".to_owned(), PathBuf::from(r"C:\shuffle"));
+        let id = favorite.id;
+        app.settings.favorites.push(favorite);
+        app.favorite_view_states
+            .insert(id, state(4, SortOrder::Shuffle));
+        app.transition_favorite_view_for_path(Some(Path::new(r"C:\shuffle")));
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        app.transition_favorite_view_for_path(Some(Path::new(r"C:\outside")));
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
     }
 
     #[test]

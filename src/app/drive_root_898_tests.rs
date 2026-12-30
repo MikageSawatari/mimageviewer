@@ -366,7 +366,7 @@ fn drive_root_898_delete_virtual_guard_before_worker_and_invalidation() {
     }
 }
 
-fn fake_delete_pending(
+pub(super) fn fake_delete_pending(
     paths: Vec<PathBuf>,
     source_scopes: Vec<crate::delete_worker::DeleteSourceScope>,
 ) -> crate::delete_worker::DeletePending {

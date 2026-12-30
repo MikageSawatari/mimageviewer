@@ -13,6 +13,7 @@
 //! 索引メンテナンスは変更監視と起動時の確認で自動同期する。
 //! 終了中の変更の確認を省く設定でも「今すぐ確認」で全索引へ手動確認を要求できる。
 
+use crate::ui_dialogs::steady_modal;
 use std::time::Duration;
 
 use eframe::egui;
@@ -801,7 +802,7 @@ impl App {
             if !targets.is_empty() {
                 let mut close_confirm = false;
                 let mut confirmed = false;
-                let response = egui::Modal::new(egui::Id::unique("favorite_delete_confirm_modal"))
+                let response = steady_modal(ctx, egui::Id::unique("favorite_delete_confirm_modal"))
                     .show(ctx, |ui| {
                         ui.set_min_width(420.0);
                         ui.heading("お気に入りを削除");

@@ -1234,7 +1234,7 @@ impl App {
         // Reconcile before removing the tail so the old player still has its exact
         // identity. The consumed Direct owner cannot dispatch a competing reload.
         let viewer_swap = self.prepare_snapshot_viewer_index_swap("direct-to-fixed", &membership);
-        self.items.truncate(parent_len);
+        self.truncate_item_rows(parent_len);
         self.thumbnails.truncate(parent_len);
         self.image_metas.truncate(parent_len);
         self.page_identity_index = direct.saved_page_identity_index;
@@ -1274,7 +1274,9 @@ impl App {
         self.end_page_edit_tools_for_item_adoption("snapshot_activate", continue_local);
         self.normalize_direct_media_basis_for_snapshot();
         let accepted_policy = self.page_identity_index.policy.clone();
-        let source_had_exact_page_edits = self.page_edit_snapshot.is_some();
+        // A list still waiting for its first read is read by exact page key as well.
+        let source_had_exact_page_edits =
+            self.page_edit_snapshot.is_some() || self.saved_page_edits_pending();
         // Step 1: capture (= visible_indices から SnapshotEntry を構築)。
         let captured_entries: Vec<SnapshotEntry> = self
             .visible_indices
@@ -1427,6 +1429,9 @@ impl App {
         if self.main_folder_history_available() {
             self.cancel_unresolved_open_for_navigation(true);
         }
+        // The departing ordinary book still owns its key here. Row replacement
+        // also flushes, but the extracted recipe would no longer expose that key.
+        self.persist_pending_view_trim_state();
         let saved_projection_recipe = std::mem::replace(
             &mut self.projection_recipe,
             super::book_materialization::ProjectionRecipe::ExtractedResult(
@@ -1435,7 +1440,8 @@ impl App {
         );
         let saved_folder_order = self.capture_snapshot_folder_order();
         self.retire_folder_order_for_listing();
-        let saved_items = std::mem::replace(&mut self.items, captured_items_grid);
+        let saved_items =
+            self.replace_item_rows(captured_items_grid, super::item_rows::RowPageEdits::Reset);
         let saved_thumbnails = std::mem::replace(&mut self.thumbnails, captured_thumbnails);
         let saved_image_metas = std::mem::replace(&mut self.image_metas, captured_image_metas);
         let saved_visible_indices =
@@ -1512,7 +1518,6 @@ impl App {
         // items を差し替えたので、旧 ThumbMsg / pending / keep_set / idx-keyed cache が
         // 新 idx に着地して「サムネが化ける/消える」事故を防ぐ。`invalidate_idx_state_and_queues`
         // は thumbnails 自体は触らないので、上で入れ替えた captured_thumbnails は維持される。
-        self.bump_items_generation();
         self.invalidate_idx_state_and_queues();
         self.invalidate_snapshot_details_index_state();
         self.begin_extracted_result_view();
@@ -1530,8 +1535,8 @@ impl App {
         //
         // A prepared virtual source carries exact page keys, so its subset must use the same
         // worker projection. A physical folder / Ctrl+F source keeps its prefix rehydrate.
-        // A search result that has not accepted its first prepared snapshot cannot use a
-        // physical prefix; clear only that unprepared fallback.
+        // A search result with no exact-key read at all cannot use a physical prefix; clear
+        // only that unprepared fallback.
         if source_had_exact_page_edits {
             self.prepare_page_edits_for_current_virtual_items();
         } else if let Some((origin, is_search_view)) = self
@@ -1862,7 +1867,7 @@ impl App {
                 .checked_add(1)
                 .expect("folder order revision exhausted");
             self.folder_order = folder_order;
-            self.items = snap.saved_items;
+            self.replace_item_rows(snap.saved_items, super::item_rows::RowPageEdits::Reset);
             self.page_identity_index = snap.saved_page_identity_index;
             self.projection_recipe = snap.saved_projection_recipe;
             self.spread_presentation_source =
@@ -1881,7 +1886,6 @@ impl App {
             // items を saved に戻したので、snapshot 中に走った ThumbMsg / pending が
             // 新 idx 配置に着地して壊さないよう invalidate。merged_thumbnails は
             // invalidate 後も保持される (= thumbnails 自体は invalidate 対象外)。
-            self.bump_items_generation();
             if let Some(folder) = self.current_folder.clone() {
                 let projection_key = self.current_folder_projection_key(&folder);
                 if let Some(observation) = self
@@ -1903,6 +1907,7 @@ impl App {
             // DirectMedia is an ordinary reader, so retain its existing return behavior.
             if !matches!(snap.source_label, SnapshotSourceLabel::DirectMedia { .. }) {
                 self.restore_snapshot_viewing_state(snap.saved_viewing_state);
+                self.restore_view_trim_after_snapshot();
             }
             self.clear_tags_cache();
             // items を saved (元フォルダ) に戻したので、ページ編集状態も元 idx で hydrate
@@ -2086,7 +2091,7 @@ impl App {
         // items 入れ替え (= 保存したサムネ付き state を復帰)
         self.grid_scroll.renew_session();
         self.retire_folder_order_for_listing();
-        self.items = list_items;
+        self.replace_item_rows(list_items, super::item_rows::RowPageEdits::Reset);
         self.page_identity_index = list_identity_index;
         self.projection_recipe = list_recipe;
         self.spread_presentation_source = spread_presentation_source;
@@ -2108,7 +2113,6 @@ impl App {
         self.grid_scroll.clear_edge();
         self.move_grid_cursor(None, crate::app::GridCursorIntent::Automatic);
         // items_generation bump + invalidate (= Codex P1-1)
-        self.bump_items_generation();
         self.invalidate_idx_state_and_queues();
         self.reconcile_restored_cover_thumbnails();
         self.invalidate_snapshot_details_index_state();

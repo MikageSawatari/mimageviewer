@@ -1505,12 +1505,23 @@ impl MaskDb {
             })
             .ok()?;
 
-        let mut mask = decompress_mask(&blob, w, h)?;
-        let mut shapes = vectors_json
+        let mask = decompress_mask(&blob, w, h)?;
+        let shapes = vectors_json
             .as_deref()
             .map(shapes_from_json)
             .unwrap_or_default();
 
+        Some(Self::fit_full(mask, shapes, w, h, expected_w, expected_h))
+    }
+
+    fn fit_full(
+        mut mask: Vec<bool>,
+        mut shapes: Vec<Shape>,
+        w: usize,
+        h: usize,
+        expected_w: usize,
+        expected_h: usize,
+    ) -> (Vec<bool>, Vec<Shape>) {
         if w != expected_w || h != expected_h {
             mask = rescale_mask(&mask, w, h, expected_w, expected_h);
             let sx = expected_w as f32 / w.max(1) as f32;
@@ -1519,7 +1530,18 @@ impl MaskDb {
                 s.scale_xy(sx, sy);
             }
         }
-        Some((mask, shapes))
+        (mask, shapes)
+    }
+
+    pub(crate) fn get_full_strict_rescaled(
+        &self,
+        key: &str,
+        w: usize,
+        h: usize,
+    ) -> Result<Option<(Vec<bool>, Vec<Shape>)>, String> {
+        self.get_full_strict(key).map(|entry| {
+            entry.map(|(mask, shapes, [mw, mh])| Self::fit_full(mask, shapes, mw, mh, w, h))
+        })
     }
 
     pub(crate) fn get_full_checked(
@@ -1542,6 +1564,21 @@ impl MaskDb {
         key: &str,
         strict_vectors: bool,
     ) -> Result<Option<(Vec<bool>, Vec<Shape>, [usize; 2])>, String> {
+        self.get_full_display_checked(key)?
+            .map(|(bitmap, shapes, size, edit_error)| {
+                if strict_vectors && let Some(error) = edit_error {
+                    return Err(error);
+                }
+                Ok((bitmap, shapes, size))
+            })
+            .transpose()
+    }
+
+    /// One saved row supplies both tolerant display data and its edit-admission error.
+    pub(crate) fn get_full_display_checked(
+        &self,
+        key: &str,
+    ) -> Result<Option<(Vec<bool>, Vec<Shape>, [usize; 2], Option<String>)>, String> {
         use rusqlite::OptionalExtension as _;
         let mut stmt = self
             .conn
@@ -1563,20 +1600,18 @@ impl MaskDb {
         };
         let bitmap = decompress_mask(&blob, width, height)
             .ok_or_else(|| "erase mask decompression failed".to_string())?;
-        let shapes = if strict_vectors {
-            vectors_json
-                .as_deref()
-                .map(try_shapes_from_json)
-                .transpose()
-                .map_err(|error| format!("erase mask vectors JSON is invalid: {error}"))?
-                .unwrap_or_default()
-        } else {
-            vectors_json
-                .as_deref()
-                .map(shapes_from_json)
-                .unwrap_or_default()
+        let decoded_shapes = vectors_json
+            .as_deref()
+            .map(try_shapes_from_json)
+            .transpose();
+        let (shapes, edit_error) = match decoded_shapes {
+            Ok(shapes) => (shapes.unwrap_or_default(), None),
+            Err(error) => (
+                Vec::new(),
+                Some(format!("erase mask vectors JSON is invalid: {error}")),
+            ),
         };
-        Ok(Some((bitmap, shapes, [width, height])))
+        Ok(Some((bitmap, shapes, [width, height], edit_error)))
     }
 
     /// マスク＋ベクタを保存する。ビットマップが全 false でベクタも空なら削除する。

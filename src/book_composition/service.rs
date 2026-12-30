@@ -124,6 +124,48 @@ fn finish_mutation(shared: &Shared) {
 
 struct Shared {
     admission: Mutex<Admission>,
+    pending_trim_books: Arc<Mutex<PendingTrimBooks>>,
+}
+
+#[derive(Default)]
+struct PendingTrimBooks {
+    next_id: u64,
+    rows: HashMap<String, BTreeMap<u64, crate::view_trim::ViewTrimBookState>>,
+}
+
+/// A detached worker may share the ticket with the UI payload used for restoration.
+/// Both handles refer to one registration, which is removed as soon as writing finishes.
+#[derive(Clone)]
+pub(crate) struct PendingViewTrimBookSave(Arc<PendingViewTrimBookSaveInner>);
+
+struct PendingViewTrimBookSaveInner {
+    books: Arc<Mutex<PendingTrimBooks>>,
+    key: String,
+    id: u64,
+}
+
+impl PendingViewTrimBookSaveInner {
+    fn complete(&self) {
+        let mut books = self.books.lock().unwrap();
+        if let Some(saves) = books.rows.get_mut(&self.key) {
+            saves.remove(&self.id);
+            if saves.is_empty() {
+                books.rows.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl Drop for PendingViewTrimBookSaveInner {
+    fn drop(&mut self) {
+        self.complete();
+    }
+}
+
+impl PendingViewTrimBookSave {
+    pub(crate) fn complete(&self) {
+        self.0.complete();
+    }
 }
 
 enum Mutation {
@@ -141,8 +183,15 @@ enum MaintenanceAction {
     Pages(Vec<(PathBuf, PathBuf)>, store::OutsideScopePolicy),
 }
 enum Command {
+    ReadViewTrimBooks(
+        mpsc::Sender<
+            Result<std::collections::HashMap<String, crate::view_trim::ViewTrimBookState>, String>,
+        >,
+        egui::Context,
+    ),
     ViewTrim(
         crate::view_trim_db::ViewTrimWriteBatch,
+        Option<PendingViewTrimBookSave>,
         crate::page_edit_write_epoch::EditWriteGuard<'static>,
         mpsc::Sender<Result<(), String>>,
     ),
@@ -155,6 +204,7 @@ enum Command {
         crate::spread_db::SpreadContainerKey,
         crate::view_trim::ViewTrimBookState,
         super::CompositionWriteAdmission,
+        crate::page_edit_write_epoch::EditWriteGuard<'static>,
         crate::page_edit_write_epoch::EditWriteGuard<'static>,
         mpsc::Sender<Result<crate::view_trim::ViewTrimBookState, String>>,
     ),
@@ -253,6 +303,7 @@ impl BookCompositionService {
         let portal = portal_at(&data_dir)?;
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
+            pending_trim_books: Default::default(),
             admission: Mutex::new(Admission {
                 mode: Mode::Running {
                     outstanding_mutations: 0,
@@ -441,6 +492,27 @@ impl BookCompositionService {
         self.send_view_command(Command::ViewMode(scope, mode, reply))?;
         Ok(rx)
     }
+    pub(crate) fn read_view_trim_books(
+        &self,
+        ctx: &egui::Context,
+    ) -> Option<
+        mpsc::Receiver<
+            Result<std::collections::HashMap<String, crate::view_trim::ViewTrimBookState>, String>,
+        >,
+    > {
+        let (reply, rx) = mpsc::channel();
+        let admission = self.shared.admission.lock().unwrap();
+        if !matches!(admission.mode, Mode::Running { .. }) {
+            return None;
+        }
+        admission
+            .tx
+            .as_ref()?
+            .send(Command::ReadViewTrimBooks(reply, ctx.clone()))
+            .ok()?;
+        Some(rx)
+    }
+
     pub(crate) fn save_view_trim(
         &self,
         batch: crate::view_trim_db::ViewTrimWriteBatch,
@@ -450,7 +522,8 @@ impl BookCompositionService {
         let sent = matches!(admission.mode, Mode::Running { .. })
             && admission.tx.as_ref().is_some_and(|tx| {
                 let write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
-                tx.send(Command::ViewTrim(batch, write, reply.clone()))
+                let ticket = self.register_pending_view_trim_book(&batch);
+                tx.send(Command::ViewTrim(batch, ticket, write, reply.clone()))
                     .is_ok()
             });
         if sent {
@@ -462,6 +535,41 @@ impl BookCompositionService {
             ));
         }
         rx
+    }
+    pub(crate) fn register_pending_view_trim_book(
+        &self,
+        batch: &crate::view_trim_db::ViewTrimWriteBatch,
+    ) -> Option<PendingViewTrimBookSave> {
+        let (path, _, state) = batch.book.as_ref()?;
+        let key = crate::path_key::normalize(path);
+        let mut books = self.shared.pending_trim_books.lock().unwrap();
+        let id = books.next_id;
+        books.next_id += 1;
+        books
+            .rows
+            .entry(key.clone())
+            .or_default()
+            .insert(id, *state);
+        Some(PendingViewTrimBookSave(Arc::new(
+            PendingViewTrimBookSaveInner {
+                books: Arc::clone(&self.shared.pending_trim_books),
+                key,
+                id,
+            },
+        )))
+    }
+    pub(crate) fn pending_view_trim_book_state(
+        &self,
+        path: &Path,
+    ) -> Option<crate::view_trim::ViewTrimBookState> {
+        self.shared
+            .pending_trim_books
+            .lock()
+            .unwrap()
+            .rows
+            .get(&crate::path_key::normalize(path))?
+            .last_key_value()
+            .map(|(_, state)| *state)
     }
     pub(crate) fn remove_view_trim_page(&self, key: String) -> mpsc::Receiver<Result<(), String>> {
         let (reply, rx) = mpsc::channel();
@@ -507,11 +615,13 @@ impl BookCompositionService {
         let sent = matches!(admission.mode, Mode::Running { .. })
             && admission.tx.as_ref().is_some_and(|tx| {
                 let write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+                let book_write = crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin();
                 tx.send(Command::ViewTrimBook(
                     key,
                     state,
                     admission_proof,
                     write,
+                    book_write,
                     reply.clone(),
                 ))
                 .is_ok()
@@ -881,11 +991,20 @@ fn run_worker(
                 let _ = entered.send(());
                 let _ = wait.recv();
             }
-            Command::ViewTrim(batch, write, reply) => {
+            Command::ReadViewTrimBooks(reply, ctx) => {
+                let result =
+                    crate::view_trim_db::ViewTrimDb::open_at(&data_dir.join("view_trim.db"))
+                        .and_then(|db| db.load_all_book_states())
+                        .map_err(|error| error.to_string());
+                let _ = reply.send(result);
+                ctx.request_repaint();
+            }
+            Command::ViewTrim(batch, ticket, write, reply) => {
                 let result =
                     crate::view_trim_db::ViewTrimDb::open_at(&data_dir.join("view_trim.db"))
                         .and_then(|mut db| db.apply_write_batch(&batch))
                         .map_err(|error| error.to_string());
+                drop(ticket);
                 drop(write);
                 if let Err(error) = &result {
                     publish(&shared, &state, Vec::new(), Some(error.clone()));
@@ -905,7 +1024,7 @@ fn run_worker(
                 finish_mutation(&shared);
                 let _ = reply.send(result);
             }
-            Command::ViewTrimBook(key, mut value, admission, write, reply) => {
+            Command::ViewTrimBook(key, mut value, admission, write, book_write, reply) => {
                 let result: Result<crate::view_trim::ViewTrimBookState, String> = (|| {
                     admission.validate(&state)?;
                     value.book_settings = value.book_settings.clamped();
@@ -928,6 +1047,7 @@ fn run_worker(
                 })(
                 );
                 drop(write);
+                drop(book_write);
                 if let Err(error) = &result {
                     publish(&shared, &state, Vec::new(), Some(error.clone()));
                 }

@@ -9,6 +9,7 @@ use crate::filename_sort::SortNameKey;
 pub(crate) enum ListingOrderRequest {
     Standard(crate::settings::SortOrder),
     Rating(RatingSortSpec),
+    Shuffle { seed: u64 },
 }
 
 impl ListingOrderRequest {
@@ -16,6 +17,7 @@ impl ListingOrderRequest {
         match self {
             Self::Standard(sort) => sort,
             Self::Rating(_) => crate::settings::SortOrder::FileName,
+            Self::Shuffle { .. } => crate::settings::SortOrder::Shuffle,
         }
     }
     pub(crate) fn from_settings(settings: &crate::settings::Settings) -> Self {
@@ -23,14 +25,20 @@ impl ListingOrderRequest {
         if let Some(spec) = TEST_RATING_ORDER.with(|order| order.get()) {
             return Self::Rating(spec);
         }
-        Self::from_sort(settings.sort_order, settings.rating_sort_unrated_position)
+        Self::from_sort(
+            settings.sort_order,
+            settings.rating_sort_unrated_position,
+            settings.listing_shuffle_seed,
+        )
     }
 
     pub(crate) fn from_sort(
         sort: crate::settings::SortOrder,
         unrated_position: RatingSortUnratedPosition,
+        seed: u64,
     ) -> Self {
         match sort {
+            crate::settings::SortOrder::Shuffle => Self::Shuffle { seed },
             crate::settings::SortOrder::RatingAsc => Self::Rating(RatingSortSpec {
                 direction: RatingSortDirection::Asc,
                 unrated_position,
@@ -40,6 +48,31 @@ impl ListingOrderRequest {
                 unrated_position,
             }),
             sort => Self::Standard(sort),
+        }
+    }
+
+    /// Build once per physical row using the seed captured with this request.
+    pub(crate) fn row_key(
+        self,
+        name: &str,
+        path: &std::path::Path,
+    ) -> crate::settings::ListingRowKey {
+        crate::settings::ListingRowKey {
+            name: self.standard_fallback().name_key(name),
+            shuffle_rank: match self {
+                Self::Shuffle { seed } => Some(crate::slideshow_shuffle::path_rank(
+                    seed,
+                    &crate::adjustment_db::normalize_path(path),
+                )),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn shuffle_seed(self) -> u64 {
+        match self {
+            Self::Shuffle { seed } => seed,
+            _ => 0,
         }
     }
 }
@@ -180,6 +213,66 @@ impl RatingSortSpec {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn listing_shuffle_captures_seed_and_normalizes_physical_identity() {
+        let mut settings = crate::settings::Settings::default();
+        settings.sort_order = crate::settings::SortOrder::Shuffle;
+        settings.listing_shuffle_seed = 91;
+        let request = ListingOrderRequest::from_settings(&settings);
+        assert_eq!(request, ListingOrderRequest::Shuffle { seed: 91 });
+        settings.listing_shuffle_seed = 92;
+        let a = request.row_key("same.jpg", std::path::Path::new(r"C:\Books\Same.JPG"));
+        let b = request.row_key("same.jpg", std::path::Path::new("c:/books/same.jpg"));
+        let other = request.row_key("same.jpg", std::path::Path::new("c:/other/same.jpg"));
+        assert_eq!(a.shuffle_rank, b.shuffle_rank);
+        assert_ne!(a.shuffle_rank, other.shuffle_rank);
+        assert_ne!(
+            a.shuffle_rank,
+            ListingOrderRequest::from_settings(&settings)
+                .row_key("same.jpg", std::path::Path::new("c:/books/same.jpg"))
+                .shuffle_rank
+        );
+        assert_eq!(request.shuffle_seed(), 91);
+    }
+
+    #[test]
+    fn listing_shuffle_survivors_keep_relative_order_across_reenumeration_and_rename() {
+        let request = ListingOrderRequest::Shuffle { seed: 17 };
+        let order = |paths: &[&str]| {
+            let mut rows = paths
+                .iter()
+                .map(|path| {
+                    let path = std::path::Path::new(path);
+                    (
+                        path.to_path_buf(),
+                        request.row_key(path.file_name().unwrap().to_str().unwrap(), path),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.sort_by(|a, b| {
+                crate::settings::SortOrder::Shuffle
+                    .compare_listing_keys(
+                        &a.1,
+                        crate::settings::ListingSortMetadata::new(0, None),
+                        &b.1,
+                        crate::settings::ListingSortMetadata::new(0, None),
+                    )
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            rows.into_iter().map(|row| row.0).collect::<Vec<_>>()
+        };
+        let original = order(&["c:/a.jpg", "c:/b.jpg", "c:/c.jpg"]);
+        assert_eq!(original, order(&["c:/c.jpg", "c:/a.jpg", "c:/b.jpg"]));
+        let changed = order(&["c:/new.jpg", "c:/a.jpg", "c:/c.jpg", "c:/renamed.jpg"]);
+        let survivors = |rows: Vec<std::path::PathBuf>| {
+            rows.into_iter()
+                .filter(|p| p.ends_with("a.jpg") || p.ends_with("c.jpg"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(survivors(original), survivors(changed));
+    }
+
     use super::*;
 
     #[test]
