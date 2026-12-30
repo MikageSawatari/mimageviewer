@@ -325,7 +325,11 @@ impl Registration {
                 tray_enabled,
             }),
         };
-        registration.request(Action::Inspect);
+        registration.request(if tray_enabled {
+            Action::Inspect
+        } else {
+            Action::Set(false)
+        });
         Ok(registration)
     }
 
@@ -564,6 +568,38 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         registration.adopt(receipt)
+    }
+
+    #[test]
+    fn tray_start_1417b_initial_registration_follows_tray_setting() {
+        let ctx = egui::Context::default();
+        for (tray_enabled, value, forbid_write, expected) in [
+            (false, Some(OWN), false, Status::Off),
+            (false, Some(OTHER), true, Status::Other),
+            (false, None, true, Status::Off),
+            (true, Some(OWN), true, Status::On),
+            (true, Some(OTHER), false, Status::On),
+            (true, None, true, Status::Off),
+        ] {
+            let mut registry = FakeRegistry::new(value);
+            // Any unexpected set/remove must appear as an error in the receipt.
+            registry.fail_write = forbid_write;
+            let mut registration = Registration::spawn(
+                environment(),
+                registry,
+                |_| Presence::Missing,
+                &ctx,
+                tray_enabled,
+            )
+            .unwrap();
+            assert!(registration.busy());
+            assert!(
+                receive(&mut registration).is_none(),
+                "tray_enabled={tray_enabled}, value={value:?}"
+            );
+            assert_eq!(registration.status(), &expected);
+            assert!(!registration.busy());
+        }
     }
 
     #[test]
