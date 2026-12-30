@@ -1446,6 +1446,25 @@ impl ClocklessLatencyReconciler {
         }
     }
 
+    // At EOS a skipped stage's held audio is discarded. Close its timeline gap
+    // without inserting silence: the encoder requires contiguous chunk PTS.
+    // Capture the shifted final block before the remaining limiter tail is armed.
+    fn compact_terminal_gap(&self, chunk: &mut ProcessedChunk, total_latency_samples: i64) -> i64 {
+        if self.seek_serial == Some(chunk.seek_serial)
+            && let Some(previous) = self.previous_total_latency_samples
+            && previous > total_latency_samples
+        {
+            let gap = (previous - total_latency_samples - self.pending_adjustment_samples).max(0);
+            let shift = gap as f64 / f64::from(self.sample_rate);
+            chunk.audible_pts_secs -= shift;
+            // This is timestamp compensation, not a DSP stage to be drained.
+            // Keep the declared lead consistent for initial AAC trimming too.
+            chunk.pdc_latency_secs_at_process += shift;
+            return total_latency_samples + gap;
+        }
+        total_latency_samples
+    }
+
     fn reconcile(
         &mut self,
         mut chunk: ProcessedChunk,
@@ -1792,10 +1811,16 @@ impl ClocklessAudioProcessor {
         self.boost.process(&mut chunk.samples, &[db], block, real);
 
         let mut latency_secs = 0.0;
-        let mut user_applied = false;
-        let user_allowed = real || self.last_real_stages.user;
+        let mut user_applied = None;
+        let user_allowed = real
+            || self.last_real_stages.user.is_some_and(|latency| {
+                self.vst3.as_ref().is_some_and(|chain| {
+                    chain.processor.available()
+                        && latency == chain.processor.total_latency_samples()
+                })
+            });
         if let Some(chain) = self.vst3.as_ref()
-            && user_allowed
+            && real
             && !chain.processor.available()
             && !chain.failed.swap(true, Ordering::AcqRel)
         {
@@ -1805,7 +1830,7 @@ impl ClocklessAudioProcessor {
             user_allowed && !chain.failed.load(Ordering::Acquire) && chain.processor.available()
         }) {
             if chain.processor.sample_rate() != self.sample_rate {
-                if !chain.failed.swap(true, Ordering::AcqRel) {
+                if real && !chain.failed.swap(true, Ordering::AcqRel) {
                     chain.status.mark_rate_mismatch(
                         "VST3",
                         chain.processor.sample_rate(),
@@ -1819,10 +1844,11 @@ impl ClocklessAudioProcessor {
                     .process_if_available(&chunk.samples, &mut self.vst3_output)
                 {
                     Ok(true) => {
-                        user_applied = true;
+                        let latency_samples = chain.processor.total_latency_samples();
+                        user_applied = Some(latency_samples);
                         self.vst3_health.succeeded();
                         std::mem::swap(&mut chunk.samples, &mut self.vst3_output);
-                        latency_secs += chain.processor.total_latency_samples() as f64
+                        latency_secs += latency_samples as f64
                             / f64::from(chain.processor.sample_rate().max(1));
                     }
                     Ok(false) => {}
@@ -1840,13 +1866,24 @@ impl ClocklessAudioProcessor {
         }
 
         let user_latency_secs = latency_secs;
-        let mut effetune_applied = false;
+        let mut sound_applied = None;
         let mut effetune_latency_secs = 0.0;
         // The Remote worker owns one fixed Sound generation.
-        let sound_allowed =
-            real || (self.last_real_stages.sound.is_some() && !self.effetune_slot.is_stale());
+        let sound_latency_samples = self
+            .effetune
+            .as_ref()
+            .filter(|chain| {
+                real || (self.last_real_stages.sound.is_some()
+                    && !self.effetune_slot.is_stale()
+                    && chain.processor.available())
+            })
+            .map(|chain| chain.processor.total_latency_samples());
+        let sound_allowed = real
+            || (!self.effetune_slot.is_stale()
+                && sound_latency_samples
+                    .is_some_and(|latency| self.last_real_stages.sound == Some((0, latency))));
         if let Some(chain) = self.effetune.as_ref()
-            && sound_allowed
+            && real
             && !chain.processor.available()
             && !chain.failed.swap(true, Ordering::AcqRel)
         {
@@ -1856,7 +1893,7 @@ impl ClocklessAudioProcessor {
             sound_allowed && !chain.failed.load(Ordering::Acquire) && chain.processor.available()
         }) {
             if chain.processor.sample_rate() != self.sample_rate {
-                if !chain.failed.swap(true, Ordering::AcqRel) {
+                if real && !chain.failed.swap(true, Ordering::AcqRel) {
                     chain.status.mark_rate_mismatch(
                         "音響調整",
                         chain.processor.sample_rate(),
@@ -1864,8 +1901,9 @@ impl ClocklessAudioProcessor {
                     );
                 }
             } else {
-                let proposed_latency = chain.processor.total_latency_samples() as f64
-                    / f64::from(chain.processor.sample_rate().max(1));
+                let latency_samples = sound_latency_samples.unwrap();
+                let proposed_latency =
+                    latency_samples as f64 / f64::from(chain.processor.sample_rate().max(1));
                 match self
                     .effetune_slot
                     .admit(user_latency_secs, proposed_latency)
@@ -1893,7 +1931,7 @@ impl ClocklessAudioProcessor {
                         {
                             Ok(true) => {
                                 self.effetune_health.succeeded();
-                                effetune_applied = true;
+                                sound_applied = Some((0, latency_samples));
                                 effetune_latency_secs = proposed_latency + input_latency_secs;
                             }
                             Ok(false) => {}
@@ -1913,10 +1951,11 @@ impl ClocklessAudioProcessor {
                 }
             }
         }
+        let effetune_applied = sound_applied.is_some();
         if real {
             self.last_real_stages = super::audio::AppliedAudioStages {
                 user: user_applied,
-                sound: effetune_applied.then_some(0),
+                sound: sound_applied,
             };
         }
         if !effetune_applied {
@@ -1947,12 +1986,16 @@ impl ClocklessAudioProcessor {
         } else {
             0
         };
-        self.tail
-            .capture(&chunk, effect_frames, pre_frames, final_frames, 1.0);
-
-        let total_latency_samples = (chunk.pdc_latency_secs_at_process
+        let mut total_latency_samples = (chunk.pdc_latency_secs_at_process
             * f64::from(self.latency_reconciler.sample_rate))
         .round() as i64;
+        if !real {
+            total_latency_samples = self
+                .latency_reconciler
+                .compact_terminal_gap(&mut chunk, total_latency_samples);
+        }
+        self.tail
+            .capture(&chunk, effect_frames, pre_frames, final_frames, 1.0);
         self.latency_reconciler
             .reconcile(chunk, total_latency_samples)
     }
@@ -3116,6 +3159,21 @@ mod tests {
         frames: u32,
         delay: Mutex<VecDeque<f32>>,
         max_block_frames: AtomicUsize,
+        reported_latency: AtomicU32,
+        calls: AtomicUsize,
+    }
+
+    impl DelayedTailProcessor {
+        fn new(sample_rate: u32, frames: u32) -> Self {
+            Self {
+                sample_rate,
+                frames,
+                delay: Mutex::new(VecDeque::new()),
+                max_block_frames: AtomicUsize::new(0),
+                reported_latency: AtomicU32::new(frames),
+                calls: AtomicUsize::new(0),
+            }
+        }
     }
 
     impl ClocklessVstProcessor for DelayedTailProcessor {
@@ -3132,9 +3190,10 @@ mod tests {
             *self.delay.lock().unwrap() = VecDeque::from(vec![0.0; self.frames as usize * 2]);
         }
         fn total_latency_samples(&self) -> u32 {
-            self.frames
+            self.reported_latency.load(Ordering::Acquire)
         }
         fn process_block(&self, src: &[f32], dst: &mut [f32]) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
             self.max_block_frames
                 .fetch_max(src.len() / 2, Ordering::AcqRel);
             let mut delay = self.delay.lock().unwrap();
@@ -3152,12 +3211,7 @@ mod tests {
             for enabled in [false, true] {
                 // Also exercise a long admitted delay, split across many bridge calls.
                 let effect_frames = if rate == 1_000 { 1_500 } else { rate / 200 };
-                let effect = Arc::new(DelayedTailProcessor {
-                    sample_rate: rate,
-                    frames: effect_frames,
-                    delay: Mutex::new(VecDeque::new()),
-                    max_block_frames: AtomicUsize::new(0),
-                });
+                let effect = Arc::new(DelayedTailProcessor::new(rate, effect_frames));
                 let config = with_unlimited_fake_effetune(
                     ClocklessAudioProcessing::without_vst3(1.0),
                     effect.clone(),
@@ -3450,6 +3504,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn norm_boost_1377_remote_eos_skips_changed_latency_without_padding() {
+        const RATE: u32 = 1000;
+        for (is_user, new_latency) in [(true, 100), (false, 0), (false, 3000)] {
+            let old_latency = if is_user { 0 } else { 4 };
+            let host = Arc::new(DelayedTailProcessor::new(RATE, old_latency));
+            let config = if is_user {
+                ClocklessAudioProcessing::with_vst3(1.0, host.clone(), 1, None)
+            } else {
+                with_unlimited_fake_effetune(
+                    ClocklessAudioProcessing::without_vst3(1.0),
+                    host.clone(),
+                )
+            };
+            let status = config.vst3_status();
+            let mut processor = ClocklessAudioProcessor::new(config, RATE).unwrap();
+            let mut real = audio_chunk(vec![0.25; 60]);
+            real.duration_secs = 0.030;
+            let first = processor.process(real).unwrap();
+            let before = status.snapshot();
+            assert_eq!(host.calls.load(Ordering::Acquire), 1);
+            let removed = if is_user { 0 } else { old_latency as usize + 5 };
+            let mut end = first.audible_pts_secs + first.duration_secs;
+            let mut output = first.samples;
+            host.reported_latency.store(new_latency, Ordering::Release);
+            let tail = processor.flush_boost_tail().unwrap();
+            assert_eq!(tail.samples.len(), 20);
+            assert!((tail.audible_pts_secs - end).abs() < 1e-9);
+            end += tail.duration_secs;
+            output.extend(tail.samples);
+            processor.start_tail();
+            while !processor.tail_complete() {
+                if let Some(chunk) = processor.process_tail() {
+                    assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                    end += chunk.duration_secs;
+                    output.extend(chunk.samples);
+                }
+            }
+            let leading = (15 + removed) * 2;
+            assert_eq!(&output[..leading], vec![0.0; leading]);
+            assert_eq!(&output[leading..], vec![0.25; (30 - removed) * 2]);
+            assert!((end - (10.03 - removed as f64 / RATE as f64)).abs() < 1e-9);
+            assert_eq!(host.calls.load(Ordering::Acquire), 1);
+            let chain = if is_user {
+                processor.vst3.as_ref().unwrap()
+            } else {
+                processor.effetune.as_ref().unwrap()
+            };
+            assert!(!chain.failed.load(Ordering::Acquire));
+            let after = status.snapshot();
+            assert_eq!(after.active, before.active);
+            assert_eq!(after.warning, before.warning);
+        }
+    }
+
     fn changing_latency_processor(
         sample_rate: u32,
         initial_latency: u32,
@@ -3480,6 +3589,46 @@ mod tests {
             seek_serial,
             pdc_latency_secs_at_process: 0.0,
             effetune_generation: None,
+        }
+    }
+
+    #[test]
+    fn norm_boost_1377_remote_changed_delay_preserves_aac_timeline() {
+        const RATE: u32 = 48_000;
+        // Also cover a song shorter than the old delay, where the encoder is
+        // still trimming its initial silence when the Sound stage is skipped.
+        for frames in [96_usize, 2048] {
+            let host = Arc::new(DelayedTailProcessor::new(RATE, 480));
+            let config = with_unlimited_fake_effetune(
+                ClocklessAudioProcessing::without_vst3(1.0),
+                host.clone(),
+            );
+            let mut processor = ClocklessAudioProcessor::new(config, RATE).unwrap();
+            let mut encoder = open_aac_encoder(
+                RATE,
+                96_000,
+                SEEK_SERIAL,
+                StreamTimeline::new(10.0).unwrap(),
+            )
+            .unwrap();
+            let real = processor
+                .process(timed_audio_chunk(RATE, 0, frames, SEEK_SERIAL))
+                .unwrap();
+            let _ = encoder.push_chunk(real).unwrap();
+            host.reported_latency.store(0, Ordering::Release);
+            let tail = processor.flush_boost_tail().unwrap();
+            let _ = encoder.push_chunk(tail).unwrap();
+            processor.start_tail();
+            while !processor.tail_complete() {
+                if let Some(chunk) = processor.process_tail() {
+                    let _ = encoder.push_chunk(chunk).unwrap();
+                }
+            }
+            assert_eq!(host.calls.load(Ordering::Acquire), 1);
+            assert_eq!(
+                encoder.stats().input_samples_per_channel,
+                frames.saturating_sub(720) as u64
+            );
         }
     }
 
@@ -5589,12 +5738,7 @@ mod tests {
             codecs: segmenter.codecs().to_owned(),
         };
         output.install(segmenter, info, 0.0);
-        let effect = Arc::new(DelayedTailProcessor {
-            sample_rate: RATE,
-            frames: 2 * RATE,
-            delay: Mutex::new(VecDeque::new()),
-            max_block_frames: AtomicUsize::new(0),
-        });
+        let effect = Arc::new(DelayedTailProcessor::new(RATE, 2 * RATE));
         let config = with_unlimited_fake_effetune(ClocklessAudioProcessing::default(), effect)
             .with_effetune_preferences(&Default::default());
         let mut state = DriverState {
