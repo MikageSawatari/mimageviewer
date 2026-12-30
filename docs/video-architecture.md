@@ -3070,6 +3070,9 @@ prime の提示成功時は GPU の所有だけを更新する。`NativePresentC
 
 再生状態の通知は `publish_native_frame_readiness` を hidden hold とも共有する。hidden hold は既存どおり
 GPU present / timeline 成功 / first present probe を行わず、初回の navigation preview を即時 clear する。
+§1.1390 案 1: 同じ seek serial の最初の絵を提示済みかは、`first_frame_event_last_epoch` (通知済み) と `pending_first_frame_event` (通知待ち) の両方で判定する。
+通常ループ・prime・readiness の初回判定を揃え (K1)、通知待ちでも次の絵は通常の選択規則に従う。
+通知の再送はエンジンへの配送のために続け、停止中の idle 判定より先に行う。
 GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
 
 App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、

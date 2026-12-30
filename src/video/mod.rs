@@ -3463,6 +3463,11 @@ struct PresenterSourceState {
 
 #[cfg(windows)]
 impl PresenterSourceState {
+    fn waiting_for_first_frame(&self, serial: u64) -> bool {
+        self.first_frame_event_last_epoch != Some(serial)
+            && !matches!(self.pending_first_frame_event, Some((epoch, _)) if epoch == serial)
+    }
+
     fn new(payload: SwitchSourcePayload) -> Self {
         let last_seen_serial = payload.clock.current_seek_serial();
         // 新ソースに切り替わったので present_path は Pending に戻す (= 旧ソースの
@@ -6947,6 +6952,207 @@ mod native_initial_startup_tests {
         assert!(!source.clock.is_seeking());
         assert!((source.clock.now_secs() - 10.5).abs() < 0.05);
     }
+
+    #[cfg(windows)]
+    fn full_first_frame_event_lane(
+        source: &mut PresenterSourceState,
+    ) -> crossbeam_channel::Receiver<EngineEvent> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(EngineEvent::Decoder(
+            engine::state::DecoderEvent::FirstFrameReady {
+                epoch: u64::MAX,
+                pts: 0.0,
+            },
+        ))
+        .unwrap();
+        source.engine_event_tx = EngineEventSender::new(tx, Arc::new(VideoUiWake::default()));
+        rx
+    }
+
+    #[cfg(windows)]
+    fn present_seek_landing(
+        source: &mut PresenterSourceState,
+        tx: &crossbeam_channel::Sender<VideoFrame>,
+        pts: f64,
+    ) {
+        let serial = source.clock.current_seek_serial();
+        for pts in [pts, pts + 0.04, pts + 0.08] {
+            tx.send(frame(serial, pts)).unwrap();
+        }
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        sync_native_source_seek_serial(source);
+        receive_native_visible_frames(source, &mut timeline);
+        let waiting = source.waiting_for_first_frame(source.last_seen_serial);
+        assert!(waiting);
+        let (shown, drops, _) =
+            select_native_frame_candidate(source, false, waiting, &mut timeline);
+        let shown = shown.unwrap();
+        assert_eq!((shown.seek_serial, shown.pts_secs), (serial, pts));
+        assert_eq!(drops, 0);
+        let ahead = native_decoder_is_ahead(source);
+        assert!(ahead);
+        let first = AtomicBool::new(source.displayed_frame_seq.load(Ordering::Acquire) != 0);
+        publish_native_frame_readiness(source, serial, pts, ahead, &first);
+        assert!(!source.clock.is_seeking());
+        assert_eq!(source.clock.now_secs(), pts);
+    }
+
+    #[cfg(windows)]
+    fn assert_seek_landing_held(source: &mut PresenterSourceState, pts: f64, displayed: u64) {
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
+        let serial = source.clock.current_seek_serial();
+        for _ in 0..3 {
+            retry_pending_native_first_frame_ready(source);
+            receive_native_visible_frames(source, &mut timeline);
+            let waiting = source.waiting_for_first_frame(source.last_seen_serial);
+            assert!(!waiting);
+            assert_eq!(
+                visible_video_loop_action(
+                    false,
+                    source.clock.is_playing(),
+                    source.clock.is_seeking(),
+                    waiting,
+                ),
+                VisibleVideoLoopAction::RefreshSettledResizeThenIdle
+            );
+            // Even if a selection is attempted, the future pictures must stay queued.
+            let (shown, drops, _) =
+                select_native_frame_candidate(source, false, waiting, &mut timeline);
+            assert!(shown.is_none());
+            assert_eq!(drops, 0);
+            assert_eq!(
+                source.displayed_frame_seq.load(Ordering::Acquire),
+                displayed
+            );
+            assert_eq!(
+                f64::from_bits(source.last_displayed_pts_bits.load(Ordering::Acquire)),
+                pts
+            );
+            assert_eq!(source.clock.now_secs(), pts);
+            assert_eq!(source.clock.anchor_pts_for_test(), pts);
+            assert_eq!(
+                source
+                    .queue
+                    .iter()
+                    .map(|f| (f.seek_serial, f.pts_secs))
+                    .collect::<Vec<_>>(),
+                vec![(serial, pts + 0.04), (serial, pts + 0.08)]
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn assert_first_frame_ready_delivered(
+        source: &mut PresenterSourceState,
+        events: &crossbeam_channel::Receiver<EngineEvent>,
+        pts: f64,
+        was_full: bool,
+    ) {
+        let serial = source.clock.current_seek_serial();
+        if was_full {
+            assert_eq!(source.pending_first_frame_event, Some((serial, pts)));
+            assert!(source.first_frame_event_last_epoch.is_none());
+            assert!(matches!(
+                events.try_recv(),
+                Ok(EngineEvent::Decoder(
+                    engine::state::DecoderEvent::FirstFrameReady {
+                        epoch: u64::MAX,
+                        ..
+                    }
+                ))
+            ));
+        }
+        retry_pending_native_first_frame_ready(source);
+        assert_eq!(source.first_frame_event_last_epoch, Some(serial));
+        assert!(source.pending_first_frame_event.is_none());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(EngineEvent::Decoder(engine::state::DecoderEvent::FirstFrameReady { epoch, pts: actual }))
+                if epoch == serial && actual == pts
+        ));
+        retry_pending_native_first_frame_ready(source);
+        assert!(events.is_empty());
+        assert!(!source.waiting_for_first_frame(serial));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_picture_1390_paused_precise_seek_with_or_without_backpressure() {
+        for full in [false, true] {
+            let (mut source, tx, events) = source_fixture();
+            let events = if full {
+                full_first_frame_event_lane(&mut source)
+            } else {
+                events
+            };
+            source.clock.request_seek(10.0);
+            present_seek_landing(&mut source, &tx, 10.02);
+            assert_seek_landing_held(&mut source, 10.02, 1);
+            assert_first_frame_ready_delivered(&mut source, &events, 10.02, full);
+            assert_seek_landing_held(&mut source, 10.02, 1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_picture_1390_frame_step_both_directions() {
+        for direction in [-1, 1] {
+            let (mut source, tx, _events) = source_fixture();
+            let events = full_first_frame_event_lane(&mut source);
+            source.clock.set_paused_position(10.0);
+            source.frame_step_active.store(true, Ordering::Release);
+            source.clock.request_frame_step_seek(0.0, 10.0, direction);
+            let pts = 10.0 + 0.04 * f64::from(direction);
+            present_seek_landing(&mut source, &tx, pts);
+            assert_seek_landing_held(&mut source, pts, 1);
+            assert_first_frame_ready_delivered(&mut source, &events, pts, true);
+            assert_seek_landing_held(&mut source, pts, 1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_picture_1390_playing_precise_seek_waits_for_playing_with_or_without_loop_end() {
+        for loop_end in [None, Some(10.04)] {
+            let (mut source, tx, _events) = source_fixture();
+            let events = full_first_frame_event_lane(&mut source);
+            source.clock.set_playing(true);
+            source.clock.request_seek(10.0);
+            // EngineActor freezes AvClock in Seeking/Buffering, even with autoplay intent.
+            source.clock.engine_freeze_at(10.0);
+            let serial = source.clock.current_seek_serial();
+            source.clock.set_loop_picture_end(serial, loop_end);
+            present_seek_landing(&mut source, &tx, 10.02);
+            assert_seek_landing_held(&mut source, 10.02, 1);
+            assert_first_frame_ready_delivered(&mut source, &events, 10.02, true);
+            assert_seek_landing_held(&mut source, 10.02, 1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_picture_1390_new_seek_retires_pending_readiness_and_old_frames() {
+        let (mut source, tx, _events) = source_fixture();
+        let events = full_first_frame_event_lane(&mut source);
+        source.clock.request_seek(10.0);
+        present_seek_landing(&mut source, &tx, 10.02);
+        assert_seek_landing_held(&mut source, 10.02, 1);
+        let old_serial = source.clock.current_seek_serial();
+        assert_eq!(source.pending_first_frame_event, Some((old_serial, 10.02)));
+        // Leave an old picture in the decoder lane as well as the visible queue.
+        tx.send(frame(old_serial, 10.14)).unwrap();
+        source.clock.request_seek(5.0);
+        // Like the main loop, retry before syncing the serial and receiving frames.
+        retry_pending_native_first_frame_ready(&mut source);
+        assert!(source.pending_first_frame_event.is_none());
+        present_seek_landing(&mut source, &tx, 5.02);
+        assert_seek_landing_held(&mut source, 5.02, 2);
+        assert_first_frame_ready_delivered(&mut source, &events, 5.02, true);
+        assert_seek_landing_held(&mut source, 5.02, 2);
+    }
+
     #[cfg(windows)]
     fn frame(serial: u64, pts: f64) -> VideoFrame {
         VideoFrame {
@@ -7069,6 +7275,62 @@ mod native_initial_startup_tests {
             assert!(!self.probe_logged);
             assert!(self.preview_clear.is_none());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_picture_1390_initial_prime_does_not_force_another_pending_picture() {
+        let (mut source, tx, _events) = source_fixture();
+        let events = full_first_frame_event_lane(&mut source);
+        source.clock.request_seek(10.0);
+        let serial = source.clock.current_seek_serial();
+        tx.send(frame(serial, 10.02)).unwrap();
+        let mut publication = Publication::new();
+        let mut timeline =
+            native_startup_timeline::NativeStartupTimeline::new(publication.started, true);
+        let mut frames = NativeFrameOutputContext::new();
+        let cancel = AtomicBool::new(false);
+        let completion = prime_initial_native_frame(
+            &mut source,
+            &mut frames,
+            &mut timeline,
+            &cancel,
+            false,
+            NativeVideoInitialVisibility::Visible,
+            publication.started,
+            |_, _, frame| {
+                assert_eq!(frame.pts_secs, 10.02);
+                Ok((prime_outcome(), Some(0)))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        publication.publish(completion, &mut source, &frames, &mut timeline);
+        assert_eq!(source.pending_first_frame_event, Some((serial, 10.02)));
+
+        // Exercise the prime selector with an already published picture whose event is pending.
+        // No future picture is due, so the existing prime deadline ends this call.
+        tx.send(frame(serial, 10.06)).unwrap();
+        let started = Instant::now();
+        let mut timeline = native_startup_timeline::NativeStartupTimeline::new(started, true);
+        let result = prime_initial_native_frame(
+            &mut source,
+            &mut frames,
+            &mut timeline,
+            &cancel,
+            false,
+            NativeVideoInitialVisibility::Visible,
+            started,
+            |_, _, _| panic!("pending notification must not force a second picture"),
+        )
+        .unwrap();
+        assert!(result.is_none());
+        assert_eq!(source.queue.len(), 1);
+        assert_eq!(source.queue.front().unwrap().pts_secs, 10.06);
+        assert_eq!(frames.frame().unwrap().pts_secs, 10.02);
+        assert_eq!(source.displayed_frame_seq.load(Ordering::Acquire), 1);
+        assert_eq!(source.clock.now_secs(), 10.02);
+        assert_first_frame_ready_delivered(&mut source, &events, 10.02, true);
     }
 
     #[cfg(windows)]
@@ -7638,8 +7900,7 @@ fn publish_native_frame_readiness(
         .store(pts.to_bits(), Ordering::Release);
     source.displayed_frame_seq.fetch_add(1, Ordering::Release);
     let first_present_for_source = !first_presented_out.swap(true, Ordering::AcqRel);
-    let first_of_serial = source.first_frame_event_last_epoch != Some(serial)
-        && !matches!(source.pending_first_frame_event, Some((epoch, _)) if epoch == serial);
+    let first_of_serial = source.waiting_for_first_frame(serial);
     let should_emit_first_frame_ready = source.first_frame_event_last_epoch != Some(serial);
     if should_emit_first_frame_ready {
         if try_send_native_first_frame_ready(&source.engine_event_tx, serial, pts) {
@@ -7672,6 +7933,19 @@ fn publish_native_frame_readiness(
         source.clock.clear_seek_target_override(serial);
     }
     first_present_for_source
+}
+
+#[cfg(windows)]
+fn retry_pending_native_first_frame_ready(source: &mut PresenterSourceState) {
+    if let Some((epoch, pts)) = source.pending_first_frame_event {
+        let clock_serial = source.clock.current_seek_serial();
+        if epoch < clock_serial {
+            source.pending_first_frame_event = None;
+        } else if try_send_native_first_frame_ready(&source.engine_event_tx, epoch, pts) {
+            source.first_frame_event_last_epoch = Some(epoch);
+            source.pending_first_frame_event = None;
+        }
+    }
 }
 
 /// Additional GPU setters for the shared initial/normal visual-command router.
@@ -8605,8 +8879,7 @@ fn prime_initial_native_frame(
         }
         sync_native_source_seek_serial(source);
         let disconnected = receive_native_visible_frames(source, startup_timeline);
-        let waiting_for_first_frame =
-            source.first_frame_event_last_epoch != Some(source.last_seen_serial);
+        let waiting_for_first_frame = source.waiting_for_first_frame(source.last_seen_serial);
         let (frame, late_drop_delta, _) =
             select_native_frame_candidate(source, false, waiting_for_first_frame, startup_timeline);
         let decoder_ahead = native_decoder_is_ahead(source);
@@ -9288,15 +9561,7 @@ fn run_native_video_output(
             // `FirstFrameReady` is what lets the engine leave Buffering after a seek.
             // The engine event channel can be temporarily full during seek bursts, so
             // retry instead of treating a failed try_send as delivered.
-            if let Some((epoch, pts)) = source.pending_first_frame_event {
-                let clock_serial = source.clock.current_seek_serial();
-                if epoch < clock_serial {
-                    source.pending_first_frame_event = None;
-                } else if try_send_native_first_frame_ready(&source.engine_event_tx, epoch, pts) {
-                    source.first_frame_event_last_epoch = Some(epoch);
-                    source.pending_first_frame_event = None;
-                }
-            }
+            retry_pending_native_first_frame_ready(&mut source);
 
             if let Some(observation) = window_pump.take_observation()
                 && observation.epoch == cur_generation
@@ -11682,9 +11947,9 @@ fn run_native_video_output(
             }
 
             // 音声のみ native シェル (Inc 6 ②-1): 待つべき映像 first frame が存在しないので
-            // 常に false。動画経路は従来どおり first-frame event の到達で判定する。
-            let waiting_for_first_frame = !config.audio_only
-                && source.first_frame_event_last_epoch != Some(source.last_seen_serial);
+            // 常に false。動画経路は通知待ちも含め、最初の絵を提示済みかで判定する。
+            let waiting_for_first_frame =
+                !config.audio_only && source.waiting_for_first_frame(source.last_seen_serial);
             if crate::perf::is_enabled()
                 && last_source_state_probe.elapsed() >= Duration::from_secs(1)
             {
