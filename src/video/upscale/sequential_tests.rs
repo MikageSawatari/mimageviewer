@@ -496,8 +496,8 @@ fn image_hash(image: &DynamicImage) -> String {
 
 fn nearest_upscale(image: &DynamicImage, _: &Arc<AtomicBool>) -> Result<egui::ColorImage, String> {
     // Production AI returns 4x. The existing X2 output path downsamples it.
-    // Repeat whole pixels and rows: the image crate's generic resize took most of
-    // these tests' time in unoptimized builds.
+    // Repeat whole pixels and rows: the image crate's generic resize is slow in
+    // unoptimized builds. The rest of a frame's time is the production downsample.
     let (width, height) = (image.width() as usize, image.height() as usize);
     let source =
         egui::ColorImage::from_rgba_unmultiplied([width, height], image.to_rgba8().as_raw());
@@ -524,7 +524,7 @@ fn nearest_upscale_matches_image_crate_nearest() {
         .to_rgba8();
     let expected = egui::ColorImage::from_rgba_unmultiplied([28, 20], expected.as_raw());
     let actual = nearest_upscale(&image, &Arc::new(AtomicBool::new(false))).unwrap();
-    assert_eq!(actual.size(), expected.size());
+    assert_eq!(actual.resolution(), expected.resolution());
     assert_eq!(actual.pixels(), expected.pixels());
 }
 
