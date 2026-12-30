@@ -485,7 +485,7 @@ fn only_a_held_buttons_own_release_counts_as_a_click_for_every_button() {
                 .released_buttons_with_click_counts()
                 .map(|(button, count)| {
                     assert_eq!(button, held);
-                    count
+                    count.map(|(_, count)| count)
                 })
                 .collect::<Vec<_>>()
         })
