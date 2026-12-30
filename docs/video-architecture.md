@@ -1716,6 +1716,7 @@ control channel で video に `Flush { serial, trim_before_secs, frame_step }`�
 `Flush { serial, seek_target_secs, trim_before_secs, replace_setup }` を enqueue する。decode thread は
 `select_biased!` で control を優先受信するため、packet queue が満杯でも Flush が古い
 compressed packet の後ろに埋もれない。
+audio は packet／EOF の受信直後にも control を確認し、先着の Flush があれば受信済みの一件を預かって Flush を先に処理する。
 audio の `seek_target_secs` はユーザー要求 target (= timeline / engine anchor 用)、
 `trim_before_secs` は各 worker の post-seek trim 下限。すべての seek は video/audio とも
 `trim_before_secs=Some(target)` で target まで preroll drop する。target 前の keyframe

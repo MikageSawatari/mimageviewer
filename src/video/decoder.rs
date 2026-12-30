@@ -2119,16 +2119,63 @@ fn recv_audio_decode_input_with_output(
     audio_ctl_rx: &Receiver<AudioControlMsg>,
     audio_pkt_rx: &Receiver<AudioPacketMsg>,
     clock: &AvClock,
+    held: &mut Option<AudioPacketMsg>,
 ) -> Option<AudioDecodeInput> {
     let end = clock
         .audio_output_request
         .get()
         .map(|r| r.lane_end())
         .unwrap_or_else(crossbeam_channel::never);
+    recv_audio_decode_input_inner(
+        audio_ctl_rx,
+        audio_pkt_rx,
+        &end,
+        held,
+        #[cfg(test)]
+        || {},
+    )
+}
+
+fn recv_audio_decode_input_inner(
+    audio_ctl_rx: &Receiver<AudioControlMsg>,
+    audio_pkt_rx: &Receiver<AudioPacketMsg>,
+    end: &Receiver<()>,
+    held: &mut Option<AudioPacketMsg>,
+    #[cfg(test)] after_packet: impl FnOnce(),
+) -> Option<AudioDecodeInput> {
+    // The output lane ending has the same priority as in the blocking select.
+    if !matches!(end.try_recv(), Err(TryRecvError::Empty)) {
+        return None;
+    }
+    match audio_ctl_rx.try_recv() {
+        Ok(msg) => return Some(AudioDecodeInput::Control(msg)),
+        Err(TryRecvError::Empty) => {}
+        // A packet already removed from its channel still belongs to this worker.
+        Err(TryRecvError::Disconnected) => return held.take().map(AudioDecodeInput::Packet),
+    }
+
+    if let Some(packet) = held.take() {
+        return Some(AudioDecodeInput::Packet(packet));
+    }
+
     crossbeam_channel::select_biased! {
         recv(end) -> _ => None,
         recv(audio_ctl_rx) -> msg => msg.ok().map(AudioDecodeInput::Control),
-        recv(audio_pkt_rx) -> msg => msg.ok().map(AudioDecodeInput::Packet),
+        recv(audio_pkt_rx) -> msg => {
+            let packet = msg.ok()?;
+            #[cfg(test)]
+            after_packet();
+            // select_biased checks the channels separately. Demux sends Flush
+            // before packets/Eof of that generation, so recheck control after
+            // receiving the packet and hold it while pending Flushes run.
+            match audio_ctl_rx.try_recv() {
+                Ok(control) => {
+                    *held = Some(packet);
+                    Some(AudioDecodeInput::Control(control))
+                }
+                Err(_) => Some(AudioDecodeInput::Packet(packet)),
+            }
+        },
     }
 }
 
@@ -2136,17 +2183,15 @@ fn recv_audio_decode_input_with_output(
 fn recv_audio_decode_input(
     audio_ctl_rx: &Receiver<AudioControlMsg>,
     audio_pkt_rx: &Receiver<AudioPacketMsg>,
+    held: &mut Option<AudioPacketMsg>,
 ) -> Option<AudioDecodeInput> {
-    match audio_ctl_rx.try_recv() {
-        Ok(msg) => return Some(AudioDecodeInput::Control(msg)),
-        Err(TryRecvError::Empty) => {}
-        Err(TryRecvError::Disconnected) => return None,
-    }
-
-    crossbeam_channel::select_biased! {
-        recv(audio_ctl_rx) -> msg => msg.ok().map(AudioDecodeInput::Control),
-        recv(audio_pkt_rx) -> msg => msg.ok().map(AudioDecodeInput::Packet),
-    }
+    recv_audio_decode_input_inner(
+        audio_ctl_rx,
+        audio_pkt_rx,
+        &crossbeam_channel::never(),
+        held,
+        || {},
+    )
 }
 
 /// 1 動画フレーム。CPU readback (旧経路) と GPU 共有テクスチャ (新経路) の二択。
@@ -7054,6 +7099,7 @@ fn run_audio_decode(
     // delay cannot leak into a new seek or create gaps between output frames.
     let mut resample_timeline = AudioResampleTimeline::default();
     log_audio_resample_boundary("open", &setup, current_seek_serial, &resample_timeline, 0);
+    let mut held = None;
     let mut pause_park_last_log: Option<std::time::Instant> = None;
 
     'outer: loop {
@@ -7141,7 +7187,12 @@ fn run_audio_decode(
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let msg = match recv_audio_decode_input_with_output(&audio_ctl_rx, &audio_pkt_rx, &clock) {
+        let msg = match recv_audio_decode_input_with_output(
+            &audio_ctl_rx,
+            &audio_pkt_rx,
+            &clock,
+            &mut held,
+        ) {
             Some(m) => m,
             // demux 側が exit (= run_decoder 終了 / cancel) → channel sender drop →
             // 自スレッドも exit。
@@ -10837,7 +10888,8 @@ pub(in crate::video) mod audio_track_fixture_tests {
         let (_control, controls) = bounded(1);
         let (_packet, packets) = bounded(1);
         let worker = std::thread::spawn(move || {
-            super::recv_audio_decode_input_with_output(&controls, &packets, &clock).is_none()
+            super::recv_audio_decode_input_with_output(&controls, &packets, &clock, &mut None)
+                .is_none()
         });
         output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
             "removed".into(),
@@ -12932,7 +12984,8 @@ mod demux_serial_tests {
             .unwrap();
         clock.request_seek(1.0);
         ctl_tx.send(audio_flush(1, Some(1.0))).unwrap();
-        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx).unwrap();
+        let mut held = None;
+        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held).unwrap();
         let AudioDecodeInput::Control(AudioControlMsg::Flush {
             serial: decoder_serial,
             ..
@@ -12940,13 +12993,161 @@ mod demux_serial_tests {
         else {
             panic!("control must have priority")
         };
-        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx).unwrap();
+        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held).unwrap();
         let AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial }) = input else {
             panic!("queued EOS")
         };
         assert!(!packet_matches_seek(serial, decoder_serial, &clock));
         clock.note_audio_decoded_eos(serial);
         assert!(!clock.audio_decoded_eos(1));
+    }
+
+    // The hook runs after the packet branch of select has won. This places
+    // Flush in the control queue at exactly the receiver-visible race point,
+    // even though a real demux sends Flush before the packet.
+    #[test]
+    fn stem_1406_decode_recv_rechecks_flush_before_new_eof_and_packet() {
+        let clock = clock();
+        clock.request_seek(1.0);
+        for eof in [true, false] {
+            let (pkt_tx, pkt_rx) = bounded(1);
+            let (ctl_tx, ctl_rx) = bounded(1);
+            let mut held = None;
+            let packet = if eof {
+                AudioPacketMsg::Eof { serial: 1 }
+            } else {
+                AudioPacketMsg::Packet {
+                    serial: 1,
+                    packet: ffmpeg_the_third::Packet::empty(),
+                }
+            };
+            pkt_tx.send(packet).unwrap();
+            let input = super::recv_audio_decode_input_inner(
+                &ctl_rx,
+                &pkt_rx,
+                &crossbeam_channel::never(),
+                &mut held,
+                || ctl_tx.send(audio_flush(1, Some(1.0))).unwrap(),
+            );
+            let Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                serial: decoder_serial,
+                ..
+            })) = input
+            else {
+                panic!("Flush must precede the selected packet");
+            };
+            assert_eq!(decoder_serial, 1);
+            assert!(held.is_some());
+            let input = recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held);
+            let serial = match (eof, input) {
+                (true, Some(AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial })))
+                | (false, Some(AudioDecodeInput::Packet(AudioPacketMsg::Packet { serial, .. }))) => {
+                    serial
+                }
+                _ => panic!("selected packet must be returned exactly once"),
+            };
+            assert_eq!(serial, 1);
+            assert!(packet_matches_seek(serial, decoder_serial, &clock));
+            assert!(held.is_none());
+            assert!(pkt_rx.is_empty());
+        }
+    }
+
+    #[test]
+    fn stem_1406_decode_recv_next_flush_precedes_held_packet() {
+        let clock = clock();
+        clock.request_seek(1.0);
+        let (pkt_tx, pkt_rx) = bounded(1);
+        let (ctl_tx, ctl_rx) = bounded(1);
+        let mut held = None;
+        pkt_tx.send(AudioPacketMsg::Eof { serial: 1 }).unwrap();
+        assert!(matches!(
+            super::recv_audio_decode_input_inner(
+                &ctl_rx,
+                &pkt_rx,
+                &crossbeam_channel::never(),
+                &mut held,
+                || ctl_tx.send(audio_flush(1, Some(1.0))).unwrap(),
+            ),
+            Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                serial: 1,
+                ..
+            }))
+        ));
+        clock.request_seek(2.0);
+        ctl_tx.send(audio_flush(2, Some(2.0))).unwrap();
+        assert!(matches!(
+            recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held),
+            Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                serial: 2,
+                ..
+            }))
+        ));
+        assert!(held.is_some());
+        assert!(matches!(
+            recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held),
+            Some(AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial: 1 }))
+        ));
+        assert!(!packet_matches_seek(1, 2, &clock));
+        assert!(held.is_none());
+    }
+
+    #[test]
+    fn stem_1406_decode_recv_held_precedes_channel_disconnect() {
+        for disconnect_control in [false, true] {
+            let (pkt_tx, pkt_rx) = bounded(1);
+            let (ctl_tx, ctl_rx) = bounded(1);
+            let mut held = None;
+            pkt_tx.send(AudioPacketMsg::Eof { serial: 1 }).unwrap();
+            assert!(matches!(
+                super::recv_audio_decode_input_inner(
+                    &ctl_rx,
+                    &pkt_rx,
+                    &crossbeam_channel::never(),
+                    &mut held,
+                    || ctl_tx.send(audio_flush(1, Some(1.0))).unwrap(),
+                ),
+                Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                    serial: 1,
+                    ..
+                }))
+            ));
+            // Exercise either disconnected lane, while the other remains open.
+            let mut pkt_tx = Some(pkt_tx);
+            let mut ctl_tx = Some(ctl_tx);
+            if disconnect_control {
+                drop(ctl_tx.take());
+            } else {
+                drop(pkt_tx.take());
+            }
+            assert!(matches!(
+                recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held),
+                Some(AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial: 1 }))
+            ));
+            assert!(held.is_none());
+            assert!(recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held).is_none());
+        }
+    }
+
+    #[test]
+    fn stem_1406_decode_recv_lane_end_precedes_held_and_control() {
+        let (_pkt_tx, pkt_rx) = bounded(1);
+        let (ctl_tx, ctl_rx) = bounded(1);
+        let (end_tx, end_rx) = bounded::<()>(1);
+        let mut held = Some(AudioPacketMsg::Eof { serial: 1 });
+        ctl_tx.send(audio_flush(2, Some(2.0))).unwrap();
+        // The actual output request signals lane end by disconnecting.
+        drop(end_tx);
+        let result =
+            super::recv_audio_decode_input_inner(&ctl_rx, &pkt_rx, &end_rx, &mut held, || {
+                panic!("lane has ended")
+            });
+        assert!(result.is_none());
+        assert!(held.is_some());
+        assert!(matches!(
+            ctl_rx.try_recv(),
+            Ok(AudioControlMsg::Flush { serial: 2, .. })
+        ));
     }
 
     #[test]
@@ -13028,7 +13229,7 @@ mod demux_serial_tests {
             VideoDecodeInput::Control(VideoControlMsg::Flush { serial: 1, .. })
         ));
         assert!(matches!(
-            recv_audio_decode_input(&audio_ctl_rx, &audio_pkt_rx).unwrap(),
+            recv_audio_decode_input(&audio_ctl_rx, &audio_pkt_rx, &mut None).unwrap(),
             AudioDecodeInput::Control(AudioControlMsg::Flush { serial: 1, .. })
         ));
         let VideoPacketMsg::Packet {
@@ -13837,7 +14038,7 @@ mod decoder_candidate_tests {
             })
             .unwrap();
 
-        match recv_audio_decode_input(&ctl_rx, &pkt_rx).unwrap() {
+        match recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut None).unwrap() {
             AudioDecodeInput::Control(AudioControlMsg::Flush { serial, .. }) => {
                 assert_eq!(serial, 9);
             }
