@@ -1886,7 +1886,7 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
     entry!(
         "tray/startup",
         TrayResidency,
-        "Windows の起動時に、トレイに常駐して始める",
+        "Windows の起動時の常駐",
         ["自動起動", "スタートアップ", "サインイン", "常駐"]
     ),
     entry!(
