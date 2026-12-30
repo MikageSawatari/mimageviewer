@@ -584,4 +584,57 @@ mod gpu_tests {
             started.elapsed().as_secs_f64()
         );
     }
+
+    /// What one press of the button costs, except for writing the cache: one session, `MIV_STEM_ROUNDS` songs in a row.
+    #[test]
+    #[ignore = "sub-PC timing measurement"]
+    fn stem_1406_real_model_file_timing() {
+        let [model_path, input_path] = ["MIV_STEM_MODEL", "MIV_STEM_INPUT"]
+            .map(|name| std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")));
+        let rounds: usize = std::env::var("MIV_STEM_ROUNDS").unwrap().parse().unwrap();
+        let _lock = crate::data_dir::test_override_lock();
+        let scratch = tempfile::tempdir().unwrap();
+        crate::data_dir::set_test_override(Some(scratch.path().to_path_buf()));
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::data_dir::set_test_override(None);
+            }
+        }
+        let _restore = Restore;
+        crate::audio_decode::ensure_ffmpeg_init();
+        fn run(model: &mut impl StemModel, input: &Path, rounds: usize) {
+            for round in 1..=rounds {
+                let started = std::time::Instant::now();
+                let mut first = None;
+                let data = separate_file(input, 0, model, &AtomicBool::new(false), |_| {
+                    first.get_or_insert_with(|| started.elapsed().as_secs_f64());
+                })
+                .unwrap();
+                eprintln!(
+                    "stem round={round} total={:.3}s first={:.3}s song={:.1}s kept={}B",
+                    started.elapsed().as_secs_f64(),
+                    first.unwrap(),
+                    data.frames_48k as f64 / 48_000.0,
+                    data.parts.iter().map(|part| part.data.len()).sum::<usize>()
+                );
+            }
+        }
+        let (model_path, input_path) = (Path::new(&model_path), Path::new(&input_path));
+        let started = std::time::Instant::now();
+        let loaded = || eprintln!("stem load={:.3}s", started.elapsed().as_secs_f64());
+        match std::env::var("MIV_STEM_MODE").as_deref() {
+            Ok("vocals") => {
+                let mut model = VocalModel::load(model_path).unwrap();
+                loaded();
+                run(&mut model, input_path, rounds);
+            }
+            Ok("four") => {
+                let mut model = FourPartModel::load(model_path).unwrap();
+                loaded();
+                run(&mut model, input_path, rounds);
+            }
+            _ => panic!("MIV_STEM_MODE must be vocals or four"),
+        }
+    }
 }
