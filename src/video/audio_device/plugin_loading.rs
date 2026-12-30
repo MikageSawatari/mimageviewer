@@ -350,6 +350,8 @@ mod direct_load_inventory_tests {
             ("ui_main/address_breadcrumb.rs", 1),
             ("ui_main.rs", 1),
             ("ui_page_overview.rs", 2),
+            // Only the ignored headless load measurement, which fixes the rate per condition.
+            ("video/audio/stem_pump_tests.rs", 1),
             ("video/audio_device/plugin_loading.rs", 1),
             ("video/clockless_transcode.rs", 1),
             ("video/dsp/mod.rs", 1),

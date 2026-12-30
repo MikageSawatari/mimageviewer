@@ -3,6 +3,7 @@
 param(
     [string]$Out = "$PSScriptRoot\..\results",
     [int]$Rounds = 3,
+    [int]$PumpSecs = 10,
     [int]$TimeoutSec = 900
 )
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,7 @@ function Write-Line([string]$Text) { $Text | Out-File -Encoding utf8 -Append $lo
 function Get-Smi { (nvidia-smi '--query-gpu=name,driver_version,memory.total,memory.used,utilization.gpu,clocks.gr,temperature.gpu' '--format=csv,noheader') -join ' | ' }
 
 # Runs one test and polls the GPU memory and the RAM of its process. Returns the exit code.
-function Invoke-Test([string]$Label, [string]$Test) {
+function Invoke-Test([string]$Label, [string]$Test, [int]$Limit = $TimeoutSec) {
     $files = "$Out\$Label"
     $a = @($Test, '--exact', '--ignored', '--nocapture')
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -29,7 +30,7 @@ function Invoke-Test([string]$Label, [string]$Test) {
     # 64-bit: a 32-bit start value makes Max throw above 2 GB.
     [long]$dedicated = 0; [long]$shared = 0; [long]$ram = 0; $samples = 0; $code = 'stopped: time limit'
     try {
-        while (-not $p.HasExited -and $clock.Elapsed.TotalSeconds -lt $TimeoutSec) {
+        while (-not $p.HasExited -and $clock.Elapsed.TotalSeconds -lt $Limit) {
             # The peak cannot be read once the process has ended.
             try { $p.Refresh(); $ram = [math]::Max($ram, [long]$p.PeakWorkingSet64) } catch { }
             $rows = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Filter "Name LIKE 'pid[_]$($p.Id)[_]%'" -ErrorAction SilentlyContinue)
@@ -63,4 +64,20 @@ foreach ($mode in 'vocals', 'four') {
 }
 Invoke-Test 'mix' 'video::stem_mix::tests::stem_1406_mix_timing_four_parts_four_times_44100'
 Get-Content -LiteralPath $env:MIV_STEM_OUT -ErrorAction SilentlyContinue | ForEach-Object { Write-Line "mix  $_" }
+# The whole audio pump in real time without a sound device: speeds x rates x A-B x effects, off and on.
+# The same mIV Sound file stands in for the user's plugin, so both plugin stages really run.
+$sound = "$PSScriptRoot\mIV Sound.vst3"
+$env:MIV_STEM_SECS = "$PumpSecs"
+$env:MIV_STEM_OUT = "$Out\pump-load.json"
+$env:MIV_STEM_VST3 = $sound
+$env:MIV_STEM_SOUND = $sound
+Write-Line "load before the pump: $((Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average)%, $(Get-Date -Format s)"
+Invoke-Test 'pump' 'video::audio::stem_pump_tests::stem_1406_pump_load' 5400
+if (Test-Path -LiteralPath $env:MIV_STEM_OUT) {
+    $rows = @(Get-Content -Raw -LiteralPath $env:MIV_STEM_OUT | ConvertFrom-Json | ForEach-Object { $_ })
+    Write-Line "pump  conditions=$($rows.Count)"
+    foreach ($r in $rows) {
+        Write-Line ("pump  speed={0} rate={1} ab={2} fx={3} on={4} | buffer_min={5:n1}ms underruns={6} ({7:n1}ms) | seeks={8} mean={9:n1} max={10:n1}ms | mix mean={11:n3} p99={12:n3} max={13:n3}ms block={14}/{15} after_seek={16}" -f $r.speed, $r.sample_rate, $r.ab_seconds, $r.effects, $r.enabled, $r.minimum_buffer_ms, $r.underrun_callbacks, $r.underrun_ms, $r.seek_count, $r.seek_mean_ms, $r.seek_max_ms, $r.mix_mean_ms, $r.mix_p99_ms, $r.mix_max_ms, $r.mix_max_block, $r.mix_blocks, $r.mix_max_post_seek)
+    }
+}
 "finished -> $log"

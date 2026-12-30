@@ -956,7 +956,8 @@ fn real_chain(
         bridge.reset_plugins_sync();
     };
     if let Some(path) = vst {
-        let bridge = DspBridge::new();
+        // Kept apart from the profile of the installed mIV Sound, which may stand in here.
+        let bridge = DspBridge::new_for_miv_sound(directory.join("user"));
         load(&bridge, path);
         chain.user = Some(bridge);
     }
@@ -1253,10 +1254,12 @@ fn stem_1406_pump_load() {
                         );
                         report["speed"] = serde_json::json!(speed);
                         reports.push(report);
+                        // After every condition, so that a stopped run still leaves its rows.
+                        std::fs::write(&output, serde_json::to_vec_pretty(&reports).unwrap())
+                            .unwrap();
                     }
                 }
             }
         }
     }
-    std::fs::write(output, serde_json::to_vec_pretty(&reports).unwrap()).unwrap();
 }
