@@ -1,11 +1,41 @@
 //! Per-player Norm resolution. The pump looks up the gain by the decoded frame's stream.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::clock::clamp_normalize_gain;
 use super::normalize_types::NormalizeRange;
+
+/// App-owned level, shared by all local players.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NormalizeBoostLevel(Arc<AtomicU32>);
+impl NormalizeBoostLevel {
+    pub fn get(&self) -> u32 {
+        self.0.load(Ordering::Relaxed).min(100)
+    }
+
+    #[cfg(test)]
+    pub fn set(&self, level: u32) {
+        self.0.store(level, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum BoostSource {
+    Off,
+    Missing,
+    Measured {
+        range: NormalizeRange,
+        true_peak_db: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NormalizeInput {
+    pub gain: f64,
+    pub boost: BoostSource,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NormalizeLookupRequest {
@@ -44,6 +74,7 @@ pub(crate) struct TrackMeasurement {
     pub target_lufs_milli: i32,
     pub scanned_at: Option<i64>,
     pub range: TrackRange,
+    pub true_peak_db: f32,
 }
 
 impl TrackMeasurement {
@@ -51,11 +82,13 @@ impl TrackMeasurement {
         target_lufs_milli: i32,
         scanned_at: Option<i64>,
         range: Option<NormalizeRange>,
+        true_peak_db: f32,
     ) -> Self {
         Self {
             target_lufs_milli,
             scanned_at,
             range: range.map_or(TrackRange::Missing, TrackRange::Available),
+            true_peak_db,
         }
     }
 }
@@ -156,6 +189,32 @@ impl NormalizeGainTable {
             NormalizeTrackGain::Pending(_) => None,
             NormalizeTrackGain::Gain(gain) => Some(gain),
         }
+    }
+
+    /// Resolve both pieces from the same track entry under one lock.
+    pub fn input(&self, stream_index: usize) -> Option<NormalizeInput> {
+        let inner = self.0.lock().unwrap();
+        let (gain, measurement) = match inner.explicit.get(&stream_index) {
+            Some(TrackEntry::Gain { gain, measurement }) => (*gain, *measurement),
+            Some(TrackEntry::Pending(_)) => return None,
+            None => match inner.default {
+                NormalizeTrackGain::Gain(gain) => (gain, None),
+                NormalizeTrackGain::Pending(_) => return None,
+            },
+        };
+        let boost = if matches!(inner.default, NormalizeTrackGain::Gain(_)) {
+            BoostSource::Off
+        } else {
+            measurement
+                .and_then(|m| {
+                    m.range.available().map(|range| BoostSource::Measured {
+                        range,
+                        true_peak_db: m.true_peak_db,
+                    })
+                })
+                .unwrap_or(BoostSource::Missing)
+        };
+        Some(NormalizeInput { gain, boost })
     }
 
     pub fn begin_lookup(
@@ -311,9 +370,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn norm_boost_1377_shared_level_does_not_invalidate_table_or_lookup() {
+        let level = NormalizeBoostLevel::default();
+        let first = super::super::clock::AvClock::new_with_normalize_boost(
+            1.0,
+            Arc::new(AtomicU64::new(0)),
+            true,
+            1.0,
+            level.clone(),
+        );
+        let second = super::super::clock::AvClock::new_with_normalize_boost(
+            1.0,
+            Arc::new(AtomicU64::new(0)),
+            false,
+            1.0,
+            level.clone(),
+        );
+        let request = first
+            .normalize_gain_table()
+            .begin_lookup(1, -14000)
+            .unwrap();
+        level.set(120);
+        assert_eq!(first.normalize_boost_level.get(), 100);
+        assert_eq!(second.normalize_boost_level.get(), 100);
+        assert!(first.normalize_gain_table().input(1).is_none());
+        assert!(first.normalize_gain_table().resolve(request, 0.5));
+        assert_eq!(
+            first.normalize_gain_table().input(1),
+            Some(NormalizeInput {
+                gain: 0.5,
+                boost: BoostSource::Missing,
+            })
+        );
+        assert_eq!(
+            second.normalize_gain_table().input(1),
+            Some(NormalizeInput {
+                gain: 1.0,
+                boost: BoostSource::Off,
+            })
+        );
+        let range = NormalizeRange {
+            lra_lu: 15.6,
+            audio_duration_secs: 100.0,
+        };
+        first.normalize_gain_table().set_gain_with_measurement(
+            1,
+            0.5,
+            Some(TrackMeasurement::new(-14000, Some(1), Some(range), -3.0)),
+        );
+        assert_eq!(
+            first.normalize_gain_table().input(1),
+            Some(NormalizeInput {
+                gain: 0.5,
+                boost: BoostSource::Measured {
+                    range,
+                    true_peak_db: -3.0
+                },
+            })
+        );
+    }
+
+    #[test]
     fn norm_range_1377_table_rejects_previous_epoch_even_same_timestamp() {
         let table = NormalizeGainTable::new(true, 1.0);
-        let measurement = TrackMeasurement::new(-14000, Some(100), None);
+        let measurement = TrackMeasurement::new(-14000, Some(100), None, -2.0);
         table.set_gain_with_measurement(1, 0.5, Some(measurement));
         let stale = table.range_fill_candidate(1).unwrap();
         table.reset(true);

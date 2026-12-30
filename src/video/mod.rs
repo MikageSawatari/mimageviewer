@@ -89,6 +89,7 @@ pub(crate) mod native_window_host;
 mod native_window_pump;
 #[cfg(all(test, windows))]
 mod native_window_thread_spike;
+pub(crate) mod normalize_boost;
 pub(crate) mod normalize_gain;
 pub mod normalize_scanner;
 pub mod normalize_types;
@@ -12786,8 +12787,23 @@ impl VideoPlayer {
     /// ParkedLive teardown の resume 保存テスト用。worker / native HWND を起動しない。
     #[cfg(test)]
     pub(crate) fn disconnected_for_test(path: PathBuf, position_secs: f64) -> Self {
+        Self::disconnected_with_boost_for_test(path, position_secs, Default::default())
+    }
+
+    #[cfg(test)]
+    fn disconnected_with_boost_for_test(
+        path: PathBuf,
+        position_secs: f64,
+        boost: normalize_gain::NormalizeBoostLevel,
+    ) -> Self {
         let seek_serial = Arc::new(AtomicU64::new(0));
-        let clock = Arc::new(AvClock::new(1.0, seek_serial.clone()));
+        let clock = Arc::new(AvClock::new_with_normalize_boost(
+            1.0,
+            seek_serial.clone(),
+            false,
+            1.0,
+            boost,
+        ));
         clock.set_paused_position(position_secs);
         let engine = Arc::new(Mutex::new(EngineActor::new(
             OpenOptions {
@@ -12870,7 +12886,15 @@ impl VideoPlayer {
 
     #[cfg(test)]
     pub(crate) fn stream_ready_disconnected_for_test(path: PathBuf) -> Self {
-        let mut player = Self::disconnected_for_test(path, 0.0);
+        Self::stream_ready_with_boost_for_test(path, Default::default())
+    }
+
+    #[cfg(test)]
+    fn stream_ready_with_boost_for_test(
+        path: PathBuf,
+        boost: normalize_gain::NormalizeBoostLevel,
+    ) -> Self {
+        let mut player = Self::disconnected_with_boost_for_test(path, 0.0, boost);
         player.decode.video_tap =
             crate::video::stream::video_tap::VideoTapController::connected_without_frames_for_test(
             );
@@ -13430,6 +13454,7 @@ impl VideoPlayer {
             initial_volume,
             initial_normalize_gain,
             false,
+            normalize_gain::NormalizeBoostLevel::default(),
             initial_audio_preroll_suspended,
             autoplay,
             resume_secs,
@@ -13475,6 +13500,7 @@ impl VideoPlayer {
         initial_volume: f64,
         initial_normalize_gain: f64,
         normalize_enabled: bool,
+        normalize_boost_level: normalize_gain::NormalizeBoostLevel,
         initial_audio_preroll_suspended: bool,
         autoplay: bool,
         resume_secs: Option<crate::settings::VideoResumePosition>,
@@ -13498,7 +13524,10 @@ impl VideoPlayer {
         if let Some(player) = DISCONNECTED_VIDEO_OPENS.with(|opens| {
             let mut opens = opens.borrow_mut();
             if let Some(opens) = opens.as_mut() {
-                let mut player = Self::stream_ready_disconnected_for_test(path.clone());
+                let mut player = Self::stream_ready_with_boost_for_test(
+                    path.clone(),
+                    normalize_boost_level.clone(),
+                );
                 player.deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));
                 let native_probe = if native_output_config.is_some() {
                     Some(player.install_native_ui_probe_for_test())
@@ -13533,11 +13562,12 @@ impl VideoPlayer {
             // begin_loading は呼ばない (= Phase 3+ で resume 適用も走らない)。
             // 共有 seek_serial を 1 個作り、AvClock と EngineActor 双方に clone を渡す。
             let seek_serial = Arc::new(AtomicU64::new(0));
-            let dummy_clock = Arc::new(AvClock::new_with_normalize(
+            let dummy_clock = Arc::new(AvClock::new_with_normalize_boost(
                 initial_volume,
                 seek_serial.clone(),
                 normalize_enabled,
                 initial_normalize_gain,
+                normalize_boost_level.clone(),
             ));
             dummy_clock.set_audio_preroll_suspended(initial_audio_preroll_suspended);
             let engine = Arc::new(Mutex::new(EngineActor::new(
@@ -13633,11 +13663,12 @@ impl VideoPlayer {
         // 渡す。これで両者の seek 世代が構造的に常に一致する (= 旧版の「2 つのカウンタを
         // 規律で同期」設計を撤去)。詳細は EngineActor.seek_serial の doc コメント参照。
         let seek_serial = Arc::new(AtomicU64::new(0));
-        let clock = Arc::new(AvClock::new_with_normalize(
+        let clock = Arc::new(AvClock::new_with_normalize_boost(
             initial_volume,
             seek_serial.clone(),
             normalize_enabled,
             initial_normalize_gain,
+            normalize_boost_level,
         ));
         // DB hit 済みの Norm gain は audio pump 起動前に入れる。open / source-swap 直後の
         // 最初の processed chunk から反映されるので、旧 gain の一瞬の鳴りを避けられる。

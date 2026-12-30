@@ -40,6 +40,7 @@ bench_thumbs.tsv
 !/testdata/timeline-origin/
 !/testdata/mpeg-keyframe-seek/
 !/testdata/audio-tail/
+!/testdata/normalize-boost/
 !/testdata/avif/
 !/testdata/video-upscale/
 !/testdata/video-nonref-skip/

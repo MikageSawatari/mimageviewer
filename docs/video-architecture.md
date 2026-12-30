@@ -2405,7 +2405,7 @@ RemoteHeadless は出力だけの失敗ではエラーにせず、配信用の h
 初回 metadata の採用では同 epoch の readiness latch を残して再評価する。
 warm-up の stream も service が所有し、150ms の保持期限を FIFO の受信待ちで管理するため、待機時間は後続 Open を塞がない。
 
-- EffeTune 適用時の DSP 順序は normalize → ユーザー VST3 → 任意の EffeTune 前段
+- EffeTune 適用時の DSP 順序は normalize → 強弱の持ち上げ (`NormalizeBoost`) → ユーザー VST3 → 任意の EffeTune 前段
   SafetyLimiter → EffeTune → 手動 boost → 常時有効の最終 SafetyLimiter → 出力音量。
   前段は別 instance の ceiling 0 dBFS / lookahead 5 ms / release 100 ms で、
   `effetune_pre_limiter_enabled`（既定 ON）は App の `EffetuneAudioSlot` の atomic に公開し、
@@ -2417,20 +2417,23 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   codec / resampler / timeline / DSP graph は設定切替で reset しない。
   原音を保持した scratch だけを制限するため、EffeTune 失敗時はユーザー VST3 後へ戻り、
   前段・EffeTune の遅延をともに除外する。成功時だけ前段の実サンプル数による遅延を PDC に加算。
-  2 秒 admission は従来どおり plugin のみ（両 limiter と stretch は上限外）。
+  2 秒 admission は従来どおり plugin のみ（強弱の持ち上げ、両 limiter と stretch は上限外）。
   seek / 非適用 / EffeTune 世代変更では前段 delay を reset。Remote 世代ごとの再作成も初期化する。
   最終 limiter はエフェクト・音量・normalize gain に関係なく毎ブロック処理し、実 lookahead
   frames / rate（約 5ms）を常に PDC に加える。前段の非適用・失敗でも最終段は残る。
   HUD ピーク表示は最終 limiter の 1dB 以上の低減のみ。詳細は `effetune-integration-plan.md` §13。
   EOS 排出・完了 wake・Remote の終端予約拡張・最終段常時適用は公開済み v4.3.0 には未収録。
 
-- 通常 EOS は `AudioDspTail` が前段 limiter の保持音声を同じ EffeTune generation へ流し、
+- 通常 EOS は、まず強弱の持ち上げの固定遅延分の無音を速度変更後の通常 DSP 経路に一度流す。
+  続いて `AudioDspTail` が前段 limiter の保持音声を同じ EffeTune generation へ流し、
   常時有効の最終 limiter の保持音声も必ず出力する。上流段の排出（前段 lookahead + EffeTune の報告遅延）と、
   最終 limiter に直接無音を入れる排出を分け、最大 10ms 相当のブロックで処理する。
   local は既存の processed cap / permit / trim / seek 確認 / tap / commit を使い、Remote は
-  decoder・resampler drain 後、AAC encoder finish 前に同じ処理を行う。PDC は最後の実ブロックの
-  値を維持し、audible PTS を連続させる。ユーザー VST3 / stretch / 任意長の残響は排出しない。
+  decoder・resampler drain 後、AAC encoder finish 前に同じ処理を行う。通常 DSP 経路を通した
+  最終ブロックの PDC を後続の `AudioDspTail` が引き継ぐ。ユーザー VST3 自体の遅延・stretch・
+  任意長の残響を追加で排出する処理はない。
   seek / cancel / stop / Remote source-limit は保持音声を捨てる。
+  強弱の持ち上げに残る音の排出時刻・速度・トラックは直前の実ブロックから引き継ぐ。
   audio packet EOF は demux serial 付きで stale EOF を拒否し、`AvClock` が所有する `AudioEos` の
   Decoding → Decoded → Draining → Complete を共有する。native / 非 native の EOF・loop 判定は、
   音声 lane がある限り Complete と出力 drain を待つ（lane 喪失は既存の例外）。
@@ -2452,7 +2455,8 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
 - ringbuffer 経由で decoder からのサンプルを取り込み
 - AvClock の audio PTS anchor を更新 (内部は `engine::clock::MasterClock` 経由)
 - audio 出力失敗時はクロックを wall-clock fallback に切替
-- 音声バッファ ≥100ms に達したら `EngineEvent::Audio(AudioEvent::BufferReady)` を発火
+- 処理済み音声バッファが 100ms から持ち上げ段の実遅延を引いた長さに達したら
+  `EngineEvent::Audio(AudioEvent::BufferReady)` を発火
   (Phase 8.K で 500ms から下げた、典型的 audio_buf hover 帯に合わせた)
 - remote headless player も同じ default device、audio pump、cpal callback を起動する。
   remote local mute は `output_volume` だけを 0 にし、Playing 中の processed queue 消費と
@@ -4785,7 +4789,13 @@ lookup の完了通知は開始元の `ViewerContextId` に振り分け、所有
 幅を取得・条件付き保存する。基礎行が変わっていれば保存しない。結果は開始元の context が
 現在の曲・トラック・表の世代・`scanned_at` を照合してトラック表に添える。
 失敗の印も同じ player のトラック表に保持する。ゲイン・再生・表示の変更は行わない。
-段 1 の製品経路では開始条件に Boost 0 を渡す。
+段 2 では App の共有の `NormalizeBoostLevel` を読み、各 player の `AvClock` に同じ値を渡す。
+製品の初期値は 0。各トラックのゲイン・幅・音声長・ピークを同じ表の読み取りで取得する。
+持ち上げは 60 秒以上の測定かつ幅 5 LU 超で有効になり、量は最大 16 dB に制限する。
+遅い段と速い段はそれぞれ floor(0.005 × rate) フレームを先読みし、単調キューでピーク比を求める。
+合計の固定遅延を常に PDC に含め、混ぜ具合 0 では遅延後の元のサンプルをそのまま出力する。
+ローカルの再生開始閾値は従来の 100 ms からこの実遅延を引き、半フレームの余裕を持って比較する。
+Remote は配信開始時の Boost 値を写し、世代ごとのゲイン・幅・ピークの DB 読み込みを共用する。
 
 Norm 全体 OFF は main・F12・ParkedLive を含む各 viewer context の player 表を
 unity に reset し、全 request を epoch で失効させる。全体 ON では操作中の player の

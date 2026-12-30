@@ -72965,7 +72965,7 @@ mod still_window_mode_key_tests {
             .set_normalize_gain_with_measurement(
                 key.stream_index,
                 0.5,
-                Some(TrackMeasurement::new(target, Some(scanned_at), None)),
+                Some(TrackMeasurement::new(target, Some(scanned_at), None, -2.0)),
             );
         app.normalize_ui_states
             .insert(key.clone(), NormalizeUiState::OnApplied { gain_db: -6.0 });
@@ -73218,6 +73218,7 @@ mod still_window_mode_key_tests {
                 app.settings.clamped_audio_normalize_target_lufs_milli(),
                 Some(101),
                 None,
+                -2.0,
             )),
         );
         tx.send(RangeFillOutcome::Done(range)).unwrap();

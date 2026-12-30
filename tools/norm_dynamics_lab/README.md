@@ -20,3 +20,10 @@ python tools\norm_dynamics_lab\run.py --out C:\home\mimageviewer\target\review-a
 | `run.py` | 書き出し。自前の測定と FFmpeg の値が合うことも検査する |
 | `figure.py` / `page.py` | 図 / 同じ位置のまま切り替えるページ |
 | `mock_popup.py` | Norm の小窓の見本の画像 (`docs/normalize-boost-1377/`) |
+| `golden.py` | 段 2 の Rust DSP 比較用ベクトルを `testdata/normalize-boost/` に生成 |
+
+```powershell
+python tools\norm_dynamics_lab\golden.py
+```
+
+比較に使う 48 kHz の合成音は整数の線形合同式から生成する。実音声ファイルは使わず、試作の `slider_gain` と `slow_limiter` の出力だけを間引いて保存する。

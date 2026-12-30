@@ -22,10 +22,11 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{Receiver, Sender, bounded};
 
 use super::audio_diagnostics::AudioDiagnostics;
-use super::audio_stretch::TimeStretcher;
+use super::audio_stretch::{StretchedAudio, TimeStretcher};
 use super::clock::{AvClock, SEEK_TARGET_TOLERANCE_SECS};
 use super::decoder::AudioFrame;
 use super::engine::actor::state_code;
+use super::normalize_boost::{BoostBlock, NormalizeBoost};
 
 const MAX_STALE_AUDIO_DRAIN_PER_TICK: usize = 256;
 pub(crate) const READY_THRESHOLD_SECS: f64 = 0.10;
@@ -1463,7 +1464,18 @@ impl NormalizeGainRamp {
     }
 
     /// `samples` に現在の ramp gain を掛ける。
+    #[cfg(test)]
     fn apply_to_samples(&mut self, samples: &mut [f32], target_linear: f32) {
+        self.apply_to_samples_with_db(samples, target_linear, &mut Vec::new());
+    }
+
+    fn apply_to_samples_with_db(
+        &mut self,
+        samples: &mut [f32],
+        target_linear: f32,
+        db: &mut Vec<f32>,
+    ) {
+        db.clear();
         let requested_db = normalize_linear_to_db(target_linear);
         if (requested_db - self.target_db).abs() > 0.001 {
             self.target_db = requested_db;
@@ -1477,9 +1489,15 @@ impl NormalizeGainRamp {
         }
 
         let frames = samples.len() / self.channels;
+        db.resize(frames, 0.0);
         if self.remaining_frames == 0 {
             self.current_db = self.target_db;
             let gain = normalize_db_to_linear(self.current_db);
+            db.fill(if (gain - 1.0).abs() > f32::EPSILON {
+                self.current_db
+            } else {
+                0.0
+            });
             if (gain - 1.0).abs() > f32::EPSILON {
                 for s in samples {
                     *s *= gain;
@@ -1498,6 +1516,11 @@ impl NormalizeGainRamp {
                 }
             }
             let gain = normalize_db_to_linear(self.current_db);
+            db[frame] = if (gain - 1.0).abs() > f32::EPSILON {
+                self.current_db
+            } else {
+                0.0
+            };
             if (gain - 1.0).abs() > f32::EPSILON {
                 let base = frame * self.channels;
                 for ch in 0..self.channels {
@@ -2235,14 +2258,17 @@ fn run_pump(
     #[cfg(windows)]
     let mut effects_history: Option<(u64, bool)> = None;
     #[cfg(windows)]
-    // No real block means legacy flush; only an FX-dry real block suppresses it.
-    let mut last_real_block_effects_bypassed = false;
+    // The last ordinary DSP block (including the boost drain with held audio)
+    // decides whether the legacy shutdown flush is needed.
+    let mut last_block_effects_bypassed = false;
     #[cfg(windows)]
     let mut tail_effects_bypassed = false;
     let mut epoch_trace = AudioEpochTrace::default();
     let mut logged_first_output_serial = u64::MAX;
     let mut time_stretcher = TimeStretcher::new(sample_rate);
     let mut normalize_gain_ramp = NormalizeGainRamp::new(sample_rate, 2);
+    let mut normalize_boost = NormalizeBoost::new(sample_rate);
+    let mut normalize_frame_db = Vec::new();
     let mut last_processed_normalize_stream: Option<usize> = None;
     let mut pending_normalize_stream: Option<usize> = None;
     let mut snap_next_normalize_gain = true;
@@ -2713,78 +2739,47 @@ fn run_pump(
                     + remaining_first_chunk_secs(&buf);
                 if cur_secs >= TARGET_PROCESSED_SECS {
                     (cur_secs, None, buf.pump_seek_serial)
-                } else if buf
-                    .raw_pending
-                    .front()
-                    .is_some_and(|raw| clock.normalize_gain_for_stream(raw.stream_index).is_none())
-                {
-                    pending_normalize_stream = buf.raw_pending.front().map(|raw| raw.stream_index);
-                    (cur_secs, None, buf.pump_seek_serial)
-                } else if let Some(raw) = buf.raw_pending.pop_front() {
-                    (cur_secs, Some(raw), buf.pump_seek_serial)
+                } else if let Some(raw) = buf.raw_pending.front() {
+                    if let Some(normalize) = clock.normalize_gain_table().input(raw.stream_index) {
+                        let raw = buf.raw_pending.pop_front().unwrap();
+                        (cur_secs, Some((raw, normalize)), buf.pump_seek_serial)
+                    } else {
+                        pending_normalize_stream = Some(raw.stream_index);
+                        (cur_secs, None, buf.pump_seek_serial)
+                    }
                 } else {
                     (cur_secs, None, buf.pump_seek_serial)
                 }
             };
 
-            let _ = current_processed_secs; // 計測用に取得、未使用なら drop
-            let untrimmed = if let Some(raw) = raw_chunk_opt {
-                let Some(normalize_gain) = clock.normalize_gain_for_stream(raw.stream_index) else {
-                    // A toggle may have reset the table between the head check and this load.
-                    let mut buf = buffer.lock().unwrap();
-                    if raw.seek_serial == buf.pump_seek_serial {
-                        buf.raw_pending.push_front(raw);
+            // Decide EOS once for this iteration. If decoding finishes just after
+            // this check, the next iteration must flush the boost before beginning
+            // the remaining DSP tail.
+            let eos_ready_serial =
+                if raw_chunk_opt.is_none() && current_processed_secs < TARGET_PROCESSED_SECS {
+                    let serial = clock.current_seek_serial();
+                    if clock.audio_decoded_eos(serial)
+                        && rx.is_empty()
+                        && deferred_frame.is_none()
+                        && buffer.lock().unwrap().raw_pending.is_empty()
+                    {
+                        Some(serial)
+                    } else {
+                        None
                     }
-                    break;
+                } else {
+                    None
                 };
-                #[cfg(windows)]
-                let block_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+            #[cfg(windows)]
+            let block_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+            let prepared = if let Some((raw, normalize)) = raw_chunk_opt {
                 #[cfg(all(test, windows))]
                 effects_pump_test_point(EffectsPumpTestPoint::Raw);
-                #[cfg(windows)]
-                {
-                    let restoring = effects_restore_needed(
-                        &mut effects_history,
-                        raw.seek_serial,
-                        block_effects_bypassed,
-                    );
-                    if restoring
-                        && !cancel.load(Ordering::Acquire)
-                        && let Some(crate::video::dsp::coordinator::LocalBlockMode::Dsp(permit)) =
-                            block_mode.as_ref()
-                    {
-                        let (user_error, sound_error) = reset_local_audio_effects(
-                            permit,
-                            dsp_bridge.as_ref(),
-                            effetune_slot.as_deref(),
-                            raw.seek_serial,
-                            &cancel,
-                        );
-                        if let Some(error) = user_error {
-                            crate::logger::log(format!(
-                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; effects restore reset failed; old effect history may remain briefly"
-                            ));
-                        }
-                        if let Some((generation, error)) = sound_error {
-                            effetune_reset_failed_serial = Some(raw.seek_serial);
-                            if let Some(slot) = effetune_slot.as_ref() {
-                                slot.report_failure_once(
-                                    generation,
-                                    crate::effetune::EffetuneFailure::ProcessFailed(format!(
-                                        "effects restore reset: {error}"
-                                    )),
-                                );
-                            }
-                        }
-                        effetune_input_limiter.reset();
-                    }
-                    last_real_block_effects_bypassed = block_effects_bypassed;
-                }
                 if snap_next_normalize_gain
                     || last_processed_normalize_stream != Some(raw.stream_index)
                     || pending_normalize_stream == Some(raw.stream_index)
                 {
-                    normalize_gain_ramp.snap_to_target(normalize_gain as f32);
+                    normalize_gain_ramp.snap_to_target(normalize.gain as f32);
                     snap_next_normalize_gain = false;
                 }
                 last_processed_normalize_stream = Some(raw.stream_index);
@@ -2799,7 +2794,82 @@ fn run_pump(
                 // VST3 (Pro-L2 等) が「-14 LUFS に揃った入力」を見られるよう前段に置く。
                 // 目標変更は dB 空間で ramp する。測定前待機からの解除時は上の
                 // `snap_to_target` により、最初の可聴 chunk から仮 gain で始まる。
-                normalize_gain_ramp.apply_to_samples(&mut stretched.samples, normalize_gain as f32);
+                normalize_gain_ramp.apply_to_samples_with_db(
+                    &mut stretched.samples,
+                    normalize.gain as f32,
+                    &mut normalize_frame_db,
+                );
+                let block = BoostBlock {
+                    serial: raw.seek_serial,
+                    stream: raw.stream_index,
+                    pts: raw.pts_secs,
+                    source_rate: stretched.source_secs_per_output_sec,
+                    stretch_latency: stretched.stretcher_latency_output_secs,
+                    source: normalize.boost,
+                    level: clock.normalize_boost_level.get(),
+                };
+                Some((stretched, block, true))
+            } else if let Some(serial) = eos_ready_serial {
+                normalize_boost.take_tail(serial).map(|(block, db)| {
+                    normalize_frame_db.clear();
+                    normalize_frame_db.push(db);
+                    (
+                        StretchedAudio {
+                            samples: vec![0.0; normalize_boost.latency_frames() * 2],
+                            source_secs_per_output_sec: block.source_rate,
+                            stretcher_latency_output_secs: block.stretch_latency,
+                        },
+                        block,
+                        false,
+                    )
+                })
+            } else {
+                None
+            };
+            let untrimmed = if let Some((mut stretched, block, real)) = prepared {
+                if stretched.samples.is_empty() {
+                    continue;
+                }
+                normalize_boost.process(&mut stretched.samples, &normalize_frame_db, block, real);
+                #[cfg(windows)]
+                {
+                    let restoring = effects_restore_needed(
+                        &mut effects_history,
+                        block.serial,
+                        block_effects_bypassed,
+                    );
+                    if restoring
+                        && !cancel.load(Ordering::Acquire)
+                        && let Some(crate::video::dsp::coordinator::LocalBlockMode::Dsp(permit)) =
+                            block_mode.as_ref()
+                    {
+                        let (user_error, sound_error) = reset_local_audio_effects(
+                            permit,
+                            dsp_bridge.as_ref(),
+                            effetune_slot.as_deref(),
+                            block.serial,
+                            &cancel,
+                        );
+                        if let Some(error) = user_error {
+                            crate::logger::log(format!(
+                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; effects restore reset failed; old effect history may remain briefly"
+                            ));
+                        }
+                        if let Some((generation, error)) = sound_error {
+                            effetune_reset_failed_serial = Some(block.serial);
+                            if let Some(slot) = effetune_slot.as_ref() {
+                                slot.report_failure_once(
+                                    generation,
+                                    crate::effetune::EffetuneFailure::ProcessFailed(format!(
+                                        "effects restore reset: {error}"
+                                    )),
+                                );
+                            }
+                        }
+                        effetune_input_limiter.reset();
+                    }
+                    last_block_effects_bypassed = block_effects_bypassed;
+                }
                 #[cfg(windows)]
                 let (output_samples, mut current_pdc_latency_secs): (
                     Vec<f32>,
@@ -2900,8 +2970,10 @@ fn run_pump(
                 epoch_trace.first(
                     1,
                     &output_samples,
-                    raw.pts_secs
-                        - (current_pdc_latency_secs + stretched.stretcher_latency_output_secs)
+                    block.pts
+                        - (current_pdc_latency_secs
+                            + stretched.stretcher_latency_output_secs
+                            + normalize_boost.latency_secs())
                             * stretched.source_secs_per_output_sec,
                     stretched.source_secs_per_output_sec,
                     sample_rate,
@@ -2921,7 +2993,7 @@ fn run_pump(
                     && let Some(slot) = effetune_slot.as_ref()
                 {
                     if let Some((generation, bridge)) = slot.snapshot() {
-                        if effetune_reset_failed_serial != Some(raw.seek_serial) {
+                        if effetune_reset_failed_serial != Some(block.serial) {
                             let mut effetune_latency_secs =
                                 bridge.total_latency_samples() as f64 / sample_rate as f64;
                             let mut admission =
@@ -2945,7 +3017,7 @@ fn run_pump(
                                     slot.admit(current_pdc_latency_secs, effetune_latency_secs);
                             }
                             if let Err(error) = &recovery {
-                                effetune_reset_failed_serial = Some(raw.seek_serial);
+                                effetune_reset_failed_serial = Some(block.serial);
                                 slot.report_failure_once(
                                     generation,
                                     crate::effetune::EffetuneFailure::ProcessFailed(format!(
@@ -3022,8 +3094,10 @@ fn run_pump(
                 epoch_trace.first(
                     2,
                     &output_samples,
-                    raw.pts_secs
-                        - (current_pdc_latency_secs + stretched.stretcher_latency_output_secs)
+                    block.pts
+                        - (current_pdc_latency_secs
+                            + stretched.stretcher_latency_output_secs
+                            + normalize_boost.latency_secs())
                             * stretched.source_secs_per_output_sec,
                     stretched.source_secs_per_output_sec,
                     sample_rate,
@@ -3039,7 +3113,8 @@ fn run_pump(
                 if safety_limiter.process_block(&mut output_samples) {
                     clock.mark_limiter_ceiling_hit();
                 }
-                current_pdc_latency_secs += safety_limiter.latency_secs();
+                current_pdc_latency_secs +=
+                    safety_limiter.latency_secs() + normalize_boost.latency_secs();
 
                 // ── chunk metadata 計算 ──
                 // latency は output 秒で発生するため、source timeline に換算する。
@@ -3047,11 +3122,11 @@ fn run_pump(
                 let source_secs_per_output_sec = if duration_secs > 0.0 {
                     stretched.source_secs_per_output_sec
                 } else {
-                    playback_speed
+                    block.source_rate
                 };
                 current_pdc_latency_secs += stretched.stretcher_latency_output_secs;
                 let (audible_pts_secs, current_latency_source_secs) = audible_pts_after_latency(
-                    raw.pts_secs,
+                    block.pts,
                     current_pdc_latency_secs,
                     source_secs_per_output_sec,
                 );
@@ -3061,7 +3136,7 @@ fn run_pump(
                     audible_pts_secs,
                     duration_secs,
                     source_secs_per_output_sec,
-                    seek_serial: raw.seek_serial,
+                    seek_serial: block.serial,
                     pdc_latency_secs_at_process: current_latency_source_secs,
                     #[cfg(windows)]
                     effetune_generation: composition.effetune_generation,
@@ -3088,6 +3163,9 @@ fn run_pump(
                     safety_limiter.lookahead_frames,
                     pre_limiter_gain,
                 );
+                if !real {
+                    epoch_trace.drained_frames += full_chunk.samples.len() / 2;
+                }
                 full_chunk
             } else {
                 if current_processed_secs >= TARGET_PROCESSED_SECS {
@@ -3097,11 +3175,7 @@ fn run_pump(
                 // generation cannot send another real frame. A seek resets the owner.
                 let eos_serial = clock.current_seek_serial();
                 dsp_tail.discard_stale(eos_serial);
-                if clock.audio_decoded_eos(eos_serial)
-                    && rx.is_empty()
-                    && deferred_frame.is_none()
-                    && buffer.lock().unwrap().raw_pending.is_empty()
-                {
+                if eos_ready_serial == Some(eos_serial) {
                     if clock.begin_audio_tail(eos_serial) {
                         #[cfg(windows)]
                         {
@@ -3416,7 +3490,9 @@ fn run_pump(
         // 関わらず readiness を通知する (review-v2.3.0 P2-6)。post-seek で末尾間際に
         // 到達した場合も同様 (残り実データが閾値未満でも開始してよい)。
         if !pending_at_head
-            && (processed_secs >= READY_THRESHOLD_SECS || clock.is_demux_exhausted())
+            && (processed_secs + 0.5 / sample_rate as f64
+                >= READY_THRESHOLD_SECS - normalize_boost.latency_secs()
+                || clock.is_demux_exhausted())
         {
             // T15 (Codex R-VENG-001): BufferReady を **engine が待っている state でのみ** 送る。
             // 旧コードは Playing 中も pump loop ごと (audio frame rate ≈ 100-200Hz) に
@@ -3914,7 +3990,7 @@ fn run_pump(
     // 通常終了 (= 動画 EOF / 停止) では tail silence を吐き切る価値があるが、cancel 経由
     // (= 動画切替 / Drop) では即 exit したいので skip。
     #[cfg(windows)]
-    if !last_real_block_effects_bypassed
+    if !last_block_effects_bypassed
         && !cancel.load(Ordering::Acquire)
         && let Some(_flush_permit) = dsp_control
             .as_ref()
@@ -4861,9 +4937,9 @@ mod tests {
         send_test_frame(&tx, 0.0);
         assert!(processed_reaches(&buffer, 1));
         let dry = buffer.lock().unwrap().processed.pop_front().unwrap();
-        assert_eq!(dry.pdc_latency_secs_at_process, 0.005); // final limiter remains
+        assert_eq!(dry.pdc_latency_secs_at_process, 0.015); // both fixed delays remain
         assert!(
-            dry.samples[480..]
+            dry.samples
                 .iter()
                 .all(|sample| (*sample - 0.25).abs() < 0.0001)
         );
@@ -4871,10 +4947,10 @@ mod tests {
         assert_eq!(sound.calls.load(Ordering::Acquire), 0);
         let initial_resets = user.resets.load(Ordering::Acquire);
         bypass.store(false, Ordering::Release);
-        send_test_frame(&tx, 0.02);
+        send_test_frame(&tx, 0.03);
         assert!(processed_reaches(&buffer, 1));
         let wet = buffer.lock().unwrap().processed.pop_front().unwrap();
-        assert!((wet.pdc_latency_secs_at_process - (0.010 + 8.0 / 48_000.0)).abs() < 1e-9);
+        assert!((wet.pdc_latency_secs_at_process - (0.020 + 8.0 / 48_000.0)).abs() < 1e-9);
         assert!(
             wet.samples[976..]
                 .iter()
@@ -4885,10 +4961,10 @@ mod tests {
         assert_eq!(user.calls.load(Ordering::Acquire), 1);
         assert_eq!(sound.calls.load(Ordering::Acquire), 1);
         bypass.store(true, Ordering::Release);
-        send_test_frame(&tx, 0.04);
+        send_test_frame(&tx, 0.06);
         assert!(processed_reaches(&buffer, 1));
         let dry_again = buffer.lock().unwrap().processed.pop_front().unwrap();
-        assert_eq!(dry_again.pdc_latency_secs_at_process, 0.005);
+        assert_eq!(dry_again.pdc_latency_secs_at_process, 0.015);
         assert!(
             dry_again.samples[480..]
                 .iter()
@@ -4988,7 +5064,7 @@ mod tests {
         assert!(processed_reaches(&buffer, 1));
         buffer.lock().unwrap().processed.clear();
         bypass.store(false, Ordering::Release);
-        send_test_frame(&tx, 0.02);
+        send_test_frame(&tx, 0.03);
         assert!(processed_reaches(&buffer, 1));
         assert_eq!(processor.resets.load(Ordering::Acquire), 0);
         assert_eq!(processor.calls.load(Ordering::Acquire), 0);
@@ -5175,12 +5251,12 @@ mod tests {
         fn send(&self, pts: f64) {
             self.tx
                 .send(AudioFrame {
-                    samples: vec![0.25; 1920],
+                    samples: vec![0.25; 2880],
                     pts_secs: pts,
                     stream_index: 0,
                     seek_serial: self.clock.current_seek_serial(),
-                    duration_secs: 0.02,
-                    queued_wall_secs: 0.02,
+                    duration_secs: 0.03,
+                    queued_wall_secs: 0.03,
                     audio_tx_accounting_epoch: 0,
                     seek_target_secs: None,
                 })
@@ -5276,7 +5352,7 @@ mod tests {
         fixture.buffer.lock().unwrap().processed.clear();
         let before = fixture.user.resets.load(Ordering::Acquire);
         fixture.chain.effects_bypass.store(false, Ordering::Release);
-        fixture.send(1.02);
+        fixture.send(1.03);
         wait_effects_test(|| fixture.sound.resets.load(Ordering::Acquire) == 1);
         assert_eq!(fixture.user.resets.load(Ordering::Acquire), before + 1);
         fixture.finish();
@@ -5296,11 +5372,13 @@ mod tests {
             });
             // Initial/seek output is trimmed to the first input PTS. Feed strictly
             // more than the whole pipeline delay before waiting for audible output.
-            // send() supplies 960 stereo frames per block at the fixture's rate.
-            const FRAMES_PER_BLOCK: usize = 960;
+            // send() supplies 1440 stereo frames per block at the fixture's rate.
+            const FRAMES_PER_BLOCK: usize = 1440;
             let sample_rate = fixture.buffer.lock().unwrap().sample_rate;
             let limiter_frames = SafetyLimiter::new(sample_rate, 2).lookahead_frames;
+            let boost_frames = NormalizeBoost::new(sample_rate).latency_frames();
             let pipeline_delay_frames = limiter_frames
+                + boost_frames
                 + if last_bypassed {
                     0
                 } else {
@@ -5340,12 +5418,15 @@ mod tests {
                     .sum::<usize>();
                 fixture.clock.audio_tail_complete()
             });
-            let upstream_frames = if last_bypassed || tail_bypassed {
+            let upstream_frames = if tail_bypassed {
                 0
             } else {
                 fixture.sound.latency as usize + limiter_frames
             };
-            assert_eq!(emitted, (upstream_frames + limiter_frames) * 2);
+            assert_eq!(
+                emitted,
+                (boost_frames + upstream_frames + limiter_frames) * 2
+            );
             assert!(emitted_nonzero, "the final limiter must release held audio");
             assert!(fixture.clock.audio_tail_complete());
             assert_eq!(
@@ -5354,13 +5435,13 @@ mod tests {
             );
             assert!(!fixture.clock.begin_audio_tail(0));
             let tail_calls = fixture.sound.calls.load(Ordering::Acquire) - before;
-            if last_bypassed || tail_bypassed {
+            if tail_bypassed {
                 assert_eq!(tail_calls, 0);
             } else {
                 let tail_block_frames = (sample_rate as usize / 100).max(1);
                 assert_eq!(
                     tail_calls,
-                    upstream_frames.div_ceil(tail_block_frames) as u64
+                    1 + upstream_frames.div_ceil(tail_block_frames) as u64
                 );
             }
             fixture.finish();
@@ -5400,7 +5481,7 @@ mod tests {
         let fixture = latency_fixture();
         let (_, bridge) = fixture.chain.effetune.snapshot().unwrap();
         fixture.exceed_sound_latency();
-        fixture.latency_block(1.02);
+        fixture.latency_block(1.03);
         let retained = fixture.chain.effetune.snapshot();
         assert!(retained.is_some(), "latency must not report a slot failure");
         let (generation, retained) = retained.unwrap();
@@ -5415,8 +5496,8 @@ mod tests {
         let fixture = latency_fixture();
         let before = fixture.sound.calls.load(Ordering::Acquire);
         fixture.exceed_sound_latency();
-        fixture.latency_block(1.02);
-        fixture.latency_block(1.04);
+        fixture.latency_block(1.03);
+        fixture.latency_block(1.06);
         assert_eq!(fixture.sound.calls.load(Ordering::Acquire), before);
         assert_eq!(fixture.user.calls.load(Ordering::Acquire), 3);
     }
@@ -5426,9 +5507,9 @@ mod tests {
     fn latency_limit_local_outputs_upstream_audio_without_sound_pdc() {
         let fixture = latency_fixture();
         fixture.exceed_sound_latency();
-        let chunk = fixture.latency_block(1.02);
+        let chunk = fixture.latency_block(1.03);
         assert_eq!(chunk.effetune_generation, None);
-        assert!((chunk.pdc_latency_secs_at_process - (0.005 + 4.0 / 48_000.0)).abs() < 1e-9);
+        assert!((chunk.pdc_latency_secs_at_process - (0.015 + 4.0 / 48_000.0)).abs() < 1e-9);
         assert!(
             chunk.samples[480..]
                 .iter()
@@ -5443,11 +5524,11 @@ mod tests {
         let serial = fixture.clock.current_seek_serial();
         let user_resets = fixture.user.resets.load(Ordering::Acquire);
         fixture.exceed_sound_latency();
-        fixture.latency_block(1.02);
+        fixture.latency_block(1.03);
         fixture.sound.events.lock().unwrap().clear();
         fixture.restore_sound_latency();
-        fixture.latency_block(1.04);
         fixture.latency_block(1.06);
+        fixture.latency_block(1.09);
         assert_eq!(
             *fixture.sound.events.lock().unwrap(),
             ["reset", "process", "process"]
@@ -5462,14 +5543,14 @@ mod tests {
     fn latency_limit_local_recovery_readmits_changed_latency_without_second_reset() {
         let fixture = latency_fixture();
         fixture.exceed_sound_latency();
-        fixture.latency_block(1.02);
+        fixture.latency_block(1.03);
         fixture.restore_sound_latency();
         fixture
             .sound
             .latency_after_reset
             .store(96_001, Ordering::Release);
         fixture.sound.events.lock().unwrap().clear();
-        let chunk = fixture.latency_block(1.04);
+        let chunk = fixture.latency_block(1.06);
         assert_eq!(*fixture.sound.events.lock().unwrap(), ["reset"]);
         assert_eq!(chunk.effetune_generation, None);
         assert!(
@@ -5486,16 +5567,16 @@ mod tests {
     fn latency_limit_local_recovery_publishes_latency_read_after_reset() {
         let fixture = latency_fixture();
         fixture.exceed_sound_latency();
-        fixture.latency_block(1.02);
+        fixture.latency_block(1.03);
         fixture.restore_sound_latency();
         fixture
             .sound
             .latency_after_reset
             .store(12, Ordering::Release);
         fixture.sound.events.lock().unwrap().clear();
-        let chunk = fixture.latency_block(1.04);
+        let chunk = fixture.latency_block(1.06);
         assert_eq!(*fixture.sound.events.lock().unwrap(), ["reset", "process"]);
-        assert!((chunk.pdc_latency_secs_at_process - (0.010 + 16.0 / 48_000.0)).abs() < 1e-9);
+        assert!((chunk.pdc_latency_secs_at_process - (0.020 + 16.0 / 48_000.0)).abs() < 1e-9);
         assert!(fixture.chain.effetune.snapshot().is_some());
     }
 
@@ -5504,11 +5585,11 @@ mod tests {
     fn latency_limit_local_recovery_reset_failure_reports_failure_and_keeps_upstream_audio() {
         let fixture = latency_fixture();
         fixture.exceed_sound_latency();
-        fixture.latency_block(1.02);
+        fixture.latency_block(1.03);
         fixture.restore_sound_latency();
         fixture.sound.fail_reset.store(true, Ordering::Release);
         let calls = fixture.sound.calls.load(Ordering::Acquire);
-        let chunk = fixture.latency_block(1.04);
+        let chunk = fixture.latency_block(1.06);
         assert!(fixture.chain.effetune.snapshot().is_none());
         assert_eq!(fixture.sound.calls.load(Ordering::Acquire), calls);
         assert_eq!(chunk.effetune_generation, None);
@@ -5540,16 +5621,16 @@ mod tests {
     fn latency_limit_local_fx_restore_skips_sound_reset_and_recovers_with_one_reset() {
         let fixture = latency_fixture();
         fixture.chain.effects_bypass.store(true, Ordering::Release);
-        fixture.latency_block(1.02);
+        fixture.latency_block(1.03);
         fixture.exceed_sound_latency();
         fixture.sound.events.lock().unwrap().clear();
         fixture.chain.effects_bypass.store(false, Ordering::Release);
-        fixture.latency_block(1.04);
+        fixture.latency_block(1.06);
         assert!(fixture.sound.events.lock().unwrap().is_empty());
         assert!(fixture.chain.effetune.snapshot().is_some());
         let user_resets = fixture.user.resets.load(Ordering::Acquire);
         fixture.restore_sound_latency();
-        fixture.latency_block(1.06);
+        fixture.latency_block(1.09);
         assert_eq!(*fixture.sound.events.lock().unwrap(), ["reset", "process"]);
         assert_eq!(fixture.user.resets.load(Ordering::Acquire), user_resets);
     }
@@ -5599,7 +5680,7 @@ mod tests {
             .unwrap();
         assert!(ready.grant());
         fixture.restore_sound_latency();
-        fixture.latency_block(1.02);
+        fixture.latency_block(1.03);
         assert_eq!(*fixture.sound.events.lock().unwrap(), ["reset", "process"]);
     }
 
@@ -5640,7 +5721,9 @@ mod tests {
         assert_eq!(fixture.sound.calls.load(Ordering::Acquire), before);
         assert_eq!(
             samples.len(),
-            SafetyLimiter::new(48_000, 2).lookahead_frames * 2
+            (SafetyLimiter::new(48_000, 2).lookahead_frames
+                + NormalizeBoost::new(48_000).latency_frames())
+                * 2
         );
         assert!(samples.iter().any(|s| s.abs() > 1e-6));
         assert!(fixture.chain.effetune.snapshot().is_some());
@@ -5688,19 +5771,18 @@ mod tests {
     #[cfg(windows)]
     fn send_test_frame(tx: &Sender<AudioFrame>, pts_secs: f64) {
         tx.send(AudioFrame {
-            samples: vec![0.25; 1_920],
+            samples: vec![0.25; 2_880],
             pts_secs,
             stream_index: 0,
             seek_serial: 0,
-            duration_secs: 0.02,
-            queued_wall_secs: 0.02,
+            duration_secs: 0.03,
+            queued_wall_secs: 0.03,
             audio_tx_accounting_epoch: 0,
             seek_target_secs: Some(0.0),
         })
         .unwrap();
     }
 
-    #[cfg(windows)]
     fn processed_reaches(buffer: &Arc<Mutex<AudioBuffer>>, count: usize) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
@@ -5885,7 +5967,7 @@ mod tests {
             });
         });
         locked_rx.recv().unwrap();
-        send_test_frame(&audio_tx, 0.02);
+        send_test_frame(&audio_tx, 0.03);
         let committed_while_locked = processed_reaches(&buffer, 2);
         release_tx.send(()).unwrap();
         holder.join().unwrap();
@@ -7527,14 +7609,14 @@ mod tests {
                 if normal_eos {
                     frames * 2
                 } else {
-                    (frames - 5) * 2
+                    (frames - 15) * 2
                 }
             );
             assert_eq!(samples, vec![expected; samples.len()]);
             assert!(
                 buf.processed
                     .iter()
-                    .all(|chunk| chunk.pdc_latency_secs_at_process == 0.005)
+                    .all(|chunk| chunk.pdc_latency_secs_at_process == 0.015)
             );
             assert_eq!(clock.limiter_ceiling_hit_seq() > 0, input > 1.0);
             // Freeze publication before letting the pump clear its queues.
@@ -7550,7 +7632,8 @@ mod tests {
     #[test]
     fn zero_start_pump_trims_latency_and_preserves_samples_through_eos_loop_and_seek() {
         for rate in [44_100, 48_000] {
-            let lookahead = (SAFETY_LIMITER_LOOKAHEAD_SECS * rate as f64).round() as usize;
+            let lookahead = (SAFETY_LIMITER_LOOKAHEAD_SECS * rate as f64).round() as usize
+                + NormalizeBoost::new(rate).latency_frames();
             for chunks in [
                 vec![3],
                 vec![lookahead],
@@ -7766,18 +7849,18 @@ mod tests {
         assert_eq!(buf.processed.len(), 2);
         let first = &buf.processed[0];
         let ramp = &buf.processed[1];
-        assert_eq!(first.samples.len(), 30);
+        assert_eq!(first.samples.len(), 10);
         assert!(
             first
                 .samples
                 .iter()
                 .all(|sample| (*sample - 0.125).abs() < 1e-7)
         );
-        assert_eq!(&ramp.samples[..10], &first.samples[..10]);
+        assert_eq!(&ramp.samples[..30], vec![0.125; 30]);
         assert!(ramp.samples.windows(2).all(|pair| pair[1] >= pair[0]));
         assert!(ramp.samples.last().unwrap() > &0.49);
         for chunk in &buf.processed {
-            assert_eq!(chunk.pdc_latency_secs_at_process, 0.005);
+            assert_eq!(chunk.pdc_latency_secs_at_process, 0.015);
         }
         assert!(
             (ramp.audible_pts_secs - first.audible_pts_secs - first.duration_secs).abs() < 1e-9
@@ -8290,8 +8373,8 @@ mod tests {
         }
     }
 
-    // Stage 2 adds 480 frames of latency. Update this one expectation when it does.
-    const SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES: usize = 240;
+    // 240 frames of final limiter latency + 480 frames of boost latency at 48 kHz.
+    const SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES: usize = 720;
 
     fn short_head_audio_1377_check_ready(state: u8, frames: usize, expect_ready: bool) {
         use crate::video::engine::{EngineEvent, state::AudioEvent};
@@ -8389,6 +8472,284 @@ mod tests {
         assert!(!clock.audio_tail_complete());
         pump.finish();
         drop(audio_tx);
+    }
+
+    #[test]
+    fn norm_boost_1377_local_pump_matches_python_with_complete_tail_and_pts() {
+        use super::super::normalize_boost::tests::{
+            GOLDEN_24, GOLDEN_70, GOLDEN_100, RATE, compare_golden, input_frames, reference_output,
+        };
+        use super::super::normalize_gain::{NormalizeBoostLevel, TrackMeasurement};
+        use super::super::normalize_types::NormalizeRange;
+        for (width, percent, golden) in [
+            (15.6, 70, GOLDEN_70),
+            (15.6, 100, GOLDEN_100),
+            (24.0, 50, GOLDEN_24),
+        ] {
+            let level = NormalizeBoostLevel::default();
+            level.set(percent);
+            let clock = Arc::new(AvClock::new_with_normalize_boost(
+                1.0,
+                Arc::new(AtomicU64::new(0)),
+                true,
+                1.0,
+                level,
+            ));
+            clock.normalize_gain_table().set_gain_with_measurement(
+                0,
+                1.0,
+                Some(TrackMeasurement::new(
+                    -14000,
+                    Some(1),
+                    Some(NormalizeRange {
+                        lra_lu: width,
+                        audio_duration_secs: 120.0,
+                    }),
+                    -4.0,
+                )),
+            );
+            let (tx, rx) = bounded(8);
+            let (events, _events_rx) = bounded(16);
+            let pump = ShortHeadAudioPumpForTest::start(
+                rx,
+                Arc::clone(&clock),
+                Arc::new(AtomicBool::new(false)),
+                playing_state(),
+                crate::video::EngineEventSender::new(
+                    events,
+                    Arc::new(crate::video::VideoUiWake::default()),
+                ),
+            );
+            let input = input_frames();
+            let mut output = Vec::new();
+            let mut end = 0.0;
+            let mut collect = || {
+                let mut buffer = pump.buffer.lock().unwrap();
+                for chunk in buffer.processed.drain(..) {
+                    assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                    assert!((chunk.pdc_latency_secs_at_process - 0.015).abs() < 1e-12);
+                    end += chunk.duration_secs;
+                    output.extend(chunk.samples);
+                }
+            };
+            for (index, samples) in input.chunks(2048).enumerate() {
+                tx.send(AudioFrame {
+                    samples: samples.to_vec(),
+                    pts_secs: index as f64 * 1024.0 / RATE as f64,
+                    duration_secs: samples.len() as f64 / 2.0 / RATE as f64,
+                    seek_serial: 0,
+                    stream_index: 0,
+                    queued_wall_secs: 0.0,
+                    audio_tx_accounting_epoch: 0,
+                    seek_target_secs: None,
+                })
+                .unwrap();
+                assert!(processed_reaches(&pump.buffer, 1));
+                collect();
+            }
+            clock.note_audio_decoded_eos(0);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !clock.audio_tail_complete() {
+                collect();
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            collect();
+            drop(collect);
+            assert_eq!(output.len(), input.len());
+            compare_golden(&output, 0, golden);
+            assert_eq!(output.as_slice(), &reference_output(width, percent)[960..]);
+            assert!((end - 8.0).abs() < 1e-9);
+            pump.finish();
+            drop(tx);
+        }
+    }
+
+    #[test]
+    fn norm_boost_1377_local_disabled_is_bit_exact_with_short_eos_and_split_blocks() {
+        use super::super::normalize_gain::{NormalizeBoostLevel, TrackMeasurement};
+        use super::super::normalize_types::NormalizeRange;
+        for (enabled, level, width) in [
+            (false, 100, None),
+            (true, 0, Some(15.6)),
+            (true, 100, None),
+            (true, 100, Some(5.0)),
+        ] {
+            for frames in [3_usize, 240, 960] {
+                let boost = NormalizeBoostLevel::default();
+                boost.set(level);
+                let clock = Arc::new(AvClock::new_with_normalize_boost(
+                    1.0,
+                    Arc::new(AtomicU64::new(0)),
+                    enabled,
+                    1.0,
+                    boost,
+                ));
+                if enabled {
+                    clock.normalize_gain_table().set_gain_with_measurement(
+                        0,
+                        1.0,
+                        Some(TrackMeasurement::new(
+                            -14000,
+                            Some(1),
+                            width.map(|lra_lu| NormalizeRange {
+                                lra_lu,
+                                audio_duration_secs: 120.0,
+                            }),
+                            -4.0,
+                        )),
+                    );
+                }
+                let (tx, rx) = bounded(8);
+                let (events, _event_rx) = bounded(16);
+                let pump = ShortHeadAudioPumpForTest::start(
+                    rx,
+                    clock.clone(),
+                    Arc::new(AtomicBool::new(false)),
+                    playing_state(),
+                    crate::video::EngineEventSender::new(
+                        events,
+                        Arc::new(crate::video::VideoUiWake::default()),
+                    ),
+                );
+                let input: Vec<f32> = (0..frames * 2)
+                    .map(|i| {
+                        if i >= (frames * 2).saturating_sub(20) {
+                            0.125
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                for (index, samples) in input.chunks(480).enumerate() {
+                    tx.send(AudioFrame {
+                        samples: samples.to_vec(),
+                        pts_secs: index as f64 * 240.0 / 48_000.0,
+                        duration_secs: samples.len() as f64 / 96_000.0,
+                        seek_serial: 0,
+                        stream_index: 0,
+                        queued_wall_secs: 0.0,
+                        audio_tx_accounting_epoch: 0,
+                        seek_target_secs: None,
+                    })
+                    .unwrap();
+                }
+                clock.note_audio_decoded_eos(0);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while !clock.audio_tail_complete() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                let buffer = pump.buffer.lock().unwrap();
+                let mut output = Vec::new();
+                let mut pts = 0.0;
+                for chunk in &buffer.processed {
+                    assert!((chunk.audible_pts_secs - pts).abs() < 1e-9);
+                    pts += chunk.duration_secs;
+                    output.extend(chunk.samples.iter().map(|s| s.to_bits()));
+                }
+                assert_eq!(
+                    output,
+                    input.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+                );
+                assert!((pts - frames as f64 / 48_000.0).abs() < 1e-9);
+                drop(buffer);
+                pump.finish();
+                drop(tx);
+            }
+        }
+    }
+
+    #[test]
+    fn norm_boost_1377_near_end_seek_discards_old_delay_and_drains_new_audio() {
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (tx, rx) = bounded(8);
+        let (events, _event_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start(
+            rx,
+            clock.clone(),
+            Arc::new(AtomicBool::new(false)),
+            playing_state(),
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+        );
+        tx.send(AudioFrame {
+            samples: vec![0.4; 2048],
+            pts_secs: 0.0,
+            duration_secs: 1024.0 / 48_000.0,
+            seek_serial: 0,
+            stream_index: 0,
+            queued_wall_secs: 0.0,
+            audio_tx_accounting_epoch: 0,
+            seek_target_secs: None,
+        })
+        .unwrap();
+        assert!(processed_reaches(&pump.buffer, 1));
+
+        let target = 59.995;
+        clock.request_seek(target);
+        let serial = clock.current_seek_serial();
+        clock.notify_seek_completed(target);
+        clock.clear_seek_target_override(serial);
+        tx.send(AudioFrame {
+            samples: vec![0.125; 480],
+            pts_secs: target,
+            duration_secs: 0.005,
+            seek_serial: serial,
+            stream_index: 0,
+            queued_wall_secs: 0.0,
+            audio_tx_accounting_epoch: clock.audio_tx_accounting_snapshot().1,
+            seek_target_secs: Some(target),
+        })
+        .unwrap();
+        clock.note_audio_decoded_eos(serial);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !clock.audio_tail_complete() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let buffer = pump.buffer.lock().unwrap();
+        let mut pts = target;
+        let mut samples = Vec::new();
+        for chunk in &buffer.processed {
+            assert_eq!(chunk.seek_serial, serial);
+            assert!((chunk.audible_pts_secs - pts).abs() < 1e-9);
+            pts += chunk.duration_secs;
+            samples.extend_from_slice(&chunk.samples);
+        }
+        assert_eq!(samples, vec![0.125; 480]);
+        assert!((pts - 60.0).abs() < 1e-9);
+        drop(buffer);
+        pump.finish();
+        drop(tx);
+    }
+
+    #[test]
+    fn norm_boost_1377_gain_ramp_reports_unchanged_actual_frame_gain() {
+        let mut original = NormalizeGainRamp::new(1000, 2);
+        let mut observed = NormalizeGainRamp::new(1000, 2);
+        let mut boost = NormalizeBoost::new(1000);
+        let mut db = Vec::new();
+        for (index, level) in [0, 70, 100, 5].into_iter().enumerate() {
+            let mut a = vec![0.1; 2000];
+            let mut b = a.clone();
+            original.apply_to_samples(&mut a, 2.0);
+            observed.apply_to_samples_with_db(&mut b, 2.0, &mut db);
+            assert_eq!(a, b);
+            for (frame, gain_db) in b.chunks_exact(2).zip(&db) {
+                assert!((frame[0] - 0.1 * normalize_db_to_linear(*gain_db)).abs() < 1e-7);
+            }
+            let mut block = super::super::normalize_boost::tests::block(
+                super::super::normalize_boost::tests::measured(15.6),
+                level,
+            );
+            block.pts = index as f64;
+            boost.process(&mut b, &db, block, true);
+        }
+        assert_eq!(original.remaining_frames(), observed.remaining_frames());
+        assert_eq!(original.current_db, observed.current_db);
     }
 
     #[test]

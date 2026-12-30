@@ -1834,6 +1834,7 @@ impl App {
                         result.target_lufs_milli,
                         Some(cached.scanned_at),
                         cached.range,
+                        result.true_peak_db,
                     );
                     if player.resolve_normalize_measurement(message.request, gain, measurement) {
                         self.normalize_ui_states.insert(
@@ -1878,7 +1879,7 @@ impl App {
                 }
             }
         }
-        self.poll_range_fill(0);
+        self.poll_range_fill(self.normalize_boost_level.get());
     }
 
     /// The preparation owner is intentionally centralized for the later Part preparation.
@@ -2002,7 +2003,7 @@ impl App {
         }
     }
 
-    /// The product passes zero until the Boost setting is introduced in stage 3.
+    /// The App-owned level stays at its initial zero until stage 3 connects the setting.
     fn poll_range_fill(&mut self, boost: u32) {
         self.poll_range_fill_with(boost, |request, cancel, tx, wake| {
             let db_path = crate::audio_normalize_db::AudioNormalizeDb::db_path();
@@ -8832,6 +8833,7 @@ impl App {
             cached.result.target_lufs_milli,
             Some(cached.scanned_at),
             cached.range,
+            cached.result.true_peak_db,
         );
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             let linear = 10.0_f64.powf(gain_db as f64 / 20.0);
@@ -9264,6 +9266,7 @@ impl App {
                     result.target_lufs_milli,
                     scanned_at,
                     measured.range,
+                    result.true_peak_db,
                 );
                 self.normalize_auto_scan_suppressed.remove(&key);
                 if still_valid {

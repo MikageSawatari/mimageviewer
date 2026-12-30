@@ -19799,6 +19799,7 @@ pub struct App {
     pub(crate) normalize_state: Option<crate::app::normalize::NormalizeScanState>,
     /// 全 viewer 共通の幅だけの測定。通常測定・再生状態とは独立。
     pub(crate) range_fill: Option<crate::app::normalize::RangeFillState>,
+    pub(crate) normalize_boost_level: crate::video::normalize_gain::NormalizeBoostLevel,
     /// fs_idx 単位のボタン UI 状態。動画 open / トグル / スキャン完了で更新する。
     /// stale 防止のため close_fullscreen / fs_cache evict / フォルダ再ロードで cleanup する。
     pub(crate) normalize_ui_states: std::collections::HashMap<
@@ -23683,6 +23684,7 @@ impl App {
             audio_normalize_db,
             normalize_state: None,
             range_fill: None,
+            normalize_boost_level: Default::default(),
             normalize_ui_states: std::collections::HashMap::new(),
             normalize_auto_scan_suppressed: std::collections::HashSet::new(),
             normalize_lookup_tx,
@@ -90391,6 +90393,7 @@ impl App {
             vol,
             1.0,
             self.settings.audio_normalize_enabled,
+            self.normalize_boost_level.clone(),
             false,
             autoplay,
             resume,
@@ -90978,6 +90981,7 @@ impl App {
             vol,
             1.0,
             self.settings.audio_normalize_enabled,
+            self.normalize_boost_level.clone(),
             false,
             autoplay,
             resume, // 音声 resume 設定に従う (既定=最初から)
