@@ -502,15 +502,27 @@ mod tests {
                 self.0.borrow_mut().push("error drop");
             }
         }
-        let result = scoped_result(Guard(&events), || {
-            Err::<(), _>(OpenError::Failed(Error(&events)))
-        });
-        assert!(matches!(result, Err(OpenError::Failed(ref reason)) if reason == "failure"));
-        events.borrow_mut().push("lost");
-        assert_eq!(
-            *events.borrow(),
-            vec!["format", "error drop", "uninitialize", "lost"]
-        );
+        for not_started in [false, true] {
+            events.borrow_mut().clear();
+            let result = scoped_result(Guard(&events), || {
+                if not_started {
+                    return Err(OpenError::NotStarted(Error(&events)));
+                }
+                // An ordinary API failure converted by `?` must not reopen the device.
+                Err::<(), _>(Error(&events))?;
+                Ok(())
+            });
+            match result.unwrap_err() {
+                OpenError::NotStarted(reason) if not_started => assert_eq!(reason, "failure"),
+                OpenError::Failed(reason) if !not_started => assert_eq!(reason, "failure"),
+                other => panic!("wrong failure kind: {other:?}"),
+            }
+            events.borrow_mut().push("lost");
+            assert_eq!(
+                *events.borrow(),
+                vec!["format", "error drop", "uninitialize", "lost"]
+            );
+        }
     }
     #[test]
     fn mmcss_failure_logs_once_and_keeps_registration_optional() {
@@ -1013,6 +1025,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn exclusive_start_timeout_falls_back_to_shared_with_paired_physical_stream_events() {
         use std::cell::Cell;
@@ -1072,7 +1085,8 @@ mod tests {
                                     let full_timeout = Duration::from_millis(220);
                                     let deadline =
                                         startup_deadline(full_timeout, Duration::from_millis(80));
-                                    let result = {
+                                    // Use the native error and its conversion after COM teardown.
+                                    let result = scoped_result((), || {
                                         let mut physical =
                                             PhysicalStart::new(request_id, stream_id);
                                         render_loop(
@@ -1100,13 +1114,11 @@ mod tests {
                                                 assert_eq!(progress.first_frames, 0);
                                                 assert_eq!(progress.consumed_frames, 0);
                                                 assert_eq!(progress.longest_gap, deadline);
-                                                OpenError::NotStarted(
-                                                    START_TIMEOUT_REASON.to_owned(),
-                                                )
+                                                native::start_timeout_error()
                                             },
-                                            || OpenError::Failed("full timeout".to_owned()),
+                                            || panic!("device never became ready"),
                                         )
-                                    };
+                                    });
                                     reply.failed(result.unwrap_err(), |error| feed.lost(error, 2));
                                     return Err(rx.recv().unwrap().unwrap_err());
                                 }
@@ -1121,19 +1133,15 @@ mod tests {
                             },
                         )
                     };
-                    #[cfg(windows)]
                     let ((result, recorded), logs) = crate::logger::capture_for_test(|| {
                         super::super::capture_events_for_test(run)
                     });
-                    #[cfg(windows)]
                     assert_eq!(
                         logs,
                         vec![format!(
                             "exclusive reopen: request_id={request_id}, outcome=not_started"
                         )]
                     );
-                    #[cfg(not(windows))]
-                    let (result, recorded) = super::super::capture_events_for_test(run);
                     captured.send(recorded).unwrap();
                     result
                 },
@@ -1147,7 +1155,7 @@ mod tests {
             if format.backend == BackendKind::SharedCpal
                 && format.endpoint_id == "fixed"
                 && format.sample_rate == 44_100
-                && format.fallback_notice == Some(format!("fixed を排他で使えないため、共有で再生します ({START_TIMEOUT_REASON})"))));
+                && format.fallback_notice == Some(format!("fixed を排他で使えないため、共有で再生します ({START_TIMEOUT_REASON} (0x88890004))"))));
         let recorded = events.recv_timeout(Duration::from_secs(1)).unwrap();
         let starts: Vec<_> = recorded
             .iter()

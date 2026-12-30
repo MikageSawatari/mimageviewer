@@ -134,6 +134,13 @@ impl Drop for WasapiExclusive {
         }
     }
 }
+/// The only failure that lets the caller reopen the exclusive device.
+pub(super) fn start_timeout_error() -> OpenError<windows::core::Error> {
+    OpenError::NotStarted(windows::core::Error::new(
+        AUDCLNT_E_DEVICE_INVALIDATED,
+        START_TIMEOUT_REASON,
+    ))
+}
 fn endpoint(id: &str) -> windows::core::Result<IMMDevice> {
     let id = id
         .parse::<cpal::DeviceId>()
@@ -437,7 +444,7 @@ pub(in crate::video) fn open<R, T>(
                                     progress.elapsed.as_secs_f64() * 1000.0, progress.first_frames,
                                     progress.consumed_frames, progress.longest_gap.as_secs_f64() * 1000.0,
                                 ));
-                                OpenError::NotStarted(windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, START_TIMEOUT_REASON))
+                                start_timeout_error()
                             },
                             || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full").into(),
                         ), || retired = Some(retire()));
