@@ -8347,6 +8347,8 @@ enum QuantizedSliderInput {
     Reset,
 }
 
+const QUANTIZED_SLIDER_FILL_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 194, 62);
+
 /// Draw the position under the pointer while it owns the slider. An off-grid
 /// current value has no current step, even if its displayed position is clamped.
 fn draw_quantized_slider(
@@ -8392,7 +8394,7 @@ fn draw_quantized_slider(
     painter.rect_filled(
         egui::Rect::from_min_max(track.min, egui::pos2(x, track.bottom())),
         2.0,
-        egui::Color32::from_rgb(220, 220, 220),
+        QUANTIZED_SLIDER_FILL_COLOR,
     );
     painter.circle_filled(
         egui::pos2(x, track.center().y),
@@ -8402,7 +8404,8 @@ fn draw_quantized_slider(
     input
 }
 
-const SPEED_FINE_VALUE_HEIGHT: f32 = 22.0;
+const SPEED_FINE_VALUE_FONT_SIZE: f32 = 19.0;
+const SPEED_FINE_VALUE_HEIGHT: f32 = 32.0;
 const SPEED_FINE_CONTROL_HEIGHT: f32 = 28.0;
 const SPEED_FINE_HINT_HEIGHT: f32 = 14.0;
 const SPEED_FINE_HINT: &str = "0.05 刻み。音の高さは変わりません";
@@ -8486,8 +8489,8 @@ fn draw_speed_fine_controls(
         value_rect.center(),
         egui::Align2::CENTER_CENTER,
         format!("x{shown:.2}"),
-        crate::ui_fonts::hud_text_font(14.0),
-        ui.visuals().text_color(),
+        crate::ui_fonts::hud_text_font(SPEED_FINE_VALUE_FONT_SIZE),
+        ui.visuals().strong_text_color(),
     );
     if show_hint {
         let (hint_rect, _) = ui.allocate_exact_size(
@@ -8495,11 +8498,11 @@ fn draw_speed_fine_controls(
             egui::Sense::hover(),
         );
         ui.painter().text(
-            hint_rect.center(),
-            egui::Align2::CENTER_CENTER,
+            egui::pos2(minus.left(), hint_rect.center().y),
+            egui::Align2::LEFT_CENTER,
             SPEED_FINE_HINT,
             crate::ui_fonts::hud_text_font(11.0),
-            ui.visuals().text_color(),
+            ui.visuals().weak_text_color(),
         );
     }
     change
@@ -8577,7 +8580,7 @@ pub(crate) fn draw_overlay_speed_control(
             .layout_no_wrap(
                 SPEED_FINE_HINT.to_owned(),
                 crate::ui_fonts::hud_text_font(11.0),
-                ui.visuals().text_color(),
+                ui.visuals().weak_text_color(),
             )
             .size()
             .x;
@@ -11680,6 +11683,14 @@ mod playback_speed_popup_tests {
                         ..Default::default()
                     },
                     |ui| {
+                        if pass == 0 {
+                            let value = ui.painter().layout_no_wrap(
+                                "x0.85".to_owned(),
+                                crate::ui_fonts::hud_text_font(SPEED_FINE_VALUE_FONT_SIZE),
+                                ui.visuals().strong_text_color(),
+                            );
+                            assert!(value.size().y <= SPEED_FINE_VALUE_HEIGHT);
+                        }
                         assert_eq!(
                             draw_overlay_speed_control(
                                 &ctx,
@@ -11717,6 +11728,14 @@ mod playback_speed_popup_tests {
             assert!(scroll_rect.expand(1.0).contains_rect(slider));
             assert_eq!(offset.y > 0.0, height < 200.0);
             if height >= 614.0 {
+                assert!(
+                    scroll_rect.height()
+                        >= 2.0 * 24.0
+                            + SPEED_FINE_VALUE_HEIGHT
+                            + SPEED_FINE_CONTROL_HEIGHT
+                            + SPEED_FINE_HINT_HEIGHT
+                            - 1.0
+                );
                 assert!(scroll_rect.bottom() >= slider.bottom() + SPEED_FINE_HINT_HEIGHT - 1.0);
             }
         }
