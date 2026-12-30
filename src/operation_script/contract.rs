@@ -167,7 +167,7 @@ operations! {
     A, VIDEO => [
         VideoPlayPause, VideoMute, VideoAudioEffectsToggle, VideoVolumeUp, VideoVolumeDown, VideoLoop, VideoAbRepeat,
         VideoAbRepeatSetStart, VideoAbRepeatSetEnd, VideoAbRepeatClear,
-        VideoSpeedUp, VideoSpeedDown, VideoSpeedReset, VideoSpeedCycle,
+        VideoSpeedUp, VideoSpeedDown, VideoSpeedFineUp, VideoSpeedFineDown, VideoSpeedReset, VideoSpeedCycle,
         VideoSeekStart, VideoSeekBackSmall, VideoSeekForwardSmall,
         VideoSeekBackMedium, VideoSeekForwardMedium, VideoSeekBackLarge,
         VideoSeekForwardLarge, VideoSeekStripToggle,
@@ -853,6 +853,8 @@ mod tests {
                 KeyAction::VideoAbRepeatClear,
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
                 KeyAction::VideoSeekStart,

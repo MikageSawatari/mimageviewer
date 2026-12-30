@@ -5427,6 +5427,10 @@ App が持つ共通の `settings_save_due_at` を最後の変更から1秒後へ
 操作した曲の速度だけを変え、次に開く曲には既存の共通速度を使う。
 `video_speed_cycle` は選択肢内の2個以上を重複のない昇順で保存し、次の大きい値、無ければ先頭へ巡回する。
 隣の段と順送りの比較には共に1e-6の許容を使う。
+§1.1438 C の `VideoSpeedFineUp` / `VideoSpeedFineDown` は既定なしの FsVideo / Press 操作で、
+既存の速度キーと同じ入力所有・利用資格・通知の経路を通し、`PlaybackSpeedChange::StepFine` を即時反映・保存する。
+ゲームパッドの速度選択欄の左右 (`cycle_video_playback_speed`) は `step_playback_speed` で隣の11段へ進み、
+端で反対側へ巡回する。操作の統一 (K1) に従い、決定で開く一覧と最寄りの段から始めるカーソルは維持する。
 
 この追加の自動テストと snapshot の生成は実施済み。
 

@@ -13483,24 +13483,21 @@ fn mark_picker_dirty(picker: &mut RingPickerState, row: RingPickerRowId) {
 }
 
 fn cycle_video_playback_speed(current: f64, delta: i32) -> f64 {
-    let values = &crate::video::clock::PLAYBACK_SPEED_CHOICES;
-    let current = values
-        .iter()
-        .position(|&v| (v - current).abs() < 1.0e-6)
-        .unwrap_or_else(|| {
-            values
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| {
-                    (*a - current)
-                        .abs()
-                        .partial_cmp(&(*b - current).abs())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|(idx, _)| idx)
-                .unwrap_or(0)
-        });
-    values[cycle_index(values.len(), current, delta)]
+    use crate::video::clock::{PLAYBACK_SPEED_CHOICES, step_playback_speed};
+    if delta == 0 {
+        return current;
+    }
+    let wrap = if delta > 0 {
+        PLAYBACK_SPEED_CHOICES[0]
+    } else {
+        PLAYBACK_SPEED_CHOICES[PLAYBACK_SPEED_CHOICES.len() - 1]
+    };
+    let mut speed = current;
+    let steps = 1 + (delta.unsigned_abs() - 1) % PLAYBACK_SPEED_CHOICES.len() as u32;
+    for _ in 0..steps {
+        speed = step_playback_speed(speed, delta).unwrap_or(wrap);
+    }
+    speed
 }
 
 #[cfg(test)]
@@ -16421,6 +16418,83 @@ mod tests {
     fn video_speed_picker_uses_hud_choices() {
         assert_eq!(cycle_video_playback_speed(1.0, 1), 1.25);
         assert_eq!(cycle_video_playback_speed(0.5, -1), 3.0);
+    }
+
+    #[test]
+    fn speed_fine_1438_gamepad_picker_uses_adjacent_preset_and_wraps() {
+        use crate::video::clock::PLAYBACK_SPEED_CHOICES;
+        for (current, delta, expected) in [
+            (0.9, 1, 1.0),
+            (1.1, -1, 1.0),
+            (3.0, 1, 0.5),
+            (0.5, -1, 3.0),
+            (4.0, 1, 0.5),
+            (0.25, -1, 3.0),
+            (0.25, 1, 0.5),
+            (4.0, -1, 3.0),
+            (0.9, 2, 1.25),
+            (1.1, -2, 0.75),
+        ] {
+            assert_eq!(cycle_video_playback_speed(current, delta), expected);
+        }
+        for (index, &current) in PLAYBACK_SPEED_CHOICES.iter().enumerate() {
+            assert_eq!(
+                cycle_video_playback_speed(current, 1),
+                PLAYBACK_SPEED_CHOICES[(index + 1) % PLAYBACK_SPEED_CHOICES.len()],
+            );
+            assert_eq!(
+                cycle_video_playback_speed(current, -1),
+                PLAYBACK_SPEED_CHOICES
+                    [(index + PLAYBACK_SPEED_CHOICES.len() - 1) % PLAYBACK_SPEED_CHOICES.len()],
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn speed_fine_1438_gamepad_commit_preserves_latest_value_with_pending_save() {
+        use crate::fs_animation::FsCacheEntry;
+        use crate::grid_item::GridItem;
+        use crate::ring_shortcut::RingShortcutContext;
+        use crate::video::clock::PlaybackSpeedChange;
+        use std::time::Duration;
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let path = app.tmp.path().join("speed-fine-picker.mp4");
+        app.items = vec![GridItem::Video(path.clone())];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        let now = Instant::now();
+        app.handle_video_playback_speed_change(&ctx, 0, PlaybackSpeedChange::Slider(0.9), now);
+        assert!(app.scheduled_settings_save_deadline_for_test().is_some());
+        let mut picker = app.build_ring_picker_state(RingShortcutContext::VideoFullscreen);
+        let row = RingPickerRowId::VideoPlaybackSpeed;
+        assert_eq!(picker.video_playback_speed, 0.9);
+        assert_eq!(
+            super::picker_row_value_len(&picker, row, app.settings.ai_feature_mode),
+            11
+        );
+        assert_eq!(
+            super::picker_row_value_index(&picker, row, app.settings.ai_feature_mode),
+            2
+        );
+        picker.video_playback_speed = cycle_video_playback_speed(picker.video_playback_speed, 1);
+        mark_picker_dirty(&mut picker, row);
+        app.apply_video_picker_state(&ctx, 0, picker);
+        app.poll_scheduled_settings_save(&ctx, now + Duration::from_secs(2));
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
+        assert_eq!(app.settings.video_playback_speed, 1.0);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.0);
     }
 
     #[test]

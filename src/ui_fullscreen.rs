@@ -41326,6 +41326,8 @@ impl App {
             for action in [
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
             ] {
@@ -69078,6 +69080,8 @@ impl App {
                 KeyAction::VideoRotateCcw,
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
             ]

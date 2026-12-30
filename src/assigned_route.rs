@@ -833,6 +833,8 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoAbRepeatClear
         | VideoSpeedUp
         | VideoSpeedDown
+        | VideoSpeedFineUp
+        | VideoSpeedFineDown
         | VideoSpeedReset
         | VideoSpeedCycle
         | VideoRotateCw

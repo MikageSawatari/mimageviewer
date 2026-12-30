@@ -13774,6 +13774,8 @@ impl App {
                     | KeyAction::VideoAbRepeatClear
                     | KeyAction::VideoSpeedUp
                     | KeyAction::VideoSpeedDown
+                    | KeyAction::VideoSpeedFineUp
+                    | KeyAction::VideoSpeedFineDown
                     | KeyAction::VideoSpeedReset
                     | KeyAction::VideoSpeedCycle
                     | KeyAction::VideoSeekStart
@@ -13937,6 +13939,8 @@ impl App {
             action,
             KeyAction::VideoSpeedUp
                 | KeyAction::VideoSpeedDown
+                | KeyAction::VideoSpeedFineUp
+                | KeyAction::VideoSpeedFineDown
                 | KeyAction::VideoSpeedReset
                 | KeyAction::VideoSpeedCycle
         ) {
@@ -13951,6 +13955,18 @@ impl App {
             match action {
                 KeyAction::VideoSpeedUp => self.step_video_playback_speed(ctx, fs_idx, 1),
                 KeyAction::VideoSpeedDown => self.step_video_playback_speed(ctx, fs_idx, -1),
+                KeyAction::VideoSpeedFineUp | KeyAction::VideoSpeedFineDown => {
+                    let delta = if action == KeyAction::VideoSpeedFineUp {
+                        1
+                    } else {
+                        -1
+                    };
+                    self.handle_native_playback_speed_change(
+                        ctx,
+                        fs_idx,
+                        crate::video::clock::PlaybackSpeedChange::StepFine(delta),
+                    );
+                }
                 _ => {
                     let next = if action == KeyAction::VideoSpeedReset {
                         Some(1.0)
@@ -14298,6 +14314,8 @@ impl App {
                 KeyAction::VideoMute,
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
                 KeyAction::VideoAbRepeat,
@@ -15096,6 +15114,34 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoSpeedDown,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedFineUp, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineUp,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedFineDown, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineDown,
                     close_owner,
                     &mut hud_activity,
                 )
@@ -21363,6 +21409,8 @@ mod configurable_video_seek_dispatch_tests {
         for action in [
             KeyAction::VideoSpeedUp,
             KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedFineUp,
+            KeyAction::VideoSpeedFineDown,
             KeyAction::VideoSpeedReset,
             KeyAction::VideoSpeedCycle,
         ] {
@@ -21394,6 +21442,8 @@ mod configurable_video_seek_dispatch_tests {
             for action in [
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
             ] {
@@ -21858,6 +21908,42 @@ mod configurable_video_seek_dispatch_tests {
 
     #[test]
     fn playback_speed_three_surfaces_save_and_notify_only_on_change() {
+        assert_playback_speed_actions_save_and_notify(
+            &[
+                (KeyAction::VideoSpeedUp, 1.25, 1.5),
+                (KeyAction::VideoSpeedDown, 1.5, 1.25),
+                (KeyAction::VideoSpeedReset, 1.25, 1.0),
+                (KeyAction::VideoSpeedCycle, 1.25, 1.5),
+                (KeyAction::VideoSpeedCycle, 2.0, 1.0),
+            ],
+            &[
+                (KeyAction::VideoSpeedUp, 3.0),
+                (KeyAction::VideoSpeedDown, 0.5),
+                (KeyAction::VideoSpeedReset, 1.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn speed_fine_1438_three_surfaces_apply_save_and_notify_only_on_change() {
+        assert_playback_speed_actions_save_and_notify(
+            &[
+                (KeyAction::VideoSpeedFineUp, 0.9, 0.95),
+                (KeyAction::VideoSpeedFineUp, 0.33, 0.5),
+                (KeyAction::VideoSpeedFineDown, 1.11, 1.1),
+                (KeyAction::VideoSpeedFineDown, 4.0, 3.0),
+            ],
+            &[
+                (KeyAction::VideoSpeedFineUp, 3.0),
+                (KeyAction::VideoSpeedFineDown, 0.5),
+            ],
+        );
+    }
+
+    fn assert_playback_speed_actions_save_and_notify(
+        changes: &[(KeyAction, f64, f64)],
+        unchanged: &[(KeyAction, f64)],
+    ) {
         use VideoKeyActionSurface::*;
         for surface in [Native, EguiVideo, EguiMusic] {
             let (mut app, idx) = setup_seek_app();
@@ -21874,13 +21960,7 @@ mod configurable_video_seek_dispatch_tests {
                 _ => unreachable!(),
             };
             app.settings.video_speed_cycle = vec![1.0, 1.5, 2.0];
-            for (action, before, expected) in [
-                (KeyAction::VideoSpeedUp, 1.25, 1.5),
-                (KeyAction::VideoSpeedDown, 1.5, 1.25),
-                (KeyAction::VideoSpeedReset, 1.25, 1.0),
-                (KeyAction::VideoSpeedCycle, 1.25, 1.5),
-                (KeyAction::VideoSpeedCycle, 2.0, 1.0),
-            ] {
+            for &(action, before, expected) in changes {
                 app.fs_video_player(idx).unwrap().set_playback_speed(before);
                 app.fs_feedback_toast = None;
                 probe.drain_toasts();
@@ -21911,22 +21991,55 @@ mod configurable_video_seek_dispatch_tests {
                     );
                 }
             }
-            for (action, current) in [
-                (KeyAction::VideoSpeedUp, 3.0),
-                (KeyAction::VideoSpeedDown, 0.5),
-                (KeyAction::VideoSpeedReset, 1.0),
-            ] {
+            for &(action, current) in unchanged {
                 app.fs_video_player(idx)
                     .unwrap()
                     .set_playback_speed(current);
                 app.fs_feedback_toast = None;
                 probe.drain_toasts();
+                let saves = crate::settings::save_attempts_for_test();
                 app.execute_video_key_action(&ctx, idx, action, surface);
                 assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), current);
+                assert_eq!(crate::settings::save_attempts_for_test(), saves);
                 assert!(app.fs_feedback_toast.is_none());
                 assert!(probe.drain_toasts().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn speed_fine_1438_native_rebound_keys_ignore_repeat_and_vst_shell() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedFineUp = F16\nVideoSpeedFineDown = F17\n",
+        );
+        app.fs_video_player(idx).unwrap().set_playback_speed(0.9);
+        let mut up = native_key(0x7F, false, false);
+        up.repeat = true;
+        app.dispatch_native_video_key_event(&ctx, idx, up);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.9);
+        up.repeat = false;
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, up),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineUp)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.95);
+        let down = native_key(0x80, false, false);
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, down),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineDown)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.9);
+        app.music_vst_shell = Some(super::super::MusicVstShell {
+            fs_idx: idx,
+            phase: crate::app::MusicVstShellPhase::Active,
+        });
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, up),
+            NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.9);
     }
 
     #[test]

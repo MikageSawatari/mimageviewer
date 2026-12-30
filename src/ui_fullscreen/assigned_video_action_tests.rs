@@ -1257,7 +1257,7 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         .map(|key| key.ini_name())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 94);
+    assert_eq!(actual.len(), 96);
 }
 
 crate::test_parts::in_parts!(frame_jump_1354_egui_all_inputs_and_music_rejection => frame_jump_egui_part [p0 p1 p2 p3 p4 p5]);

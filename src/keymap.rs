@@ -2119,6 +2119,8 @@ pub enum KeyAction {
     VideoAbRepeatClear,
     VideoSpeedUp,
     VideoSpeedDown,
+    VideoSpeedFineUp,
+    VideoSpeedFineDown,
     VideoSpeedReset,
     VideoSpeedCycle,
 
@@ -2895,6 +2897,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoAbRepeatClear,
     KeyAction::VideoSpeedUp,
     KeyAction::VideoSpeedDown,
+    KeyAction::VideoSpeedFineUp,
+    KeyAction::VideoSpeedFineDown,
     KeyAction::VideoSpeedReset,
     KeyAction::VideoSpeedCycle,
     KeyAction::VideoRotateCw,
@@ -4815,6 +4819,8 @@ impl KeyAction {
             | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
+            | VideoSpeedFineUp
+            | VideoSpeedFineDown
             | VideoSpeedReset
             | VideoSpeedCycle
             | VideoRotateCw
@@ -6143,6 +6149,8 @@ impl KeyAction {
             VideoAbRepeatClear => "VideoAbRepeatClear",
             VideoSpeedUp => "VideoSpeedUp",
             VideoSpeedDown => "VideoSpeedDown",
+            VideoSpeedFineUp => "VideoSpeedFineUp",
+            VideoSpeedFineDown => "VideoSpeedFineDown",
             VideoSpeedReset => "VideoSpeedReset",
             VideoSpeedCycle => "VideoSpeedCycle",
 
@@ -7082,6 +7090,8 @@ impl KeyAction {
             VideoAbRepeatClear => "A-B リピートを解除する",
             VideoSpeedUp => "再生速度を上げる",
             VideoSpeedDown => "再生速度を下げる",
+            VideoSpeedFineUp => "再生速度を少し上げる (0.05)",
+            VideoSpeedFineDown => "再生速度を少し下げる (0.05)",
             VideoSpeedReset => "再生速度を x1 に戻す",
             VideoSpeedCycle => "決めた再生速度を順に切り替える",
 
@@ -7809,6 +7819,8 @@ impl KeyAction {
             | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
+            | VideoSpeedFineUp
+            | VideoSpeedFineDown
             | VideoSpeedReset
             | VideoSpeedCycle
             | VideoRotateCw
@@ -8531,6 +8543,8 @@ impl KeyAction {
             | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
+            | VideoSpeedFineUp
+            | VideoSpeedFineDown
             | VideoSpeedReset
             | VideoSpeedCycle
             | VideoRotateCw
@@ -9268,7 +9282,9 @@ impl KeyAction {
             VideoAbRepeatSetStart | VideoAbRepeatSetEnd | VideoAbRepeatClear => ChordList::EMPTY,
             VideoSpeedUp => ChordList::one(Chord::key(CloseBracket)),
             VideoSpeedDown => ChordList::one(Chord::key(OpenBracket)),
-            VideoSpeedReset | VideoSpeedCycle => ChordList::EMPTY,
+            VideoSpeedFineUp | VideoSpeedFineDown | VideoSpeedReset | VideoSpeedCycle => {
+                ChordList::EMPTY
+            }
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),
@@ -14984,7 +15000,7 @@ mod tests {
         egui_actions.extend([KeyAction::VideoPrevFile, KeyAction::VideoNextFile]);
 
         // These routes consume a selected array element rather than a literal action.
-        let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
+        let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedFineUp,KeyAction::VideoSpeedFineDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
         assert!(
             egui_compact.contains(&format!(
                 "foractionin[{speed_actions}]{{ifself.keymap.consume_action_no_repeat(ctx,action)"
@@ -14997,6 +15013,8 @@ mod tests {
         egui_actions.extend([
             KeyAction::VideoSpeedUp,
             KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedFineUp,
+            KeyAction::VideoSpeedFineDown,
             KeyAction::VideoSpeedReset,
             KeyAction::VideoSpeedCycle,
         ]);
@@ -22581,6 +22599,8 @@ mod playback_speed_tests {
         let actions = [
             KeyAction::VideoSpeedUp,
             KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedFineUp,
+            KeyAction::VideoSpeedFineDown,
             KeyAction::VideoSpeedReset,
             KeyAction::VideoSpeedCycle,
         ];
@@ -22640,6 +22660,22 @@ mod playback_speed_tests {
                 .effective_chords(KeyAction::VideoSpeedCycle)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn speed_fine_1438_key_actions_are_unassigned_and_match_coarse_metadata() {
+        let defaults = Keymap::empty();
+        for (coarse, fine) in [
+            (KeyAction::VideoSpeedUp, KeyAction::VideoSpeedFineUp),
+            (KeyAction::VideoSpeedDown, KeyAction::VideoSpeedFineDown),
+        ] {
+            assert_eq!(fine.context(), coarse.context());
+            assert_eq!(fine.trigger(), coarse.trigger());
+            assert_eq!(fine.assignment_category(), coarse.assignment_category());
+            assert_eq!(fine.is_user_facing(), coarse.is_user_facing());
+            assert!(defaults.effective_chords(fine).is_empty());
+            assert!(native_video_shortcut_action(fine));
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 94 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 96 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -11,11 +11,12 @@ remain rejected in music. An audio-file audio-mode assignment is rejected by Vid
 while the physical key is consumed without switching (same observable no-op).
 The native Undo key has no dispatcher branch and is rejected.
 
-Native target accounting: 70 operations use execution parts moved from native key
+Original A4 native target accounting: 70 operations use execution parts moved from native key
 branches (45 ordinary operations, 24 ratings, one panel operation), 18 call existing
 entries directly (six CVD, ten adjustment slots, two frozen list-order operations),
 one opens help through the new presenter command, one has no native key body, and
 one D2 operation calls the shared menu target and dispatcher.
+The two fine playback speed actions added in §1.1438 C use the existing speed dispatcher.
 Egui extracts four body families (perf, Anime4K, scale, track); other
 rows use existing entries or explicitly reject a surface that has no key body.
 
@@ -86,6 +87,8 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | `VideoAbRepeatClear` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoSpeedUp` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoSpeedDown` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
+| `VideoSpeedFineUp` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
+| `VideoSpeedFineDown` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoSpeedReset` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoSpeedCycle` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoRotateCw` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | Rejected (video only) | Video only; !context menu, !wants, !normalize, !hidden presenter; no-repeat |

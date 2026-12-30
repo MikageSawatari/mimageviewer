@@ -2159,6 +2159,8 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | 既定なし | A-B リピートを解除する | Action: `VideoAbRepeatClear`。FsVideo / Press、自動繰り返しなし、リング等にも割り当て可能。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
 | <kbd>]</kbd> | 再生速度を上げる | Action: `VideoSpeedUp`。FsVideo / Press、自動繰り返しなし。次の速度段階へ進み、上限で止まる |
 | <kbd>[</kbd> | 再生速度を下げる | Action: `VideoSpeedDown`。FsVideo / Press、自動繰り返しなし。前の速度段階へ戻り、下限で止まる |
+| 既定キーなし | 再生速度を少し上げる (0.05) | Action: `VideoSpeedFineUp`。FsVideo / Press、自動繰り返しなし。次の0.05刻みへ進み、上限で止まる |
+| 既定キーなし | 再生速度を少し下げる (0.05) | Action: `VideoSpeedFineDown`。FsVideo / Press、自動繰り返しなし。前の0.05刻みへ戻り、下限で止まる |
 | 既定キーなし | 再生速度を x1 に戻す | Action: `VideoSpeedReset`。FsVideo / Press、自動繰り返しなし |
 | 既定キーなし | 決めた再生速度を順に切り替える | Action: `VideoSpeedCycle`。FsVideo / Press、自動繰り返しなし。環境設定「動画」の「速度の順送り」で選んだ値を小さい順に切り替え、最後から先頭へ戻る |
 | <kbd>?</kbd> (既定) | 現在の動画フルスクリーンコンテキストで使えるショートカット一覧を表示 | Action: `HelpShowContextShortcuts`。egui 経路と Windows native 動画 overlay の両方で対応 |
@@ -2212,10 +2214,13 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 上へ回すと速く、下へ回すと遅くなり、0.5 / 3.0 の端で止まる。
 `VideoSpeedUp` / `VideoSpeedDown` の既定 `]` / `[` は、既存の動画・共通・Global・Rating の既定と衝突しない対のキーを使う。
 US / JIS とも刻印に対応する VK_OEM_6 / VK_OEM_4 と既存の scan code 判定を使う。
-`VideoSpeedReset` / `VideoSpeedCycle` は既存のキーを奪わないよう既定なしとし、操作カスタマイズで割り当てる。
+`VideoSpeedFineUp` / `VideoSpeedFineDown` / `VideoSpeedReset` / `VideoSpeedCycle` は既定なしとし、操作カスタマイズで割り当てる。
+細かい上げ下げは従来の上げ下げと同じ画面・割り当て・受付条件で、操作した曲の今の速度から0.05の段へ進む。
+ゲームパッドの速度選択欄の左右は今より上 / 下の最初の11段の値へ進み、端では反対側へ回る。
+決定で開く一覧は11段、始めのカーソルは現在値に最も近い段とする (K1)。
 順送りは環境設定「動画」の「速度の順送り」で選んだ速度を小さい順に進み、最後から先頭へ戻る。
-速度キー4操作は動画・音楽で共通の適用・保存経路を使い、速度が変わったときだけ通知する。
-音楽 HUD のクリック・ホイールでの速度変更は設定へ保存しない。
+速度キー6操作は動画・音楽で共通の適用・保存経路を使い、速度が変わったときだけ通知する。
+動画・音楽 HUD のクリック・ホイールと細かい上げ下げもすぐ設定へ保存する。つまみは変更時に値を反映し、最後の変更から1秒後に保存する。
 
 ## 不整合の解消 (Phase 7.H 適用後)
 

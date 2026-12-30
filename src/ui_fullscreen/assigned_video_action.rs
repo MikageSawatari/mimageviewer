@@ -94,6 +94,8 @@ impl App {
                 | VideoRotateCcw
                 | VideoSpeedUp
                 | VideoSpeedDown
+                | VideoSpeedFineUp
+                | VideoSpeedFineDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
                 | VideoTimelineRangeNarrower
@@ -226,6 +228,8 @@ impl App {
                 | VideoNextAudioTrack
                 | VideoSpeedUp
                 | VideoSpeedDown
+                | VideoSpeedFineUp
+                | VideoSpeedFineDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
                 | VideoTimelineRangeNarrower
@@ -245,6 +249,8 @@ impl App {
                     key,
                     VideoSpeedUp
                         | VideoSpeedDown
+                        | VideoSpeedFineUp
+                        | VideoSpeedFineDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
                         | VideoTimelineRangeNarrower
@@ -261,6 +267,8 @@ impl App {
                         | VideoRotateCcw
                         | VideoSpeedUp
                         | VideoSpeedDown
+                        | VideoSpeedFineUp
+                        | VideoSpeedFineDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
                         | VideoTimelineRangeNarrower
@@ -450,6 +458,8 @@ impl App {
                     | VideoAbRepeatClear
                     | VideoSpeedUp
                     | VideoSpeedDown
+                    | VideoSpeedFineUp
+                    | VideoSpeedFineDown
                     | VideoSpeedReset
                     | VideoSpeedCycle
                     | VideoSeekStripToggle

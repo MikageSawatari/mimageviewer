@@ -763,6 +763,8 @@
 # VideoAbRepeatClear = none ; A-B リピートを解除する
 # VideoSpeedUp = ] ; 再生速度を上げる
 # VideoSpeedDown = [ ; 再生速度を下げる
+# VideoSpeedFineUp = none ; 再生速度を少し上げる (0.05)
+# VideoSpeedFineDown = none ; 再生速度を少し下げる (0.05)
 # VideoSpeedReset = none ; 再生速度を x1 に戻す
 # VideoSpeedCycle = none ; 決めた再生速度を順に切り替える
 # VideoRotateCw = R ; 現在の動画を右に90度回転する

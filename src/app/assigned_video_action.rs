@@ -347,6 +347,28 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedDown)
             }
+            KeyAction::VideoSpeedFineUp => {
+                let result = self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineUp,
+                    VideoKeyActionSurface::Native,
+                );
+                accepted = matches!(result, VideoKeyActionResult::Accepted(_));
+                *hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineUp)
+            }
+            KeyAction::VideoSpeedFineDown => {
+                let result = self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineDown,
+                    VideoKeyActionSurface::Native,
+                );
+                accepted = matches!(result, VideoKeyActionResult::Accepted(_));
+                *hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineDown)
+            }
             KeyAction::VideoSpeedReset => {
                 let result = self.execute_video_key_action(
                     ctx,
