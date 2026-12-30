@@ -6176,7 +6176,8 @@ mod tests {
                     .expect("pump commit barrier");
             };
             // Serial zero has a distinct marker, queued before the pre-play seek.
-            send(0, 0, 441, -0.25);
+            // It is longer than both fixed delays (15 ms), or nothing would be committed.
+            send(0, 0, 1323, -0.25);
             clock.request_seek(0.0);
             clock.notify_seek_completed(0.0);
             let serial = clock.current_seek_serial();
@@ -6203,11 +6204,12 @@ mod tests {
                 65,
                 exclusive,
                 |_| {
-                    // Initial exclusive prefill is 80ms; later writes consume exactly 10ms.
-                    let count = if supplied == 0 && exclusive {
-                        3528
-                    } else {
-                        441
+                    // The first supply is the 80ms exclusive prefill, or 30ms when shared
+                    // to cover both fixed delays; later writes consume exactly 10ms.
+                    let count = match (supplied, exclusive) {
+                        (0, true) => 3528,
+                        (0, false) => 1323,
+                        _ => 441,
                     };
                     // Packets never straddle the known silence boundary.
                     let mut left = count;
@@ -7130,11 +7132,12 @@ mod tests {
         });
         frames
             .send(AudioFrame {
-                samples: vec![0.5; 882],
+                // Longer than both fixed delays, so that the pump has output to commit.
+                samples: vec![0.5; 2646],
                 pts_secs: 0.0,
                 stream_index: 0,
                 seek_serial: 0,
-                duration_secs: 0.01,
+                duration_secs: 0.03,
                 queued_wall_secs: 0.0,
                 audio_tx_accounting_epoch: 0,
                 seek_target_secs: Some(0.0),
@@ -7856,7 +7859,8 @@ mod tests {
                 .iter()
                 .all(|sample| (*sample - 0.125).abs() < 1e-7)
         );
-        assert_eq!(&ramp.samples[..30], vec![0.125; 30]);
+        // The 15 frames still held by both delays keep the gain they came in with.
+        assert_eq!(&ramp.samples[..30], vec![first.samples[0]; 30]);
         assert!(ramp.samples.windows(2).all(|pair| pair[1] >= pair[0]));
         assert!(ramp.samples.last().unwrap() > &0.49);
         for chunk in &buf.processed {
