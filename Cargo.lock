@@ -4294,6 +4294,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimageviewer-safe-log"
+version = "6.9.0"
+dependencies = [
+ "emath",
+ "getrandom 0.3.4",
+ "hmac",
+ "mimageviewer-safe-log-macros",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+ "uuid",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mimageviewer-safe-log-macros"
+version = "6.9.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "mimageviewer-susie-crash-plugin"
 version = "0.1.0"
 dependencies = [

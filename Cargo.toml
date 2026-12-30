@@ -2,6 +2,8 @@
 members = [
     "crates/egui-ime",
     "crates/startup-diagnostics",
+    "crates/safe-log",
+    "crates/safe-log-macros",
     "crates/epub-pdf-worker",
     "crates/susie-worker",
     "crates/susie-crash-plugin",

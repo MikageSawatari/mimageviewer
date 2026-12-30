@@ -1,0 +1,241 @@
+#![doc = "Privacy-preserving formatting and performance fields."]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+//! The output types have no unchecked constructors.
+//!
+//! ```compile_fail
+//! use mimageviewer_safe_log::SafeText;
+//! let _ = SafeText(String::from("secret"));
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::SafeValue;
+//! let _ = SafeValue(serde_json::json!("secret"));
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::SafeFields;
+//! let _ = SafeFields(serde_json::json!({"secret": "secret"}));
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::__private::finish;
+//! let _ = finish(format_args!("{}", String::from("secret")));
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::__private::fields;
+//! let _ = fields(&[("name", serde_json::json!("secret"))]);
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::__private::{Known, Spec};
+//! use mimageviewer_safe_log::{SafeText, SafeValue};
+//! struct Untrusted;
+//! impl Known for Untrusted {
+//!     fn render(&self, _: Spec<'_>) -> SafeText { todo!() }
+//!     fn value(&self) -> SafeValue { todo!() }
+//! }
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::safe_format;
+//! let _ = safe_format!("{:wat}", 1);
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::safe_format;
+//! let _ = safe_format!("{}", 1, 2);
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::safe_format;
+//! let _ = safe_format!("{0", 1);
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::safe_format;
+//! let _ = safe_format!("{:>width$}", 1, width = "secret");
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::register_words;
+//! enum State { Idle }
+//! register_words!(State { State::Idle => String::from("secret") });
+//! ```
+
+mod arguments;
+mod formatting;
+mod redact;
+mod sections;
+
+pub use mimageviewer_safe_log_macros::{perf_fields, perf_value, register_words, safe_format};
+pub use redact::KNOWN_EXTENSIONS;
+use serde_json::{Map, Value};
+use std::fmt;
+use std::panic::Location;
+
+extern crate self as mimageviewer_safe_log;
+
+/// A line assembled from checked literal text and sanitized arguments.
+///
+/// ScriptMarker is available only in test-script builds.
+///
+#[cfg_attr(not(feature = "test-script"), doc = "```compile_fail")]
+#[cfg_attr(feature = "test-script", doc = "```")]
+/// use mimageviewer_safe_log::{safe_format, ScriptMarker};
+/// let _ = safe_format!("{}", ScriptMarker::new("test marker"));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafeText(String);
+
+impl SafeText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for SafeText {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for SafeText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SafeValue(Value);
+
+impl SafeValue {
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+
+    pub fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SafeFields(Value);
+
+impl SafeFields {
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+
+    pub fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+fn literal_with_sections(value: &str, allowed: &[sections::Section]) -> SafeText {
+    if value.is_empty() || sections::contains(value, allowed) {
+        SafeText(value.to_owned())
+    } else {
+        SafeText(redact::text(value))
+    }
+}
+
+pub fn legacy_text(site: &Location<'_>, len: usize) -> SafeText {
+    let filename = site.file().rsplit(['/', '\\']).next().unwrap_or("");
+    let filename = literal_with_sections(filename, sections::sections());
+    SafeText(format!("<legacy {filename}:{} n{len}>", site.line()))
+}
+
+pub fn legacy_value(value: &Value) -> SafeValue {
+    fn convert(value: &Value) -> Value {
+        match value {
+            Value::Null | Value::Bool(_) => value.clone(),
+            Value::Number(number) => {
+                // Even with serde_json's arbitrary_precision feature unified by
+                // another caller, accept only a syntactically valid JSON number.
+                let text = number.to_string();
+                match serde_json::from_str::<Value>(&text) {
+                    Ok(Value::Number(_)) if !text.bytes().any(|b| b.is_ascii_whitespace()) => {
+                        Value::Number(number.clone())
+                    }
+                    _ => Value::String(format!("<v n{}>", text.chars().count())),
+                }
+            }
+            Value::String(text) => Value::String(redact::text(text)),
+            Value::Array(values) => Value::Array(values.iter().map(convert).collect()),
+            Value::Object(fields) => {
+                // Preserve the values and field count without reproducing any input keys.
+                Value::Object(Map::from_iter([
+                    ("count".into(), Value::from(fields.len())),
+                    (
+                        "values".into(),
+                        Value::Array(fields.values().map(convert).collect()),
+                    ),
+                ]))
+            }
+        }
+    }
+    SafeValue(convert(value))
+}
+
+pub fn legacy_word(value: &str) -> SafeText {
+    SafeText(redact::word(value))
+}
+
+pub fn path_key(path: &str) -> SafeText {
+    SafeText(redact::display_path(path))
+}
+
+/// A file size rounded down to a KiB boundary, or an unknown size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundedBytes(Option<u64>);
+
+impl RoundedBytes {
+    pub fn new(bytes: u64) -> Self {
+        Self(Some(bytes / 1024 * 1024))
+    }
+
+    pub fn unknown() -> Self {
+        Self(None)
+    }
+
+    pub fn get(self) -> Option<u64> {
+        self.0
+    }
+}
+
+#[cfg(feature = "test-script")]
+pub struct ScriptMarker<'a>(&'a str);
+
+#[cfg(feature = "test-script")]
+impl<'a> ScriptMarker<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Self(text)
+    }
+}
+
+// The macro boundary accepts only checked literals and already sanitized values.
+#[doc(hidden)]
+pub mod __private {
+    use super::*;
+    pub use crate::arguments::*;
+    pub use crate::formatting::{Align, Mode, Sign, Spec};
+
+    pub fn literal(text: &str) -> SafeText {
+        literal_with_sections(text, sections::sections())
+    }
+
+    pub fn finish(parts: &[SafeText]) -> SafeText {
+        SafeText(parts.iter().map(SafeText::as_str).collect())
+    }
+
+    pub fn fields(items: &[(&str, SafeValue)]) -> SafeFields {
+        let map: Map<String, Value> = items
+            .iter()
+            .map(|(name, value)| (redact::word(name), value.0.clone()))
+            .collect();
+        SafeFields(Value::Object(map))
+    }
+
+    pub fn nested(fields: SafeFields) -> SafeValue {
+        SafeValue(fields.0)
+    }
+}
+
+#[cfg(test)]
+mod tests;
