@@ -145,6 +145,7 @@ struct GenerationConfig {
 #[derive(Clone)]
 pub(crate) struct RemoteNormalizeSnapshot {
     pub(crate) enabled: bool,
+    pub(crate) boost_level: u32,
     pub(crate) target_lufs_milli: i32,
     pub(crate) db_path: PathBuf,
 }
@@ -895,7 +896,10 @@ fn run_generation_worker(
 ) -> Result<(), String> {
     let normalize_gain = remote_generation_normalize_gain(&config);
     let mut audio_processing = config.audio_processing.clone();
-    audio_processing.normalize_gain = normalize_gain;
+    audio_processing.normalize_gain = normalize_gain.gain;
+    audio_processing.boost_source = normalize_gain.boost;
+    audio_processing.boost_level = config.normalize_snapshot.boost_level;
+    audio_processing.boost_stream = config.audio_stream_index;
     let options = generation_transcode_options(&config);
     run_clockless_stream(&options, control, output, audio_processing, on_ready).map(|_| ())
 }
@@ -922,9 +926,15 @@ fn generation_transcode_options(config: &GenerationConfig) -> ClocklessTranscode
     }
 }
 
-fn remote_generation_normalize_gain(config: &GenerationConfig) -> f64 {
+fn remote_generation_normalize_gain(
+    config: &GenerationConfig,
+) -> crate::video::normalize_gain::NormalizeInput {
+    use crate::video::normalize_gain::{BoostSource, NormalizeInput};
     if !config.normalize_snapshot.enabled {
-        return 1.0;
+        return NormalizeInput {
+            gain: 1.0,
+            boost: BoostSource::Off,
+        };
     }
     let result = crate::audio_normalize_db::AudioNormalizeDb::open_read_only_at(
         &config.normalize_snapshot.db_path,
@@ -939,11 +949,25 @@ fn remote_generation_normalize_gain(config: &GenerationConfig) -> f64 {
         )
     });
     match result {
-        Ok(Some(result)) => 10.0_f64.powf(result.gain_db as f64 / 20.0),
-        Ok(None) => 1.0,
+        Ok(Some(result)) => NormalizeInput {
+            gain: 10.0_f64.powf(result.result.gain_db as f64 / 20.0),
+            boost: result
+                .range
+                .map_or(BoostSource::Missing, |range| BoostSource::Measured {
+                    range,
+                    true_peak_db: result.result.true_peak_db,
+                }),
+        },
+        Ok(None) => NormalizeInput {
+            gain: 1.0,
+            boost: BoostSource::Missing,
+        },
         Err(error) => {
             crate::logger::log(format!("remote-stream Norm lookup failed: {error}"));
-            1.0
+            NormalizeInput {
+                gain: 1.0,
+                boost: BoostSource::Missing,
+            }
         }
     }
 }
@@ -966,6 +990,7 @@ pub(crate) fn stream_and_gain_for_start_inputs_for_test(
         default_audio_stream_index: inputs.default_audio_stream_index,
         normalize_snapshot: RemoteNormalizeSnapshot {
             enabled: true,
+            boost_level: 0,
             target_lufs_milli: -14000,
             db_path,
         },
@@ -973,7 +998,7 @@ pub(crate) fn stream_and_gain_for_start_inputs_for_test(
     };
     (
         generation_transcode_options(&config).audio_stream_index,
-        remote_generation_normalize_gain(&config),
+        remote_generation_normalize_gain(&config).gain,
     )
 }
 
@@ -1000,7 +1025,9 @@ mod tests {
     }
 
     #[test]
-    fn remote_generation_stream_and_norm_use_the_same_index() {
+    fn norm_boost_1377_remote_generation_stream_and_norm_use_the_same_index() {
+        use crate::video::normalize_gain::BoostSource;
+        use crate::video::normalize_types::{NormalizeMeasurement, NormalizeRange};
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("normalize.db");
         let db = crate::audio_normalize_db::AudioNormalizeDb::open_at(&db_path).unwrap();
@@ -1012,8 +1039,25 @@ mod tests {
             true_peak_db: -5.0,
             target_lufs_milli: -14000,
         };
-        db.upsert(&path, 2, &result(6.0)).unwrap();
-        db.upsert(&path, 3, &result(-6.0)).unwrap();
+        let range = NormalizeRange {
+            lra_lu: 15.6,
+            audio_duration_secs: 120.0,
+        };
+        db.upsert(
+            &path,
+            2,
+            &NormalizeMeasurement {
+                result: result(6.0),
+                range: Some(range),
+            },
+        )
+        .unwrap();
+        db.upsert(
+            &path,
+            3,
+            &crate::video::normalize_types::NormalizeMeasurement::without_range(result(-6.0)),
+        )
+        .unwrap();
         let mut config = GenerationConfig {
             generation: StreamingGeneration(1),
             path,
@@ -1026,6 +1070,7 @@ mod tests {
             default_audio_stream_index: Some(2),
             normalize_snapshot: RemoteNormalizeSnapshot {
                 enabled: true,
+                boost_level: 0,
                 target_lufs_milli: -14000,
                 db_path,
             },
@@ -1033,16 +1078,33 @@ mod tests {
         };
         assert_eq!(generation_transcode_options(&config).audio_stream_index, 2);
         assert!(
-            (remote_generation_normalize_gain(&config) - 10.0_f64.powf(6.0 / 20.0)).abs() < 1e-6
+            (remote_generation_normalize_gain(&config).gain - 10.0_f64.powf(6.0 / 20.0)).abs()
+                < 1e-6
+        );
+        assert_eq!(
+            remote_generation_normalize_gain(&config).boost,
+            BoostSource::Measured {
+                range,
+                true_peak_db: -5.0
+            }
         );
         config.generation = StreamingGeneration(2);
         config.audio_stream_index = 3;
         assert_eq!(generation_transcode_options(&config).audio_stream_index, 3);
         assert!(
-            (remote_generation_normalize_gain(&config) - 10.0_f64.powf(-6.0 / 20.0)).abs() < 1e-6
+            (remote_generation_normalize_gain(&config).gain - 10.0_f64.powf(-6.0 / 20.0)).abs()
+                < 1e-6
+        );
+        assert_eq!(
+            remote_generation_normalize_gain(&config).boost,
+            BoostSource::Missing
         );
         config.normalize_snapshot.enabled = false;
-        assert_eq!(remote_generation_normalize_gain(&config), 1.0);
+        assert_eq!(remote_generation_normalize_gain(&config).gain, 1.0);
+        assert_eq!(
+            remote_generation_normalize_gain(&config).boost,
+            BoostSource::Off
+        );
     }
 
     #[test]
@@ -1205,6 +1267,7 @@ mod tests {
             .join("testdata/audio-tracks/multi-audio.m4a");
         let normalize_snapshot = RemoteNormalizeSnapshot {
             enabled: false,
+            boost_level: 0,
             target_lufs_milli: -14000,
             db_path: path.with_extension("unused-db"),
         };

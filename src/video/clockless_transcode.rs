@@ -428,6 +428,9 @@ struct ClocklessVstChain {
 #[derive(Clone)]
 pub(crate) struct ClocklessAudioProcessing {
     pub(crate) normalize_gain: f64,
+    pub(crate) boost_source: super::normalize_gain::BoostSource,
+    pub(crate) boost_level: u32,
+    pub(crate) boost_stream: usize,
     effetune_slot: Arc<crate::effetune::EffetuneAudioSlot>,
     vst3: Option<ClocklessVstChain>,
     effetune: Option<ClocklessVstChain>,
@@ -466,6 +469,9 @@ impl ClocklessAudioProcessing {
         });
         Self {
             normalize_gain,
+            boost_source: super::normalize_gain::BoostSource::Off,
+            boost_level: 0,
+            boost_stream: 0,
             effetune_slot: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
             vst3: None,
             effetune: None,
@@ -490,6 +496,9 @@ impl ClocklessAudioProcessing {
         });
         Self {
             normalize_gain,
+            boost_source: super::normalize_gain::BoostSource::Off,
+            boost_level: 0,
+            boost_stream: 0,
             effetune_slot: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
             vst3: Some(ClocklessVstChain {
                 processor,
@@ -1396,6 +1405,11 @@ impl AudioPath {
 
 struct ClocklessAudioProcessor {
     normalize_gain: f32,
+    boost: super::normalize_boost::NormalizeBoost,
+    last_real_stages: super::audio::AppliedAudioStages,
+    boost_source: super::normalize_gain::BoostSource,
+    boost_level: u32,
+    boost_stream: usize,
     effetune_slot: Arc<crate::effetune::EffetuneAudioSlot>,
     effetune_input_limiter: EffetuneInputLimiter,
     vst3: Option<ClocklessVstChain>,
@@ -1700,6 +1714,11 @@ impl ClocklessAudioProcessor {
         }
         Ok(Self {
             normalize_gain: config.normalize_gain as f32,
+            boost: super::normalize_boost::NormalizeBoost::new(sample_rate),
+            last_real_stages: Default::default(),
+            boost_source: config.boost_source,
+            boost_level: config.boost_level,
+            boost_stream: config.boost_stream,
             effetune_slot: config.effetune_slot,
             effetune_input_limiter: EffetuneInputLimiter::new(sample_rate),
             vst3,
@@ -1729,30 +1748,62 @@ impl ClocklessAudioProcessor {
         }
     }
 
-    fn process(&mut self, mut chunk: ProcessedChunk) -> Option<ProcessedChunk> {
+    fn process(&mut self, chunk: ProcessedChunk) -> Option<ProcessedChunk> {
+        self.process_inner(chunk, None)
+    }
+
+    fn process_inner(
+        &mut self,
+        mut chunk: ProcessedChunk,
+        tail: Option<(super::normalize_boost::BoostBlock, f32)>,
+    ) -> Option<ProcessedChunk> {
+        if chunk.samples.is_empty() {
+            return None;
+        }
         if self.latency_reconciler.seek_serial != Some(chunk.seek_serial) {
             self.limiter.reset();
             self.effetune_input_limiter.reset();
             self.tail = AudioDspTail::Empty;
         }
-        if (self.normalize_gain - 1.0).abs() > f32::EPSILON {
-            for sample in &mut chunk.samples {
-                *sample *= self.normalize_gain;
-            }
-        }
+        let real = tail.is_none();
+        let (block, db) = tail.unwrap_or_else(|| {
+            let gain = self.normalize_gain;
+            let db = if (gain - 1.0).abs() > f32::EPSILON {
+                for sample in &mut chunk.samples {
+                    *sample *= gain;
+                }
+                20.0 * gain.max(f32::MIN_POSITIVE).log10()
+            } else {
+                0.0
+            };
+            (
+                super::normalize_boost::BoostBlock {
+                    serial: chunk.seek_serial,
+                    stream: self.boost_stream,
+                    pts: chunk.audible_pts_secs,
+                    source_rate: chunk.source_secs_per_output_sec,
+                    stretch_latency: 0.0,
+                    source: self.boost_source,
+                    level: self.boost_level,
+                },
+                db,
+            )
+        });
+        self.boost.process(&mut chunk.samples, &[db], block, real);
 
         let mut latency_secs = 0.0;
+        let mut user_applied = false;
+        let user_allowed = real || self.last_real_stages.user;
         if let Some(chain) = self.vst3.as_ref()
+            && user_allowed
             && !chain.processor.available()
             && !chain.failed.swap(true, Ordering::AcqRel)
         {
             chain.status.mark_unavailable();
         }
-        if let Some(chain) = self
-            .vst3
-            .as_ref()
-            .filter(|chain| !chain.failed.load(Ordering::Acquire) && chain.processor.available())
-        {
+        if let Some(chain) = self.vst3.as_ref().filter(|chain| {
+            user_allowed && !chain.failed.load(Ordering::Acquire) && chain.processor.available()
+        }) {
             if chain.processor.sample_rate() != self.sample_rate {
                 if !chain.failed.swap(true, Ordering::AcqRel) {
                     chain.status.mark_rate_mismatch(
@@ -1768,6 +1819,7 @@ impl ClocklessAudioProcessor {
                     .process_if_available(&chunk.samples, &mut self.vst3_output)
                 {
                     Ok(true) => {
+                        user_applied = true;
                         self.vst3_health.succeeded();
                         std::mem::swap(&mut chunk.samples, &mut self.vst3_output);
                         latency_secs += chain.processor.total_latency_samples() as f64
@@ -1790,17 +1842,19 @@ impl ClocklessAudioProcessor {
         let user_latency_secs = latency_secs;
         let mut effetune_applied = false;
         let mut effetune_latency_secs = 0.0;
+        // The Remote worker owns one fixed Sound generation.
+        let sound_allowed =
+            real || (self.last_real_stages.sound.is_some() && !self.effetune_slot.is_stale());
         if let Some(chain) = self.effetune.as_ref()
+            && sound_allowed
             && !chain.processor.available()
             && !chain.failed.swap(true, Ordering::AcqRel)
         {
             chain.status.mark_unavailable();
         }
-        if let Some(chain) = self
-            .effetune
-            .as_ref()
-            .filter(|chain| !chain.failed.load(Ordering::Acquire) && chain.processor.available())
-        {
+        if let Some(chain) = self.effetune.as_ref().filter(|chain| {
+            sound_allowed && !chain.failed.load(Ordering::Acquire) && chain.processor.available()
+        }) {
             if chain.processor.sample_rate() != self.sample_rate {
                 if !chain.failed.swap(true, Ordering::AcqRel) {
                     chain.status.mark_rate_mismatch(
@@ -1859,6 +1913,12 @@ impl ClocklessAudioProcessor {
                 }
             }
         }
+        if real {
+            self.last_real_stages = super::audio::AppliedAudioStages {
+                user: user_applied,
+                sound: effetune_applied.then_some(0),
+            };
+        }
         if !effetune_applied {
             self.effetune_input_limiter.reset();
         }
@@ -1875,7 +1935,7 @@ impl ClocklessAudioProcessor {
         latency_secs = composition.plugin_latency_secs;
 
         self.limiter.process_block(&mut chunk.samples);
-        latency_secs += self.limiter.latency_secs();
+        latency_secs += self.limiter.latency_secs() + self.boost.latency_secs();
         chunk.audible_pts_secs -= latency_secs;
         chunk.pdc_latency_secs_at_process = latency_secs;
         chunk.effetune_generation = composition.effetune_generation;
@@ -1895,6 +1955,21 @@ impl ClocklessAudioProcessor {
         .round() as i64;
         self.latency_reconciler
             .reconcile(chunk, total_latency_samples)
+    }
+
+    fn flush_boost_tail(&mut self) -> Option<ProcessedChunk> {
+        let (block, db) = self.boost.take_current_tail()?;
+        let frames = self.boost.latency_frames();
+        let chunk = ProcessedChunk {
+            samples: vec![0.0; frames * 2],
+            audible_pts_secs: block.pts,
+            duration_secs: self.boost.latency_secs(),
+            source_secs_per_output_sec: block.source_rate,
+            seek_serial: block.serial,
+            pdc_latency_secs_at_process: 0.0,
+            effetune_generation: None,
+        };
+        self.process_inner(chunk, Some((block, db)))
     }
 
     fn start_tail(&mut self) {
@@ -2178,6 +2253,16 @@ impl DriverState<'_> {
     }
 
     fn drain_audio_tail(&mut self) -> Result<(), String> {
+        if self.audio_processor.boost.tail_pending() {
+            self.wait_for_capacity()?;
+            self.checkpoint()?;
+            #[cfg(windows)]
+            let _dsp_permit = self.audio_processor.shared_permit()?;
+            let started = Instant::now();
+            let chunk = self.audio_processor.flush_boost_tail();
+            self.times.audio_process_secs += started.elapsed().as_secs_f64();
+            self.encode_processed_audio(chunk)?;
+        }
         self.audio_processor.start_tail();
         while !self.audio_processor.tail_complete() {
             self.wait_for_capacity()?;
@@ -2817,11 +2902,12 @@ fn validate_options(
 
 fn retained_segment_capacity(segment_capacity: usize) -> Result<usize, String> {
     // Preserve the existing working + codec/final-fragment reserve. In addition,
-    // an admitted EffeTune delay plus both limiter lookaheads can cross two
+    // an admitted EffeTune delay plus the fixed boost and limiter delays can cross two
     // fragment boundaries from an arbitrary working-fragment position. Both the
     // segment byte ring and output metadata use this same retention budget.
     let dsp_tail_fragments = ((crate::effetune::composition::MAX_PLUGIN_LATENCY_SECS
-        + 2.0 * super::audio::SAFETY_LIMITER_LOOKAHEAD_SECS)
+        + 2.0 * super::audio::SAFETY_LIMITER_LOOKAHEAD_SECS
+        + super::normalize_boost::BOOST_DELAY_SECS)
         / f64::from(SEGMENT_DURATION_SECS))
     .ceil() as usize;
     segment_capacity
@@ -3087,6 +3173,11 @@ mod tests {
                 let first = processor.process(raw).unwrap();
                 let mut output = first.samples.clone();
                 let mut end = first.audible_pts_secs + first.duration_secs;
+                if let Some(chunk) = processor.flush_boost_tail() {
+                    assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                    end += chunk.duration_secs;
+                    output.extend(chunk.samples);
+                }
                 processor.start_tail();
                 while !processor.tail_complete() {
                     if let Some(chunk) = processor.process_tail() {
@@ -3100,12 +3191,14 @@ mod tests {
                     }
                 }
                 let lookahead = (0.005 * rate as f64).round() as usize;
-                let leading = (effect_frames as usize + lookahead * 2) * 2;
+                let leading =
+                    (effect_frames as usize + lookahead * 2 + processor.boost.latency_frames()) * 2;
                 assert_eq!(&output[..leading], vec![0.0; leading]);
                 assert_eq!(&output[leading..], input);
                 assert!(
                     effect.max_block_frames.load(Ordering::Acquire) <= (rate as usize / 100).max(3)
                 );
+                assert!(processor.flush_boost_tail().is_none());
                 processor.start_tail();
                 assert!(processor.process_tail().is_none());
             }
@@ -3132,8 +3225,10 @@ mod tests {
         let mut chunk = audio_chunk(vec![0.8; 2]);
         chunk.duration_secs = 0.001;
         assert!(processor.process(chunk).is_none());
+        let mut samples = processor
+            .flush_boost_tail()
+            .map_or_else(Vec::new, |chunk| chunk.samples);
         processor.start_tail();
-        let mut samples = Vec::new();
         while !processor.tail_complete() {
             if let Some(chunk) = processor.process_tail() {
                 samples.extend(chunk.samples);
@@ -3154,6 +3249,9 @@ mod tests {
                 .iter()
                 .all(|x| *x == 0.0)
         );
+        if let Some(chunk) = processor.flush_boost_tail() {
+            assert!(chunk.samples.iter().all(|x| *x == 0.0));
+        }
         processor.start_tail();
         while !processor.tail_complete() {
             if let Some(chunk) = processor.process_tail() {
@@ -3178,7 +3276,9 @@ mod tests {
         let mut chunk = audio_chunk(vec![0.6; 40]);
         chunk.duration_secs = 0.02;
         processor.process(chunk).unwrap();
+        let boost_tail = processor.flush_boost_tail().unwrap();
         effect.fail.store(true, Ordering::Release);
+        assert!(boost_tail.samples.contains(&0.6));
         processor.start_tail();
         let tail = processor.process_tail().unwrap();
         assert_eq!(tail.samples, vec![0.6; 10]);
@@ -3270,6 +3370,86 @@ mod tests {
         })
     }
 
+    struct TailEnabledProcessor {
+        enabled: AtomicBool,
+        calls: AtomicUsize,
+    }
+
+    impl ClocklessVstProcessor for TailEnabledProcessor {
+        fn sample_rate(&self) -> u32 {
+            1_000
+        }
+        fn prepare(&self) -> ClocklessVstPrepareResult {
+            ClocklessVstPrepareResult {
+                active_slots: 1,
+                warning: None,
+            }
+        }
+        fn reset(&self) {}
+        fn total_latency_samples(&self) -> u32 {
+            4
+        }
+        fn process_block(&self, src: &[f32], dst: &mut [f32]) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            dst.copy_from_slice(src);
+            Ok(())
+        }
+        fn process_if_available(&self, src: &[f32], dst: &mut [f32]) -> Result<bool, String> {
+            if !self.enabled.load(Ordering::Acquire) {
+                return Ok(false);
+            }
+            self.process_block(src, dst).map(|()| true)
+        }
+    }
+
+    #[test]
+    fn norm_boost_1377_remote_eos_skips_newly_enabled_stages() {
+        // Remote snapshots FX at generation creation; a live host can still
+        // become applicable between its last real block and EOS.
+        for (enable_user, enable_sound) in [(true, true), (false, true), (true, false)] {
+            let make_stage = || {
+                Arc::new(TailEnabledProcessor {
+                    enabled: AtomicBool::new(false),
+                    calls: AtomicUsize::new(0),
+                })
+            };
+            let user = make_stage();
+            let sound = make_stage();
+            let config = with_unlimited_fake_effetune(
+                ClocklessAudioProcessing::with_vst3(1.0, user.clone(), 1, None),
+                sound.clone(),
+            );
+            let mut processor = ClocklessAudioProcessor::new(config, 1_000).unwrap();
+            let input = vec![0.25; 60];
+            let mut real = audio_chunk(input.clone());
+            real.duration_secs = 0.030;
+            let first = processor.process(real).unwrap();
+            assert_eq!(first.pdc_latency_secs_at_process, 0.015);
+            let mut output = first.samples;
+            let mut end = first.audible_pts_secs + first.duration_secs;
+            user.enabled.store(enable_user, Ordering::Release);
+            sound.enabled.store(enable_sound, Ordering::Release);
+            let boost_tail = processor.flush_boost_tail().unwrap();
+            assert_eq!(boost_tail.pdc_latency_secs_at_process, 0.015);
+            assert!((boost_tail.audible_pts_secs - end).abs() < 1e-9);
+            end += boost_tail.duration_secs;
+            output.extend(boost_tail.samples);
+            processor.start_tail();
+            while !processor.tail_complete() {
+                if let Some(chunk) = processor.process_tail() {
+                    assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                    end += chunk.duration_secs;
+                    output.extend(chunk.samples);
+                }
+            }
+            assert_eq!(user.calls.load(Ordering::Acquire), 0);
+            assert_eq!(sound.calls.load(Ordering::Acquire), 0);
+            assert_eq!(&output[..30], &[0.0; 30]);
+            assert_eq!(&output[30..], input.as_slice());
+            assert!((end - 10.030).abs() < 1e-9);
+        }
+    }
+
     fn changing_latency_processor(
         sample_rate: u32,
         initial_latency: u32,
@@ -3306,11 +3486,13 @@ mod tests {
     #[test]
     fn remote_latency_changes_remain_continuous_through_real_aac_encoder() {
         const RATE: u32 = 44_100;
-        const FRAMES: usize = 512;
+        const FRAMES: usize = 1024;
         let (mut processor, host) = changing_latency_processor(RATE, 0);
         let timeline = StreamTimeline::new(10.0).unwrap();
         let mut encoder = open_aac_encoder(RATE, 96_000, SEEK_SERIAL, timeline).unwrap();
-        let limiter_samples = (processor.limiter.latency_secs() * f64::from(RATE)).round() as usize;
+        let limiter_samples = ((processor.limiter.latency_secs() + processor.boost.latency_secs())
+            * f64::from(RATE))
+        .round() as usize;
         let mut emitted_frames = 0;
         let mut previous_end: Option<f64> = None;
         let mut packets = Vec::new();
@@ -3334,7 +3516,9 @@ mod tests {
             }
             assert!(
                 (chunk.pdc_latency_secs_at_process
-                    - (f64::from(latency) / f64::from(RATE) + processor.limiter.latency_secs()))
+                    - (f64::from(latency) / f64::from(RATE)
+                        + processor.limiter.latency_secs()
+                        + processor.boost.latency_secs()))
                 .abs()
                     < 1.0e-10
             );
@@ -3702,6 +3886,126 @@ mod tests {
     }
 
     #[test]
+    fn norm_boost_1377_remote_matches_python_before_encoding_and_drains() {
+        use super::super::normalize_boost::tests::{
+            GOLDEN_24, GOLDEN_70, GOLDEN_100, RATE, compare_golden, input_frames, measured,
+            reference_output,
+        };
+        for (width, percent, golden) in [
+            (15.6, 70, GOLDEN_70),
+            (15.6, 100, GOLDEN_100),
+            (24.0, 50, GOLDEN_24),
+        ] {
+            let mut config = ClocklessAudioProcessing::without_vst3(1.0);
+            config.boost_source = measured(width);
+            config.boost_level = percent;
+            let mut processor = ClocklessAudioProcessor::new(config, RATE).unwrap();
+            let input = input_frames();
+            let mut output = Vec::new();
+            let mut end = -0.015;
+            let mut collect = |chunk: ProcessedChunk| {
+                assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                assert!((chunk.pdc_latency_secs_at_process - 0.015).abs() < 1e-12);
+                end += chunk.duration_secs;
+                output.extend(chunk.samples);
+            };
+            for (index, samples) in input.chunks(2048).enumerate() {
+                let mut chunk = audio_chunk(samples.to_vec());
+                chunk.audible_pts_secs = index as f64 * 1024.0 / RATE as f64;
+                chunk.duration_secs = samples.len() as f64 / 2.0 / RATE as f64;
+                collect(processor.process(chunk).unwrap());
+            }
+            collect(processor.flush_boost_tail().unwrap());
+            processor.start_tail();
+            while !processor.tail_complete() {
+                if let Some(chunk) = processor.process_tail() {
+                    collect(chunk);
+                }
+            }
+            drop(collect);
+            assert_eq!(output.len(), input.len() + 1440);
+            compare_golden(&output, 720, golden);
+            assert_eq!(&output[480..], reference_output(width, percent).as_slice());
+            assert!((end - 8.0).abs() < 1e-9);
+            assert!(processor.flush_boost_tail().is_none());
+        }
+    }
+
+    #[test]
+    fn norm_boost_1377_remote_disabled_and_vst_receive_all_short_samples() {
+        use super::super::normalize_boost::tests::measured;
+        use super::super::normalize_gain::BoostSource;
+        for (source, level) in [
+            (BoostSource::Off, 100),
+            (BoostSource::Missing, 100),
+            (measured(15.6), 0),
+            (measured(5.0), 100),
+        ] {
+            for frames in [3_usize, 240, 960] {
+                for vst in [false, true] {
+                    let host = Arc::new(FakeVstProcessor::new(AUDIO_OUTPUT_RATE, false));
+                    let mut config = if vst {
+                        ClocklessAudioProcessing::with_vst3(1.0, host.clone(), 1, None)
+                    } else {
+                        ClocklessAudioProcessing::without_vst3(1.0)
+                    };
+                    config.boost_source = source;
+                    config.boost_level = level;
+                    let mut processor =
+                        ClocklessAudioProcessor::new(config, AUDIO_OUTPUT_RATE).unwrap();
+                    let input: Vec<_> = (0..frames * 2)
+                        .map(|i| {
+                            if i >= (frames * 2).saturating_sub(20) {
+                                0.125_f32
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect();
+                    let mut output = Vec::new();
+                    let mut end = -0.015;
+                    let mut collect = |chunk: ProcessedChunk| {
+                        assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                        end += chunk.duration_secs;
+                        output.extend(chunk.samples);
+                    };
+                    for (index, samples) in input.chunks(480).enumerate() {
+                        let mut chunk = audio_chunk(samples.to_vec());
+                        chunk.audible_pts_secs = index as f64 * 240.0 / 48_000.0;
+                        chunk.duration_secs = samples.len() as f64 / 96_000.0;
+                        collect(processor.process(chunk).unwrap());
+                    }
+                    collect(processor.flush_boost_tail().unwrap());
+                    processor.start_tail();
+                    while !processor.tail_complete() {
+                        if let Some(chunk) = processor.process_tail() {
+                            collect(chunk);
+                        }
+                    }
+                    drop(collect);
+                    assert_eq!(output.len(), input.len() + 1440);
+                    assert!(output[..1440].iter().all(|s| *s == 0.0));
+                    assert_eq!(
+                        output[1440..]
+                            .iter()
+                            .map(|s| s.to_bits())
+                            .collect::<Vec<_>>(),
+                        input.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+                    );
+                    assert!((end - frames as f64 / 48_000.0).abs() < 1e-9);
+                    if vst {
+                        let calls = host.inputs.lock().unwrap();
+                        assert_eq!(calls.len(), frames.div_ceil(240) + 1);
+                        assert_eq!(calls.last().unwrap().len(), 960);
+                        let received: Vec<_> = calls.iter().flatten().copied().collect();
+                        assert_eq!(&received[960..], input.as_slice());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn normalize_gain_is_applied_before_remote_audio_encoding() {
         let mut processor = ClocklessAudioProcessor::new(
             ClocklessAudioProcessing::without_vst3(0.579),
@@ -3710,9 +4014,9 @@ mod tests {
         .unwrap();
         let chunk = processor
             .process(ProcessedChunk {
-                samples: vec![1.0, -0.5].repeat(241),
+                samples: vec![1.0, -0.5].repeat(721),
                 audible_pts_secs: 10.0,
-                duration_secs: 241.0 / f64::from(AUDIO_OUTPUT_RATE),
+                duration_secs: 721.0 / f64::from(AUDIO_OUTPUT_RATE),
                 source_secs_per_output_sec: 1.0,
                 seek_serial: SEEK_SERIAL,
                 pdc_latency_secs_at_process: 0.0,
@@ -3720,11 +4024,11 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(&chunk.samples[..480], vec![0.0; 480]);
-        assert!((chunk.samples[480] - 0.579).abs() < 1.0e-6);
-        assert!((chunk.samples[481] + 0.2895).abs() < 1.0e-6);
-        assert_eq!(chunk.pdc_latency_secs_at_process, 0.005);
-        assert_eq!(chunk.audible_pts_secs, 9.995);
+        assert_eq!(&chunk.samples[..1440], vec![0.0; 1440]);
+        assert!((chunk.samples[1440] - 0.579).abs() < 1.0e-6);
+        assert!((chunk.samples[1441] + 0.2895).abs() < 1.0e-6);
+        assert_eq!(chunk.pdc_latency_secs_at_process, 0.015);
+        assert_eq!(chunk.audible_pts_secs, 9.985);
     }
 
     #[test]
@@ -3732,26 +4036,31 @@ mod tests {
         let mut processor =
             ClocklessAudioProcessor::new(ClocklessAudioProcessing::without_vst3(0.5), 1_000)
                 .unwrap();
-        let mut previous_gain = 0.0;
-        let mut end = 10.0 - 0.005;
+        let mut expected = vec![0.0; 30];
+        let mut output = Vec::new();
+        let mut end = 10.0 - 0.015;
         for (index, gain) in [0.5, 2.0, 0.5, 1.0].into_iter().enumerate() {
             processor.normalize_gain = gain;
             let mut raw = audio_chunk(vec![0.25; 12]);
             raw.audible_pts_secs = 10.0 + index as f64 * 0.006;
             raw.duration_secs = 0.006;
+            expected.extend(vec![0.25 * gain; 12]);
             let chunk = processor.process(raw).unwrap();
-            assert_eq!(chunk.pdc_latency_secs_at_process, 0.005);
+            assert_eq!(chunk.pdc_latency_secs_at_process, 0.015);
             assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
-            assert_eq!(&chunk.samples[..10], vec![0.25 * previous_gain; 10]);
-            assert_eq!(&chunk.samples[10..], vec![0.25 * gain; 2]);
-            previous_gain = gain;
             end += chunk.duration_secs;
+            output.extend(chunk.samples);
         }
+        let boost_tail = processor.flush_boost_tail().unwrap();
+        assert!((boost_tail.audible_pts_secs - end).abs() < 1e-9);
+        end += boost_tail.duration_secs;
+        output.extend(boost_tail.samples);
         processor.start_tail();
         let tail = processor.process_tail().unwrap();
-        assert_eq!(tail.samples, vec![0.25; 10]);
-        assert_eq!(tail.pdc_latency_secs_at_process, 0.005);
+        assert_eq!(tail.pdc_latency_secs_at_process, 0.015);
         assert!((tail.audible_pts_secs - end).abs() < 1e-9);
+        output.extend(tail.samples);
+        assert_eq!(output, expected);
         assert!(processor.tail_complete());
     }
 
@@ -3782,10 +4091,13 @@ mod tests {
         let config = ClocklessAudioProcessing::with_vst3(0.5, processor_handle, 1, None);
         assert_eq!(config.processing_sample_rate(), 44_100);
         let mut processor = ClocklessAudioProcessor::new(config, 44_100).unwrap();
-        let _ = processor.process(audio_chunk(vec![0.4, -0.2]));
+        let _ = processor.process(audio_chunk(vec![0.4, -0.2].repeat(441)));
 
         assert_eq!(host.reset_count.load(Ordering::Acquire), 1);
-        assert_eq!(host.inputs.lock().unwrap().as_slice(), &[vec![0.2, -0.1]]);
+        let inputs = host.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(&inputs[0][..880], vec![0.0; 880]);
+        assert_eq!(&inputs[0][880..], &[0.2, -0.1]);
     }
 
     #[test]
@@ -3796,19 +4108,19 @@ mod tests {
         let status = config.vst3_status();
         let mut processor = ClocklessAudioProcessor::new(config, AUDIO_OUTPUT_RATE).unwrap();
         let chunk = processor
-            .process(audio_chunk(vec![0.4, -0.2].repeat(241)))
+            .process(audio_chunk(vec![0.4, -0.2].repeat(721)))
             .unwrap();
 
-        assert_eq!(&chunk.samples[..480], vec![0.0; 480]);
-        assert_eq!(&chunk.samples[480..], &[0.2, -0.1]);
-        assert_eq!(chunk.pdc_latency_secs_at_process, 0.005);
+        assert_eq!(&chunk.samples[..1440], vec![0.0; 1440]);
+        assert_eq!(&chunk.samples[1440..], &[0.2, -0.1]);
+        assert_eq!(chunk.pdc_latency_secs_at_process, 0.015);
         for _ in 0..2 {
             assert_eq!(
                 processor
-                    .process(audio_chunk(vec![0.4, -0.2].repeat(241)))
+                    .process(audio_chunk(vec![0.4, -0.2].repeat(721)))
                     .unwrap()
                     .samples,
-                vec![0.2, -0.1].repeat(241)
+                vec![0.2, -0.1].repeat(721)
             );
         }
         let status = status.snapshot();
@@ -3831,12 +4143,12 @@ mod tests {
         let status = config.vst3_status();
         let mut processor = ClocklessAudioProcessor::new(config, AUDIO_OUTPUT_RATE).unwrap();
         let chunk = processor
-            .process(audio_chunk(vec![0.4, -0.2].repeat(241)))
+            .process(audio_chunk(vec![0.4, -0.2].repeat(721)))
             .unwrap();
 
-        assert_eq!(&chunk.samples[..480], vec![0.0; 480]);
-        assert_eq!(&chunk.samples[480..], &[0.2, -0.1]);
-        assert_eq!(chunk.pdc_latency_secs_at_process, 0.005);
+        assert_eq!(&chunk.samples[..1440], vec![0.0; 1440]);
+        assert_eq!(&chunk.samples[1440..], &[0.2, -0.1]);
+        assert_eq!(chunk.pdc_latency_secs_at_process, 0.015);
         assert_eq!(host.reset_count.load(Ordering::Acquire), 0);
         assert!(host.inputs.lock().unwrap().is_empty());
         let status = status.snapshot();
@@ -3892,10 +4204,10 @@ mod tests {
             if enabled {
                 assert!(inputs[0].iter().all(|sample| sample.abs() <= 1.0));
             } else {
-                assert_eq!(&inputs[0][..10], &[0.0; 10]);
-                assert_eq!(&inputs[0][10..], &input[..input.len() - 10]);
+                assert_eq!(&inputs[0][..30], &[0.0; 30]);
+                assert_eq!(&inputs[0][30..], &input[..input.len() - 30]);
             }
-            assert_eq!(result.pdc_latency_secs_at_process, 0.010);
+            assert_eq!(result.pdc_latency_secs_at_process, 0.020);
         }
     }
 
@@ -3925,7 +4237,7 @@ mod tests {
                 assert_eq!(chunk.samples.len(), n * 8);
                 assert_eq!(
                     chunk.pdc_latency_secs_at_process,
-                    2.0 * n as f64 / rate as f64
+                    2.0 * n as f64 / rate as f64 + processor.boost.latency_secs()
                 );
                 assert_eq!(chunk.seek_serial, SEEK_SERIAL);
                 if let Some(end) = end_pts {
@@ -3938,6 +4250,7 @@ mod tests {
                 assert_eq!(effect.reset_count.load(Ordering::Acquire), resets);
             }
             // EOS uses the same live owner, not the last block's preference.
+            let _ = processor.flush_boost_tail();
             slot.set_pre_limiter_enabled(false);
             processor.start_tail();
             processor.process_tail().unwrap();
@@ -3967,19 +4280,20 @@ mod tests {
         .with_effetune_preferences(&crate::settings::Settings::default());
         let mut processor = ClocklessAudioProcessor::new(config.clone(), 1_000).unwrap();
         let first = processor.process(audio_chunk(vec![0.8; 40])).unwrap();
-        assert_eq!(first.pdc_latency_secs_at_process, 0.010);
+        assert_eq!(first.pdc_latency_secs_at_process, 0.020);
         effect.fail.store(true, Ordering::Release);
         let dry = vec![0.6; 40];
         let failed = processor.process(audio_chunk(dry.clone())).unwrap();
-        assert_eq!(failed.pdc_latency_secs_at_process, 0.005);
+        assert_eq!(failed.pdc_latency_secs_at_process, 0.015);
         // Removing only the pre-stage inserts 5ms; the final delay keeps its old audio.
         assert_eq!(&failed.samples[..10], vec![0.0; 10]);
-        assert_eq!(&failed.samples[10..20], vec![0.8; 10]);
-        assert_eq!(&failed.samples[20..], vec![0.6; 30]);
+        assert_eq!(&failed.samples[10..40], vec![0.8; 30]);
+        assert_eq!(&failed.samples[40..], vec![0.6; 10]);
         effect.fail.store(false, Ordering::Release);
         let success = processor.process(audio_chunk(vec![0.0; 40])).unwrap();
-        assert_eq!(success.pdc_latency_secs_at_process, 0.010);
-        assert!(success.samples.iter().all(|sample| *sample == 0.0));
+        assert_eq!(success.pdc_latency_secs_at_process, 0.020);
+        assert_eq!(&success.samples[..10], vec![0.0; 10]);
+        assert_eq!(&success.samples[10..], vec![0.6; 20]);
 
         processor.process(audio_chunk(vec![0.8; 40]));
         let mut seek = audio_chunk(vec![0.0; 40]);
@@ -4006,20 +4320,20 @@ mod tests {
         let mut processor = ClocklessAudioProcessor::new(config, 1_000).unwrap();
         let result = processor.process(audio_chunk(vec![0.0; 40])).unwrap();
         assert_eq!(effect.inputs.lock().unwrap().len(), 1);
-        assert_eq!(result.pdc_latency_secs_at_process, 2.010);
+        assert!((result.pdc_latency_secs_at_process - 2.020).abs() < 1e-12);
         let mut disabled =
             ClocklessAudioProcessor::new(ClocklessAudioProcessing::without_vst3(1.0), 1_000)
                 .unwrap();
         let result = disabled.process(audio_chunk(vec![1.28; 40])).unwrap();
-        assert_eq!(result.pdc_latency_secs_at_process, 0.005);
-        assert_eq!(&result.samples[..10], vec![0.0; 10]);
-        assert!(result.samples[10..].iter().all(|sample| *sample == 1.0));
+        assert_eq!(result.pdc_latency_secs_at_process, 0.015);
+        assert_eq!(&result.samples[..30], vec![0.0; 30]);
+        assert!(result.samples[30..].iter().all(|sample| *sample == 1.0));
     }
 
     #[test]
     fn remote_effect_only_fallback_reconciles_plugin_and_limiter_through_aac() {
         const RATE: u32 = 44_100;
-        // Include both 5ms delays plus plugin latency within the initial chunk,
+        // Include the boost, both 5ms delays and plugin latency within the initial chunk,
         // so this still exercises the encoder's partial pre-session trim path.
         const FRAMES: usize = 1024;
         for cap_exceeded in [false, true] {
@@ -4036,11 +4350,14 @@ mod tests {
             let status = config.vst3_status();
             let mut processor = ClocklessAudioProcessor::new(config, RATE).unwrap();
             let limiter_samples = ((processor.limiter.latency_secs()
+                + processor.boost.latency_secs()
                 + processor.effetune_input_limiter.prepare(&[], 0, true).1)
                 * f64::from(RATE))
             .round() as usize;
-            let final_samples =
-                (processor.limiter.latency_secs() * f64::from(RATE)).round() as usize;
+            let final_samples = ((processor.limiter.latency_secs()
+                + processor.boost.latency_secs())
+                * f64::from(RATE))
+            .round() as usize;
             let removed_samples = 128 + limiter_samples - final_samples;
             let mut encoder = open_aac_encoder(
                 RATE,
@@ -4071,7 +4388,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 fallback.pdc_latency_secs_at_process,
-                processor.limiter.latency_secs()
+                processor.limiter.latency_secs() + processor.boost.latency_secs()
             );
             assert_eq!(fallback.samples.len() / 2, FRAMES + removed_samples);
             assert!(
@@ -4089,7 +4406,7 @@ mod tests {
             assert_eq!(third.samples.len() / 2, FRAMES);
             assert_eq!(
                 third.pdc_latency_secs_at_process,
-                processor.limiter.latency_secs()
+                processor.limiter.latency_secs() + processor.boost.latency_secs()
             );
             assert!((third.audible_pts_secs - fallback_end).abs() < 1.0e-10);
             let third_end = third.audible_pts_secs + third.duration_secs;
@@ -4130,21 +4447,25 @@ mod tests {
         );
         let status = config.vst3_status();
         let mut processor = ClocklessAudioProcessor::new(config, AUDIO_OUTPUT_RATE).unwrap();
-        let frames = AUDIO_OUTPUT_RATE as usize / 200 + 1;
+        let frames = AUDIO_OUTPUT_RATE as usize / 200 + processor.boost.latency_frames() + 1;
         let failed_chunk = processor
             .process(audio_chunk(vec![0.4, -0.2].repeat(frames)))
             .unwrap();
+        let user_inputs = user.inputs.lock().unwrap();
+        let delayed = processor.boost.latency_frames() * 2;
+        assert_eq!(&user_inputs[0][..delayed], vec![0.0; delayed]);
         assert_eq!(
-            user.inputs.lock().unwrap().as_slice(),
-            &[vec![0.2, -0.1].repeat(frames)]
+            &user_inputs[0][delayed..],
+            vec![0.2, -0.1].repeat(frames - delayed / 2)
         );
+        drop(user_inputs);
         let inputs = effect.inputs.lock().unwrap();
         assert_eq!(&inputs[0][..(frames - 1) * 2], vec![0.0; (frames - 1) * 2]);
         assert_eq!(&inputs[0][(frames - 1) * 2..], &[0.4, -0.2]);
         drop(inputs);
         assert_eq!(
             failed_chunk.pdc_latency_secs_at_process,
-            processor.limiter.latency_secs()
+            processor.limiter.latency_secs() + processor.boost.latency_secs()
         );
         let snapshot = status.snapshot();
         assert!(snapshot.active);
@@ -4170,7 +4491,7 @@ mod tests {
         );
         let status = config.vst3_status();
         let mut processor = ClocklessAudioProcessor::new(config, AUDIO_OUTPUT_RATE).unwrap();
-        let frames = AUDIO_OUTPUT_RATE as usize / 200 + 1;
+        let frames = AUDIO_OUTPUT_RATE as usize / 200 + processor.boost.latency_frames() + 1;
         let _ = processor.process(audio_chunk(vec![0.4, -0.2].repeat(frames)));
         let inputs = effect.inputs.lock().unwrap();
         assert_eq!(&inputs[0][..(frames - 1) * 2], vec![0.0; (frames - 1) * 2]);
@@ -4197,7 +4518,7 @@ mod tests {
         );
         let status = config.vst3_status();
         let mut processor = ClocklessAudioProcessor::new(config, AUDIO_OUTPUT_RATE).unwrap();
-        let frames = AUDIO_OUTPUT_RATE as usize / 200 + 1;
+        let frames = AUDIO_OUTPUT_RATE as usize / 200 + processor.boost.latency_frames() + 1;
         let _ = processor.process(audio_chunk(vec![0.2, -0.1].repeat(frames)));
         let inputs = effect.inputs.lock().unwrap();
         assert_eq!(&inputs[0][..(frames - 1) * 2], vec![0.0; (frames - 1) * 2]);
@@ -4359,7 +4680,7 @@ mod tests {
             assert!(effect.events.lock().unwrap().is_empty());
             assert_eq!(
                 dry.pdc_latency_secs_at_process,
-                processor.limiter.latency_secs()
+                processor.limiter.latency_secs() + processor.boost.latency_secs()
             );
             // The first limiter lookahead still contains wet audio; the rest
             // must be the upstream samples, rather than the fake's doubled ones.
@@ -4446,7 +4767,7 @@ mod tests {
             assert!(effect.events.lock().unwrap().is_empty());
             assert_eq!(
                 chunk.pdc_latency_secs_at_process,
-                processor.limiter.latency_secs()
+                processor.limiter.latency_secs() + processor.boost.latency_secs()
             );
         }
     }
@@ -5302,7 +5623,7 @@ mod tests {
         let frames = 3 * 94 * 1_024;
         let raw = ProcessedChunk {
             samples: vec![0.25; frames * 2],
-            audible_pts_secs: 2.010,
+            audible_pts_secs: 2.020,
             duration_secs: frames as f64 / RATE as f64,
             source_secs_per_output_sec: 1.0,
             seek_serial: SEEK_SERIAL,

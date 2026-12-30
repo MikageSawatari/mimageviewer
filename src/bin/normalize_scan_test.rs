@@ -93,7 +93,7 @@ fn main() {
     match result {
         Ok(r) => {
             println!("\n=== result ===");
-            print_result(&r);
+            print_result(&r.result);
         }
         Err(e) => {
             eprintln!("error: {e}");

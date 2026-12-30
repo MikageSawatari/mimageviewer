@@ -259,6 +259,47 @@ mod tests {
     }
 
     #[test]
+    fn norm_range_1377_invalidation_removes_range_rows() {
+        use crate::video::normalize_types::{
+            NormalizeMeasurement, NormalizeRange, NormalizeResult,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changed.mp4");
+        let sibling = dir.path().join("untouched.mp4");
+        let db_path = dir.path().join("audio_normalize.db");
+        let db = AudioNormalizeDb::open_at(&db_path).unwrap();
+        let measured = NormalizeMeasurement {
+            result: NormalizeResult {
+                gain_db: 1.0,
+                integrated_lufs: -15.0,
+                true_peak_db: -1.0,
+                target_lufs_milli: -14000,
+            },
+            range: Some(NormalizeRange {
+                lra_lu: 10.0,
+                audio_duration_secs: 70.0,
+            }),
+        };
+        for source in [&path, &sibling] {
+            std::fs::write(source, b"audio").unwrap();
+            db.upsert(source, 0, &measured).unwrap();
+        }
+        assert!(invalidate_changed_video_paths(dir.path(), &[path.clone()]).is_empty());
+        assert!(db.lookup(&path, -14000, 0, Some(0)).is_none());
+        assert_eq!(
+            db.lookup(&sibling, -14000, 0, Some(0)).unwrap().range,
+            measured.range
+        );
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audio_normalize_range", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn equal_size_equal_mtime_real_file_swap_discards_old_and_new_path_caches() {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("00001.mp4");
@@ -339,7 +380,13 @@ mod tests {
                 .unwrap();
             tile.store_wave_chunk(path, 0, mtime, size, 100, 1, 0, b"wave")
                 .unwrap();
-            normalize.upsert(path, 0, &result).unwrap();
+            normalize
+                .upsert(
+                    path,
+                    0,
+                    &crate::video::normalize_types::NormalizeMeasurement::without_range(result),
+                )
+                .unwrap();
             chapters.set(path, 5.0, b"chapter").unwrap();
         }
         let tmp = dir.path().join("swap.tmp");

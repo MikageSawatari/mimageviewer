@@ -146,8 +146,7 @@ impl Coordinator {
             .to_owned()
     }
     pub(super) fn new(run_dir: &Path) -> Result<Self, String> {
-        let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let run = super::evidence_path::validate_directory(repository, run_dir)?;
+        let run = super::evidence_path::validate_process_directory(run_dir)?;
         let dir = run.join("screenshots");
         fs::create_dir(&dir)
             .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
@@ -613,6 +612,30 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_adjacent_evidence_directory_is_accepted_by_the_real_capture_owner() {
+        let exe = std::env::current_exe().unwrap();
+        let runs = exe.parent().unwrap().join("target/ui-smoke/runs");
+        fs::create_dir_all(&runs).unwrap();
+        let run = tempfile::Builder::new()
+            .prefix("capture-owner-")
+            .tempdir_in(&runs)
+            .unwrap();
+        let case = run.path().join("case");
+        fs::create_dir(&case).unwrap();
+        let capture = Coordinator::new(&case).unwrap();
+        assert!(case.join("screenshots/manifest.jsonl").is_file());
+        assert_eq!(
+            capture.evidence_directory(),
+            fs::canonicalize(&case).unwrap()
+        );
+        drop(capture);
+
+        let rejected = tempfile::tempdir().unwrap();
+        assert!(Coordinator::new(rejected.path()).is_err());
+        assert!(!rejected.path().join("screenshots").exists());
+    }
 
     fn test_coordinator(dir: PathBuf) -> Coordinator {
         fs::create_dir(&dir).unwrap();

@@ -42,6 +42,7 @@ filter = '''
     | test(=fts_writer_dispatcher::tests::dropping_the_dispatcher_always_returns)
     | test(=tests::all_cc0_sample_dimensions_match)
     | test(=restart_warmup_preserves_correct_active_keys_for_four_signal_cases)
+    | test(=video::upscale::job::sequential::tests::sequential_long_gop)
 '''
 priority = 100
 slow-timeout = { period = "120s", terminate-after = 5 }
