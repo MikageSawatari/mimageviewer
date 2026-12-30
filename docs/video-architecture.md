@@ -1200,14 +1200,19 @@ stale なまま返してしまう** (= 動画切替直後に前動画のフレ�
 提示成功時は旧 `Visible` を retire へ移し、新フレームを唯一の `Visible` にする。source switch /
 close でも同じ state を drain するため、別 source の最近フレームは fallback に残らない。
 
-hidden (`動画→音声モード`) は display clock による pacing を行わない。visible 専用の
-`MAX_NATIVE_SOURCE_QUEUE=8` を適用すると `source.queue` と `video_tx=8` が同時に満杯になり、
-video decoder が demux EOF より前で停止するため、hidden 中は既存 queue と `video_rx` の到着済み
-frame を毎 loop 全件 drain する。seek serial を検証したうえで途中 frame を即時解放し、最後の 1 枚
-だけで `Hidden { frame }` を置換する。これにより映像経路が EOF まで進み、ループ OFF では既存の
-`EofReached` が表示位置を既知 duration に凍結する。映像表示へ戻すときは同じ最新 `Hidden` を
-`Visible` にして即時再提示する。通常の visible playback は従来どおり queue cap と decoder
-back-pressure を使う。
+hidden (動画→音声モード・トレイ格納) かつ `clock.is_playing()` の間は display clock による
+pacing を行わない。`MAX_NATIVE_SOURCE_QUEUE=8` を適用すると `source.queue` と `video_tx=8` が
+同時に満杯になり、video decoder が demux EOF より前で停止するため、既存 queue と `video_rx` の
+到着済み frame を毎 loop 全件 drain する。seek serial を検証したうえで途中 frame を即時解放し、
+最後の 1 枚だけで `Hidden { frame }` を置換する。これにより映像経路が EOF まで進み、ループ OFF では
+既存の `EofReached` が表示位置を既知 duration に凍結する。
+
+停止中 (Seeking / Buffering を含む) は hidden でも visible と同じ queue cap と
+`select_frame_for_present` を使う (K1・K2)。着地の絵だけを hold し、後続 frame を queue に残す。
+各 loop の再生状態を受け取りと選択で共有する。停止中の着地以降は visible と同じ 8ms の待機へ入り、
+hidden 中は resize の再提示を行わない。音声のみの native shell は既存の待機経路を使う。
+再生に戻れば queue に残った frame も全件 drain し、映像表示に戻れば hold した `Hidden` を
+`Visible` として再提示し、同じ queue から時刻順に選ぶ。
 
 可視状態の正本は window-pump thread の typed `WindowHostState` であり、pump は適用済み状態を
 output-lifetime の `NativePresenterVisibility` に publish する。App の show 完了判定と render loop の
@@ -2149,8 +2154,8 @@ fast-swap 連発時 (= 解像度違い動画をホイールで連射) に `wgpu 
 **`source.queue` の back-pressure**: 旧コードは `video_rx.try_recv()` を空になるまで
 drain して queue に積み込んでいたため queue が 23 frame まで肥大化。`MAX_NATIVE_SOURCE_QUEUE`
 で cap し、超えたら drain を停止することで `video_tx` (cap=8) に逆圧をかける。decoder
-側は `try_send` 失敗で古い frame を drop / 待機して自然に pacing する。この cap は visible
-playback のみの規則であり、hidden 中は上記の consume-and-hold 全件 drain を使う。
+側は `try_send` 失敗で古い frame を drop / 待機して自然に pacing する。この cap は visible と
+停止中の hidden に適用し、再生中の hidden は上記の consume-and-hold 全件 drain を使う。
 
 **Paused/Eof 中の GPU 出力前 park** (2026-06-24):
 GPU 経路では `try_gpu_blit_path` 成功後の pacing loop に pause park があるが、この時点では
@@ -3073,6 +3078,9 @@ GPU present / timeline 成功 / first present probe を行わず、初回の nav
 §1.1390 案 1: 同じ seek serial の最初の絵を提示済みかは、`first_frame_event_last_epoch` (通知済み) と `pending_first_frame_event` (通知待ち) の両方で判定する。
 通常ループ・prime・readiness の初回判定を揃え (K1)、通知待ちでも次の絵は通常の選択規則に従う。
 通知の再送はエンジンへの配送のために続け、停止中の idle 判定より先に行う。
+egui の `VideoPlayer::tick` でも `first_frame_event_last_epoch` で同じ serial の初回を判定し、
+選べる最初の 1 枚を通知・時計更新するまで後続の frame は queue に残す。
+残りがあれば次 tick を予約し、着地後の時計で選び直す (K1・K2)。
 GPU frame / fence 所有の更新だけは prime 時に済ませ、公開後に同じ frame を再び commit / count しない。
 
 App の契約の照合 (App は変更しない): `VideoPlayer::native_presenter_pending` は公開前も true のままなので、
@@ -3822,9 +3830,10 @@ D3D11 presenter を破棄せず、`NativeVideoOutputCommand::SetWindowVisible{vi
 `focused=Some(true)` を返した後に presenter の hide を要求する。MainWindow / DetachedWindow
 では表示中の egui surface が既に入力 owner なので直ちに hide を要求する。理由:
 
-- **映像を止めない**。demux / decode は通常どおり回り、hidden presenter は届いたフレームを
+- **再生中は映像を止めない**。demux / decode は通常どおり回り、hidden presenter は届いたフレームを
   consume して `last_displayed_pts_bits` / `displayed_frame_seq` / FirstFrameReady などの
-  bookkeeping を更新する。ただし FirstFrameReady は hidden 音声モードの**再生開始条件ではない**。
+  bookkeeping を更新する。停止中は通常表示と同じ pacing で着地の絵を保持する。
+  ただし FirstFrameReady は hidden 音声モードの**再生開始条件ではない**。
   `EngineActor` は既存 `MediaVisualMode` から `ReadinessRequirements` を導出し、通常の Video 表示
   (`has_audio=true, has_video=true`) では従来どおり FirstFrameReady + BufferReady、Music 表示では
   timed video の有無にかかわらず BufferReady + audio anchor を要求する。これにより音声ファイル単体
