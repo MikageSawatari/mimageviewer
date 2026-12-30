@@ -4386,6 +4386,8 @@ fn fill_output_locked(
     finalize_fill_output(diagnostics, want, written);
 }
 
+#[cfg(test)]
+pub(crate) use tests::ShortHeadAudioPumpForTest;
 #[cfg(all(test, windows))]
 pub(crate) use tests::install_standby_test_output;
 
@@ -8224,6 +8226,183 @@ mod tests {
         cancel.store(true, Ordering::Release);
         let _ = shutdown_tx.send(());
         worker.join().unwrap();
+    }
+
+    /// Headless test entry to the real pump, with no physical output or effects.
+    /// Cancellation and join also run if a test assertion unwinds.
+    pub(crate) struct ShortHeadAudioPumpForTest {
+        buffer: Arc<Mutex<AudioBuffer>>,
+        cancel: Arc<AtomicBool>,
+        shutdown: Sender<()>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ShortHeadAudioPumpForTest {
+        pub(crate) fn start(
+            audio_rx: Receiver<AudioFrame>,
+            clock: Arc<AvClock>,
+            cancel: Arc<AtomicBool>,
+            engine_state: Arc<AtomicU8>,
+            event_tx: crate::video::EngineEventSender,
+        ) -> Self {
+            let buffer = make_buffer(48_000);
+            let (shutdown, shutdown_rx) = bounded(1);
+            let worker_buffer = Arc::clone(&buffer);
+            let worker_cancel = Arc::clone(&cancel);
+            let worker = std::thread::spawn(move || {
+                run_pump(
+                    audio_rx,
+                    shutdown_rx,
+                    worker_buffer,
+                    worker_cancel,
+                    clock,
+                    event_tx,
+                    engine_state,
+                    make_diag(),
+                    #[cfg(windows)]
+                    None,
+                    #[cfg(windows)]
+                    None,
+                );
+            });
+            Self {
+                buffer,
+                cancel,
+                shutdown,
+                worker: Some(worker),
+            }
+        }
+
+        fn stop(&mut self) -> std::thread::Result<()> {
+            self.cancel.store(true, Ordering::Release);
+            let _ = self.shutdown.try_send(());
+            self.worker.take().map_or(Ok(()), |worker| worker.join())
+        }
+
+        pub(crate) fn finish(mut self) {
+            self.stop().unwrap();
+        }
+    }
+
+    impl Drop for ShortHeadAudioPumpForTest {
+        fn drop(&mut self) {
+            let _ = self.stop();
+        }
+    }
+
+    // Stage 2 adds 480 frames of latency. Update this one expectation when it does.
+    const SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES: usize = 240;
+
+    fn short_head_audio_1377_check_ready(state: u8, frames: usize, expect_ready: bool) {
+        use crate::video::engine::{EngineEvent, state::AudioEvent};
+        use std::time::{Duration, Instant};
+
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (audio_tx, audio_rx) = bounded(8);
+        let (raw_event_tx, event_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start(
+            audio_rx,
+            Arc::clone(&clock),
+            cancel,
+            Arc::new(AtomicU8::new(state)),
+            crate::video::EngineEventSender::new(
+                raw_event_tx,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+        );
+
+        const RATE: f64 = 48_000.0;
+        for start in (0..frames).step_by(1024) {
+            let count = (frames - start).min(1024);
+            let samples = (start..start + count)
+                .flat_map(|frame| {
+                    let phase = std::f64::consts::TAU * 440.0 * frame as f64 / RATE;
+                    let sample = (0.1 * phase.sin()) as f32;
+                    [sample, sample]
+                })
+                .collect();
+            audio_tx
+                .send(AudioFrame {
+                    samples,
+                    pts_secs: start as f64 / RATE,
+                    seek_serial: 0,
+                    stream_index: 0,
+                    duration_secs: count as f64 / RATE,
+                    queued_wall_secs: 0.0,
+                    audio_tx_accounting_epoch: 0,
+                    seek_target_secs: None,
+                })
+                .unwrap();
+        }
+        // Keep audio_tx connected and leave both demux and audio decoder EOS unset.
+        if expect_ready {
+            let event = event_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("110 ms head audio must publish BufferReady without EOF");
+            assert!(matches!(
+                event,
+                EngineEvent::Audio(AudioEvent::BufferReady { epoch: 0, .. })
+            ));
+        }
+
+        // The processed cap can leave the final chunk in raw_pending. Count both
+        // queues after the initial trim, without fixing their individual lengths.
+        let expected_frames = frames - SHORT_HEAD_AUDIO_1377_TRIMMED_FRAMES;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let (processed, pending) = {
+                let buffer = pump.buffer.lock().unwrap();
+                (
+                    buffer
+                        .processed
+                        .iter()
+                        .map(|chunk| chunk.samples.len() / 2)
+                        .sum::<usize>(),
+                    buffer
+                        .raw_pending
+                        .iter()
+                        .map(|frame| frame.samples.len() / 2)
+                        .sum::<usize>(),
+                )
+            };
+            if processed > 0 && processed + pending == expected_frames {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "state={state} processed={processed} raw_pending={pending}, expected total {expected_frames}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !expect_ready {
+            assert!(
+                matches!(
+                    event_rx.recv_timeout(Duration::from_millis(200)),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout)
+                ),
+                "90 ms head audio must not publish BufferReady without EOF"
+            );
+        }
+        assert!(!clock.is_demux_exhausted());
+        assert!(!clock.audio_decoded_eos(0));
+        assert!(!clock.audio_tail_complete());
+        pump.finish();
+        drop(audio_tx);
+    }
+
+    #[test]
+    fn short_head_audio_1377_110ms_ready_in_loading_and_buffering() {
+        for state in [state_code::LOADING, state_code::BUFFERING] {
+            short_head_audio_1377_check_ready(state, 5280, true);
+        }
+    }
+
+    #[test]
+    fn short_head_audio_1377_90ms_not_ready_in_loading_and_buffering() {
+        for state in [state_code::LOADING, state_code::BUFFERING] {
+            short_head_audio_1377_check_ready(state, 4320, false);
+        }
     }
 
     #[test]

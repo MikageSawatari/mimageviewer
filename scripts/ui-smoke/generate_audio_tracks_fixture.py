@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 from pathlib import Path
 
@@ -104,6 +105,45 @@ def generate_tail_audio(output: Path) -> None:
     )
 
 
+def generate_head_audio(output: Path) -> None:
+    """Sixty seconds of video with exactly 5,280 PCM samples at its head."""
+    path = output / "head-audio.mkv"
+    run_ffmpeg(
+        path,
+        "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=60",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.11",
+        "-map", "0:v", "-map", "1:a",
+        "-c:v", "mpeg4", "-q:v", "10", "-bf", "0",
+        "-c:a", "pcm_s16le", "-ac", "1",
+    )
+    probe = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-count_frames", "-count_packets",
+        "-show_streams", "-show_format", "-of", "json", str(path),
+    ]))
+    video, audio = probe["streams"]
+    if (
+        video["codec_type"] != "video" or video["codec_name"] != "mpeg4"
+        or (video["width"], video["height"]) != (64, 36)
+        or video["avg_frame_rate"] != "30/1"
+        or int(video["nb_read_frames"]) != 1800
+        or int(video["nb_read_packets"]) != 1800
+        or float(probe["format"]["duration"]) != 60.0
+        or audio["codec_type"] != "audio" or audio["codec_name"] != "pcm_s16le"
+        or int(audio["sample_rate"]) != 48000 or audio["channels"] != 1
+        or float(audio["start_time"]) != 0.0
+        or audio["tags"]["DURATION"] != "00:00:00.110000000"
+    ):
+        raise ValueError(f"{path}: unexpected stream format or duration")
+    frames = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_frames",
+        "-show_entries", "frame=nb_samples", "-of", "json", str(path),
+    ]))["frames"]
+    samples = sum(int(frame["nb_samples"]) for frame in frames)
+    if samples != 5280:
+        raise ValueError(f"{path}: expected 5280 decoded audio samples, got {samples}")
+    print(f"{path}: 60 s, 1800 video packets/frames, {samples} PCM samples, {path.stat().st_size} bytes")
+
+
 LYRICS_FIXTURES = (
     # (extension, metadata key, file name stem, lyrics text)
     ("mp3", "lyrics", "timed", "[00:00.00]trial lyrics"),
@@ -158,6 +198,7 @@ def generate(output: Path) -> None:
     generate_range_fixture(output, "mp4")
     generate_range_fixture(output, "mkv")
     generate_tail_audio(output)
+    generate_head_audio(output)
     run_ffmpeg(
         output / "single.mp4",
         "-f", "lavfi", "-i", VIDEO_SOURCE,
@@ -187,15 +228,24 @@ def generate(output: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, nargs="?", default=DEFAULT_OUTPUT)
-    parser.add_argument(
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument(
         "--only-lyrics",
         action="store_true",
         help="regenerate only the lyrics-*.{mp3,flac,m4a} fixtures",
+    )
+    only.add_argument(
+        "--only-head-audio",
+        action="store_true",
+        help="regenerate only head-audio.mkv",
     )
     args = parser.parse_args()
     if args.only_lyrics:
         args.output.mkdir(parents=True, exist_ok=True)
         generate_lyrics(args.output)
+    elif args.only_head_audio:
+        args.output.mkdir(parents=True, exist_ok=True)
+        generate_head_audio(args.output)
     else:
         generate(args.output)
     return 0

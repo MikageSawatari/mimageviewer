@@ -12507,6 +12507,150 @@ pub(in crate::video) mod audio_track_fixture_tests {
         cancel.store(true, Ordering::Release);
     }
 
+    #[test]
+    fn short_head_audio_1377_decoder_pump_actor_ready_before_demux_eof() {
+        use crate::video::audio::ShortHeadAudioPumpForTest;
+        use std::time::Instant;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let seek_serial = Arc::new(AtomicU64::new(0));
+        let clock = Arc::new(AvClock::new(1.0, Arc::clone(&seek_serial)));
+        let mut actor = EngineActor::new(OpenOptions::default(), seek_serial, Arc::clone(&clock));
+        actor.begin_loading();
+
+        std::thread::scope(|scope| {
+            // Cancel before the scope joins even if setup or an assertion fails.
+            struct CancelOnDrop(Arc<AtomicBool>);
+            impl Drop for CancelOnDrop {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let stop = CancelOnDrop(Arc::clone(&cancel));
+
+            // Match spawn_with_initial_audio_track's channel capacities, but own
+            // the demux JoinHandle here. run_decoder joins its two decode lanes.
+            let (video_tx, video_rx) = bounded::<super::VideoFrame>(8);
+            let (audio_tx, audio_rx) = bounded::<super::AudioFrame>(32);
+            let (info_tx, info_rx) = bounded(1);
+            let (selection_tx, _selection_rx) = bounded(1);
+            let (_video_tap, video_tap_producer) = super::video_tap_channel();
+            let (event_tx, event_rx) = bounded(64);
+            let events = EngineEventSender::new(event_tx, Arc::new(VideoUiWake::default()));
+            let decoder_clock = Arc::clone(&clock);
+            let decoder_cancel = Arc::clone(&cancel);
+            let decoder_state = actor.published_state_handle();
+            let decoder_events = events.clone();
+            let decoder = scope.spawn(move || {
+                super::run_decoder(
+                    fixture_path("head-audio.mkv"),
+                    decoder_clock,
+                    decoder_cancel,
+                    48_000,
+                    false,
+                    Arc::new(crate::video::DeinterlaceControl::new(
+                        crate::settings::VideoDeinterlaceMode::Off,
+                    )),
+                    #[cfg(windows)]
+                    None,
+                    decoder_state,
+                    decoder_events,
+                    video_tx,
+                    video_tap_producer,
+                    audio_tx,
+                    info_tx,
+                    selection_tx,
+                    Arc::new(AtomicU64::new(0)),
+                    Arc::new(super::VideoDynamicState::default()),
+                    crate::video::avio_progress::PreparingProgress::new(),
+                    None,
+                );
+            });
+            let pump = ShortHeadAudioPumpForTest::start(
+                audio_rx,
+                Arc::clone(&clock),
+                Arc::clone(&cancel),
+                actor.published_state_handle(),
+                events,
+            );
+
+            let info = info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert!(info.has_audio && info.has_video);
+            assert!((info.duration_secs - 60.0).abs() < 0.01);
+            actor.handle_decoder_event(DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: info.duration_secs,
+                has_audio: info.has_audio,
+                has_video: info.has_video,
+            });
+            assert!(actor.readiness_snapshot().audio_required);
+
+            // Simulate presenting the first frame. Keep the receiver connected
+            // but never consume a second frame or any audio output.
+            let first = video_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("first video frame");
+            assert_eq!(first.seek_serial, 0);
+            assert!(first.pts_secs.abs() < 0.001);
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                epoch: 0,
+                pts: first.pts_secs,
+            });
+            assert_eq!(actor.published_state_code(), state_code::BUFFERING);
+
+            let event = event_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("real pump must publish BufferReady for the short head before demux EOF");
+            let ready = match event {
+                EngineEvent::Audio(ready @ AudioEvent::BufferReady { epoch: 0, .. }) => ready,
+                other => panic!("expected real pump BufferReady, got {other:?}"),
+            };
+            assert!(!clock.is_demux_exhausted());
+            actor.handle_audio_event(ready);
+            assert_eq!(actor.published_state_code(), state_code::PLAYING);
+            assert!(!clock.is_demux_exhausted());
+
+            // 1,800 video packets are much more than the 32-packet lane and
+            // eight decoded-frame slots. With only the first frame consumed,
+            // verify the lane actually fills and EOF stays withheld over time.
+            let assert_before_eof = || {
+                assert!(
+                    !clock.is_demux_exhausted(),
+                    "demux reached EOF despite video backpressure"
+                );
+                assert!(!clock.decode_failed());
+                assert!(!clock.audio_worker_exited());
+                assert!(!clock.audio_decoded_eos(0));
+                assert!(!clock.audio_tail_complete());
+            };
+            let fill_deadline = Instant::now() + Duration::from_secs(3);
+            while !video_rx.is_full() {
+                assert_before_eof();
+                assert!(
+                    Instant::now() < fill_deadline,
+                    "test did not fill the decoded-video queue"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let deadline = Instant::now() + Duration::from_millis(600);
+            loop {
+                assert_before_eof();
+                assert!(video_rx.is_full());
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+
+            drop(stop);
+            pump.finish();
+            decoder.join().unwrap();
+        });
+    }
+
     fn assert_audio_only_loss_fails_actor(seek_before_closure: bool, full_event_lane: bool) {
         let cancel = Arc::new(AtomicBool::new(false));
         let seek_serial = Arc::new(AtomicU64::new(0));
