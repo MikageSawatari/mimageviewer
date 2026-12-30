@@ -559,3 +559,35 @@ fn only_a_held_buttons_own_release_counts_as_a_click_for_every_button() {
         }
     }
 }
+
+/// Section 1.1430: a second release in the same frame is not another click. The
+/// genuine click keeps the number it always had: 2 right after an earlier click,
+/// 1 once the double-click delay has passed.
+#[test]
+fn a_repeated_release_does_not_count_as_another_click() {
+    let primary = PointerButton::Primary;
+    for (next, clicks) in [(1.02, 2), (2.0, 1)] {
+        let ctx = Context::default();
+        frame(&ctx, 0.9, vec![], Sense::click());
+        frame(&ctx, 1.0, vec![button(0, primary, true)], Sense::click());
+        frame(&ctx, 1.01, vec![button(0, primary, false)], Sense::click());
+        let clicked = frame(
+            &ctx,
+            next,
+            vec![
+                button(0, primary, true),
+                button(0, primary, false),
+                button(0, primary, false),
+            ],
+            Sense::click(),
+        );
+        assert_clicked(&clicked, 0, primary);
+        let counts = ctx.input(|i| {
+            i.pointer
+                .released_buttons_with_click_counts()
+                .map(|(_, click)| click.map(|(_, count)| count))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(counts, [Some(clicks), None], "next click at {next}");
+    }
+}

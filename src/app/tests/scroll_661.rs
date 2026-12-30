@@ -1796,7 +1796,10 @@ fn retired_details_cell_release_does_not_consume_later_mouse_hold() {
     retired_cell_tap_after_adoption(true, true);
 }
 
-fn mouse_cell_click_before_retired_orphan_release(details: bool) {
+/// `later`: the mouse click comes after the double-click delay, so egui numbers it 1.
+/// Otherwise egui numbers it 2, because it counts by time and place alone and the old
+/// finger was its first click. The list pairs its own presses and must stay closed.
+fn mouse_cell_click_before_retired_orphan_release(details: bool, later: bool) {
     #[cfg(windows)]
     let _native_input = crate::key_input::lock_test_input();
     #[cfg(windows)]
@@ -1848,6 +1851,11 @@ fn mouse_cell_click_before_retired_orphan_release(details: bool) {
         .interact_rect
         .center();
     let cell_id = cell_input_response(&env, &driver.ctx, 1).id;
+    // The headless backend stamps every frame with the wall clock, so choose the delay
+    // instead of the elapsed time. A slow machine must not change the expected number.
+    driver.ctx.options_mut(|options| {
+        options.input_options.max_double_click_delay = if later { 0.0 } else { 3600.0 };
+    });
     driver.tick_events(
         &mut env,
         None,
@@ -1881,13 +1889,17 @@ fn mouse_cell_click_before_retired_orphan_release(details: bool) {
             .map(|(button, click)| (*button, click.map(|(_, count)| count)))
             .collect::<Vec<_>>(),
         [
-            (egui::PointerButton::Primary, Some(1)),
+            (
+                egui::PointerButton::Primary,
+                Some(if later { 1 } else { 2 })
+            ),
             (egui::PointerButton::Primary, None),
         ],
         "both releases arrive, but only the one that ends a held button is a click"
     );
-    assert!(
-        !response.double_clicked_by(egui::PointerButton::Primary),
+    assert_eq!(
+        response.double_clicked_by(egui::PointerButton::Primary),
+        !later,
         "the orphan release must not turn one mouse click into a double click"
     );
     assert_eq!(
@@ -1900,14 +1912,25 @@ fn mouse_cell_click_before_retired_orphan_release(details: bool) {
         "the genuine plain Explorer click must clear checks"
     );
     assert_eq!(env.current_folder.as_ref(), Some(&source));
-    assert!(env.fullscreen_idx.is_none());
+    assert!(
+        env.fullscreen_idx.is_none(),
+        "one mouse click must not open the item, whatever egui numbers it"
+    );
 }
 
 #[test]
 fn thumbnail_mouse_click_before_retired_orphan_release_is_applied() {
-    mouse_cell_click_before_retired_orphan_release(false);
+    mouse_cell_click_before_retired_orphan_release(false, false);
 }
 #[test]
 fn details_mouse_click_before_retired_orphan_release_is_applied() {
-    mouse_cell_click_before_retired_orphan_release(true);
+    mouse_cell_click_before_retired_orphan_release(true, false);
+}
+#[test]
+fn thumbnail_later_mouse_click_before_retired_orphan_release_is_applied() {
+    mouse_cell_click_before_retired_orphan_release(false, true);
+}
+#[test]
+fn details_later_mouse_click_before_retired_orphan_release_is_applied() {
+    mouse_cell_click_before_retired_orphan_release(true, true);
 }
