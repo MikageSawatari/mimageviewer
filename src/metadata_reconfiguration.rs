@@ -1441,7 +1441,7 @@ pub(crate) mod tests {
                 .initial_scan_skipped
         );
         assert_eq!(
-            runtime.place_router().inventory_changes().take().0,
+            runtime.place_router().inventory_changes().take(),
             crate::idle_prepare::inventory::Changes::Full
         );
         runtime.shutdown();

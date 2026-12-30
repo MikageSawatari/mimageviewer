@@ -976,17 +976,80 @@ fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
     corrected.body_mtime_ms = Some(stamp.body_mtime_ms);
     corrected.body_size = Some(stamp.body_size);
     f.list.upsert_file(&corrected).unwrap();
-    pending
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .finish(crate::idle_prepare::inventory::RecheckOutcome::Checked);
+    drop(pending.lock().unwrap().take().unwrap());
     f.notice(&path, Scope::File);
     assert!(matches!(f.next(), Search::Exhausted));
     assert!(f.work.review.recent.is_empty());
     assert!(f.work.context.inventory.begin_recheck(path).is_some());
     assert_eq!(f.counts().unwrap().completed, 1);
+}
+
+#[test]
+fn migrated_sidecar_stamps_recheck_all_cached_images_in_one_folder() {
+    let mut f = Fixture::new();
+    std::fs::create_dir_all(&f.root).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    for name in ["one.png", "two.png", "three.png"] {
+        let path = f.image(name, true);
+        let (stamp, mtime) = metadata_stamp(&path).unwrap();
+        // A migrated signature includes a newer sidecar instead of the body.
+        let sidecar = f.root.join(format!("{name}.txt"));
+        std::fs::write(&sidecar, b"notes").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(sidecar)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs((mtime + 10) as u64))
+            .unwrap();
+        f.put(&path, mtime + 10, stamp.body_size + 5, false);
+        save_stamp(
+            &catalog,
+            name,
+            mtime,
+            stamp.body_size,
+            b"fictional cached image",
+        );
+    }
+    drop(catalog);
+    let inbox = f.work.context.inventory.clone();
+    let pending = Arc::new(Mutex::new(Vec::new()));
+    let requests = pending.clone();
+    f.work.review.backend.request_recheck = Arc::new(move |path| {
+        if let Some(request) = inbox.begin_recheck(path) {
+            requests.lock().unwrap().push(request);
+            true
+        } else {
+            false
+        }
+    });
+    f.reset();
+    for _ in 0..3 {
+        let candidate = f.candidate();
+        assert!(matches!(
+            f.create(candidate).unwrap(),
+            CreateOutcome::AlreadyExists
+        ));
+    }
+    // The place worker has not answered any of the three requests yet.
+    let requests = std::mem::take(&mut *pending.lock().unwrap());
+    assert_eq!(requests.len(), 3);
+    crate::file_list_supervisor::tests::deliver_body_rechecks_for_test(
+        &f.list,
+        &f.root,
+        requests,
+        ReviewInventorySink(f.work.context.inventory.clone()),
+    );
+    let rows = f.list.directory_images(&f.root).unwrap();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert!(row.body_size.is_some());
+        assert!(row.sig_mtime > row.body_mtime_ms.unwrap() / 1000);
+    }
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (3, 3));
+    f.reset();
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (3, 3));
 }
 
 #[test]
@@ -1109,6 +1172,105 @@ fn incremental_precedes_review_and_overflow_restarts() {
     f.work.context.inventory.publish(changes);
     assert!(matches!(f.step(), Search::More));
     assert!(matches!(f.work.review.stage, Stage::Counting(_)));
+}
+
+#[test]
+fn idle_prepare_incremental_batch_yields_to_creation_despite_new_notices() {
+    let mut f = Fixture::new();
+    f.reset();
+    assert!(matches!(f.next(), Search::Exhausted));
+    let first = f.image("queued.png", true);
+    f.notice(&first, Scope::File);
+    assert!(matches!(f.step(), Search::More));
+    let mut added = 0;
+    let candidate = loop {
+        assert!(added < 5, "notifications starved a counted candidate");
+        let path = f.image(&format!("added-{added}.png"), true);
+        f.notice(&path, Scope::File);
+        added += 1;
+        match f.step() {
+            Search::More => {}
+            Search::Found(candidate) => break candidate,
+            other => panic!("unexpected review result: {other:?}"),
+        }
+    };
+    assert_eq!(candidate.row.key, root_key(&first));
+    // Leaving the candidate unconsumed (e.g. model missing) must not starve counts.
+    assert!(matches!(f.step(), Search::More));
+    assert_counts(&f, 1, (1 + added, 0));
+    let path = f.image(&format!("added-{added}.png"), true);
+    f.notice(&path, Scope::File);
+    added += 1;
+    let candidate = f.candidate();
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1 + added, 1 + added));
+}
+
+#[test]
+fn idle_prepare_incremental_batch_yields_to_review_when_no_incremental_candidate() {
+    let mut f = Fixture::new();
+    let first = f.image("review.png", true);
+    f.reset();
+    assert_eq!(f.candidate().row.key, root_key(&first));
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    for name in ["cached-one.png", "cached-two.png"] {
+        let path = f.image(name, true);
+        let (stamp, mtime) = metadata_stamp(&path).unwrap();
+        save_stamp(
+            &catalog,
+            name,
+            mtime,
+            stamp.body_size,
+            b"fictional cached image",
+        );
+        f.notice(&path, Scope::File);
+        if name == "cached-one.png" {
+            assert!(matches!(f.step(), Search::More));
+        }
+    }
+    drop(catalog);
+    let Search::Found(candidate) = f.step() else {
+        panic!("new notifications starved the review candidate");
+    };
+    assert_eq!(candidate.row.key, root_key(&first));
+    assert_eq!(candidate.source, Source::Review);
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (3, 3));
+}
+
+#[test]
+fn idle_prepare_batch_does_not_offer_review_candidate_invalidated_by_pending_notice() {
+    let mut f = Fixture::new();
+    let first = f.image("review.png", true);
+    f.reset();
+    assert_eq!(f.candidate().row.key, root_key(&first));
+    let cached = f.image("cached.png", true);
+    let (stamp, mtime) = metadata_stamp(&cached).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    save_stamp(
+        &catalog,
+        "cached.png",
+        mtime,
+        stamp.body_size,
+        b"fictional cached image",
+    );
+    drop(catalog);
+    f.notice(&cached, Scope::File);
+    assert!(matches!(f.step(), Search::More));
+    std::fs::remove_file(&first).unwrap();
+    deliver(&f, std::slice::from_ref(&first));
+    // The completed batch would otherwise hand out the stale review candidate.
+    assert!(matches!(f.step(), Search::More));
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (1, 1));
 }
 
 #[test]
@@ -2293,7 +2455,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
         Some(Search::More)
     ));
     assert_eq!(first.incremental.front().unwrap().row.key, key);
-    assert!(context.inventory.take().0.is_empty());
+    assert!(context.inventory.take().is_empty());
     second.apply_changes(context, &f.db).unwrap();
     assert!(matches!(
         second.incremental_step(context, &f.db).unwrap(),
@@ -2319,7 +2481,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
         [&mut first.pending, &mut second.pending],
     );
     first.apply_changes(context, &f.db).unwrap();
-    assert!(context.inventory.take().0.is_empty());
+    assert!(context.inventory.take().is_empty());
     assert!(matches!(second.pending, Changes::Full));
     let partial = Counts {
         target: 3,

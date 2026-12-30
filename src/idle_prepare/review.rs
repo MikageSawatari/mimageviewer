@@ -608,9 +608,9 @@ impl<B: Backend> Review<B> {
         context: &Context,
         db: &IdlePrepareDb,
     ) -> Result<Option<Search<Candidate<B::Admission>>>, Failure> {
-        // Finish the folder scans of a batch, but count newer notifications
-        // before creating any queued item. In particular, a missing model can
-        // retain a candidate indefinitely while new counts must still arrive.
+        // Some(empty) means a batch has finished counting and gets one
+        // opportunity to create (or advance the review) before the next batch.
+        // After that opportunity, even a retained candidate must yield to counts.
         if self
             .incremental_folders
             .as_ref()
@@ -626,7 +626,9 @@ impl<B: Backend> Review<B> {
                 self.reset(context, context.shared_settings.latest(), db)?;
                 return Ok(Some(Search::More));
             }
-            self.group_changes(context);
+            if self.incremental_folders.is_none() {
+                self.group_changes(context);
+            }
         }
         if let Some((folder, keys)) = self
             .incremental_folders
@@ -701,6 +703,7 @@ impl<B: Backend> Review<B> {
                         admission: self.backend.admission(),
                     };
                     self.incremental.push_front(item);
+                    self.incremental_folders = None;
                     return Ok(Some(Search::Found(candidate)));
                 }
                 Some(check @ (Check::Complete | Check::Skipped)) => {
@@ -720,9 +723,6 @@ impl<B: Backend> Review<B> {
         }
         if self.incremental_folders.take().is_some() {
             self.save_progress(context, db)?;
-        }
-        if !self.pending.is_empty() {
-            return Ok(Some(Search::More));
         }
         Ok(None)
     }
@@ -1003,6 +1003,22 @@ impl<B: Backend> Review<B> {
             item.check = None;
         }
     }
+    fn defer_changed_candidate(
+        &self,
+        search: Search<Candidate<B::Admission>>,
+    ) -> Search<Candidate<B::Admission>> {
+        if let Search::Found(candidate) = &search
+            && let Changes::Paths(paths) = &self.pending
+            && paths.iter().any(|(key, scope)| {
+                key == &candidate.row.key
+                    || (*scope == Scope::Folder && contains(key, &candidate.row.key))
+            })
+        {
+            return Search::More;
+        }
+        search
+    }
+
     fn find_step(
         &mut self,
         context: &Context,
@@ -1016,15 +1032,23 @@ impl<B: Backend> Review<B> {
         // accumulated meanwhile take precedence when we enter the build stage.
         if !matches!(self.stage, Stage::Counting(_) | Stage::NotReady) {
             if let Some(search) = self.incremental_step(context, db)? {
-                return Ok(search);
+                return Ok(self.defer_changed_candidate(search));
             }
         }
         match std::mem::replace(&mut self.stage, Stage::NotReady) {
             Stage::Counting(plan) => self.count_step(context, plan, db),
-            Stage::Building(plan) => self.build_step(context, plan, db),
+            Stage::Building(plan) => {
+                let search = self.build_step(context, plan, db)?;
+                Ok(self.defer_changed_candidate(search))
+            }
             Stage::Done => {
                 self.stage = Stage::Done;
-                self.done_step(context, db)
+                let search = self.done_step(context, db)?;
+                if !self.pending.is_empty() {
+                    Ok(Search::More)
+                } else {
+                    Ok(search)
+                }
             }
             Stage::NotReady => Ok(Search::Exhausted),
         }
@@ -1106,17 +1130,20 @@ impl<B: Backend> Review<B> {
                 started.elapsed(),
             );
         }
+        if candidate.source == Source::Incremental && self.incremental.is_empty() {
+            self.save_progress(context, db)?;
+        }
         Ok(result)
     }
 }
 
-/// Exactly one take frees the recheck slot and fans the committed changes out.
+/// Exactly one take fans the committed changes out.
 /// Each destination is bounded independently and Full supersedes its paths.
 fn distribute<'a>(
     inventory: &InventoryChanges,
     destinations: impl IntoIterator<Item = &'a mut Changes>,
 ) {
-    let (changes, _) = inventory.take();
+    let changes = inventory.take();
     let mut destinations = destinations.into_iter().peekable();
     while let Some(pending) = destinations.next() {
         if destinations.peek().is_none() {

@@ -630,6 +630,9 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
         |_| "f".into(),
         |_| {
             checkpoints += 1;
+            if checkpoints > 1 {
+                return Ok(());
+            }
             std::fs::remove_file(&sidecar).unwrap();
             std::fs::rename(&old, &new).unwrap();
             for (path, kind, added) in [
@@ -651,7 +654,7 @@ fn migration_checkpoint_replays_sidecar_removal_and_folder_rename_from_fake_watc
         },
     )
     .unwrap();
-    assert_eq!(checkpoints, 1);
+    assert_eq!(checkpoints, 1 + places.list.len());
     assert_eq!(events.len(), 3);
     assert!(r.io.reads.borrow().is_empty());
     r.command_with_events(Command::Start(migration.handoffs), &events);

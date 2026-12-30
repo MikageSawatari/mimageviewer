@@ -128,7 +128,7 @@ fn idle_prepare_settings_table_walk_counts() {
             );
             if name == "range" || name == "thumb_on_index" || name == "thumb_off_index" {
                 // The unchanged list needs no Full; the App resets the changed kind.
-                assert!(inbox.take().0.is_empty(), "{name}");
+                assert!(inbox.take().is_empty(), "{name}");
             }
             settings_closed(data, runtime);
         }
@@ -235,7 +235,7 @@ fn idle_prepare_switching_kinds_keeps_existing_list_without_walk_or_full() {
         runtime.submit(Configuration::new(&[f.clone()], vec![]));
         reconfiguration_complete(&runtime, t.path(), &[&f.path]);
         assert!(reads.take().is_empty());
-        assert!(inbox.take().0.is_empty());
+        assert!(inbox.take().is_empty());
         assert!(reconfiguration_list_has(t.path(), &f.path.join("one.png")));
     }
     settings_closed(data, runtime);
@@ -268,7 +268,7 @@ fn idle_prepare_only_startup_and_watch_deliver_committed_rows_without_index() {
         assert!(data.meta.get(&root_key(&image)).unwrap().is_none());
         assert_eq!(data.fts.searcher().num_docs(), 0);
         let inbox = runtime.place_router().inventory_changes();
-        assert_eq!(inbox.take().0, Changes::Full);
+        assert_eq!(inbox.take(), Changes::Full);
         let (wake, notified) = mpsc::channel();
         inbox.set_waker(Some(Arc::new(move || {
             let _ = wake.send(());
@@ -280,7 +280,7 @@ fn idle_prepare_only_startup_and_watch_deliver_committed_rows_without_index() {
             notified
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap();
-            let (changes, _) = inbox.take();
+            let changes = inbox.take();
             if matches!(changes, Changes::Paths(ref paths) if paths.contains_key(&root_key(&added)))
             {
                 assert!(reconfiguration_list_has(t.path(), &added));
