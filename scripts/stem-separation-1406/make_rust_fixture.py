@@ -5,6 +5,7 @@
 No model and no recorded sound: the song is a formula, and masks() stands in for the network. Little-endian f32.
   spectrum.bin        [2 channels, frames 0 / 1 / 400 / 800, 1025 bins, (re, im)] of the chunk that starts at sample 0
   chunk.bin           [starts 0 / 176400 / 350752, 2048 samples, 2 channels] of masks() on that chunk, without bin 0
+  mel.bin             [frames of MEL_FRAMES, 128 bands] of the log-mel of the same chunk, the second input of the four-part model
   song-<samples>.bin  [starts of STARTS, 2048 samples, 2 channels] of the whole song through chunks and cross-fades
 """
 import sys
@@ -17,6 +18,7 @@ sys.path.insert(0, str(HERE / "compare-tool"))
 import separate as s
 
 OUT = HERE.parents[1] / "crates" / "music-core" / "tests" / "fixtures" / "stem"
+MEL_FRAMES = [0, 1, 2, 399, 400, 798, 799]
 SONGS = {926_100: (0, 316_496, 352_800, 633_996, 800_000, 924_052), 132_300: (0, 60_000, 130_252), 1_000: (0,)}
 
 
@@ -43,6 +45,14 @@ def fake(chunk):
     return s.sound_of(masks() * z)
 
 
+def mel_filters():
+    """librosa.filters.mel(sr=24000, n_fft=1024, n_mels=128): Slaney's scale and area norm, by its formula."""
+    hz = lambda m: np.where(m < 15, m * 200 / 3, 1000 * np.exp((m - 15) * np.log(6.4) / 27))
+    edges = hz(np.linspace(0, 15 + np.log(12) * 27 / np.log(6.4), 130))
+    low, mid, high, f = edges[:-2], edges[1:-1], edges[2:], np.arange(513)[:, None] * 24000 / 1024
+    return np.maximum(0, np.minimum((f - low) / (mid - low), (high - f) / (high - mid))) * 2 / (high - low)
+
+
 def slices(x, starts):
     return np.stack([np.pad(x[i : i + 2048], ((0, max(0, 2048 - len(x[i : i + 2048]))), (0, 0))) for i in starts])
 
@@ -54,6 +64,7 @@ if __name__ == "__main__":
     z = s.spectrum_of(chunk)[:, [0, 1, 400, 800]]
     save("spectrum.bin", np.stack((z.real, z.imag), -1))
     save("chunk.bin", slices(fake(chunk).T, (0, 176_400, 350_752)))
+    save("mel.bin", s.mel_of(chunk, mel_filters(), *s.resampler())[0, MEL_FRAMES])
     for samples, starts in SONGS.items():
         x = song(samples)
         out = np.empty_like(x)
