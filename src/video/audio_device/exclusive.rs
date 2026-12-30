@@ -40,9 +40,65 @@ fn try_choose_format<E>(
 fn active_device(state: u32) -> bool {
     state == 1
 }
-fn stream_end_if_started(started: bool, emit: impl FnOnce()) {
-    if started {
-        emit();
+struct PhysicalStart {
+    request_id: u64,
+    stream_id: u64,
+    started: bool,
+}
+impl PhysicalStart {
+    fn new(request_id: u64, stream_id: u64) -> Self {
+        Self {
+            request_id,
+            stream_id,
+            started: false,
+        }
+    }
+    fn record(&mut self, fields: &[(&str, serde_json::Value)]) {
+        self.started = true;
+        super::event("stream_open", self.request_id, fields);
+    }
+}
+impl Drop for PhysicalStart {
+    fn drop(&mut self) {
+        if self.started {
+            super::physical_end_event(
+                "stream_end",
+                self.request_id,
+                self.stream_id,
+                &[("backend", "WasapiExclusive".into())],
+            );
+        }
+    }
+}
+
+// Retire the feed before the render scope releases its device resources, including
+// when the renderer unwinds. The caller owns the detached source until teardown ends.
+pub(super) fn retire_after_render<T, E>(
+    render: impl FnOnce() -> Result<T, E>,
+    retire: impl FnOnce(),
+) -> Result<T, E> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(render));
+    retire();
+    match result {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+// The reply sender belongs to the opening attempt until the device consumes a whole buffer.
+// Once used, subsequent render failures belong to the output-loss callback.
+struct OpenReply(Option<Sender<Result<OpenedFormat, String>>>);
+impl OpenReply {
+    fn ready(&mut self, format: OpenedFormat) {
+        let reply = self.0.take().expect("exclusive Ready sent twice");
+        let _ = reply.send(Ok(format));
+    }
+    fn failed(self, error: String, lost: impl FnOnce(String)) {
+        if let Some(reply) = self.0 {
+            let _ = reply.send(Err(error));
+        } else {
+            lost(error);
+        }
     }
 }
 fn render_bytes(samples: &[f32], converter: &mut Converter, encoding: Encoding, out: &mut [u8]) {
@@ -52,14 +108,14 @@ fn render_bytes(samples: &[f32], converter: &mut Converter, encoding: Encoding, 
         converter.write(samples, encoding, out);
     }
 }
-fn render_to_device<T, E>(
-    render: impl FnOnce(&mut [f32]),
+fn render_to_device<T, E, R>(
+    render: impl FnOnce(&mut [f32]) -> R,
     samples: &mut [f32],
     device: impl FnOnce(&[f32]) -> Result<T, E>,
-) -> Result<T, E> {
+) -> Result<(T, R), E> {
     // Finish source locks and clock updates before acquiring the device buffer.
-    render(samples);
-    device(samples)
+    let rendered = render(samples);
+    device(samples).map(|result| (result, rendered))
 }
 fn optional_mmcss<T, E>(result: Result<T, E>, failed: impl FnOnce(E)) -> Option<T> {
     match result {
@@ -154,6 +210,16 @@ pub enum Wake {
     Stop,
 }
 
+const START_TIMEOUT: Duration = Duration::from_secs(2);
+const START_TIMEOUT_REASON: &str = "audio device did not start";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::video) struct StartupProgress {
+    first_consumption: Option<Duration>,
+    elapsed: Duration,
+    consumed_frames: u64,
+}
+
 /// The same loop drives WASAPI and deterministic fake devices. `now` is Instant-based in
 /// production; injecting it lets tests advance device time without sleeping.
 pub(in crate::video) fn render_loop<E>(
@@ -161,16 +227,53 @@ pub(in crate::video) fn render_loop<E>(
     full_timeout: Duration,
     mut padding: impl FnMut() -> Result<u32, E>,
     mut write: impl FnMut(u32) -> Result<(), E>,
-    start: impl FnOnce() -> Result<(), E>,
+    start: impl FnOnce() -> Result<Instant, E>,
+    started: impl FnOnce(StartupProgress),
     mut arm: impl FnMut() -> Result<(), E>,
     mut wait: impl FnMut() -> Result<Wake, E>,
     mut now: impl FnMut() -> Instant,
+    startup_timeout: impl FnOnce(StartupProgress) -> E,
     stalled: impl Fn() -> E,
 ) -> Result<(), E> {
     write(frames)?;
     arm()?; // A timer failure here is an open failure, before Start/Ready.
-    start()?;
-    let mut last_write = now();
+    let start_time = start()?;
+    let mut progress = StartupProgress {
+        first_consumption: None,
+        elapsed: Duration::ZERO,
+        consumed_frames: 0,
+    };
+    // Count only padding released after Start. Even repeated partial consumption
+    // must reach a whole buffer within the original startup deadline.
+    let mut last_write = loop {
+        match wait()? {
+            Wake::Stop => return Ok(()),
+            Wake::Audio => {
+                let available = frames.saturating_sub(padding()?);
+                progress.elapsed = now().saturating_duration_since(start_time);
+                if available > 0 {
+                    progress.first_consumption.get_or_insert(progress.elapsed);
+                    progress.consumed_frames += u64::from(available);
+                }
+                let complete = progress.consumed_frames >= u64::from(frames);
+                if progress.elapsed > START_TIMEOUT
+                    || (!complete && progress.elapsed >= START_TIMEOUT)
+                {
+                    return Err(startup_timeout(progress));
+                }
+                if available > 0 {
+                    write(available)?;
+                    if complete {
+                        let last_write = now();
+                        started(progress);
+                        arm()?;
+                        break last_write;
+                    }
+                }
+                arm()?;
+            }
+        }
+    };
     loop {
         match wait()? {
             Wake::Stop => return Ok(()),
@@ -323,7 +426,7 @@ mod tests {
         );
         let acquired = Cell::new(false);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _: Result<(), ()> = render_to_device(
+            let _: Result<((), ()), ()> = render_to_device(
                 |_| panic!("render failed"),
                 &mut samples,
                 |_| {
@@ -344,10 +447,10 @@ mod tests {
     }
     #[test]
     fn unopened_stream_has_no_end_event() {
-        stream_end_if_started(false, || panic!("no matching stream_open"));
-        let mut ends = 0;
-        stream_end_if_started(true, || ends += 1);
-        assert_eq!(ends, 1);
+        let (_, events) = super::super::capture_events_for_test(|| {
+            drop(PhysicalStart::new(1, 1));
+        });
+        assert!(events.is_empty());
     }
     #[test]
     fn error_is_formatted_and_dropped_before_scope_and_loss_notification() {
@@ -553,8 +656,9 @@ mod tests {
                 || {
                     assert_eq!(queued.get(), 1764);
                     started.set(true);
-                    Ok(())
+                    Ok(start)
                 },
+                |progress| assert!(progress.consumed_frames >= 1764),
                 || Ok(()),
                 || {
                     let n = wakes.get();
@@ -573,6 +677,7 @@ mod tests {
                     Ok(Wake::Audio)
                 },
                 || start + Duration::from_nanos(elapsed.get()),
+                |_| "startup timeout",
                 || "full timeout",
             )
             .unwrap();
@@ -589,66 +694,412 @@ mod tests {
         }
     }
 
+    fn fake_startup(
+        schedule: &[(u64, u32)],
+        started: impl FnOnce(StartupProgress),
+        timeout: impl FnOnce(StartupProgress) -> &'static str,
+    ) -> Result<(), &'static str> {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let step = Cell::new(0usize);
+        let writes = Cell::new(0);
+        render_loop(
+            100,
+            Duration::from_millis(220),
+            || Ok(100 - schedule[step.get() - 1].1),
+            |frames| {
+                if step.get() == 0 {
+                    assert_eq!(frames, 100);
+                } else {
+                    assert_eq!(frames, schedule[step.get() - 1].1);
+                    assert!(frames > 0);
+                }
+                writes.set(writes.get() + 1);
+                Ok(())
+            },
+            || {
+                assert_eq!(writes.get(), 1);
+                Ok(start)
+            },
+            started,
+            || Ok(()),
+            || {
+                if step.get() == schedule.len() {
+                    return Ok(Wake::Stop);
+                }
+                step.set(step.get() + 1);
+                Ok(Wake::Audio)
+            },
+            || start + Duration::from_millis(schedule[step.get() - 1].0),
+            timeout,
+            || "full timeout",
+        )
+    }
+
+    #[test]
+    fn polled_startup_prefill_does_not_count_as_consumption() {
+        assert_eq!(
+            fake_startup(
+                &[(10, 0), (221, 0), (1999, 0)],
+                |_| panic!("prefill is not device consumption"),
+                |_| panic!("deadline has not arrived"),
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn polled_startup_accepts_device_that_begins_consuming_after_300ms() {
+        let mut ready = None;
+        assert_eq!(
+            fake_startup(
+                &[(221, 0), (299, 0), (300, 40), (340, 60), (350, 10)],
+                |progress| ready = Some(progress),
+                |_| panic!("device started within two seconds"),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ready,
+            Some(StartupProgress {
+                first_consumption: Some(Duration::from_millis(300)),
+                elapsed: Duration::from_millis(340),
+                consumed_frames: 100,
+            })
+        );
+    }
+
+    #[test]
+    fn polled_startup_waits_for_whole_buffer_after_initial_partial_consumption() {
+        let mut ready = None;
+        assert_eq!(
+            fake_startup(
+                &[(5, 10), (225, 0), (505, 0), (510, 40), (550, 50), (560, 10)],
+                |progress| ready = Some(progress),
+                |_| panic!("device started within two seconds"),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ready,
+            Some(StartupProgress {
+                first_consumption: Some(Duration::from_millis(5)),
+                elapsed: Duration::from_millis(550),
+                consumed_frames: 100,
+            })
+        );
+    }
+
+    #[test]
+    fn polled_startup_trickle_does_not_extend_two_second_deadline() {
+        let schedule: Vec<_> = (1..=10).map(|step| (step * 200, 5)).collect();
+        let mut timed_out = None;
+        assert_eq!(
+            fake_startup(
+                &schedule,
+                |_| panic!("only half the device buffer was consumed"),
+                |progress| {
+                    timed_out = Some(progress);
+                    "startup timeout"
+                },
+            ),
+            Err("startup timeout")
+        );
+        assert_eq!(
+            timed_out,
+            Some(StartupProgress {
+                first_consumption: Some(Duration::from_millis(200)),
+                elapsed: START_TIMEOUT,
+                consumed_frames: 50,
+            })
+        );
+    }
+
+    #[test]
+    fn polled_startup_whole_buffer_observed_after_deadline_is_too_late() {
+        assert_eq!(
+            fake_startup(
+                &[(1999, 99), (2001, 1)],
+                |_| panic!("deadline already passed"),
+                |progress| {
+                    assert_eq!(progress.consumed_frames, 100);
+                    "startup timeout"
+                },
+            ),
+            Err("startup timeout")
+        );
+    }
+
+    #[test]
+    fn polled_startup_whole_buffer_at_deadline_is_ready() {
+        let mut ready = None;
+        assert_eq!(
+            fake_startup(
+                &[(1999, 99), (2000, 1)],
+                |progress| ready = Some(progress),
+                |_| panic!("device consumed a whole buffer at the deadline"),
+            ),
+            Ok(())
+        );
+        assert_eq!(ready.unwrap().elapsed, START_TIMEOUT);
+    }
+
+    #[test]
+    fn exclusive_start_timeout_falls_back_to_shared_with_paired_physical_stream_events() {
+        use std::cell::Cell;
+
+        struct Shared;
+        impl PhysicalOutput for Shared {}
+
+        let (wake, _) = unbounded();
+        let selection = OutputSelection {
+            mode: crate::settings::AudioOutputMode::WasapiExclusive,
+            device_id: Some("fixed".into()),
+            label: "fixed".into(),
+        };
+        let (request, worker) = AudioOutputRequest::selected_joinable_for_test(
+            crate::video::EngineEventSender::new(
+                wake,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            selection.clone(),
+        );
+        let request_id = request.id();
+        let source = Arc::new(Mutex::new(crate::video::audio::AudioBuffer::empty(44_100)));
+        let render_source = source.clone();
+        let (captured, events) = unbounded();
+        request.arm(
+            Box::new(ConnectionJob(
+                move |ledger: &mut ledger::Ledger, request: &Arc<AudioOutputRequest>| {
+                    let (result, recorded) = super::super::capture_events_for_test(|| {
+                        connection::open(
+                            ledger,
+                            request,
+                            &selection,
+                            connection::Target {
+                                endpoint: "fixed".into(),
+                                label: "fixed".into(),
+                                rate: 44_100,
+                                mix_sample_rate: None,
+                            },
+                            &render_source,
+                            |_| {
+                                feed::Source::new(
+                                    request,
+                                    Arc::new(
+                                        crate::video::audio_diagnostics::AudioDiagnostics::new(
+                                            Instant::now(),
+                                        ),
+                                    ),
+                                    |out| out.fill(0.0),
+                                )
+                            },
+                            |kind, target, feed, stream_id| {
+                                if kind == BackendKind::WasapiExclusive {
+                                    let (tx, rx) = crossbeam_channel::bounded(1);
+                                    let reply = OpenReply(Some(tx));
+                                    let origin = Instant::now();
+                                    let elapsed = Cell::new(Duration::ZERO);
+                                    let result = {
+                                        let mut physical =
+                                            PhysicalStart::new(request_id, stream_id);
+                                        render_loop(
+                                            100,
+                                            Duration::from_millis(220),
+                                            || Ok(100),
+                                            |_| Ok(()),
+                                            || {
+                                                physical.record(&[("stream_id", stream_id.into())]);
+                                                Ok(origin)
+                                            },
+                                            |_| panic!("device never consumed any frames"),
+                                            || Ok(()),
+                                            || {
+                                                elapsed
+                                                    .set(elapsed.get() + Duration::from_millis(10));
+                                                assert!(elapsed.get() <= START_TIMEOUT);
+                                                Ok(Wake::Audio)
+                                            },
+                                            || origin + elapsed.get(),
+                                            |progress| {
+                                                assert_eq!(progress.elapsed, START_TIMEOUT);
+                                                assert_eq!(progress.first_consumption, None);
+                                                assert_eq!(progress.consumed_frames, 0);
+                                                START_TIMEOUT_REASON.to_owned()
+                                            },
+                                            || "full timeout".to_owned(),
+                                        )
+                                    };
+                                    reply.failed(result.unwrap_err(), |error| feed.lost(error, 2));
+                                    return Err(rx.recv().unwrap().unwrap_err());
+                                }
+                                Ok((
+                                    Box::new(Shared) as PhysicalStream,
+                                    OpenedFormat::shared(
+                                        target.rate,
+                                        target.endpoint.clone(),
+                                        target.label.clone(),
+                                    ),
+                                ))
+                            },
+                        )
+                    });
+                    captured.send(recorded).unwrap();
+                    result
+                },
+            )),
+            Box::new(move || {
+                crate::video::audio::revoke_candidate_buffer(&source);
+            }),
+        );
+        let state = request.begin(true);
+        assert!(matches!(state, OutputState::Ready { format, .. }
+            if format.backend == BackendKind::SharedCpal
+                && format.endpoint_id == "fixed"
+                && format.sample_rate == 44_100
+                && format.fallback_notice.as_deref().is_some_and(|notice| notice.contains(START_TIMEOUT_REASON))));
+        let recorded = events.recv_timeout(Duration::from_secs(1)).unwrap();
+        let start = recorded
+            .iter()
+            .find(|event| event.name == "stream_open")
+            .unwrap();
+        let end = recorded
+            .iter()
+            .find(|event| event.name == "stream_end")
+            .unwrap();
+        assert_eq!(start.field("stream_id"), end.field("stream_id"));
+        assert_eq!(
+            end.field("opened_request_id")
+                .and_then(serde_json::Value::as_u64),
+            Some(request_id)
+        );
+        assert!(end.field("request_id").is_none());
+        assert_eq!(
+            recorded
+                .into_iter()
+                .map(|event| {
+                    let id = event
+                        .field("request_id")
+                        .or_else(|| event.field("opened_request_id"))
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap();
+                    (event.name, id)
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                ("stream_open".to_owned(), request_id),
+                ("stream_end".to_owned(), request_id),
+                ("exclusive_open_failed".to_owned(), request_id),
+            ]
+        );
+        request.close();
+        drop(request);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn exclusive_failure_after_ready_only_notifies_loss() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let mut reply = OpenReply(Some(tx));
+        let mut lost = Vec::new();
+        let mut format = OpenedFormat::shared(44_100, "fake".into(), "fake".into());
+        format.backend = BackendKind::WasapiExclusive;
+        let result = fake_startup(
+            &[(10, 100), (230, 0), (231, 0)],
+            |_| reply.ready(format),
+            |_| panic!("device already started"),
+        );
+        assert_eq!(result, Err("full timeout"));
+        reply.failed(result.unwrap_err().to_owned(), |error| lost.push(error));
+        assert!(rx.recv().unwrap().is_ok());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        ));
+        assert_eq!(lost, vec!["full timeout"]);
+    }
+
     #[test]
     fn polled_full_buffer_skips_render_times_out_and_resets_after_write() {
         use std::cell::Cell;
-        for (steps, refill, expect_lost) in
-            [(22, false, false), (23, false, true), (40, true, false)]
-        {
-            let start = Instant::now();
-            let step = Cell::new(0);
-            let writes = Cell::new(0);
-            let result = render_loop(
-                1764,
-                Duration::from_millis(220),
-                || {
-                    Ok::<_, &str>(if refill && step.get() == 20 {
-                        1323
+        for period_ms in [10, 20] {
+            let timeout_ms = period_ms * 2 + 200;
+            let limit = timeout_ms / 10;
+            for (steps, refill, expect_lost) in [
+                (limit, false, false),
+                (limit + 1, false, true),
+                (2 * limit - 2, true, false),
+            ] {
+                let start = Instant::now();
+                let step = Cell::new(0);
+                let writes = Cell::new(0);
+                let ready = Cell::new(false);
+                let result = render_loop(
+                    1764,
+                    Duration::from_millis(timeout_ms),
+                    || {
+                        Ok::<_, &str>(if step.get() == 1 {
+                            0
+                        } else if refill && step.get() == limit {
+                            1323
+                        } else {
+                            1764
+                        })
+                    },
+                    |frames| {
+                        assert_eq!(frames, if writes.get() < 2 { 1764 } else { 441 });
+                        writes.set(writes.get() + 1);
+                        Ok(())
+                    },
+                    || {
+                        assert_eq!(writes.get(), 1);
+                        Ok(start)
+                    },
+                    |_| ready.set(true),
+                    || Ok(()),
+                    || {
+                        step.set(step.get() + 1);
+                        Ok(if step.get() > steps + 1 {
+                            Wake::Stop
+                        } else {
+                            Wake::Audio
+                        })
+                    },
+                    || start + Duration::from_millis(step.get() * 10),
+                    |_| "startup timeout",
+                    || "full timeout",
+                );
+                assert!(ready.get());
+                assert_eq!(
+                    result,
+                    if expect_lost {
+                        Err("full timeout")
                     } else {
-                        1764
-                    })
-                },
-                |frames| {
-                    assert_eq!(frames, if writes.get() == 0 { 1764 } else { 441 });
-                    writes.set(writes.get() + 1);
-                    Ok(())
-                },
-                || {
-                    assert_eq!(writes.get(), 1);
-                    Ok(())
-                },
-                || Ok(()),
-                || {
-                    step.set(step.get() + 1);
-                    Ok(if step.get() > steps {
-                        Wake::Stop
-                    } else {
-                        Wake::Audio
-                    })
-                },
-                || start + Duration::from_millis(step.get() * 10),
-                || "full timeout",
-            );
-            assert_eq!(result.is_err(), expect_lost);
-            assert_eq!(writes.get(), if refill { 2 } else { 1 });
+                        Ok(())
+                    }
+                );
+                assert_eq!(writes.get(), if refill { 3 } else { 2 });
+            }
         }
     }
 
     #[test]
     fn polled_timer_errors_before_start_and_after_start_are_propagated() {
         use std::cell::Cell;
-        for fail_arm in [1, 2] {
+        for fail_arm in [1, 2, 3] {
             let arms = Cell::new(0);
             let started = Cell::new(false);
+            let ready = Cell::new(false);
             let result = render_loop(
                 100,
                 Duration::from_millis(220),
-                || Ok::<_, &str>(100),
+                || Ok::<_, &str>(if arms.get() == 1 { 100 } else { 0 }),
                 |_| Ok(()),
                 || {
                     started.set(true);
-                    Ok(())
+                    Ok(Instant::now())
                 },
+                |_| ready.set(true),
                 || {
                     arms.set(arms.get() + 1);
                     if arms.get() == fail_arm {
@@ -659,24 +1110,32 @@ mod tests {
                 },
                 || Ok(Wake::Audio),
                 Instant::now,
+                |_| "startup timeout",
                 || "full timeout",
             );
             assert_eq!(result, Err("timer"));
-            assert_eq!(started.get(), fail_arm == 2);
+            assert_eq!(started.get(), fail_arm >= 2);
+            assert_eq!(ready.get(), fail_arm == 3);
         }
     }
 
     #[test]
     fn polled_padding_and_device_write_failures_exit_without_retry() {
         use std::cell::Cell;
-        for fail in ["padding", "write"] {
+        for (fail, after_ready) in [
+            ("padding", false),
+            ("write", false),
+            ("padding", true),
+            ("write", true),
+        ] {
             let writes = Cell::new(0);
             let started = Cell::new(false);
+            let ready = Cell::new(false);
             let result = render_loop(
                 100,
                 Duration::from_millis(220),
                 || {
-                    if fail == "padding" {
+                    if fail == "padding" && (!after_ready || ready.get()) {
                         Err("device lost")
                     } else {
                         Ok(0)
@@ -684,7 +1143,7 @@ mod tests {
                 },
                 |_| {
                     writes.set(writes.get() + 1);
-                    if started.get() {
+                    if started.get() && fail == "write" && (!after_ready || ready.get()) {
                         Err("device lost")
                     } else {
                         Ok(())
@@ -692,15 +1151,21 @@ mod tests {
                 },
                 || {
                     started.set(true);
-                    Ok(())
+                    Ok(Instant::now())
                 },
+                |_| ready.set(true),
                 || Ok(()),
                 || Ok(Wake::Audio),
                 Instant::now,
+                |_| "startup timeout",
                 || "full timeout",
             );
             assert_eq!(result, Err("device lost"));
-            assert_eq!(writes.get(), if fail == "padding" { 1 } else { 2 });
+            assert_eq!(ready.get(), after_ready);
+            assert_eq!(
+                writes.get(),
+                1 + usize::from(fail == "write") + usize::from(after_ready)
+            );
         }
     }
 }

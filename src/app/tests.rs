@@ -83795,6 +83795,35 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     }
 
     #[test]
+    #[cfg(windows)]
+    fn tray_residency_keeps_shared_and_exclusive_output_in_use() {
+        for exclusive in [false, true] {
+            let mut app = setup_app();
+            let path = app.tmp.path().join("tray-standby-1408.mp4");
+            let video = push_video(&mut app, path.to_str().unwrap());
+            app.fullscreen_idx = Some(video);
+            app.selected = Some(video);
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+            let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+            let output = crate::video::audio::install_standby_test_output(&mut player, exclusive);
+            player.set_playing(true);
+            assert!(player.intent_playing());
+            app.fs_cache.insert(
+                video,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            assert_eq!(app.prepare_media_session_for_tray_residency(), 1);
+            output.assert_still_in_use();
+            app.window_visible = false;
+            app.sync_after_restore(&egui::Context::default());
+            output.assert_still_in_use();
+        }
+    }
+
+    #[test]
     fn remote_session_acquire_closes_local_progress_without_auto_resume() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
