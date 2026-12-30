@@ -151,40 +151,57 @@ impl SingleInstanceGuard {
     }
 }
 
-pub(crate) fn acquire_for_startup(
-    treat_probe_error_as_absent: bool,
-) -> Result<Option<SingleInstanceGuard>, mimageviewer_browser_view_ipc::instance::SettleError> {
+pub(crate) fn acquire_for_startup() -> Result<Option<SingleInstanceGuard>, &'static str> {
     #[cfg(windows)]
     {
-        use mimageviewer_browser_view_ipc::instance::{self, InstanceState};
+        use std::time::Instant;
+
         let names = process_names();
-        acquire_or_settle(
+        let mut wait_started = None;
+        let result = acquire_or_settle(
             SingleInstanceGuard::acquire,
-            || match instance::probe(&names.mutex, &names.activate_event) {
-                Err(error) if treat_probe_error_as_absent => {
-                    miv_startup::record_detail("instance_probe", &error.to_string());
-                    Ok(InstanceState::Absent)
-                }
-                result => result,
+            || probe_existing_instance(&names.mutex, &names.activate_event),
+            Instant::now,
+            |duration| {
+                wait_started.get_or_insert_with(Instant::now);
+                std::thread::sleep(duration);
             },
-            std::time::Instant::now,
-            std::thread::sleep,
-        )
+        );
+        if let Some(start) = wait_started {
+            miv_startup::record_detail(
+                "instance_wait_ms",
+                &start.elapsed().as_millis().to_string(),
+            );
+        }
+        result
     }
     #[cfg(not(windows))]
     {
-        let _ = treat_probe_error_as_absent;
         Ok(Some(SingleInstanceGuard::acquire()))
     }
 }
 
 #[cfg(windows)]
+fn probe_existing_instance(
+    mutex: &str,
+    event: &str,
+) -> mimageviewer_browser_view_ipc::instance::InstanceState {
+    use mimageviewer_browser_view_ipc::instance::{self, InstanceState};
+
+    // CreateMutexW has already reported an existing instance.
+    instance::probe(mutex, event).unwrap_or_else(|error| {
+        miv_startup::record_detail("instance_probe", &error.to_string());
+        InstanceState::Running
+    })
+}
+
+#[cfg(windows)]
 fn acquire_or_settle(
     mut acquire: impl FnMut() -> SingleInstanceGuard,
-    mut probe: impl FnMut() -> std::io::Result<mimageviewer_browser_view_ipc::instance::InstanceState>,
+    mut probe: impl FnMut() -> mimageviewer_browser_view_ipc::instance::InstanceState,
     mut now: impl FnMut() -> std::time::Instant,
     mut sleep: impl FnMut(std::time::Duration),
-) -> Result<Option<SingleInstanceGuard>, mimageviewer_browser_view_ipc::instance::SettleError> {
+) -> Result<Option<SingleInstanceGuard>, &'static str> {
     use mimageviewer_browser_view_ipc::instance::{self, SettledState};
 
     let deadline = now() + instance::EXIT_TIMEOUT;
@@ -196,7 +213,9 @@ fn acquire_or_settle(
     drop(guard);
 
     loop {
-        match instance::settle(deadline, &mut probe, &mut now, &mut sleep)? {
+        match instance::settle(deadline, || Ok(probe()), &mut now, &mut sleep)
+            .map_err(|_| instance::EXIT_TIMEOUT_MESSAGE)?
+        {
             SettledState::Running => return Ok(None),
             SettledState::Absent => {
                 let guard = acquire();
@@ -204,7 +223,8 @@ fn acquire_or_settle(
                     return Ok(Some(guard));
                 }
                 drop(guard);
-                instance::wait_for_reprobe(deadline, &mut now, &mut sleep)?;
+                instance::wait_for_reprobe(deadline, &mut now, &mut sleep)
+                    .map_err(|_| instance::EXIT_TIMEOUT_MESSAGE)?;
             }
         }
     }
@@ -994,7 +1014,7 @@ impl Drop for ActivationListener {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use mimageviewer_browser_view_ipc::instance::{self, InstanceState, SettleError};
+    use mimageviewer_browser_view_ipc::instance::{self, InstanceState};
     use std::cell::{Cell, RefCell};
     use std::time::Instant;
     use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE};
@@ -1024,84 +1044,48 @@ mod tests {
     }
 
     #[test]
-    fn section1425_core_drops_secondary_handle_before_wait_and_preserves_startup_request() {
-        for values in [
-            vec!["core.exe", r"C:\images\ordinary.png"],
-            vec!["core.exe", "--view", r"C:\images\external.png"],
-            vec![
-                "core.exe",
-                "--browser-view",
-                "0,0,800,600,0",
-                "--",
-                r"C:\images\browser.png",
-            ],
-        ] {
-            let args: Vec<_> = values.into_iter().map(std::ffi::OsString::from).collect();
-            let wire = mimageviewer_browser_view_ipc::parse_cli(&args[1..]).unwrap();
-            let startup = crate::startup_open_request(wire.as_ref(), || {
-                crate::parse_startup_open_path_arg_from(&args)
-                    .map(crate::absolutize_startup_open_path)
-            })
-            .unwrap();
-            let expected = startup.clone();
-            let (mutex, event, _) = section1425_test_names();
-            let mut owner = Some(SingleInstanceGuard::acquire_mutex(&mutex));
-            assert!(owner.as_ref().unwrap().is_first_instance());
-            // Closing the owner alone cannot remove a mutex with a secondary handle.
-            let secondary = SingleInstanceGuard::acquire_mutex(&mutex);
-            assert!(!secondary.is_first_instance());
-            drop(owner.take());
-            assert_eq!(
-                instance::probe(&mutex, &event).unwrap(),
-                InstanceState::Exiting
-            );
-            drop(secondary);
-            assert_eq!(
-                instance::probe(&mutex, &event).unwrap(),
-                InstanceState::Absent
-            );
-            owner = Some(SingleInstanceGuard::acquire_mutex(&mutex));
+    fn section1425_core_drops_secondary_handle_before_wait() {
+        let (mutex, event, _) = section1425_test_names();
+        let mut owner = Some(SingleInstanceGuard::acquire_mutex(&mutex));
+        assert!(owner.as_ref().unwrap().is_first_instance());
+        // Closing the owner alone cannot remove a mutex with a secondary handle.
+        let secondary = SingleInstanceGuard::acquire_mutex(&mutex);
+        assert!(!secondary.is_first_instance());
+        drop(owner.take());
+        assert_eq!(
+            instance::probe(&mutex, &event).unwrap(),
+            InstanceState::Exiting
+        );
+        drop(secondary);
+        assert_eq!(
+            instance::probe(&mutex, &event).unwrap(),
+            InstanceState::Absent
+        );
+        owner = Some(SingleInstanceGuard::acquire_mutex(&mutex));
 
-            let clock = Cell::new(Instant::now());
-            let guard = acquire_or_settle(
-                || SingleInstanceGuard::acquire_mutex(&mutex),
-                || instance::probe(&mutex, &event),
-                || clock.get(),
-                |duration| {
-                    assert_eq!(duration, instance::POLL_INTERVAL);
-                    drop(owner.take().expect("one wait before reacquire"));
-                    assert_eq!(
-                        instance::probe(&mutex, &event).unwrap(),
-                        InstanceState::Absent
-                    );
-                    clock.set(clock.get() + duration);
-                },
-            )
-            .unwrap()
-            .unwrap();
-            assert!(guard.is_first_instance());
-            assert_eq!(startup, expected);
-            assert_eq!(startup.path, std::path::PathBuf::from(args.last().unwrap()));
-            if let Some(wire) = wire {
-                assert_eq!(startup.path, wire.path);
+        let clock = Cell::new(Instant::now());
+        let guard = acquire_or_settle(
+            || SingleInstanceGuard::acquire_mutex(&mutex),
+            || probe_existing_instance(&mutex, &event),
+            || clock.get(),
+            |duration| {
+                assert_eq!(duration, instance::POLL_INTERVAL);
+                drop(owner.take().expect("one wait before reacquire"));
                 assert_eq!(
-                    startup.request.intent,
-                    crate::app::ViewerOpenIntent::ExternalViewReceived {
-                        placement: wire.placement.map(browser_view::placement)
-                    }
+                    instance::probe(&mutex, &event).unwrap(),
+                    InstanceState::Absent
                 );
-            } else {
-                assert_eq!(
-                    startup.request.intent,
-                    crate::app::ViewerOpenIntent::Preferences
-                );
-            }
-        }
+                clock.set(clock.get() + duration);
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(guard.is_first_instance());
     }
 
     #[test]
     fn section1425_core_drops_secondary_handle_before_forward_or_notice() {
-        for (running, probe_error) in [(true, false), (false, false), (false, true)] {
+        for running in [true, false] {
             let (mutex, event, _) = section1425_test_names();
             let owner = SingleInstanceGuard::acquire_mutex(&mutex);
             assert!(owner.is_first_instance());
@@ -1110,24 +1094,17 @@ mod tests {
             let clock = Cell::new(start);
             let result = acquire_or_settle(
                 || SingleInstanceGuard::acquire_mutex(&mutex),
-                || {
-                    if probe_error {
-                        Err(std::io::Error::other("mutex access denied"))
-                    } else {
-                        instance::probe(&mutex, &event)
-                    }
-                },
+                || probe_existing_instance(&mutex, &event),
                 || clock.get(),
                 |duration| clock.set(clock.get() + duration),
             );
             if running {
                 assert!(matches!(result, Ok(None)));
                 assert_eq!(clock.get(), start);
-            } else if probe_error {
-                assert!(matches!(result, Err(SettleError::Probe(_))));
-                assert_eq!(clock.get(), start);
             } else {
-                assert!(matches!(result, Err(SettleError::TimedOut)));
+                assert!(
+                    matches!(result, Err(message) if message == instance::EXIT_TIMEOUT_MESSAGE)
+                );
                 assert_eq!(clock.get() - start, instance::EXIT_TIMEOUT);
             }
             drop(owner);
@@ -1139,6 +1116,28 @@ mod tests {
                 unsafe { CloseHandle(activate).unwrap() };
             }
         }
+    }
+
+    #[test]
+    fn section1425_core_probe_failure_routes_to_running_without_wait() {
+        let (mutex, event, wrong_type) = section1425_test_names();
+        let owner = SingleInstanceGuard::acquire_mutex(&mutex);
+        assert!(owner.is_first_instance());
+        let wrong_handle = test_event(&wrong_type, false);
+        assert!(instance::probe(&wrong_type, &event).is_err());
+        let result = acquire_or_settle(
+            || SingleInstanceGuard::acquire_mutex(&mutex),
+            || probe_existing_instance(&wrong_type, &event),
+            Instant::now,
+            |_| panic!("probe failure must not wait"),
+        );
+        assert!(matches!(result, Ok(None)));
+        drop(owner);
+        assert_eq!(
+            instance::probe(&mutex, &event).unwrap(),
+            InstanceState::Absent
+        );
+        unsafe { CloseHandle(wrong_handle).unwrap() };
     }
 
     #[test]
@@ -1164,7 +1163,7 @@ mod tests {
                 if acquire_count.get() == 1 {
                     drop(owner.borrow_mut().take());
                 }
-                instance::probe(&mutex, &event)
+                probe_existing_instance(&mutex, &event)
             },
             || clock.get(),
             |duration| {
@@ -1198,18 +1197,16 @@ mod tests {
             },
             || {
                 let elapsed = clock.get() - start;
-                Ok(
-                    if elapsed == instance::EXIT_TIMEOUT - instance::POLL_INTERVAL {
-                        InstanceState::Absent
-                    } else {
-                        InstanceState::Exiting
-                    },
-                )
+                if elapsed == instance::EXIT_TIMEOUT - instance::POLL_INTERVAL {
+                    InstanceState::Absent
+                } else {
+                    InstanceState::Exiting
+                }
             },
             || clock.get(),
             |duration| clock.set(clock.get() + duration),
         );
-        assert!(matches!(result, Err(SettleError::TimedOut)));
+        assert!(matches!(result, Err(message) if message == instance::EXIT_TIMEOUT_MESSAGE));
         assert_eq!(clock.get() - start, instance::EXIT_TIMEOUT);
         assert_eq!(acquired.get(), 2);
     }

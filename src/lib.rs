@@ -1620,8 +1620,13 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     #[cfg(windows)]
     let dcomp_presenter_config = dcomp_presenter_test::parse_config();
     let perf_log_path = parse_perf_log_path_arg();
-    let startup_open_path =
-        startup_open_request(browser_request.as_ref(), parse_startup_open_path_arg);
+    let startup_open_path = browser_request
+        .as_ref()
+        .map(single_instance::browser_view::startup_request)
+        .or_else(|| {
+            parse_startup_open_path_arg()
+                .map(|path| app::ExplicitOpenPath::new(path, app::ViewerOpenRequest::preferences()))
+        });
     arguments_trace.finish(miv_startup::Outcome::Ok);
 
     // --pdf-worker モード: GUI なしで PDFium ワーカープロセスとして起動
@@ -1715,23 +1720,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     session.instance = if skip_single_instance {
         None
     } else {
-        let admission = startup_result(miv_startup::Stage::Instance, "core-instance", || {
-            single_instance::acquire_for_startup(browser_request.is_none())
-        });
+        let admission = startup_result(
+            miv_startup::Stage::Instance,
+            "core-instance",
+            single_instance::acquire_for_startup,
+        );
         let guard = match admission {
             Ok(guard) => guard,
-            Err(error) => {
-                use mimageviewer_browser_view_ipc::instance::{EXIT_TIMEOUT_MESSAGE, SettleError};
-                let notice = match error {
-                    SettleError::TimedOut => {
-                        miv_startup::record_detail("process.disposition", "instance-exit-timeout");
-                        EXIT_TIMEOUT_MESSAGE
-                    }
-                    SettleError::Probe(error) => {
-                        miv_startup::record_detail("instance_probe", &error.to_string());
-                        mimageviewer_browser_view_ipc::RESTART_MESSAGE
-                    }
-                };
+            Err(notice) => {
+                miv_startup::record_detail("process.disposition", "instance-exit-timeout");
                 entry_trace.finish(miv_startup::Outcome::Error);
                 exit_startup_with_notice(1, session, Some(notice.to_owned()));
             }
@@ -2878,18 +2875,6 @@ fn parse_play_test_config() -> Option<app::PlayTestConfig> {
             .filter(|v| v.is_finite() && *v >= 0.0),
         skip_vst3: has_arg("--play-test-skip-vst3"),
     })
-}
-
-fn startup_open_request(
-    browser_request: Option<&mimageviewer_browser_view_ipc::Request>,
-    ordinary_path: impl FnOnce() -> Option<std::path::PathBuf>,
-) -> Option<app::ExplicitOpenPath> {
-    browser_request
-        .map(single_instance::browser_view::startup_request)
-        .or_else(|| {
-            ordinary_path()
-                .map(|path| app::ExplicitOpenPath::new(path, app::ViewerOpenRequest::preferences()))
-        })
 }
 
 fn parse_startup_open_path_arg() -> Option<std::path::PathBuf> {

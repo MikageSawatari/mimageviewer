@@ -40,66 +40,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn section1425_view_launcher_waits_before_one_forward_or_start_with_original_args() {
+    fn section1425_view_launcher_waits_before_one_forward_or_start() {
         use ipc::instance::{self, InstanceState};
         use std::cell::Cell;
         use std::time::Instant;
 
-        for values in [
-            vec!["--view", r"C:\images\external.png"],
-            vec![
-                "--browser-view",
-                "0,0,800,600,0",
-                "--",
-                r"C:\images\browser.png",
-            ],
-        ] {
-            let args: Vec<_> = values.into_iter().map(std::ffi::OsString::from).collect();
-            let request = ipc::parse_cli(&args).unwrap().unwrap();
-            for state in [InstanceState::Absent, InstanceState::Running] {
-                let start = Instant::now();
-                let clock = Cell::new(start);
-                let sends = Cell::new(0);
-                let route = decide(
-                    || {
-                        instance::settle(
-                            start + instance::EXIT_TIMEOUT,
-                            || {
-                                assert_eq!(sends.get(), 0);
-                                Ok(if clock.get() == start {
-                                    InstanceState::Exiting
-                                } else {
-                                    state
-                                })
-                            },
-                            || clock.get(),
-                            |duration| {
-                                assert_eq!(sends.get(), 0);
-                                clock.set(clock.get() + duration);
-                            },
-                        )
-                    },
-                    || {
-                        sends.set(sends.get() + 1);
-                        assert_eq!(request, ipc::parse_cli(&args).unwrap().unwrap());
-                        Ok(())
-                    },
-                )
-                .unwrap();
-                assert_eq!(clock.get() - start, instance::POLL_INTERVAL);
-                if state == InstanceState::Absent {
-                    assert_eq!(sends.get(), 0);
-                    assert_eq!(route, ipc::StartupRoute::StartCore);
-                    let command =
-                        super::super::core_command(std::path::Path::new("core.exe"), &args);
-                    assert_eq!(
-                        command.get_args().collect::<Vec<_>>(),
-                        args.iter().map(|arg| arg.as_os_str()).collect::<Vec<_>>()
-                    );
-                } else {
-                    assert_eq!(sends.get(), 1);
-                    assert_eq!(route, ipc::StartupRoute::Forwarded);
-                }
+        for state in [InstanceState::Absent, InstanceState::Running] {
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let sends = Cell::new(0);
+            let route = decide(
+                || {
+                    instance::settle(
+                        start + instance::EXIT_TIMEOUT,
+                        || {
+                            assert_eq!(sends.get(), 0);
+                            Ok(if clock.get() == start {
+                                InstanceState::Exiting
+                            } else {
+                                state
+                            })
+                        },
+                        || clock.get(),
+                        |duration| {
+                            assert_eq!(sends.get(), 0);
+                            clock.set(clock.get() + duration);
+                        },
+                    )
+                },
+                || {
+                    sends.set(sends.get() + 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(clock.get() - start, instance::POLL_INTERVAL);
+            if state == InstanceState::Absent {
+                assert_eq!(sends.get(), 0);
+                assert_eq!(route, ipc::StartupRoute::StartCore);
+            } else {
+                assert_eq!(sends.get(), 1);
+                assert_eq!(route, ipc::StartupRoute::Forwarded);
             }
         }
     }

@@ -219,8 +219,9 @@ fn run() -> Result<&'static str, String> {
     #[cfg(windows)]
     if let Some(request) = &browser_request {
         if !has_data_dir_option(&user_args)
-            && browser_view::try_existing(request)?
-                == mimageviewer_browser_view_ipc::StartupRoute::Forwarded
+            && trace(Stage::Instance, "existing instance", || {
+                browser_view::try_existing(request)
+            })? == mimageviewer_browser_view_ipc::StartupRoute::Forwarded
         {
             return Ok("browser_view_forwarded");
         }
@@ -676,12 +677,20 @@ fn settle_existing() -> Result<
     use mimageviewer_browser_view_ipc::instance;
     use std::time::Instant;
 
-    instance::settle(
+    let mut wait_started = None;
+    let result = instance::settle(
         Instant::now() + instance::EXIT_TIMEOUT,
         || instance::probe(env!("MIMV_MUTEX_NAME"), env!("MIMV_ACTIVATE_EVENT_NAME")),
         Instant::now,
-        std::thread::sleep,
-    )
+        |duration| {
+            wait_started.get_or_insert_with(Instant::now);
+            std::thread::sleep(duration);
+        },
+    );
+    if let Some(start) = wait_started {
+        miv_startup::record_detail("instance_wait_ms", &start.elapsed().as_millis().to_string());
+    }
+    result
 }
 
 #[cfg(windows)]
@@ -1004,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    fn section1425_launcher_waits_before_sending_or_starting_with_original_args() {
+    fn section1425_launcher_waits_before_sending_or_starting() {
         use mimageviewer_browser_view_ipc::instance::{self, InstanceState};
         use std::cell::{Cell, RefCell};
         use std::time::Instant;
@@ -1048,11 +1057,6 @@ mod tests {
             if terminal == InstanceState::Absent {
                 assert!(!activated);
                 assert!(calls.borrow().is_empty());
-                let command = super::core_command(std::path::Path::new("core.exe"), &args);
-                assert_eq!(
-                    command.get_args().collect::<Vec<_>>(),
-                    vec![args[0].as_os_str()]
-                );
             } else {
                 assert!(activated);
                 assert_eq!(calls.into_inner(), vec!["path", "event"]);

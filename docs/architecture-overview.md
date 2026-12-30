@@ -413,7 +413,9 @@ mutex と activate event の有無で Absent / Running / Exiting を区別し、
 終了処理中は 50 ms ごとに再判定する (期限 10 秒)。
 launcher は Absent なら元の引数で core を起動し、Running なら既存の転送経路を使う。
 `--data-dir` 指定時は core が判定する。core は二重起動の mutex handle を即座に閉じ、
-Absent なら同じ期限の中で取り直す。
+Absent なら同じ期限の中で取り直す。core の probe 失敗は既存 mutex を検出済みなので Running として
+既存の転送経路を使い、理由を起動診断に記録する。launcher・core とも待機した場合は、期限切れも含め
+待機時間を `instance_wait_ms` に一度記録する。
 `App::on_exit` の最初で activate / shutdown の待ち受けに停止を知らせ、待ち受けスレッドが event を閉じる。
 mutex は `GuiRunSession` が main の最後まで保持する。
 [終了中の再起動計画](exit-relaunch-1425-plan.md)。
