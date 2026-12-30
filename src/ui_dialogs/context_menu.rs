@@ -23,8 +23,8 @@ mod plane_copy_tests;
 pub(crate) use plane_copy_tests::intercept_capture_clipboard_work_for_test;
 use std::path::{Path, PathBuf};
 
-use crate::app::DisplayMirrorSource;
 use crate::app::is_synthetic_view_path;
+use crate::app::{ContextMenuAnchor, DisplayMirrorSource};
 use crate::context_menu_model::{
     AssociatedAppMenuEntry, CheckedFileOperationSelection, ContextMenuActionState,
     ContextMenuInput, ContextMenuItemKind, ContextMenuSurface, ContextMenuViewFlags,
@@ -32,7 +32,7 @@ use crate::context_menu_model::{
 };
 use crate::grid_item::{GridItem, checked_virtual_selection_message};
 use crate::native_context_menu::{
-    NativeContextMenuRequest, NativeContextMenuResult, ShellMenuPlacement,
+    NativeContextMenuRequest, NativeContextMenuResult, NativeMenuAnchor, ShellMenuPlacement,
 };
 
 /// Adopt only a canceled video menu's interval; no desktop menu is needed here.
@@ -1243,7 +1243,7 @@ impl crate::app::App {
         let mut jump_request = None;
         let mut copy_path = false;
         let checked_count = self.checked.len();
-        let pos = self.context_menu_pos;
+        let pos = self.context_menu_anchor.pos();
         let shown = egui::Window::new("bookmark-grid-context")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("bookmark_grid_context_menu"))
@@ -1388,11 +1388,12 @@ impl crate::app::App {
         let mut close = false;
 
         // 記録済みの座標に固定表示
-        let pos = self.context_menu_pos;
+        let anchor = self.context_menu_anchor;
+        let pos = anchor.pos();
         if !self.items_are_reading_history_view {
             match self.try_show_native_grid_context_menu(
                 ctx,
-                pos,
+                anchor,
                 idx,
                 item.clone(),
                 is_folder_context,
@@ -1463,7 +1464,7 @@ impl crate::app::App {
     fn try_show_native_grid_context_menu(
         &mut self,
         ctx: &egui::Context,
-        pos: egui::Pos2,
+        anchor: ContextMenuAnchor,
         idx: usize,
         item: GridItem,
         is_folder_context: bool,
@@ -1476,7 +1477,8 @@ impl crate::app::App {
         if surface == ContextMenuSurface::Fullscreen
             && let Some(result) =
                 crate::app::native_video_context_menu_tests::intercept_native_fullscreen_menu(
-                    idx, pos,
+                    idx,
+                    anchor.pos(),
                 )
         {
             return NativeGridContextMenuOutcome::Consumed {
@@ -1543,7 +1545,12 @@ impl crate::app::App {
             .flatten();
         let request = NativeContextMenuRequest {
             hwnd,
-            screen_pos: (pos.x.round() as i32, pos.y.round() as i32),
+            anchor: match anchor {
+                ContextMenuAnchor::Mouse(_) => NativeMenuAnchor::OsCursor,
+                ContextMenuAnchor::Touch(pos) => {
+                    NativeMenuAnchor::from_egui_client_point(pos, ctx.pixels_per_point())
+                }
+            },
             background_folder,
             paths: target.native_menu_paths(),
             miv_items,
@@ -2943,7 +2950,7 @@ impl crate::app::App {
         let pos = self.fs_context_menu_pos;
         match self.try_show_native_grid_context_menu(
             ctx,
-            pos,
+            ContextMenuAnchor::Mouse(pos),
             idx,
             item.clone(),
             false,
@@ -4294,7 +4301,7 @@ mod caption_menu_tests {
             let (worker, _commands, _events) = CaptionWorker::test_channels(cancel.clone());
             app.caption_job = Some(CaptionJob::new(worker, cancel));
         }
-        app.context_menu_pos = egui::pos2(24.0, 24.0);
+        app.context_menu_anchor = ContextMenuAnchor::Mouse(egui::pos2(24.0, 24.0));
         app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
         assert!(app.common_modal_dialog_open());
         assert!(!app.main_chrome_pointer_blocked());
@@ -9230,7 +9237,7 @@ mod search_by_name_menu_tests {
         {
             app.main_hwnd = None;
         }
-        app.context_menu_pos = egui::pos2(24.0, 24.0);
+        app.context_menu_anchor = ContextMenuAnchor::Mouse(egui::pos2(24.0, 24.0));
         app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
         app
     }

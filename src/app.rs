@@ -17721,6 +17721,27 @@ pub(crate) enum GridClickSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ContextMenuAnchor {
+    Mouse(egui::Pos2),
+    Touch(egui::Pos2),
+}
+
+impl ContextMenuAnchor {
+    pub(crate) fn pos(self) -> egui::Pos2 {
+        match self {
+            Self::Mouse(pos) | Self::Touch(pos) => pos,
+        }
+    }
+
+    pub(crate) fn set_mouse_pos(&mut self, pos: egui::Pos2) {
+        // A mouse release that did not open a menu cannot replace the finger's point.
+        if let Self::Mouse(current) = self {
+            *current = pos;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GridBackgroundClickContext {
     pub(crate) items_generation: u64,
     pub(crate) view_mode: crate::settings::GridViewMode,
@@ -19192,8 +19213,8 @@ pub struct App {
     // ── 右クリックコンテキストメニュー ─────────────────────────
     /// コンテキストメニューの対象アイテムインデックス
     pub(crate) context_menu_idx: Option<crate::ui_dialogs::context_menu::GridContextMenuOwner>,
-    /// コンテキストメニューの表示座標 (右クリック時に記録)
-    pub(crate) context_menu_pos: egui::Pos2,
+    /// 一覧メニューを開いた入力源と egui の表示座標。
+    pub(crate) context_menu_anchor: ContextMenuAnchor,
     /// マウス右ドラッグのリングフリック状態。グリッド / フルスクリーンで共通。
     pub(crate) mouse_ring_flick: Option<crate::ring_shortcut::MouseFlickState>,
     /// グリッドで右フリックを開始したセル。背景開始なら None。
@@ -23414,7 +23435,7 @@ impl App {
             shell_paste_service: crate::shell_paste::ShellPasteService::default(),
             shell_paste_request: None,
             context_menu_idx: None,
-            context_menu_pos: egui::Pos2::ZERO,
+            context_menu_anchor: ContextMenuAnchor::Mouse(egui::Pos2::ZERO),
             mouse_ring_flick: None,
             mouse_ring_grid_target_idx: None,
             mouse_gesture: None,

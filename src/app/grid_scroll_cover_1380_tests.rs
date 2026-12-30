@@ -1321,7 +1321,7 @@ fn scroll_cover_1380_native_grid_menu_cancel_stops_coast_for_entire_frame() {
         });
         f.app.main_hwnd = Some(1); // The existing test pump replaces the OS menu.
         f.app.context_menu_idx = Some(f.app.capture_grid_context_menu_owner(0));
-        f.app.context_menu_pos = egui::pos2(12.0, 12.0);
+        f.app.context_menu_anchor = ContextMenuAnchor::Mouse(egui::pos2(12.0, 12.0));
         f.draw_grid_context_menu = true;
         f.discard_once = true;
         let passes = f.draw_passes(vec![], None);
@@ -1354,7 +1354,7 @@ fn scroll_cover_1380_egui_grid_menu_closing_click_does_not_jump_vertical_bar() {
         f.app.items_are_reading_history_view = true;
         f.draw_grid_context_menu = true;
         f.app.context_menu_idx = Some(f.app.capture_grid_context_menu_owner(0));
-        f.app.context_menu_pos = egui::pos2(12.0, 12.0);
+        f.app.context_menu_anchor = ContextMenuAnchor::Mouse(egui::pos2(12.0, 12.0));
         f.draw(vec![]);
         f.draw(vec![]);
         assert!(f.app.context_menu_idx.is_some());
