@@ -418,12 +418,17 @@ fn stem_1406_mix_timing_four_parts_four_times_44100() {
             .unwrap();
         times.push(now.elapsed());
     }
+    // Where the longest block was: the first one also makes the decoders and the resampler.
+    let first = times[0];
+    let (worst_index, _) = times.iter().enumerate().max_by_key(|(_, t)| **t).unwrap();
+    let worst_later = *times[1..].iter().max().unwrap();
     times.sort_unstable();
     let mean = times.iter().map(Duration::as_secs_f64).sum::<f64>() / times.len() as f64;
     let p99 = times[(times.len() * 99).div_ceil(100) - 1];
     let worst = times.last().unwrap();
     let mut worst_seek = Duration::ZERO;
     let mut worst_loop = Duration::ZERO;
+    let mut worst_loop_block = Duration::ZERO;
     for serial in 1..=200 {
         let start = Instant::now();
         for i in (0..22_050).step_by(1024) {
@@ -439,13 +444,30 @@ fn stem_1406_mix_timing_four_parts_four_times_44100() {
                     &levels,
                 )
                 .unwrap();
+            let elapsed = now.elapsed();
             if i == 0 {
-                worst_seek = worst_seek.max(now.elapsed());
+                worst_seek = worst_seek.max(elapsed);
+            } else {
+                worst_loop_block = worst_loop_block.max(elapsed);
             }
         }
         worst_loop = worst_loop.max(start.elapsed());
     }
-    std::fs::write(path, format!("blocks={}\nmean_ms={:.6}\np99_ms={:.6}\nworst_ms={:.6}\nab_seek_worst_ms={:.6}\nab_loop_worst_ms={:.6}\n", times.len(), mean*1000.0, p99.as_secs_f64()*1000.0, worst.as_secs_f64()*1000.0, worst_seek.as_secs_f64()*1000.0, worst_loop.as_secs_f64()*1000.0)).unwrap();
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    // ab_round is the sum of the blocks of one 0.5 s round, not one block.
+    let report = format!(
+        "blocks={}\nmean_ms={:.6}\np99_ms={:.6}\nfirst_ms={:.6}\nworst_ms={:.6}\nworst_block={worst_index}\nworst_after_first_ms={:.6}\nab_seek_worst_ms={:.6}\nab_other_block_worst_ms={:.6}\nab_round_worst_ms={:.6}\n",
+        times.len(),
+        mean * 1000.0,
+        ms(p99),
+        ms(first),
+        ms(*worst),
+        ms(worst_later),
+        ms(worst_seek),
+        ms(worst_loop_block),
+        ms(worst_loop),
+    );
+    std::fs::write(path, report).unwrap();
 }
 
 #[test]
