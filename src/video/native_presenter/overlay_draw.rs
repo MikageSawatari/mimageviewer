@@ -8960,7 +8960,9 @@ mod norm_popup_1377_tests {
             ] {
                 for level in (0..=100).step_by(5) {
                     let mut popup = None;
-                    for _ in 0..2 {
+                    // Outside a pass, responses come from the previous one, and
+                    // the first pass only measures the area.
+                    for _ in 0..3 {
                         let mut input = egui::RawInput {
                             screen_rect: Some(screen),
                             ..Default::default()
@@ -9039,8 +9041,11 @@ mod norm_popup_1377_tests {
             crate::egui_output::discard_headless_output(output);
             (action, cursor)
         };
-        run(state, vec![], 0.0);
-        run(state, vec![], 0.1);
+        // Outside a pass, responses come from the previous one, and the first
+        // pass only measures the area.
+        for time in [0.0, 0.1, 0.2] {
+            run(state, vec![], time);
+        }
         let check = ctx.read_response(id.with("enable")).unwrap();
         assert!(!check.sense.is_focusable());
         let slider = ctx.read_response(id.with("level")).unwrap().rect;
@@ -9079,6 +9084,7 @@ mod norm_popup_1377_tests {
         );
         state.track = NormTrackState::Unmeasured;
         run(state, vec![], 3.0);
+        run(state, vec![], 3.1);
         assert!(
             !ctx.read_response(id.with("measure"))
                 .unwrap()
@@ -9135,6 +9141,7 @@ mod norm_popup_1377_tests {
             crate::egui_output::discard_headless_output(output);
             rect.unwrap()
         };
+        run(vec![]);
         run(vec![]);
         let popup = run(vec![]);
         let before = ctx.read_response(id.with("measure")).unwrap().rect;
