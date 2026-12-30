@@ -53,6 +53,7 @@ pub(crate) mod frame_jump_player_tests;
 mod frame_refresh;
 mod frame_selection;
 pub(crate) mod grid_preview;
+mod nonref_skip;
 #[cfg(windows)]
 use frame_refresh::NativeFrameRefreshPresenter;
 #[cfg(windows)]

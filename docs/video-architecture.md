@@ -2525,6 +2525,16 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   この local は loop を抜ければ破棄され、新しい seek serial へ渡さない。着地の出力失敗時には
   `frame_step_abort_discard_serial` で残りも処分する。停止中の後続コマの選択は、native / egui の
   初回提示規則と停止中 idle 判定で抑止する。
+  §1.1390 案 4 では、precise seek の preroll と前送りの base 以前だけ、packet PTS で
+  同じ切り捨て条件を満たす非参照コマに FFmpeg の `AVDISCARD_NONREF` を指定する。
+  対象は全 SPS が progressive かつ VUI bitstream restriction 付きの avcC H.264 と、
+  progressive・単一 temporal layer を明示する hvcC HEVC に限る。並べ替え深さが不明な H.264、
+  上位階層が参照し得る HEVC、deinterlace、後ろ送り、判断できない時は全部復号する。
+  decoder の寿命中に frame PTS が無いか best-effort timestamp と異なる出力を一度でも観測したら
+  以後は全部復号する。SW decoder の開き直しでは新しい decoder と一緒に判定する。
+  壊れた時刻のコマを初めて飛ばしたシークに限り、その近くで着地が 1 コマずれ得る（まれな失敗の既定の割り切り）。
+  `nonref_skip_requested_packets` は seek 世代内の NONREF 指示で受理された packet 数を表し、
+  着地時の計測に記録する。
 - §1.1359 / §1.1413: 手動追加と一括登録の同じ位置の判定、および前後移動 (`marker_target`) は
   `src/video_bookmarks.rs` に置き、動画と音楽で共有する。一括登録では追加前の印を秒単位で
   書き出して解析した行と一致する行も飛ばす。規則は `docs/music-integration-plan.md` の §7.5。

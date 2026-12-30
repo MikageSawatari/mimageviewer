@@ -145,6 +145,53 @@ const DEMUX_PACKET_SEND_TIMEOUT_MS: u64 = 2;
 const VIDEO_PACING_SLEEP_MS: u64 = 1;
 const VIDEO_PREROLL_TRIM_TOLERANCE_SECS: f64 = 0.0005;
 
+fn before_preroll_target(pts: f64, target: f64) -> bool {
+    pts + VIDEO_PREROLL_TRIM_TOLERANCE_SECS < target
+}
+
+fn before_forward_step_target(pts: f64, base: f64) -> bool {
+    pts <= base + VIDEO_PREROLL_TRIM_TOLERANCE_SECS
+}
+
+fn skip_nonref_packet(
+    eligibility: super::nonref_skip::NonrefSkip,
+    deinterlace_needed: bool,
+    pts: Option<f64>,
+    trim_before: Option<f64>,
+    frame_step: Option<&FrameStepDecodeState>,
+) -> bool {
+    use super::nonref_skip::NonrefSkip;
+    if eligibility != NonrefSkip::Allowed || deinterlace_needed {
+        return false;
+    }
+    let Some(pts) = pts else {
+        return false;
+    };
+    match frame_step {
+        Some(step) => step.direction > 0 && before_forward_step_target(pts, step.base_secs),
+        None => trim_before.is_some_and(|min| before_preroll_target(pts, min)),
+    }
+}
+
+fn log_frame_step_nonref_count(serial: u64, pts: f64, requested: u64) {
+    if crate::perf::is_enabled() {
+        crate::perf::event(
+            "video",
+            "frame_step_selected",
+            None,
+            0,
+            &[
+                ("serial", serde_json::Value::from(serial)),
+                ("pts", serde_json::Value::from(pts)),
+                (
+                    "nonref_skip_requested_packets",
+                    serde_json::Value::from(requested),
+                ),
+            ],
+        );
+    }
+}
+
 fn sleep_video_pacing() {
     std::thread::sleep(std::time::Duration::from_millis(VIDEO_PACING_SLEEP_MS));
 }
@@ -1122,7 +1169,7 @@ impl FrameStepDecodeState {
             return FrameStepSelection::Selected(pts_secs, None);
         }
 
-        if pts_secs <= self.base_secs + VIDEO_PREROLL_TRIM_TOLERANCE_SECS {
+        if before_forward_step_target(pts_secs, self.base_secs) {
             return FrameStepSelection::Skip;
         }
         FrameStepSelection::Selected(pts_secs, None)
@@ -2200,6 +2247,10 @@ pub struct VideoDynamicState {
     /// なったら再生中ずっと latched (= プログレッシブ素材内に少数 interlaced
     /// フレームが混ざるケースの表示安定化)。
     pub interlace_detected: AtomicBool,
+    #[cfg(test)]
+    nonref_skip_disabled_for_test: AtomicBool,
+    #[cfg(test)]
+    nonref_skip_requested_for_test: std::sync::atomic::AtomicU64,
 }
 
 pub const PRESENT_PATH_PENDING: u8 = 0;
@@ -4731,6 +4782,18 @@ fn run_video_decode(
     let mut post_seek_tx_full_last_log: Option<std::time::Instant> = None;
     let mut frame_step_decode: Option<FrameStepDecodeState> = None;
     let mut frame_step_abort_discard_serial: Option<u64> = None;
+    let new_nonref_skip = || {
+        #[cfg(test)]
+        if dynamic
+            .nonref_skip_disabled_for_test
+            .load(Ordering::Acquire)
+        {
+            return super::nonref_skip::NonrefSkip::Disabled;
+        }
+        super::nonref_skip::NonrefSkip::for_decoder(&video_params)
+    };
+    let mut nonref_skip = new_nonref_skip();
+    let mut nonref_skip_requested_packets = 0u64;
     // `send_packet` 連続失敗カウンタ (Codex 解析 2026-05-15)。
     // GPU resource pressure で D3D11 surface 取得が失敗した場合などに
     // `avcodec_send_packet` が AVERROR(ENOSYS) 等を返し続ける。旧コードは `continue`
@@ -4930,6 +4993,11 @@ fn run_video_decode(
                     drop_before_secs = trim_before_secs;
                     frame_step_decode = frame_step.map(FrameStepDecodeState::new);
                     frame_step_abort_discard_serial = None;
+                    nonref_skip_requested_packets = 0;
+                    #[cfg(test)]
+                    dynamic
+                        .nonref_skip_requested_for_test
+                        .store(0, Ordering::Release);
                     first_packet_logged_for_serial = None;
                     preroll_drop_count = 0;
                     preroll_reached_logged_for_serial = None;
@@ -5032,6 +5100,32 @@ fn run_video_decode(
         let draining_eof = packet.is_none();
         let mut codec_eof_sent = false;
         if let Some(packet) = packet {
+            let current_deinterlace = deinterlace_control.mode();
+            let skip_nonref = skip_nonref_packet(
+                nonref_skip,
+                deinterlacer.is_some()
+                    || current_deinterlace != deinterlace
+                    || should_try_deinterlace(
+                        current_deinterlace,
+                        false,
+                        stream_interlaced,
+                        deinterlace_failure_logged,
+                    ),
+                packet.pts().map(|pts| {
+                    timeline.raw_to_media_secs(pts as f64 * video_tb_num / video_tb_den)
+                }),
+                drop_before_secs,
+                frame_step_decode.as_ref(),
+            );
+            // FFmpeg snapshots skip_frame for each accepted packet. Reapply it
+            // even after EAGAIN and after opening a replacement decoder.
+            unsafe {
+                (*video_decoder.as_mut_ptr()).skip_frame = if skip_nonref {
+                    ffmpeg::ffi::AVDiscard::AVDISCARD_NONREF
+                } else {
+                    ffmpeg::ffi::AVDiscard::AVDISCARD_DEFAULT
+                };
+            }
             if let Err(e) = video_decoder.send_packet(&packet) {
                 // EAGAIN は致命ではない — decoder 内部の output buffer が満杯で
                 // 「先に receive_frame で drain しろ」の意味 (Codex P1 2026-05-15)。
@@ -5120,6 +5214,7 @@ fn run_video_decode(
                                 // Drop the old decoder while the old get_format probe and HW
                                 // device reference are still alive, then release the HW side.
                                 video_decoder = reopened.decoder;
+                                nonref_skip = new_nonref_skip();
                                 hw_format_probe = reopened.hw_format_probe;
                                 hw_device = reopened.hw_device;
                                 hw_format_sw_fallback_active = true;
@@ -5182,6 +5277,7 @@ fn run_video_decode(
                                 let decoder_name = reopened.decoder_name.clone();
                                 let new_hw_probe = reopened.hw_probe.clone();
                                 video_decoder = reopened.decoder;
+                                nonref_skip = new_nonref_skip();
                                 hw_format_probe = reopened.hw_format_probe;
                                 hw_device = reopened.hw_device;
                                 hw_format_sw_fallback_active = true;
@@ -5275,6 +5371,13 @@ fn run_video_decode(
                 }
             } else {
                 // packet 投入成功 → 致命系 counter リセット (EAGAIN は前段で別管理)。
+                if skip_nonref {
+                    nonref_skip_requested_packets += 1;
+                    #[cfg(test)]
+                    dynamic
+                        .nonref_skip_requested_for_test
+                        .store(nonref_skip_requested_packets, Ordering::Release);
+                }
                 consecutive_send_packet_errors = 0;
                 recoverable_invalid_data_packets = 0;
             }
@@ -5288,6 +5391,11 @@ fn run_video_decode(
         // 健全な HW decode は通常 < 5ms なので、20ms 超は contention の兆候。
         // 100ms 超は従来通り logger にも 1 行警告を残す (運用時の grep 用)。
         } else {
+            // No packet-local discard policy for EOF drain.
+            unsafe {
+                (*video_decoder.as_mut_ptr()).skip_frame =
+                    ffmpeg::ffi::AVDiscard::AVDISCARD_DEFAULT;
+            }
             match video_decoder.send_eof() {
                 Ok(()) | Err(ffmpeg::Error::Eof) => codec_eof_sent = true,
                 Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN_ERRNO => {}
@@ -5386,6 +5494,12 @@ fn run_video_decode(
                     }
                     break;
                 }
+                // Observe only actual decoder output, including preroll and
+                // frames that will never be published. The latch lives until reopen.
+                nonref_skip.observe_timestamp(
+                    frame.pts(),
+                    frame_best_effort_timestamp(unsafe { frame.as_ptr() }),
+                );
                 VideoReceiveOrigin::Decoded
             };
             let filter_output = receive_origin != VideoReceiveOrigin::Decoded;
@@ -5457,8 +5571,13 @@ fn run_video_decode(
                         pts_secs = selected_pts;
                         frame_step_selected_this_frame = true;
                         crate::logger::log(format!(
-                            "[video-decode] frame-step selected: serial={current_seek_serial} pts={pts_secs:.6}"
+                            "[video-decode] frame-step selected: serial={current_seek_serial} pts={pts_secs:.6} nonref_skip_requested_packets={nonref_skip_requested_packets}"
                         ));
+                        log_frame_step_nonref_count(
+                            current_seek_serial,
+                            pts_secs,
+                            nonref_skip_requested_packets,
+                        );
                     }
                     FrameStepSelection::Skip => {
                         frame = Video::empty();
@@ -5468,7 +5587,7 @@ fn run_video_decode(
             }
             // post-seek preroll: target 前のフレームは描画しない
             if !select_after_filter && let Some(min) = drop_before_secs {
-                if pts_secs + VIDEO_PREROLL_TRIM_TOLERANCE_SECS < min {
+                if before_preroll_target(pts_secs, min) {
                     preroll_drop_count = preroll_drop_count.saturating_add(1);
                     if crate::perf::is_enabled()
                         && (preroll_drop_count == 1 || preroll_drop_count % 30 == 0)
@@ -5497,7 +5616,7 @@ fn run_video_decode(
                 } else {
                     if preroll_reached_logged_for_serial != Some(current_seek_serial) {
                         crate::logger::log(format!(
-                            "[video-decode] preroll reached target: serial={current_seek_serial} dropped={preroll_drop_count} first_pts={pts_secs:.3} trim_before={min:.3} pkt_rx_len={} video_tx_len={}",
+                            "[video-decode] preroll reached target: serial={current_seek_serial} dropped={preroll_drop_count} first_pts={pts_secs:.3} trim_before={min:.3} nonref_skip_requested_packets={nonref_skip_requested_packets} pkt_rx_len={} video_tx_len={}",
                             video_pkt_rx.len(),
                             video_tx.len()
                         ));
@@ -5511,6 +5630,10 @@ fn run_video_decode(
                                     (
                                         "serial",
                                         serde_json::Value::from(current_seek_serial as i64),
+                                    ),
+                                    (
+                                        "nonref_skip_requested_packets",
+                                        serde_json::Value::from(nonref_skip_requested_packets),
                                     ),
                                     (
                                         "dropped",
@@ -6283,15 +6406,20 @@ fn run_video_decode(
                             pts_secs_for_output = selected_pts;
                             frame_step_selected_this_frame = true;
                             crate::logger::log(format!(
-                                "[video-decode] frame-step selected after bwdif: serial={current_seek_serial} pts={selected_pts:.6}"
+                                "[video-decode] frame-step selected after bwdif: serial={current_seek_serial} pts={selected_pts:.6} nonref_skip_requested_packets={nonref_skip_requested_packets}"
                             ));
+                            log_frame_step_nonref_count(
+                                current_seek_serial,
+                                selected_pts,
+                                nonref_skip_requested_packets,
+                            );
                         }
                         FrameStepSelection::Skip => continue,
                     }
                 }
-                if drop_before_secs.is_some_and(|min| {
-                    pts_secs_for_output + VIDEO_PREROLL_TRIM_TOLERANCE_SECS < min
-                }) {
+                if drop_before_secs
+                    .is_some_and(|min| before_preroll_target(pts_secs_for_output, min))
+                {
                     continue;
                 }
             }
@@ -14136,6 +14264,10 @@ mod decoder_candidate_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "nonref_skip_decoder_tests.rs"]
+mod nonref_skip_decoder_tests;
 
 #[cfg(test)]
 mod frame_step_unresolved_tests {
