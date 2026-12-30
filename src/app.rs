@@ -18608,6 +18608,7 @@ pub struct App {
     /// Normal size correction and one optional maximize after ROOT's visible commit.
     /// The startup owner replaces pending_initial_size / created_maximized (1.327).
     pub(crate) startup_window_geometry: crate::startup_window_geometry::StartupWindowGeometry,
+    pub(crate) initial_tray_visibility: crate::startup_window_geometry::InitialTrayVisibility,
 
     /// キャッシュ生成進捗：新規デコードが必要だった画像の総数
     pub(crate) cache_gen_total: usize,
@@ -20480,6 +20481,10 @@ pub struct App {
 
     // ── 起動時の前回フォルダ復元フラグ ──────────────────────────
     pub(crate) initialized: bool,
+    /// Consumed by the first visibility decision.
+    pub(crate) start_in_tray_requested: bool,
+    /// The one default startup dispatch still owed after initialization or Remote return.
+    pub(crate) default_startup_target_pending: bool,
     /// ショートカット D&D / SendTo / CLI で指定された起動時の開く対象。
     /// `Settings` には保存せず、初回 update で通常の起動復元より優先して消費する。
     pub(crate) startup_open_path: Option<ExplicitOpenPath>,
@@ -21957,6 +21962,7 @@ pub struct App {
     // ── タスクトレイ常駐 (v0.9) ──────────────────────────────────
     /// タスクトレイコントローラ (専用スレッドで動作)。設定 ON のときだけ初期化される。
     pub(crate) tray_controller: Option<crate::tray::TrayController>,
+    pub(crate) startup_registration: crate::startup_registration::Registration,
     /// ウィンドウが現在可視か。[×] による hide で false、トレイ「開く」で true。
     /// 遷移検出で throttle/pause の on/off を切り替える。
     pub(crate) list_video_preview: list_video_preview::ListVideoPreviewOwner,
@@ -23231,6 +23237,7 @@ impl App {
             last_window_title: None,
             last_pixels_per_point: 1.0,
             startup_window_geometry: Default::default(),
+            initial_tray_visibility: Default::default(),
             cache_gen_total: 0,
             cache_gen_done: Arc::new(AtomicUsize::new(0)),
             image_metas: Vec::new(),
@@ -23976,6 +23983,8 @@ impl App {
             analysis_hist_cache: None,
             analysis_sv_cache: None,
             initialized: false,
+            start_in_tray_requested: false,
+            default_startup_target_pending: false,
             startup_open_path: None,
             startup_open_path_resolve_pending: None,
             ask_ai_registration: Box::new(Default::default()),
@@ -24514,6 +24523,7 @@ impl App {
             sidecars: std::collections::HashMap::new(),
             page_edit_tool_had_canvas: false,
             tray_controller: None,
+            startup_registration: Default::default(),
             list_video_preview: Default::default(),
             window_visible: true,
             show_tray_enabled_notice: false,
@@ -38625,8 +38635,25 @@ impl App {
         }
     }
 
-    fn reconcile_startup_visibility(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        if !frame.native_window_visible_commit_completed() {
+    fn reconcile_startup_visibility(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !frame.initial_native_visibility_settled() {
+            if std::mem::take(&mut self.start_in_tray_requested) {
+                let reason = if self.startup_open_path.is_some() {
+                    Some("explicit_open")
+                } else if !self.tray_residency_available() {
+                    Some("tray_unavailable")
+                } else {
+                    self.modal_dialog_block_reason()
+                };
+                if let Some(reason) = reason {
+                    crate::logger::log(format!("[tray-start] shown reason={reason}"));
+                } else {
+                    frame.settle_initial_native_visibility_hidden();
+                    self.enter_tray_residency(ctx, false);
+                    self.suspend_initial_dispatch_watch();
+                    crate::logger::log("[tray-start] hidden");
+                }
+            }
             return;
         }
         if self.settings.minimize_to_tray_on_close || self.tray_controller.is_some() {
@@ -38638,7 +38665,24 @@ impl App {
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
                 let is_visible_now = unsafe { IsWindowVisible(HWND(hwnd_raw as *mut _)).as_bool() };
+                self.prepare_initial_tray_placement(ctx, is_visible_now);
                 self.reconcile_main_window_visibility(ctx, is_visible_now);
+            }
+        }
+    }
+
+    fn prepare_initial_tray_placement(&mut self, ctx: &egui::Context, native_visible: bool) {
+        if self
+            .initial_tray_visibility
+            .take_placement_opportunity(ctx.cumulative_frame_nr())
+            && !self.window_visible
+            && !native_visible
+            && self.startup_window_geometry.awaiting_visible_maximize()
+            && !self.sidecar_restore_root_lifecycle_close_requested()
+        {
+            if let Some(slot) = &self.placement_slot {
+                *slot.lock().unwrap() = Some(crate::tray::TrayPlacement::MaximizeOnShow);
+                crate::logger::log("[tray-start] first show will be maximized");
             }
         }
     }
@@ -72148,27 +72192,122 @@ impl App {
         ctx: &egui::Context,
         frame: &eframe::Frame,
     ) {
-        if !self.startup_window_geometry.awaiting_visible_maximize()
-            || !frame.native_window_visible_commit_completed()
+        if !(self.startup_window_geometry.awaiting_maximize()
+            || self.initial_tray_visibility.pending())
+            || !frame.initial_native_visibility_settled()
         {
             return;
         }
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         #[cfg(windows)]
-        let (visible, minimized) = {
+        let (visible, minimized, foreground) = {
             use windows::Win32::Foundation::HWND;
-            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, IsIconic, IsWindowVisible,
+            };
             let Some(hwnd) = self.main_hwnd else { return };
             let hwnd = HWND(hwnd as *mut _);
             unsafe {
                 (
-                    self.window_visible && IsWindowVisible(hwnd).as_bool(),
+                    IsWindowVisible(hwnd).as_bool(),
                     minimized || IsIconic(hwnd).as_bool(),
+                    !self.startup_window_geometry.awaiting_foreground_maximize()
+                        || GetForegroundWindow() == hwnd,
                 )
             }
         };
         #[cfg(not(windows))]
-        let visible = self.window_visible;
+        let (visible, foreground) = (
+            self.window_visible,
+            ctx.input(|i| i.viewport().focused.unwrap_or(false)),
+        );
+        self.commit_startup_maximize_after_native_restore(
+            ctx,
+            frame,
+            visible,
+            minimized,
+            crate::window_activation::main_window_restore_in_progress(),
+            foreground,
+        );
+    }
+
+    fn commit_startup_maximize_after_native_restore(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        native_visible: bool,
+        minimized: bool,
+        restore_in_progress: bool,
+        foreground: bool,
+    ) {
+        // Initial tray residency left winit's visibility flag unset. A native
+        // restore may deliver WM_SIZE after making the window visible. Adopt
+        // the flag only after restore has returned, independently of focus/MAX.
+        if self
+            .initial_tray_visibility
+            .take_visible_sync(native_visible, restore_in_progress)
+        {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        }
+        // The first WM_SIZE from native restore can still reset winit's
+        // maximized flag. The restore's existing repaint will revisit the request.
+        if !self.startup_window_geometry.awaiting_maximize() || restore_in_progress {
+            return;
+        }
+        // Native success has already fulfilled the initial maximize, even if
+        // the user restored the ordinary size or requested exit since then.
+        if self.consume_native_startup_maximize(ctx) {
+            return;
+        }
+        if self.sidecar_restore_root_lifecycle_close_requested() {
+            // Both native quit paths publish their intent before showing the
+            // window. Keep the startup maximize request for exit persistence.
+            return;
+        }
+        let visible = self.window_visible && native_visible;
+        if self.startup_window_geometry.awaiting_foreground_maximize() {
+            // SW_MAXIMIZE activates the HWND. PreserveForeground remains in
+            // effect until the root is already foreground and ready to maximize.
+            if !foreground || !visible || minimized || !frame.initial_native_visibility_settled() {
+                return;
+            }
+            self.startup_window_geometry.foreground_reached();
+        }
+        self.commit_startup_maximize_for_visibility(ctx, frame, visible, minimized);
+    }
+
+    pub(crate) fn consume_native_startup_maximize(&mut self, ctx: &egui::Context) -> bool {
+        use crate::startup_window_geometry::StartupWindowGeometry;
+        use crate::tray::TrayPlacement;
+        if !self.startup_window_geometry.awaiting_maximize() {
+            return false;
+        }
+        let Some(slot) = self.placement_slot.clone() else {
+            return false;
+        };
+        if !matches!(*slot.lock().unwrap(), Some(TrayPlacement::MaximizedOnShow)) {
+            return false;
+        }
+        // The normal grid tracks this earlier, but overlay-only frames do not.
+        // Keep the awaiting geometry while recording the current native state.
+        self.track_window_rect(ctx);
+        let mut placement = slot.lock().unwrap();
+        if !matches!(*placement, Some(TrayPlacement::MaximizedOnShow)) {
+            return false;
+        }
+        *placement = None;
+        self.startup_window_geometry = StartupWindowGeometry::Complete;
+        true
+    }
+
+    /// Apply the initial maximize using the visibility sampled at the root UI tail.
+    fn commit_startup_maximize_for_visibility(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        visible: bool,
+        minimized: bool,
+    ) {
         if !visible || minimized {
             return;
         }
@@ -72176,7 +72315,7 @@ impl App {
         // rect before marking MAX queued, including overlay-only startup frames.
         self.track_window_rect(ctx);
         if self.startup_window_geometry.take_post_visible_maximize(
-            frame.native_window_visible_commit_completed(),
+            frame.initial_native_visibility_settled(),
             visible,
             minimized,
             ctx.cumulative_frame_nr(),
@@ -72195,6 +72334,33 @@ impl App {
         }
     }
 
+    /// Read current ROOT HWND facts for diagnostic logging only. The normal rect
+    /// is the raw rcNormalPosition (left, top, right, bottom), in native coordinates.
+    fn native_window_state_for_log(&self) -> (Option<bool>, Option<bool>, Option<[i32; 4]>) {
+        #[cfg(windows)]
+        if let Some(hwnd_raw) = self.main_hwnd.filter(|&hwnd| hwnd != 0) {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetWindowPlacement, IsWindowVisible, IsZoomed, WINDOWPLACEMENT,
+            };
+            let hwnd = HWND(hwnd_raw as *mut _);
+            let mut placement = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let normal = unsafe { GetWindowPlacement(hwnd, &mut placement) }
+                .is_ok()
+                .then(|| {
+                    let rect = placement.rcNormalPosition;
+                    [rect.left, rect.top, rect.right, rect.bottom]
+                });
+            return (Some(visible), Some(zoomed), normal);
+        }
+        (None, None, None)
+    }
+
     /// ウィンドウの矩形を記録する。**2 つの値を別々に持つ。**
     ///
     /// - [`Self::last_window_rect`] = いま居る場所。最大化・最小化中も更新する
@@ -72203,6 +72369,27 @@ impl App {
     /// 畳み込むと、最大化で起動して一度も戻していない間ずっと「いま居る場所」が
     /// 分からなくなる (2026-09-02: F11 の全画面が既定値サイズで左上に出た)。
     fn track_window_rect(&mut self, ctx: &egui::Context) {
+        self.track_window_rect_with_native_zoomed(ctx, |app| {
+            #[cfg(windows)]
+            {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+                app.main_hwnd
+                    .is_some_and(|hwnd| unsafe { IsZoomed(HWND(hwnd as *mut _)).as_bool() })
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = app;
+                false
+            }
+        });
+    }
+
+    fn track_window_rect_with_native_zoomed(
+        &mut self,
+        ctx: &egui::Context,
+        native_zoomed: impl FnOnce(&Self) -> bool,
+    ) {
         let (outer_rect, inner_rect, pixels_per_point, minimized, reported_maximized) =
             ctx.input(|i| {
                 let vp = i.viewport();
@@ -72241,13 +72428,23 @@ impl App {
         // has not reported yet, which is not the same as "not maximized" — reading it
         // as false here saved the maximized geometry as the size to restore to, on
         // every unreported frame of a maximized start.
-        let window_state = if self.startup_window_geometry.maximize_queued() {
-            // Repeated layout passes belong to the same frame, before native commands
-            // run. Do not overwrite the MAX intent or its restore rect with stale input.
+        let window_state = if self.startup_window_geometry.maximize_queued()
+            || (self.startup_window_geometry.awaiting_maximize() && native_zoomed(self))
+        {
+            // Native first show can already be maximized while egui's flag is stale.
+            // Repeated layout passes also precede command application. Neither may
+            // overwrite the MAX intent or its normal restore rect.
             read_window_state(true, minimized, None)
         } else {
             read_window_state(self.last_window_maximized, minimized, reported_maximized)
         };
+        if self.last_window_maximized != window_state.maximized {
+            let (_, native_zoomed, _) = self.native_window_state_for_log();
+            crate::logger::log(format!(
+                "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?}",
+                self.last_window_maximized, window_state.maximized,
+            ));
+        }
         self.last_window_maximized = window_state.maximized;
 
         if window_state.rect_is_restorable {
@@ -97183,9 +97380,11 @@ impl App {
         // ただではないし (backlog §1.0b)、次回起動が要るのは終了時点の 1 つだけ。
         // **対で書き、対で捨てる。** 片方だけ残ると、名前は前回のもので位置は前々回、
         // という組み合わせが生まれる。
-        let cursor = self.cursor_to_persist();
-        self.settings.last_cursor_name = cursor.as_ref().map(|(name, _)| name.clone());
-        self.settings.last_cursor_rows_above = cursor.map(|(_, rows)| rows);
+        if !self.main_list_not_adopted() {
+            let cursor = self.cursor_to_persist();
+            self.settings.last_cursor_name = cursor.as_ref().map(|(name, _)| name.clone());
+            self.settings.last_cursor_rows_above = cursor.map(|(_, rows)| rows);
+        }
         // スマートフォルダ管理画面は TextEdit 中の値をローカル draft に保持する。
         // 終了 / トレイ退避はダイアログ描画より先にこの経路へ来るため、Settings.save
         // より前に正規化・検証・反映だけを行う（再走査 worker は開始しない）。
@@ -97247,6 +97446,15 @@ impl App {
         self.settings.window_maximized = self
             .startup_window_geometry
             .maximized_to_save(self.last_window_maximized);
+        let (native_visible, native_zoomed, native_normal) = self.native_window_state_for_log();
+        crate::logger::log(format!(
+            "[window] save state: scope={scope:?} maximized={} tracked={} geometry={:?} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
+            self.settings.window_maximized,
+            self.last_window_maximized,
+            self.startup_window_geometry,
+            self.settings.window_size,
+            self.settings.window_pos,
+        ));
         self.prepare_page_edit_history_boundary();
         if scope.waits_for_sidecar_writer() {
             let commits = self.take_parked_page_edit_exit_commits();
@@ -116726,6 +116934,11 @@ impl eframe::App for App {
         self.post_render_favorite_writes(ctx);
         self.render_update_external_tool_checkpoint(ctx);
         self.poll_search_input_quiet_after_actions(ctx);
+        // Late worker/dialog terminals can release the pending default after the
+        // initial-open checkpoint. One more ROOT pass consumes that request.
+        if !self.indexer_init.overlay_active() && self.default_startup_target_ready() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         self.maximize_startup_window_after_visible_commit(ctx, frame);
         if !self.indexer_init.overlay_active() && self.fullscreen_idx.is_some() {
             if let Some(watch) = miv_startup::watch_handle(miv_startup::WatchSlot::NormalPresent) {

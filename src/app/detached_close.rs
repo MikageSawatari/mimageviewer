@@ -118,7 +118,7 @@ impl App {
         let action = match owner.main_return {
             MainReturn::Keep => unreachable!(),
             MainReturn::Tray | MainReturn::NotRunning
-                if self.settings.minimize_to_tray_on_close
+                if self.tray_residency_available()
                     && self.detached_window_manager.is_empty()
                     && !self.tray_resident_media_session_present() =>
             {

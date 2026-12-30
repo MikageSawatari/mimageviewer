@@ -24,7 +24,9 @@ fn loading_close_table_keeps_tray_owner_and_cancels_only_real_closes() {
         (RootCloseIntent::WindowClose, true, false, false),
         (RootCloseIntent::WindowClose, false, true, false),
         (RootCloseIntent::WindowClose, false, false, false),
-        (RootCloseIntent::TrayHide, false, false, true),
+        (RootCloseIntent::TrayHide, false, false, false),
+        (RootCloseIntent::TrayHide, true, false, false),
+        (RootCloseIntent::TrayHide, false, true, false),
         (RootCloseIntent::TrayHide, true, true, true),
         (RootCloseIntent::ApplicationQuit, true, true, false),
         (RootCloseIntent::ApplicationQuit, false, false, false),
@@ -445,7 +447,8 @@ pub(super) mod gpu_tests {
         let ctx = egui::Context::default();
         for (intent, tray, retained) in [
             (RootCloseIntent::WindowClose, true, true),
-            (RootCloseIntent::TrayHide, false, true),
+            (RootCloseIntent::TrayHide, false, false),
+            (RootCloseIntent::TrayHide, true, true),
             (RootCloseIntent::WindowClose, false, false),
             (RootCloseIntent::ApplicationQuit, true, false),
         ] {
@@ -596,7 +599,8 @@ pub(super) mod gpu_tests {
         let ctx = egui::Context::default();
         for (intent, tray, retained) in [
             (RootCloseIntent::WindowClose, true, true),
-            (RootCloseIntent::TrayHide, false, true),
+            (RootCloseIntent::TrayHide, false, false),
+            (RootCloseIntent::TrayHide, true, true),
             (RootCloseIntent::WindowClose, false, false),
             (RootCloseIntent::ApplicationQuit, true, false),
         ] {

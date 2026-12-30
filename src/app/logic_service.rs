@@ -3,6 +3,8 @@ use super::App;
 
 impl App {
     pub(super) fn service_app_logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let default_waited_for_open =
+            self.default_startup_target_pending && self.accepted_open_pending();
         // Capture modal ownership before any receipt/terminal changes it.
         let lifecycle = self.accept_root_lifecycle_before_frame(ctx);
         self.diagnostics_export.poll();
@@ -10,9 +12,8 @@ impl App {
         self.poll_cover_rotation_cache(ctx);
         self.service_capture_main_window(ctx, frame);
         self.poll_ref_board_main_request(ctx);
-        if self.settings.minimize_to_tray_on_close || self.tray_controller.is_some() {
-            self.service_tray_requests(ctx);
-        }
+        self.service_tray_requests(ctx);
+        self.poll_startup_registration();
         self.service_root_lifecycle_tray_checkpoint(ctx, lifecycle);
         self.service_folder_pane_visibility(ctx);
         self.sync_tray_resident_media_wake();
@@ -44,5 +45,10 @@ impl App {
         self.service_folder_watch(ctx);
         self.service_periodic_folder_work(ctx);
         self.drain_gamepad_physical_input(ctx, std::time::Instant::now());
+        // A service-only pass can consume the last open receipt without entering UI.
+        // Wake the ROOT dispatch checkpoint once when that wait becomes eligible.
+        if default_waited_for_open && self.default_startup_target_ready() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
     }
 }

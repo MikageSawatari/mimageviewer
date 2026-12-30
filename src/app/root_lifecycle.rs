@@ -106,7 +106,6 @@ impl App {
             ctx,
             matches!(intent, RootCloseIntent::ApplicationQuit)
                 || self.sidecar_restore_root_lifecycle_close_requested(),
-            matches!(intent, RootCloseIntent::TrayHide),
             snapshot.modal_owner,
         );
     }
@@ -132,9 +131,8 @@ impl App {
             || snapshot.sidecar_rejected
             || snapshot.book_order_deferred;
         // A resumed ordinary Close still crosses modal/tray policy. It never becomes Quit.
-        let tray_close = !matches!(intent, RootCloseIntent::ApplicationQuit)
-            && (matches!(intent, RootCloseIntent::TrayHide)
-                || (self.settings.minimize_to_tray_on_close && self.tray_controller.is_some()));
+        let tray_close =
+            !matches!(intent, RootCloseIntent::ApplicationQuit) && self.tray_residency_available();
         self.service_root_lifecycle_tray_checkpoint(ctx, snapshot);
         if !blocked && !tray_close {
             self.request_main_window_close(ctx);

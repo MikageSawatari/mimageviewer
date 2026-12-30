@@ -485,3 +485,12 @@ false を指定する。vendor の上流既定を変えるものではない。�
 `about_to_wait` 全体を `with_event_loop_context` で包む mIV 差分は、上流 #8832 と同等でも残す。
 viewport の生成・退役・非描画の所有を保ち、embedded_views、output_hook、transparent、
 present_with_transaction、immediate Screenshot の上流追加も両 backend へ合わせる。
+
+## §1.1417 初回 root の非表示完了（2026-12-30）
+
+`Frame::initial_native_visibility_settled` は初回表示の終端を表し、App は
+`settle_initial_native_visibility_hidden` で表示前にこの終端を確定できる。
+root の `post_rendering` は初回 paint の診断を一度だけ記録し、終端済みなら
+first-show hooks と `set_visible(true)` を呼ばない。通常の表示経路は従来の
+診断 → before → visible → 完了 receipt → after の順を維持する。子 viewport の
+可視性は変更しない。headless の回帰を追加、実行検証・実機確認は未実施。

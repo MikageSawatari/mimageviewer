@@ -2047,6 +2047,7 @@ mod tests {
                         fullscreen(&mut app);
                     }
                     app.settings.minimize_to_tray_on_close = true;
+                    app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
                     let ctx = egui::Context::default();
                     app.edit_preview_repaint_ctx = Some(ctx.clone());
                     let mut archive_sender = None;

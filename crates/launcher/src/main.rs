@@ -735,9 +735,14 @@ fn activate_existing_after_settle(
         Err(SettleError::TimedOut) => return Err(EXIT_TIMEOUT_MESSAGE.to_owned()),
         Ok(SettledState::Running) => {}
     }
-    if let Some(path) =
-        parse_startup_open_path_arg_from(user_args).map(absolutize_startup_open_path)
-    {
+    let path = match existing_instance_activation(user_args) {
+        ExistingInstanceActivation::Noop => {
+            eprintln!("[tray-start] already running; exiting without activation");
+            return Ok(true);
+        }
+        ExistingInstanceActivation::Activate(path) => path,
+    };
+    if let Some(path) = path.map(absolutize_startup_open_path) {
         let _ = send_path(&path);
     }
     let _ = activate();
@@ -761,6 +766,27 @@ fn signal_activate_existing() -> bool {
         }
     } else {
         false
+    }
+}
+
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum ExistingInstanceActivation {
+    Noop,
+    Activate(Option<PathBuf>),
+}
+
+#[cfg(windows)]
+fn existing_instance_activation(user_args: &[OsString]) -> ExistingInstanceActivation {
+    // --view is routed by run before reaching this ordinary activation lane.
+    let path = parse_startup_open_path_arg_from(user_args);
+    if mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(
+        mimageviewer_browser_view_ipc::start_in_tray_requested(user_args),
+        path.is_some(),
+    ) {
+        ExistingInstanceActivation::Noop
+    } else {
+        ExistingInstanceActivation::Activate(path)
     }
 }
 
@@ -978,6 +1004,58 @@ mod diagnostics_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::ffi::OsString;
+
+    #[test]
+    fn tray_start_1417b_existing_instance_activation_plan() {
+        use super::{ExistingInstanceActivation as Activation, existing_instance_activation};
+        use std::path::PathBuf;
+        for (args, expected) in [
+            (vec!["--start-in-tray"], Activation::Noop),
+            (
+                vec!["--start-in-tray", "image.png"],
+                Activation::Activate(Some(PathBuf::from("image.png"))),
+            ),
+            (
+                vec!["--", "--start-in-tray"],
+                Activation::Activate(Some(PathBuf::from("--start-in-tray"))),
+            ),
+            (
+                vec!["--gpu-backend", "--start-in-tray"],
+                Activation::Activate(None),
+            ),
+            (vec![], Activation::Activate(None)),
+        ] {
+            let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            assert_eq!(existing_instance_activation(&args), expected);
+        }
+        let args = [
+            OsString::from("--start-in-tray"),
+            OsString::from("--view"),
+            OsString::from("image.png"),
+        ];
+        assert!(
+            mimageviewer_browser_view_ipc::parse_cli(&args)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn tray_start_1417b_running_instance_is_left_alone_but_exiting_one_is_replaced() {
+        use mimageviewer_browser_view_ipc::instance::SettledState;
+        let args = [OsString::from("--start-in-tray")];
+        for (state, handled) in [(SettledState::Running, true), (SettledState::Absent, false)] {
+            assert_eq!(
+                super::activate_existing_after_settle(
+                    &args,
+                    || Ok(state),
+                    |_| panic!("a tray start sends no path"),
+                    || panic!("a tray start does not bring the window forward"),
+                ),
+                Ok(handled)
+            );
+        }
+    }
 
     #[test]
     fn section1425_launcher_running_sends_path_then_event_once_even_on_failure() {

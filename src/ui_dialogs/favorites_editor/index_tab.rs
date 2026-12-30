@@ -47,6 +47,26 @@ fn draw_tray(ui: &mut egui::Ui, app: &mut App, dirty: &mut bool) {
         }
     }
     ui.indent("tray_pause", |ui| {
+        use crate::startup_registration::Status;
+        let status = app.startup_registration.status();
+        let busy = app.startup_registration.busy();
+        let mut checked = matches!(status, Status::On);
+        let reason = match status {
+            Status::Unavailable(reason) => Some(reason.clone()),
+            _ if busy => Some("起動時の登録を確認・変更しています。".into()),
+            _ if !app.settings.minimize_to_tray_on_close => Some("先にタスクトレイ常駐を ON にしてください。".into()),
+            _ => None,
+        };
+        let mut help = "窓を出さずに始めます。トレイアイコンから開けます。\n常駐中はインデックス更新を一時停止する設定が ON の時は、窓を開くまで索引の更新が止まります。\nWindows の「スタートアップ アプリ」で OFF にすると、そちらの設定が優先されます。".to_owned();
+        if matches!(status, Status::Other) {
+            help.push_str("\n別の mIV が登録されています。ON にするとこの mIV に変更します。");
+        }
+        let response = ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut checked, "Windows の起動時に、トレイに常駐して始める"))
+            .on_hover_text(help);
+        let response = if let Some(reason) = reason { response.on_disabled_hover_text(reason) } else { response };
+        if response.changed() {
+            app.startup_registration.set(checked);
+        }
         let pause =
             egui::Checkbox::new(&mut app.settings.pause_indexer_while_minimized, PAUSE_LABEL);
         if ui

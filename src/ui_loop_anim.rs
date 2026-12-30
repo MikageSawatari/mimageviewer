@@ -575,9 +575,7 @@ impl App {
         intent: crate::app::root_lifecycle::RootCloseIntent,
     ) -> bool {
         use crate::app::root_lifecycle::RootCloseIntent;
-        let tray = intent != RootCloseIntent::ApplicationQuit
-            && (intent == RootCloseIntent::TrayHide
-                || (self.settings.minimize_to_tray_on_close && self.tray_controller.is_some()));
+        let tray = intent != RootCloseIntent::ApplicationQuit && self.tray_residency_available();
         if !tray {
             end_panel_wheel_owner(ctx);
             self.close_loop_anim(LoopAnimCloseReason::AppExit);

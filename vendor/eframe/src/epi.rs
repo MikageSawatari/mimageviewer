@@ -823,7 +823,11 @@ pub struct Frame {
 
     /// Historical receipt replacing the native integration's `is_first_frame` flag.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) native_window_visible_commit_completed: bool,
+    pub(crate) initial_native_visibility_settled: bool,
+    /// The first ROOT post-paint diagnostic has its own lifetime even when initial visibility
+    /// was settled by the app before painting.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) initial_native_paint_returned: bool,
 
     /// The activation token the windowing system last handed us, waiting to be
     /// taken by the app. See [`Frame::request_activation_token`].
@@ -871,7 +875,9 @@ impl Frame {
             #[cfg(not(target_arch = "wasm32"))]
             raw_window_handle: Err(HandleError::NotSupported),
             #[cfg(not(target_arch = "wasm32"))]
-            native_window_visible_commit_completed: false,
+            initial_native_visibility_settled: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            initial_native_paint_returned: false,
             #[cfg(not(target_arch = "wasm32"))]
             window: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -904,20 +910,44 @@ impl Frame {
         &self.info
     }
 
-    /// Whether the root's initial post-paint `set_visible(true)` call has returned.
+    /// Whether the root's initial visibility decision has been completed.
     ///
-    /// This historical receipt is not the current visibility (e.g. after tray hide),
-    /// nor proof of a successful GPU present. It is false during the initial update.
+    /// This receipt is independent of current visibility and GPU present success.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn native_window_visible_commit_completed(&self) -> bool {
-        self.native_window_visible_commit_completed
+    pub fn initial_native_visibility_settled(&self) -> bool {
+        self.initial_native_visibility_settled
+    }
+
+    /// Settle initial visibility without showing the root or running its first-show hooks.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn settle_initial_native_visibility_hidden(&mut self) {
+        self.initial_native_visibility_settled = true;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn post_initial_native_paint(
+        &mut self,
+        report_paint: impl FnOnce(),
+        before_show: impl FnOnce(),
+        show: impl FnOnce(),
+        after_show: impl FnOnce(),
+    ) {
+        if !self.initial_native_paint_returned {
+            report_paint();
+            self.initial_native_paint_returned = true;
+        }
+        if !self.initial_native_visibility_settled {
+            before_show();
+            self.commit_initial_native_visibility(show);
+            after_show();
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn commit_initial_native_visibility(&mut self, show: impl FnOnce()) {
-        if !self.native_window_visible_commit_completed {
+        if !self.initial_native_visibility_settled {
             show();
-            self.native_window_visible_commit_completed = true;
+            self.initial_native_visibility_settled = true;
         }
     }
 
@@ -1280,12 +1310,39 @@ mod native_initial_visibility_tests {
     #[test]
     fn visible_commit_receipt_is_set_only_after_show_returns_and_show_runs_once() {
         let mut frame = Frame::_new_kittest();
-        assert!(!frame.native_window_visible_commit_completed());
+        assert!(!frame.initial_native_visibility_settled());
         let mut shows = 0;
         frame.commit_initial_native_visibility(|| shows += 1);
-        assert!(frame.native_window_visible_commit_completed());
+        assert!(frame.initial_native_visibility_settled());
         frame.commit_initial_native_visibility(|| shows += 1);
         assert_eq!(shows, 1);
+    }
+
+    #[test]
+    fn tray_start_1417_post_rendering_visibility_and_diagnostic_order() {
+        for hidden in [false, true] {
+            let mut frame = Frame::_new_kittest();
+            if hidden {
+                frame.settle_initial_native_visibility_hidden();
+                assert!(frame.initial_native_visibility_settled());
+            }
+            let events = std::cell::RefCell::new(Vec::new());
+            for _ in 0..2 {
+                frame.post_initial_native_paint(
+                    || events.borrow_mut().push("paint"),
+                    || events.borrow_mut().push("before"),
+                    || events.borrow_mut().push("show"),
+                    || events.borrow_mut().push("after"),
+                );
+            }
+            assert!(frame.initial_native_visibility_settled());
+            let expected: &[&str] = if hidden {
+                &["paint"]
+            } else {
+                &["paint", "before", "show", "after"]
+            };
+            assert_eq!(events.borrow().as_slice(), expected);
+        }
     }
 
     #[test]
@@ -1295,7 +1352,7 @@ mod native_initial_visibility_tests {
             frame.commit_initial_native_visibility(|| panic!("show did not return"));
         }));
         assert!(result.is_err());
-        assert!(!frame.native_window_visible_commit_completed());
+        assert!(!frame.initial_native_visibility_settled());
     }
 }
 

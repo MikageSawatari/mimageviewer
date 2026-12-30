@@ -146,6 +146,41 @@ pub fn option_takes_value(flag: &str) -> bool {
             | "--whatsnew-from"
     )
 }
+/// Arguments exclude argv[0]. A literal path or option value cannot request tray startup.
+pub fn start_in_tray_requested(args: &[OsString]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--" {
+            break;
+        }
+        if args[i] == "--start-in-tray" {
+            return true;
+        }
+        // In particular --view supports "--" between the option and its literal path.
+        if args.get(i + 1).is_some_and(|value| value == "--") {
+            break;
+        }
+        i += if args[i].to_str().is_some_and(|flag| {
+            option_takes_value(flag)
+                || (flag == "--perf-log"
+                    && args
+                        .get(i + 1)
+                        .and_then(|value| value.to_str())
+                        .is_some_and(|value| !value.starts_with("--")))
+        }) {
+            2
+        } else {
+            1
+        };
+    }
+    false
+}
+
+/// A tray-only secondary launch is an idempotent request to keep the existing process.
+pub fn secondary_tray_start_is_noop(start_in_tray: bool, has_open_target: bool) -> bool {
+    start_in_tray && !has_open_target
+}
+
 /// Arguments exclude argv[0]. All preceding ordinary options remain the caller's concern.
 pub fn parse_cli(args: &[OsString]) -> io::Result<Option<Request>> {
     let mut i = 0;
