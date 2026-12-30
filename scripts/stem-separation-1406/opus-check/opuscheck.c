@@ -72,6 +72,7 @@ static void encode(const char *in, const char *out, const char *dump) {
     c->bit_rate = 160000;
     av_channel_layout_copy(&c->ch_layout, &stereo);
     av_opt_set(c->priv_data, "application", "audio", 0);
+    if (getenv("MIV_OPUS_VBR")) av_opt_set(c->priv_data, "vbr", getenv("MIV_OPUS_VBR"), 0); // on (default), constrained, off
     int error = avcodec_open2(c, codec, NULL);
     if (error < 0) stop("encoder", error);
     if (c->initial_padding != SKIP || c->frame_size != PACKET) stop("unexpected padding", 0);

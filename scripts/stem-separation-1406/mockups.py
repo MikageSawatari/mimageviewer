@@ -261,7 +261,7 @@ def cap(theme):
         p.text(12, y, "上限:", 12.5, c["ink"])
         p.box(50, y - 10, 130, y + 10, 3, fill=c["button"])
         p.text(90, y, "5,000 MB", 12.5, c["ink"], "mm")
-        p.text(142, y, "(4 パートで約 240 曲、歌だけで約 480 曲。4 分の曲の目安)", 11, c["weak"])
+        p.text(142, y, "(4 パートで約 260 曲、歌だけで約 520 曲。4 分の曲の目安)", 11, c["weak"])
 
     def manage(p, y, c):
         p.box(12, y - 11, 72, y + 11, 3, fill=c["button"])
