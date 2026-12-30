@@ -631,7 +631,7 @@ fn run_batch_export_with_decoder(
             label: label.clone(),
         });
         let mut timings = ItemTimings::default();
-        let result = (|| {
+        let result: Result<ItemResult, String> = (|| {
             if let Some(check) = &item.composition_check {
                 if !check.permits_with(&mut resolver)? {
                     return Err(crate::book_composition::COMPOSITION_OUTPUT_HIDDEN_NOTICE.into());

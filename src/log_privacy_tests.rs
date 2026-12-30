@@ -278,9 +278,9 @@ fn perf_entry_names_preserve_short_words_and_slashes() {
 #[test]
 fn disabled_perf_macro_does_not_evaluate_arguments() {
     crate::perf::with_enabled_for_test(false, || {
-        let mut called = false;
-        crate::perf_event!({ called = true; "input" }, "start", {"count": { called = true; 1 }});
-        assert!(!called);
+        let called = std::cell::Cell::new(false);
+        crate::perf_event!({ called.set(true); "input" }, "start", {"count": { called.set(true); 1 }});
+        assert!(!called.get());
     });
 }
 

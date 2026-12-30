@@ -2976,12 +2976,23 @@ fn native_top_panorama_click_receipt_to_rhai_map(
     map
 }
 
+/// Script text reaches the log verbatim only in opt-in test-script builds.
+#[cfg(feature = "test-script")]
+fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("{}", mimageviewer_safe_log::ScriptMarker::new(message))
+}
+
+#[cfg(not(feature = "test-script"))]
+fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("{}", message.to_owned())
+}
+
 fn emit_perf_step(message: &str) {
     if !crate::perf::is_enabled() {
         return;
     }
     crate::perf_event!("test_script", "step", {
-        "message": mimageviewer_safe_log::ScriptMarker::new(message),
+        "message": script_log_text(message),
     });
 }
 
@@ -5757,10 +5768,7 @@ pub(crate) fn ui_update(
                 }
             }
             UiCommand::Log(message) => {
-                crate::log!(
-                    "[test-script] {}",
-                    mimageviewer_safe_log::ScriptMarker::new(&message)
-                );
+                crate::log!("[test-script] {}", script_log_text(&message));
                 emit_perf_step(&message);
             }
             UiCommand::Precondition(trace) => emit_perf_precondition(&trace),
