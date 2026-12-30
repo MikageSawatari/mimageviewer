@@ -1414,6 +1414,12 @@ pub enum NativeVideoOutputEvent {
     SetPlaybackSpeed {
         speed: f64,
     },
+    StepPlaybackSpeedFine {
+        delta: i32,
+    },
+    SetPlaybackSpeedSlider {
+        speed: f64,
+    },
     StepPlaybackSpeed {
         delta: i32,
     },
@@ -6097,6 +6103,12 @@ fn send_native_overlay_command(
         }
         Command::RemeasureVideoAnime4k => NativeVideoOutputEvent::RemeasureVideoAnime4k,
         Command::SetPlaybackSpeed { speed } => NativeVideoOutputEvent::SetPlaybackSpeed { speed },
+        Command::StepPlaybackSpeedFine { delta } => {
+            NativeVideoOutputEvent::StepPlaybackSpeedFine { delta }
+        }
+        Command::SetPlaybackSpeedSlider { speed } => {
+            NativeVideoOutputEvent::SetPlaybackSpeedSlider { speed }
+        }
         Command::StepPlaybackSpeed { delta } => NativeVideoOutputEvent::StepPlaybackSpeed { delta },
         Command::CopyFrameToClipboard => NativeVideoOutputEvent::CopyFrameToClipboard,
         Command::FrameStep { direction } => NativeVideoOutputEvent::FrameStep { direction },
@@ -11235,6 +11247,14 @@ fn run_native_video_output(
                                         event_epoch,
                                         NativeVideoOutputEvent::SetPlaybackSpeed { speed },
                                     );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::StepPlaybackSpeedFine { delta } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch,
+                                        NativeVideoOutputEvent::StepPlaybackSpeedFine { delta });
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetPlaybackSpeedSlider { speed } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch,
+                                        NativeVideoOutputEvent::SetPlaybackSpeedSlider { speed });
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::StepPlaybackSpeed { delta } => {
                                     send_native_output_event(&ui_event_tx, event_epoch,

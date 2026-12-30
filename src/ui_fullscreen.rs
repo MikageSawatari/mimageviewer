@@ -71087,15 +71087,14 @@ mod music_full_width_hud_tests {
                 })
                 .unwrap();
             let choice = area.min + egui::vec2(30.0, 20.0);
-            let saved = app.settings.video_playback_speed;
             for pressed in [true, false] {
                 frame(&mut app, &ctx, size, button(choice, pressed, touch));
             }
             assert_eq!(app.music_playback_popup, PlaybackPopup::Overflow);
             assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 0.5);
             assert_eq!(
-                app.settings.video_playback_speed, saved,
-                "HUD selection does not save speed"
+                app.settings.video_playback_speed, 0.5,
+                "HUD selection saves speed"
             );
             for pressed in [true, false] {
                 frame(&mut app, &ctx, size, button(more, pressed, touch));
@@ -71111,6 +71110,162 @@ mod music_full_width_hud_tests {
     }
 
     #[test]
+    fn speed_fine_1438_music_hud_steps_drag_reset_and_deferred_save() {
+        use crate::video::playback_controls::{PlaybackChildKind, PlaybackPopup};
+        use std::time::Duration;
+        let (mut app, ctx) = fixture();
+        let size = egui::vec2(1093.0, 614.0);
+        let mut probe = frame(&mut app, &ctx, size, vec![]);
+        for _ in 0..4 {
+            probe = frame(&mut app, &ctx, size, vec![]);
+        }
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                button(probe.speed.center(), pressed, false),
+            );
+        }
+        for _ in 0..4 {
+            probe = frame(&mut app, &ctx, size, vec![]);
+        }
+        let popup_id = probe.scope.with(("music_hud_speed_popup", 0usize));
+        for (delta, expected) in [(1_i32, 1.05), (-1, 1.0)] {
+            let pos = ctx
+                .read_response(popup_id.with(("fine_step", delta)))
+                .unwrap()
+                .rect
+                .center();
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(pos, pressed, false));
+            }
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), expected);
+            assert_eq!(app.settings.video_playback_speed, expected);
+            assert_eq!(
+                crate::settings::Settings::load().video_playback_speed,
+                expected
+            );
+            assert!(
+                app.music_playback_popup
+                    .child_open(PlaybackChildKind::Speed)
+            );
+        }
+        let slider = ctx
+            .read_response(popup_id.with("fine_slider"))
+            .unwrap()
+            .rect;
+        let x = |fraction: f32| slider.left() + 6.0 + (slider.width() - 12.0) * fraction;
+        let from = egui::pos2(x(0.14), slider.center().y);
+        let to = egui::pos2(x(0.5), slider.center().y);
+        let saves = crate::settings::save_attempts_for_test();
+        frame(&mut app, &ctx, size, button(from, true, false));
+        frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.75);
+        let deadline = app.scheduled_settings_save_deadline_for_test().unwrap();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(to)]);
+            assert_eq!(
+                app.scheduled_settings_save_deadline_for_test(),
+                Some(deadline)
+            );
+        }
+        frame(&mut app, &ctx, size, button(to, false, false));
+        assert_eq!(app.settings.video_playback_speed, 1.75);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        assert!(
+            app.music_playback_popup
+                .child_open(PlaybackChildKind::Speed)
+        );
+        app.poll_scheduled_settings_save(&ctx, deadline - Duration::from_millis(1));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, deadline);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.75);
+
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(to, pressed, false));
+            }
+        }
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.0);
+        assert!(
+            app.music_playback_popup
+                .child_open(PlaybackChildKind::Speed)
+        );
+        let first_choice =
+            ctx.memory(|m| m.area_rect(popup_id)).unwrap().min + egui::vec2(30.0, 20.0);
+        for pressed in [true, false] {
+            frame(&mut app, &ctx, size, button(first_choice, pressed, false));
+        }
+        assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 0.5);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 0.5);
+        let bar = frame(&mut app, &ctx, size, vec![]).speed.center();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(bar, pressed, false));
+            }
+        }
+        assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.0);
+    }
+
+    #[test]
+    fn speed_fine_1438_music_off_range_slider_preserves_value_until_touch() {
+        use crate::video::playback_controls::PlaybackChildKind;
+        for (old_speed, expected, right) in [(0.25, 0.5, false), (4.0, 3.0, true)] {
+            let (mut app, ctx) = fixture();
+            app.video_playback_speed = old_speed;
+            app.settings.video_playback_speed = old_speed;
+            app.fs_video_player(0)
+                .unwrap()
+                .set_playback_speed(old_speed);
+            let size = egui::vec2(1093.0, 614.0);
+            let mut probe = frame(&mut app, &ctx, size, vec![]);
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    button(probe.speed.center(), pressed, false),
+                );
+            }
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), old_speed);
+            assert!(app.scheduled_settings_save_deadline_for_test().is_none());
+            let id = probe
+                .scope
+                .with(("music_hud_speed_popup", 0usize))
+                .with("fine_slider");
+            let rect = ctx.read_response(id).unwrap().rect;
+            let x = if right {
+                rect.right() - 3.0
+            } else {
+                rect.left() + 3.0
+            };
+            let pos = egui::pos2(x, rect.center().y);
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(pos, pressed, true));
+            }
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), expected);
+            assert_eq!(app.settings.video_playback_speed, expected);
+            assert!(
+                app.music_playback_popup
+                    .child_open(PlaybackChildKind::Speed)
+            );
+            assert!(app.scheduled_settings_save_deadline_for_test().is_some());
+        }
+    }
+
+    #[test]
     fn playback_speed_music_real_wheel_and_volume_relocation_do_not_reuse_a_held_press() {
         let (mut app, ctx) = fixture();
         let wide = egui::vec2(1400.0, 540.0);
@@ -71118,7 +71273,6 @@ mod music_full_width_hud_tests {
         for _ in 0..4 {
             probe = frame(&mut app, &ctx, wide, vec![]);
         }
-        let saved = app.settings.video_playback_speed;
         frame(
             &mut app,
             &ctx,
@@ -71135,7 +71289,7 @@ mod music_full_width_hud_tests {
             ],
         );
         assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.25);
-        assert_eq!(app.settings.video_playback_speed, saved);
+        assert_eq!(app.settings.video_playback_speed, 1.25);
         let pos = probe.volume.center();
         frame(&mut app, &ctx, wide, button(pos, true, false));
         frame(

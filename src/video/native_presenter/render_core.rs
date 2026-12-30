@@ -7567,6 +7567,12 @@ pub enum NativeOverlayCommand {
     SetPlaybackSpeed {
         speed: f64,
     },
+    StepPlaybackSpeedFine {
+        delta: i32,
+    },
+    SetPlaybackSpeedSlider {
+        speed: f64,
+    },
     StepPlaybackSpeed {
         delta: i32,
     },
@@ -20875,7 +20881,7 @@ fn draw_native_falling_control(
             let speed_rect = rect;
             let before = popup.child_open(PlaybackChildKind::Speed);
             let mut speed_open = before;
-            if let Some(speed) = draw_overlay_speed_control(
+            if let Some(change) = draw_overlay_speed_control(
                 &ctx,
                 ui,
                 painter,
@@ -20900,7 +20906,18 @@ fn draw_native_falling_control(
                 &mut speed_open,
                 last_drawn_child_popup_rect,
             ) {
-                commands.push(NativeOverlayCommand::SetPlaybackSpeed { speed });
+                use crate::video::clock::PlaybackSpeedChange;
+                commands.push(match change {
+                    PlaybackSpeedChange::Set(speed) => {
+                        NativeOverlayCommand::SetPlaybackSpeed { speed }
+                    }
+                    PlaybackSpeedChange::StepFine(delta) => {
+                        NativeOverlayCommand::StepPlaybackSpeedFine { delta }
+                    }
+                    PlaybackSpeedChange::Slider(speed) => {
+                        NativeOverlayCommand::SetPlaybackSpeedSlider { speed }
+                    }
+                });
             }
             popup.write_child(PlaybackChildKind::Speed, before, speed_open, place);
         }
@@ -21280,7 +21297,14 @@ fn draw_native_bottom_snapshot(
     ab_repeat: crate::video::AbRepeatState,
     continuous: bool,
 ) {
-    draw_native_bottom_snapshot_with_popup(ui, scan, ab_repeat, continuous, PlaybackPopup::Closed);
+    draw_native_bottom_snapshot_with_popup(
+        ui,
+        scan,
+        ab_repeat,
+        continuous,
+        PlaybackPopup::Closed,
+        1.0,
+    );
 }
 
 pub fn draw_native_overflow_snapshot_fixture(ui: &mut egui::Ui) {
@@ -21290,6 +21314,7 @@ pub fn draw_native_overflow_snapshot_fixture(ui: &mut egui::Ui) {
         crate::video::AbRepeatState::Off,
         false,
         PlaybackPopup::Overflow,
+        1.0,
     );
 }
 
@@ -21300,6 +21325,7 @@ pub fn draw_native_bar_speed_snapshot_fixture(ui: &mut egui::Ui) {
         crate::video::AbRepeatState::Off,
         false,
         PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar),
+        1.0,
     );
 }
 
@@ -21310,6 +21336,18 @@ pub fn draw_native_overflow_speed_snapshot_fixture(ui: &mut egui::Ui) {
         crate::video::AbRepeatState::Off,
         false,
         PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel),
+        1.0,
+    );
+}
+
+pub fn draw_native_bar_speed_fine_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot_with_popup(
+        ui,
+        false,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar),
+        0.85,
     );
 }
 
@@ -21319,6 +21357,7 @@ fn draw_native_bottom_snapshot_with_popup(
     ab_repeat: crate::video::AbRepeatState,
     continuous: bool,
     initial_popup: PlaybackPopup,
+    playback_speed: f64,
 ) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
@@ -21346,7 +21385,7 @@ fn draw_native_bottom_snapshot_with_popup(
             5.0,
             30.0,
             false,
-            1.0,
+            playback_speed,
             1.0,
             Some(1),
             true,
@@ -21403,7 +21442,7 @@ fn draw_native_bottom_snapshot_with_popup(
             },
             markers_present: false,
             volume: 1.0,
-            playback_speed: 1.0,
+            playback_speed,
             muted: false,
             limiter_ceiling_hit: false,
             normalize_ui_state: if scan {
@@ -22346,6 +22385,35 @@ mod chrome_suppression_interaction_tests {
                 });
             }
             std::mem::take(&mut state.pending_overlay_commands)
+        }
+
+        pub(crate) fn native_speed_fine_commands_for_test()
+        -> (Vec<NativeOverlayCommand>, Vec<NativeOverlayCommand>) {
+            let mut state = narrow();
+            open_panel(&mut state);
+            let place = NativeControlPlace::Panel;
+            let speed = control(&state, Item::Speed, place);
+            click(&mut state, speed);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let popup_id = native_speed_popup_id(place);
+            let plus = state
+                .egui_ctx
+                .read_response(popup_id.with(("fine_step", 1_i32)))
+                .unwrap()
+                .rect
+                .center();
+            let step = click(&mut state, plus);
+            assert!(state.playback_popup.child_open(PlaybackChildKind::Speed));
+            let slider = state
+                .egui_ctx
+                .read_response(popup_id.with("fine_slider"))
+                .unwrap()
+                .rect;
+            let drag = click(&mut state, slider.center());
+            assert!(state.playback_popup.child_open(PlaybackChildKind::Speed));
+            (step, drag)
         }
 
         #[test]
@@ -36455,6 +36523,9 @@ mod playback_front_input_tests {
 
 #[cfg(test)]
 pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_speed_wheel_commands_for_test;
+
+#[cfg(test)]
+pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_speed_fine_commands_for_test;
 
 #[cfg(test)]
 pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_volume_finish_source_switch_for_test;

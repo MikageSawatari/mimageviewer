@@ -21105,6 +21105,7 @@ pub struct App {
     pub(crate) cursor_hide_reason: Option<crate::ui_fullscreen::FsCursorHide>,
     /// 動画倍速再生の現在設定。HUD 操作時は settings.video_playback_speed に保存する。
     pub(crate) video_playback_speed: f64,
+    settings_save_due_at: Option<std::time::Instant>,
     /// 動画ミュートのセッション内状態。HUD 操作時は settings.video_muted に保存し、
     /// 次の VideoPlayer 作成時にも引き継ぐ。
     pub(crate) video_session_muted: bool,
@@ -24166,6 +24167,7 @@ impl App {
             cursor_last_activity: None,
             cursor_hide_reason: None,
             video_playback_speed,
+            settings_save_due_at: None,
             video_session_muted,
             music_analysis_source: None,
             music_analysis: None,
@@ -97042,6 +97044,7 @@ impl App {
         self.local_adjust_mask_lasso_points.clear();
         self.local_adjust_mask_shape_drag_start = None;
         self.local_adjust_mask_shape_drag_end = None;
+        self.settings_save_due_at = None;
         self.settings.save();
         // **まず確定する。**保留のままの編集は、メモリにしか無いのでここで消える。
         self.commit_local_adjust_pending_edits();

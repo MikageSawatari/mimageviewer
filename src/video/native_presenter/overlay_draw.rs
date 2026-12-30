@@ -8342,6 +8342,169 @@ fn draw_child_popup(
     (popup.response.rect, popup.inner)
 }
 
+enum QuantizedSliderInput {
+    Step(usize),
+    Reset,
+}
+
+/// Draw the position under the pointer while it owns the slider. An off-grid
+/// current value has no current step, even if its displayed position is clamped.
+fn draw_quantized_slider(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    steps: usize,
+    position: f32,
+    current_step: Option<usize>,
+    reset_position: f32,
+) -> Option<QuantizedSliderInput> {
+    debug_assert!(steps >= 2);
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let radius = 6.0_f32.min(rect.width() * 0.5);
+    let track = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + radius, rect.center().y - 3.0),
+        egui::pos2(rect.right() - radius, rect.center().y + 3.0),
+    );
+    let (position, input) = if response.double_clicked() {
+        (reset_position, Some(QuantizedSliderInput::Reset))
+    } else if ((response.is_pointer_button_down_on()
+        && ui.ctx().input(|i| i.pointer.primary_down()))
+        || response.dragged_by(egui::PointerButton::Primary)
+        || response.clicked())
+        && track.width() > 0.0
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let index = (fraction * (steps - 1) as f32).round() as usize;
+        (
+            index as f32 / (steps - 1) as f32,
+            (current_step != Some(index)).then_some(QuantizedSliderInput::Step(index)),
+        )
+    } else {
+        (position, None)
+    };
+    let x = track.left() + track.width() * position;
+    let painter = ui.painter();
+    painter.rect_filled(track, 2.0, egui::Color32::from_gray(74));
+    painter.rect_filled(
+        egui::Rect::from_min_max(track.min, egui::pos2(x, track.bottom())),
+        2.0,
+        egui::Color32::from_rgb(220, 220, 220),
+    );
+    painter.circle_filled(
+        egui::pos2(x, track.center().y),
+        radius,
+        ui.visuals().widgets.noninteractive.fg_stroke.color,
+    );
+    input
+}
+
+const SPEED_FINE_VALUE_HEIGHT: f32 = 22.0;
+const SPEED_FINE_CONTROL_HEIGHT: f32 = 28.0;
+const SPEED_FINE_HINT_HEIGHT: f32 = 14.0;
+const SPEED_FINE_HINT: &str = "0.05 刻み。音の高さは変わりません";
+
+fn speed_preset_selected(current: f64, preset: f64) -> bool {
+    (current - preset).abs() < 1.0e-6
+}
+
+fn draw_speed_fine_controls(
+    ui: &mut egui::Ui,
+    content_w: f32,
+    popup_id: egui::Id,
+    speed: f64,
+    show_hint: bool,
+) -> Option<crate::video::clock::PlaybackSpeedChange> {
+    use crate::video::clock::{
+        PLAYBACK_SPEED_FINE_STEPS, PlaybackSpeedChange, playback_speed_fine_index,
+        playback_speed_fine_position, playback_speed_fine_value,
+    };
+    let (value_rect, _) = ui.allocate_exact_size(
+        egui::vec2(content_w, SPEED_FINE_VALUE_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(content_w, SPEED_FINE_CONTROL_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let button_w = 28.0;
+    let gap = ui.spacing().item_spacing.x;
+    let minus = egui::Rect::from_min_size(row.min, egui::vec2(button_w, row.height()));
+    let slider_w = (row.width() - 2.0 * (button_w + gap)).max(0.0);
+    let slider = egui::Rect::from_min_size(
+        egui::pos2(minus.right() + gap, row.top()),
+        egui::vec2(slider_w, row.height()),
+    );
+    let plus = egui::Rect::from_min_size(egui::pos2(slider.right() + gap, row.top()), minus.size());
+    let mut change = None;
+    for (rect, symbol, delta) in [(minus, "−", -1), (plus, "＋", 1)] {
+        let response = ui.interact(
+            rect,
+            popup_id.with(("fine_step", delta)),
+            egui::Sense::click(),
+        );
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
+        ui.painter()
+            .rect_stroke(rect, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            symbol,
+            crate::ui_fonts::hud_text_font(14.0),
+            visuals.fg_stroke.color,
+        );
+        if response.clicked() {
+            change = Some(PlaybackSpeedChange::StepFine(delta));
+        }
+    }
+    let input = draw_quantized_slider(
+        ui,
+        slider,
+        popup_id.with("fine_slider"),
+        PLAYBACK_SPEED_FINE_STEPS,
+        playback_speed_fine_position(speed),
+        playback_speed_fine_index(speed),
+        playback_speed_fine_position(1.0),
+    );
+    let shown = match input {
+        Some(QuantizedSliderInput::Reset) => {
+            change = Some(PlaybackSpeedChange::Set(1.0));
+            1.0
+        }
+        Some(QuantizedSliderInput::Step(index)) => {
+            let value = playback_speed_fine_value(index);
+            change = Some(PlaybackSpeedChange::Slider(value));
+            value
+        }
+        None => speed,
+    };
+    ui.painter().text(
+        value_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        format!("x{shown:.2}"),
+        crate::ui_fonts::hud_text_font(14.0),
+        ui.visuals().text_color(),
+    );
+    if show_hint {
+        let (hint_rect, _) = ui.allocate_exact_size(
+            egui::vec2(content_w, SPEED_FINE_HINT_HEIGHT),
+            egui::Sense::hover(),
+        );
+        ui.painter().text(
+            hint_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            SPEED_FINE_HINT,
+            crate::ui_fonts::hud_text_font(11.0),
+            ui.visuals().text_color(),
+        );
+    }
+    change
+}
+
 /// 再生速度ボタン + プリセット popup (動画 HUD / 音楽 HUD 共有、Inc 5c-B2)。
 ///
 /// `speed_rect` にボタン背景 (`draw_overlay_button_bg`) + 現在速度ラベル
@@ -8350,8 +8513,7 @@ fn draw_child_popup(
 /// 2026-07-02)。`popup_open` が true の間は `speed_rect` の上に `PLAYBACK_SPEED_CHOICES`
 /// の選択 popup を Area で出す。popup 外クリックで閉じる。
 ///
-/// 返り値: 速度変更を発行すべきなら `Some(speed)` (呼び出し側が `SetPlaybackSpeed` /
-/// `player.set_playback_speed` へ翻訳)。x1 リセットは `Some(1.0)`、選択は clamp 済み速度。
+/// 返り値は固定値、相対的な細かい刻み、つまみの値のいずれか。
 /// `popup_open` は helper が直接書き換える (frame 跨ぎ state、呼び出し側が所有)。popup を
 /// 描いた frame はその rect を `popup_rect_out` へ書く。native HWND の入力領域
 /// (SetWindowRgn) と、動画・音楽の CVD 表示の配置に使う。
@@ -8377,8 +8539,8 @@ pub(crate) fn draw_overlay_speed_control(
     tooltip: Option<String>,
     popup_open: &mut bool,
     popup_rect_out: &mut Option<egui::Rect>,
-) -> Option<f64> {
-    use crate::video::clock::{PLAYBACK_SPEED_CHOICES, format_playback_speed};
+) -> Option<crate::video::clock::PlaybackSpeedChange> {
+    use crate::video::clock::{PLAYBACK_SPEED_CHOICES, PlaybackSpeedChange, format_playback_speed};
 
     let mut result = None;
     let mut speed_resp = ui.interact(speed_rect, button_id, egui::Sense::click());
@@ -8400,7 +8562,7 @@ pub(crate) fn draw_overlay_speed_control(
     // フルスクリーン右クリック挙動に譲る。実機 FB 2026-07-02)。
     if speed_resp.double_clicked() {
         *popup_open = false;
-        result = Some(1.0);
+        result = Some(PlaybackSpeedChange::Set(1.0));
     } else if speed_resp.clicked() {
         *popup_open = !*popup_open;
     }
@@ -8411,10 +8573,27 @@ pub(crate) fn draw_overlay_speed_control(
     }
     if *popup_open {
         let gap = ui.spacing().item_spacing;
+        let hint_width = painter
+            .layout_no_wrap(
+                SPEED_FINE_HINT.to_owned(),
+                crate::ui_fonts::hud_text_font(11.0),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x;
         let columns_for = |width: f32| (((width + gap.x) / (46.0 + gap.x)).floor() as usize).max(1);
         let height_for = |width: f32| {
             let rows = PLAYBACK_SPEED_CHOICES.len().div_ceil(columns_for(width));
-            rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y
+            rows as f32 * 24.0
+                + rows.saturating_sub(1) as f32 * gap.y
+                + 2.0 * gap.y
+                + SPEED_FINE_VALUE_HEIGHT
+                + SPEED_FINE_CONTROL_HEIGHT
+                + if hint_width <= width {
+                    gap.y + SPEED_FINE_HINT_HEIGHT
+                } else {
+                    0.0
+                }
         };
         let mut selected_speed = None;
         let (popup_rect, scroll) = draw_child_popup(
@@ -8435,7 +8614,7 @@ pub(crate) fn draw_overlay_speed_control(
                 for row in PLAYBACK_SPEED_CHOICES.chunks(columns) {
                     ui.horizontal(|ui| {
                         for speed in row {
-                            let selected = (playback_speed - *speed).abs() < 1.0e-6;
+                            let selected = speed_preset_selected(playback_speed, *speed);
                             let label = format_playback_speed(*speed);
                             let (button_rect, button_resp) =
                                 ui.allocate_exact_size(speed_choice_size, egui::Sense::click());
@@ -8466,6 +8645,15 @@ pub(crate) fn draw_overlay_speed_control(
                         }
                     });
                 }
+                if let Some(change) = draw_speed_fine_controls(
+                    ui,
+                    content_w,
+                    popup_area_id,
+                    playback_speed,
+                    hint_width <= content_w,
+                ) {
+                    result = Some(change);
+                }
             },
         );
         #[cfg(test)]
@@ -8488,7 +8676,7 @@ pub(crate) fn draw_overlay_speed_control(
         if let Some(speed) = selected_speed {
             let speed = crate::video::clock::clamp_playback_speed(speed);
             *popup_open = false;
-            result = Some(speed);
+            result = Some(PlaybackSpeedChange::Set(speed));
         }
     }
     result
@@ -11451,6 +11639,98 @@ mod playback_speed_popup_tests {
             assert_eq!(layout.inner_size, expected_size);
             assert_eq!(layout.content_w, *expected_widths.last().unwrap());
             assert_eq!(measured_widths.into_inner().as_slice(), expected_widths);
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_popup_full_height_and_scroll_reaches_slider() {
+        for height in [614.0, 120.0] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let width = 1093.0;
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let hud_top = height - 40.0;
+            let button =
+                egui::Rect::from_min_size(egui::pos2(500.0, hud_top), egui::vec2(43.4, 28.0));
+            let id = egui::Id::unique("speed_fine_1438_popup");
+            let mut opened = true;
+            let mut drawn = None;
+            let mut scroll_rect = egui::Rect::NOTHING;
+            let mut offset = egui::Vec2::ZERO;
+            for pass in 0..28 {
+                let events = if height < 200.0 && pass == 5 {
+                    vec![
+                        egui::Event::PointerMoved(scroll_rect.center()),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -1000.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                        },
+                    ]
+                } else {
+                    vec![]
+                };
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(full),
+                        time: Some(pass as f64 / 60.0),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert_eq!(
+                            draw_overlay_speed_control(
+                                &ctx,
+                                ui,
+                                ui.painter(),
+                                button,
+                                button.center().y + 4.0,
+                                0.85,
+                                None,
+                                id.with("button"),
+                                id,
+                                0.0,
+                                width,
+                                hud_top,
+                                hud_top,
+                                None,
+                                &mut opened,
+                                &mut drawn,
+                            ),
+                            None
+                        );
+                        (scroll_rect, offset) = ctx
+                            .data(|data| {
+                                data.get_temp::<(egui::Rect, egui::Vec2)>(egui::Id::unique(
+                                    "speed_popup_scroll_probe",
+                                ))
+                            })
+                            .unwrap();
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+            }
+            let slider = ctx.read_response(id.with("fine_slider")).unwrap().rect;
+            assert!(opened);
+            assert!(scroll_rect.expand(1.0).contains_rect(slider));
+            assert_eq!(offset.y > 0.0, height < 200.0);
+            if height >= 614.0 {
+                assert!(scroll_rect.bottom() >= slider.bottom() + SPEED_FINE_HINT_HEIGHT - 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_off_grid_does_not_select_preset() {
+        for index in 0..crate::video::clock::PLAYBACK_SPEED_FINE_STEPS {
+            let speed = crate::video::clock::playback_speed_fine_value(index);
+            let selected = crate::video::clock::PLAYBACK_SPEED_CHOICES
+                .into_iter()
+                .filter(|&preset| speed_preset_selected(speed, preset))
+                .count();
+            assert_eq!(selected, usize::from(index % 5 == 0));
         }
     }
 

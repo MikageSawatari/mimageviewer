@@ -6057,6 +6057,8 @@ impl App {
             | Ev::SetVideoAnime4kBudget { .. }
             | Ev::RemeasureVideoAnime4k
             | Ev::SetPlaybackSpeed { .. }
+            | Ev::StepPlaybackSpeedFine { .. }
+            | Ev::SetPlaybackSpeedSlider { .. }
             | Ev::CopyFrameToClipboard
             | Ev::FrameStep { .. }
             | Ev::AddBookmarkCurrent
@@ -7462,6 +7464,20 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::SetPlaybackSpeed { speed } => {
                 self.handle_video_playback_speed_command(ctx, fs_idx, speed);
+            }
+            crate::video::NativeVideoOutputEvent::StepPlaybackSpeedFine { delta } => {
+                self.handle_native_playback_speed_change(
+                    ctx,
+                    fs_idx,
+                    crate::video::clock::PlaybackSpeedChange::StepFine(delta),
+                );
+            }
+            crate::video::NativeVideoOutputEvent::SetPlaybackSpeedSlider { speed } => {
+                self.handle_native_playback_speed_change(
+                    ctx,
+                    fs_idx,
+                    crate::video::clock::PlaybackSpeedChange::Slider(speed),
+                );
             }
             crate::video::NativeVideoOutputEvent::StepPlaybackSpeed { delta } => {
                 self.step_video_playback_speed(ctx, fs_idx, delta);
@@ -9251,18 +9267,78 @@ impl App {
         fs_idx: usize,
         speed: f64,
     ) {
-        if self.fullscreen_idx != Some(fs_idx) {
-            return;
+        self.handle_native_playback_speed_change(
+            ctx,
+            fs_idx,
+            crate::video::clock::PlaybackSpeedChange::Set(speed),
+        );
+    }
+
+    #[cfg(windows)]
+    fn handle_native_playback_speed_change(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        change: crate::video::clock::PlaybackSpeedChange,
+    ) {
+        if self.handle_video_playback_speed_change(ctx, fs_idx, change, std::time::Instant::now()) {
+            self.mark_native_video_hud_activity(ctx);
         }
-        let speed = crate::video::clock::clamp_playback_speed(speed);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handle_video_playback_speed_change(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        change: crate::video::clock::PlaybackSpeedChange,
+        now: std::time::Instant,
+    ) -> bool {
+        use crate::video::clock::{
+            PlaybackSpeedChange, clamp_playback_speed, step_playback_speed_fine,
+        };
+        if self.fullscreen_idx != Some(fs_idx) {
+            return false;
+        }
+        let current = self
+            .fs_video_player(fs_idx)
+            .map(|player| player.playback_speed());
+        let speed = match change {
+            PlaybackSpeedChange::Set(speed) | PlaybackSpeedChange::Slider(speed) => {
+                clamp_playback_speed(speed)
+            }
+            PlaybackSpeedChange::StepFine(delta) => {
+                let Some(speed) =
+                    step_playback_speed_fine(current.unwrap_or(self.video_playback_speed), delta)
+                else {
+                    return false;
+                };
+                speed
+            }
+        };
+        let slider = matches!(change, PlaybackSpeedChange::Slider(_));
+        if slider && current.is_some_and(|current| (current - speed).abs() <= 1.0e-9) {
+            return false;
+        }
         self.video_playback_speed = speed;
-        if (self.settings.video_playback_speed - speed).abs() > 1.0e-9 {
+        let settings_changed = (self.settings.video_playback_speed - speed).abs() > 1.0e-9;
+        if settings_changed {
             self.settings.video_playback_speed = speed;
+        }
+        if slider {
+            // Even if another window already selected this global value, this
+            // player's effective speed just changed.
+            self.schedule_settings_save(ctx, now);
+        } else if settings_changed || self.settings_save_due_at.is_some() {
+            self.settings_save_due_at = None;
             self.settings.save();
         }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.set_playback_speed(speed);
-            self.mark_native_video_hud_activity(ctx);
+            ctx.request_repaint();
+            true
+        } else {
+            false
         }
     }
 
@@ -16051,6 +16127,8 @@ impl App {
                 | Ev::SetVolume { .. }
                 | Ev::FinishVolumeDrag { .. }
                 | Ev::SetPlaybackSpeed { .. }
+                | Ev::StepPlaybackSpeedFine { .. }
+                | Ev::SetPlaybackSpeedSlider { .. }
                 | Ev::StepPlaybackSpeed { .. }
                 | Ev::SelectAudioTrack { .. }
                 | Ev::TogglePerfOverlay
@@ -21048,6 +21126,176 @@ mod configurable_video_seek_dispatch_tests {
                 starts.len()
             );
         }
+    }
+
+    #[test]
+    fn speed_fine_1438_native_popup_commands_apply_and_debounce_settings() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        use crate::video::clock::PlaybackSpeedChange;
+        use crate::video::native_presenter::{
+            NativeOverlayCommand, native_speed_fine_commands_for_test,
+        };
+        use std::time::{Duration, Instant};
+
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        app.video_playback_speed = 2.5;
+        let (step, slider) = native_speed_fine_commands_for_test();
+        let step: Vec<_> = step
+            .into_iter()
+            .filter(|c| matches!(c, NativeOverlayCommand::StepPlaybackSpeedFine { .. }))
+            .collect();
+        assert_eq!(step.len(), 1);
+        for command in step {
+            probe.send_overlay_command(command);
+        }
+        for envelope in app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events()
+        {
+            assert!(matches!(
+                envelope.event,
+                Ev::StepPlaybackSpeedFine { delta: 1 }
+            ));
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.05);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.05);
+
+        let saves = crate::settings::save_attempts_for_test();
+        let mut slider_commands = 0;
+        for command in slider {
+            if matches!(command, NativeOverlayCommand::SetPlaybackSpeedSlider { .. }) {
+                slider_commands += 1;
+                probe.send_overlay_command(command);
+            }
+        }
+        assert!(slider_commands > 0);
+        for envelope in app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events()
+        {
+            assert!(matches!(
+                envelope.event,
+                Ev::SetPlaybackSpeedSlider { speed: 1.75 }
+            ));
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.75);
+        assert_eq!(app.settings.video_playback_speed, 1.75);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        let first_deadline = app.settings_save_due_at.unwrap();
+        let now = first_deadline - Duration::from_millis(800);
+        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(1.75), now);
+        assert_eq!(app.settings_save_due_at, Some(first_deadline));
+        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(1.8), now);
+        let last_deadline = now + Duration::from_secs(1);
+        assert_eq!(app.settings_save_due_at, Some(last_deadline));
+        app.poll_scheduled_settings_save(&ctx, first_deadline);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, last_deadline);
+        app.poll_scheduled_settings_save(&ctx, last_deadline + Duration::from_secs(1));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(app.settings_save_due_at, None);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.8);
+
+        // The shared exit checkpoint includes an unexpired scheduled value.
+        app.handle_video_playback_speed_change(
+            &ctx,
+            idx,
+            PlaybackSpeedChange::Slider(0.85),
+            Instant::now(),
+        );
+        assert!(app.settings_save_due_at.is_some());
+        app.persist_window_state_and_flush(crate::app::PersistScope::ProcessIsStopping);
+        assert_eq!(app.settings_save_due_at, None);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 0.85);
+    }
+
+    #[test]
+    fn speed_fine_1438_new_events_follow_preset_activation_and_epoch() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        let initial = app.fs_video_player(idx).unwrap().playback_speed();
+        for event in [
+            Ev::StepPlaybackSpeedFine { delta: 1 },
+            Ev::SetPlaybackSpeedSlider { speed: 2.0 },
+        ] {
+            assert!(App::native_video_output_event_is_parked_live_hud_click_activation(&event));
+            assert!(App::native_event_allowed_in_music_shell(&event));
+            assert!(!app.native_video_output_event_allowed_while_parked_live(&event));
+            app.handle_native_video_output_event(&ctx, idx, epoch.wrapping_add(1), event);
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), initial);
+            assert!(app.settings_save_due_at.is_none());
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_paused_player_and_source_switch_keep_app_save_deadline() {
+        use crate::video::clock::PlaybackSpeedChange;
+        use std::time::{Duration, Instant};
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let other_idx = app.items.len();
+        let path = PathBuf::from(r"C:\clips\speed-fine-other.mp4");
+        let other = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        other.set_playback_speed(1.25);
+        app.items.push(GridItem::Video(path));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.fs_cache.insert(
+            other_idx,
+            FsCacheEntry::Video {
+                player: Box::new(other),
+                load_seq: 0,
+            },
+        );
+        app.fs_video_player(idx).unwrap().set_playing(false);
+        let now = Instant::now();
+        let saves = crate::settings::save_attempts_for_test();
+        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(0.85), now);
+        assert!(!app.fs_video_player(idx).unwrap().is_playing());
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.85);
+        assert_eq!(
+            app.fs_video_player(other_idx).unwrap().playback_speed(),
+            1.25
+        );
+        assert_eq!(app.video_playback_speed, 0.85);
+        app.fullscreen_idx = Some(other_idx);
+        assert!(!app.handle_video_playback_speed_change(
+            &ctx,
+            idx,
+            PlaybackSpeedChange::Slider(2.0),
+            now + Duration::from_millis(100),
+        ));
+        assert_eq!(app.settings_save_due_at, Some(now + Duration::from_secs(1)));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, now + Duration::from_secs(1));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 0.85);
+        app.handle_video_playback_speed_change(
+            &ctx,
+            other_idx,
+            PlaybackSpeedChange::StepFine(1),
+            now + Duration::from_secs(2),
+        );
+        assert_eq!(
+            app.fs_video_player(other_idx).unwrap().playback_speed(),
+            1.3
+        );
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.85);
     }
 
     #[test]

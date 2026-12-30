@@ -2651,8 +2651,8 @@ impl App {
             self.select_video_audio_track(fs_idx, stream_index);
         }
         let ctx = ui.ctx().clone();
-        if let Some(s) = set_speed {
-            self.video_playback_speed = s;
+        if let Some(change) = set_speed {
+            self.handle_video_playback_speed_change(&ctx, fs_idx, change, now);
         }
         if toggle_effects {
             self.toggle_audio_effects_bypass(
@@ -2676,9 +2676,6 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             if toggle_play {
                 player.toggle_play();
-            }
-            if let Some(s) = set_speed {
-                player.set_playback_speed(s);
             }
             if toggle_mute {
                 player.set_muted(!muted);
@@ -2832,7 +2829,7 @@ struct MusicHudRowActions {
     toggle_mute: bool,
     set_vol: Option<f64>,
     vol_persist: bool,
-    set_speed: Option<f64>,
+    set_speed: Option<crate::video::clock::PlaybackSpeedChange>,
     selected_audio_track: Option<usize>,
     nav_file: Option<i32>,
     toggle_normalize: bool,
@@ -4445,8 +4442,12 @@ fn draw_music_falling_control(
                 if over_child {
                     clear_music_speed_remainder(remainder);
                 } else {
-                    let wheel_speed =
-                        music_speed_wheel(ui, rect, clicked_speed.unwrap_or(speed), remainder);
+                    let wheel_base = match clicked_speed {
+                        Some(crate::video::clock::PlaybackSpeedChange::Set(value)) => value,
+                        _ => speed,
+                    };
+                    let wheel_speed = music_speed_wheel(ui, rect, wheel_base, remainder)
+                        .map(crate::video::clock::PlaybackSpeedChange::Set);
                     if wheel_speed.is_some() {
                         ui.ctx().request_repaint();
                     }
@@ -5508,6 +5509,40 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn speed_fine_1438_music_labels_keep_nominal_width_and_placement() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut chrome = music_hud_snapshot_chrome();
+            chrome.normalize_ui_state = crate::video::normalize_types::NormalizeUiState::Off;
+            let rows = music_hud_multitrack_fixture_rows();
+            let baseline = measure_music_hud_row(ui, &chrome, &rows);
+            for index in 0..crate::video::clock::PLAYBACK_SPEED_FINE_STEPS {
+                chrome.playback_speed = crate::video::clock::playback_speed_fine_value(index);
+                let metrics = measure_music_hud_row(ui, &chrome, &rows);
+                assert_eq!(
+                    metrics.widths[MusicHudItem::Speed as usize],
+                    baseline.widths[MusicHudItem::Speed as usize]
+                );
+                for width in [360.0, 543.0, 885.0, 886.0, 1093.0, 1400.0] {
+                    let hud = egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, MUSIC_HUD_HEIGHT),
+                    );
+                    assert_eq!(
+                        music_hud_row_layout(hud, metrics.clone()).rects,
+                        music_hud_row_layout(hud, baseline.clone()).rects,
+                        "{} at {width}",
+                        chrome.playback_speed,
+                    );
+                }
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn music_hud_layout_all_modes_pack_every_width_with_real_font_metrics() {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -6078,7 +6113,14 @@ mod tests {
             }
             run(events);
             drop(run);
-            assert_eq!(speed, if plain { Some(0.75) } else { None });
+            assert_eq!(
+                speed,
+                if plain {
+                    Some(crate::video::clock::PlaybackSpeedChange::Set(0.75))
+                } else {
+                    None
+                }
+            );
             // Advance the same real HUD without input; no queued speed delta may leak.
             let mut run_idle = || {
                 let output = ctx.run_ui(

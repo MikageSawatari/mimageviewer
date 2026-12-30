@@ -54,6 +54,125 @@ pub(crate) const MAX_PLAYBACK_SPEED: f64 = 4.0;
 pub(crate) const PLAYBACK_SPEED_CHOICES: [f64; 11] =
     [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
 
+const FIRST_FINE_SPEED_TICK: usize = 10;
+const LAST_FINE_SPEED_TICK: usize = 60;
+pub(crate) const PLAYBACK_SPEED_FINE_STEPS: usize =
+    LAST_FINE_SPEED_TICK - FIRST_FINE_SPEED_TICK + 1;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PlaybackSpeedChange {
+    Set(f64),
+    StepFine(i32),
+    Slider(f64),
+}
+
+pub(crate) fn playback_speed_fine_value(index: usize) -> f64 {
+    (FIRST_FINE_SPEED_TICK + index.min(PLAYBACK_SPEED_FINE_STEPS - 1)) as f64 / 20.0
+}
+
+pub(crate) fn playback_speed_fine_position(speed: f64) -> f32 {
+    let min = playback_speed_fine_value(0);
+    let max = playback_speed_fine_value(PLAYBACK_SPEED_FINE_STEPS - 1);
+    ((clamp_playback_speed(speed) - min) / (max - min)).clamp(0.0, 1.0) as f32
+}
+
+pub(crate) fn playback_speed_fine_index(speed: f64) -> Option<usize> {
+    let index = (playback_speed_fine_position(speed) * (PLAYBACK_SPEED_FINE_STEPS - 1) as f32)
+        .round() as usize;
+    ((speed - playback_speed_fine_value(index)).abs() <= 1.0e-9).then_some(index)
+}
+
+pub(crate) fn step_playback_speed_fine(current: f64, delta: i32) -> Option<f64> {
+    if !current.is_finite() || delta == 0 {
+        return None;
+    }
+    let indices = 0..PLAYBACK_SPEED_FINE_STEPS;
+    let offset = (delta.unsigned_abs() - 1) as usize;
+    let next = if delta > 0 {
+        let first = indices
+            .clone()
+            .find(|&i| playback_speed_fine_value(i) > current)?;
+        first
+            .saturating_add(offset)
+            .min(PLAYBACK_SPEED_FINE_STEPS - 1)
+    } else {
+        let first = indices
+            .rev()
+            .find(|&i| playback_speed_fine_value(i) < current)?;
+        first.saturating_sub(offset)
+    };
+    Some(playback_speed_fine_value(next))
+}
+
+#[cfg(test)]
+mod speed_fine_1438_tests {
+    use super::*;
+
+    #[test]
+    fn speed_fine_1438_all_steps_and_labels() {
+        let mut up = 0.5;
+        let mut down = 3.0;
+        for index in 0..PLAYBACK_SPEED_FINE_STEPS {
+            let speed = playback_speed_fine_value(index);
+            let numerator = index + 10;
+            let expected = if numerator % 20 == 0 {
+                format!("x{}", numerator / 20)
+            } else if numerator % 2 == 0 {
+                format!("x{speed:.1}")
+            } else {
+                format!("x{speed:.2}")
+            };
+            assert_eq!(format_playback_speed(speed), expected);
+            assert_eq!(playback_speed_fine_index(speed), Some(index));
+            assert_eq!(
+                (playback_speed_fine_position(speed) * 50.0).round() as usize,
+                index
+            );
+            assert_eq!(up, speed);
+            assert_eq!(down, playback_speed_fine_value(50 - index));
+            if index < 50 {
+                up = step_playback_speed_fine(up, 1).unwrap();
+                down = step_playback_speed_fine(down, -1).unwrap();
+            }
+        }
+        assert_eq!(up, 3.0);
+        assert_eq!(down, 0.5);
+        assert_eq!(playback_speed_fine_position(0.25), 0.0);
+        assert_eq!(playback_speed_fine_position(4.0), 1.0);
+        for speed in [0.25, 1.11, 4.0, f64::NAN] {
+            assert_eq!(playback_speed_fine_index(speed), None);
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_off_grid_endpoints_and_multi_step() {
+        for (current, delta, expected) in [
+            (0.33, 1, Some(0.5)),
+            (0.33, -1, None),
+            (1.11, 1, Some(1.15)),
+            (1.11, -1, Some(1.1)),
+            (1.11, 3, Some(1.25)),
+            (1.11, -3, Some(1.0)),
+            (0.25, 1, Some(0.5)),
+            (0.25, -1, None),
+            (4.0, 1, None),
+            (4.0, -1, Some(3.0)),
+            (0.5, -1, None),
+            (3.0, 1, None),
+            (1.0, i32::MAX, Some(3.0)),
+            (1.0, i32::MIN, Some(0.5)),
+            (1.0, 0, None),
+            (f64::NAN, 1, None),
+            (f64::INFINITY, -1, None),
+        ] {
+            assert_eq!(step_playback_speed_fine(current, delta), expected);
+        }
+        assert_eq!(step_playback_speed(1.1, 1), Some(1.25));
+        assert_eq!(step_playback_speed(1.1, -1), Some(1.0));
+        assert_eq!(cycle_playback_speed(0.85, &[0.5, 1.0, 2.0]), Some(1.0));
+    }
+}
+
 pub(crate) fn clamp_playback_speed(speed: f64) -> f64 {
     if speed.is_finite() {
         speed.clamp(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED)
