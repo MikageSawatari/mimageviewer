@@ -488,6 +488,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsScrubZoomHold
         | FsPanorama
         | FsPanoramaProjection
+        | FsResetView
         | FsDepthParallax
         | FsFisheyeIn
         | FsFisheyeOut

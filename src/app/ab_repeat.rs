@@ -211,6 +211,7 @@ impl App {
     }
 
     /// Called only after the caller has handled continuous mode and paused baselines.
+    /// Returns the deadline and its starting position (also used for native picture limits).
     pub(crate) fn tick_ab_repeat_boundary(
         &mut self,
         fs_idx: usize,
@@ -219,7 +220,7 @@ impl App {
         speed: f64,
         a: f64,
         b: f64,
-    ) -> Option<std::time::Duration> {
+    ) -> (Option<std::time::Duration>, f64) {
         let (prev, prev_serial) = self
             .last_loop_pos
             .get(&fs_idx)
@@ -251,6 +252,9 @@ impl App {
                 cur
             }
         };
-        super::playback_position_deadline(schedule_from, b, speed)
+        (
+            super::playback_position_deadline(schedule_from, b, speed),
+            schedule_from,
+        )
     }
 }

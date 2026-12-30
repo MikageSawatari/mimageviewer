@@ -398,11 +398,9 @@ enum GridParentPresentation {
 }
 
 impl App {
-    /// Resolve the displayed listing, not a selected row or its logical return route.
-    /// All facts are already owned by this viewer context; preview performs no I/O.
-    pub(crate) fn grid_physical_parent_action(&self) -> GridPhysicalParentAction {
+    fn grid_is_synthetic_root(&self) -> bool {
         use super::top_level_grid_view::{CollectionGridPosition, SmartFolderPosition};
-        let synthetic_root = self.items_are_drive_list
+        self.items_are_drive_list
             || self.items_are_global_search_view
             || self.favsearch.on_results_grid()
             || self.items_are_tag_view
@@ -418,8 +416,26 @@ impl App {
             || self
                 .top_level_grid_view
                 .smart_folder()
-                .is_some_and(|state| matches!(state.position, SmartFolderPosition::Root));
-        if synthetic_root {
+                .is_some_and(|state| matches!(state.position, SmartFolderPosition::Root))
+    }
+
+    pub(crate) fn context_menu_is_mixed_folder_listing(&self) -> bool {
+        use super::top_level_grid_view::CollectionGridPosition;
+        self.context_menu_is_search_context()
+            || (self.grid_is_synthetic_root()
+                && !self.items_are_drive_list
+                && !self
+                    .top_level_grid_view
+                    .collection_session()
+                    .is_some_and(|session| {
+                        matches!(session.position, CollectionGridPosition::Root)
+                    }))
+    }
+
+    /// Resolve the displayed listing, not a selected row or its logical return route.
+    /// All facts are already owned by this viewer context; preview performs no I/O.
+    pub(crate) fn grid_physical_parent_action(&self) -> GridPhysicalParentAction {
+        if self.grid_is_synthetic_root() {
             return GridPhysicalParentAction::Disabled("この一覧には実際の親フォルダがありません");
         }
         // ZipNavState keeps the outer backing archive even at a nested prefix.

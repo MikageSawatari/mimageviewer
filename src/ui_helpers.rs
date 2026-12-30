@@ -3405,39 +3405,25 @@ pub fn still_image_display_indices(items: &[GridItem], display_order: &[usize]) 
             display_order
                 .iter()
                 .copied()
-                .filter(|&i| {
-                    items
-                        .get(i)
-                        .is_some_and(|item| is_counted_page(item, false))
-                })
+                .filter(|&i| items.get(i).is_some_and(GridItem::has_page_data))
                 .collect()
         },
     )
 }
 
-/// Shared eligibility for page numbers and page-history contexts.
-pub(crate) fn is_counted_page(item: &GridItem, is_compiled_book: bool) -> bool {
-    item.has_page_data() || (is_compiled_book && matches!(item, GridItem::Video(_)))
+/// Page-number eligibility is shared by all reader lists.
+pub(crate) fn is_counted_page(item: &GridItem) -> bool {
+    item.has_page_data() || matches!(item, GridItem::Video(_))
 }
 
-/// Page-number order: compiled books count images and videos; other contexts retain
-/// their still-image numbering. Navigation continues to use the still-image order.
 pub(crate) fn counted_page_display_indices(
     items: &[GridItem],
     display_order: &[usize],
-    is_compiled_book: bool,
 ) -> Vec<usize> {
-    if !is_compiled_book {
-        return still_image_display_indices(items, display_order);
-    }
     display_order
         .iter()
         .copied()
-        .filter(|&idx| {
-            items
-                .get(idx)
-                .is_some_and(|item| is_counted_page(item, is_compiled_book))
-        })
+        .filter(|&idx| items.get(idx).is_some_and(is_counted_page))
         .collect()
 }
 
@@ -5129,23 +5115,16 @@ mod tests {
         let items = manual_nav_wrap_mixed_items();
         let order = [3, 0, 5, 4, 2, 1, 999];
         assert_eq!(
-            counted_page_display_indices(&items, &order, true),
+            counted_page_display_indices(&items, &order),
             vec![5, 4, 2, 1]
-        );
-        assert_eq!(
-            counted_page_display_indices(&items, &order, false),
-            vec![5, 4, 1]
         );
         assert_eq!(still_image_display_indices(&items, &order), vec![5, 4, 1]);
         assert_eq!(
-            image_reading_position(&counted_page_display_indices(&items, &order, true), 1),
+            image_reading_position(&counted_page_display_indices(&items, &order), 1),
             Some(4)
         );
-        assert_eq!(
-            counted_page_display_indices(&items, &[2, 1], true),
-            vec![2, 1]
-        );
-        assert!(counted_page_display_indices(&items, &[0, 3, 999], true).is_empty());
+        assert_eq!(counted_page_display_indices(&items, &[2, 1]), vec![2, 1]);
+        assert!(counted_page_display_indices(&items, &[0, 3, 999]).is_empty());
         let virtual_items = vec![
             GridItem::ZipImage {
                 zip_path: "/a/book.zip".into(),
@@ -5159,11 +5138,11 @@ mod tests {
             GridItem::Video("/a/3.mp4".into()),
         ];
         assert_eq!(
-            counted_page_display_indices(&virtual_items, &[2, 0, 1], true),
+            counted_page_display_indices(&virtual_items, &[2, 0, 1]),
             vec![2, 0, 1]
         );
         assert_eq!(
-            counted_page_display_indices(&virtual_items, &[2, 0, 1], false),
+            still_image_display_indices(&virtual_items, &[2, 0, 1]),
             vec![0, 1]
         );
     }

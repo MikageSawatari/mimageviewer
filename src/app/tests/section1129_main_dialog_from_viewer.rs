@@ -405,6 +405,7 @@ fn section1129_menu_close_and_panel_request_share_one_close() {
             crate::ui_dialogs::context_menu::FsContextMenuResult {
                 close: true,
                 script_slot: None,
+                folder_jump: None,
             },
         );
         app.fs_context_menu_idx = Some(0);

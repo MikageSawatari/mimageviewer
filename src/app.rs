@@ -979,6 +979,8 @@ mod book_origin_jump;
 mod book_origin_jump_tests;
 mod drive_jump;
 #[cfg(all(test, windows))]
+mod grid_finger_drag_1418_tests;
+#[cfg(all(test, windows))]
 mod grid_scroll_cover_1380_tests;
 mod list_order_navigation;
 #[cfg(test)]
@@ -2555,6 +2557,13 @@ pub(crate) enum GridContainerOpenMode {
     PageList,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GridOpenListChange {
+    Preserve,
+    Replace,
+}
+
 impl GridContainerOpenMode {
     pub(crate) fn auto_fullscreen(self) -> bool {
         matches!(self, Self::PageFullscreen)
@@ -3309,8 +3318,12 @@ impl App {
                 | Some(GridItem::Video(_))
                 | Some(GridItem::Audio(_)) => {
                     #[cfg(windows)]
-                    if let std::ops::ControlFlow::Break(admission) =
-                        self.prepare_detached_context_for_grid_open_with_admission(ctx, idx)
+                    if let std::ops::ControlFlow::Break(admission) = self
+                        .prepare_detached_context_for_grid_open_with_admission(
+                            ctx,
+                            idx,
+                            GridOpenListChange::Preserve,
+                        )
                     {
                         return result(Break(None), admission);
                     }
@@ -52072,17 +52085,12 @@ impl App {
             );
             let projection = &session.view().projection;
             projection.reader_order().as_slice() != images.as_slice()
-                || if self.current_context_is_compiled_book() {
-                    projection.counted_order().as_slice()
-                        != crate::ui_helpers::counted_page_display_indices(
-                            &self.items,
-                            self.viewer_sequence_order(),
-                            true,
-                        )
-                        .as_slice()
-                } else {
-                    projection.counted_order().as_slice() != images.as_slice()
-                }
+                || projection.counted_order().as_slice()
+                    != crate::ui_helpers::counted_page_display_indices(
+                        &self.items,
+                        self.viewer_sequence_order(),
+                    )
+                    .as_slice()
         });
         if changed {
             self.close_page_overview();
@@ -60202,7 +60210,6 @@ impl App {
                 &crate::ui_helpers::counted_page_display_indices(
                     &self.items,
                     self.current_reader_order(),
-                    self.current_context_is_compiled_book(),
                 ),
                 idx,
             )? - 1,
@@ -72622,10 +72629,9 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
-        // A shuffled playback keeps the saved position in the listing order. Compiled books are
-        // never shuffled, so the listing order here always counts still images only.
+        // A shuffled playback keeps the saved position in the original listing order.
         let indices = if self.slideshow_shuffle_active() {
-            Arc::new(crate::ui_helpers::still_image_display_indices(
+            Arc::new(crate::ui_helpers::counted_page_display_indices(
                 &self.items,
                 self.current_reader_order(),
             ))
@@ -72798,7 +72804,8 @@ impl App {
         let mut total = 0_i64;
         let mut position = None;
         for &candidate in self.current_reader_order() {
-            if !crate::ui_helpers::is_counted_page(self.items.get(candidate)?, compiled) {
+            let item = self.items.get(candidate)?;
+            if !(item.has_page_data() || (compiled && matches!(item, GridItem::Video(_)))) {
                 return None;
             }
             total += 1;
@@ -80434,6 +80441,18 @@ impl App {
         use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
         let hwnd = self.detached_viewer_host_hwnd_alive()?;
+        #[cfg(test)]
+        if let Some((outer, _)) = self
+            .active_detached_hwnd_window_id()
+            .and_then(detached_placement::host_geometry_for_test)
+        {
+            return (outer.width() > 0 && outer.height() > 0).then_some(RECT {
+                left: 0,
+                top: 0,
+                right: outer.width(),
+                bottom: outer.height(),
+            });
+        }
         let mut rect = RECT::default();
         if unsafe { GetClientRect(HWND(hwnd as *mut _), &mut rect) }.is_err() {
             return None;
@@ -81056,7 +81075,11 @@ impl App {
         idx: usize,
     ) -> bool {
         matches!(
-            self.prepare_detached_context_for_grid_open_with_admission(ctx, idx),
+            self.prepare_detached_context_for_grid_open_with_admission(
+                ctx,
+                idx,
+                GridOpenListChange::Preserve,
+            ),
             std::ops::ControlFlow::Continue(())
         )
     }
@@ -81066,6 +81089,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         idx: usize,
+        list_change: GridOpenListChange,
     ) -> std::ops::ControlFlow<ActionAdmission> {
         if self.remote_session_blocks_local_control() {
             crate::logger::log("remote_ipc: rejected detached context open outside Local phase");
@@ -81075,11 +81099,50 @@ impl App {
         if route.handled {
             return std::ops::ControlFlow::Break(route.admission);
         }
-        if self.park_active_detached_context_for_new_grid_open(ctx, idx) {
+        if self.park_active_detached_context_for_new_grid_open_with_list_change(
+            ctx,
+            idx,
+            list_change,
+        ) {
             std::ops::ControlFlow::Continue(())
         } else {
             std::ops::ControlFlow::Break(ActionAdmission::Rejected)
         }
+    }
+
+    /// A normal media window bound to the main list can keep its host for the next item.
+    #[cfg(windows)]
+    fn can_reuse_linked_media_window_for_grid_open(
+        &self,
+        idx: usize,
+        list_change: GridOpenListChange,
+    ) -> bool {
+        if list_change != GridOpenListChange::Preserve
+            || !self.settings.effective_media_in_media_window()
+            || !self.viewer_session_is_detached()
+            || self.projected_viewer_context_id() != self.viewer_context_main()
+            || !self.current_viewer_context_contains_video()
+            || !self.viewer_item_is_media(idx)
+            || !self
+                .fullscreen_idx
+                .is_some_and(|old| self.viewer_item_is_media(old))
+            || self
+                .video_presentation_transition
+                .has_pending_terminal_close()
+        {
+            return false;
+        }
+        let Some(session) = self.active_detached_session else {
+            return false;
+        };
+        self.detached_viewer_window_id() == Some(session.window_id)
+            && self
+                .detached_window_manager
+                .runtime(session.window_id)
+                .is_some_and(|runtime| {
+                    runtime.purpose() == detached_window_manager::DetachedWindowPurpose::Normal
+                        && runtime.state != DetachedWindowState::Closing
+                })
     }
 
     /// grid から別の画像/動画を明示 open するとき、独立 active context は passive /
@@ -81091,6 +81154,20 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         opening_idx: usize,
+    ) -> bool {
+        self.park_active_detached_context_for_new_grid_open_with_list_change(
+            ctx,
+            opening_idx,
+            GridOpenListChange::Preserve,
+        )
+    }
+
+    #[cfg(windows)]
+    fn park_active_detached_context_for_new_grid_open_with_list_change(
+        &mut self,
+        ctx: &egui::Context,
+        opening_idx: usize,
+        list_change: GridOpenListChange,
     ) -> bool {
         self.log_detached_image_window_debug(format!(
             "park_active_context_for_grid_open begin active_context={} session={:?} \
@@ -81126,16 +81203,22 @@ impl App {
         {
             return self.park_and_close_current_active_detached_viewer_for_media_handoff(ctx);
         }
-        // §1.7 メディア別窓: bundle 化前の連動 detached メディアセッション (grid から
-        // 動画/音声を開いた直後で main 文脈のまま) も、次の grid open が presentation を
-        // 取り戻す前に live-park する。これを落とすと `prepare_viewer_presentation_open`
-        // の open_non_detached 経路がメディアセッションごと閉じて再生が止まる。
+        // §1.7 / §1.1407: bundle 化前のメディア別窓を次の項目で引き続き使える場合は
+        // そのまま残す。画像や一覧差し替えなどでは、次の grid open が presentation を
+        // 取り戻す前に live-park する。open_non_detached 経路で再生が止まるのを防ぐ。
         // 注: `current_viewer_context_contains_video` は名前に反して**音声も含む**
         // (音声再生も `FsCacheEntry::Video` を使うため)。音声だけ判定から漏らさないこと。
         if self.settings.effective_media_in_media_window()
             && self.viewer_session_is_detached()
             && self.current_viewer_context_contains_video()
         {
+            if self.can_reuse_linked_media_window_for_grid_open(opening_idx, list_change) {
+                if self.document_open_modal_admission_blocked() {
+                    self.record_document_open_modal_refusal("park_detached_handoff");
+                    return false;
+                }
+                return true;
+            }
             let ok = self.park_and_close_current_active_detached_viewer(ctx);
             self.log_detached_image_window_debug(format!(
                 "park_active_context_for_grid_open result={ok} reason=unbundled_media \
@@ -81640,6 +81723,32 @@ impl App {
         self.begin_active_detached_session(window_id, self.detached_source_for_idx(idx));
     }
 
+    /// Retire the admitted previous media item while preserving its linked window.
+    #[cfg(windows)]
+    fn retire_linked_media_item_for_grid_open(&mut self, ctx: &egui::Context, idx: usize) {
+        if !self.fs_open_intent_from_grid.is_from_grid()
+            || self.fullscreen_idx == Some(idx)
+            || !self.can_reuse_linked_media_window_for_grid_open(idx, GridOpenListChange::Preserve)
+        {
+            return;
+        }
+        let previous_idx = self.fullscreen_idx.expect("linked media item");
+        let window_id = self
+            .detached_viewer_window_id()
+            .expect("linked media window");
+        if self.current_context_owns_ready_native_video_swap() {
+            self.native_video_deferred_nav_delta = None;
+        }
+        self.cancel_media_navigation_pending_for_current_context("linked_media_grid_open");
+        self.close_video_tile_mode();
+        self.retire_media_item_for_detached_host_exchange(previous_idx);
+        self.fullscreen_idx = None;
+        // Video presentation clears the egui focus flag. Music consumes that flag itself.
+        if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+            self.request_detached_window_visibility(ctx, window_id, true, None, true);
+        }
+    }
+
     #[cfg(windows)]
     fn take_detached_folder_nav_reuse_window_for_open(&mut self, idx: usize) -> bool {
         if !self.detached_viewer_folder_nav_reuse_window_once {
@@ -82102,7 +82211,11 @@ impl App {
         if viewer_adoption.is_main_new() {
             if !Self::browser_overlay_adoption(viewer_adoption)
                 && let std::ops::ControlFlow::Break(admission) = self
-                    .prepare_detached_context_for_grid_open_with_admission(&composition_ctx, idx)
+                    .prepare_detached_context_for_grid_open_with_admission(
+                        &composition_ctx,
+                        idx,
+                        GridOpenListChange::Preserve,
+                    )
             {
                 return admission;
             }
@@ -82180,6 +82293,7 @@ impl App {
         #[cfg(windows)]
         if resumed_still_snapshot.is_none() {
             self.exchange_independent_media_window_for_still(idx);
+            self.retire_linked_media_item_for_grid_open(&composition_ctx, idx);
         }
 
         // This is the first common boundary after any cross-viewer routing. Cancel an older
@@ -113156,6 +113270,9 @@ impl App {
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.set_loop_picture_end(player.current_seek_serial(), None);
+        }
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
@@ -113180,7 +113297,9 @@ impl App {
             return None;
         }
         if let crate::video::AbRepeatState::Active { a, b } = ab {
-            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+            return self
+                .tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b)
+                .0;
         }
         let starts = self.music_bookmark_starts_for(fs_idx);
         let has_bm = !starts.is_empty();
@@ -114048,6 +114167,9 @@ impl App {
             // resumes from its current position instead of crossing the disabled interval.
             for idx in &active_video_indices {
                 self.last_loop_pos.remove(idx);
+                if let Some(player) = self.fs_video_player(*idx) {
+                    player.set_loop_picture_end(player.current_seek_serial(), None);
+                }
             }
         }
         // ピン留め時に thumb worker キャッシュが空だった場合、後続フレームで完了を

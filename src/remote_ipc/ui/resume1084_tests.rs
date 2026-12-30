@@ -349,9 +349,10 @@ fn remote1084_folder_meter_matches_local_without_temporary_filter_or_details_sor
     let local = app.last_book_resume.clone().unwrap();
     record(&mut app, &book, &book.join("02.png"));
     assert_eq!(app.last_book_resume, Some(local));
+    // The video in the folder counts towards the total (1.1416).
     assert_eq!(
         app.last_book_resume.as_ref().unwrap().2,
-        ReadingMeterValue::new(2, 3)
+        ReadingMeterValue::new(2, 4)
     );
     assert_eq!(app.remote_session_ui.recorded_book_positions.len(), 1);
 }

@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 93 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 94 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -11,8 +11,8 @@ remain rejected in music. An audio-file audio-mode assignment is rejected by Vid
 while the physical key is consumed without switching (same observable no-op).
 The native Undo key has no dispatcher branch and is rejected.
 
-Native target accounting: 69 operations use execution parts moved from native key
-branches (44 ordinary operations, 24 ratings, one panel operation), 18 call existing
+Native target accounting: 70 operations use execution parts moved from native key
+branches (45 ordinary operations, 24 ratings, one panel operation), 18 call existing
 entries directly (six CVD, ten adjustment slots, two frozen list-order operations),
 one opens help through the new presenter command, one has no native key body, and
 one D2 operation calls the shared menu target and dispatcher.
@@ -121,6 +121,7 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | `FsListOrderNext` | handle_fullscreen_list_order_nav_context | apply_fullscreen_shared_key_action | apply_fullscreen_shared_key_action | Common owner; !front menu, !music editor |
 | `FsPanorama` | execute_native_video_resolved_action | toggle_native_video_display_mode_for_input | Rejected (video only) | Video only; !context menu, !wants, !normalize; no-repeat; reject image fallback |
 | `FsPanoramaProjection` | execute_native_video_resolved_action | is_panorama_mode_active / apply_image_projection_key | Rejected (video only) | Video only; common owner, active panorama; repeat allowed; physical image projection body |
+| `FsResetView` | execute_native_video_resolved_action / reset_fs_view_for_input | reset_fs_view_for_input | Rejected (video only) | Video only; !context menu, !wants, !normalize; no-repeat; nothing to reset is a no-op |
 | `VideoPlayPause` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor |
 
 Common owner means the existing keymap owner and IME predicates, rather than a
@@ -138,7 +139,7 @@ discard draw requests execute viewer Key actions BeforeRender.
 Image and Video LegacyLocation are Connected. Opened-screen mouse validation,
 persistence and runtime use the same route table; closed-screen legacy behavior is
 unchanged. Browser A6/A7 retain the 48c24aa2c navigation-only wrapper for legacy IDs.
-None of the 93 canonical Key actions returns DetachedCloseOwner; the separate
+None of the 94 canonical Key actions returns DetachedCloseOwner; the separate
 legacy close ID remains the responsibility of browse-nav-bundle.
 
 ## Written tests (not executed)

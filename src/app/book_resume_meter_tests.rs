@@ -1143,10 +1143,14 @@ fn compiled_book_overview_closes_when_only_video_filter_membership_changes() {
             assert_eq!(reopened.projection.page_total(), 2);
             assert_eq!(reopened.projection.page_number_for_item(2), Some(2));
         } else {
-            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+            assert!(app.page_overview_view().is_none());
+            assert!(app.open_page_overview(rect, Default::default()));
+            let reopened = app.page_overview_view().unwrap();
+            assert_eq!(reopened.projection.page_total(), 3);
+            assert_eq!(reopened.projection.page_number_for_item(2), Some(3));
             app.rating_cache.insert(1, 0);
             app.rebuild_visible_indices();
-            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+            assert!(app.page_overview_view().is_none());
         }
     }
 }
@@ -1168,10 +1172,11 @@ fn compiled_book_counting_keeps_ordinary_mixed_folder_and_other_content_rules() 
         ],
     );
     assert!(!app.current_context_is_compiled_book());
-    assert_eq!(app.fullscreen_page_number_label(2), Some("2 / 2".into()));
+    assert_eq!(app.fullscreen_page_number_label(2), Some("3 / 3".into()));
     assert_eq!(app.current_reading_history_page_position(2), None);
+    assert!(app.current_book_bookmark_draft(2).is_none());
     app.record_book_resume(2);
-    assert_eq!(app.book_resume_meters.get(&folder), meter(2, 2));
+    assert_eq!(app.book_resume_meters.get(&folder), meter(3, 3));
     app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(folder.clone()));
     for item in [
         GridItem::Audio(folder.join("sound.mp3")),
@@ -1271,10 +1276,10 @@ fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
         ],
     );
 
-    for (idx, ordinal) in [(0, 1), (3, 2), (4, 3)] {
+    for (idx, ordinal) in [(0, 1), (3, 3), (4, 4)] {
         assert_eq!(
             app.fullscreen_page_number_label(idx),
-            Some(format!("{ordinal} / 3"))
+            Some(format!("{ordinal} / 4"))
         );
         app.record_book_resume(idx);
         assert_eq!(
@@ -1283,9 +1288,9 @@ fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
                 *page,
                 *meter
             )),
-            Some((crate::path_key::normalize(&book), idx, meter(ordinal, 3)))
+            Some((crate::path_key::normalize(&book), idx, meter(ordinal, 4)))
         );
-        assert_eq!(app.book_resume_meters.get(&book), meter(ordinal, 3));
+        assert_eq!(app.book_resume_meters.get(&book), meter(ordinal, 4));
     }
     app.record_book_resume(1);
     app.record_book_resume(2);
@@ -1295,12 +1300,12 @@ fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
             *page,
             *meter
         )),
-        Some((crate::path_key::normalize(&book), 4, meter(3, 3)))
+        Some((crate::path_key::normalize(&book), 4, meter(4, 4)))
     );
     settle(&mut app);
     assert_eq!(
         stored_row(app.tmp.path(), &book),
-        Some((4, Some(3), Some(3)))
+        Some((4, Some(4), Some(4)))
     );
 }
 
