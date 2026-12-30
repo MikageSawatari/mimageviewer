@@ -4804,7 +4804,7 @@ lookup の完了通知は開始元の `ViewerContextId` に振り分け、所有
 現在の曲・トラック・表の世代・`scanned_at` を照合してトラック表に添える。
 失敗の印も同じ player のトラック表に保持する。ゲイン・再生・表示の変更は行わない。
 段 2 では App の共有の `NormalizeBoostLevel` を読み、各 player の `AvClock` に同じ値を渡す。
-製品の初期値は 0。各トラックのゲイン・幅・音声長・ピークを同じ表の読み取りで取得する。
+共有値は設定 `audio_normalize_boost_level` (0〜100、初期値 0) の写しで、変更時と `service_app_logic` で写す。正本は設定だけ。各トラックのゲイン・幅・音声長・ピークを同じ表の読み取りで取得する。
 持ち上げは 60 秒以上の測定かつ幅 5 LU 超で有効になり、量は最大 16 dB に制限する。
 遅い段と速い段はそれぞれ floor(0.005 × rate) フレームを先読みし、単調キューでピーク比を求める。
 合計の固定遅延を常に PDC に含め、混ぜ具合 0 では遅延後の元のサンプルをそのまま出力する。
@@ -4832,8 +4832,8 @@ seek / play toggle 等で `VideoPlayer::intent_playing()` が true になった�
 正しく再開できる。ユーザーキャンセルや scan 失敗後は所有 context の fs_idx・path・stream 単位で
 自動再発火を抑止する。別 context に scan を譲った時も、測定対象が適用中の stream と一致し、
 再生中だった場合 (`was_playing` または復帰前の `intent_playing()`) は同じ抑止を行う。
-動画の Norm ボタンは仮 gain 未適用ならクリックで
-再試行できる。音楽の Norm ボタンでは OFF → ON で再試行する。別 context へ譲った時に
+動画・音楽とも、小窓の「測定する」(`measure_normalize_current_track`) で再試行できる。
+対象は押した時に実際に聴こえているトラックで、状態の判定と開始に同じキーを使う。別 context へ譲った時に
 一時停止中で仮 gain 未適用だった対象は、次回再生時の自動 scan を許可する。同 fs_idx への新規
 open / source swap、fullscreen 終了、または全体 OFF で解除する。
 
@@ -5448,12 +5448,14 @@ FX は最初に省略する操作部品なので、FX だけが省略対象に�
 バーと板の双方を描いた外側で、どちらにも無い部品の後始末を一度だけ行う。
 
 速度選択と板は共通の `PlaybackPopup { Closed, Overflow, Child { kind, place } }` で管理する (§1.1438 A)。
-`kind` は現在 `PlaybackChildKind::Speed`、`place` はバー (`Bar`) または板 (`Panel`)。
+`kind` は `PlaybackChildKind::Speed` / `Norm` (§1.1377)、`place` はバー (`Bar`) または板 (`Panel`)。
 バーの速度ボタンはバーの子をトグルし、「…」は Closed / バーの子から Overflow、
 Overflow / 板の子から Closed へ移る。板の速度ボタンは Overflow と板の子をトグルする。
 速度を選ぶとバーの子は Closed、板の子は Overflow に戻る。開いている種類の置き場所が変わると選択を閉じ、
 板がまだあれば板だけ残す。More 消失、外側 press、source 切替、音声モード離脱、タイル入場、移動プレビュー、
-測定開始、HUD 非表示で閉じる。音楽では music view の離脱でも閉じる。
+測定開始、HUD 非表示で閉じる。Norm の子だけは測定画面の間も値を残し (`survives_modal`)、描画・入力・矩形には
+`visible(modal)` の `Closed` を渡す。測定が終わるか取り消されると同じ曲なら再び見える。
+測定中に幅が変わると、残した子の `place` を `reconcile_child_place` で実際のボタンの場所へ合わせる。音楽では music view の離脱でも閉じる。
 外側 press は `any_button_press_origin` で判定し、More と開いている種類のバー / 板のボタン自身、
 板および子の実描画矩形を除く。板だけが開いている間は子を開けるボタン自身も除く。
 各種類のボタンの可視矩形は `child_buttons` に記録する。
@@ -5517,6 +5519,12 @@ App が持つ共通の `settings_save_due_at` を最後の変更から1秒後へ
 操作した曲の速度だけを変え、次に開く曲には既存の共通速度を使う。
 `video_speed_cycle` は選択肢内の2個以上を重複のない昇順で保存し、次の大きい値、無ければ先頭へ巡回する。
 隣の段と順送りの比較には共に1e-6の許容を使う。
+§1.1377 の Norm の子は動画・音楽とも `draw_norm_popup` が描く。表示する値は App の `norm_popup_state` が作る
+`NormPopupState` だけで、オン・オフは設定の値、曲の状態は `norm_track_state` から決める。大きさと部品の位置は状態で変えない。
+操作は `NormPopupAction` で `handle_norm_popup_action` に集まり、オン・オフは `set_normalize_enabled(ctx, fs_idx, enabled)` を呼ぶ。
+割り当ての `VideoNormalizeToggle` (既定なし、FsVideo / Press) も同じ関数に設定の今の値の逆を渡し、変わった時だけ通知する。
+この関数は隠れたカーソルを出さず、ポインターで操作する側が `mark_native_video_hud_activity` を呼ぶ。
+測定画面の間はどちらも受け付けない。つまみは設定と共有値をその場で変え、保存は `schedule_settings_save` に任せる。
 §1.1438 C の `VideoSpeedFineUp` / `VideoSpeedFineDown` は既定なしの FsVideo / Press 操作で、
 既存の速度キーと同じ入力所有・利用資格・通知の経路を通し、`PlaybackSpeedChange::StepFine` を即時反映・保存する。
 ゲームパッドの速度選択欄の左右 (`cycle_video_playback_speed`) は `step_playback_speed` で隣の11段へ進み、
