@@ -1071,6 +1071,12 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
 - 取得元の正本は `src/addon.rs` の ASR の `default_base_url()` / `index_name()`。
 - モデル・変換条件・index を差し替えるときは **新しいタグ** (例: `asr-model-v2`) で別 Release を作り、公開済みのタグ・assets は上書き・削除しない。
 
+#### パート別の音量の追加モデルの公開（初回・モデル更新時）
+
+`stem-vocal-model-v1` (歌だけ) と `stem-four-model-v1` (4 パート) は、本体と独立した 2 つの GitHub Release。prerelease とし、**latest にしない**。
+**未公開。公開の前に、統括が利用者に確かめる** (聞くことと手順は [tools/stem_model/README.md](../tools/stem_model/README.md))。版ごとの作業ではない。
+本体に「パート別の音量」を入れて出す前に、選べる分け方のモデルを取得できる状態にしておく。
+
 #### AI タグ付けの追加モデルの公開（初回・モデル更新時）
 
 `tagger-model-v1` も `vlm-model-v1`・`depth-model-v1` と同じく本体と独立した GitHub Release (prerelease、latest にしない)。
