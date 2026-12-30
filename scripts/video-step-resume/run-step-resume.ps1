@@ -87,7 +87,9 @@ if ($TemplateDataDir) {
 if ($SettingsName -eq 'effects-on' -and -not $template) {
     throw 'effects-on requires a disposable template with a configured latency-producing VST3 plugin.'
 }
-$pythonExe = (Get-Command $Python -CommandType Application).Source
+$pythonExe = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
+& $pythonExe --version
+if ($LASTEXITCODE -ne 0) { throw "Python --version returned $LASTEXITCODE" }
 $scenario = Join-Path $PSScriptRoot 'step-resume.rhai'
 $analyzer = Join-Path $PSScriptRoot 'analyze_step_resume.py'
 $clips = @(Get-ChildItem -LiteralPath $videos -File | Where-Object {
@@ -98,6 +100,11 @@ if ($clips.Count -eq 0) { throw "No generated test clips in $videos" }
 # Each invocation creates a new output directory and each clip gets a new profile.
 $runRoot = Join-Path $output ($SettingsName + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
 $runRoot = Assert-SafePath $runRoot
+$evidenceRunRoot = Assert-SafePath (Join-Path (Split-Path -Parent $core) ('target\ui-smoke\runs\' + (Split-Path -Leaf $runRoot)))
+if ((Test-IsUnder $runRoot $evidenceRunRoot) -or (Test-IsUnder $evidenceRunRoot $runRoot)) {
+    throw 'Output and evidence run directories must not overlap.'
+}
+if ($template -and (Test-IsUnder $evidenceRunRoot $template)) { throw 'Evidence cannot be within the template.' }
 New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
 $settings = [ordered]@{
     detached_viewer_enabled = $true
@@ -139,7 +146,7 @@ try {
         $clipRoot = Join-Path $runRoot $clip.BaseName
         $dataDir = Assert-SafePath (Join-Path $clipRoot 'data')
         $fixtureDir = Assert-SafePath (Join-Path $clipRoot 'fixture')
-        $evidenceDir = Assert-SafePath (Join-Path $clipRoot 'evidence')
+        $evidenceDir = Assert-SafePath (Join-Path $evidenceRunRoot $clip.BaseName)
         if (Test-Path -LiteralPath $dataDir) { throw "Data dir already exists: $dataDir" }
         New-Item -ItemType Directory -Path $dataDir,$fixtureDir,$evidenceDir | Out-Null
         $meta = [ordered]@{
@@ -217,6 +224,16 @@ try {
             } catch {
                 $meta.result = 'failed'
                 $meta.detail += " Log copy failed: $($_.Exception.Message)"
+            }
+            try {
+                if (Test-Path -LiteralPath $evidenceDir -PathType Container) {
+                    $resultEvidenceDir = Assert-SafePath (Join-Path $clipRoot 'evidence')
+                    New-Item -ItemType Directory -Path $resultEvidenceDir | Out-Null
+                    Copy-Template (Assert-SafePath $evidenceDir) $resultEvidenceDir $false
+                }
+            } catch {
+                $meta.result = 'failed'
+                $meta.detail += " Evidence copy failed: $($_.Exception.Message)"
             }
             Write-Json $metaPath $meta
         }

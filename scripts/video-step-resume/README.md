@@ -34,9 +34,11 @@ $out = 'G:\step-resume\results'
 .\scripts\video-step-resume\run-step-resume.ps1 -CoreExe $core -VideoDir $videos -OutputDir $out -SettingsName effects-off
 ```
 
-runner は毎回新しい結果ディレクトリを作り、動画 1 本につき新規 `data`、1 本だけをコピーした `fixture`、`evidence` を作る。`--data-dir`、`--test-script`、`--test-evidence-dir`、`--settings-override`、`--perf-log`、`--perf-log-path` と fixture フォルダを core に渡す。`MIV_NATIVE_VIDEO_PRESENT_TRACE=1` を起動時の環境に与える。長時間分の perf ログが回転で消えないよう明示 perf パスを使用する。
+runner は毎回新しい結果ディレクトリを作り、動画 1 本につき新規 `data`、1 本だけをコピーした `fixture` を作る。`--data-dir`、`--test-script`、`--test-evidence-dir`、`--settings-override`、`--perf-log`、`--perf-log-path` と fixture フォルダを core に渡す。`MIV_NATIVE_VIDEO_PRESENT_TRACE=1` を起動時の環境に与える。長時間分の perf ログが回転で消えないよう明示 perf パスを使用する。
 
-対象パスと実利用の `%APPDATA%\mimageviewer` の重複を拒否し、パス上の reparse point も拒否する。雛形や出力先には試験専用の場所を使う。runner はそこにだけデータを作り、上限に達した場合も起動した process のハンドルだけを使って終了させる。正常終了または失敗後、`perf_events.jsonl`、`mimageviewer.log`、`trace.jsonl`（取得できたもの）、`run.json`（結果・終了コード・失敗理由）を各動画の結果ディレクトリに残す。試験データも調査用に残す。
+証拠は core exe の隣の `target\ui-smoke\runs\<run>\<動画名>` に作り、正常終了・失敗のいずれでも各動画の結果ディレクトリの `evidence` へ丸ごとコピーする。`-Python` (既定 `python`) は PATH の先頭の候補を選び、計測開始前に `--version` の成功を確認する。
+
+対象パスと実利用の `%APPDATA%\mimageviewer` の重複を拒否し、パス上の reparse point も拒否する。雛形や出力先には試験専用の場所を使う。上限に達した場合も起動した process のハンドルだけを使って終了させる。正常終了または失敗後、`perf_events.jsonl`、`mimageviewer.log`、`trace.jsonl`（取得できたもの）、`run.json`（結果・終了コード・失敗理由）を各動画の結果ディレクトリに残す。試験データも調査用に残す。
 
 試験音は聞こえない。runner が音量を 0.0001 (合成した音で約 −98 dBFS) にするため。音量は出力の callback で最後に掛けるだけで、サンプルの消費・時計・聞こえる位置の計算は音量で変わらない (`src/video/audio.rs`)。ミュートにしないのは、最初の音が出た記録 (`audio_epoch/first_device_output`) が 0 でないサンプルを要するため。音の機器は開いて動かし続ける。
 
