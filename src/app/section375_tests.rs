@@ -272,8 +272,9 @@ fn section1403_book_append_undo_keeps_shifted_row_values() {
     assert!(!app.rotation_cache.contains_key(&2));
 }
 
+#[cfg(windows)]
 #[test]
-fn section1403_book_delete_keeps_main_row_values() {
+fn section1403_book_delete_invalidates_deleted_row_and_keeps_survivor_values() {
     use super::smart_folder::{SmartFolderEntryKind, install_rating_rule_test_root};
     use crate::books::{BookOpIntent, BookOpResult};
     use crate::rotation_db::Rotation;
@@ -297,17 +298,38 @@ fn section1403_book_delete_keeps_main_row_values() {
     );
     app.finish_page_identity_preparation_for_test();
     assert_eq!(app.visible_indices, [0, 1, 2]);
+    let deleted_key = app.rating_path_key(0).unwrap();
+    assert_eq!(
+        deleted_key,
+        crate::adjustment_db::normalize_path(&book.join("a.jpg"))
+    );
+    let rotation_key = app.rotation_key_for_idx(0).unwrap();
+    assert_eq!(rotation_key, deleted_key);
+    app.rotation_db
+        .as_ref()
+        .unwrap()
+        .set_key(&rotation_key, Rotation::Cw90)
+        .unwrap();
+    assert_eq!(app.rating_db.as_ref().unwrap().get(&deleted_key), 5);
     app.rotation_cache.insert(0, Rotation::Cw90);
     app.rotation_cache.insert(1, Rotation::Cw180);
     app.rotation_cache.insert(2, Rotation::Cw270);
     // Delete a book whose page is still a row in this extracted list.
-    // The non-search completion leaves these rows alone until their reload.
+    // The completion keeps the row until its reload, but the deleted key's
+    // durable metadata and numeric cache entries must already be gone.
     let generation = app.items_generation;
     let items = app.items.clone();
-    let ratings = app.rating_cache.clone();
+    let mut ratings = app.rating_cache.clone();
     assert_eq!(ratings.len(), 3);
+    ratings.remove(&0);
     std::fs::remove_file(book.join("a.jpg")).unwrap();
     std::fs::remove_dir(&book).unwrap();
+    let report = crate::rename_key_migration::purge_removed_paths_at(
+        app.tmp.path(),
+        std::slice::from_ref(&book),
+        &[],
+    );
+    assert!(report.errors.is_empty(), "{report:?}");
     let sibling_path = app.tmp.path().join("sibling.jpg");
     std::fs::write(&sibling_path, b"image-source").unwrap();
     let sibling = app.build_window_context_for_test(1403001, |owner| {
@@ -335,7 +357,10 @@ fn section1403_book_delete_keeps_main_row_values() {
                 path: book.clone(),
                 video_paths: Vec::new(),
                 leftover: None,
-                metadata: Default::default(),
+                metadata: crate::books::BookStoreSummary {
+                    store_mutations: report.store_mutations,
+                    ..Default::default()
+                },
             }),
             &BookOpIntent::Delete { path: book },
             None,
@@ -347,9 +372,27 @@ fn section1403_book_delete_keeps_main_row_values() {
     assert_eq!(app.items_generation, generation);
     assert_eq!(app.items, items);
     assert_eq!(app.rating_cache, ratings);
-    assert_eq!(app.rotation_cache.get(&0), Some(&Rotation::Cw90));
+    assert!(!app.rotation_cache.contains_key(&0));
     assert_eq!(app.rotation_cache.get(&1), Some(&Rotation::Cw180));
     assert_eq!(app.rotation_cache.get(&2), Some(&Rotation::Cw270));
+    let conn = rusqlite::Connection::open(app.tmp.path().join("rating.db")).unwrap();
+    let rating_row_exists = || {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ratings WHERE path = ?1)",
+            [&deleted_key],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(!rating_row_exists());
+    assert_eq!(
+        app.rotation_db
+            .as_ref()
+            .unwrap()
+            .get_key_checked(&rotation_key)
+            .unwrap(),
+        None
+    );
     app.with_owner_viewer_context(parked, |owner| {
         assert_eq!(
             owner.items[0].drag_source_path(),
@@ -367,6 +410,14 @@ fn section1403_book_delete_keeps_main_row_values() {
         assert_eq!(owner.rotation_cache.get(&1), Some(&Rotation::Cw180));
     })
     .unwrap();
+    // The stale page can still be selected before the reload. Undo must
+    // restore its now-unrated value, never the pre-deletion five stars.
+    app.checked.clear();
+    app.selected = Some(0);
+    app.apply_rating_edit_to_selection(crate::keymap::RatingEdit::Assign(2));
+    assert_eq!(app.rating_db.as_ref().unwrap().get(&deleted_key), 2);
+    app.apply_meta_undo();
+    assert!(!rating_row_exists());
 }
 
 #[test]

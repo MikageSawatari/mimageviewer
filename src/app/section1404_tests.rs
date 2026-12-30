@@ -187,7 +187,6 @@ fn cancel_smart_refresh(app: &mut App) {
     assert!(app.cancel_staged_smart_root_modal_request(request_id));
     assert!(!app.smart_folder_busy());
     assert!(app.items_are_smart_folder_view);
-    app.rebuild_visible_indices();
 }
 
 fn exercise_unchanged_rows(app: &mut App, paths: &[PathBuf; 3]) {
@@ -322,12 +321,35 @@ fn section1404_cancelled_smart_rename_keeps_rating_edits_and_undo() {
 }
 
 #[test]
-fn section1404_cancelled_smart_rename_keeps_five_star_membership() {
+fn section1404_cancelled_smart_rename_keeps_old_membership_until_rebuild() {
     let ctx = egui::Context::default();
     let (mut app, paths) = smart_fixture(&ctx, [5; 3], [false, false, false, false, false, true]);
     let new = paths[0].with_file_name("renamed.png");
     rename_and_finish(&mut app, &ctx, &paths[0], &new);
     cancel_smart_refresh(&mut app);
+    // Cancelling a refresh retains the installed membership and count.
+    // The old name is still visible until the next membership rebuild.
+    assert_eq!(app.visible_indices.len(), 3);
+    assert_eq!(app.smart_folder_rule_total(), 3);
+    for path in &paths[1..] {
+        assert_row_rating(&mut app, path, 5);
+    }
+    let old_index = row_index(&app, &paths[0]);
+    assert_eq!(app.get_rating(old_index), 0);
+    assert!(app.visible_indices.contains(&old_index));
+}
+
+#[test]
+fn section1404_recomputed_smart_membership_keeps_other_five_star_rows() {
+    let ctx = egui::Context::default();
+    let (mut app, paths) = smart_fixture(&ctx, [5; 3], [false, false, false, false, false, true]);
+    let new = paths[0].with_file_name("renamed.png");
+    rename_and_finish(&mut app, &ctx, &paths[0], &new);
+    cancel_smart_refresh(&mut app);
+    // Test the later membership recalculation independently of cancellation.
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices.len(), 2);
+    assert_eq!(app.smart_folder_rule_total(), 2);
     for path in &paths[1..] {
         assert_row_rating(&mut app, path, 5);
     }
@@ -574,6 +596,10 @@ fn section1404_failed_sparse_refresh_preserves_session_ratings_and_step() {
     assert_eq!(db_rating(&app, &paths[0]), 5);
     let writes = app.rating_session_writes.clone();
     assert_eq!(app.rating_session_value_for_key(&key), Some(5));
+    assert_eq!(
+        app.rating_session_write_seen_generation,
+        app.rating_session_write_generation
+    );
 
     // Hide the temporary fixture's table without losing its saved values.
     // Restore the table before the rating edit so a write can succeed.
@@ -589,12 +615,9 @@ fn section1404_failed_sparse_refresh_preserves_session_ratings_and_step() {
     );
     app.refresh_rating_cache_after_path_change(&removed_path_key_matcher(&paths[..2]));
     assert_eq!(app.rating_session_writes, writes);
-    assert!(!app.rating_cache.contains_key(&indices[0]));
+    assert_eq!(app.rating_cache.get(&indices[0]), Some(&5));
     assert!(!app.rating_cache.contains_key(&indices[1]));
     assert_eq!(app.rating_cache.get(&indices[2]), Some(&1));
-    assert_eq!(app.get_rating(indices[0]), 5);
-    assert_eq!(app.get_rating(indices[1]), 0);
-    assert_eq!(app.get_rating(indices[2]), 1);
 
     conn.execute_batch("ALTER TABLE hidden_ratings RENAME TO ratings")
         .unwrap();
@@ -607,6 +630,9 @@ fn section1404_failed_sparse_refresh_preserves_session_ratings_and_step() {
     assert_eq!(db_rating(&app, &paths[1]), 3);
     assert_eq!(db_rating(&app, &paths[2]), 1);
     assert_eq!(app.rating_session_writes, writes);
+    assert_eq!(app.get_rating(indices[0]), 5);
+    assert_eq!(app.get_rating(indices[1]), 0);
+    assert_eq!(app.get_rating(indices[2]), 1);
 }
 
 #[test]

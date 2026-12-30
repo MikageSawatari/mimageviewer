@@ -56482,10 +56482,27 @@ impl App {
         }
     }
 
-    /// Purge path-keyed context metadata. Row-indexed ratings and rotations
-    /// belong to the installed list and are remapped by remove_items_batch.
+    /// Purge path-keyed context metadata, including deleted keys in retained rows.
+    /// Surviving numeric row values are remapped only by remove_items_batch.
     fn purge_current_context_metadata_for_removed_paths(&mut self, removed: &[PathBuf]) {
         let matches_key = removed_path_key_matcher(removed);
+        for idx in 0..self.items.len() {
+            // Only cached rows need their key built.
+            if self.rating_cache.contains_key(&idx)
+                && self
+                    .rating_path_key(idx)
+                    .is_some_and(|key| matches_key(&key))
+            {
+                self.rating_cache.remove(&idx);
+            }
+            if self.rotation_cache.contains_key(&idx)
+                && self
+                    .rotation_key_for_idx(idx)
+                    .is_some_and(|key| matches_key(&key))
+            {
+                self.rotation_cache.remove(&idx);
+            }
+        }
         self.spread_display_units_cache
             .mark_all_rotations_for_recheck(self.items_generation);
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
@@ -88579,8 +88596,12 @@ impl App {
                     "rating refresh read failed: count={} error={error}",
                     keys.len()
                 ));
-                for idx in indices {
-                    self.rating_cache.remove(&idx);
+                for (idx, key) in indices.into_iter().zip(keys) {
+                    if let Some(write) = self.rating_session_writes.get(&key) {
+                        self.rating_cache.insert(idx, write.stars);
+                    } else {
+                        self.rating_cache.remove(&idx);
+                    }
                 }
                 return;
             }
