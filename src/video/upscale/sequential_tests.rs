@@ -502,7 +502,7 @@ fn nearest_upscale(image: &DynamicImage, _: &Arc<AtomicBool>) -> Result<egui::Co
     let source =
         egui::ColorImage::from_rgba_unmultiplied([width, height], image.to_rgba8().as_raw());
     let mut pixels = Vec::with_capacity(width * height * 16);
-    for row in source.pixels.chunks_exact(width) {
+    for row in source.pixels().chunks_exact(width) {
         let start = pixels.len();
         for &pixel in row {
             pixels.extend_from_slice(&[pixel; 4]);
@@ -524,8 +524,8 @@ fn nearest_upscale_matches_image_crate_nearest() {
         .to_rgba8();
     let expected = egui::ColorImage::from_rgba_unmultiplied([28, 20], expected.as_raw());
     let actual = nearest_upscale(&image, &Arc::new(AtomicBool::new(false))).unwrap();
-    assert_eq!(actual.size, expected.size);
-    assert_eq!(actual.pixels, expected.pixels);
+    assert_eq!(actual.size(), expected.size());
+    assert_eq!(actual.pixels(), expected.pixels());
 }
 
 fn run_with(
