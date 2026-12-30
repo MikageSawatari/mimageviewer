@@ -119,6 +119,166 @@ impl Stft {
     }
 }
 
+pub const MEL_FRAMES: usize = 800;
+pub const MEL_BANDS: usize = 128;
+const MEL_RATE: usize = 24_000;
+const MEL_SAMPLES: usize = 8 * MEL_RATE;
+const MEL_FFT: usize = 1024;
+const MEL_HOP: usize = 240;
+const MEL_PAD: usize = (MEL_FFT - MEL_HOP) / 2;
+const RESAMPLE_IN: usize = 147;
+const RESAMPLE_OUT: usize = 80;
+const RESAMPLE_WIDTH: usize = 12;
+
+/// The nonzero span of a resampling or mel filter.
+struct Filter {
+    start: usize,
+    weights: Vec<f32>,
+}
+
+impl Filter {
+    fn new(weights: impl Iterator<Item = f64>) -> Self {
+        let weights: Vec<_> = weights.map(|w| w as f32).collect();
+        let start = weights.iter().position(|&w| w != 0.0).unwrap();
+        let end = weights.iter().rposition(|&w| w != 0.0).unwrap() + 1;
+        Self {
+            start,
+            weights: weights[start..end].to_vec(),
+        }
+    }
+
+    fn apply(&self, input: &[f32]) -> f32 {
+        self.weights
+            .iter()
+            .zip(&input[self.start..self.start + self.weights.len()])
+            .map(|(&w, &x)| w * x)
+            .sum()
+    }
+}
+
+/// Frame-major, normalized log-mel input of the four-part model.
+/// All tables, FFT plans and work buffers are owned by this processor.
+pub struct LogMel {
+    resample_filters: Vec<Filter>,
+    mel_filters: Vec<Filter>,
+    mono: Vec<f32>,
+    resampled: Vec<f32>,
+    forward: Arc<dyn Fft<f32>>,
+    scratch: Vec<Complex32>,
+    buffer: Vec<Complex32>,
+    window: Vec<f32>,
+    magnitude: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl LogMel {
+    pub fn new() -> Self {
+        use std::f64::consts::{PI, TAU};
+        // Torchaudio's default Hann-windowed sinc, 147 input samples to 80 output samples.
+        let base = RESAMPLE_OUT as f64 * 0.99;
+        let resample_filters = (0..RESAMPLE_OUT)
+            .map(|phase| {
+                Filter::new((0..2 * RESAMPLE_WIDTH + RESAMPLE_IN).map(|i| {
+                    let t = ((i as f64 - RESAMPLE_WIDTH as f64) / RESAMPLE_IN as f64
+                        - phase as f64 / RESAMPLE_OUT as f64)
+                        * base;
+                    if t.abs() >= 6.0 {
+                        return 0.0;
+                    }
+                    let sinc = if t == 0.0 {
+                        1.0
+                    } else {
+                        (PI * t).sin() / (PI * t)
+                    };
+                    sinc * (PI * t / 12.0).cos().powi(2) * base / RESAMPLE_IN as f64
+                }))
+            })
+            .collect();
+
+        // Librosa's Slaney mel scale and area-normalized triangular filters.
+        let log_step = 6.4_f64.ln() / 27.0;
+        let max_mel = 15.0 + 12.0_f64.ln() / log_step;
+        let edges: Vec<_> = (0..MEL_BANDS + 2)
+            .map(|i| {
+                let mel = max_mel * i as f64 / (MEL_BANDS + 1) as f64;
+                if mel < 15.0 {
+                    mel * 200.0 / 3.0
+                } else {
+                    1000.0 * ((mel - 15.0) * log_step).exp()
+                }
+            })
+            .collect();
+        let mel_filters = edges
+            .windows(3)
+            .map(|edge| {
+                let (low, mid, high) = (edge[0], edge[1], edge[2]);
+                Filter::new((0..=MEL_FFT / 2).map(|bin| {
+                    let hz = bin as f64 * MEL_RATE as f64 / MEL_FFT as f64;
+                    ((hz - low) / (mid - low))
+                        .min((high - hz) / (high - mid))
+                        .max(0.0)
+                        * 2.0
+                        / (high - low)
+                }))
+            })
+            .collect();
+
+        let forward = FftPlanner::new().plan_fft_forward(MEL_FFT);
+        Self {
+            resample_filters,
+            mel_filters,
+            mono: vec![0.0; CHUNK + 2 * RESAMPLE_WIDTH + RESAMPLE_IN],
+            resampled: vec![0.0; MEL_SAMPLES],
+            scratch: vec![Complex32::default(); forward.get_inplace_scratch_len()],
+            forward,
+            buffer: vec![Complex32::default(); MEL_FFT],
+            window: (0..MEL_FFT)
+                .map(|i| (0.5 - 0.5 * (TAU * i as f64 / MEL_FFT as f64).cos()) as f32)
+                .collect(),
+            magnitude: vec![0.0; MEL_FFT / 2 + 1],
+            output: vec![0.0; MEL_FRAMES * MEL_BANDS],
+        }
+    }
+
+    pub fn process(&mut self, chunk: &[Stereo]) -> &[f32] {
+        assert_eq!(chunk.len(), CHUNK);
+        // Only the middle is written; the padding stays zero for every chunk.
+        for (mono, sample) in self.mono[RESAMPLE_WIDTH..RESAMPLE_WIDTH + CHUNK]
+            .iter_mut()
+            .zip(chunk)
+        {
+            *mono = (sample[0] + sample[1]) * 0.5;
+        }
+        for (group, output) in self.resampled.chunks_exact_mut(RESAMPLE_OUT).enumerate() {
+            let input = &self.mono[group * RESAMPLE_IN..];
+            for (sample, filter) in output.iter_mut().zip(&self.resample_filters) {
+                *sample = filter.apply(input);
+            }
+        }
+
+        for (frame, output) in self.output.chunks_exact_mut(MEL_BANDS).enumerate() {
+            for i in 0..MEL_FFT {
+                let index = reflect(
+                    (frame * MEL_HOP + i) as isize - MEL_PAD as isize,
+                    MEL_SAMPLES,
+                );
+                self.buffer[i] = Complex32::new(self.resampled[index] * self.window[i], 0.0);
+            }
+            self.forward
+                .process_with_scratch(&mut self.buffer, &mut self.scratch);
+            for (magnitude, z) in self.magnitude.iter_mut().zip(&self.buffer) {
+                *magnitude = (z.norm_sqr() + 1e-9).sqrt();
+            }
+            for (value, filter) in output.iter_mut().zip(&self.mel_filters) {
+                let energy = f64::from(filter.apply(&self.magnitude));
+                let energy = if energy < 1e-5 { 1e-5 } else { energy };
+                *value = ((energy.ln() + 4.089994845986366) / 2.0242277159094813) as f32;
+            }
+        }
+        &self.output
+    }
+}
+
 /// Push-driven crossfade. The input deque retains one chunk of history for
 /// right reflection and the unprocessed input. Nothing scales with song length.
 pub struct Separator {

@@ -1053,11 +1053,11 @@ ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類か�
 | --- | --- |
 | `audio_decode.rs` | 音楽解析用の FFmpeg 音声デコード (48kHz stereo f32 固定)。全尺一括 + progressive 差分の 2 API。EOF で swresample の内部 delay を flush する (再生系の `video/decoder.rs` とは独立した解析専用デコーダ) |
 | `crates/music-core` | 解析純ロジック (`analysis.rs` = タイムライン bin 化 + FFT/クロマ、`beat.rs` = BPM グリッド、`pitch` = 埋め込み重みを使う HarmNet L 基音推定、`timeline.rs` / `effects.rs`)。I/O なしで unit test 容易 |
-| `src/stem/` | パート別の音量 (§1.1406) の音声取り出し・DirectML 推論・Opus 圧縮と展開。再生と `video/audio_resample_timeline.rs` の時間軸を共用し、処理結果は圧縮したメモリ上のパートとして返す (段階 1a) |
+| `src/stem/` | パート別の音量 (§1.1406) の音声取り出し・DirectML 推論・Opus 圧縮と展開。再生と `video/audio_resample_timeline.rs` の時間軸を共用し、歌だけ (段階 1a) と 4 パート (歌・ドラム・ベース・その他、段階 2a) の処理結果を圧縮したメモリ上のパートとして返す |
 | `src/stem/store.rs` | §1.1406 段階 1b-1。圧縮パートの保存・照会・一覧・容量上限と削除を、初回要求で起動する単一 worker に集約する。鍵は正規化した元パス・更新日時・大きさ・音声トラック・分け方・モデル版・形式版。保存直前に元ファイルを再照合し、SHA-256 鍵のファイルを一時ファイルから公開して台帳へ記録する |
 | `video/stem_source.rs` | トラック別の `Lookup` / `Ready` / `Original` と世代・要求番号の照合。共有 `StemMixLevels` は atomic の世代付き snapshot でオン/オフと実効音量を一操作として公開する (段階 1b-1) |
 | `video/stem_mix.rs` | `StemMixer` は要求された時刻・出力レート・サンプル数で、メモリ内の Opus パートを展開し混合する。seek 時に 160 ms 手前から読み、必要なら混合後に swresample。オン/オフ 20 ms、実効音量 10 ms の直線補間。再生との接続は段階 1b-2 |
-| `crates/music-core/src/stem.rs` | 44.1 kHz の STFT・複素マスク・逆 STFT・区間のストリーミングとクロスフェード・残差パートの純計算 |
+| `crates/music-core/src/stem.rs` | 44.1 kHz の STFT・複素マスク・逆 STFT・区間のストリーミングとクロスフェード・残差パート、および 4 パート用の 24 kHz 対数メルの純計算 |
 | `ui_music_timeline.rs` | 音楽ビュー中央の行分割波形タイムライン。row raster worker + 行テクスチャキャッシュ (`TimelineTextureCache`、解析の版数 = `music_analysis_version` で再ラスタ判定)。行数は `TIMELINE_MAX_ROWS` でキャップ |
 | `ui_music_spectrum.rs` | 下段 108band スペクトラム + 88 鍵の基音推定。専用 worker が共有 `MusicPcm` の窓を FFT し、HarmNet の状態を PCM 同一性・絶対フレーム番号で継続／助走する。棒グラフと確率は同じ結果チャネル (in-flight 1 件 coalesce)。音楽 PCM／spectrum は App 全体で 1 つ |
 | `ui_music_panels.rs` | 音楽ビューの左右ホバーパネル (ブックマーク / ループ / 行秒数) と下 HUD (動画 native HUD とレイアウト一致) |

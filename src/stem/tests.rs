@@ -388,16 +388,29 @@ fn stem_1406_opus_bitrate_unclipped_and_seek() {
     assert!(peak > 1.2, "peak={peak}");
 }
 
-struct FakeModel;
+struct FakeModel(StemMode);
 impl StemModel for FakeModel {
     fn mode(&self) -> StemMode {
-        StemMode::Vocals
+        self.0
     }
     fn drop_dc(&self) -> bool {
         false
     }
-    fn masks(&mut self, _: &[Complex32], masks: &mut [Vec<Complex32>]) -> Result<(), StemError> {
-        masks[0].fill(Complex32::new(0.5, 0.0));
+    fn masks(
+        &mut self,
+        chunk: &[Stereo],
+        _: &[Complex32],
+        masks: &mut [Vec<Complex32>],
+    ) -> Result<(), StemError> {
+        assert_eq!(chunk.len(), music_core::stem::CHUNK);
+        let gains: &[f32] = match self.0 {
+            StemMode::Vocals => &[0.5],
+            StemMode::Four => &[0.4, 0.3, 0.2],
+        };
+        assert_eq!(masks.len(), gains.len());
+        for (mask, &gain) in masks.iter_mut().zip(gains) {
+            mask.fill(Complex32::new(gain, 0.0));
+        }
         Ok(())
     }
 }
@@ -416,9 +429,15 @@ fn stem_1406_separate_file_sum_and_cancel() {
     let (_, reference) = extract_all(&path, 0).unwrap();
     let reference = reference_48k(&reference);
     let cancel = AtomicBool::new(false);
-    let data = separate_file(&path, 0, &mut FakeModel, &cancel, |progress| {
-        assert!(progress.fraction().unwrap() <= 1.0);
-    })
+    let data = separate_file(
+        &path,
+        0,
+        &mut FakeModel(StemMode::Vocals),
+        &cancel,
+        |progress| {
+            assert!(progress.fraction().unwrap() <= 1.0);
+        },
+    )
     .unwrap();
     assert_eq!(data.mode, StemMode::Vocals);
     assert_eq!(data.origin_secs, 0.0);
@@ -433,14 +452,56 @@ fn stem_1406_separate_file_sum_and_cancel() {
         .map(|(a, b)| [a[0] + b[0], a[1] + b[1]])
         .collect();
     assert!(relative_db(&sum, &reference) < -15.0);
-    let result = separate_file(&path, 0, &mut FakeModel, &cancel, |_| {
+    let result = separate_file(&path, 0, &mut FakeModel(StemMode::Vocals), &cancel, |_| {
         cancel.store(true, Ordering::Release);
     });
     assert!(matches!(result, Err(StemError::Cancelled)));
 }
 
+#[test]
+fn stem_1406_four_part_separate_file_order_and_sum() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.wav");
+    let input = signal(RATE, RATE as u32);
+    let pcm: Vec<_> = input
+        .iter()
+        .flatten()
+        .map(|s| (s * 32768.0) as i16)
+        .collect();
+    wav(&path, RATE as u32, 2, &pcm);
+    let (_, reference) = extract_all(&path, 0).unwrap();
+    let reference = reference_48k(&reference);
+    let data = separate_file(
+        &path,
+        0,
+        &mut FakeModel(StemMode::Four),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(data.mode, StemMode::Four);
+    assert_eq!(data.origin_secs, 0.0);
+    assert_eq!(data.frames_48k, reference.len());
+    assert_eq!(data.parts.len(), 4);
+    let mut sum = vec![[0.0; 2]; reference.len()];
+    for (part, gain) in data.parts.iter().zip([0.4, 0.3, 0.2, 0.1]) {
+        let decoded = decode(part, 0);
+        let aligned = &decoded[INITIAL_PADDING..INITIAL_PADDING + data.frames_48k];
+        let expected: Vec<_> = reference
+            .iter()
+            .map(|&[l, r]| [l * gain, r * gain])
+            .collect();
+        assert!(relative_db(aligned, &expected) < -15.0);
+        for (total, sample) in sum.iter_mut().zip(aligned) {
+            total[0] += sample[0];
+            total[1] += sample[1];
+        }
+    }
+    assert!(relative_db(&sum, &reference) < -15.0);
+}
+
 mod gpu_tests {
-    use super::super::model::VocalModel;
+    use super::super::model::{FourPartModel, VocalModel};
     use super::*;
     use std::io::{BufWriter, Write};
 
@@ -469,17 +530,35 @@ mod gpu_tests {
             .unwrap()
             .index();
         drop(input);
-        let mut model = VocalModel::load(Path::new(&model_path)).unwrap();
+        let mode = match std::env::var("MIV_STEM_MODE") {
+            Ok(mode) if mode == "vocals" => StemMode::Vocals,
+            Ok(mode) if mode == "four" => StemMode::Four,
+            Err(std::env::VarError::NotPresent) => StemMode::Vocals,
+            _ => panic!("MIV_STEM_MODE must be vocals or four"),
+        };
+        let model_path = Path::new(&model_path);
+        let (mut model, names): (Box<dyn StemModel>, &[&str]) = match mode {
+            StemMode::Vocals => (
+                Box::new(VocalModel::load(model_path).unwrap()),
+                &["vocals.f32", "rest.f32"],
+            ),
+            StemMode::Four => (
+                Box::new(FourPartModel::load(model_path).unwrap()),
+                &["vocals.f32", "drums.f32", "bass.f32", "rest.f32"],
+            ),
+        };
         let out_path = Path::new(&out_path);
         std::fs::create_dir_all(out_path).unwrap();
-        let mut files = ["vocals.f32", "rest.f32"]
-            .map(|name| BufWriter::new(std::fs::File::create(out_path.join(name)).unwrap()));
+        let mut files: Vec<_> = names
+            .iter()
+            .map(|name| BufWriter::new(std::fs::File::create(out_path.join(name)).unwrap()))
+            .collect();
         let mut times = Vec::new();
         let started = std::time::Instant::now();
         separate_pcm(
             input_path,
             index,
-            &mut model,
+            model.as_mut(),
             &AtomicBool::new(false),
             &mut |_| {},
             |time| times.push(time.as_secs_f64()),

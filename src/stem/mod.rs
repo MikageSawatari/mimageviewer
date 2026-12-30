@@ -34,6 +34,7 @@ pub(crate) struct StemData {
     pub(crate) mode: StemMode,
     pub(crate) origin_secs: f64,
     pub(crate) frames_48k: usize,
+    /// Vocals, drums, bass, other (Vocals mode: vocals, rest).
     pub(crate) parts: Vec<OpusPart>,
 }
 
@@ -143,7 +144,7 @@ pub(crate) fn separate_file(
 fn separate_pcm(
     path: &Path,
     stream_index: usize,
-    model: &mut impl StemModel,
+    model: &mut (impl StemModel + ?Sized),
     cancel: &AtomicBool,
     progress: &mut impl FnMut(StemProgress),
     mut chunk_time: impl FnMut(std::time::Duration),
@@ -159,7 +160,7 @@ fn separate_pcm(
         check_cancel(cancel)?;
         let start = std::time::Instant::now();
         let spectrum = stft.spectrum(chunk);
-        model.masks(spectrum, &mut masks)?;
+        model.masks(chunk, spectrum, &mut masks)?;
         check_cancel(cancel)?;
         for (mask, part) in masks.iter().zip(parts) {
             stft.sound(mask, model.drop_dc(), part);

@@ -88,13 +88,20 @@ fn stem_1406_spectrum_and_chunk_reference() {
     );
 }
 
-fn separate(input: &[Stereo], batch: usize, mask: &[Complex32], drop_dc: bool) -> Vec<Vec<Stereo>> {
+fn separate(
+    input: &[Stereo],
+    batch: usize,
+    masks: &[Vec<Complex32>],
+    drop_dc: bool,
+) -> Vec<Vec<Stereo>> {
     let mut stft = Stft::default();
-    let mut separator = Separator::new(1);
-    let mut result = vec![Vec::new(), Vec::new()];
+    let mut separator = Separator::new(masks.len());
+    let mut result = vec![Vec::new(); masks.len() + 1];
     let mut process = |chunk: &[Stereo], parts: &mut [Vec<Stereo>]| {
         stft.spectrum(chunk);
-        stft.sound(mask, drop_dc, &mut parts[0]);
+        for (mask, part) in masks.iter().zip(parts) {
+            stft.sound(mask, drop_dc, part);
+        }
         Ok::<_, ()>(())
     };
     let mut emit = |parts: &[Vec<Stereo>]| {
@@ -133,7 +140,7 @@ fn stem_1406_song_reference_streaming() {
         let input = song(len);
         let expected = fixture(bytes);
         for batch in [len, 1, 441, 100_003] {
-            let result = separate(&input, batch, &masks, true);
+            let result = separate(&input, batch, std::slice::from_ref(&masks), true);
             assert_eq!(result[0].len(), len);
             compare(&slices(&result[0], starts), &expected, -90.0);
         }
@@ -149,7 +156,7 @@ fn stem_1406_identity_short_and_boundary_lengths() {
         1, 2, 35_279, 35_280, 282_240, 282_241, 317_520, 352_800, 352_801, 599_761, 917_281,
     ] {
         let input = song(len);
-        let result = separate(&input, 100_003, &masks, false);
+        let result = separate(&input, 100_003, std::slice::from_ref(&masks), false);
         assert_eq!(result[0].len(), len);
         assert_eq!(result[1].len(), len);
         let input_flat: Vec<_> = input.iter().flatten().copied().collect();
@@ -162,6 +169,63 @@ fn stem_1406_identity_short_and_boundary_lengths() {
             for c in 0..2 {
                 assert!(rest[c].abs() < 3.2e-5);
                 assert!((voice[c] + rest[c] - original[c]).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn stem_1406_log_mel_reference_and_reuse() {
+    let mut mel = LogMel::new();
+    let chunk = song(CHUNK);
+    let first = mel.process(&chunk).to_vec();
+    assert_eq!(first.len(), 800 * 128);
+    assert!(first.iter().all(|x| x.is_finite()));
+    let actual: Vec<_> = [0, 1, 2, 399, 400, 798, 799]
+        .iter()
+        .flat_map(|&frame| &first[frame * 128..(frame + 1) * 128])
+        .copied()
+        .collect();
+    let expected = fixture(include_bytes!("fixtures/stem/mel.bin"));
+    assert_eq!(actual.len(), expected.len());
+    let error = actual
+        .iter()
+        .zip(&expected)
+        .map(|(&a, &b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(error <= 2e-4, "max log-mel error {error}");
+
+    assert_eq!(mel.process(&chunk), first.as_slice());
+    let silence = ((1e-5_f64.ln() + 4.089994845986366) / 2.0242277159094813) as f32;
+    assert!(
+        mel.process(&vec![[0.0; 2]; CHUNK])
+            .iter()
+            .all(|&x| x == silence)
+    );
+    assert_eq!(mel.process(&chunk), first.as_slice());
+}
+
+#[test]
+fn stem_1406_four_part_streaming_sum_and_gains() {
+    let gains = [0.5, 0.3, 0.1, 0.1];
+    let masks: Vec<_> = gains[..3]
+        .iter()
+        .map(|&gain| vec![Complex32::new(gain, 0.0); 2 * PLANE])
+        .collect();
+    for len in [21 * RATE, 1000] {
+        let input = song(len);
+        let result = separate(&input, 100_003, &masks, false);
+        assert_eq!(result.len(), 4);
+        for (part, gain) in result.iter().zip(gains) {
+            assert_eq!(part.len(), len);
+            let expected: Vec<_> = input.iter().flatten().map(|&x| x * gain).collect();
+            let actual: Vec<_> = part.iter().flatten().copied().collect();
+            compare(&actual, &expected, -90.0);
+        }
+        for (i, original) in input.iter().enumerate() {
+            for c in 0..2 {
+                let sum: f32 = result.iter().map(|part| part[i][c]).sum();
+                assert!((sum - original[c]).abs() < 3e-7);
             }
         }
     }
