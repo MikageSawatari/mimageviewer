@@ -23700,6 +23700,7 @@ mod tests {
                 render_loop(
                     1764,
                     std::time::Duration::from_millis(220),
+                    crate::video::audio_device::exclusive::startup_deadline(std::time::Duration::from_millis(220), std::time::Duration::from_millis(40)),
                     || Ok::<_, &str>(queue.borrow().len() as u32),
                     |frames| {
                         let player = player.borrow();

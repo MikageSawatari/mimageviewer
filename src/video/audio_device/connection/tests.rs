@@ -248,9 +248,15 @@ impl Harness {
                                 use std::cell::Cell;
                                 let origin = Instant::now();
                                 let elapsed = Cell::new(Duration::ZERO);
+                                let full_timeout = Duration::from_millis(220);
+                                let deadline = exclusive::startup_deadline(
+                                    full_timeout,
+                                    Duration::from_millis(80),
+                                );
                                 let failure = exclusive::render_loop(
                                     100,
-                                    Duration::from_millis(220),
+                                    full_timeout,
+                                    deadline,
                                     || Ok(100),
                                     |frames| {
                                         let mut samples = vec![f32::NAN; frames as usize * 2];
@@ -270,8 +276,8 @@ impl Harness {
                                                     .unwrap();
                                             }
                                         }
-                                        elapsed.set(elapsed.get() + Duration::from_millis(100));
-                                        assert!(elapsed.get() <= Duration::from_secs(2));
+                                        elapsed.set(elapsed.get() + Duration::from_millis(10));
+                                        assert!(elapsed.get() <= deadline);
                                         Ok(exclusive::Wake::Audio)
                                     },
                                     || origin + elapsed.get(),
@@ -1287,9 +1293,11 @@ fn exclusive_render_exit_retires_before_slow_teardown_and_next_open() {
                     || {
                         let origin = Instant::now();
                         let step = std::cell::Cell::new(0);
+                        let full_timeout = Duration::from_millis(220);
                         exclusive::render_loop(
                             100,
-                            Duration::from_millis(220),
+                            full_timeout,
+                            exclusive::startup_deadline(full_timeout, Duration::from_millis(80)),
                             || Ok(0),
                             |frames| {
                                 let mut samples = vec![0.0; frames as usize * 2];

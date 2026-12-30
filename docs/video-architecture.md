@@ -2366,7 +2366,7 @@ service の `ledger.rs` は、開いている物理の出力の一覧を 1 つ�
 終わった要求の出力を待機へ移して、最初の失効から 3 秒で破棄する。機器の callback と player の間には `feed.rs` の口が 1 つあり、
 待機中は旧 player を参照せずにゼロを書く。3 秒以内に同じ endpoint・同じ方式の要求が来れば、口の中身を新しい player に替えて使い回す。
 共有と排他は同じ経路。同じ endpoint を別の方式で開くときは、閉じてから 1.1 秒たつまで待ち、待機中の出力を破棄してから開く。
-機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限 2 秒、超えたら共有へ戻る)。
+機器の喪失では待機しない。排他の `Ready` は、`Start` の後の最初の引き取りを除いて、機器がバッファ 1 つ分を引き取った時に返す (上限は 停止の判定 + バッファ 2 つ分、超えたら共有へ戻る)。
 設計: [audio-standby-1408-plan.md](audio-standby-1408-plan.md)。旧 player を捨てる入口を `request.close()` に揃える規則は
 [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) §3.3。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。

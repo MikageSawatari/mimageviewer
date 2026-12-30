@@ -376,11 +376,13 @@ pub(in crate::video) fn open<R, T>(
                         opened.encoding = candidate.encoding.sample_encoding();
                         opened.device_buffer_duration = Duration::from_secs_f64(frames as f64 / rate as f64);
                         let wake_100ns = (period / 2).max(1);
-                        let timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
+                        let full_timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
                             + Duration::from_millis(200);
+                        let startup_deadline = startup_deadline(full_timeout, opened.device_buffer_duration);
                         let running = retire_after_render(|| render_loop(
                             frames,
-                            timeout,
+                            full_timeout,
+                            startup_deadline,
                             || unsafe { client.GetCurrentPadding() },
                             &mut write,
                             || {
