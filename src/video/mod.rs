@@ -5326,6 +5326,22 @@ fn paused_video_selection_idle(
     !is_playing && !is_seeking && !waiting_for_first_frame
 }
 
+fn paused_seek_landing_can_clear(
+    clock: &AvClock,
+    pts: f64,
+    now: f64,
+    frame_step_active: bool,
+) -> bool {
+    clock.is_seeking()
+        && clock::pts_clears_seek_override(pts, now)
+        && (frame_step_active || !clock.is_playing())
+}
+
+#[cfg(windows)]
+fn native_drain_to_latest(presenter_hidden: bool, is_playing: bool) -> bool {
+    presenter_hidden && is_playing
+}
+
 #[cfg(any(windows, test))]
 fn native_video_loop_action(
     presenter_hidden: bool,
@@ -7278,7 +7294,7 @@ mod native_initial_startup_tests {
         first_presented: &AtomicBool,
     ) -> Option<f64> {
         let is_playing = source.clock.is_playing();
-        let drain_to_latest = hidden && is_playing;
+        let drain_to_latest = native_drain_to_latest(hidden, is_playing);
         let mut scratch = Vec::new();
         let mut timeline =
             native_startup_timeline::NativeStartupTimeline::new(Instant::now(), false);
@@ -8240,10 +8256,7 @@ fn publish_native_frame_readiness(
     }
     let now_for_clear = source.clock.now_secs();
     let frame_step_active = source.frame_step_active.load(Ordering::Acquire);
-    if source.clock.is_seeking()
-        && clock::pts_clears_seek_override(pts, now_for_clear)
-        && (frame_step_active || !source.clock.is_playing())
-    {
+    if paused_seek_landing_can_clear(&source.clock, pts, now_for_clear, frame_step_active) {
         source.clock.set_paused_position(pts);
         source.clock.clear_seek_target_override(serial);
     } else if source.clock.is_pending_frame_step(serial) {
@@ -12225,7 +12238,7 @@ fn run_native_video_output(
 
             startup_timeline.enter(StartupStage::Receive);
             let is_playing = source.clock.is_playing();
-            let drain_to_latest = presenter_hidden && is_playing;
+            let drain_to_latest = native_drain_to_latest(presenter_hidden, is_playing);
             receive_native_frames(
                 &mut source,
                 drain_to_latest,
@@ -13997,11 +14010,11 @@ impl VideoPlayer {
     ) {
         let now_for_clear = self.clock.now_secs();
         let frame_step_active = self.is_frame_step_active();
-        if clock::pts_clears_seek_override(pts, now_for_clear) {
-            if self.clock.is_seeking() && frame_step_active {
-                self.clock.set_paused_position(pts);
-                self.clock.clear_seek_target_override(serial);
-            } else if self.clock.is_pending_frame_step(serial) {
+        if paused_seek_landing_can_clear(&self.clock, pts, now_for_clear, frame_step_active) {
+            self.clock.set_paused_position(pts);
+            self.clock.clear_seek_target_override(serial);
+        } else if clock::pts_clears_seek_override(pts, now_for_clear) {
+            if self.clock.is_pending_frame_step(serial) {
                 self.clock.clear_seek_target_override(serial);
             } else if frame_step_active {
                 // Exact frame-step is paused while the decoder resolves or after
@@ -18264,13 +18277,19 @@ mod tests {
     }
 
     #[test]
-    fn egui_frame_step_long_reverse_and_play_clear_without_writing_clock() {
+    fn egui_frame_step_long_reverse_and_play_clear_policy() {
         // GPU texture import/presentation needs hardware; this tests only the
         // shared CPU/GPU clock policy. CPU tick routing is covered separately.
         let (wait, skip) = ("wait_audio", "skip_clear");
-        for (active, pts) in [(true, 8.0), (false, 8.0), (false, 9.96)] {
+        for (active, playing, pts, expected) in [
+            (true, false, 8.0, 10.0),
+            (false, true, 8.0, 10.0),
+            (false, true, 9.96, 10.0),
+            (false, false, 9.96, 9.96),
+        ] {
             let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
-            player.set_position_for_test(10.0);
+            player.clock.set_playing(playing);
+            player.clock.set_paused_position(10.0);
             player.clock.request_frame_step_seek(0.0, 10.0, -1);
             let serial = player.current_seek_serial();
             player
@@ -18278,7 +18297,7 @@ mod tests {
                 .store(active, super::Ordering::Release);
             player.update_egui_frame_clock(serial, pts, true, false, wait, skip);
             assert!(!player.clock.is_seeking());
-            assert_eq!(player.position(), 10.0);
+            assert_eq!(player.position(), expected);
             assert!(!player.clock.is_pending_frame_step(serial));
         }
     }
@@ -18447,6 +18466,82 @@ mod tests {
     #[test]
     fn egui_long_reverse_holds_picture_during_buffering_1390() {
         assert_egui_reverse_held_until_audio_ready(8.0, false);
+    }
+
+    #[test]
+    fn egui_audio_active_paused_seek_and_frame_jump_hold_landing_1390() {
+        for jump in [false, true] {
+            let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                "audio-paused-seek.mp4".into(),
+            );
+            #[cfg(windows)]
+            {
+                player.native_output = None;
+            }
+            let (tx, rx) = crossbeam_channel::bounded(4);
+            player.decode.video_rx = rx;
+            player.engine.lock().unwrap().handle_decoder_event(
+                super::engine::state::DecoderEvent::InfoReceived {
+                    epoch: 0,
+                    duration_secs: 30.0,
+                    has_audio: true,
+                    has_video: true,
+                },
+            );
+            player.seek_paused(5.0);
+            player.complete_seek_for_test(5.0);
+            player.consume_post_seek_output_for_test();
+            player.set_playing(true);
+            player.clock.notify_audio_active();
+            player.clock.set_paused_position(5.0);
+            player.set_last_displayed_pts_for_test(5.0);
+            player.set_playing(false);
+            assert_eq!(player.engine_state_name(), "Paused");
+            assert!(player.clock.is_audio_active());
+
+            if jump {
+                player.complete_frame_jump_for_test(1, 3, 10.0);
+            } else {
+                player.seek_paused(10.0);
+            }
+            assert!(!player.is_frame_step_active());
+            assert!(player.clock.is_audio_active());
+            let epoch = player.current_seek_serial();
+            {
+                let mut engine = player.engine.lock().unwrap();
+                engine.handle_decoder_event(super::engine::state::DecoderEvent::SeekCompleted {
+                    epoch,
+                    actual_pts: 10.0,
+                });
+                engine.handle_audio_event(super::engine::state::AudioEvent::BufferReady {
+                    epoch,
+                    pts: 10.0,
+                    wall_now: std::time::Instant::now(),
+                });
+            }
+            for pts in [10.0, 10.04, 10.08] {
+                tx.send(test_video_frame(epoch, pts)).unwrap();
+            }
+            let ctx = egui::Context::default();
+            player.tick(&ctx);
+            assert_eq!(player.last_displayed_pts_secs(), Some(10.0));
+            assert_eq!(player.position(), 10.0);
+            assert!(!player.clock.is_seeking());
+            assert_eq!(player.engine_state_name(), "Paused");
+            for _ in 0..3 {
+                assert_eq!(player.tick(&ctx), None);
+                assert_eq!(player.last_displayed_pts_secs(), Some(10.0));
+                assert_eq!(player.future_frames.len(), 2);
+            }
+            player.set_playing(true);
+            assert_eq!(player.engine_state_name(), "Playing");
+            for pts in [10.04, 10.08] {
+                player.clock.set_paused_position(pts);
+                player.tick(&ctx);
+                assert_eq!(player.last_displayed_pts_secs(), Some(pts));
+            }
+            assert!(player.future_frames.is_empty());
+        }
     }
 
     #[test]
