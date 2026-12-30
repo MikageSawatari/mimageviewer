@@ -779,6 +779,7 @@ impl App {
                 )
                 .map(|service| {
                     let service = Arc::new(service);
+                    service.set_idle_prepare_source(self.idle_prepare.owner.activity_source());
                     if let Some(publisher) = &self.diagnostic_checkpoint {
                         service.install_diagnostic_checkpoint(publisher.clone());
                     }
@@ -844,6 +845,7 @@ impl App {
                 target,
             )
             .map(|service| {
+                service.set_idle_prepare_source(self.idle_prepare.owner.activity_source());
                 if let Some(publisher) = &self.diagnostic_checkpoint {
                     service.install_diagnostic_checkpoint(publisher.clone());
                 }

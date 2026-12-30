@@ -105,6 +105,143 @@ fn listing_refresh_1038_expire_queue(app: &mut App) {
     *since = Instant::now() - REFRESH_DELAY;
 }
 
+fn save_listing_test_row(root: &Path, key: &str, bucket: usize, quiet: bool) {
+    let path = crate::tags_db::TagsDb::db_path();
+    assert!(path.starts_with(root));
+    let database = crate::tags_db::TagsDb::open_at(&path).unwrap();
+    let _notice = if quiet {
+        crate::auto_tags::AUTO_TAG_WRITES.begin_quiet(Some(key))
+    } else {
+        crate::auto_tags::AUTO_TAG_WRITES.begin_for_key(key)
+    };
+    let ratings = row(bucket, &[]).ratings;
+    database
+        .connection()
+        .execute(
+            "INSERT OR REPLACE INTO auto_tag_items
+         (item_key, run_id, model_id, vocab_version, score_floor, rating_general,
+          rating_sensitive, rating_questionable, rating_explicit, created_at)
+         VALUES (?1, 1, 'test', 'test@1', 0.2, ?2, ?3, ?4, ?5, 1)",
+            rusqlite::params![
+                key,
+                ratings.general,
+                ratings.sensitive,
+                ratings.questionable,
+                ratings.explicit
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn idle_quiet_listing_write_reads_immediately_without_repaint_but_manual_write_wakes() {
+    use std::sync::mpsc;
+    for manual in [false, true] {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        images(app, &root, 1);
+        seed(app, vec![None]);
+        let (done, completed) = mpsc::channel();
+        app.main_auto_tag_listing.reader.run_worker_for_test(
+            || {},
+            move || {
+                done.send(()).unwrap();
+            },
+        );
+        let ctx = egui::Context::default();
+        let repaint = listing_refresh_1038_observe_repaints(&ctx);
+        let number = app.main_auto_tag_listing.reader.request_number_for_test();
+        let key = app.auto_tag_listing_key(0).unwrap();
+        save_listing_test_row(&root, &key, 1, true);
+        if manual {
+            save_listing_test_row(&root, &key, 2, false);
+        }
+        app.poll_main_auto_tag_listing(&ctx);
+        if manual {
+            assert_eq!(
+                app.main_auto_tag_listing.reader.request_number_for_test(),
+                number
+            );
+            assert!(repaint.try_iter().any(|info| info.delay > Duration::ZERO));
+            listing_refresh_1038_expire_queue(app);
+            app.poll_main_auto_tag_listing(&ctx);
+        }
+        assert_eq!(
+            app.main_auto_tag_listing.reader.request_number_for_test(),
+            number + 1
+        );
+        completed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let wakes = repaint.try_iter().collect::<Vec<_>>();
+        assert_eq!(wakes.len(), if manual { 1 } else { 0 });
+        if manual {
+            assert_eq!(wakes[0].viewport_id, egui::ViewportId::ROOT);
+            assert_eq!(wakes[0].delay, Duration::ZERO);
+        }
+        // Completion alone cannot replace the table; the next normal poll does.
+        assert_eq!(app.auto_tag_listing_row(0), Some(&None));
+        app.poll_main_auto_tag_listing(&ctx);
+        assert_eq!(
+            app.auto_tag_listing_row(0),
+            Some(&Some(row(if manual { 2 } else { 1 }, &[])))
+        );
+        assert!(repaint.try_iter().next().is_none());
+    }
+}
+
+#[test]
+fn idle_quiet_listing_read_promotes_completion_when_manual_write_arrives() {
+    use std::sync::mpsc;
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    images(app, &root, 1);
+    seed(app, vec![None]);
+    let (entered, reading) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let (done, completed) = mpsc::channel();
+    app.main_auto_tag_listing.reader.run_worker_for_test(
+        move || {
+            entered.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        },
+        move || {
+            done.send(()).unwrap();
+        },
+    );
+    let ctx = egui::Context::default();
+    let repaint = listing_refresh_1038_observe_repaints(&ctx);
+    let number = app.main_auto_tag_listing.reader.request_number_for_test();
+    let key = app.auto_tag_listing_key(0).unwrap();
+    save_listing_test_row(&root, &key, 1, true);
+    app.poll_main_auto_tag_listing(&ctx);
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    save_listing_test_row(&root, &key, 2, false);
+    app.poll_main_auto_tag_listing(&ctx);
+    assert!(repaint.try_iter().next().is_none());
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 1
+    );
+    listing_refresh_1038_expire_queue(app);
+    release.send(()).unwrap();
+    completed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(repaint.try_recv().unwrap().delay, Duration::ZERO);
+    app.poll_main_auto_tag_listing(&ctx);
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        app.main_auto_tag_listing.reader.request_number_for_test(),
+        number + 2
+    );
+    assert_eq!(app.auto_tag_listing_row(0), Some(&Some(row(2, &[]))));
+    release.send(()).unwrap();
+    completed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(repaint.try_recv().unwrap().delay, Duration::ZERO);
+    app.poll_main_auto_tag_listing(&ctx);
+    assert!(matches!(app.main_auto_tag_listing.refresh, Refresh::Clean));
+    assert!(repaint.try_iter().next().is_none());
+}
+
 #[test]
 fn listing_refresh_1038_sustained_writes_adopt_new_generation_and_flush_last_write_once() {
     let mut env = crate::app::setup_app_for_test();
@@ -608,6 +745,7 @@ fn listing_refresh_1038_keys_stay_bounded_and_reused() {
     app.main_auto_tag_listing.refresh = Refresh::Queued {
         since: Instant::now() - REFRESH_DELAY,
         changes: 1,
+        repaint: true,
     };
     app.poll_main_auto_tag_listing(&ctx);
     assert_eq!(
@@ -1521,6 +1659,7 @@ fn listing_refresh_1038_notifications_and_store_writes_coalesce() {
     app.main_auto_tag_listing.refresh = Refresh::Queued {
         since: Instant::now() - REFRESH_DELAY,
         changes: 1,
+        repaint: true,
     };
     app.poll_main_auto_tag_listing(&egui::Context::default());
     let number = app.main_auto_tag_listing.reader.request_number_for_test();

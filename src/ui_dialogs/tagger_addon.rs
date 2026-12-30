@@ -331,6 +331,9 @@ impl App {
         event: AddonEvent,
         cancelling: bool,
     ) {
+        if matches!(&event, AddonEvent::Installed { .. } | AddonEvent::Removed) {
+            self.forget_favorite_tagger_model_presence();
+        }
         match event {
             AddonEvent::Installed { .. } => {
                 if cancelling {
@@ -378,7 +381,11 @@ impl App {
             self.tagger_setup.addon.root(),
         );
         match action {
-            Action::Download => match self.tagger_setup.addon.start_install() {
+            Action::Download => match self
+                .tagger_setup
+                .addon
+                .start_install_with_idle_hold(Some(self.idle_prepare.owner.hold()))
+            {
                 Ok(()) => dialog = Dialog::Running,
                 Err(error) => {
                     self.fail_tagger_setup(error);
@@ -386,7 +393,11 @@ impl App {
                 }
             },
             Action::Remove if !self.tagger_activity_busy() => {
-                match self.tagger_setup.addon.start_remove() {
+                match self
+                    .tagger_setup
+                    .addon
+                    .start_remove_with_idle_hold(Some(self.idle_prepare.owner.hold()))
+                {
                     Ok(()) => dialog = Dialog::Running,
                     Err(error) => {
                         self.fail_tagger_setup(error);
@@ -573,6 +584,43 @@ mod tests {
         );
         assert!(app.auto_tag.is_none());
         assert!(!app.show_auto_tag_progress);
+    }
+
+    #[test]
+    fn favorite_model_presence_reads_once_per_open_and_addon_completion() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let old = app.favorites_editor_state.begin_model_query().unwrap();
+        assert_eq!(app.favorites_editor_state.model_index_present(), None);
+        assert!(app.favorites_editor_state.begin_model_query().is_none());
+        app.handle_tagger_addon_event(
+            &ctx,
+            AddonEvent::Installed {
+                model_id: "fictional".into(),
+            },
+            false,
+        );
+        // The old request is detached; its stale result cannot replace the new query.
+        assert!(old.send(false).is_err());
+        let installed = app.favorites_editor_state.begin_model_query().unwrap();
+        assert_eq!(app.favorites_editor_state.model_index_present(), None);
+        installed.send(true).unwrap();
+        assert_eq!(app.favorites_editor_state.model_index_present(), Some(true));
+        app.handle_tagger_addon_event(&ctx, AddonEvent::StatusChanged, false);
+        assert!(app.favorites_editor_state.begin_model_query().is_none());
+        app.handle_tagger_addon_event(&ctx, AddonEvent::Removed, false);
+        let removed = app.favorites_editor_state.begin_model_query().unwrap();
+        removed.send(false).unwrap();
+        for _ in 0..4 {
+            assert_eq!(
+                app.favorites_editor_state.model_index_present(),
+                Some(false)
+            );
+            assert!(app.favorites_editor_state.begin_model_query().is_none());
+        }
+        app.show_favorites_editor = false;
+        app.show_favorites_editor_dialog(&ctx);
+        assert!(app.favorites_editor_state.begin_model_query().is_some());
     }
 
     #[test]

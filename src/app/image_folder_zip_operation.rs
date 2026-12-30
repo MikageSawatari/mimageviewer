@@ -517,10 +517,14 @@ impl App {
                         let edits = std::mem::take(&mut resources.source_edits);
                         drop(resources);
                         if let Ok(success) = &result {
+                            let before = self.settings.favorites.len();
                             for favorite in &success.favorites {
                                 if !self.settings.favorites.iter().any(|f| f.id == favorite.id) {
                                     self.settings.favorites.push(favorite.clone());
                                 }
+                            }
+                            if self.settings.favorites.len() != before {
+                                self.sync_idle_prepare_settings();
                             }
                             for (id, params) in &success.favorite_params {
                                 self.adjustment_favorite_params.insert(*id, params.clone());
@@ -877,11 +881,12 @@ impl App {
             std::mem::take(&mut self.sidecars),
             self.tags_db.take(),
         )));
-        match job::spawn(
+        match job::spawn_with_activity(
             input,
             Arc::clone(&resources),
             Arc::clone(&op.control),
             ctx.clone(),
+            Some(self.idle_file_activity()),
         ) {
             Ok(worker) => Ok(Phase::Worker {
                 worker,

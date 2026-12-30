@@ -30,6 +30,7 @@ pub(crate) struct WriteStamp {
 pub(crate) struct EditWriteEpoch {
     active_writers: AtomicUsize,
     completed_writes: AtomicU64,
+    last_repaint_write: AtomicU64,
     notices: Mutex<VecDeque<WriteNotice>>,
     repaint_context: Mutex<Option<egui::Context>>,
 }
@@ -44,6 +45,7 @@ struct TestEpochs {
     rating: EditWriteEpoch,
     tag: EditWriteEpoch,
     auto_tag: EditWriteEpoch,
+    caption: EditWriteEpoch,
 }
 
 /// One test's write publications, shared with its reader workers but not with other tests.
@@ -73,6 +75,7 @@ impl TestEpochScope {
             rating: EditWriteEpoch::new(),
             tag: EditWriteEpoch::new(),
             auto_tag: EditWriteEpoch::new(),
+            caption: EditWriteEpoch::new(),
         }));
         Self::enter(TestEpochHandle(epochs))
     }
@@ -159,6 +162,7 @@ impl EditWriteEpoch {
         Self {
             active_writers: AtomicUsize::new(0),
             completed_writes: AtomicU64::new(0),
+            last_repaint_write: AtomicU64::new(0),
             notices: Mutex::new(VecDeque::new()),
             repaint_context: Mutex::new(None),
         }
@@ -181,6 +185,9 @@ impl EditWriteEpoch {
             }
             if std::ptr::eq(self, &crate::auto_tags::AUTO_TAG_WRITES) {
                 return &scope.0.auto_tag;
+            }
+            if std::ptr::eq(self, &crate::ai_caption_db::CAPTION_WRITES) {
+                return &scope.0.caption;
             }
         }
         self
@@ -211,6 +218,7 @@ impl EditWriteEpoch {
         EditWriteGuard {
             owner,
             scope: WriteScope::Full,
+            repaint: true,
         }
     }
 
@@ -218,14 +226,32 @@ impl EditWriteEpoch {
         let scope = WriteScope::Keys(vec![key.to_owned()]);
         let owner = self.owner();
         owner.active_writers.fetch_add(1, Ordering::SeqCst);
-        EditWriteGuard { owner, scope }
+        EditWriteGuard {
+            owner,
+            scope,
+            repaint: true,
+        }
     }
 
     pub fn begin_for_keys(&self, keys: &[String]) -> EditWriteGuard<'_> {
         let scope = WriteScope::Keys(keys.to_vec());
         let owner = self.owner();
         owner.active_writers.fetch_add(1, Ordering::SeqCst);
-        EditWriteGuard { owner, scope }
+        EditWriteGuard {
+            owner,
+            scope,
+            repaint: true,
+        }
+    }
+
+    /// Idle preparation publishes the same write epoch without waking the UI.
+    pub(crate) fn begin_quiet(&self, key: Option<&str>) -> EditWriteGuard<'_> {
+        let mut guard = match key {
+            Some(key) => self.begin_for_key(key),
+            None => self.begin(),
+        };
+        guard.repaint = false;
+        guard
     }
 
     pub fn register_repaint_context(&self, ctx: &egui::Context) {
@@ -318,6 +344,21 @@ impl EditWriteEpoch {
     }
 
     #[track_caller]
+    pub(crate) fn completed_generation(&self) -> u64 {
+        self.owner_for_read()
+            .completed_writes
+            .load(Ordering::SeqCst)
+    }
+
+    /// The generation of the last completion that requested a repaint.
+    #[track_caller]
+    pub(crate) fn last_repaint_generation(&self) -> u64 {
+        self.owner_for_read()
+            .last_repaint_write
+            .load(Ordering::SeqCst)
+    }
+
+    #[track_caller]
     pub fn sample(&self) -> WriteStamp {
         let owner = self.owner_for_read();
         // Bracket the completion load so a writer that starts or finishes during
@@ -349,6 +390,7 @@ impl EditWriteEpoch {
 pub(crate) struct EditWriteGuard<'a> {
     owner: &'a EditWriteEpoch,
     scope: WriteScope,
+    repaint: bool,
 }
 
 impl Drop for EditWriteGuard<'_> {
@@ -359,7 +401,17 @@ impl Drop for EditWriteGuard<'_> {
                 .notices
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let completed_writes = self.owner.completed_writes.fetch_add(1, Ordering::SeqCst) + 1;
+            // Writers serialize completions under notices. Publish the repaint
+            // generation first so an observer of the new total cannot miss it.
+            let completed_writes = self.owner.completed_writes.load(Ordering::SeqCst) + 1;
+            if self.repaint {
+                self.owner
+                    .last_repaint_write
+                    .store(completed_writes, Ordering::SeqCst);
+            }
+            self.owner
+                .completed_writes
+                .store(completed_writes, Ordering::SeqCst);
             if notices.len() == MAX_NOTICES {
                 notices.pop_front();
             }
@@ -369,12 +421,13 @@ impl Drop for EditWriteGuard<'_> {
             });
         }
         self.owner.active_writers.fetch_sub(1, Ordering::SeqCst);
-        if let Some(ctx) = self
-            .owner
-            .repaint_context
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+        if self.repaint
+            && let Some(ctx) = self
+                .owner
+                .repaint_context
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
         {
             ctx.request_repaint();
         }

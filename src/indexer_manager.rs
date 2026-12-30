@@ -2,8 +2,8 @@
 //!
 //! 全お気に入りの `SupervisorHandle` を束ねて、以下を提供する:
 //!
-//! - 起動時: `auto_index_metadata` / `auto_index_similar` のどちらかが true の
-//!   お気に入りに対して Supervisor を spawn
+//! - 起動時: 実効のアイテム索引・空き時間のサムネイル・別バージョン索引に必要な
+//!   共有の場所を起動し、実効のアイテム索引に対して索引 Supervisor を spawn
 //! - お気に入り変更時: `sync_with_favorites` で追加/削除/フラグ変更を反映
 //! - 起動時 reconciliation (§5.6.3): pending/failed/tombstone を supervisor 起動前に掃除
 //! - Ctrl+G 検索: `spawn_search` で global_search::run を別スレッド実行
@@ -369,6 +369,25 @@ impl IndexerManager {
         activity_gate: Arc<ActivityGate>,
         excluded_roots: Vec<std::path::PathBuf>,
     ) -> Option<Self> {
+        Self::new_at_with_options(
+            data_dir,
+            favorites,
+            speed,
+            activity_gate,
+            excluded_roots,
+            false,
+        )
+    }
+
+    /// Same startup worker and migration ordering, with the released offline-scan option.
+    pub fn new_at_with_options(
+        data_dir: &std::path::Path,
+        favorites: &[FavoriteEntry],
+        speed: crate::settings::IndexerSpeedProfile,
+        activity_gate: Arc<ActivityGate>,
+        excluded_roots: Vec<std::path::PathBuf>,
+        skip_offline_change_scan: bool,
+    ) -> Option<Self> {
         std::fs::create_dir_all(data_dir).ok();
         let (meta_db, fts) =
             match open_stores_with_rebuild_sync(data_dir, "IndexerManager(test)", None) {
@@ -386,7 +405,7 @@ impl IndexerManager {
             None,
             None,
             None,
-            false,
+            skip_offline_change_scan,
             None,
         )
     }
@@ -546,6 +565,10 @@ impl IndexerManager {
     pub fn sync_with_favorites(&mut self, favorites: &[FavoriteEntry]) {
         self.sync_with_configuration(favorites, self.excluded_roots.clone());
     }
+
+    pub(crate) fn idle_prepare_router(&self) -> crate::file_list_runtime::Router {
+        self.runtime.place_router()
+    }
     pub fn sync_with_configuration(
         &mut self,
         favorites: &[FavoriteEntry],
@@ -584,9 +607,7 @@ impl IndexerManager {
             .collect()
     }
     pub fn request_full_rescan(&self, id: Uuid) {
-        if let Some(h) = self.runtime.shared.state.lock().unwrap().controls.get(&id) {
-            h.request_full_rescan();
-        }
+        self.runtime.request_favorite_check(id);
     }
     /// 全体確認は構成採用後に metadata Full と similar UserCheck 1回を owner から発行する。
     pub fn request_shared_full_check(&self) {
@@ -604,21 +625,19 @@ impl IndexerManager {
         self.reporter.take_notifications()
     }
 
+    pub fn take_file_list_notification(&self) -> Option<&'static str> {
+        self.reporter.take_file_list_notification()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failure_reporter_for_test(&self) -> Arc<crate::fts_integrity::FailureReporter> {
+        self.reporter.clone()
+    }
+
     /// Short memory-only projection; the UI never queries the durable DB marker.
     pub fn maintenance_state(&self) -> crate::fts_integrity::MaintenanceState {
         self.reporter.snapshot()
     }
-    /// S3 must bypass startup markers for these owner roots.
-    pub fn must_scan_owner_roots(&self) -> std::collections::HashSet<String> {
-        self.runtime
-            .shared
-            .state
-            .lock()
-            .unwrap()
-            .must_scan_roots
-            .clone()
-    }
-
     /// Ctrl+G 検索を別スレッドで起動する。
     /// `favorite_ids` は `auto_index_metadata = true` な favorite の UUID (IndexerManager が
     /// 実際に supervisor を立てているものに限られる)。
@@ -877,7 +896,7 @@ pub(crate) struct ReconciliationReport {
 // -----------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fts_index::{Container, IndexDoc, IndexKind, QueryFilters, upsert_doc};
     use std::sync::atomic::Ordering;
@@ -1823,7 +1842,69 @@ mod tests {
     }
 
     #[test]
-    fn incremental_reconcile_uses_existing_supervisor_watcher_without_new_fulls() {
+    fn similar_configuration_after_the_empty_startup_round_starts_exactly_one_full() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("similar");
+        std::fs::create_dir(&root).unwrap();
+        let similar =
+            crate::similar_index::SimilarIndexManager::new(tmp.path().join("similar-data"));
+        let gate = Arc::new(ActivityGate::new(0));
+        let mut manager = IndexerManager::new_at_with_similar_for_test(
+            &tmp.path().join("metadata"),
+            gate.clone(),
+            similar.notifier(),
+            crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        );
+        // Fix the schedule: the empty initial configuration has completed before
+        // the caller publishes any Similar root or password snapshot.
+        wait_until("empty startup round", || !manager.is_reconciling());
+        assert_eq!(
+            similar.reconcile_job_counts_for_test(),
+            (0, 0),
+            "{:?}",
+            similar.full_job_history_for_test()
+        );
+        let mut favorite = mk_fav("similar", &root, false);
+        favorite.auto_index_similar = true;
+        similar.configure(
+            &[favorite.clone()],
+            crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+            Some(gate),
+            vec![],
+        );
+        assert!(!similar.notifier().watch_is_ready_for_test(favorite.id));
+        manager.sync_with_favorites(&[favorite.clone()]);
+        wait_until("watch Ready", || {
+            similar.notifier().watch_is_ready_for_test(favorite.id)
+        });
+        wait_until_with(
+            || {
+                format!(
+                    "Complete; {:?}; Full starts {:?}",
+                    similar.progress(),
+                    similar.full_job_history_for_test()
+                )
+            },
+            || {
+                matches!(
+                    similar.progress(),
+                    crate::similar_index::IndexProgress::Complete(_)
+                )
+            },
+        );
+        assert_eq!(
+            similar.reconcile_job_counts_for_test(),
+            (1, 0),
+            "{:?}",
+            similar.full_job_history_for_test()
+        );
+        let history = similar.full_job_history_for_test();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].1, 1);
+    }
+
+    #[test]
+    fn incremental_reconcile_rebuilds_changed_group_and_repairs_both_indexes() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("similar-only");
         std::fs::create_dir_all(&root).unwrap();
@@ -1837,7 +1918,7 @@ mod tests {
         let similar = crate::similar_index::SimilarIndexManager::new(similar_data.clone());
         let activity_gate = Arc::new(ActivityGate::new(0));
         let mut manager = test_manager(
-            meta,
+            Arc::clone(&meta),
             fts,
             writer,
             Arc::new(GlobalIoSemaphore::new(1)),
@@ -1856,10 +1937,10 @@ mod tests {
         manager.sync_with_favorites(&[favorite.clone()]);
 
         wait_until("supervisor configuration", || {
-            !manager.is_reconciling() && manager.supervisor_count() == 1
+            !manager.is_reconciling() && manager.supervisor_count() == 0
         });
         wait_until("similar-only watcher did not start", || {
-            manager.all_supervisors_idle()
+            similar.notifier().watch_is_ready_for_test(favorite.id)
         });
 
         // 締切が鳴ったときに**何を待っていたのか**が分かるようにする。この待ちは以前から
@@ -1879,9 +1960,14 @@ mod tests {
                 matches!(progress, crate::similar_index::IndexProgress::Complete(_))
             },
         );
-        assert_eq!(similar.reconcile_job_counts_for_test(), (1, 0));
+        assert_eq!(
+            similar.reconcile_job_counts_for_test(),
+            (1, 0),
+            "Full starts (reason, roots, config_epoch): {:?}",
+            similar.full_job_history_for_test()
+        );
 
-        // 同じ supervisor の watcher が追加と変更を類似索引へ渡すことを確認する。
+        // 同じ場所の watcher が追加と変更を類似索引へ渡すことを確認する。
         // 類似索引用の watcher を別に作る実装では、この結合テストを満たせない。
         let image_path = root.join("watched.png");
         image::RgbImage::from_fn(24, 24, |x, y| {
@@ -1934,39 +2020,72 @@ mod tests {
         });
         let (full_jobs, delta_jobs) = similar.reconcile_job_counts_for_test();
         assert_eq!(
-            full_jobs, 1,
-            "ordinary shared-watcher events must not restart the full reconcile"
+            full_jobs,
+            1,
+            "ordinary shared-watcher events must not restart the full reconcile; Full starts: {:?}",
+            similar.full_job_history_for_test()
         );
         assert!(
             delta_jobs >= 2,
             "add/change/rename/remove should converge through one or more delta batches"
         );
 
-        // A metadata-only setting change replaces the shared supervisor while the Similar
-        // configuration remains identical. The registration handoff owns one repair gap rather
-        // than silently accepting the new watcher as an uninterrupted lifecycle.
+        // ?6 recreates this group and its Similar registration for metadata-on.
+        let calls_before = similar.notifier().watch_calls_for_test(favorite.id);
         favorite.auto_index_metadata = true;
-        manager.sync_with_favorites(&[favorite]);
-        wait_until_with(
+        manager.sync_with_favorites(std::slice::from_ref(&favorite));
+        wait_until(
+            "metadata setting and rebuilt watcher did not finish",
             || {
-                format!(
-                    "replacement watcher repair stalled: {:?}",
-                    similar.progress()
-                )
+                !manager.is_reconciling()
+                    && manager.supervisor_count() == 1
+                    && manager.all_stats().iter().any(|entry| {
+                        entry.favorite_id == favorite.id
+                            && entry.stats.initial_scan_done
+                            && !entry.stats.in_full_scan
+                    })
             },
+        );
+        let calls_after = similar.notifier().watch_calls_for_test(favorite.id);
+        for event in ["begin", "revoke"] {
+            assert_eq!(
+                calls_after.iter().filter(|c| **c == event).count(),
+                calls_before.iter().filter(|c| **c == event).count() + 1
+            );
+        }
+        wait_until(
+            "replacement watcher did not schedule its repair Full",
+            || similar.reconcile_job_counts_for_test().0 == 2,
+        );
+
+        let after_setting = root.join("after-metadata-enabled.png");
+        image::RgbImage::from_fn(33, 27, |x, y| {
+            image::Rgb([(x * 5) as u8, (y * 7) as u8, ((x + y) * 3) as u8])
+        })
+        .save(&after_setting)
+        .unwrap();
+        let meta_key = crate::search_index_db::normalize_path(&after_setting);
+        let similar_key = crate::similar_index::item_key_for_file(&after_setting);
+        wait_until(
+            "continued shared watcher did not update metadata and similar",
             || {
-                let (full_jobs, _) = similar.reconcile_job_counts_for_test();
-                full_jobs >= 2
-                    && matches!(
-                        similar.progress(),
-                        crate::similar_index::IndexProgress::Complete(_)
-                    )
+                meta.get(&meta_key).unwrap().is_some()
+                    && db
+                        .load_search_rows(crate::similar_db::current_hash_version())
+                        .unwrap()
+                        .iter()
+                        .any(|row| row.item.item_key == similar_key && row.item.width == 33)
             },
+        );
+        assert_eq!(
+            similar.notifier().watch_calls_for_test(favorite.id),
+            calls_after
         );
         assert_eq!(
             similar.reconcile_job_counts_for_test().0,
             2,
-            "one shared-watcher replacement owns exactly one repair Full"
+            "a recreated shared watch schedules one repair Full; Full starts: {:?}",
+            similar.full_job_history_for_test()
         );
     }
 
@@ -2009,6 +2128,12 @@ mod tests {
         });
 
         std::fs::remove_dir_all(&root).unwrap();
+        // The OS completion is asynchronous. Configure only after the real
+        // notify completion has arrived; periodic health deliberately ignores it.
+        #[cfg(windows)]
+        wait_until("notify reported the removed root watch complete", || {
+            crate::search_watcher::watch_lost_for_test(&root)
+        });
         favorite.auto_index_metadata = true;
         manager.sync_with_favorites(&[favorite]);
         wait_until_with(
@@ -2058,7 +2183,8 @@ mod tests {
         assert_eq!(
             similar.reconcile_job_counts_for_test().0,
             3,
-            "initial, unavailable snapshot, and one recovered-gap Full are expected"
+            "initial, unavailable snapshot, and one recovered-gap Full are expected; Full starts: {:?}",
+            similar.full_job_history_for_test()
         );
     }
 
@@ -2319,4 +2445,8 @@ mod tests {
             assert_eq!(text_for(key), "full-caption");
         }
     }
+    include!("indexer_manager_list_tests.rs");
+    include!("index_internal_place_tests.rs");
+    include!("index_list_migration_simplify_tests.rs");
+    include!("index_list_failure_restart_tests.rs");
 }

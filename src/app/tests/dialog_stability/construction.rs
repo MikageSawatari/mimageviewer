@@ -122,6 +122,7 @@ fn calls(source: &str) -> BTreeMap<String, usize> {
         "Window",
         "Modal",
         "steady_modal",
+        "steady_modal_on",
         "show_startup_modal",
         "draw_discard_changes_confirm",
         "draw_folder_background_confirm",
@@ -140,7 +141,7 @@ fn calls(source: &str) -> BTreeMap<String, usize> {
     let code = production_code(source);
     let constructor = cached_regex(
         &CONSTRUCTOR,
-        r"\b(?:Window|Modal|ModalWindow)\s*::\s*new\s*\(|\b(?:steady_modal|show_startup_modal|draw_discard_changes_confirm|draw_folder_background_confirm|restore_confirm_modal|show_confirmation|confirmation_dialog)\s*\(|\boperation_script\s*::\s*draw_confirmation\s*\(",
+        r"\b(?:Window|Modal|ModalWindow)\s*::\s*new\s*\(|\b(?:steady_modal|steady_modal_on|show_startup_modal|draw_discard_changes_confirm|draw_folder_background_confirm|restore_confirm_modal|show_confirmation|confirmation_dialog)\s*\(|\boperation_script\s*::\s*draw_confirmation\s*\(",
     );
     if !constructor.is_match(&code) {
         return BTreeMap::new();
@@ -200,7 +201,7 @@ fn assert_raw_modals_are_exempt(file: &str, source: &str) {
         let tail = &source[found.start()..];
         let statement = tail.split(';').next().unwrap();
         let exempt = file == "src/ui_dialogs/modal_backdrop.rs"
-            || (file == "src/ui_dialogs/steady_modal.rs" && owner == "steady_modal")
+            || (file == "src/ui_dialogs/steady_modal.rs" && owner == "steady_modal_on")
             || (file == "src/ui_dialogs/mod.rs" && owner == "show_startup_modal")
             || (file == "src/ui_depth_export.rs" && statement.contains("depth_export_barrier"))
             || (file == "src/ui_image_folder_zip.rs"
@@ -279,6 +280,7 @@ fn dialog_stability_construction_parser_ignores_tests_and_literals() {
         fn dialog(values: &[u8; 3]) { Window::new("live"); }
         #[cfg(test)] mod ignored { fn test() { Modal::new("ignored"); } }
         fn steady(ctx: &Context) { steady_modal(ctx, id); }
+        fn steady_on(ctx: &Context) { steady_modal_on(ctx, id, Order::Debug); }
         fn nested() { let text = r#"Window::new(fake)"#; ModalWindow::new("live"); }
     "##;
     assert_eq!(
@@ -286,13 +288,25 @@ fn dialog_stability_construction_parser_ignores_tests_and_literals() {
         BTreeMap::from([
             ("dialog".into(), 1),
             ("nested".into(), 1),
-            ("steady".into(), 1)
+            ("steady".into(), 1),
+            ("steady_on".into(), 1)
         ])
     );
 }
 
 #[test]
 fn dialog_stability_raw_modal_exemptions_are_bounded() {
+    assert_raw_modals_are_exempt(
+        "src/ui_dialogs/steady_modal.rs",
+        "fn steady_modal_on() { egui::Modal::new(id).area(area); }",
+    );
+    assert!(
+        std::panic::catch_unwind(|| assert_raw_modals_are_exempt(
+            "src/ui_dialogs/steady_modal.rs",
+            "fn steady_modal() { egui::Modal::new(id).area(area); }",
+        ))
+        .is_err()
+    );
     assert_raw_modals_are_exempt(
         "src/ui_dialogs/mod.rs",
         "fn show_startup_modal<R>(body: impl FnOnce(&mut Ui) -> R) { egui::Modal::new(id).show(ctx, body); }",

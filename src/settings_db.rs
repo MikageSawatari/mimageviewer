@@ -42,9 +42,9 @@ use crate::external_tool::{
     SelectionPolicy, SpreadPolicy, VideoPolicy, classify_legacy_recent_launch,
 };
 use crate::settings::{
-    AgentLevel, FavoriteCoverAutoCropPreference, FavoriteEntry, LegacyOpenWithApp,
-    PermissionSnapshot, RecentApp, Settings, TagDef, Vst3ChainPresetSlot, Vst3ChainPresetSlots,
-    Vst3PluginEntry,
+    AgentLevel, FavoriteCoverAutoCropPreference, FavoriteEntry, IdlePrepareRange,
+    LegacyOpenWithApp, PermissionSnapshot, RecentApp, Settings, TagDef, Vst3ChainPresetSlot,
+    Vst3ChainPresetSlots, Vst3PluginEntry,
 };
 
 const SCHEMA_VERSION: &str = "1";
@@ -2050,7 +2050,10 @@ fn init_schema_inner(conn: &Connection) -> rusqlite::Result<()> {
             auto_index_metadata   INTEGER NOT NULL DEFAULT 0,
             auto_index_thumbs     INTEGER NOT NULL DEFAULT 0,
             auto_index_similar    INTEGER NOT NULL DEFAULT 0,
-            cover_auto_crop       INTEGER NOT NULL DEFAULT 0
+            cover_auto_crop       INTEGER NOT NULL DEFAULT 0,
+            idle_prepare_range    INTEGER NOT NULL DEFAULT 0,
+            idle_prepare_auto_tags INTEGER NOT NULL DEFAULT 0,
+            idle_prepare_captions INTEGER NOT NULL DEFAULT 0
          );
          CREATE INDEX IF NOT EXISTS favorites_sort ON favorites(sort_index);
 
@@ -2200,6 +2203,25 @@ fn migrate_favorites_table(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute(
             "ALTER TABLE favorites
              ADD COLUMN cover_auto_crop INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // v6.10 (§1.1268). Keep new columns after every released step above.
+    if !table_has_column(conn, "favorites", "idle_prepare_captions")? {
+        conn.execute(
+            "ALTER TABLE favorites ADD COLUMN idle_prepare_captions INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "favorites", "idle_prepare_auto_tags")? {
+        conn.execute(
+            "ALTER TABLE favorites ADD COLUMN idle_prepare_auto_tags INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "favorites", "idle_prepare_range")? {
+        conn.execute(
+            "ALTER TABLE favorites ADD COLUMN idle_prepare_range INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -2499,8 +2521,8 @@ fn write_favorites(
         "INSERT INTO favorites
             (id, name, path, sort_index,
              auto_index_structure, auto_index_metadata, auto_index_thumbs,
-             auto_index_similar, cover_auto_crop)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             auto_index_similar, cover_auto_crop, idle_prepare_range, idle_prepare_auto_tags, idle_prepare_captions)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
     for (idx, fav) in favorites.iter().enumerate() {
         stmt.execute(params![
@@ -2517,6 +2539,9 @@ fn write_favorites(
                 FavoriteCoverAutoCropPreference::On => 1,
                 FavoriteCoverAutoCropPreference::Off => 2,
             },
+            fav.idle_prepare_range.days(),
+            fav.idle_prepare_auto_tags as i64,
+            fav.idle_prepare_captions as i64,
         ])?;
     }
     Ok(())
@@ -2525,7 +2550,7 @@ fn write_favorites(
 fn read_favorites(conn: &Connection) -> Result<Vec<FavoriteEntry>, SettingsDbError> {
     let mut stmt = conn.prepare(
         "SELECT id, name, path, auto_index_structure, auto_index_metadata, auto_index_thumbs,
-                auto_index_similar, cover_auto_crop
+                auto_index_similar, cover_auto_crop, idle_prepare_range, idle_prepare_auto_tags, idle_prepare_captions
          FROM favorites
          ORDER BY sort_index ASC",
     )?;
@@ -2551,11 +2576,26 @@ fn read_favorites(conn: &Connection) -> Result<Vec<FavoriteEntry>, SettingsDbErr
                 2 => FavoriteCoverAutoCropPreference::Off,
                 _ => FavoriteCoverAutoCropPreference::FollowGlobal,
             },
+            IdlePrepareRange::from_days(row.get(8)?),
+            row.get::<_, i64>(9)? != 0,
+            row.get::<_, i64>(10)? != 0,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id_bytes, name, path, ais, aim, ait, aiv, cover_auto_crop) = row?;
+        let (
+            id_bytes,
+            name,
+            path,
+            ais,
+            aim,
+            ait,
+            aiv,
+            cover_auto_crop,
+            idle_prepare_range,
+            idle_prepare_auto_tags,
+            idle_prepare_captions,
+        ) = row?;
         // Codex P2 v8 (2026-05-13): UUID 長が 16 でないなら row 破損。silently nil に
         // fallback すると save_full 後に「ユーザーが個別 favorite を編集していた状態」
         // が消える。Corrupted で上層に伝え、bak / JSON migration へ倒す。
@@ -2572,6 +2612,9 @@ fn read_favorites(conn: &Connection) -> Result<Vec<FavoriteEntry>, SettingsDbErr
             auto_index_structure: ais,
             auto_index_metadata: aim,
             auto_index_thumbs: ait,
+            idle_prepare_auto_tags,
+            idle_prepare_captions,
+            idle_prepare_range,
             auto_index_similar: aiv,
             cover_auto_crop,
         });
@@ -2662,6 +2705,9 @@ fn favorite_entries_equal(left: &[FavoriteEntry], right: &[FavoriteEntry]) -> bo
                 && left.auto_index_structure == right.auto_index_structure
                 && left.auto_index_metadata == right.auto_index_metadata
                 && left.auto_index_thumbs == right.auto_index_thumbs
+                && left.idle_prepare_auto_tags == right.idle_prepare_auto_tags
+                && left.idle_prepare_captions == right.idle_prepare_captions
+                && left.idle_prepare_range == right.idle_prepare_range
                 && left.auto_index_similar == right.auto_index_similar
                 && left.cover_auto_crop == right.cover_auto_crop
         })
@@ -6282,6 +6328,9 @@ mod tests {
                 auto_index_structure: true,
                 auto_index_metadata: false,
                 auto_index_thumbs: true,
+                idle_prepare_auto_tags: false,
+                idle_prepare_captions: false,
+                idle_prepare_range: crate::settings::IdlePrepareRange::All,
                 auto_index_similar: true,
                 cover_auto_crop: FavoriteCoverAutoCropPreference::On,
             },
@@ -6292,6 +6341,9 @@ mod tests {
                 auto_index_structure: false,
                 auto_index_metadata: true,
                 auto_index_thumbs: false,
+                idle_prepare_auto_tags: false,
+                idle_prepare_captions: false,
+                idle_prepare_range: crate::settings::IdlePrepareRange::All,
                 auto_index_similar: false,
                 cover_auto_crop: FavoriteCoverAutoCropPreference::Off,
             },
@@ -8227,6 +8279,9 @@ mod tests {
             auto_index_structure: false,
             auto_index_metadata: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
+            idle_prepare_captions: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
             cover_auto_crop: FavoriteCoverAutoCropPreference::FollowGlobal,
         };
@@ -8437,6 +8492,249 @@ mod tests {
             loaded.erase_inpaint_mono_tolerance,
             crate::settings::default_erase_inpaint_mono_tolerance()
         );
+    }
+
+    #[test]
+    fn idle_prepare_settings_db_roundtrip_and_unknown_range() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        settings.idle_prepare_enabled = false;
+        settings.idle_prepare_wait_for_gpu = false;
+        settings.idle_prepare_quiet_minutes = 30;
+        settings.idle_prepare_while_minimized = false;
+        settings.idle_prepare_on_battery = true;
+        settings.idle_prepare_min_free_gb = 100;
+        let mut favorite = FavoriteEntry::new("fiction".into(), PathBuf::from("Q:/fiction"));
+        favorite.idle_prepare_range = IdlePrepareRange::Days90;
+        favorite.auto_index_thumbs = true;
+        favorite.idle_prepare_auto_tags = true;
+        settings.favorites.push(favorite);
+        db.save_full(&settings).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert!(favorite_entries_equal(
+            &settings.favorites,
+            &loaded.favorites
+        ));
+        assert!(!loaded.idle_prepare_enabled);
+        assert!(!loaded.idle_prepare_wait_for_gpu);
+        assert_eq!(loaded.idle_prepare_quiet_minutes, 30);
+        assert!(!loaded.idle_prepare_while_minimized);
+        assert!(loaded.idle_prepare_on_battery);
+        assert_eq!(loaded.idle_prepare_min_free_gb, 100);
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute("UPDATE favorites SET idle_prepare_range=123", [])
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().favorites[0].idle_prepare_range,
+            IdlePrepareRange::Days7
+        );
+    }
+
+    #[test]
+    fn idle_prepare_auto_tags_migration_preserves_existing_range() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        let mut favorite = FavoriteEntry::new("fiction".into(), PathBuf::from("Q:/fiction"));
+        favorite.idle_prepare_range = IdlePrepareRange::Days90;
+        favorite.auto_index_thumbs = true;
+        settings.favorites.push(favorite);
+        db.save_full(&settings).unwrap();
+        {
+            let inner = db.inner.lock().unwrap();
+            inner
+                .conn
+                .execute(
+                    "ALTER TABLE favorites DROP COLUMN idle_prepare_auto_tags",
+                    [],
+                )
+                .unwrap();
+            migrate_favorites_table(&inner.conn).unwrap();
+        }
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(
+            loaded.favorites[0].idle_prepare_range,
+            IdlePrepareRange::Days90
+        );
+        assert!(loaded.favorites[0].auto_index_thumbs);
+        assert!(!loaded.favorites[0].idle_prepare_auto_tags);
+        let mut changed = loaded;
+        changed.favorites[0].idle_prepare_auto_tags = true;
+        assert!(!favorite_entries_equal(
+            &settings.favorites,
+            &changed.favorites
+        ));
+        db.save_full(&changed).unwrap();
+        assert!(db.load_into_settings().unwrap().favorites[0].idle_prepare_auto_tags);
+    }
+
+    #[test]
+    fn upgrade_1268_keeps_released_steps_first_and_released_values() {
+        // The statements run in source order, so this fixes the released order too.
+        let source = include_str!("settings_db.rs");
+        let start = source.find("fn migrate_favorites_table").unwrap();
+        let body = &source[start..start + source[start..].find("\n}").unwrap()];
+        let steps = body
+            .split("table_has_column(conn, \"favorites\", \"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            steps,
+            [
+                "auto_index_similar",
+                "cover_auto_crop",
+                "idle_prepare_captions",
+                "idle_prepare_auto_tags",
+                "idle_prepare_range",
+            ]
+        );
+
+        // v6.9.0 has the two released columns and no idle_prepare data.
+        let guard = DataDirOverrideGuard::new();
+        let dir = guard.path();
+        let db = SettingsDb::create_new(dir).unwrap();
+        let mut settings = Settings::default();
+        let mut first = FavoriteEntry::new("fiction".into(), PathBuf::from("Q:/fiction"));
+        first.auto_index_similar = true;
+        first.cover_auto_crop = crate::settings::FavoriteCoverAutoCropPreference::On;
+        first.auto_index_metadata = true;
+        let second = FavoriteEntry::new("other".into(), PathBuf::from("Q:/other"));
+        settings.favorites = vec![first.clone(), second.clone()];
+        settings.sort_order = crate::settings::SortOrder::Shuffle;
+        settings.listing_shuffle_seed = u64::MAX;
+        settings.skip_offline_change_scan = true;
+        settings
+            .toolbar_sort_items
+            .retain(|order| *order != crate::settings::SortOrder::Shuffle);
+        db.save_full(&settings).unwrap();
+        drop(db);
+        let conn = Connection::open(dir.join("settings.db")).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE favorites DROP COLUMN idle_prepare_range;
+             ALTER TABLE favorites DROP COLUMN idle_prepare_auto_tags;
+             ALTER TABLE favorites DROP COLUMN idle_prepare_captions;
+             DELETE FROM settings_kv WHERE key LIKE 'idle_prepare_%';",
+        )
+        .unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            let db = SettingsDb::open(dir).unwrap();
+            let mut loaded = db.load_into_settings().unwrap();
+            crate::settings::apply_load_time_migrations(&mut loaded);
+            assert!(favorite_entries_equal(
+                &loaded.favorites,
+                &[first.clone(), second.clone()]
+            ));
+            assert_eq!(loaded.sort_order, settings.sort_order);
+            assert_eq!(loaded.listing_shuffle_seed, u64::MAX);
+            assert!(loaded.skip_offline_change_scan);
+            // Shuffle was removed by the user after its migration, so it stays removed.
+            assert_eq!(loaded.toolbar_sort_items, settings.toolbar_sort_items);
+            assert!(loaded.idle_prepare_enabled);
+            db.save_full(&loaded).unwrap();
+        }
+    }
+
+    #[test]
+    fn idle_prepare_caption_column_migration_preserves_older_settings() {
+        for released in [false, true] {
+            let guard = DataDirOverrideGuard::new();
+            let dir = guard.path();
+            let db = SettingsDb::create_new(dir).unwrap();
+            let mut settings = Settings::default();
+            let mut favorite = FavoriteEntry::new("fiction".into(), PathBuf::from("Q:/fiction"));
+            favorite.auto_index_thumbs = true;
+            if !released {
+                favorite.idle_prepare_auto_tags = true;
+                favorite.idle_prepare_range = IdlePrepareRange::Days90;
+            }
+            settings.favorites.push(favorite.clone());
+            settings.minimize_to_tray_on_close = true;
+            settings.idle_prepare_quiet_minutes = 10;
+            db.save_full(&settings).unwrap();
+            drop(db);
+            let conn = Connection::open(dir.join("settings.db")).unwrap();
+            conn.execute_batch("ALTER TABLE favorites DROP COLUMN idle_prepare_captions;")
+                .unwrap();
+            if released {
+                conn.execute_batch("ALTER TABLE favorites DROP COLUMN idle_prepare_auto_tags; ALTER TABLE favorites DROP COLUMN idle_prepare_range; DELETE FROM settings_kv WHERE key LIKE 'idle_prepare_%';").unwrap();
+            }
+            drop(conn);
+            let db = SettingsDb::open(dir).unwrap();
+            let mut loaded = db.load_into_settings().unwrap();
+            assert!(favorite_entries_equal(&loaded.favorites, &[favorite]));
+            assert!(loaded.minimize_to_tray_on_close);
+            assert_eq!(
+                loaded.idle_prepare_quiet_minutes,
+                if released { 3 } else { 10 }
+            );
+            assert!(!loaded.favorites[0].idle_prepare_captions);
+            loaded.favorites[0].idle_prepare_captions = true;
+            db.save_full(&loaded).unwrap();
+            drop(db);
+            let db = SettingsDb::open(dir).unwrap();
+            assert!(db.load_into_settings().unwrap().favorites[0].idle_prepare_captions);
+        }
+    }
+
+    #[test]
+    fn idle_prepare_released_schema_and_backup_restore() {
+        let guard = DataDirOverrideGuard::new();
+        let dir = guard.path();
+        let db = SettingsDb::create_new(dir).unwrap();
+        let mut settings = Settings::default();
+        let favorite = FavoriteEntry::new("fiction".into(), PathBuf::from("Q:/fiction"));
+        settings.favorites.push(favorite.clone());
+        db.save_full(&settings).unwrap();
+        drop(db);
+        // Simulate the previous released schema and missing KV keys.
+        let conn = Connection::open(dir.join("settings.db")).unwrap();
+        conn.execute_batch("ALTER TABLE favorites DROP COLUMN idle_prepare_range; ALTER TABLE favorites DROP COLUMN idle_prepare_auto_tags; ALTER TABLE favorites DROP COLUMN idle_prepare_captions; DELETE FROM settings_kv WHERE key LIKE 'idle_prepare_%';").unwrap();
+        drop(conn);
+        let outcome = boot_settings_db(dir);
+        assert_eq!(outcome.source, BootSource::LoadedExistingDb);
+        assert!(favorite_entries_equal(
+            &outcome.settings.favorites,
+            &[favorite]
+        ));
+        assert!(outcome.settings.idle_prepare_enabled);
+        assert!(outcome.settings.idle_prepare_wait_for_gpu);
+        assert!(!outcome.settings.favorites[0].idle_prepare_auto_tags);
+        assert!(!outcome.settings.favorites[0].idle_prepare_captions);
+        assert_eq!(outcome.settings.idle_prepare_quiet_minutes, 3);
+        assert!(outcome.settings.idle_prepare_while_minimized);
+        assert!(!outcome.settings.idle_prepare_on_battery);
+        assert_eq!(outcome.settings.idle_prepare_min_free_gb, 20);
+        let mut updated = outcome.settings.clone();
+        updated.favorites[0].idle_prepare_range = IdlePrepareRange::Days30;
+        updated.favorites[0].idle_prepare_auto_tags = true;
+        updated.favorites[0].idle_prepare_captions = true;
+        updated.idle_prepare_wait_for_gpu = false;
+        updated.idle_prepare_quiet_minutes = 10;
+        let db = outcome.db.as_ref().unwrap();
+        db.save_full(&updated).unwrap();
+        db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+        drop(outcome);
+        // Boot caches the open connection. Release it before damaging the
+        // disposable fixture, so the second boot exercises restore.
+        reset_global_for_test();
+        std::fs::remove_file(dir.join("settings.db")).unwrap();
+        std::fs::write(dir.join("settings.db"), b"fictional corrupted DB").unwrap();
+        let _ = std::fs::remove_file(dir.join("settings.db-wal"));
+        let _ = std::fs::remove_file(dir.join("settings.db-shm"));
+        let restored = boot_settings_db(dir);
+        assert_eq!(restored.source, BootSource::RestoredFromDbBackup);
+        assert_eq!(
+            restored.settings.favorites[0].idle_prepare_range,
+            IdlePrepareRange::Days30
+        );
+        assert_eq!(restored.settings.idle_prepare_quiet_minutes, 10);
+        assert!(restored.settings.favorites[0].idle_prepare_auto_tags);
+        assert!(restored.settings.favorites[0].idle_prepare_captions);
+        assert!(!restored.settings.idle_prepare_wait_for_gpu);
     }
 
     #[test]

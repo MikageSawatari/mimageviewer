@@ -78,6 +78,8 @@ fn sample_selected_gpu() -> Result<Sample, String> {
         return Ok(Sample::Integrated);
     }
     let (luid, dedicated) = directml::selected_adapter_for_pressure()
+        .ok()
+        .flatten()
         .ok_or_else(|| "selected DirectML GPU LUID unavailable".to_owned())?;
     let snapshot = crate::gpu_info::query_dxgi_video_memory_snapshot_for_luid(luid)
         .ok_or_else(|| "DXGI QueryVideoMemoryInfo failed for selected DirectML GPU".to_owned())?;

@@ -65602,9 +65602,11 @@ impl App {
         let basename = crate::capture::basename_for_path(&path);
         let (tx, rx) = std::sync::mpsc::channel();
         let worker_path = path.clone();
+        let activity = self.idle_file_activity();
         let thread = std::thread::Builder::new()
             .name("video-frame-save".into())
             .spawn(move || {
+                let _activity = activity;
                 let result = match crate::video::screenshot::capture_frame(&worker_path, target_secs, user_rotation)
                 {
                     Ok(frame) => {
@@ -65991,9 +65993,11 @@ impl App {
         let jpeg_matte =
             crate::capture::JpegMatte::from_fs_transparent_bg_mode(self.fs_transparent_bg_mode);
         let (tx, rx) = std::sync::mpsc::channel();
+        let activity = self.idle_file_activity();
         let thread = std::thread::Builder::new()
             .name("image-capture-save".into())
             .spawn(move || {
+                let _activity = activity;
                 let result = crate::capture::run_pixel_work(work).and_then(
                     |(basename, width, height, rgba)| {
                         crate::capture::save_rgba_unique_with_matte(
@@ -68754,6 +68758,10 @@ impl App {
         let state = *state_slot
             .take()
             .expect("validated export dialog state must still exist");
+        let hold = state
+            .composite
+            .has_ai_materials()
+            .then(|| self.idle_prepare.owner.hold());
         let request = crate::export_dialog::ExportRequest {
             ai_runtime_init: self.ai_runtime_init.clone(),
             source: state.source,
@@ -68771,7 +68779,11 @@ impl App {
                 self.settings.raw_brightness,
             )),
         };
-        let pending = crate::export_dialog::spawn_export_worker(request)?;
+        let pending = crate::export_dialog::spawn_export_worker_with_activity(
+            request,
+            Some(self.idle_file_activity()),
+            hold,
+        )?;
         self.export_pending = Some(pending);
         self.export_dialog = None;
         self.show_feedback_toast("エクスポートを開始しました".to_string());

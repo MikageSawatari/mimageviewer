@@ -31,6 +31,7 @@ pub(crate) enum Configure {
     Chat {
         model_path: std::path::PathBuf,
         device_luid: String,
+        hold: Option<std::sync::Arc<crate::idle_prepare::owner::IdleHold>>,
     },
 }
 
@@ -242,25 +243,35 @@ fn run_session_with_factory<'a>(
     if lifetime.exit.load(Ordering::Acquire) {
         return;
     }
+    let mut _idle_hold = None;
     let mut client = None;
     let mode = match configure {
         Configure::SearchOnly(reason) => Mode::SearchOnly(reason),
         Configure::Chat {
             model_path,
             device_luid,
-        } => match start_chat(model_path, device_luid, lifetime) {
-            Ok(chat) => {
-                client = Some(chat);
-                Mode::Chat
+            hold,
+        } => {
+            if hold.as_ref().is_some_and(|hold| {
+                !hold.wait_until_quiet(|| lifetime.exit.load(Ordering::Acquire))
+            }) {
+                return;
             }
-            Err(()) => {
-                if lifetime.exit.load(Ordering::Acquire) {
-                    return;
+            match start_chat(model_path, device_luid, lifetime) {
+                Ok(chat) => {
+                    _idle_hold = hold;
+                    client = Some(chat);
+                    Mode::Chat
                 }
-                crate::logger::log("help: chat preparation failed");
-                Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed))
+                Err(()) => {
+                    if lifetime.exit.load(Ordering::Acquire) {
+                        return;
+                    }
+                    crate::logger::log("help: chat preparation failed");
+                    Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed))
+                }
             }
-        },
+        }
     };
     if lifetime.exit.load(Ordering::Acquire) {
         return;

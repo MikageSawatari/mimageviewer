@@ -1,5 +1,9 @@
 # アーキテクチャ概観
 
+## 空き時間の用意
+
+App の所有者は共通のファイル一覧を使い、サムネイルキャッシュ・AI タグ・AI 説明文の保存先へ種類ごとの処理を行う。画面は種類ごとの Remaining と最新の計数を参照し、一覧を持つ場所の状態は書き手が管理する。容量見積もりと削除案内のための一覧の読み取りは worker で行う。AI タグ・AI 説明文の削除案内は削除件数を数える既存 worker が作成済みの確定キーで調べる。モデルの有無は画面を開いた時と取得・削除の通知後の裏の照会で active.json の有無を確認し、照合結果は所有者から読む。
+
 ## 製本ページの元の場所 (§1.1345 段階 1〜3、実装済み・検証待ち)
 
 `book_page_origin` がデータフォルダの `book_page_origin.db` と `PageOrigin` を所有する。
@@ -641,9 +645,12 @@ fork先は空、元contextはcacheと証明を保持し、所有分類・viewpor
 検索索引の所有判定は `metadata_ownership`、metadata の構成変更は
 `metadata_reconfiguration`、名前索引の root 所有は `name_index_manager` に集約する。
 UI は snapshot 提出と進捗参照を行い、停止・join・DB cleanup は各 manager worker が担う。
-起動確認の省略には既存の `fts_meta.db`・`search_index.db`・`similar.db` 内の追加テーブル
-`scanned_once` を使う。fts/name は root 単位、similar は有効 root 集合全体で1つの完走印を持ち、
-永続ストアの追加や保存先の変更はない。
+アイテム索引と別バージョン索引の監視、フォルダを歩く処理、ファイル一覧 `file_list.db` は、
+お気に入りごとではなく一番外側の場所ごとの worker (`file_list_runtime` / `file_list_supervisor`) が所有する
+(§1.1268、[設計](file-list-base-1268-plan.md))。アイテム索引は、一覧と `fts_meta.db` を比べて追いつく。
+起動確認の省略には、アイテム索引は `file_list.db` の場所ごとの `walked`、名前索引は `search_index.db` の root 単位の
+`scanned_once`、別バージョン索引は `similar.db` の有効 root 集合全体で1つの `scanned_once` を使う。
+`fts_meta.db` の `scanned_once` は、一覧への移行のときに読む。
 
 live一覧のcursor／Shift起点は `App::move_grid_cursor(target, GridCursorIntent)` が所有する。
 入力callerは明示Move/Extendまたは受理no-opのExplicitKeep、自動採用callerはAutomaticを
@@ -1391,10 +1398,15 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `ingest_text.rs` | `PerSourceText` (filename / exif / xmp_tweet / png_prompt / pdf_meta / video_meta / sidecar / ai_caption / transcript、旧 tags は移行専用) のビルダー |
 | `derived_text.rs` | `STORES` に登録した索引用の派生テキスト（AI 説明文・文字起こし）の読取、範囲内の反映待ちと revision 一致による確認を共用する。既存の索引 worker 上で使う |
 | `ingest_worker.rs` | メタ抽出 + Tantivy buffer + バッチ commit + commit 成功フレームでのみ SQLite を更新 (Tantivy First 書き込み順序) |
-| `indexer_manager.rs` | 全お気に入りの `SupervisorHandle` 統括。アイテム索引または別バージョン索引が有効なお気に入りごとに 1 本だけ立て、Ctrl+G ワーカー spawn、App drop 時の停止を担う |
-| `indexer_supervisor.rs` | お気に入り単位の共有 supervisor。初期メタ走査 + FsWatcher + ingest を担い、同じ watcher の変更通知を別バージョン索引の差分照合にも渡す |
+| `indexer_manager.rs` | 索引の構成 worker への設定の提出、進捗の参照、Ctrl+G ワーカー spawn、App drop 時の停止を担う |
+| `file_list_db.rs` | `file_list.db` (SQLite) ラッパ。監視する場所にあるファイルの一覧と、場所ごとの完走印 |
+| `file_list_runtime.rs` | 監視と一覧の場所を決め、場所ごとの worker を所有し、変更を索引と別バージョン索引の登録へ配る |
+| `file_list_supervisor.rs` | 場所単位の worker。FsWatcher + 変更の反映 + フォルダを歩く処理。一時停止と停止を 1 フォルダごとに見る |
+| `file_list_migration.rs` | 更新後の最初の起動で `fts_meta.db` の行から一覧を写す |
+| `index_list_feed.rs` / `index_list_compare.rs` | 土台の知らせの受信と、一覧と `fts_meta.db` の範囲の比較 |
+| `indexer_supervisor.rs` | アイテム索引が有効なお気に入り単位の supervisor。土台の知らせを受けて比較・ingest・派生文の反映を担う |
 | `indexer_progress.rs` | Supervisor → UI への進捗 `ProgressReporter` |
-| `search_walker.rs` | 起動時の再帰 walk + 3-way diff (FS と fts_meta.db の突き合わせ) |
+| `search_walker.rs` | 1 フォルダずつ読む歩き方と、種類・除外・リンクの判定 |
 | `search_watcher.rs` | notify-rs `ReadDirectoryChangesW` ラッパ + 500ms debounce + rename 正規化 |
 | `name_index_supervisor.rs` | Ctrl+S 用 名前索引 supervisor (初期バルク + notify-rs 追従) |
 | `name_bulk_indexer.rs` | Ctrl+S 初期バルクスキャンの本体 |
@@ -1510,6 +1522,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `search_index.db` | Ctrl+S 用。お気に入り配下のフォルダ/ZIP/PDF/動画名索引 | `search_index_db.rs` |
 | `fts_index/` | Ctrl+G 用 Tantivy index (複数 segment + meta.json)。bigram 候補絞り込み。旧 `tags` STORED は tags.db 移行専用 | `fts_index.rs` → `ingest_worker.rs` |
 | `fts_meta.db` | ファイル単位の管理メタ (path / mtime / size / status=Ok\|Failed / index_generation)。検索原文は持たず Tantivy STORED に集約 | `fts_meta.rs` |
+| `file_list.db` | 監視する場所にある画像・PDF・EPUB・動画・音声の一覧 (場所・種類・日時・大きさ) と、場所ごとの完走印。再作成できる | `file_list_db.rs` |
 | `similar.db` / `similar.base` | 別バージョン検索用。`similar.db` が唯一の正本で、item ID・revision・PDQ-256・品質・寸法・保存場所とCompleteな本generation、変更履歴を保存する。`similar.base` は1行48byteの不変baseとheaderを持つ派生配列で、store ID・形式version・順序・SHAを検証する。`similar.compact` は旧形式で現行検索には使わない。追加・変更・削除は既存favorite watcherから差分照合を要求する | `similar_db.rs` + `similar_search_array.rs` + `similar_index.rs` |
 | `adjustment.db` | ページ個別補正 (`page_params`)、お気に入り標準補正 (`favorite_params`)、お気に入り別表示状態 (`favorite_view_states`)。表示状態の行は独自状態を持つこと自体を表し、既存テーブルを変更せず追加テーブルとして共存する | `adjustment_db.rs` || `mask.db` | 消しゴムマスク (deflate 圧縮 1bit/pixel + ベクタオブジェクト JSON) | `mask_db.rs` |
 | `conceal.db` | 隠蔽加工マスク (deflate 圧縮 1bit/pixel + ベクタオブジェクト JSON) とマスクスロット | `conceal_db.rs` |

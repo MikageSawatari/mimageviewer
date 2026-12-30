@@ -104,6 +104,15 @@ pub(crate) fn spawn_with_stack(
     hwnd: Option<isize>,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
 ) -> DeletePending {
+    spawn_with_stack_and_activity(paths, source_scopes, hwnd, stack, None)
+}
+pub(crate) fn spawn_with_stack_and_activity(
+    paths: Vec<PathBuf>,
+    source_scopes: Vec<DeleteSourceScope>,
+    hwnd: Option<isize>,
+    stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
+) -> DeletePending {
     let total = paths.len();
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
@@ -115,6 +124,7 @@ pub(crate) fn spawn_with_stack(
     let spawn_result = std::thread::Builder::new()
         .name("delete-worker".into())
         .spawn(move || {
+            let _activity = activity;
             run_worker(
                 paths,
                 worker_scopes,

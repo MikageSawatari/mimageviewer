@@ -593,6 +593,8 @@ impl SimilarIndexManager {
                 #[cfg(test)]
                 full_jobs_started: AtomicU64::new(0),
                 #[cfg(test)]
+                full_job_history: Mutex::new(Vec::new()),
+                #[cfg(test)]
                 delta_jobs_started: AtomicU64::new(0),
             }
         });
@@ -691,6 +693,11 @@ impl SimilarIndexManager {
             self.scheduler.full_jobs_started.load(Ordering::Acquire),
             self.scheduler.delta_jobs_started.load(Ordering::Acquire),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn full_job_history_for_test(&self) -> Vec<(String, usize, u64)> {
+        self.scheduler.full_job_history.lock().unwrap().clone()
     }
 
     #[cfg(test)]
@@ -1755,6 +1762,8 @@ struct SchedulerState {
     pending_purge_roots: BTreeSet<PathBuf>,
     phase: SchedulerPhase,
     shutdown: bool,
+    #[cfg(test)]
+    watch_calls: Vec<(Uuid, &'static str)>,
 }
 
 impl Default for SchedulerState {
@@ -1771,6 +1780,8 @@ impl Default for SchedulerState {
             pending_purge_roots: BTreeSet::new(),
             phase: SchedulerPhase::Idle,
             shutdown: false,
+            #[cfg(test)]
+            watch_calls: Vec::new(),
         }
     }
 }
@@ -2072,6 +2083,8 @@ struct SimilarIndexScheduler {
     #[cfg(test)]
     full_jobs_started: AtomicU64,
     #[cfg(test)]
+    full_job_history: Mutex<Vec<(String, usize, u64)>>,
+    #[cfg(test)]
     delta_jobs_started: AtomicU64,
 }
 
@@ -2360,7 +2373,35 @@ impl ArrayRefreshNotifier {
     }
 }
 
+#[cfg(test)]
+fn manual_full_requests() -> &'static std::sync::Mutex<Vec<Uuid>> {
+    static REQUESTS: std::sync::OnceLock<std::sync::Mutex<Vec<Uuid>>> = std::sync::OnceLock::new();
+    REQUESTS.get_or_init(Default::default)
+}
 impl SimilarIndexNotifier {
+    #[cfg(test)]
+    pub(crate) fn hold_worker_for_test(&self) {
+        self.scheduler
+            .upgrade()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap()
+            .phase = SchedulerPhase::Starting;
+    }
+    #[cfg(test)]
+    pub(crate) fn reserve_kind_for_test(&self) -> Option<&'static str> {
+        let scheduler = self.scheduler.upgrade().unwrap();
+        let mut state = scheduler.state.lock().unwrap();
+        let plan = state.take_next_job()?;
+        let kind = match plan.running.kind {
+            ReconcileJobKind::Full(_) => "full",
+            ReconcileJobKind::Delta => "delta",
+            _ => "purge",
+        };
+        state.phase = SchedulerPhase::Starting;
+        Some(kind)
+    }
     pub(crate) fn set_skip_offline_change_scan(&self, skip: bool) {
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler
@@ -2448,10 +2489,14 @@ impl SimilarIndexNotifier {
     /// Reserve one watcher generation before its thread starts.  Every terminal and event call
     /// must carry the returned token; a late supervisor can then never mutate a reconfigured root.
     pub fn begin_watch(&self, favorite_id: Uuid, root: &Path) -> Option<SimilarWatchRegistration> {
+        #[cfg(test)]
+        self.record_watch_call(favorite_id, "begin");
         self.scheduler.upgrade()?.begin_watch(favorite_id, root)
     }
 
     pub fn watch_ready(&self, registration: &SimilarWatchRegistration) {
+        #[cfg(test)]
+        self.record_watch_call(registration.favorite_id, "ready");
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.set_watch_health(registration, WatchHealth::Ready, None);
         }
@@ -2462,6 +2507,8 @@ impl SimilarIndexNotifier {
         registration: &SimilarWatchRegistration,
         reason: impl Into<String>,
     ) {
+        #[cfg(test)]
+        self.record_watch_call(registration.favorite_id, "unavailable");
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.set_watch_health(registration, WatchHealth::Unavailable, Some(reason.into()));
         }
@@ -2470,9 +2517,32 @@ impl SimilarIndexNotifier {
     /// Stop lifecycle only: revoke this generation, rejecting every late Ready and event.
     /// Temporary watcher failures keep using watch_unavailable so retry can reuse its token.
     pub fn revoke_watch(&self, registration: &SimilarWatchRegistration) {
+        #[cfg(test)]
+        self.record_watch_call(registration.favorite_id, "revoke");
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.revoke_watch(registration);
         }
+    }
+
+    #[cfg(test)]
+    fn record_watch_call(&self, id: Uuid, call: &'static str) {
+        if let Some(scheduler) = self.scheduler.upgrade() {
+            scheduler.state.lock().unwrap().watch_calls.push((id, call));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_calls_for_test(&self, id: Uuid) -> Vec<&'static str> {
+        self.scheduler.upgrade().map_or_else(Vec::new, |scheduler| {
+            scheduler
+                .state
+                .lock()
+                .unwrap()
+                .watch_calls
+                .iter()
+                .filter_map(|(favorite, call)| (*favorite == id).then_some(*call))
+                .collect()
+        })
     }
 
     pub fn request_change(
@@ -2486,7 +2556,21 @@ impl SimilarIndexNotifier {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn manual_full_requests_for_test(&self, id: Uuid) -> usize {
+        manual_full_requests()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| **record == id)
+            .count()
+    }
     pub fn request_full(&self, registration: &SimilarWatchRegistration) {
+        #[cfg(test)]
+        manual_full_requests()
+            .lock()
+            .unwrap()
+            .push(registration.favorite_id);
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.request_full(registration, FullReason::Manual);
         }
@@ -3159,6 +3243,14 @@ impl SimilarIndexScheduler {
             } else {
                 "scanned_or_delta"
             });
+            #[cfg(test)]
+            if let ReconcileJobKind::Full(intent) = plan.running.kind {
+                self.full_job_history.lock().unwrap().push((
+                    intent.reason.label().to_owned(),
+                    plan.config.roots.len(),
+                    plan.running.config_epoch,
+                ));
+            }
             #[cfg(test)]
             match plan.running.kind {
                 ReconcileJobKind::Full(_) if !reused_initial => {
@@ -10485,6 +10577,49 @@ mod tests {
     }
 
     #[test]
+    fn current_exclusions_reject_clipped_ancestor_changes_and_overflow_scan_roots() {
+        let (_temp, manager, _db, id) = startup_worker_fixture(false, false);
+        let (root, registration) = {
+            let mut state = manager.scheduler.state.lock().unwrap();
+            let config = state.desired_config.as_mut().unwrap();
+            let root = config.roots[0].path.clone();
+            config.excluded_roots = vec![root.clone()];
+            config.excluded_root_keys = vec![crate::search_index_db::normalize_path(&root)];
+            let watch = &state.watch_by_root[&id];
+            (
+                root,
+                SimilarWatchRegistration {
+                    favorite_id: id,
+                    root_key: watch.root_key.clone(),
+                    registration_generation: watch.registration_generation,
+                },
+            )
+        };
+        for kind in [
+            crate::search_watcher::ChangeKind::Upsert,
+            crate::search_watcher::ChangeKind::Remove,
+        ] {
+            manager.scheduler.request_change_observed(
+                &registration,
+                root.clone(),
+                kind,
+                (kind == crate::search_watcher::ChangeKind::Upsert)
+                    .then_some(ChangedPathObservation::Directory),
+            );
+            assert_eq!(manager.scheduler.state.lock().unwrap().dirty.len(), 0);
+        }
+        // Overflow reserves Full, whose current exclusions must discard the
+        // root before read_dir even though the root has disappeared.
+        std::fs::remove_dir(&root).unwrap();
+        manager.notifier().request_overflow(&registration);
+        Arc::clone(&manager.scheduler).worker_loop();
+        match manager.progress() {
+            IndexProgress::Complete(report) => assert_eq!(report.io_failures, 0),
+            other => panic!("excluded overflow failed: {other:?}"),
+        }
+    }
+
+    #[test]
     fn startup_worker_gated_unavailable_and_manual_merge_force_scanned_full() {
         for change in ["unavailable", "user_check", "manual"] {
             let (_temp, manager, db, id) = startup_worker_fixture(true, true);
@@ -11625,6 +11760,86 @@ mod tests {
         assert_eq!(watch.gap_epoch, revoked_gap);
         assert!(watch.gap_epoch > watch.repaired_gap_epoch);
         assert!(state.pending_full.unwrap().required_gap_epoch >= revoked_gap);
+    }
+
+    #[test]
+    fn place_recovery_ready_reserves_full_for_changes_dropped_before_ready() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = SimilarIndexManager::new(temp.path().to_path_buf());
+        let id = Uuid::new_v4();
+        let root = temp.path().join("library");
+        *manager.scheduler.state.lock().unwrap() =
+            coordinator_state_with_watch(id, &root, WatchHealth::Ready);
+        manager.scheduler.state.lock().unwrap().phase =
+            SchedulerPhase::Running(RunningReconcileJob {
+                kind: ReconcileJobKind::Delta,
+                config_epoch: 7,
+                start_event_seq: 0,
+                repairs_watch_gap: false,
+                cancel: Arc::new(AtomicBool::new(false)),
+            });
+        let registration = manager.scheduler.begin_watch(id, &root).unwrap();
+        manager.scheduler.set_watch_health(
+            &registration,
+            WatchHealth::Unavailable,
+            Some("disconnected".into()),
+        );
+        manager.scheduler.request_change_observed(
+            &registration,
+            root.join("moved/photo.jpg"),
+            crate::search_watcher::ChangeKind::Upsert,
+            Some(ChangedPathObservation::File),
+        );
+        {
+            let state = manager.scheduler.state.lock().unwrap();
+            assert!(state.dirty.latest_by_scope.is_empty());
+            assert_eq!(state.next_event_seq, 0);
+        }
+        manager
+            .scheduler
+            .set_watch_health(&registration, WatchHealth::Ready, None);
+        let mut state = manager.scheduler.state.lock().unwrap();
+        let watch = state.watch_by_root.get(&id).unwrap();
+        let gap = watch.gap_epoch;
+        assert!(gap > watch.repaired_gap_epoch);
+        assert!(state.pending_full.unwrap().required_gap_epoch >= gap);
+        state.phase = SchedulerPhase::Idle;
+        let plan = state
+            .take_next_job()
+            .expect("recovery Full is actually reserved");
+        assert!(plan.running.repairs_watch_gap);
+    }
+
+    #[test]
+    fn user_check_reserves_once_without_cancelling_the_active_reconcile() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = SimilarIndexManager::new(temp.path().to_path_buf());
+        let id = Uuid::new_v4();
+        let root = temp.path().join("library");
+        let mut state = coordinator_state_with_watch(id, &root, WatchHealth::Ready);
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.phase = SchedulerPhase::Running(RunningReconcileJob {
+            kind: ReconcileJobKind::Delta,
+            config_epoch: 7,
+            start_event_seq: 0,
+            repairs_watch_gap: false,
+            cancel: cancel.clone(),
+        });
+        *manager.scheduler.state.lock().unwrap() = state;
+        manager.notifier().request_full_all();
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_eq!(manager.full_check_request_count_for_test(), 1);
+        assert_eq!(
+            manager
+                .scheduler
+                .state
+                .lock()
+                .unwrap()
+                .pending_full
+                .unwrap()
+                .reason,
+            FullReason::UserCheck
+        );
     }
 
     #[test]

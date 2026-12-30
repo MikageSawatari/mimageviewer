@@ -233,9 +233,34 @@ mod tests {
     }
 
     #[test]
+    fn idle_prepare_auto_tag_setup_cancel_and_spawn_failure_return_hold() {
+        let mut app = crate::app::setup_app_for_test();
+        assert!(
+            app.request_auto_tags(vec!["fiction.png".into()].into())
+                .unwrap()
+        );
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+        app.stop_auto_tag_job();
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        assert!(
+            app.request_auto_tags(vec!["fiction.png".into()].into())
+                .unwrap()
+        );
+        assert!(
+            app.auto_tag_model_ready_with_hold(|_, hold| {
+                assert!(hold.is_some());
+                Err(std::io::Error::other("fictional spawn failure"))
+            })
+            .is_err()
+        );
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+    }
+
+    #[test]
     fn auto_tag_send_ahead_empty_start_finishes_once() {
         let mut app = crate::app::setup_app_for_test();
         app.auto_tag = Some(Box::new(AutoTagActivity::PreparingModel {
+            hold: None,
             targets: AutoTagTargets::default(),
         }));
         let (commands, _events) = start_fake(&mut app);
@@ -484,6 +509,7 @@ mod tests {
         app.stop_auto_tag_job();
         assert!(app.metadata_transfer_writers_busy(true).unwrap());
         app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+            hold: None,
             phase: AutoTagRemovalPhase::Deleting,
         }));
         assert!(app.auto_tag_blocks_import());
@@ -587,6 +613,7 @@ mod tests {
             Some("前の AI のタグの作成の終了を待ってください")
         );
         app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+            hold: None,
             phase: AutoTagRemovalPhase::Deleting,
         }));
         app.open_folder_dialog.open();
@@ -614,6 +641,7 @@ mod tests {
 pub(crate) enum AutoTagActivity {
     PreparingModel {
         targets: AutoTagTargets,
+        hold: Option<crate::idle_prepare::owner::IdleHold>,
     },
     Running(Box<AutoTagJob>),
     Stopping(Box<AutoTagJob>),
@@ -622,6 +650,7 @@ pub(crate) enum AutoTagActivity {
         result: Result<(), String>,
     },
     Removing {
+        hold: Option<Arc<crate::idle_prepare::owner::IdleHold>>,
         phase: AutoTagRemovalPhase,
     },
 }
@@ -775,7 +804,9 @@ impl App {
             return Err("リモート閲覧中は自動タグを作成できません".into());
         }
         match self.auto_tag.as_deref_mut() {
-            Some(AutoTagActivity::PreparingModel { targets: pending }) => {
+            Some(AutoTagActivity::PreparingModel {
+                targets: pending, ..
+            }) => {
                 append_targets(pending, targets);
                 Ok(true)
             }
@@ -793,7 +824,10 @@ impl App {
                 if targets.paths.is_empty() {
                     return Err("自動タグを作成する対象がありません".into());
                 }
-                self.auto_tag = Some(Box::new(AutoTagActivity::PreparingModel { targets }));
+                self.auto_tag = Some(Box::new(AutoTagActivity::PreparingModel {
+                    targets,
+                    hold: Some(self.idle_prepare.owner.hold()),
+                }));
                 Ok(true)
             }
         }
@@ -807,14 +841,25 @@ impl App {
     ) -> Result<(), String> {
         let runtime = self.ai_runtime_init.clone();
         let activity = self.local_ai_activity_lease();
-        self.auto_tag_model_ready_with(|cancel| {
-            auto_tag_job_worker::spawn(config, runtime, activity, cancel, ctx.clone())
+        self.auto_tag_model_ready_with_hold(|cancel, hold| {
+            auto_tag_job_worker::spawn(config, runtime, activity, cancel, ctx.clone(), hold)
         })
     }
 
+    #[cfg(test)]
     fn auto_tag_model_ready_with(
         &mut self,
         spawn: impl FnOnce(Arc<AtomicBool>) -> std::io::Result<AutoTagWorker>,
+    ) -> Result<(), String> {
+        self.auto_tag_model_ready_with_hold(|cancel, _hold| spawn(cancel))
+    }
+
+    fn auto_tag_model_ready_with_hold(
+        &mut self,
+        spawn: impl FnOnce(
+            Arc<AtomicBool>,
+            Option<crate::idle_prepare::owner::IdleHold>,
+        ) -> std::io::Result<AutoTagWorker>,
     ) -> Result<(), String> {
         if !matches!(
             self.auto_tag.as_deref(),
@@ -836,11 +881,11 @@ impl App {
         let Some(activity) = self.auto_tag.take() else {
             unreachable!()
         };
-        let AutoTagActivity::PreparingModel { targets } = *activity else {
+        let AutoTagActivity::PreparingModel { targets, hold } = *activity else {
             unreachable!()
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let worker = match spawn(cancel.clone()) {
+        let worker = match spawn(cancel.clone(), hold) {
             Ok(worker) => worker,
             Err(error) => {
                 return Err(self

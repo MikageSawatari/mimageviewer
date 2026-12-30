@@ -13,6 +13,41 @@ fn config(root: &Path) -> TranscriptWorkerConfig {
     }
 }
 
+#[test]
+fn idle_prepare_transcription_waits_before_child_launch_and_returns_hold() {
+    for cancelled in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        let (release, exit) = app.start_blocked_idle_prepare_for_test();
+        let mut config = config(app.tmp.path());
+        config.worker_executable = Some(app.tmp.path().join("missing-fictional-worker.exe"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = spawn_transcript_worker_with_activity(
+            config,
+            cancel.clone(),
+            egui::Context::default(),
+            None,
+            Some(app.idle_prepare.owner.hold()),
+        )
+        .unwrap();
+        app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+        assert!(worker.events.try_recv().is_err());
+        cancel.store(cancelled, Ordering::Release);
+        app.idle_prepare.stop();
+        release.send(()).unwrap();
+        let TranscriptWorkerEvent::Finished(result) = worker
+            .events
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+        else {
+            panic!("expected terminal result");
+        };
+        assert_eq!(result.is_ok(), cancelled);
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+        exit.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }
+}
+
 fn pipes(root: &Path) -> (AsrInput, AsrOutput) {
     let config = config(root);
     let mut client = AsrWorkerClient::start_at(config.worker_executable.as_ref().unwrap()).unwrap();

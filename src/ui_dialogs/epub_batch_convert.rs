@@ -166,7 +166,9 @@ impl App {
         let cancel_after_current = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&cancel_after_current);
         let (tx, rx) = mpsc::channel();
+        let activity = self.idle_file_activity();
         std::thread::spawn(move || {
+            let _activity = activity;
             run_batch(targets, cancel, tx, |source| {
                 let gate = crate::pdf_loader::epub_conversion_guard()
                     .map_err(|error| EpubConvertError::Unavailable(error.to_string()))?;

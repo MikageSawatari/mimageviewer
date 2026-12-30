@@ -339,18 +339,46 @@ fn operation_error(message: impl Into<String>) -> RestoreError {
 /// Start the complete settings-family ownership transition on a worker. The UI only polls the
 /// returned channel; quiesce, SQLite checkpoint/replacement and persistent-reader reopen never
 /// run on the UI thread.
+#[cfg(test)]
 pub(crate) fn start_settings_family_operation(
     data_dir: PathBuf,
     action: SettingsFamilyAction,
     remote_control: Option<crate::remote_ipc::RemoteSettingsReaderControl>,
     request_repaint: std::sync::Arc<dyn Fn() + Send + Sync + 'static>,
 ) -> Result<SettingsFamilyOperationTask, String> {
+    start_settings_family_operation_with_activity(
+        data_dir,
+        action,
+        remote_control,
+        request_repaint,
+        None,
+    )
+}
+
+pub(crate) fn start_settings_family_operation_with_activity(
+    data_dir: PathBuf,
+    action: SettingsFamilyAction,
+    remote_control: Option<crate::remote_ipc::RemoteSettingsReaderControl>,
+    request_repaint: std::sync::Arc<dyn Fn() + Send + Sync + 'static>,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
+) -> Result<SettingsFamilyOperationTask, String> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let handle = std::thread::Builder::new()
         .name("settings-family-mutation".to_owned())
         .spawn(move || {
             let result = run_settings_family_operation(&data_dir, action, remote_control);
+            if result.outcome.is_ok()
+                || result
+                    .outcome
+                    .as_ref()
+                    .is_err_and(|failure| failure.is_terminal())
+            {
+                if let Some(activity) = &activity {
+                    activity.stop_owner();
+                }
+            }
             let _ = tx.send(result);
+            drop(activity);
             request_repaint();
         })
         .map_err(|error| format!("設定復旧 worker を開始できません: {error}"))?;

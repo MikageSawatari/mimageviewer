@@ -17,7 +17,8 @@ use crate::app::App;
 mod task_window_diag_tests;
 use crate::video::upscale::job::{
     VideoUpscaleJob, VideoUpscaleMessage, VideoUpscaleOptions, VideoUpscalePreflight,
-    VideoUpscaleProgressShared, VideoUpscaleQuality, VideoUpscaleScale, preflight, run_job,
+    VideoUpscaleProgressShared, VideoUpscaleQuality, VideoUpscaleScale, preflight,
+    run_job_with_activity,
 };
 use crate::video::upscale::paths::{
     WorkDirOwnership, cleanup_owned_work_dir, manifest_path_for, work_dir_for,
@@ -667,6 +668,8 @@ impl App {
         self.save_video_upscale_queue();
 
         let diagnostic_activity = video_diagnostic_activity(self);
+        let activity = self.idle_file_activity();
+        let activity_source = self.idle_prepare.owner.activity_source();
         thread::spawn(move || {
             let _diagnostic_activity = diagnostic_activity;
             let result = preflight(&task_for_worker.source_path).and_then(|pre| {
@@ -683,7 +686,7 @@ impl App {
                     pause: pause_worker,
                     paused_idle: paused_idle_worker,
                 };
-                run_job(
+                run_job_with_activity(
                     job,
                     runtime,
                     model_manager,
@@ -692,6 +695,7 @@ impl App {
                     |message| {
                         let _ = tx.send(VideoUpscaleMessage::Notice(message));
                     },
+                    Some((activity_source, activity)),
                 )
             });
             let _ = tx.send(VideoUpscaleMessage::Finished(result));

@@ -219,18 +219,23 @@ impl TagsDb {
     }
 
     /// Worker-only: count inference records, including records with no accepted terms.
+    #[cfg(test)]
     pub(crate) fn count_auto_tag_items(&self, keys: &[String]) -> rusqlite::Result<usize> {
+        Ok(self.existing_auto_tag_keys(keys)?.len())
+    }
+
+    pub(crate) fn existing_auto_tag_keys(&self, keys: &[String]) -> rusqlite::Result<Vec<String>> {
         let mut statement = self
             .conn
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM auto_tag_items WHERE item_key = ?1)")?;
-        let mut count = 0;
+        let mut existing = Vec::new();
         let mut seen = HashSet::new();
         for key in keys {
             if seen.insert(key) && statement.query_row([key], |row| row.get::<_, bool>(0))? {
-                count += 1;
+                existing.push(key.clone());
             }
         }
-        Ok(count)
+        Ok(existing)
     }
 
     /// The interactive writer owns suppression changes; they never touch hand tags.

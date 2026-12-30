@@ -284,6 +284,18 @@ fn favorites_open(app: &mut App, ctx: &egui::Context) {
     app.show_favorites_editor = true;
 }
 
+fn favorites_three_open(app: &mut App, ctx: &egui::Context) {
+    favorites_open(app, ctx);
+    for i in 1..=3 {
+        app.settings
+            .favorites
+            .push(crate::settings::FavoriteEntry::new(
+                format!("A2 fixture {i}"),
+                display_path(&format!("favorite-{i}")),
+            ));
+    }
+}
+
 fn smart_open(app: &mut App, _: &egui::Context) {
     // smart_folder_editor.rs:300: copies settings into an editor draft, no folder scan.
     let mut definition = crate::settings::SmartFolderDefinition::new("安定性テスト");
@@ -409,6 +421,13 @@ pub(super) fn cases() -> Vec<Case> {
         || window("お気に入り"),
         favorites_open,
         vec![
+            Choice::skip(
+                Role::Button,
+                "お気に入りごとの設定",
+                "Opening tab; dedicated A2 test checks return to this tab",
+            ),
+            Choice::click(Role::Button, "索引と常駐"),
+            Choice::skip(Role::Button, "今すぐ確認", "Would start a live index check"),
             // favorites_editor.rs:681: enabling tray residency opens another dialog; do not toggle.
             Choice::skip(
                 Role::CheckBox,
@@ -426,8 +445,163 @@ pub(super) fn cases() -> Vec<Case> {
                 Role::CheckBox,
                 crate::ui_helpers::OFFLINE_CHANGE_SCAN_SETTING_LABEL,
             ),
+            Choice::click(Role::Button, "空き時間の用意"),
+            Choice::skip(
+                Role::Button,
+                "空き時間に用意するをオン",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "空き時間に用意するをオフ",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "常駐中も用意するをオン",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(
+                Role::Button,
+                "常駐中も用意するをオフ",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(
+                Role::Button,
+                "バッテリーでも用意するをオン",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(
+                Role::Button,
+                "バッテリーでも用意するをオフ",
+                "Would change idle scheduling",
+            ),
+            Choice::skip(
+                Role::Button,
+                "GPU の空きを待つをオン",
+                "Dedicated C4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "GPU の空きを待つをオフ",
+                "Dedicated C4 settings test",
+            ),
+            Choice::skip(Role::Button, "1 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "3 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "10 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "30 分", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "5 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "10 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "20 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "50 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "100 GB", "Would change idle scheduling"),
+            Choice::skip(Role::Button, "もう一度試す", "No skipped images in fixture"),
         ],
     );
+
+    let mut favorites_three = case(
+        "favorites_editor_three",
+        "お気に入り",
+        || window("お気に入り"),
+        favorites_three_open,
+        vec![
+            Choice::skip(Role::Button, "お気に入りごとの設定", "Opening tab"),
+            Choice::skip(
+                Role::Button,
+                "索引と常駐",
+                "Covered by the empty-favorites case",
+            ),
+            Choice::skip(
+                Role::Button,
+                "空き時間の用意",
+                "Covered by the empty-favorites case",
+            ),
+            Choice::skip(
+                Role::Button,
+                "↑",
+                "Dedicated A2 selection and reorder harness",
+            ),
+            Choice::skip(Role::Button, "↓", "Would mutate the fixture ordering"),
+            Choice::skip(Role::Button, "削除", "Would open delete confirmation"),
+            Choice::skip(
+                Role::Button,
+                "すべて選ぶ",
+                "Dedicated A2 multi-selection harness",
+            ),
+            Choice::skip(
+                Role::Button,
+                "コンテナ索引をオン",
+                "Would start live indexing",
+            ),
+            Choice::skip(
+                Role::Button,
+                "コンテナ索引をオフ",
+                "Would change live indexing",
+            ),
+            Choice::skip(
+                Role::Button,
+                "アイテム索引をオン",
+                "Would start live indexing",
+            ),
+            Choice::skip(
+                Role::Button,
+                "アイテム索引をオフ",
+                "Would change live indexing",
+            ),
+            Choice::skip(
+                Role::Button,
+                "別バージョン索引をオン",
+                "Would start live indexing",
+            ),
+            Choice::skip(
+                Role::Button,
+                "別バージョン索引をオフ",
+                "Would change live indexing",
+            ),
+            Choice::skip(
+                Role::Button,
+                "サムネを一括作成…",
+                "Would open thumbnail creation",
+            ),
+            Choice::skip(
+                Role::Button,
+                "標準設定を分けるをオン",
+                "Would save dedicated adjustment defaults",
+            ),
+            Choice::skip(
+                Role::Button,
+                "標準設定を分けるをオフ",
+                "Would clear dedicated adjustment defaults",
+            ),
+            Choice::skip(Role::Button, "リセット", "Would clear saved view state"),
+            Choice::skip(
+                Role::ComboBox,
+                "表紙の自動切り出し",
+                "Dedicated A2 harness exercises the combo and reload",
+            ),
+            Choice::skip(
+                Role::Button,
+                "サムネイルをオン",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(
+                Role::Button,
+                "サムネイルをオフ",
+                "Dedicated B4 settings test",
+            ),
+            Choice::skip(Role::Button, "AI タグをオン", "Dedicated C4 settings test"),
+            Choice::skip(Role::Button, "AI タグをオフ", "Dedicated C4 settings test"),
+            Choice::skip(Role::ComboBox, "用意する範囲", "Dedicated B4 range test"),
+        ],
+    );
+    // Same dialog as the empty case, so the modal block reason is shared.
+    favorites_three.reason = Some("favorites_editor");
+    favorites_three.row_families.push(RowFamily {
+        may_be_absent: false,
+        role: Role::Button,
+        prefix: "A2 fixture ",
+        reason: "Row selection and UUID stability are exercised by the dedicated A2 harness",
+    });
 
     let smart = case(
         "smart_folder_editor",
@@ -699,6 +873,7 @@ pub(super) fn cases() -> Vec<Case> {
     vec![
         preferences,
         favorites,
+        favorites_three,
         smart,
         subfolder,
         organize,

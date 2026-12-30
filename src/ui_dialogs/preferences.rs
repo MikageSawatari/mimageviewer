@@ -3432,13 +3432,16 @@ impl App {
         {
             self.auto_tag_listing_filter_changed();
         }
+        if !books_root_changed {
+            self.sync_idle_prepare_settings();
+        }
     }
 
     pub(crate) fn open_preferences_page(&mut self, page: PreferencesPage) {
         self.open_preferences_request(PreferencesOpenRequest::page(page));
     }
 
-    pub(crate) fn open_preferences_request(&mut self, request: PreferencesOpenRequest) -> bool {
+    pub(super) fn can_open_preferences_request(&self) -> bool {
         if self.agent_registration_dialog_open() {
             return false;
         }
@@ -3446,6 +3449,13 @@ impl App {
             return false;
         }
         if self.preferences_transfer_busy() || self.collection_reorder_open() {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn open_preferences_request(&mut self, request: PreferencesOpenRequest) -> bool {
+        if !self.can_open_preferences_request() {
             return false;
         }
         self.preferences_requested_page = Some(request);

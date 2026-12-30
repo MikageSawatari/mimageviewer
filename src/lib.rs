@@ -135,6 +135,16 @@ pub(crate) mod auto_tag_upgrade;
 pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
+#[cfg(test)]
+mod file_list_bench_tests;
+pub(crate) mod file_list_db;
+pub(crate) mod file_list_eligibility;
+pub(crate) mod file_list_migration;
+pub(crate) mod file_list_observation;
+pub(crate) mod file_list_places;
+pub(crate) mod file_list_scan;
+pub(crate) mod file_list_supervisor;
+pub(crate) mod idle_prepare;
 pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;
@@ -2488,6 +2498,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     .set_gui_result_wake(Arc::new(move || repaint.request_repaint()));
             }
             app.install_hq_startup(&hq_models, hq_startup_notice);
+            depth_export_workers.set_idle_activity(app.idle_prepare.owner.activity_source());
             app.depth_export_workers = Some(depth_export_workers);
             app.install_loop_anim_draft_writer(loop_anim_draft_writer, &cc.egui_ctx);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
@@ -3283,6 +3294,17 @@ pub mod dev_tool_paths;
 pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
 
 pub(crate) mod slideshow_shuffle;
+
+pub(crate) mod index_book_candidates;
+pub(crate) mod index_candidate;
+pub(crate) mod index_list_compare;
+pub(crate) mod index_reflection;
+
+pub(crate) mod file_list_runtime;
+pub(crate) mod index_list_feed;
+
+#[cfg(test)]
+pub(crate) mod file_list_test_probe;
 
 #[doc(hidden)]
 pub use ui_dialogs::preferences::operation_customize::screen::snapshots::OperationScreenSnapshot;

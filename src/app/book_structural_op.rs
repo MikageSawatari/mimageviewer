@@ -393,11 +393,13 @@ impl App {
                 let trims: UnsavedTrims = Arc::new(std::sync::Mutex::new(trims));
                 let worker_trims = Arc::clone(&trims);
                 let (tx, rx) = mpsc::channel();
+                let activity = self.idle_file_activity();
                 #[cfg(test)]
                 let test_epoch = crate::page_edit_write_epoch::TestEpochScope::capture();
                 match std::thread::Builder::new()
                     .name(name.into())
                     .spawn(move || {
+                        let _activity = activity;
                         #[cfg(test)]
                         let _test_epoch =
                             test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);

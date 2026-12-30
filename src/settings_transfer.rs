@@ -511,6 +511,12 @@ preferences_policy! {
         clipboard_capture_html_enabled: bool => ("コピーしたページの画像を選んで保存", |_, _| true, plain, plain);
         clipboard_capture_min_short_side_px: u32 => ("クリップボード取り込みの最小サイズ (短辺 px)", |v, _| *v <= CLIPBOARD_CAPTURE_MIN_SHORT_SIDE_MAX_PX, plain, plain);
         pause_indexer_while_minimized: bool => ("最小化中は索引を停止", |_, _| true, plain, plain);
+        idle_prepare_wait_for_gpu: bool => ("ほかのアプリが GPU を使っている間は待つ", |_, _| true, plain, plain);
+        idle_prepare_enabled: bool => ("空き時間に用意する", |_, _| true, plain, plain);
+        idle_prepare_quiet_minutes: u32 => ("空き時間の用意までの無操作時間", |v, _| crate::settings::IDLE_PREPARE_QUIET_MINUTES.contains(v), plain, plain);
+        idle_prepare_while_minimized: bool => ("常駐中も用意する", |_, _| true, plain, plain);
+        idle_prepare_on_battery: bool => ("バッテリーでも用意する", |_, _| true, plain, plain);
+        idle_prepare_min_free_gb: u32 => ("空き時間の用意に必要な空き容量", |v, _| crate::settings::IDLE_PREPARE_MIN_FREE_GB.contains(v), plain, plain);
         write_rating_to_xmp: bool => ("評価をXMPに保存", |_, _| true, plain, plain);
         reading_history_enabled: bool => ("閲覧履歴を記録", |_, _| true, plain, plain);
         save_search_input_history: bool => ("検索欄の入力履歴を保存する", |_, _| true, plain, plain);
@@ -1400,6 +1406,37 @@ mod tests {
                 assert!(rejected["preferences"].get("ref_board_hotkeys").is_none());
             }
         }
+    }
+
+    #[test]
+    fn idle_prepare_preferences_roundtrip_and_invalid_choices() {
+        let mut source = Settings::default();
+        source.idle_prepare_enabled = false;
+        source.idle_prepare_wait_for_gpu = false;
+        source.idle_prepare_quiet_minutes = 10;
+        source.idle_prepare_while_minimized = false;
+        source.idle_prepare_on_battery = true;
+        source.idle_prepare_min_free_gb = 50;
+        let exported = export_preferences(&source).unwrap();
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert!(!destination.idle_prepare_enabled);
+        assert!(!destination.idle_prepare_wait_for_gpu);
+        assert_eq!(destination.idle_prepare_quiet_minutes, 10);
+        assert!(!destination.idle_prepare_while_minimized);
+        assert!(destination.idle_prepare_on_battery);
+        assert_eq!(destination.idle_prepare_min_free_gb, 50);
+        let report = parse_preferences(&document(
+            json!({"idle_prepare_quiet_minutes": 4, "idle_prepare_min_free_gb": 21}),
+        ))
+        .unwrap()
+        .apply_to(&mut destination);
+        assert_eq!(report.issues.len(), 2);
+        assert_eq!(destination.idle_prepare_quiet_minutes, 10);
+        assert_eq!(destination.idle_prepare_min_free_gb, 50);
     }
 
     #[test]
@@ -3770,13 +3807,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 582); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
+        assert_eq!(entries.len(), 588); // §1.1268 adds six idle_prepare settings. Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            210 // §1.1312 adds three page jump settings; §1.1354 adds three frame jump settings. Includes video_time_show_millis (§1.1354).
+            216 // §1.1268 adds six idle_prepare settings. §1.1312 adds three page jump settings; §1.1354 adds three frame jump settings. Includes video_time_show_millis (§1.1354).
         );
         assert_eq!(
             entries
@@ -3871,7 +3908,7 @@ mod tests {
             );
         }
         // Three still-chrome fields are grouped into one wire key.
-        assert_eq!(wire.len(), 208); // §1.1354: 207 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(wire.len(), 214); // §1.1268 adds six idle_prepare settings. §1.1354: 207 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
@@ -5121,6 +5158,9 @@ mod tests {
             auto_index_structure: true,
             auto_index_metadata: true,
             auto_index_thumbs: true,
+            idle_prepare_auto_tags: false,
+            idle_prepare_captions: true,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: true,
         }];
         settings.tags = vec![TagDef::new("private-tag".into())];

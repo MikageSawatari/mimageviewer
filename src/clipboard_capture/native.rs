@@ -831,6 +831,7 @@ impl CaptureRuntime {
         html_epoch: Arc<AtomicU64>,
         events: mpsc::Sender<CaptureEvent>,
         repaint: Arc<dyn Fn() + Send + Sync>,
+        idle_activity: crate::idle_prepare::owner::IdleActivitySource,
     ) -> Result<Self, String> {
         let popup = Arc::new(popup::PopupRuntime::start(
             generation.clone(),
@@ -887,6 +888,8 @@ impl CaptureRuntime {
                         )
                     },
                     |job, destination| {
+                        let _activity = idle_activity
+                            .begin(crate::idle_prepare::decision::AppReason::FileOperation);
                         data::save_image(&job.image, destination, &data::CaptureTimestamp::now())
                     },
                     |job, result| {

@@ -10,7 +10,7 @@ use eframe::egui;
 
 use crate::ai::caption_job_worker::{
     CaptionItemOutcome, CaptionTarget, CaptionWorker, CaptionWorkerCommand, CaptionWorkerConfig,
-    CaptionWorkerEvent, spawn_caption_worker,
+    CaptionWorkerEvent, spawn_caption_worker_with_activity,
 };
 use crate::app::book_cover::BookKind;
 use crate::app::{ActionSurface, App};
@@ -454,8 +454,21 @@ impl App {
         if targets.paths.is_empty() {
             return;
         }
+        let hold = self.idle_prepare.owner.hold();
         let cancel = Arc::new(AtomicBool::new(false));
-        let worker = match spawn_caption_worker(config, cancel.clone(), ctx.clone()) {
+        // Caption jobs have their own existing Remote admission contract.
+        // Borrow the same idle activity as other local AI workers.
+        let activity = self
+            .idle_prepare
+            .owner
+            .activity(crate::idle_prepare::decision::AppReason::LocalAi);
+        let worker = match spawn_caption_worker_with_activity(
+            config,
+            cancel.clone(),
+            ctx.clone(),
+            Some(activity),
+            Some(hold),
+        ) {
             Ok(worker) => worker,
             Err(error) => {
                 crate::logger::log(format!("[VLM] caption thread: {error}"));
@@ -1097,6 +1110,7 @@ mod tests {
     fn caption_job_tools_menu_is_disabled_during_caption_deletion() {
         let mut app = tools_menu_fixture(false, true);
         app.caption_delete = Some(super::super::caption_delete::CaptionDeleteState::Counting {
+            hold: None,
             rx: mpsc::channel().1,
         });
         assert_eq!(
