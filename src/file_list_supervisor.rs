@@ -1514,6 +1514,41 @@ pub(crate) mod tests {
         panic!("walk did not finish");
     }
 
+    /// Deliver watcher changes through the real place writer and its committed sink,
+    /// starting from an already populated list without a startup traversal.
+    pub(crate) fn deliver_changes_for_test(
+        db: &FileListDb,
+        root: &Path,
+        paths: &[PathBuf],
+        sink: impl PlaceSink,
+    ) {
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            db,
+            config(root, true),
+            sink,
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.phase = Phase::Running;
+        for path in paths {
+            let exists = path.exists();
+            let kind = if exists {
+                ChangeKind::Upsert
+            } else {
+                ChangeKind::Remove
+            };
+            runtime.change(path.clone(), kind, exists, true);
+        }
+        drain(&mut runtime);
+    }
+
     #[test]
     fn idle_list_state_initial_walk_restart_failure_and_matching_mark() {
         use crate::idle_prepare::inventory::{Changes, InventoryChanges, ListState};

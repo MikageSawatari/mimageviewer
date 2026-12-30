@@ -6,14 +6,14 @@ use super::db::{Counts, IdlePrepareDb, ItemStamp};
 use super::decision::WaitReason;
 use super::decision::{Failure, GpuWait, Kind, KindSet, Observation, Policy};
 use super::gpu::{GpuGate, NativeCounters};
-use super::inventory::{Changes, InventoryChanges, ListState};
+use super::inventory::{Changes, InventoryChanges, ListState, Scope};
 use super::list::{PAGE, Reader, Row};
 use super::observations::{Conditions, observe};
 use super::owner::{Admission, CreateOutcome, Preparation, Search, Work};
 use super::thumbnails::{SettingsSnapshot, SharedSettings, Target, Thumbnails, cutoff};
 use crate::io_semaphore::GlobalIoSemaphore;
 use crate::metadata_ownership::{contains, root_key};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -96,7 +96,6 @@ struct CountPlan {
     cursor: i64,
     pending: VecDeque<i64>,
     end: bool,
-    counts: BTreeMap<Uuid, Counts>,
     has_candidate: bool,
 }
 
@@ -104,7 +103,21 @@ struct BuildPlan {
     cursor: Option<(i64, i64)>,
     page: VecDeque<CheckedRow>,
     end: bool,
-    counts: BTreeMap<Uuid, Counts>,
+    recount: Option<VecDeque<String>>,
+}
+
+#[derive(Clone, Copy)]
+enum FolderLookup<'a> {
+    Id(i64),
+    Key(&'a str),
+}
+
+#[derive(Default)]
+struct FolderScan {
+    key: Option<String>,
+    counts: BTreeMap<Uuid, (i64, i64)>,
+    checked: BTreeMap<String, CheckedRow>,
+    has_candidate: bool,
 }
 
 enum Stage {
@@ -194,11 +207,13 @@ struct Review<B: Backend> {
     stage: Stage,
     review_at: i64,
     review_only: Option<Uuid>,
-    incremental: Option<CheckedRow>,
+    folder_counts: BTreeMap<(String, Uuid), (i64, i64)>,
+    incremental_folders: Option<BTreeMap<String, BTreeSet<String>>>,
+    incremental: VecDeque<CheckedRow>,
     missing: BTreeMap<Uuid, Missing>,
     progress: Arc<Mutex<KindProgress>>,
     recent: VecDeque<Duration>,
-    counts_dirty: bool,
+    counts_dirty: BTreeSet<Uuid>,
     #[cfg(test)]
     source_root_reads: usize,
 }
@@ -213,11 +228,13 @@ impl<B: Backend> Review<B> {
             stage: Stage::NotReady,
             review_at: 0,
             review_only: None,
-            incremental: None,
+            folder_counts: BTreeMap::new(),
+            incremental_folders: None,
+            incremental: VecDeque::new(),
             missing: BTreeMap::new(),
             progress: Arc::new(Mutex::new(KindProgress::default())),
             recent: VecDeque::new(),
-            counts_dirty: false,
+            counts_dirty: BTreeSet::new(),
             #[cfg(test)]
             source_root_reads: 0,
         }
@@ -229,26 +246,12 @@ impl<B: Backend> Review<B> {
     fn start_count(&mut self, context: &Context, only: Option<Uuid>) {
         self.review_at = context.conditions.wall_ms();
         self.review_only = only;
-        let counts = self
-            .targets()
-            .iter()
-            .filter(|t| only.is_none_or(|id| id == t.id))
-            .map(|t| {
-                (
-                    t.id,
-                    Counts {
-                        target: 0,
-                        completed: 0,
-                        counted_at_ms: self.review_at,
-                    },
-                )
-            })
-            .collect();
+        self.folder_counts
+            .retain(|(_, id), _| only.is_some_and(|only| only != *id));
         self.stage = Stage::Counting(CountPlan {
             cursor: 0,
             pending: VecDeque::new(),
             end: false,
-            counts,
             has_candidate: false,
         });
     }
@@ -270,11 +273,12 @@ impl<B: Backend> Review<B> {
             progress.unknown_completed = !self.backend.counts_known();
         }
         self.settings = latest;
-        self.incremental = None;
+        self.incremental.clear();
+        self.incremental_folders = None;
         self.missing.clear();
         self.backend.reset_review();
         self.pending = Changes::default();
-        self.counts_dirty = false;
+        self.counts_dirty.clear();
         self.start_count(context, None);
         Ok(())
     }
@@ -349,6 +353,133 @@ impl<B: Backend> Review<B> {
         }
     }
 
+    fn count_for(&self, id: Uuid, at: i64) -> Counts {
+        let (target, completed) = self
+            .folder_counts
+            .iter()
+            .filter(|((_, favorite), _)| *favorite == id)
+            .fold((0, 0), |(target, completed), (_, (t, c))| {
+                (target + t, completed + c)
+            });
+        Counts {
+            target,
+            completed,
+            counted_at_ms: at,
+        }
+    }
+
+    fn replace_folder(
+        &mut self,
+        key: &str,
+        counts: BTreeMap<Uuid, (i64, i64)>,
+        only: Option<Uuid>,
+    ) {
+        // A folder can contain the file that replaced another favorite's root.
+        // Replace each favorite's share independently, including deleted rows.
+        let previous: Vec<_> = self
+            .folder_counts
+            .range((key.to_owned(), Uuid::nil())..)
+            .take_while(|((folder, _), _)| folder == key)
+            .filter(|((_, id), _)| only.is_none_or(|only| only == *id))
+            .map(|((_, id), _)| *id)
+            .collect();
+        for id in previous {
+            self.folder_counts.remove(&(key.to_owned(), id));
+            self.counts_dirty.insert(id);
+        }
+        for (id, count) in counts {
+            self.folder_counts.insert((key.to_owned(), id), count);
+            self.counts_dirty.insert(id);
+        }
+    }
+
+    // Count a folder in one read unit. Only rows needed by the current page or
+    // notification are retained; even a large directory is streamed otherwise.
+    fn scan_folder(
+        &mut self,
+        context: &Context,
+        folder: FolderLookup<'_>,
+        only: Option<Uuid>,
+        wanted: &BTreeSet<String>,
+        db: &IdlePrepareDb,
+    ) -> Result<Read<Option<FolderScan>>, Failure> {
+        let mut scan = FolderScan::default();
+        let mut folder_check = None;
+        let mut bad = false;
+        let oldest = self.cutoff_for(only);
+        let visit = |row: Row, unknown| {
+            let Some(id) = self
+                .target_id(&row)
+                .filter(|id| only.is_none_or(|only| only == *id))
+            else {
+                return Ok(true);
+            };
+            scan.key.get_or_insert_with(|| row.folder_key().to_owned());
+            if folder_check.is_none() && !bad {
+                match self.backend.open_folder(&row, unknown, &self.settings)? {
+                    Read::Ready(folder) => folder_check = Some(folder),
+                    Read::Bad => bad = true,
+                    Read::Cancelled => return Ok(false),
+                }
+            }
+            let done = if bad {
+                false
+            } else {
+                match self
+                    .backend
+                    .row_complete(folder_check.as_mut().unwrap(), &row)?
+                {
+                    Read::Ready(done) => done,
+                    Read::Cancelled => return Ok(false),
+                    Read::Bad => {
+                        bad = true;
+                        folder_check = None;
+                        for count in scan.counts.values_mut() {
+                            count.1 = 0;
+                        }
+                        for item in scan.checked.values_mut() {
+                            item.check = Some(Check::Skipped);
+                        }
+                        scan.has_candidate = false;
+                        false
+                    }
+                }
+            };
+            let check = if bad {
+                Check::Skipped
+            } else {
+                self.check(done, &row, db)?
+            };
+            let count = scan.counts.entry(id).or_default();
+            count.0 += 1;
+            if done {
+                count.1 += 1;
+            }
+            if check == Check::Needed && !self.missing.contains_key(&id) {
+                scan.has_candidate = true;
+            }
+            if wanted.contains(&row.key) {
+                scan.checked.insert(
+                    row.key.clone(),
+                    CheckedRow {
+                        row,
+                        check: Some(check),
+                    },
+                );
+            }
+            Ok(true)
+        };
+        let result = match folder {
+            FolderLookup::Id(id) => context.reader.visit_folder(id, oldest, visit)?,
+            FolderLookup::Key(key) => context.reader.visit_folder_by_key(key, oldest, visit)?,
+        };
+        Ok(match result {
+            None => Read::Ready(None),
+            Some(false) => Read::Cancelled,
+            Some(true) => Read::Ready(Some(scan)),
+        })
+    }
+
     fn count_step(
         &mut self,
         context: &Context,
@@ -358,69 +489,27 @@ impl<B: Backend> Review<B> {
         if plan.cursor == 0 && plan.pending.is_empty() && !plan.end {
             self.review_at = context.conditions.wall_ms();
         }
-        let oldest = self.review_cutoff();
         if let Some(&folder) = plan.pending.front() {
-            let mut folder_check = None;
-            let mut bad = false;
-            let mut counts = BTreeMap::<Uuid, (i64, i64)>::new();
-            let mut has_candidate = false;
-            let result = context
-                .reader
-                .visit_folder(folder, oldest, |row, unknown| {
-                    if !self.eligible(&row, self.review_only) {
-                        return Ok(true);
-                    }
-                    if folder_check.is_none() && !bad {
-                        match self.backend.open_folder(&row, unknown, &self.settings)? {
-                            Read::Ready(folder) => folder_check = Some(folder),
-                            Read::Bad => bad = true,
-                            Read::Cancelled => return Ok(false),
-                        }
-                    }
-                    let done = if bad {
-                        false
-                    } else {
-                        match self
-                            .backend
-                            .row_complete(folder_check.as_mut().unwrap(), &row)?
-                        {
-                            Read::Ready(done) => done,
-                            Read::Cancelled => return Ok(false),
-                            Read::Bad => {
-                                bad = true;
-                                folder_check = None;
-                                for count in counts.values_mut() {
-                                    count.1 = 0;
-                                }
-                                has_candidate = false;
-                                false
-                            }
-                        }
-                    };
-                    let count = counts.entry(self.target_id(&row).unwrap()).or_default();
-                    count.0 += 1;
-                    if done {
-                        count.1 += 1;
-                    } else if !bad && !self.skipped(db, &row)? {
-                        has_candidate = true;
-                    }
-                    Ok(true)
-                })?;
-            match result {
-                None => {
+            match self.scan_folder(
+                context,
+                FolderLookup::Id(folder),
+                self.review_only,
+                &BTreeSet::new(),
+                db,
+            )? {
+                Read::Ready(None) => {
                     self.stage = Stage::NotReady;
                     return Ok(Search::Exhausted);
                 }
-                Some(false) => {} // invalidated catalog: retry the same unit after the hold
-                Some(true) => {
+                Read::Cancelled => {} // invalidated catalog: retry the same unit after the hold
+                Read::Ready(Some(scan)) => {
                     plan.pending.pop_front();
-                    for (id, (target, completed)) in counts {
-                        let count = plan.counts.get_mut(&id).unwrap();
-                        count.target += target;
-                        count.completed += completed;
+                    if let Some(key) = scan.key {
+                        self.replace_folder(&key, scan.counts, self.review_only);
                     }
-                    plan.has_candidate |= has_candidate;
+                    plan.has_candidate |= scan.has_candidate;
                 }
+                Read::Bad => unreachable!(),
             }
         } else if !plan.end {
             let Some(rows) = context.reader.folder_page(plan.cursor)? else {
@@ -434,30 +523,20 @@ impl<B: Backend> Review<B> {
             plan.pending.extend(rows);
         } else {
             let at = context.conditions.wall_ms();
-            for (&id, count) in &mut plan.counts {
-                count.counted_at_ms = at;
-                self.publish_counts(context, db, id, *count)?;
+            for target in self
+                .targets()
+                .iter()
+                .filter(|t| self.review_only.is_none_or(|id| id == t.id))
+            {
+                self.publish_counts(context, db, target.id, self.count_for(target.id, at))?;
             }
+            self.counts_dirty.clear();
             self.stage = if plan.has_candidate {
-                let counts = plan
-                    .counts
-                    .into_iter()
-                    .map(|(id, c)| {
-                        (
-                            id,
-                            Counts {
-                                target: 0,
-                                completed: 0,
-                                counted_at_ms: c.counted_at_ms,
-                            },
-                        )
-                    })
-                    .collect();
                 Stage::Building(BuildPlan {
                     cursor: None,
                     page: VecDeque::new(),
                     end: false,
-                    counts,
+                    recount: None,
                 })
             } else {
                 Stage::Done
@@ -475,29 +554,53 @@ impl<B: Backend> Review<B> {
         Ok(Search::More)
     }
 
-    fn review_cutoff(&self) -> i64 {
+    fn cutoff_for(&self, only: Option<Uuid>) -> i64 {
         self.targets()
             .iter()
-            .filter(|t| self.review_only.is_none_or(|id| id == t.id))
+            .filter(|t| only.is_none_or(|id| id == t.id))
             .map(|t| cutoff(self.review_at, t.range))
             .min()
             .unwrap_or(i64::MIN)
+    }
+
+    fn review_cutoff(&self) -> i64 {
+        self.cutoff_for(self.review_only)
     }
 
     fn apply_changes(&mut self, context: &Context, db: &IdlePrepareDb) -> Result<(), Failure> {
         match &self.pending {
             Changes::Full => self.reset(context, context.shared_settings.latest(), db)?,
             Changes::Paths(paths) => {
-                if self
-                    .incremental
-                    .as_ref()
-                    .is_some_and(|item| paths.contains_key(&item.row.key))
-                {
-                    self.incremental = None;
-                }
+                self.incremental
+                    .retain(|item| !paths.contains_key(&item.row.key));
             }
         }
         Ok(())
+    }
+
+    fn group_changes(&mut self, context: &Context) {
+        if matches!(self.stage, Stage::Done) {
+            self.review_at = context.conditions.wall_ms();
+        }
+        let Changes::Paths(paths) = std::mem::take(&mut self.pending) else {
+            unreachable!()
+        };
+        let folders = self.incremental_folders.get_or_insert_with(BTreeMap::new);
+        for (key, scope) in paths {
+            if scope == Scope::Folder {
+                folders.entry(key.clone()).or_default();
+                // The exact key is separate from descendants: siblings can sort
+                // between the key and the first slash (e.g. "folder-old").
+                let descendants =
+                    (format!("{key}/"), Uuid::nil())..(format!("{key}0"), Uuid::nil());
+                for ((folder, _), _) in self.folder_counts.range(descendants) {
+                    folders.entry(folder.clone()).or_default();
+                }
+            }
+            if let Some((parent, _)) = key.rsplit_once('/') {
+                folders.entry(parent.to_owned()).or_default().insert(key);
+            }
+        }
     }
 
     fn incremental_step(
@@ -505,54 +608,120 @@ impl<B: Backend> Review<B> {
         context: &Context,
         db: &IdlePrepareDb,
     ) -> Result<Option<Search<Candidate<B::Admission>>>, Failure> {
-        if let Some(mut item) = self.incremental.take() {
-            if self.eligible(&item.row, None) {
-                match item.check {
-                    Some(Check::Needed) => {
-                        let candidate = Candidate {
-                            row: item.row.clone(),
-                            favorite: self.target_id(&item.row).unwrap(),
-                            source: Source::Incremental,
-                            admission: self.backend.admission(),
-                        };
-                        self.incremental = Some(item);
-                        return Ok(Some(Search::Found(candidate)));
-                    }
-                    Some(check @ (Check::Complete | Check::Skipped)) => {
-                        self.update_review_row(&item.row.key, Some(&item.row), Some(check));
-                    }
-                    None => {
-                        item.check = match self
-                            .backend
-                            .check_rows(std::slice::from_ref(&item.row), &self.settings)?
+        // Finish the folder scans of a batch, but count newer notifications
+        // before creating any queued item. In particular, a missing model can
+        // retain a candidate indefinitely while new counts must still arrive.
+        if self
+            .incremental_folders
+            .as_ref()
+            .is_none_or(BTreeMap::is_empty)
+            && !self.pending.is_empty()
+        {
+            let Changes::Paths(paths) = &self.pending else {
+                unreachable!()
+            };
+            // Queued candidates are unconsumed notified keys too. apply_changes
+            // already removed exact duplicates from the queue.
+            if paths.len() + self.incremental.len() > super::inventory::LIMIT {
+                self.reset(context, context.shared_settings.latest(), db)?;
+                return Ok(Some(Search::More));
+            }
+            self.group_changes(context);
+        }
+        if let Some((folder, keys)) = self
+            .incremental_folders
+            .as_ref()
+            .and_then(BTreeMap::first_key_value)
+        {
+            let folder = folder.clone();
+            let mut keys = keys.clone();
+            // Revalidate queued work in this folder against the very same count.
+            keys.extend(
+                self.incremental
+                    .iter()
+                    .filter(|item| item.row.folder_key() == folder)
+                    .map(|item| item.row.key.clone()),
+            );
+            let mut wanted = keys.clone();
+            if let Stage::Building(plan) = &self.stage {
+                wanted.extend(
+                    plan.page
+                        .iter()
+                        .filter(|item| item.row.folder_key() == folder)
+                        .map(|item| item.row.key.clone()),
+                );
+            }
+            match self.scan_folder(context, FolderLookup::Key(&folder), None, &wanted, db)? {
+                Read::Ready(None) => {
+                    self.stage = Stage::NotReady;
+                    self.incremental_folders = None;
+                    self.incremental.clear();
+                    return Ok(Some(Search::Exhausted));
+                }
+                Read::Cancelled => {}
+                Read::Ready(Some(mut scan)) => {
+                    self.incremental_folders.as_mut().unwrap().remove(&folder);
+                    self.replace_folder(&folder, scan.counts, None);
+                    self.incremental
+                        .retain(|item| item.row.folder_key() != folder);
+                    for key in wanted {
+                        let item = scan.checked.remove(&key);
+                        self.update_review_row(
+                            &key,
+                            item.as_ref().map(|r| &r.row),
+                            item.as_ref().and_then(|r| r.check),
+                        );
+                        if keys.contains(&key)
+                            && let Some(item) = item
+                            && item.check == Some(Check::Needed)
+                            && self.eligible(&item.row, None)
                         {
-                            Read::Ready(done) => Some(self.check(done[0], &item.row, db)?),
-                            Read::Bad => Some(Check::Skipped),
-                            Read::Cancelled => None,
-                        };
-                        self.incremental = Some(item);
-                        return Ok(Some(Search::More));
+                            self.incremental.push_back(item);
+                        }
                     }
+                    if self.incremental_folders.as_ref().unwrap().is_empty() {
+                        self.save_progress(context, db)?;
+                    }
+                }
+                Read::Bad => unreachable!(),
+            }
+            return Ok(Some(Search::More));
+        }
+        // The scan publishes the new targets before any candidates start.
+        while let Some(item) = self.incremental.pop_front() {
+            if !self.eligible(&item.row, None) {
+                continue;
+            }
+            match item.check {
+                Some(Check::Needed) => {
+                    let candidate = Candidate {
+                        row: item.row.clone(),
+                        favorite: self.target_id(&item.row).unwrap(),
+                        source: Source::Incremental,
+                        admission: self.backend.admission(),
+                    };
+                    self.incremental.push_front(item);
+                    return Ok(Some(Search::Found(candidate)));
+                }
+                Some(check @ (Check::Complete | Check::Skipped)) => {
+                    self.update_review_row(&item.row.key, Some(&item.row), Some(check));
+                }
+                None => {
+                    // A hold may have let the manual creator change the folder.
+                    // Recount rather than add a completed item twice.
+                    self.incremental_folders
+                        .get_or_insert_with(BTreeMap::new)
+                        .entry(item.row.folder_key().to_owned())
+                        .or_default()
+                        .insert(item.row.key.clone());
+                    return Ok(Some(Search::More));
                 }
             }
         }
-        if let Changes::Paths(paths) = &mut self.pending
-            && let Some((key, _)) = paths.pop_first()
-        {
-            if matches!(self.stage, Stage::Done) {
-                // An arrival can wake a review that finished days ago. Use
-                // the start of this incremental review for its date range.
-                self.review_at = context.conditions.wall_ms();
-            }
-            // An actual image can arrive as a Folder scope when it replaced a
-            // directory. Look up every exact key, never descend the folder.
-            let row = context.reader.by_key(&key)?;
-            self.update_review_row(&key, row.as_ref(), None);
-            if let Some(row) = row {
-                if self.eligible(&row, None) {
-                    self.incremental = Some(CheckedRow { row, check: None });
-                }
-            }
+        if self.incremental_folders.take().is_some() {
+            self.save_progress(context, db)?;
+        }
+        if !self.pending.is_empty() {
             return Ok(Some(Search::More));
         }
         Ok(None)
@@ -581,15 +750,6 @@ impl<B: Backend> Review<B> {
         }
     }
 
-    fn count_build(plan: &mut BuildPlan, id: Uuid, complete: bool) {
-        if let Some(count) = plan.counts.get_mut(&id) {
-            count.target += 1;
-            if complete {
-                count.completed += 1;
-            }
-        }
-    }
-
     fn build_step(
         &mut self,
         context: &Context,
@@ -601,15 +761,7 @@ impl<B: Backend> Review<B> {
                 || !self.eligible(&r.row, self.review_only)
                 || self.backend.folder_failed(r.row.folder())
         }) {
-            let row = plan.page.pop_front().unwrap();
-            if self.eligible(&row.row, self.review_only) {
-                Self::count_build(
-                    &mut plan,
-                    self.target_id(&row.row).unwrap(),
-                    row.check == Some(Check::Complete)
-                        && !self.backend.folder_failed(row.row.folder()),
-                );
-            }
+            plan.page.pop_front();
         }
         if let Some(first) = plan.page.front() {
             if first.check == Some(Check::Needed) {
@@ -665,38 +817,77 @@ impl<B: Backend> Review<B> {
                     .map(|row| CheckedRow { row, check: None }),
             );
         } else {
-            // Use the completed build traversal's counts. This also includes
-            // items the manual creator finished while a hold was in effect.
-            let now = context.conditions.wall_ms();
-            if self.counts_dirty {
-                let counts = self.progress.lock().unwrap().counts.clone();
-                for (id, count) in counts {
-                    if !plan.counts.contains_key(&id) || self.missing.contains_key(&id) {
-                        self.publish_counts(context, db, id, count)?;
+            let recount = plan.recount.get_or_insert_with(|| {
+                self.folder_counts
+                    .iter()
+                    .filter(|((_, id), (target, completed))| {
+                        self.review_only.is_none_or(|only| only == *id)
+                            && !self.missing.contains_key(id)
+                            && completed < target
+                    })
+                    .map(|((folder, _), _)| folder.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            });
+            // An incremental scan may have finished a queued folder in the meantime.
+            while recount.front().is_some_and(|folder| {
+                !self
+                    .folder_counts
+                    .range((folder.clone(), Uuid::nil())..)
+                    .take_while(|((key, _), _)| key == folder)
+                    .any(|((_, id), (target, completed))| {
+                        self.review_only.is_none_or(|only| only == *id)
+                            && !self.missing.contains_key(id)
+                            && completed < target
+                    })
+            }) {
+                recount.pop_front();
+            }
+            if let Some(folder) = recount.front().cloned() {
+                match self.scan_folder(
+                    context,
+                    FolderLookup::Key(&folder),
+                    self.review_only,
+                    &BTreeSet::new(),
+                    db,
+                )? {
+                    Read::Ready(None) => {
+                        self.stage = Stage::NotReady;
+                        return Ok(Search::Exhausted);
                     }
+                    Read::Cancelled => {}
+                    Read::Ready(Some(scan)) => {
+                        recount.pop_front();
+                        self.replace_folder(&folder, scan.counts, self.review_only);
+                    }
+                    Read::Bad => unreachable!(),
                 }
-            }
-            for (id, mut count) in plan.counts {
-                if !self.missing.contains_key(&id) {
-                    count.counted_at_ms = now;
-                    self.publish_counts(context, db, id, count)?;
+            } else {
+                for target in self.targets().iter().filter(|t| {
+                    self.review_only.is_none_or(|id| id == t.id)
+                        && (!self.missing.contains_key(&t.id) || self.counts_dirty.contains(&t.id))
+                }) {
+                    self.publish_counts(
+                        context,
+                        db,
+                        target.id,
+                        self.count_for(target.id, context.conditions.wall_ms()),
+                    )?;
                 }
+                self.counts_dirty.clear();
+                self.stage = Stage::Done;
+                return Ok(Search::More);
             }
-            self.counts_dirty = false;
-            self.stage = Stage::Done;
-            return Ok(Search::More);
         }
         self.stage = Stage::Building(plan);
         Ok(Search::More)
     }
 
     fn save_progress(&mut self, context: &Context, db: &IdlePrepareDb) -> Result<(), Failure> {
-        if self.counts_dirty {
-            let counts = self.progress.lock().unwrap().counts.clone();
-            for (id, count) in counts {
-                self.publish_counts(context, db, id, count)?;
-            }
-            self.counts_dirty = false;
+        let at = context.conditions.wall_ms();
+        for id in std::mem::take(&mut self.counts_dirty) {
+            self.publish_counts(context, db, id, self.count_for(id, at))?;
         }
         Ok(())
     }
@@ -739,7 +930,7 @@ impl<B: Backend> Review<B> {
     fn consume(&mut self, candidate: &Candidate<B::Admission>) {
         match candidate.source {
             Source::Incremental => {
-                self.incremental.take();
+                self.incremental.pop_front();
             }
             Source::Review => {
                 if let Stage::Building(plan) = &mut self.stage {
@@ -753,12 +944,17 @@ impl<B: Backend> Review<B> {
         &mut self,
         context: &Context,
         id: Uuid,
-        source: Source,
+        folder: &str,
         created: bool,
         elapsed: Duration,
     ) {
-        let can_increment = source == Source::Review
-            && self.favorite_list_state(context, id) == (ListState::Ready, false);
+        let can_publish = self.favorite_list_state(context, id) == (ListState::Ready, false);
+        let mut delta = 0;
+        if let Some((target, completed)) = self.folder_counts.get_mut(&(folder.to_owned(), id)) {
+            delta = if *completed < *target { 1 } else { 0 };
+            *completed += delta;
+            self.counts_dirty.insert(id);
+        }
         let mut progress = self.progress.lock().unwrap();
         if created {
             self.recent.push_back(elapsed);
@@ -773,11 +969,8 @@ impl<B: Backend> Review<B> {
                     / self.recent.len() as f64,
             );
         }
-        if can_increment && let Some(count) = progress.counts.get_mut(&id) {
-            // Counts are the last review's target snapshot; changes during a
-            // review cannot make the displayed completed exceed that snapshot.
-            count.completed = (count.completed + 1).min(count.target);
-            self.counts_dirty = true;
+        if can_publish && let Some(count) = progress.counts.get_mut(&id) {
+            count.completed = (count.completed + delta).min(count.target);
         }
     }
 
@@ -806,7 +999,7 @@ impl<B: Backend> Review<B> {
                 item.check = None;
             }
         }
-        if let Some(item) = &mut self.incremental {
+        for item in &mut self.incremental {
             item.check = None;
         }
     }
@@ -886,17 +1079,13 @@ impl<B: Backend> Review<B> {
             return Ok(result);
         }
         self.consume(&candidate);
-        if candidate.source == Source::Review && !self.missing.contains_key(&candidate.favorite) {
-            if let Stage::Building(plan) = &mut self.stage {
-                Self::count_build(
-                    plan,
-                    candidate.favorite,
-                    matches!(
-                        result,
-                        CreateOutcome::Created | CreateOutcome::AlreadyExists
-                    ),
-                );
-            }
+        if candidate.source == Source::Incremental && matches!(result, CreateOutcome::Unreadable(_))
+        {
+            self.update_review_row(
+                &candidate.row.key,
+                Some(&candidate.row),
+                Some(Check::Skipped),
+            );
         }
         if matches!(
             result,
@@ -912,7 +1101,7 @@ impl<B: Backend> Review<B> {
             self.record_completed(
                 context,
                 candidate.favorite,
-                candidate.source,
+                candidate.row.folder_key(),
                 matches!(result, CreateOutcome::Created),
                 started.elapsed(),
             );

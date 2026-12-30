@@ -34,6 +34,9 @@ impl Row {
             _ => PathBuf::from(&self.key),
         }
     }
+    pub(super) fn folder_key(&self) -> &str {
+        self.key.rsplit_once('/').expect("inventory key").0
+    }
     pub fn name(&self) -> &str {
         self.key.rsplit_once('/').expect("inventory key").1
     }
@@ -130,12 +133,42 @@ impl Reader {
         &self,
         folder: i64,
         cutoff: i64,
+        visit: impl FnMut(Row, bool) -> Result<bool, Failure>,
+    ) -> Result<Option<bool>, Failure> {
+        self.visit_folder_with_id(cutoff, |_| Ok(Some(folder)), visit)
+    }
+
+    pub(super) fn visit_folder_by_key(
+        &self,
+        folder: &str,
+        cutoff: i64,
+        visit: impl FnMut(Row, bool) -> Result<bool, Failure>,
+    ) -> Result<Option<bool>, Failure> {
+        self.visit_folder_with_id(
+            cutoff,
+            |tx| {
+                tx.query_row("SELECT id FROM folders WHERE path=?1", [folder], |r| {
+                    r.get(0)
+                })
+                .optional()
+            },
+            visit,
+        )
+    }
+
+    fn visit_folder_with_id(
+        &self,
+        cutoff: i64,
+        folder_id: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<Option<i64>>,
         mut visit: impl FnMut(Row, bool) -> Result<bool, Failure>,
     ) -> Result<Option<bool>, Failure> {
         let Some(c) = self.open()? else {
             return Ok(None);
         };
         let tx = c.unchecked_transaction().map_err(|e| self.read_error(e))?;
+        let Some(folder) = folder_id(&tx).map_err(|e| self.read_error(e))? else {
+            return Ok(Some(true));
+        };
         // The implicit (folder_id,name) primary-key index keeps each query
         // local to this folder, independently of the global mtime index.
         let unknown: bool = tx.query_row(
