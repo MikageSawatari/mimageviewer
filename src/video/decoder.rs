@@ -10251,52 +10251,54 @@ mod audio_tail_seek_fixture_tests {
         }
     }
 
-    #[test]
-    fn audio_resample_forward_gap_drains_old_tail_before_reanchoring() {
-        fn convert(chunks: &[(i64, Vec<i16>)]) -> Vec<super::AudioFrame> {
-            use ffmpeg_the_third::format::sample::{Sample, Type as SampleType};
-            use ffmpeg_the_third::util::frame::audio::Audio;
-            ffmpeg_the_third::init().unwrap();
-            let path =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tail/tail4ms.wav");
-            let input = ffmpeg_the_third::format::input(&path).unwrap();
-            let mut setup =
-                super::build_audio_setup(&input, 0, 44_100, MediaTimeline::from_input(&input))
-                    .unwrap();
-            let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
-            clock.set_playing(true);
-            let state = AtomicU8::new(state_code::PLAYING);
-            let cancel = AtomicBool::new(false);
-            let (tx, rx) = bounded(32);
-            let mut timeline = AudioResampleTimeline::default();
-            let mut trim = None;
-            for (pts, samples) in chunks {
-                let mut frame = Audio::empty();
-                unsafe {
-                    frame.alloc(
-                        Sample::I16(SampleType::Packed),
-                        samples.len() / 2,
-                        ffmpeg_the_third::ChannelLayoutMask::STEREO,
-                    );
-                    frame.set_rate(48_000);
-                    (*frame.as_mut_ptr()).pts = *pts;
-                    let data = (*frame.as_mut_ptr()).data[0] as *mut i16;
-                    std::slice::from_raw_parts_mut(data, samples.len()).copy_from_slice(samples);
-                }
-                assert!(super::emit_audio_frame(
-                    &mut setup,
-                    &mut frame,
-                    &mut trim,
-                    0,
-                    None,
-                    None,
-                    &mut timeline,
-                    &clock,
-                    &tx,
-                    &state,
-                    &cancel
-                ));
+    fn audio_resample_frames_for_test(
+        chunks: &[(i64, Vec<i16>)],
+        output_rate: u32,
+        drain_at_end: bool,
+    ) -> Vec<super::AudioFrame> {
+        use ffmpeg_the_third::format::sample::{Sample, Type as SampleType};
+        use ffmpeg_the_third::util::frame::audio::Audio;
+        ffmpeg_the_third::init().unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tail/tail4ms.wav");
+        let input = ffmpeg_the_third::format::input(&path).unwrap();
+        let mut setup =
+            super::build_audio_setup(&input, 0, output_rate, MediaTimeline::from_input(&input))
+                .unwrap();
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.set_playing(true);
+        let state = AtomicU8::new(state_code::PLAYING);
+        let cancel = AtomicBool::new(false);
+        let (tx, rx) = bounded(32);
+        let mut timeline = AudioResampleTimeline::default();
+        let mut trim = None;
+        for (pts, samples) in chunks {
+            let mut frame = Audio::empty();
+            unsafe {
+                frame.alloc(
+                    Sample::I16(SampleType::Packed),
+                    samples.len() / 2,
+                    ffmpeg_the_third::ChannelLayoutMask::STEREO,
+                );
+                frame.set_rate(48_000);
+                (*frame.as_mut_ptr()).pts = *pts;
+                let data = (*frame.as_mut_ptr()).data[0] as *mut i16;
+                std::slice::from_raw_parts_mut(data, samples.len()).copy_from_slice(samples);
             }
+            assert!(super::emit_audio_frame(
+                &mut setup,
+                &mut frame,
+                &mut trim,
+                0,
+                None,
+                None,
+                &mut timeline,
+                &clock,
+                &tx,
+                &state,
+                &cancel
+            ));
+        }
+        if drain_at_end {
             assert!(super::drain_audio_resampler(
                 &mut setup,
                 &mut timeline,
@@ -10309,8 +10311,12 @@ mod audio_tail_seek_fixture_tests {
                 &cancel,
                 "test_eos"
             ));
-            rx.try_iter().collect()
         }
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn audio_resample_forward_gap_drains_old_tail_before_reanchoring() {
         let burst: Vec<i16> = (0..192)
             .flat_map(|index| {
                 let sample =
@@ -10318,8 +10324,12 @@ mod audio_tail_seek_fixture_tests {
                 [sample, sample]
             })
             .collect();
-        let fresh = convert(&[(0, burst.clone())]);
-        let gapped = convert(&[(0, burst), (48_000, vec![0; 4800 * 2])]);
+        let fresh = audio_resample_frames_for_test(&[(0, burst.clone())], 44_100, true);
+        let gapped = audio_resample_frames_for_test(
+            &[(0, burst), (48_000, vec![0; 4800 * 2])],
+            44_100,
+            true,
+        );
         let reference: Vec<f32> = fresh
             .iter()
             .flat_map(|frame| frame.samples.iter().copied())
@@ -10354,6 +10364,54 @@ mod audio_tail_seek_fixture_tests {
         }
         assert_eq!(new_frames, 4410);
         assert!((new_end - 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn short_head_audio_1377_decoded_forward_gap_pump_ready_before_eof() {
+        use crate::video::audio::ShortHeadAudioPumpForTest;
+        use crate::video::engine::{EngineEvent, state::AudioEvent};
+        // Use the real decoder emission/resampler path at equal rates. The PCM
+        // input frames have a genuine 10ms gap, with no final resampler drain.
+        let frames = audio_resample_frames_for_test(
+            &[(0, vec![8192; 96 * 2]), (576, vec![8192; 4848 * 2])],
+            48_000,
+            false,
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|f| f.pts_secs < 0.012 - 1e-9)
+                .map(|f| f.samples.len() / 2)
+                .sum::<usize>(),
+            96
+        );
+        assert_eq!(
+            frames.iter().map(|f| f.samples.len() / 2).sum::<usize>(),
+            4944
+        );
+        assert!(frames.iter().any(|f| (f.pts_secs - 0.012).abs() < 1e-9));
+
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (tx, rx) = bounded(32);
+        let (event_tx, event_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start(
+            rx,
+            clock.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(state_code::LOADING)),
+            EngineEventSender::new(event_tx, Arc::new(VideoUiWake::default())),
+        );
+        for frame in frames {
+            tx.send(frame).unwrap();
+        }
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            EngineEvent::Audio(AudioEvent::BufferReady { epoch: 0, .. })
+        ));
+        assert!(!clock.is_demux_exhausted());
+        assert!(!clock.audio_decoded_eos(0));
+        pump.finish();
+        drop(tx);
     }
 
     #[test]

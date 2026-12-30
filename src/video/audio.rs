@@ -2902,7 +2902,7 @@ fn run_pump(
                     }
                 }
                 #[cfg(windows)]
-                let mut user_applied = false;
+                let mut user_applied = None;
                 #[cfg(windows)]
                 let (output_samples, mut current_pdc_latency_secs): (
                     Vec<f32>,
@@ -2910,15 +2910,17 @@ fn run_pump(
                 ) = if let Some(b) = &dsp_bridge {
                     if dsp_allowed
                         && !block_effects_bypassed
-                        && (real || last_real_stages.user)
                         && b.is_enabled()
                         && b.active_slot_count() > 0
+                        && (real
+                            || last_real_stages
+                                .user
+                                .is_some_and(|latency| latency == b.total_latency_samples()))
                     {
                         fx_out.resize(stretched.samples.len(), 0.0);
                         let process_result = b.process_block(&stretched.samples, &mut fx_out);
                         let success = process_result.is_ok();
                         if success {
-                            user_applied = true;
                             // 連続成功カウンタを進め、`HEALTHY_RESET` 回連続成功でようやく
                             // 失敗カウンタをリセット (= partial desync 中の偶発 Ok で counter が
                             // 不当にゼロ戻りするのを防ぐ)
@@ -2928,6 +2930,7 @@ fn run_pump(
                                 vst3_consecutive_failures = 0;
                             }
                             let total_lat_samples = b.total_latency_samples();
+                            user_applied = Some(total_lat_samples);
                             let lat_secs = if total_lat_samples > 0 {
                                 total_lat_samples as f64 / sample_rate as f64
                             } else {
@@ -3013,25 +3016,26 @@ fn run_pump(
                 );
 
                 #[cfg(windows)]
-                let mut effetune_applied = false;
+                let mut sound_applied = None;
                 #[cfg(windows)]
                 let user_latency_secs = current_pdc_latency_secs;
                 #[cfg(windows)]
                 let mut applied_effetune_latency_secs = 0.0;
-                #[cfg(windows)]
-                let mut effetune_generation = None;
                 #[cfg(windows)]
                 if dsp_allowed
                     && !block_effects_bypassed
                     && let Some(slot) = effetune_slot.as_ref()
                 {
                     if let Some((generation, bridge)) = slot.snapshot() {
+                        let mut sound_latency_samples = bridge.total_latency_samples();
                         if effetune_reset_failed_serial != Some(block.serial)
                             && (real
-                                || (last_real_stages.sound == Some(generation) && !slot.is_stale()))
+                                || (last_real_stages.sound
+                                    == Some((generation, sound_latency_samples))
+                                    && !slot.is_stale()))
                         {
                             let mut effetune_latency_secs =
-                                bridge.total_latency_samples() as f64 / sample_rate as f64;
+                                sound_latency_samples as f64 / sample_rate as f64;
                             let mut admission =
                                 slot.admit(current_pdc_latency_secs, effetune_latency_secs);
                             let recovering = real && admission.is_ok() && slot.is_stale();
@@ -3047,8 +3051,9 @@ fn run_pump(
                             };
                             if recovering && recovery.is_ok() {
                                 // Reset may publish a new latency. Re-admit once, without another reset.
+                                sound_latency_samples = bridge.total_latency_samples();
                                 effetune_latency_secs =
-                                    bridge.total_latency_samples() as f64 / sample_rate as f64;
+                                    sound_latency_samples as f64 / sample_rate as f64;
                                 admission =
                                     slot.admit(current_pdc_latency_secs, effetune_latency_secs);
                             }
@@ -3073,8 +3078,8 @@ fn run_pump(
                                         );
                                     match bridge.process_block(input, &mut effetune_out) {
                                         Ok(()) => {
-                                            effetune_applied = true;
-                                            effetune_generation = Some(generation);
+                                            sound_applied =
+                                                Some((generation, sound_latency_samples));
                                             effetune_health.succeeded();
                                             applied_effetune_latency_secs =
                                                 effetune_latency_secs + input_latency_secs;
@@ -3107,12 +3112,9 @@ fn run_pump(
                 }
 
                 #[cfg(windows)]
-                if real {
-                    last_real_stages = AppliedAudioStages {
-                        user: user_applied,
-                        sound: effetune_generation,
-                    };
-                }
+                let effetune_applied = sound_applied.is_some();
+                #[cfg(windows)]
+                let effetune_generation = sound_applied.map(|(generation, _)| generation);
                 #[cfg(windows)]
                 if !effetune_applied && !block_effects_bypassed {
                     effetune_input_limiter.reset();
@@ -3131,7 +3133,16 @@ fn run_pump(
                 #[cfg(windows)]
                 {
                     effetune_out = reusable_effetune_out;
-                    current_pdc_latency_secs = composition.plugin_latency_secs;
+                    if real {
+                        last_real_stages = AppliedAudioStages {
+                            user: user_applied,
+                            sound: sound_applied,
+                            plugin_latency_secs: composition.plugin_latency_secs,
+                        };
+                    }
+                    // EOS keeps the last real block's timestamp correction,
+                    // independently of which stages can process the drain.
+                    current_pdc_latency_secs = last_real_stages.plugin_latency_secs;
                 }
 
                 epoch_trace.first(
@@ -4076,7 +4087,7 @@ fn audio_ready_with_boost(
 /// 捨てる量は世代の最初のブロックで総フレーム数として 1 回決め、以後は残りを数える。
 /// PTS と実フレーム数には 1 フレーム未満の差があり、ブロックごとに PTS から計算し直すと、
 /// 切り終わりが次のブロックへ移っただけで 1 フレームずれる (§1.1377)。
-/// 決め直すのは、遅延の合計か速さが変わった時だけ。
+/// 遅延の合計か速さが変わった時、または予想時刻より 2 出力フレームを超える空きがある時に決め直す。
 #[derive(Clone, Copy)]
 enum PreTargetTrim {
     None,
@@ -4088,6 +4099,7 @@ enum PreTargetTrim {
         latency_frames: usize,
         speed: f64,
         frames: usize,
+        next_audible_pts: f64,
     },
 }
 
@@ -4122,7 +4134,13 @@ impl PreTargetTrim {
                 latency_frames: previous,
                 speed: previous_speed,
                 frames,
-            } if previous == latency_frames && previous_speed == speed => (target, frames),
+                next_audible_pts,
+            } if previous == latency_frames
+                && previous_speed == speed
+                && audible_pts <= next_audible_pts + 2.0 / rate as f64 * speed =>
+            {
+                (target, frames)
+            }
             Self::Undecided { target } | Self::Remaining { target, .. } => (
                 target,
                 pre_target_frames(audible_pts, target, speed, rate as f64 * 2.0, 2),
@@ -4137,6 +4155,7 @@ impl PreTargetTrim {
                 latency_frames,
                 speed,
                 frames: remaining - cut,
+                next_audible_pts: audible_pts + block_frames as f64 / rate as f64 * speed,
             }
         };
         (cut, audible_pts + cut as f64 / rate as f64 * speed)
@@ -4145,8 +4164,9 @@ impl PreTargetTrim {
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct AppliedAudioStages {
-    pub user: bool,
-    pub sound: Option<u64>,
+    pub user: Option<u32>,
+    pub sound: Option<(u64, u32)>,
+    pub plugin_latency_secs: f64,
 }
 
 fn remaining_first_chunk_secs(buf: &AudioBuffer) -> f64 {
@@ -5223,6 +5243,17 @@ mod tests {
             sound_enabled: bool,
             hook: impl FnOnce(AudioDspChain, Arc<AvClock>) -> Box<dyn Fn(EffectsPumpTestPoint) + Send>,
         ) -> Self {
+            Self::with_stage_delays(bypassed, 4, latency, user_enabled, sound_enabled, hook)
+        }
+
+        fn with_stage_delays(
+            bypassed: bool,
+            user_latency: u32,
+            latency: u32,
+            user_enabled: bool,
+            sound_enabled: bool,
+            hook: impl FnOnce(AudioDspChain, Arc<AvClock>) -> Box<dyn Fn(EffectsPumpTestPoint) + Send>,
+        ) -> Self {
             use crate::video::dsp::{
                 DspBridge,
                 coordinator::{DspOwner, DspProcessingCoordinator},
@@ -5231,7 +5262,15 @@ mod tests {
             let mut chain = test_chain(coordinator.clone());
             chain.effects_bypass.store(bypassed, Ordering::Release);
             chain.effetune.set_pre_limiter_enabled(false);
-            let user = Arc::new(EffectsTestProcessor::default());
+            let user = Arc::new(EffectsTestProcessor {
+                latency: user_latency,
+                delay: Mutex::new(std::collections::VecDeque::from(vec![
+                    0.0;
+                    user_latency as usize
+                        * 2
+                ])),
+                ..Default::default()
+            });
             let sound = Arc::new(EffectsTestProcessor {
                 latency,
                 delay: Mutex::new(std::collections::VecDeque::from(vec![
@@ -5467,7 +5506,14 @@ mod tests {
                     priming_blocks as u64
                 }
             );
-            fixture.buffer.lock().unwrap().processed.clear();
+            let (mut end, last_pdc) = {
+                let mut buffer = fixture.buffer.lock().unwrap();
+                let last = buffer.processed.back().unwrap();
+                let end = last.audible_pts_secs + last.duration_secs;
+                let pdc = last.pdc_latency_secs_at_process;
+                buffer.processed.clear();
+                (end, pdc)
+            };
             fixture
                 .chain
                 .effects_bypass
@@ -5481,6 +5527,9 @@ mod tests {
                     .processed
                     .drain(..)
                     .map(|chunk| {
+                        assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+                        assert_eq!(chunk.pdc_latency_secs_at_process, last_pdc);
+                        end += chunk.duration_secs;
                         emitted_nonzero |= chunk.samples.iter().any(|sample| sample.abs() > 1e-6);
                         chunk.samples.len()
                     })
@@ -5604,6 +5653,86 @@ mod tests {
             assert_eq!(fixture.sound.resets.load(Ordering::Acquire), sound_resets);
             assert_eq!(new_sound.calls.load(Ordering::Acquire), 0);
             assert_eq!(new_sound.resets.load(Ordering::Acquire), 0);
+            drop(buffer);
+            fixture.finish();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn norm_boost_1377_local_eos_skips_user_latency_change() {
+        let mut fixture =
+            EffectsPumpFixture::with_stage_delays(false, 0, 0, true, false, |_, _| {
+                Box::new(|_| {})
+            });
+        fixture.send(1.0);
+        assert!(processed_reaches(&fixture.buffer, 1));
+        assert_eq!(fixture.user.calls.load(Ordering::Acquire), 1);
+        fixture.user.reported_latency.store(2400, Ordering::Release);
+        fixture.clock.note_audio_decoded_eos(0);
+        wait_effects_test(|| fixture.clock.audio_tail_complete());
+        let buffer = fixture.buffer.lock().unwrap();
+        let mut end = 1.0;
+        let mut output = Vec::new();
+        for chunk in &buffer.processed {
+            assert!((chunk.audible_pts_secs - end).abs() < 1e-9);
+            end += chunk.duration_secs;
+            output.extend_from_slice(&chunk.samples);
+        }
+        assert_eq!(fixture.user.calls.load(Ordering::Acquire), 1);
+        assert_eq!(output, vec![0.25; 2880]);
+        assert!((end - 1.03).abs() < 1e-9);
+        drop(buffer);
+        fixture.finish();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn norm_boost_1377_local_eos_skips_sound_latency_changes_in_same_generation() {
+        for new_latency in [0, 4800] {
+            let old_latency = 48;
+            let mut fixture = EffectsPumpFixture::with_stage_delays(
+                false,
+                0,
+                old_latency,
+                false,
+                true,
+                |_, _| Box::new(|_| {}),
+            );
+            fixture.send(1.0);
+            assert!(processed_reaches(&fixture.buffer, 1));
+            assert_eq!(fixture.sound.calls.load(Ordering::Acquire), 1);
+            let before = fixture.sound.resets.load(Ordering::Acquire);
+            fixture
+                .sound
+                .reported_latency
+                .store(new_latency, Ordering::Release);
+            fixture.clock.note_audio_decoded_eos(0);
+            wait_effects_test(|| fixture.clock.audio_tail_complete());
+            let buffer = fixture.buffer.lock().unwrap();
+            let mut end = 1.0;
+            let mut gap = 0.0;
+            let mut output = Vec::new();
+            let first_pdc = buffer
+                .processed
+                .front()
+                .unwrap()
+                .pdc_latency_secs_at_process;
+            for chunk in &buffer.processed {
+                assert!(chunk.audible_pts_secs >= end - 1e-9);
+                gap += (chunk.audible_pts_secs - end).max(0.0);
+                assert_eq!(chunk.pdc_latency_secs_at_process, first_pdc);
+                end = chunk.audible_pts_secs + chunk.duration_secs;
+                output.extend_from_slice(&chunk.samples);
+            }
+            let skipped_frames =
+                old_latency as usize + SafetyLimiter::new(48_000, 2).lookahead_frames;
+            assert!(gap.abs() < 1e-9);
+            assert!((end - (1.03 - skipped_frames as f64 / 48_000.0)).abs() < 1e-9);
+            assert_eq!(output, vec![0.25; (1440 - skipped_frames) * 2]);
+            assert_eq!(fixture.sound.calls.load(Ordering::Acquire), 1);
+            assert_eq!(fixture.sound.resets.load(Ordering::Acquire), before);
+            assert_eq!(fixture.chain.effetune.snapshot().unwrap().0, 7);
             drop(buffer);
             fixture.finish();
         }
@@ -9237,6 +9366,74 @@ mod tests {
                 .0,
             50
         );
+    }
+
+    #[test]
+    fn norm_boost_1377_trim_replans_only_for_genuine_forward_gap() {
+        let rate = 48_000;
+        let latency = 0.015;
+        let mut trim = PreTargetTrim::Undecided { target: 0.0 };
+        assert_eq!(trim.trim(96, -latency, latency, 1.0, rate).0, 96);
+        let (cut, pts) = trim.trim(4848, 0.012 - latency, latency, 1.0, rate);
+        assert_eq!(cut, 144);
+        assert!(pts.abs() < 1e-12);
+
+        let mut trim = PreTargetTrim::Undecided { target: 0.0 };
+        assert_eq!(trim.trim(96, -latency, latency, 1.0, rate).0, 96);
+        // With a 0.75-frame stamp difference, recomputing would cut one frame less.
+        let second_pts = 96.75 / rate as f64 - latency;
+        assert_eq!(trim.trim(1024, second_pts, latency, 1.0, rate).0, 624);
+    }
+
+    #[test]
+    fn short_head_audio_1377_forward_gap_ready_without_eof() {
+        use crate::video::engine::{EngineEvent, state::AudioEvent};
+        use std::time::Duration;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (tx, rx) = bounded(8);
+        let (events, event_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start(
+            rx,
+            clock.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(state_code::LOADING)),
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+        );
+        for (pts_secs, frames) in [(0.0, 96), (0.012, 4848)] {
+            tx.send(AudioFrame {
+                samples: vec![0.25; frames * 2],
+                pts_secs,
+                duration_secs: frames as f64 / 48_000.0,
+                seek_serial: 0,
+                stream_index: 0,
+                queued_wall_secs: 0.0,
+                audio_tx_accounting_epoch: 0,
+                seek_target_secs: None,
+            })
+            .unwrap();
+        }
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            EngineEvent::Audio(AudioEvent::BufferReady { epoch: 0, .. })
+        ));
+        let buffer = pump.buffer.lock().unwrap();
+        assert_eq!(
+            buffer
+                .processed
+                .iter()
+                .map(|chunk| chunk.samples.len() / 2)
+                .sum::<usize>(),
+            4704
+        );
+        assert!(buffer.processed.front().unwrap().audible_pts_secs.abs() < 1e-9);
+        drop(buffer);
+        assert!(!clock.is_demux_exhausted());
+        assert!(!clock.audio_decoded_eos(0));
+        pump.finish();
+        drop(tx);
     }
 
     #[test]
