@@ -61,8 +61,16 @@ pub struct SavedWindowPlacement {
     bytes: [u8; std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>()],
 }
 
+/// A regular hide saves native placement; first tray startup can instead ask
+/// the restore owner to maximize using the then-current normal placement.
+#[derive(Clone, Copy, Debug)]
+pub enum TrayPlacement {
+    Saved(SavedWindowPlacement),
+    MaximizeOnShow,
+}
+
 /// 共有プレースメントスロット。hide 側がセット、show 側が take する。
-pub type PlacementSlot = Arc<Mutex<Option<SavedWindowPlacement>>>;
+pub type PlacementSlot = Arc<Mutex<Option<TrayPlacement>>>;
 
 pub fn new_placement_slot() -> PlacementSlot {
     Arc::new(Mutex::new(None))
@@ -120,6 +128,26 @@ pub(crate) fn restore_window_placement_with_policy(
             crate::logger::log(format!("tray: SetWindowPlacement failed: {e:?}"));
         }
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn show_maximized_from_current_placement(
+    hwnd_raw: isize,
+) -> Result<(), windows::core::Error> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SW_SHOWMAXIMIZED, SetWindowPlacement, WINDOWPLACEMENT,
+    };
+    let hwnd = HWND(hwnd_raw as *mut _);
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetWindowPlacement(hwnd, &mut placement)?;
+    }
+    placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+    unsafe { SetWindowPlacement(hwnd, &placement) }
 }
 
 /// UI スレッドが受け取るトレイイベント (状態同期用、重要な副作用は既にトレイスレッドで完了済)。

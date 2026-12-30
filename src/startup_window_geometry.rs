@@ -101,6 +101,49 @@ pub(crate) fn fit_created_startup_window(hwnd_raw: isize, size: [f32; 2]) {
     }
 }
 
+/// Only hidden startup leaves winit's VISIBLE flag unset. The same owner also
+/// records the single opportunity to arm native maximize after the initial
+/// normal geometry's commands have been applied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InitialTrayVisibility {
+    #[default]
+    Synced,
+    InitialFrame {
+        frame_nr: u64,
+    },
+    AwaitingNativeShow,
+}
+
+impl InitialTrayVisibility {
+    pub(crate) fn pending(&self) -> bool {
+        *self != Self::Synced
+    }
+
+    pub(crate) fn take_placement_opportunity(&mut self, frame_nr: u64) -> bool {
+        if matches!(*self, Self::InitialFrame { frame_nr: initial } if frame_nr > initial) {
+            *self = Self::AwaitingNativeShow;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn adopted(&mut self) {
+        if matches!(self, Self::InitialFrame { .. }) {
+            *self = Self::AwaitingNativeShow;
+        }
+    }
+
+    pub(crate) fn take_visible_sync(&mut self, native_visible: bool, restoring: bool) -> bool {
+        if self.pending() && native_visible && !restoring {
+            *self = Self::Synced;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum StartupWindowGeometry {
     #[default]

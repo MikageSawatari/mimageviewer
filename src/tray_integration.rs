@@ -324,6 +324,13 @@ impl App {
                 self.sync_retained_viewport_visibility_for_tray(ctx, false),
             )
         } else {
+            self.initial_tray_visibility =
+                crate::startup_window_geometry::InitialTrayVisibility::InitialFrame {
+                    frame_nr: ctx.cumulative_frame_nr(),
+                };
+            // The next frame arms the maximized first show; do not depend on
+            // unrelated startup work to produce it.
+            ctx.request_repaint();
             (0, 0)
         };
         self.window_visible = false;
@@ -352,7 +359,7 @@ impl App {
             if let Some(hwnd_raw) = self.main_hwnd {
                 if let Some(slot) = &self.placement_slot {
                     let captured = crate::tray::capture_window_placement(hwnd_raw);
-                    *slot.lock().unwrap() = captured;
+                    *slot.lock().unwrap() = captured.map(crate::tray::TrayPlacement::Saved);
                 }
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -437,11 +444,17 @@ impl App {
             return;
         }
         self.window_visible = true;
+        self.initial_tray_visibility.adopted();
         self.startup_window_geometry
             .adopt_restore_policy(policy.requests_focus());
-        // Native ShowWindow has restored ROOT. Synchronize winit's VISIBLE flag
-        // before later commands (notably the first startup maximize) apply flags.
-        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        // Native restore may have won the race with publishing its initial
+        // maximize intent. Once adopted, a leftover marker has no owner.
+        if let Some(slot) = &self.placement_slot {
+            let mut placement = slot.lock().unwrap();
+            if matches!(*placement, Some(crate::tray::TrayPlacement::MaximizeOnShow)) {
+                *placement = None;
+            }
+        }
         self.sync_tray_resident_media_wake();
         let restored_viewports = self.sync_retained_viewport_visibility_for_tray(ctx, true);
         self.sync_idle_prepare_reasons();

@@ -11,6 +11,55 @@ struct MainWindowRestoreActivity {
 }
 
 #[cfg(windows)]
+fn restore_tray_window(
+    hwnd_raw: isize,
+    saved: Option<crate::tray::TrayPlacement>,
+    policy: MainRestorePolicy,
+    reason: &'static str,
+) {
+    use crate::tray::TrayPlacement;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWNOACTIVATE};
+
+    match saved {
+        Some(TrayPlacement::Saved(saved)) => {
+            // Saved placement already includes the correct showCmd. Avoid
+            // SW_RESTORE to preserve the tray flash/DPI fix.
+            if policy.requests_focus() {
+                crate::tray::restore_window_placement(hwnd_raw, &saved);
+            } else {
+                crate::tray::restore_window_placement_with_policy(hwnd_raw, &saved, policy);
+            }
+            return;
+        }
+        Some(TrayPlacement::MaximizeOnShow) if policy.requests_focus() => {
+            match crate::tray::show_maximized_from_current_placement(hwnd_raw) {
+                Ok(()) => return,
+                Err(error) => crate::logger::log(format!(
+                    "{reason}: initial maximized placement failed: {error:?}"
+                )),
+            }
+        }
+        Some(TrayPlacement::MaximizeOnShow) => {}
+        None => crate::logger::log(format!("{reason}: hidden window has no saved placement")),
+    }
+    // A missing/failed placement, or a nonactivating first restore, takes the
+    // ordinary show path. App retains its deferred startup maximize request.
+    unsafe {
+        let _ = crate::presentation_observer::show_window(
+            HWND(hwnd_raw as *mut _),
+            if policy.requests_focus() {
+                SW_SHOW
+            } else {
+                SW_SHOWNOACTIVATE
+            },
+            crate::presentation_observer::WindowRole::Main,
+            reason,
+        );
+    }
+}
+
+#[cfg(windows)]
 impl MainWindowRestoreActivity {
     fn begin(&self) -> MainWindowRestoreGuard<'_> {
         self.active.fetch_add(1, Ordering::AcqRel);
@@ -192,8 +241,7 @@ impl MainWindowRestoreActivity {
     ) -> ActivationState {
         use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-            WM_PAINT,
+            IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, WM_PAINT,
         };
         let hwnd = HWND(hwnd_raw as *mut _);
         // Win32 can reenter window procedures or wait for the UI thread. Never
@@ -205,33 +253,7 @@ impl MainWindowRestoreActivity {
         // Keep startup maximize pending until the native restore returns.
         let restore = self.begin();
         match main_restore_action(state, policy) {
-            MainRestoreAction::RestoreTray => {
-                if let Some(saved) = saved {
-                    // Saved placement already includes the correct showCmd.
-                    // Avoid SW_RESTORE here to preserve the tray flash/DPI fix.
-                    if policy.requests_focus() {
-                        crate::tray::restore_window_placement(hwnd_raw, &saved);
-                    } else {
-                        crate::tray::restore_window_placement_with_policy(hwnd_raw, &saved, policy);
-                    }
-                } else {
-                    // Existing behavior when GetWindowPlacement failed at hide:
-                    // the HWND is still hidden and must be made visible.
-                    crate::logger::log(format!("{reason}: hidden window has no saved placement"));
-                    unsafe {
-                        let _ = crate::presentation_observer::show_window(
-                            hwnd,
-                            if policy.requests_focus() {
-                                SW_SHOW
-                            } else {
-                                SW_SHOWNOACTIVATE
-                            },
-                            crate::presentation_observer::WindowRole::Main,
-                            reason,
-                        );
-                    }
-                }
-            }
+            MainRestoreAction::RestoreTray => restore_tray_window(hwnd_raw, saved, policy, reason),
             MainRestoreAction::RestoreMinimized => unsafe {
                 let _ = crate::presentation_observer::show_window(
                     hwnd,
@@ -314,10 +336,28 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn tray_start_1417_native_first_size_arrives_during_restore() {
+        native_restore_probe(false, false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_start_1417c_native_initial_placement_maximizes_and_preserves_normal_size() {
+        native_restore_probe(true, false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_start_1417c_native_initial_marker_preserve_foreground_shows_normal() {
+        native_restore_probe(false, true);
+    }
+
+    #[cfg(windows)]
+    fn native_restore_probe(maximized: bool, marked_preserve: bool) {
         use super::{MainRestorePolicy, MainWindowRestoreActivity};
         use std::{cell::Cell, sync::Arc, sync::mpsc};
         use windows::Win32::{
             Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+            Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::*,
         };
@@ -326,6 +366,7 @@ mod tests {
         struct Probe {
             activity: Arc<MainWindowRestoreActivity>,
             first_size: Cell<Option<(bool, bool)>>,
+            first_visible_maximized: Cell<Option<bool>>,
         }
 
         unsafe extern "system" fn window_proc(
@@ -336,6 +377,14 @@ mod tests {
         ) -> LRESULT {
             if message == WM_SIZE {
                 let probe = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Probe;
+                if let Some(probe) = unsafe { probe.as_ref() }
+                    && unsafe { IsWindowVisible(hwnd) }.as_bool()
+                    && probe.first_visible_maximized.get().is_none()
+                {
+                    probe
+                        .first_visible_maximized
+                        .set(Some(unsafe { IsZoomed(hwnd) }.as_bool()));
+                }
                 if let Some(probe) = unsafe { probe.as_ref() }
                     && probe.first_size.get().is_none()
                 {
@@ -364,7 +413,13 @@ mod tests {
         let window_activity = Arc::clone(&activity);
         std::thread::scope(|scope| {
             let window_thread = scope.spawn(move || unsafe {
-                let class_name = w!("mImageViewer.TrayStart1417RestoreProbe");
+                let class_name = if maximized {
+                    w!("mImageViewer.TrayStart1417MaxProbe")
+                } else if marked_preserve {
+                    w!("mImageViewer.TrayStart1417PreserveProbe")
+                } else {
+                    w!("mImageViewer.TrayStart1417RestoreProbe")
+                };
                 let module = GetModuleHandleW(None).unwrap();
                 let class = WNDCLASSW {
                     lpfnWndProc: Some(window_proc),
@@ -376,6 +431,7 @@ mod tests {
                 let probe = Probe {
                     activity: window_activity,
                     first_size: Cell::new(None),
+                    first_visible_maximized: Cell::new(None),
                 };
                 let hwnd = CreateWindowExW(
                     WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -392,6 +448,17 @@ mod tests {
                     None,
                 )
                 .unwrap();
+                // Maximizing may move the offscreen fixture to a monitor. The
+                // empty region keeps it pixel-free even at maximized size.
+                if maximized {
+                    let region = CreateRectRgn(0, 0, 0, 0);
+                    assert!(!region.is_invalid());
+                    let assigned = SetWindowRgn(hwnd, Some(region), false);
+                    if assigned == 0 {
+                        let _ = DeleteObject(region.into());
+                    }
+                    assert_ne!(assigned, 0);
+                }
                 // Ignore creation-time size messages. Observe the first size
                 // delivered after the hidden HWND is ready for restoration.
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, &probe as *const Probe as isize);
@@ -410,7 +477,7 @@ mod tests {
                     DestroyWindow(hwnd).unwrap();
                 }
                 UnregisterClassW(class_name, Some(module.into())).unwrap();
-                probe.first_size.get()
+                (probe.first_size.get(), probe.first_visible_maximized.get())
             });
             let hwnd_raw = ready_rx.recv().unwrap();
             let hwnd = HWND(hwnd_raw as *mut _);
@@ -418,18 +485,54 @@ mod tests {
             assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
             let slot = crate::tray::PlacementSlot::default();
             let ctx = eframe::egui::Context::default();
-            let state = activity.restore_main_window_with_policy(
-                hwnd_raw,
-                &slot,
-                &ctx,
-                "tray_start_1417 native test",
-                MainRestorePolicy::PreserveForeground,
-            );
-            assert_eq!(state, ActivationState::TrayHidden);
+            let normal_size = || {
+                let mut placement = WINDOWPLACEMENT {
+                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                unsafe { GetWindowPlacement(hwnd, &mut placement) }.unwrap();
+                let r = placement.rcNormalPosition;
+                (r.right - r.left, r.bottom - r.top)
+            };
+            let normal = normal_size();
+            if maximized {
+                // Exercise the exact native maximize operation without the
+                // activation helper's explicit SetForegroundWindow call.
+                let restore = activity.begin();
+                super::restore_tray_window(
+                    hwnd_raw,
+                    Some(crate::tray::TrayPlacement::MaximizeOnShow),
+                    MainRestorePolicy::Activate,
+                    "tray_start_1417c native test",
+                );
+                drop(restore);
+                // SetWindowPlacement is allowed to relocate an entirely
+                // offscreen normal rectangle onto a monitor. Its size is the
+                // value we must retain when returning to the ordinary window.
+                assert_eq!(normal_size(), normal);
+            } else {
+                if marked_preserve {
+                    *slot.lock().unwrap() = Some(crate::tray::TrayPlacement::MaximizeOnShow);
+                }
+                let state = activity.restore_main_window_with_policy(
+                    hwnd_raw,
+                    &slot,
+                    &ctx,
+                    "tray_start_1417 native test",
+                    MainRestorePolicy::PreserveForeground,
+                );
+                assert_eq!(state, ActivationState::TrayHidden);
+                assert!(slot.lock().unwrap().is_none());
+            }
             assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+            assert_eq!(unsafe { IsZoomed(hwnd) }.as_bool(), maximized);
             assert!(!activity.in_progress());
             drop(close);
-            assert_eq!(window_thread.join().unwrap(), Some((true, true)));
+            let (first_size, first_visible_maximized) = window_thread.join().unwrap();
+            if !maximized {
+                assert_eq!(first_size, Some((true, true)));
+            }
+            assert_eq!(first_visible_maximized, Some(maximized));
         });
     }
 }

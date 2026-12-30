@@ -855,8 +855,8 @@ fn browser818_presentation_tray_restore_keeps_all_visibility_without_old_media_f
                 .iter()
                 .filter(|command| matches!(command, egui::ViewportCommand::Visible(true)))
                 .count(),
-            1,
-            "ROOT synchronizes winit visibility independently of retained child focus"
+            0,
+            "ordinary tray residency already has winit's visible flag"
         );
         let commands = &output.viewport_output[&viewport].commands;
         assert!(
