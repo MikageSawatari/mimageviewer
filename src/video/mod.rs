@@ -1486,12 +1486,8 @@ pub enum NativeVideoOutputEvent {
     OpenTagViewForTag {
         name: String,
     },
-    /// 音量ノーマライズボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
-    /// OnUnmeasured → スキャン起動)。詳細は `App::handle_toggle_normalize`。
-    ToggleNormalize,
+    NormPopup(crate::video::normalize_types::NormPopupAction),
     ToggleAudioEffects,
-    /// 音量ノーマライズボタン右クリック (どの状態からでもグローバル OFF 化、救済経路)。
-    DisableNormalize,
     /// スキャン中の進捗パネル × ボタン or ESC でキャンセル。
     CancelNormalizeScan,
 }
@@ -6178,9 +6174,8 @@ fn send_native_overlay_command(
         Command::AddTag { name } => NativeVideoOutputEvent::AddTag { name },
         Command::RemoveTag { name } => NativeVideoOutputEvent::RemoveTag { name },
         Command::OpenTagViewForTag { name } => NativeVideoOutputEvent::OpenTagViewForTag { name },
-        Command::ToggleNormalize => NativeVideoOutputEvent::ToggleNormalize,
+        Command::NormPopup(action) => NativeVideoOutputEvent::NormPopup(action),
         Command::ToggleAudioEffects => NativeVideoOutputEvent::ToggleAudioEffects,
-        Command::DisableNormalize => NativeVideoOutputEvent::DisableNormalize,
         Command::CancelNormalizeScan => NativeVideoOutputEvent::CancelNormalizeScan,
     };
     send_native_output_event(tx, source_epoch, event);
@@ -10252,7 +10247,10 @@ fn run_native_video_output(
                         presenter.request_overlay_render();
                     }
                     NativeVideoOutputCommand::SetNormalizeOverlayState { state } => {
-                        presenter.set_overlay_normalize_state(state);
+                        if presenter.set_overlay_normalize_state(state) {
+                            window_pump.mark_cursor_activity(cur_generation)?;
+                            presenter.mark_overlay_cursor_activity();
+                        }
                     }
                     NativeVideoOutputCommand::RaiseHudToTop { diagnostic } => {
                         window_pump.raise_hud_from_upstream(cur_generation, diagnostic)?;
@@ -12048,19 +12046,8 @@ fn run_native_video_output(
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleAudioEffects => {
                                     send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::ToggleAudioEffects);
                                 }
-                                crate::video::native_presenter::NativeOverlayCommand::ToggleNormalize => {
-                                    send_native_output_event(
-                                        &ui_event_tx,
-                                        event_epoch,
-                                        NativeVideoOutputEvent::ToggleNormalize,
-                                    );
-                                }
-                                crate::video::native_presenter::NativeOverlayCommand::DisableNormalize => {
-                                    send_native_output_event(
-                                        &ui_event_tx,
-                                        event_epoch,
-                                        NativeVideoOutputEvent::DisableNormalize,
-                                    );
+                                crate::video::native_presenter::NativeOverlayCommand::NormPopup(action) => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::NormPopup(action));
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::CancelNormalizeScan => {
                                     send_native_output_event(
@@ -16394,7 +16381,6 @@ impl VideoPlayer {
             .clear_range_fill_failures();
     }
 
-    #[cfg(all(test, windows))]
     pub(crate) fn normalize_track_measurement(
         &self,
         stream_index: usize,

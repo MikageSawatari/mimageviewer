@@ -8348,6 +8348,16 @@ enum QuantizedSliderInput {
 }
 
 const QUANTIZED_SLIDER_FILL_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 194, 62);
+const NORM_POPUP_ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 198, 62);
+const NORM_POPUP_KNOB_RADIUS: f32 = 6.5;
+
+struct QuantizedSliderAppearance {
+    fill_color: egui::Color32,
+    knob_color: egui::Color32,
+    enabled: bool,
+    knob_radius: f32,
+    track_half_height: f32,
+}
 
 /// Draw the position under the pointer while it owns the slider. Send the
 /// first step of each press, and deduplicate subsequent steps within that
@@ -8360,17 +8370,36 @@ fn draw_quantized_slider(
     steps: usize,
     position: f32,
     reset_position: f32,
+    appearance: QuantizedSliderAppearance,
 ) -> (Option<QuantizedSliderInput>, Option<usize>) {
+    let QuantizedSliderAppearance {
+        fill_color,
+        knob_color,
+        enabled,
+        knob_radius,
+        track_half_height,
+    } = appearance;
     debug_assert!(steps >= 2);
+    if !enabled {
+        crate::video::playback_controls::finish_moved_control(ui.ctx(), id);
+    }
     let was_drawn = ui.ctx().read_response(id).is_some();
-    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
-    if response.hovered() || response.dragged() {
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    if enabled && (response.hovered() || response.dragged()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
-    let radius = 6.0_f32.min(rect.width() * 0.5);
+    let radius = knob_radius.min(rect.width() * 0.5);
     let track = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + radius, rect.center().y - 3.0),
-        egui::pos2(rect.right() - radius, rect.center().y + 3.0),
+        egui::pos2(rect.left() + radius, rect.center().y - track_half_height),
+        egui::pos2(rect.right() - radius, rect.center().y + track_half_height),
     );
     let (primary_down, primary_pressed) = ui
         .ctx()
@@ -8385,7 +8414,9 @@ fn draw_quantized_slider(
         data.get_temp::<usize>(id)
     });
     let mut shown_step = None;
-    let (position, input) = if response.double_clicked() || response.triple_clicked() {
+    let (position, input) = if !enabled {
+        (position, None)
+    } else if response.double_clicked() || response.triple_clicked() {
         (reset_position, Some(QuantizedSliderInput::Reset))
     } else if (held || response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked())
         && track.width() > 0.0
@@ -8415,12 +8446,16 @@ fn draw_quantized_slider(
     painter.rect_filled(
         egui::Rect::from_min_max(track.min, egui::pos2(x, track.bottom())),
         2.0,
-        QUANTIZED_SLIDER_FILL_COLOR,
+        fill_color,
     );
     painter.circle_filled(
         egui::pos2(x, track.center().y),
         radius,
-        ui.visuals().widgets.noninteractive.fg_stroke.color,
+        if enabled {
+            knob_color
+        } else {
+            egui::Color32::from_gray(120)
+        },
     );
     (input, shown_step)
 }
@@ -8430,6 +8465,676 @@ const SPEED_FINE_VALUE_HEIGHT: f32 = 32.0;
 const SPEED_FINE_CONTROL_HEIGHT: f32 = 28.0;
 const SPEED_FINE_HINT_HEIGHT: f32 = 14.0;
 const SPEED_FINE_HINT: &str = "0.05 刻み。音の高さは変わりません";
+
+use crate::video::normalize_types::{NormPopupAction, NormPopupState, NormTrackState};
+
+struct NormPopupLine {
+    text: String,
+    amount: String,
+    effective: bool,
+    measure: bool,
+}
+
+fn norm_popup_line(state: NormPopupState, video: bool) -> NormPopupLine {
+    use crate::video::normalize_boost::{available_boost_db, boost_db, boost_share, rounded_range};
+    let kind = if video { "動画" } else { "曲" };
+    let mut amount = String::new();
+    let mut effective = false;
+    let mut measure = false;
+    let text = match state.track {
+        NormTrackState::Off => "オフのため変わりません".to_owned(),
+        NormTrackState::Measuring => "強弱の幅を測定中 (再生は続きます)".to_owned(),
+        NormTrackState::Unmeasured => {
+            measure = true;
+            "未測定".to_owned()
+        }
+        NormTrackState::Short => format!("短い{kind}のため対象外"),
+        NormTrackState::Failed => "強弱の幅を測れませんでした".to_owned(),
+        NormTrackState::Missing => "強弱の幅 未測定".to_owned(),
+        NormTrackState::Range(raw) => {
+            let width = rounded_range(raw);
+            let available = available_boost_db(raw);
+            let description = if width <= 5.0 {
+                "狭い"
+            } else if width < 10.0 {
+                "ふつう"
+            } else {
+                "広い"
+            };
+            let extra = boost_db(available, boost_share(state.level));
+            effective = state.enabled && extra > 0.0;
+            let suffix = if available == 0.0 {
+                "対象外"
+            } else if state.level == 0 {
+                "+0 dB"
+            } else {
+                amount = format!("+{extra:.1} dB");
+                ""
+            };
+            format!("強弱の幅 {width:.1} LU（{description}）→ {suffix}")
+        }
+    };
+    NormPopupLine {
+        text: format!("この{kind}: {text}"),
+        amount,
+        effective,
+        measure,
+    }
+}
+
+/// Draw the same normalization controls above either HUD, using a fixed row
+/// geometry and the child frame's scrolling/clamping rules.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_norm_popup(
+    ctx: &egui::Context,
+    id: egui::Id,
+    anchor_x: f32,
+    container_left: f32,
+    container_width: f32,
+    hud_top: f32,
+    popup_top: f32,
+    state: NormPopupState,
+    video: bool,
+    rect_out: &mut Option<egui::Rect>,
+) -> Option<NormPopupAction> {
+    let mut action = None;
+    let (rect, _) = draw_child_popup(
+        ctx,
+        id,
+        anchor_x,
+        container_left,
+        container_width,
+        328.0,
+        hud_top,
+        popup_top,
+        egui::Vec2::ZERO,
+        |_| 98.0,
+        |ui, width| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 98.0), egui::Sense::hover());
+            let padding = 5.0_f32.min(width * 0.1);
+            let x = rect.left() + padding;
+            let right = (rect.right() - padding).max(x);
+            let inner_width = right - x;
+            let y = rect.top();
+            let painter = ui.painter();
+            let ink = egui::Color32::from_gray(238);
+            let weak = egui::Color32::from_gray(205);
+            let off = egui::Color32::from_gray(110);
+            let label_color = if state.enabled { ink } else { off };
+            let body_color = if state.enabled { weak } else { off };
+            let font = |size| crate::ui_fonts::hud_text_font(size);
+            let fitted_text = |pos, align, text: &str, size, color, max_width: f32| {
+                if max_width > 0.0 {
+                    let natural = painter
+                        .layout_no_wrap(text.to_owned(), font(size), color)
+                        .size()
+                        .x;
+                    let fitted = size * (max_width / natural.max(1.0)).min(1.0);
+                    painter.text(pos, align, text, font(fitted), color);
+                }
+            };
+            let check_size = 14.0_f32.min(inner_width * 0.2);
+            let checkbox = egui::Rect::from_min_size(
+                egui::pos2(x, y + 11.0 - check_size * 0.5),
+                egui::Vec2::splat(check_size),
+            );
+            let check_row = egui::Rect::from_min_max(checkbox.min, egui::pos2(right, y + 22.0));
+            let check = ui.interact(check_row, id.with("enable"), egui::Sense::CLICK);
+            painter.rect_filled(
+                checkbox,
+                3.0,
+                if state.enabled {
+                    egui::Color32::from_rgb(0, 92, 128)
+                } else {
+                    egui::Color32::from_gray(60)
+                },
+            );
+            painter.rect_stroke(
+                checkbox,
+                3.0,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
+                egui::StrokeKind::Inside,
+            );
+            if state.enabled {
+                let scale = check_size / 14.0;
+                painter.line(
+                    vec![
+                        checkbox.min + egui::vec2(3.0, 7.0) * scale,
+                        checkbox.min + egui::vec2(6.0, 10.0) * scale,
+                        checkbox.min + egui::vec2(11.0, 3.0) * scale,
+                    ],
+                    egui::Stroke::new(2.0 * scale, ink),
+                );
+            }
+            let check_label_x = checkbox.right() + 7.0_f32.min(inner_width * 0.1);
+            fitted_text(
+                egui::pos2(check_label_x, y + 11.0),
+                egui::Align2::LEFT_CENTER,
+                "音量ノーマライズ",
+                12.5,
+                ink,
+                right - check_label_x,
+            );
+            if check.clicked() {
+                action = Some(if state.enabled {
+                    NormPopupAction::Disable
+                } else {
+                    NormPopupAction::Enable
+                });
+            }
+            painter.hline(
+                x..=right,
+                y + 27.0,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(62)),
+            );
+            let left_slot = 27.5_f32.min(inner_width * 0.25);
+            let right_slot = 31.5_f32.min(inner_width * 0.25);
+            let slider = egui::Rect::from_min_max(
+                egui::pos2(x + left_slot, y + 50.0),
+                egui::pos2(right - right_slot, y + 78.0),
+            );
+            let line = norm_popup_line(
+                NormPopupState {
+                    level: 100,
+                    ..state
+                },
+                video,
+            );
+            let fill = if line.effective {
+                NORM_POPUP_ACCENT
+            } else {
+                egui::Color32::from_gray(if state.enabled { 140 } else { 74 })
+            };
+            let (input, shown) = draw_quantized_slider(
+                ui,
+                slider,
+                id.with("level"),
+                21,
+                state.level.min(100) as f32 / 100.0,
+                0.0,
+                QuantizedSliderAppearance {
+                    fill_color: fill,
+                    knob_color: ink,
+                    enabled: state.enabled,
+                    knob_radius: NORM_POPUP_KNOB_RADIUS,
+                    track_half_height: 2.5,
+                },
+            );
+            let level = match input {
+                Some(QuantizedSliderInput::Reset) => {
+                    action = Some(NormPopupAction::SetLevel(0));
+                    0
+                }
+                Some(QuantizedSliderInput::Step(step)) => {
+                    let value = step as u32 * 5;
+                    action = Some(NormPopupAction::SetLevel(value));
+                    value
+                }
+                None => shown.map_or(state.level.min(100), |step| step as u32 * 5),
+            };
+            let percent_slot = 40.0_f32.min(inner_width * 0.3);
+            let end_color = if state.enabled {
+                egui::Color32::from_gray(165)
+            } else {
+                off
+            };
+            fitted_text(
+                egui::pos2(x, y + 41.0),
+                egui::Align2::LEFT_CENTER,
+                "静かな所を持ち上げる",
+                12.5,
+                label_color,
+                inner_width - percent_slot,
+            );
+            fitted_text(
+                egui::pos2(right, y + 41.0),
+                egui::Align2::RIGHT_CENTER,
+                &format!("{level}%"),
+                12.5,
+                label_color,
+                percent_slot,
+            );
+            fitted_text(
+                egui::pos2(x, y + 64.0),
+                egui::Align2::LEFT_CENTER,
+                "なし",
+                11.0,
+                end_color,
+                left_slot,
+            );
+            fitted_text(
+                egui::pos2(right, y + 64.0),
+                egui::Align2::RIGHT_CENTER,
+                "最大",
+                11.0,
+                end_color,
+                right_slot,
+            );
+            let radius = NORM_POPUP_KNOB_RADIUS.min(slider.width() * 0.5);
+            for i in 0..5 {
+                let tx = egui::lerp(
+                    (slider.left() + radius)..=(slider.right() - radius),
+                    i as f32 / 4.0,
+                );
+                painter.vline(
+                    tx,
+                    (y + 69.0)..=(y + 72.0),
+                    egui::Stroke::new(1.0, egui::Color32::from_gray(110)),
+                );
+            }
+            let line = norm_popup_line(NormPopupState { level, ..state }, video);
+            let button_width = 66.0_f32.min(inner_width * 0.4);
+            let line_right = if line.measure {
+                right - button_width - 4.0_f32.min(inner_width * 0.05)
+            } else {
+                right
+            };
+            let row =
+                egui::Rect::from_min_max(egui::pos2(x, y + 79.0), egui::pos2(line_right, y + 98.0));
+            let mut job = egui::text::LayoutJob::default();
+            let color = if line.effective {
+                NORM_POPUP_ACCENT
+            } else {
+                body_color
+            };
+            let full = format!("{}{}", line.text, line.amount);
+            let natural_width = painter
+                .layout_no_wrap(full, font(11.5), body_color)
+                .size()
+                .x;
+            let size = 11.5 * (row.width() / natural_width.max(1.0)).min(1.0).max(0.01);
+            job.append(
+                &line.text,
+                0.0,
+                egui::TextFormat {
+                    font_id: font(size),
+                    color: body_color,
+                    ..Default::default()
+                },
+            );
+            job.append(
+                &line.amount,
+                0.0,
+                egui::TextFormat {
+                    font_id: font(size),
+                    color,
+                    ..Default::default()
+                },
+            );
+            let galley = painter.layout_job(job);
+            painter.galley(
+                egui::pos2(x, row.center().y - galley.size().y * 0.5),
+                galley,
+                body_color,
+            );
+            ui.interact(row, id.with("range"), egui::Sense::hover())
+                .hover_tip_dark(if video {
+                    "動画の静かな所と大きい所の、音量の差です。LU は dB と同じ大きさの単位です。"
+                } else {
+                    "曲の静かな所と大きい所の、音量の差です。LU は dB と同じ大きさの単位です。"
+                });
+            if line.measure {
+                let button = egui::Rect::from_min_max(
+                    egui::pos2(right - button_width, y + 78.0),
+                    egui::pos2(right, y + 98.0),
+                );
+                let response = ui.interact(button, id.with("measure"), egui::Sense::CLICK);
+                let visuals = ui.style().interact(&response);
+                painter.rect_filled(button, 3.0, visuals.weak_bg_fill);
+                painter.rect_stroke(button, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
+                fitted_text(
+                    button.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "測定する",
+                    11.5,
+                    ink,
+                    button_width,
+                );
+                if response.clicked() {
+                    action = Some(NormPopupAction::Measure);
+                }
+            }
+        },
+    );
+    *rect_out = Some(rect);
+    action
+}
+
+#[doc(hidden)]
+pub fn draw_norm_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
+    use NormTrackState::*;
+    let states = [
+        (Range(15.6), 0),
+        (Range(15.6), 100),
+        (Range(9.0), 70),
+        (Range(4.7), 70),
+        (Short, 70),
+        (Measuring, 70),
+        (Missing, 0),
+        (Unmeasured, 70),
+        (Off, 70),
+        (Failed, 70),
+    ];
+    let ctx = ui.ctx().clone();
+    for (i, (track, level)) in states.into_iter().enumerate() {
+        let x = ui.max_rect().left() + (i % 2) as f32 * 352.0;
+        let bottom = ui.max_rect().top() + 130.0 + (i / 2) as f32 * 128.0;
+        draw_norm_popup(
+            &ctx,
+            egui::Id::unique(("norm_popup_state", i)),
+            x + 176.0,
+            x,
+            352.0,
+            bottom,
+            bottom,
+            NormPopupState {
+                enabled: track != Off,
+                level,
+                track,
+            },
+            false,
+            &mut None,
+        );
+    }
+}
+
+#[cfg(test)]
+mod norm_popup_1377_tests {
+    use super::*;
+
+    #[test]
+    fn norm_popup_1377_text_color_and_measure_button() {
+        use NormTrackState::*;
+        for (video, kind) in [(false, "曲"), (true, "動画")] {
+            for (track, suffix, measure) in [
+                (Off, "オフのため変わりません".to_owned(), false),
+                (
+                    Measuring,
+                    "強弱の幅を測定中 (再生は続きます)".to_owned(),
+                    false,
+                ),
+                (Unmeasured, "未測定".to_owned(), true),
+                (Short, format!("短い{kind}のため対象外"), false),
+                (Failed, "強弱の幅を測れませんでした".to_owned(), false),
+                (Missing, "強弱の幅 未測定".to_owned(), false),
+            ] {
+                let line = norm_popup_line(
+                    NormPopupState {
+                        enabled: track != Off,
+                        level: 70,
+                        track,
+                    },
+                    video,
+                );
+                assert_eq!(line.text, format!("この{kind}: {suffix}"));
+                assert_eq!(line.measure, measure);
+                assert!(!line.effective);
+                assert!(line.amount.is_empty());
+            }
+            for (raw, word, available) in [
+                (5.0, "狭い", 0.0),
+                (5.1, "ふつう", 0.1),
+                (9.9, "ふつう", 4.9),
+                (10.0, "広い", 5.0),
+                (15.6, "広い", 10.6),
+                (25.0, "広い", 16.0),
+            ] {
+                for level in [0, 5, 100] {
+                    let line = norm_popup_line(
+                        NormPopupState {
+                            enabled: true,
+                            level,
+                            track: Range(raw),
+                        },
+                        video,
+                    );
+                    let expected_head = format!("この{kind}: 強弱の幅 {raw:.1} LU（{word}）→ ");
+                    if available == 0.0 {
+                        assert_eq!(line.text, format!("{expected_head}対象外"));
+                    } else if level == 0 {
+                        assert_eq!(line.text, format!("{expected_head}+0 dB"));
+                    } else {
+                        assert_eq!(line.text, expected_head);
+                        assert_eq!(
+                            line.amount,
+                            format!(
+                                "+{:.1} dB",
+                                crate::video::normalize_boost::boost_db(
+                                    crate::video::normalize_boost::available_boost_db(raw),
+                                    level as f64 / 100.0
+                                )
+                            )
+                        );
+                    }
+                    assert_eq!(line.effective, available > 0.0 && level > 0);
+                    assert!(!line.measure);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_geometry_is_independent_of_state_and_level() {
+        use NormTrackState::*;
+        let id = egui::Id::unique("norm_geometry");
+        for (width, height, scale) in [
+            (1093.0, 614.0, 1.0),
+            (543.0, 307.0, 2.0),
+            (260.0, 307.0, 1.0),
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let mut expected = None;
+            for track in [
+                Off,
+                Measuring,
+                Unmeasured,
+                Short,
+                Range(15.6),
+                Failed,
+                Missing,
+            ] {
+                for level in (0..=100).step_by(5) {
+                    let mut popup = None;
+                    for _ in 0..2 {
+                        let mut input = egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        };
+                        input
+                            .viewports
+                            .get_mut(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .native_pixels_per_point = Some(scale);
+                        let output = ctx.run_ui(input, |_| {
+                            draw_norm_popup(
+                                &ctx,
+                                id,
+                                width - 40.0,
+                                0.0,
+                                width,
+                                height - 62.0,
+                                height - 62.0,
+                                NormPopupState {
+                                    enabled: track != Off,
+                                    level,
+                                    track,
+                                },
+                                true,
+                                &mut popup,
+                            );
+                        });
+                        crate::egui_output::discard_headless_output(output);
+                    }
+                    let rect = popup.unwrap();
+                    let check = ctx.read_response(id.with("enable")).unwrap().rect;
+                    let slider = ctx.read_response(id.with("level")).unwrap().rect;
+                    assert!(screen.contains_rect(rect));
+                    assert!(rect.contains_rect(check));
+                    assert!(rect.contains_rect(slider));
+                    assert!((rect.width() - 328.0_f32.min(width - 16.0)).abs() <= 1.0);
+                    assert!((rect.height() - 112.0).abs() <= 1.0);
+                    let actual = (rect, check, slider);
+                    if let Some(expected) = expected {
+                        assert_eq!(actual, expected);
+                    } else {
+                        expected = Some(actual);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_slider_steps_reset_and_disabled_input() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let id = egui::Id::unique("norm_slider");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(543.0, 307.0));
+        let mut state = NormPopupState {
+            enabled: true,
+            level: 0,
+            track: NormTrackState::Range(15.6),
+        };
+        let run = |state, events, time| {
+            let mut action = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |_| {
+                    action = draw_norm_popup(
+                        &ctx, id, 400.0, 0.0, 543.0, 245.0, 245.0, state, true, &mut None,
+                    );
+                },
+            );
+            let cursor = output.platform_output.cursor_icon;
+            crate::egui_output::discard_headless_output(output);
+            (action, cursor)
+        };
+        run(state, vec![], 0.0);
+        run(state, vec![], 0.1);
+        let check = ctx.read_response(id.with("enable")).unwrap();
+        assert!(!check.sense.is_focusable());
+        let slider = ctx.read_response(id.with("level")).unwrap().rect;
+        let at = |fraction| {
+            egui::pos2(
+                slider.left()
+                    + NORM_POPUP_KNOB_RADIUS
+                    + (slider.width() - 2.0 * NORM_POPUP_KNOB_RADIUS) * fraction,
+                slider.center().y,
+            )
+        };
+        let button = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (action, _) = run(state, button(at(0.23), true), 1.0);
+        assert_eq!(action, Some(NormPopupAction::SetLevel(25)));
+        state.level = 25;
+        let (action, _) = run(state, vec![egui::Event::PointerMoved(at(0.72))], 1.1);
+        assert_eq!(action, Some(NormPopupAction::SetLevel(70)));
+        state.level = 70;
+        run(state, button(at(0.72), false), 1.2);
+        run(state, button(at(0.72), true), 2.0);
+        run(state, button(at(0.72), false), 2.05);
+        run(state, button(at(0.72), true), 2.10);
+        assert_eq!(
+            run(state, button(at(0.72), false), 2.15).0,
+            Some(NormPopupAction::SetLevel(0))
+        );
+        state.track = NormTrackState::Unmeasured;
+        run(state, vec![], 3.0);
+        assert!(
+            !ctx.read_response(id.with("measure"))
+                .unwrap()
+                .sense
+                .is_focusable()
+        );
+        state.enabled = false;
+        state.track = NormTrackState::Off;
+        run(state, vec![], 4.0);
+        for pressed in [true, false] {
+            let (action, cursor) = run(
+                state,
+                button(at(1.0), pressed),
+                4.1 + if pressed { 0.0 } else { 0.1 },
+            );
+            assert!(action.is_none());
+            assert_ne!(cursor, egui::CursorIcon::ResizeHorizontal);
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_low_viewport_scroll_reaches_measure_button() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let id = egui::Id::unique("norm_low");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(543.0, 120.0));
+        let run = |events| {
+            let mut rect = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    draw_norm_popup(
+                        &ctx,
+                        id,
+                        400.0,
+                        0.0,
+                        543.0,
+                        92.0,
+                        92.0,
+                        NormPopupState {
+                            enabled: true,
+                            level: 70,
+                            track: NormTrackState::Unmeasured,
+                        },
+                        true,
+                        &mut rect,
+                    );
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+            rect.unwrap()
+        };
+        run(vec![]);
+        let popup = run(vec![]);
+        let before = ctx.read_response(id.with("measure")).unwrap().rect;
+        assert!(popup.height() < 112.0);
+        assert!(before.bottom() > popup.bottom());
+        run(vec![
+            egui::Event::PointerMoved(popup.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -240.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ]);
+        for _ in 0..20 {
+            run(vec![]);
+        }
+        let after = ctx.read_response(id.with("measure")).unwrap().rect;
+        assert!(after.center().y < before.center().y);
+        assert!(popup.contains(after.center()));
+    }
+}
 
 fn speed_preset_selected(current: f64, preset: f64) -> bool {
     (current - preset).abs() < 1.0e-6
@@ -8514,6 +9219,13 @@ fn draw_speed_fine_controls(
         PLAYBACK_SPEED_FINE_STEPS,
         playback_speed_fine_position(speed),
         playback_speed_fine_position(1.0),
+        QuantizedSliderAppearance {
+            fill_color: QUANTIZED_SLIDER_FILL_COLOR,
+            knob_color: ui.visuals().widgets.noninteractive.fg_stroke.color,
+            enabled: true,
+            knob_radius: 6.0,
+            track_half_height: 3.0,
+        },
     );
     let shown = match input {
         Some(QuantizedSliderInput::Reset) => {

@@ -1683,6 +1683,66 @@ impl App {
             .unwrap_or(crate::video::normalize_types::NormalizeUiState::Off)
     }
 
+    pub(crate) fn norm_popup_state(
+        &self,
+        fs_idx: usize,
+    ) -> crate::video::normalize_types::NormPopupState {
+        use crate::video::normalize_gain::{NormalizeTrackGain, TrackRange};
+        use crate::video::normalize_types::{NormPopupState, NormTrackState, NormalizeUiState};
+        let enabled = self.settings.audio_normalize_enabled;
+        let level = self.settings.audio_normalize_boost_level.min(100);
+        let track = if !enabled {
+            NormTrackState::Off
+        } else if let Some(key) = self.normalize_key_for_player(fs_idx) {
+            let scan_active = self.normalize_state.as_ref().is_some_and(|scan| {
+                scan.owner_context_id == self.projected_viewer_context_id()
+                    && scan.fs_idx == fs_idx
+                    && scan.file_path == key.file_path
+                    && scan.stream_index == key.stream_index
+            });
+            let fill_active = self.range_fill.as_ref().is_some_and(|fill| {
+                fill.request.path == key.file_path && fill.request.stream_index == key.stream_index
+            });
+            let player = self.fs_video_player(fs_idx).unwrap();
+            let ui_state = self.normalize_ui_state_for_player(fs_idx);
+            if scan_active || fill_active {
+                NormTrackState::Measuring
+            } else if matches!(
+                player.normalize_track_gain(key.stream_index),
+                NormalizeTrackGain::Pending(_)
+            ) {
+                NormTrackState::Missing
+            } else if matches!(
+                ui_state,
+                NormalizeUiState::OnUnmeasured | NormalizeUiState::ProvisionalApplied { .. }
+            ) {
+                NormTrackState::Unmeasured
+            } else {
+                match player
+                    .normalize_track_measurement(key.stream_index)
+                    .map(|m| m.range)
+                {
+                    Some(TrackRange::Available(range))
+                        if range.audio_duration_secs
+                            < crate::video::normalize_boost::MIN_BOOST_DURATION_SECS =>
+                    {
+                        NormTrackState::Short
+                    }
+                    Some(TrackRange::Available(range)) => NormTrackState::Range(range.lra_lu),
+                    Some(TrackRange::Failed) => NormTrackState::Failed,
+                    _ => NormTrackState::Missing,
+                }
+            }
+        } else {
+            NormTrackState::Missing
+        };
+        NormPopupState {
+            enabled,
+            level,
+            track,
+        }
+    }
+
     pub(super) fn set_normalize_ui_state_for_player(
         &mut self,
         fs_idx: usize,
@@ -2003,7 +2063,7 @@ impl App {
         }
     }
 
-    /// The App-owned level stays at its initial zero until stage 3 connects the setting.
+    /// Start eligible range-only work using the App-owned boost level.
     fn poll_range_fill(&mut self, boost: u32) {
         self.poll_range_fill_with(boost, |request, cancel, tx, wake| {
             let db_path = crate::audio_normalize_db::AudioNormalizeDb::db_path();
@@ -6291,9 +6351,8 @@ impl App {
             | Ev::AddTag { .. }
             | Ev::RemoveTag { .. }
             | Ev::OpenTagViewForTag { .. }
-            | Ev::ToggleNormalize
+            | Ev::NormPopup(_)
             | Ev::ToggleAudioEffects
-            | Ev::DisableNormalize
             | Ev::CancelNormalizeScan => true,
         }
     }
@@ -7780,11 +7839,8 @@ impl App {
                 self.toggle_audio_effects_bypass(ctx, VideoKeyActionSurface::Native);
                 self.mark_native_video_hud_activity(ctx);
             }
-            crate::video::NativeVideoOutputEvent::ToggleNormalize => {
-                self.handle_toggle_normalize(ctx, fs_idx);
-            }
-            crate::video::NativeVideoOutputEvent::DisableNormalize => {
-                self.handle_disable_normalize(ctx, fs_idx);
+            crate::video::NativeVideoOutputEvent::NormPopup(action) => {
+                self.handle_norm_popup_action(ctx, fs_idx, action);
             }
             crate::video::NativeVideoOutputEvent::CancelNormalizeScan => {
                 self.handle_cancel_normalize_scan(ctx, fs_idx);
@@ -8568,24 +8624,30 @@ impl App {
         )
     }
 
-    /// 音量ノーマライズ ボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
-    /// OnUnmeasured → スキャン起動)。
+    /// Apply an explicit global normalization setting to the current playback.
     #[cfg(windows)]
-    pub(crate) fn handle_toggle_normalize(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        if self.fullscreen_idx != Some(fs_idx) {
+    pub(crate) fn set_normalize_enabled(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        enabled: bool,
+    ) {
+        if self.fullscreen_idx != Some(fs_idx) || (enabled && self.settings.audio_normalize_enabled)
+        {
             return;
         }
         // [Scanning] のモーダル段階だけクリック無効。仮 gain 適用後のバックグラウンド
         // scan 中は、クリック OFF で scan cancel + 全体 OFF にできる。
-        if self.normalize_state.as_ref().is_some_and(|state| {
-            state.owner_context_id == self.projected_viewer_context_id()
-                && !state.provisional_applied
-        }) {
+        if self.normalize_scan_is_modal_for_current_player(fs_idx) {
+            return;
+        }
+        if !enabled {
+            self.disable_normalize_globally();
+            self.mark_native_video_hud_activity(ctx);
             return;
         }
         use crate::video::normalize_types::NormalizeUiState;
         // ── snapshot phase: self の借用を短くする ──
-        let current_state = self.normalize_ui_state_for_player(fs_idx);
         let target_milli = self.settings.clamped_audio_normalize_target_lufs_milli();
         let current_path: Option<PathBuf> = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => Some(player.path().to_path_buf()),
@@ -8595,75 +8657,89 @@ impl App {
             return;
         };
 
-        match current_state {
-            NormalizeUiState::OnApplied { .. } | NormalizeUiState::ProvisionalApplied { .. } => {
-                // [OnApplied/ProvisionalApplied] → [Off]:
-                // グローバル OFF + 全 player に gain=1.0 適用。仮 scan 中なら cancel も行う。
-                self.disable_normalize_globally();
-            }
-            NormalizeUiState::OnUnmeasured => {
-                // [OnUnmeasured] → [Scanning]: グローバル ON は維持、スキャン起動
-                self.start_normalize_scan(fs_idx);
-            }
-            NormalizeUiState::Off => {
-                // [Off] → [OnApplied] or [Scanning]: グローバル ON 化、現在動画 DB lookup
-                self.settings.audio_normalize_enabled = true;
-                self.settings.save();
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.reset_normalize_gains(true);
-                }
-                let lookup = self.audio_normalize_db.as_ref().and_then(|db| {
-                    let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&fs_idx)? else {
-                        return None;
-                    };
-                    let info = player.info()?;
-                    db.lookup(
-                        &current_path,
-                        target_milli,
-                        player.applied_audio_stream_index()?,
-                        info.default_audio_stream_index,
-                    )
-                });
-                if let Some(result) = lookup {
-                    self.apply_normalize_gain_db_to_player(fs_idx, result);
-                    self.set_normalize_ui_state_for_player(
-                        fs_idx,
-                        NormalizeUiState::OnApplied {
-                            gain_db: result.result.gain_db,
-                        },
-                    );
-                } else {
-                    self.start_normalize_scan(fs_idx);
-                }
-                self.start_normalize_lookups_for_selected_tracks(fs_idx);
-                // Every viewer owns its own player tables. Resolve the other
-                // players through their owner's async lookup route.
-                let current_context = self.projected_viewer_context_id();
-                self.start_normalize_lookups_in_mounted_context_except(Some(fs_idx));
-                for context_id in self.viewer_context_ids() {
-                    if context_id != current_context {
-                        self.with_viewer_context(context_id, |context| {
-                            context.start_normalize_lookups_in_mounted_context_except(None);
-                        })
-                        .expect("live viewer context must mount for global Norm ON");
-                    }
-                }
-            }
-            NormalizeUiState::Scanning => {
-                // is_some() ガードで通常到達しない
+        self.settings.audio_normalize_enabled = true;
+        self.settings.save();
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.reset_normalize_gains(true);
+        }
+        let lookup = self.audio_normalize_db.as_ref().and_then(|db| {
+            let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&fs_idx)? else {
+                return None;
+            };
+            let info = player.info()?;
+            db.lookup(
+                &current_path,
+                target_milli,
+                player.applied_audio_stream_index()?,
+                info.default_audio_stream_index,
+            )
+        });
+        if let Some(result) = lookup {
+            self.apply_normalize_gain_db_to_player(fs_idx, result);
+            self.set_normalize_ui_state_for_player(
+                fs_idx,
+                NormalizeUiState::OnApplied {
+                    gain_db: result.result.gain_db,
+                },
+            );
+        } else {
+            self.start_normalize_scan(fs_idx);
+        }
+        self.start_normalize_lookups_for_selected_tracks(fs_idx);
+        // Every viewer owns its own player tables. Resolve the other
+        // players through their owner's async lookup route.
+        let current_context = self.projected_viewer_context_id();
+        self.start_normalize_lookups_in_mounted_context_except(Some(fs_idx));
+        for context_id in self.viewer_context_ids() {
+            if context_id != current_context {
+                self.with_viewer_context(context_id, |context| {
+                    context.start_normalize_lookups_in_mounted_context_except(None);
+                })
+                .expect("live viewer context must mount for global Norm ON");
             }
         }
         self.mark_native_video_hud_activity(ctx);
     }
 
-    /// 音量ノーマライズ ボタン右クリック (どの状態からでもグローバル OFF 化、救済経路)。
     #[cfg(windows)]
-    pub(crate) fn handle_disable_normalize(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        if self.fullscreen_idx != Some(fs_idx) {
+    pub(crate) fn handle_norm_popup_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        action: crate::video::normalize_types::NormPopupAction,
+    ) {
+        use crate::video::normalize_types::NormPopupAction;
+        if self.fullscreen_idx != Some(fs_idx)
+            || self.normalize_scan_is_modal_for_current_player(fs_idx)
+        {
             return;
         }
-        self.disable_normalize_globally();
-        self.mark_native_video_hud_activity(ctx);
+        match action {
+            NormPopupAction::Enable => self.set_normalize_enabled(ctx, fs_idx, true),
+            NormPopupAction::Disable => self.set_normalize_enabled(ctx, fs_idx, false),
+            NormPopupAction::SetLevel(level) => {
+                let level = level.min(100);
+                if self.settings.audio_normalize_enabled
+                    && self.settings.audio_normalize_boost_level.min(100) != level
+                {
+                    self.settings.audio_normalize_boost_level = level;
+                    self.normalize_boost_level.set(level);
+                    self.schedule_settings_save(ctx, std::time::Instant::now());
+                    self.mark_native_video_hud_activity(ctx);
+                }
+            }
+            NormPopupAction::Measure => self.measure_normalize_current_track(ctx, fs_idx),
+        }
+    }
+
+    #[cfg(windows)]
+    fn measure_normalize_current_track(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        if self.norm_popup_state(fs_idx).track
+            == crate::video::normalize_types::NormTrackState::Unmeasured
+        {
+            self.start_normalize_scan(fs_idx);
+            self.mark_native_video_hud_activity(ctx);
+        }
     }
 
     /// 進捗パネル × ボタン or ESC でキャンセル。
@@ -9159,7 +9235,7 @@ impl App {
 
     /// スキャン完了 / キャンセル / エラーを検知して後処理する。`App::update` から毎フレーム呼ぶ。
     #[cfg(windows)]
-    pub(super) fn poll_normalize_scan(&mut self, _ctx: &egui::Context) {
+    pub(super) fn poll_normalize_scan(&mut self, ctx: &egui::Context) {
         use crate::video::normalize_types::NormalizeUiState;
         if self
             .normalize_state
@@ -9246,6 +9322,14 @@ impl App {
                 if still_valid { "applied" } else { "stale" },
                 Some(result.gain_db),
             );
+            if still_valid
+                && self.fullscreen_idx == Some(fs_idx)
+                && self
+                    .music_playback_popup
+                    .child_open(crate::video::playback_controls::PlaybackChildKind::Norm)
+            {
+                self.mark_native_video_hud_activity(ctx);
+            }
             return;
         }
         // 2. 完了確定: state を所有してから後処理
@@ -9385,6 +9469,15 @@ impl App {
                 // unreachable - try_recv が Empty なら return 済み、Disconnected なら Some(Err(()))
             }
         }
+        if still_valid
+            && !state.provisional_applied
+            && self.fullscreen_idx == Some(state.fs_idx)
+            && self
+                .music_playback_popup
+                .child_open(crate::video::playback_controls::PlaybackChildKind::Norm)
+        {
+            self.mark_native_video_hud_activity(ctx);
+        }
     }
 
     /// fs_idx 単位の normalize state を cleanup (close_fullscreen / fs_cache evict 時に呼ぶ)。
@@ -9486,7 +9579,11 @@ impl App {
         } else {
             None
         };
-        player.set_native_normalize_state(NormalizeOverlayState { ui_state, progress });
+        player.set_native_normalize_state(NormalizeOverlayState {
+            ui_state,
+            progress,
+            popup: self.norm_popup_state(fs_idx),
+        });
     }
 
     #[cfg(windows)]
@@ -16471,10 +16568,9 @@ impl App {
                 | Ev::Vst3SetBypass { .. }
                 | Ev::Vst3LoadChainSlot { .. }
                 | Ev::Vst3SaveChainSlot { .. }
-                | Ev::ToggleNormalize
+                | Ev::NormPopup(_)
             | Ev::ToggleAudioEffects
-                | Ev::DisableNormalize
-                | Ev::CancelNormalizeScan
+                    | Ev::CancelNormalizeScan
         )
     }
 
@@ -21682,6 +21778,48 @@ mod configurable_video_seek_dispatch_tests {
             1.3
         );
         assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.85);
+    }
+
+    #[test]
+    fn norm_popup_1377_stale_slider_intents_cannot_change_setting() {
+        use crate::video::{NativeVideoOutputEvent, normalize_types::NormPopupAction};
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.settings.audio_normalize_enabled = true;
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            epoch,
+            NativeVideoOutputEvent::NormPopup(NormPopupAction::SetLevel(70)),
+        );
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        let deadline = app.settings_save_due_at;
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            epoch.wrapping_add(1),
+            NativeVideoOutputEvent::NormPopup(NormPopupAction::SetLevel(100)),
+        );
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        app.fullscreen_idx = Some(idx + 1);
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::SetLevel(100));
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        app.fullscreen_idx = Some(idx);
+        app.set_normalize_enabled(&ctx, idx, false);
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::SetLevel(100));
+        assert_eq!(app.normalize_boost_level.get(), 70);
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        assert_eq!(app.settings_save_due_at, deadline);
+        app.poll_scheduled_settings_save(&ctx, deadline.unwrap());
+        assert_eq!(
+            crate::settings::Settings::load().audio_normalize_boost_level,
+            70
+        );
     }
 
     #[test]

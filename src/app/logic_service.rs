@@ -29,6 +29,11 @@ impl App {
         }
     }
 
+    pub(super) fn sync_normalize_boost_level(&self) {
+        self.normalize_boost_level
+            .set(self.settings.audio_normalize_boost_level.min(100));
+    }
+
     pub(super) fn service_app_logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Capture modal ownership before any receipt/terminal changes it.
         let lifecycle = self.accept_root_lifecycle_before_frame(ctx);
@@ -49,6 +54,7 @@ impl App {
         self.poll_composition_editor_save_receipts(ctx);
         self.resume_composition_editor_root_close(ctx);
         self.service_settings_family_operation(ctx);
+        self.sync_normalize_boost_level();
         self.poll_browser_integration(ctx);
         self.poll_agent_permission_saver();
         self.service_image_folder_zip_exit(ctx);

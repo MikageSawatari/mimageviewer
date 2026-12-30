@@ -2856,6 +2856,7 @@ fn left_panel_lock_native_normalize_uses_video_horizontal_extent() {
         let mut overlay = fixture();
         overlay.left_panel_locked = left;
         overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            popup: Default::default(),
             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
             progress: Some(Default::default()),
         });

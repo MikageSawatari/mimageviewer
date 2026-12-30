@@ -4714,6 +4714,7 @@ pub(crate) struct ParkedLiveMusicWindowInfo {
     pub(crate) continuous_mode: crate::video::VideoContinuousMode,
     pub(crate) row_secs: f64,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
+    pub(crate) norm_popup: crate::video::normalize_types::NormPopupState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
 }
@@ -22561,6 +22562,8 @@ impl App {
         raw_develop_executor: Arc<crate::raw::RawDevelopExecutor>,
     ) -> Self {
         settings.raw_develop_parallelism = settings.raw_develop_parallelism.clamp(1, 10);
+        let normalize_boost_level = crate::video::normalize_gain::NormalizeBoostLevel::default();
+        normalize_boost_level.set(settings.audio_normalize_boost_level.min(100));
         let raw_brightness_for_materializer = settings.raw_brightness;
         let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
         let ref_board_history_for_service =
@@ -23685,7 +23688,7 @@ impl App {
             audio_normalize_db,
             normalize_state: None,
             range_fill: None,
-            normalize_boost_level: Default::default(),
+            normalize_boost_level,
             normalize_ui_states: std::collections::HashMap::new(),
             normalize_auto_scan_suppressed: std::collections::HashSet::new(),
             normalize_lookup_tx,
@@ -75228,6 +75231,12 @@ impl App {
             continuous_mode: self.video_continuous_mode,
             row_secs: self.settings.music_timeline_row_secs(),
             normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
+            // Parked music chrome is passive; it still needs the global setting for its tooltip.
+            norm_popup: crate::video::normalize_types::NormPopupState {
+                enabled: self.settings.audio_normalize_enabled,
+                level: self.settings.audio_normalize_boost_level.min(100),
+                ..Default::default()
+            },
             bookmark_secs,
             bookmarks_loaded: context.music_bookmarks_loaded(),
         })

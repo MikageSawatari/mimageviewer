@@ -15,7 +15,6 @@ impl NormalizeBoostLevel {
         self.0.load(Ordering::Relaxed).min(100)
     }
 
-    #[cfg(test)]
     pub fn set(&self, level: u32) {
         self.0.store(level, Ordering::Relaxed);
     }
@@ -356,7 +355,6 @@ impl NormalizeGainTable {
         }
     }
 
-    #[cfg(test)]
     pub fn track_measurement(&self, stream_index: usize) -> Option<TrackMeasurement> {
         match self.0.lock().unwrap().explicit.get(&stream_index)? {
             TrackEntry::Gain { measurement, .. } => *measurement,

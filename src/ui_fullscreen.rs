@@ -12482,6 +12482,7 @@ pub(crate) struct MusicChromeViewState {
     pub(crate) row_secs: f64,
     pub(crate) audio_effects: crate::video::audio::AudioEffectsHudState,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
+    pub(crate) norm_popup: crate::video::normalize_types::NormPopupState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
     pub(crate) show_row_stepper: bool,
@@ -26182,6 +26183,7 @@ impl App {
                 }
             },
             normalize_ui_state,
+            norm_popup: self.norm_popup_state(fs_idx),
             bookmark_secs,
             bookmarks_loaded: self.music_bookmarks_loaded_for.is_some(),
             show_row_stepper,
@@ -26213,6 +26215,7 @@ impl App {
             row_secs: info.row_secs,
             audio_effects: Default::default(),
             normalize_ui_state: info.normalize_ui_state,
+            norm_popup: info.norm_popup,
             bookmark_secs: info.bookmark_secs.clone(),
             bookmarks_loaded: info.bookmarks_loaded,
             // ParkedLive does not expose timeline input, but the chrome keeps the same visible
@@ -47340,7 +47343,7 @@ impl App {
                     || fs_still_seek_strip_popup_open(ctx)
                     || (music_view_active
                         && (music_audio_popup_open
-                            || self.music_playback_popup.is_open()
+                            || self.visible_music_playback_popup().is_open()
                             || music_speed_wheel_owned)),
             );
             #[cfg(windows)]
@@ -47489,7 +47492,7 @@ impl App {
             && !overflow_pointer_input.primary_owned
             && !music_front_pointer_owned
             && !music_audio_popup_open
-            && !self.music_playback_popup.is_open()
+            && !self.visible_music_playback_popup().is_open()
             && !self.is_overlay_edit_mode_active()
             && !self.analysis_mode
             && self.fs_context_menu_idx.is_none()
@@ -70482,7 +70485,7 @@ impl App {
                 (pointer, events)
             })
         });
-        let playback_popup_open = self.music_playback_popup.is_open();
+        let playback_popup_open = self.visible_music_playback_popup().is_open();
         let pointer_over_panel = |pos: Option<egui::Pos2>| {
             (left_hover && pos.is_some_and(|p| left_panel_rect.contains(p)))
                 || (right_hover && pos.is_some_and(|p| right_panel_rect.contains(p)))
@@ -70936,7 +70939,7 @@ impl App {
                 player.path(),
             )
         });
-        if audio_track_popup_open || self.music_playback_popup.is_open() {
+        if audio_track_popup_open || self.visible_music_playback_popup().is_open() {
             let _ = popup_click_sink.interact(egui::Sense::click_and_drag());
         }
         self.handle_music_timeline_ctrl_wheel_after_hud(
@@ -71222,6 +71225,125 @@ mod music_full_width_hud_tests {
         assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
         assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
         assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.0);
+    }
+
+    #[test]
+    fn norm_popup_1377_music_switch_measure_modal_and_source_close() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        for (width, place) in [
+            (1093.0, PlaybackControlPlace::Bar),
+            (360.0, PlaybackControlPlace::Panel),
+        ] {
+            for cancelled in [false, true] {
+                let (mut app, ctx) = fixture();
+                app.settings.audio_normalize_enabled = true;
+                let size = egui::vec2(width, 614.0);
+                let mut probe = frame(&mut app, &ctx, size, vec![]);
+                for _ in 0..4 {
+                    probe = frame(&mut app, &ctx, size, vec![]);
+                }
+                if place == PlaybackControlPlace::Panel {
+                    for pressed in [true, false] {
+                        frame(
+                            &mut app,
+                            &ctx,
+                            size,
+                            button(probe.more.center(), pressed, false),
+                        );
+                    }
+                    for _ in 0..4 {
+                        probe = frame(&mut app, &ctx, size, vec![]);
+                    }
+                }
+                let placed = |name| {
+                    let id = probe.scope.with((name, 0usize));
+                    if place == PlaybackControlPlace::Panel {
+                        id.with("overflow_panel")
+                    } else {
+                        id
+                    }
+                };
+                let speed = ctx
+                    .read_response(placed("music_hud_speed"))
+                    .unwrap()
+                    .rect
+                    .center();
+                let norm = ctx
+                    .read_response(placed("music_hud_normalize"))
+                    .unwrap()
+                    .rect
+                    .center();
+                for (pos, kind) in [
+                    (speed, PlaybackChildKind::Speed),
+                    (norm, PlaybackChildKind::Norm),
+                    (speed, PlaybackChildKind::Speed),
+                    (norm, PlaybackChildKind::Norm),
+                ] {
+                    for pressed in [true, false] {
+                        frame(&mut app, &ctx, size, button(pos, pressed, false));
+                    }
+                    assert_eq!(app.music_playback_popup, PlaybackPopup::child(kind, place));
+                }
+                let expected = PlaybackPopup::child(PlaybackChildKind::Norm, place);
+                scan(&mut app);
+                for _ in 0..4 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert_eq!(app.music_playback_popup, expected);
+                assert_eq!(app.visible_music_playback_popup(), PlaybackPopup::Closed);
+                if cancelled {
+                    let cancel = ctx
+                        .read_response(probe.scope.with(("music_normalize_cancel", 0usize)))
+                        .unwrap()
+                        .rect
+                        .center();
+                    for pressed in [true, false] {
+                        frame(&mut app, &ctx, size, button(cancel, pressed, false));
+                    }
+                    assert!(app.normalize_state.is_none());
+                } else {
+                    app.normalize_state = None;
+                }
+                for _ in 0..4 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert_eq!(app.visible_music_playback_popup(), expected);
+                let level = ctx
+                    .read_response(placed("music_hud_normalize").with("popup").with("level"))
+                    .unwrap()
+                    .rect
+                    .center();
+                let previous = app.settings.audio_normalize_boost_level;
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(level),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: egui::vec2(0.0, 1.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                        },
+                    ],
+                );
+                assert_eq!(app.settings.audio_normalize_boost_level, previous);
+                assert!(ctx.input(|input| {
+                    !input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                }));
+                scan(&mut app);
+                app.close_music_playback_controls();
+                app.normalize_state = None;
+                assert_eq!(app.visible_music_playback_popup(), PlaybackPopup::Closed);
+            }
+        }
     }
 
     #[test]
@@ -96269,6 +96391,10 @@ mod tests {
             normalize_ui_state: crate::video::normalize_types::NormalizeUiState::OnApplied {
                 gain_db: 1.5,
             },
+            norm_popup: crate::video::normalize_types::NormPopupState {
+                enabled: true,
+                ..Default::default()
+            },
             bookmark_secs: vec![5.0, 42.0],
             bookmarks_loaded: true,
         };
@@ -119210,6 +119336,7 @@ mod music_overflow_tests {
             row_secs: 30.0,
             audio_effects: Default::default(),
             normalize_ui_state: Default::default(),
+            norm_popup: Default::default(),
             bookmark_secs: Vec::new(),
             bookmarks_loaded: true,
             show_row_stepper: true,
