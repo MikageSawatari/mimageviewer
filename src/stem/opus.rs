@@ -4,19 +4,48 @@ use ffmpeg_the_third as ffmpeg;
 use music_core::stem::{RATE, Stereo};
 
 use super::extract::{PACKED, convert, stereo_frame};
-use super::{StemError, ffmpeg_error};
+use super::{StemData, StemError, ffmpeg_error};
+use std::sync::Arc;
 
 pub(crate) const OPUS_RATE: u32 = 48_000;
 pub(crate) const PACKET_FRAMES: usize = 960;
 pub(crate) const INITIAL_PADDING: usize = 312;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct OpusPart {
     pub(crate) packet_lengths: Vec<u16>,
     pub(crate) data: Vec<u8>,
+    offsets: Vec<usize>,
 }
 
-pub(super) struct OpusEncoder {
+impl OpusPart {
+    pub(crate) fn from_packets(packet_lengths: Vec<u16>, data: Vec<u8>) -> Result<Self, StemError> {
+        let mut offsets = Vec::with_capacity(packet_lengths.len() + 1);
+        offsets.push(0usize);
+        for &len in &packet_lengths {
+            if len == 0 {
+                return Err(StemError::other("empty Opus packet"));
+            }
+            offsets.push(
+                offsets
+                    .last()
+                    .unwrap()
+                    .checked_add(len as usize)
+                    .ok_or(StemError::other("Opus size overflow"))?,
+            );
+        }
+        if offsets.last().copied() != Some(data.len()) {
+            return Err(StemError::other("Opus size mismatch"));
+        }
+        Ok(Self {
+            packet_lengths,
+            data,
+            offsets,
+        })
+    }
+}
+
+pub(crate) struct OpusEncoder {
     resampler: Context,
     encoder: ffmpeg::codec::encoder::audio::Encoder,
     pending: Vec<Stereo>,
@@ -27,7 +56,7 @@ pub(super) struct OpusEncoder {
 }
 
 impl OpusEncoder {
-    pub(super) fn new() -> Result<Self, StemError> {
+    pub(crate) fn new() -> Result<Self, StemError> {
         crate::audio_decode::ensure_ffmpeg_init();
         let codec = ffmpeg::codec::encoder::find_by_name("libopus")
             .ok_or(StemError::other("libopus encoder missing"))?;
@@ -83,11 +112,12 @@ impl OpusEncoder {
             part: OpusPart {
                 packet_lengths: Vec::new(),
                 data: Vec::new(),
+                offsets: Vec::new(),
             },
         })
     }
 
-    pub(super) fn push(&mut self, samples: &[Stereo]) -> Result<(), StemError> {
+    pub(crate) fn push(&mut self, samples: &[Stereo]) -> Result<(), StemError> {
         if samples.is_empty() {
             return Ok(());
         }
@@ -143,7 +173,7 @@ impl OpusEncoder {
         }
     }
 
-    pub(super) fn finish(mut self) -> Result<(usize, OpusPart), StemError> {
+    pub(crate) fn finish(mut self) -> Result<(usize, OpusPart), StemError> {
         loop {
             let data = convert(&mut self.resampler, None, RATE as u32, OPUS_RATE)?;
             if data.is_empty() {
@@ -168,21 +198,27 @@ impl OpusEncoder {
         // Kept in memory for as long as the song plays.
         self.part.packet_lengths.shrink_to_fit();
         self.part.data.shrink_to_fit();
-        Ok((length, self.part))
+        Ok((
+            length,
+            OpusPart::from_packets(self.part.packet_lengths, self.part.data)?,
+        ))
     }
 }
 
 /// Decodes whole raw Opus packets, including the initial encoder padding.
 /// The caller positions and mixes decoded audio.
-pub(crate) struct OpusReader<'a> {
-    part: &'a OpusPart,
+pub(crate) struct OpusReader {
+    data: Arc<StemData>,
+    part_index: usize,
     decoder: ffmpeg::decoder::Audio,
-    offsets: Vec<usize>,
     next: usize,
 }
 
-impl<'a> OpusReader<'a> {
-    pub(crate) fn new(part: &'a OpusPart) -> Result<Self, StemError> {
+impl OpusReader {
+    pub(crate) fn new(data: Arc<StemData>, part_index: usize) -> Result<Self, StemError> {
+        if part_index >= data.parts.len() {
+            return Err(StemError::other("Opus part index"));
+        }
         crate::audio_decode::ensure_ffmpeg_init();
         let codec = ffmpeg::codec::decoder::find_by_name("opus")
             .ok_or(StemError::other("Opus decoder missing"))?;
@@ -197,32 +233,16 @@ impl<'a> OpusReader<'a> {
             .open_as(codec)
             .and_then(|opened| opened.audio())
             .map_err(ffmpeg_error)?;
-        let mut offsets = Vec::with_capacity(part.packet_lengths.len() + 1);
-        offsets.push(0usize);
-        for &len in &part.packet_lengths {
-            if len == 0 {
-                return Err(StemError::other("empty Opus packet"));
-            }
-            let next = offsets
-                .last()
-                .unwrap()
-                .checked_add(len as usize)
-                .ok_or(StemError::other("Opus size overflow"))?;
-            offsets.push(next);
-        }
-        if *offsets.last().unwrap() != part.data.len() {
-            return Err(StemError::other("Opus size mismatch"));
-        }
         Ok(Self {
-            part,
+            data,
+            part_index,
             decoder,
-            offsets,
             next: 0,
         })
     }
 
     pub(crate) fn seek(&mut self, packet: usize) -> Result<(), StemError> {
-        if packet >= self.offsets.len() {
+        if packet >= self.data.parts[self.part_index].offsets.len() {
             return Err(StemError::other("Opus packet index"));
         }
         self.decoder.flush();
@@ -231,12 +251,12 @@ impl<'a> OpusReader<'a> {
     }
 
     pub(crate) fn next(&mut self, output: &mut [Stereo; PACKET_FRAMES]) -> Result<bool, StemError> {
-        if self.next == self.part.packet_lengths.len() {
+        let part = &self.data.parts[self.part_index];
+        if self.next == part.packet_lengths.len() {
             return Ok(false);
         }
-        let packet = ffmpeg::Packet::copy(
-            &self.part.data[self.offsets[self.next]..self.offsets[self.next + 1]],
-        );
+        let packet =
+            ffmpeg::Packet::copy(&part.data[part.offsets[self.next]..part.offsets[self.next + 1]]);
         self.decoder.send_packet(&packet).map_err(ffmpeg_error)?;
         let mut frame = Audio::empty();
         self.decoder

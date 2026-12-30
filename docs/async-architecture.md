@@ -2,6 +2,20 @@
 
 閲覧画面へのドロップ (§1.1294) は専用 worker で開ける種類・存在を事前調査し、最新の受信口 1 件だけを保持する。待機中も毎フレーム共通の受付判定で破棄し、成功後だけ既存 Activation の準備へ渡す。
 
+## パート別音量の圧縮音声キャッシュ (§1.1406 段階 1b-1)
+
+`StemStore` (`src/stem/store.rs`) は初回の要求で 1 本の `stem-store` worker を起動し、
+`stem_cache.db` の接続と `stem_cache/` の操作をその worker だけが所有する。元ファイルの
+鍵の取得、照会、保存、一覧 (元ファイルの有無も含む)、合計、選択削除、元ファイルが無い行の
+削除、全削除を FIFO で実行する。依頼ごとの receiver に答えを送り、渡された wake 関数を呼ぶ。
+通常の呼出しは送信のみで、UI から同期 I/O を呼ばない。所有者の最終破棄時は
+`CollectionAutoAspectCache` と同様に sender を閉じ、受理済みの要求を drain してから join する。
+読み書き・台帳の障害はログを出し、結果を利用できないものとして答える。ログに元パスや曲名は含めない。
+
+照会で得た `Arc<StemData>` は圧縮パケット全体をメモリに持つため、削除要求の後も利用できる。
+`StemMixer` は呼出側スレッドで展開と混合を実行し、DB やファイルへアクセスしない。
+再生への接続と準備の持ち主は後続段階で実装する。
+
 ## HTTPS の証明書確認 (§1.1368)
 
 追加モデル・TensorRT・更新確認・クリップボード画像取得は `https_client` の共有 TLS 設定を使う。
@@ -1697,6 +1711,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | mIV Remote streaming generation | `std::thread` (`remote-stream-generation`) + `Mutex` / `Condvar` / bounded segment ring | 現 generation につき 1 本。process-wide resource lease が新旧の FFmpeg 使用を直列化 | `clockless_transcode` が独立した FFmpeg `Input`、decoder、H.264/AAC encoder、fMP4 segmenter/ring を所有する。選択音声 stream index を transcode と世代 worker の読み取り専用 Norm DB lookup に渡し、開始時の設定 snapshot で fixed gain を決める。音声は normalize → 共有ユーザー VST → 共有音響調整 → safety limiter の順。session ID は最初の worker より前に割り当て、世代 worker は `(session, generation)` の DSP token を取得し、旧 permit の終了後に handoff reset してから処理する。remote owner cancel、seek、画質・音声トラック変更、session drop は世代を終了し、FFmpeg teardown の join は別 worker に逃がす。通常 EOS は decoder/resampler drain 後、AAC finish 前に AudioDspTail を checkpoint/permit 下で排出する。cancel/seek/stop/source-limit は排出しない |
 | mIV Remote 時計なし benchmark | 呼出側 worker + production と同じ `clockless_transcode` | benchmark ごとに 1 本 | production と同じ demux/decode/encode/mux 駆動部を dev-tools から呼ぶ。完成 segment が ring 上限に達したら `Condvar` で park し、cancel は各重処理境界で確認する |
 | mIV Remote streaming IPC | `std::thread` (`remote-stream-ipc-0..3`) + bounded queue (32) | remote IPC server ごとに 4 本 | start/control/seek/playlist/segment/state/stop 専用 lane。start/state は共有 DSP 段の active slot と warning、選択音声トラックを返す。stream queue の飽和は Busy を即応答し、heavy / Home / write worker の枠を消費しない |
+| パート別音量キャッシュ (§1.1406 段階 1b-1) | `std::thread` (`stem-store`) + mpsc | `StemStore` の初回要求から 1 本 | 鍵の取得・圧縮データの照会・保存・管理要求を直列化する。SQLite 接続、元ファイルのメタデータとキャッシュファイルの I/O は worker 専用。要求ごとに結果を送り wake を呼び、最終破棄は受理済み要求を drain して join する |
 | Normalize 測定値 lookup | `std::thread` (`normalize-lookup`) + mpsc | player の stream ごとに最大 1 つの実行中 request | App は `VideoInfo.opened_audio_stream_index` または選択先 stream が確定してから worker を起動する。worker は独立の読み取り専用 DB 接続を持つ。結果は開始元 `ViewerContextId` ごとに振り分け、所有 context の poll でのみ path と表の epoch・request 番号・stream・目標 LUFS が完全一致する `Pending` に適用する。一覧再配置で `fs_idx` が変わっても request identity から現在の index を求める。context が閉じた結果は破棄する。live-media fork で player が新 context に移った場合は旧 request を epoch で失効させ、移動先から再発行する。pump はその stream の raw frame を解決まで保持する |
 | Normalize 全尺 scan | `std::thread` (`normalize-scan`) + mpsc + `Arc<AtomicBool>` | App-global の active request 最大 1 本 | `NormalizeScanState` が viewer context ID / file path / fs_idx / stream index / cancel / atomic progress / receiver / worker handle を所有する。player の context fork では owner ID も移す。600 秒で `Provisional` を送り、同じ worker が全尺 `Done` まで継続する。完了は所有 context の poll でだけ受け取り、path と stream が一致するときだけ live 適用する。通常の古い Done は stream 単位結果として DB に保存し得るが、ユーザーが動画・フォルダ移動を要求した scan は対象解決前に cancel token を立てて receiver を破棄し、既に送信済みの Done も保存しない。新規 scan、cancel、対象 cache cleanup は古い結果を別動画や別トラックへ適用しない |
 | 動画 native presenter | `std::thread` (`native-video-presenter`, Windows) | フルスクリーン動画 1 つにつき 1 本。ただし動画タイルモード中の動画→動画移動では `SwitchSource` で再利用 | 専用 HWND + D3D11 presenter + egui overlay を保持し、`video_rx` から受けた `VideoFrame` を表示する。`NativeVideoOutputCommand::SwitchSource` で source binding (`video_rx` / `AvClock` / engine event tx / duration / displayed_frame_seq) を差し替え、HWND と overlay を破棄せず次動画へ切り替える |

@@ -244,7 +244,16 @@ fn encode(samples: &[Stereo]) -> (usize, OpusPart) {
 }
 
 fn decode(part: &OpusPart, first: usize) -> Vec<Stereo> {
-    let mut reader = OpusReader::new(part).unwrap();
+    let mut reader = OpusReader::new(
+        std::sync::Arc::new(StemData {
+            mode: StemMode::Vocals,
+            origin_secs: 0.0,
+            frames_48k: part.packet_lengths.len() * PACKET_FRAMES - INITIAL_PADDING,
+            parts: vec![part.clone()],
+        }),
+        0,
+    )
+    .unwrap();
     reader.seek(first).unwrap();
     let mut out = Vec::new();
     let mut packet = [[0.0; 2]; PACKET_FRAMES];

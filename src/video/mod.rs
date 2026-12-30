@@ -98,6 +98,8 @@ pub(crate) mod seek_strip;
 pub mod seek_strip_batch;
 pub mod seek_strip_layout;
 pub(crate) mod seek_strip_thumbs;
+pub(crate) mod stem_mix;
+pub(crate) mod stem_source;
 
 /// `bench_seek_decode` 用の公開口。デコーダーを開いたままの hw / sw 比較にだけ使う。
 #[cfg(feature = "dev-tools")]

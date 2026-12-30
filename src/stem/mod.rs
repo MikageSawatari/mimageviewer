@@ -4,6 +4,7 @@
 mod extract;
 pub(crate) mod model;
 pub(crate) mod opus;
+pub(crate) mod store;
 
 use music_core::stem::{Complex32, PLANE, RATE, Separator, Stereo, Stft};
 use std::cell::Cell;
@@ -47,7 +48,7 @@ pub(crate) enum StemError {
 }
 
 impl StemError {
-    fn other(message: &'static str) -> Self {
+    pub(crate) fn other(message: &'static str) -> Self {
         Self::Other(message.into())
     }
 }
@@ -73,7 +74,7 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), StemError> {
     }
 }
 
-fn ffmpeg_error(error: ffmpeg_the_third::Error) -> StemError {
+pub(crate) fn ffmpeg_error(error: ffmpeg_the_third::Error) -> StemError {
     StemError::Other(format!("FFmpeg: {error}"))
 }
 
@@ -197,3 +198,6 @@ fn separate_pcm(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod test_support;
