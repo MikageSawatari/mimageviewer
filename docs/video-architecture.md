@@ -2476,6 +2476,12 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   video/audio readiness が揃った `Playing` で callback drain と pump intake が継続する。
   pump は seek 世代で最初に受け取った current `AudioFrame` を、serial/PTS/残 queue/state とともに
   通常ログへ残す
+- §1.1406 のパート混合は `run_pump` が `raw_pending` の先頭を取り出す時、Norm と
+  `AvClock::stem_playback` の答えを同じ buffer lock 内で確定する。オンで `Lookup` の間は
+  取り出さず、EOF でも `BufferReady` を出さない。`Ready` の読み手と音量の写しを持ち出し、
+  buffer と表の lock を放してから `StemMixer` で PCM だけを差し替える。速度変更・Norm・VST3
+  より前で、サンプル数と時刻は維持する。オフの定常再生は元の PCM のまま。
+  段階 1b-2 では再生側だけを接続し、製品からオンにする操作は段階 1c で接続する。
 - 再生速度が 1.0x 以外の場合は、VST3 plugin chain の前段で
   `audio_stretch.rs` の Signalsmith Stretch wrapper を通し、pitch を維持したまま
   output/wall 秒の音声へ変換する。`ProcessedChunk::source_secs_per_output_sec` で

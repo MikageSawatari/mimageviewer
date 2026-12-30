@@ -1,7 +1,6 @@
 //! Pump-owned stem substitution, upstream of speed changes and the limiter.
-#![allow(dead_code)] // Wired to the pump in stage 1b-2.
 
-use super::stem_source::{StemMixLevels, StemMixSnapshot, StemTrackSource};
+use super::stem_source::{StemBlock, StemBlockSource};
 use crate::stem::opus::{INITIAL_PADDING, OPUS_RATE, OpusReader, PACKET_FRAMES};
 use crate::stem::{StemData, StemError, ffmpeg_error};
 use ffmpeg_the_third as ffmpeg;
@@ -11,6 +10,9 @@ use std::sync::Arc;
 const PREROLL_PACKETS: usize = 8;
 const PREROLL_FRAMES: usize = PREROLL_PACKETS * PACKET_FRAMES;
 const MIX_BATCH: usize = 1024;
+// Seek trimming rounds up by one output sample (plus floating-point error).
+// Compare against the original anchor every time so the tolerated error cannot accumulate.
+const CONTINUITY_TOLERANCE_SAMPLES: f64 = 1.5;
 // Input quantum independent of the raw frame partition. At most one quantum
 // of extra mixed input is queued, in addition to swr filter history.
 const RESAMPLE_BATCH: usize = 64;
@@ -301,7 +303,6 @@ pub(crate) struct StemMixer {
     rate: u32,
     context: Option<(usize, u64)>,
     reading: Option<Reading>,
-    snapshot: StemMixSnapshot,
     blend: Ramp,
     gains: [Ramp; 4],
     mixed: Vec<Stereo>,
@@ -314,7 +315,6 @@ impl StemMixer {
             rate,
             context: None,
             reading: None,
-            snapshot: StemMixSnapshot::default(),
             blend: Ramp::at(0.0),
             gains: [Ramp::at(1.0); 4],
             mixed: Vec::new(),
@@ -328,14 +328,8 @@ impl StemMixer {
         pts_secs: f64,
         stream_index: usize,
         seek_serial: u64,
-        source: &StemTrackSource,
-        levels: &StemMixLevels,
-    ) -> Result<(), StemError> {
-        self.snapshot = levels.snapshot(self.snapshot);
-        if self.snapshot.enabled && matches!(source, StemTrackSource::Lookup(_)) {
-            debug_assert!(false, "pump must wait for stem lookup");
-            return Ok(());
-        }
+        block: &StemBlock,
+    ) -> Result<(), Arc<StemData>> {
         assert_eq!(samples.len() % 2, 0);
         if samples.is_empty() {
             return Ok(());
@@ -344,9 +338,9 @@ impl StemMixer {
         let previous_context = self.context;
         let fresh_context = previous_context != Some(context);
         self.context = Some(context);
-        let ready = match source {
-            StemTrackSource::Ready(data) if self.snapshot.enabled => Some(data),
-            _ => None,
+        let ready = match &block.source {
+            StemBlockSource::Mix(data) => Some(data),
+            StemBlockSource::Original => None,
         };
         if fresh_context {
             if let Some(reading) = self.reading.as_mut() {
@@ -358,7 +352,7 @@ impl StemMixer {
                 self.reading = None;
             }
             self.blend = Ramp::at(if ready.is_some() { 1.0 } else { 0.0 });
-            self.gains = self.snapshot.gains.map(Ramp::at);
+            self.gains = block.levels.gains.map(Ramp::at);
         }
         let target = if ready.is_some() { 1.0 } else { 0.0 };
         self.blend
@@ -368,11 +362,21 @@ impl StemMixer {
             return Ok(());
         }
         let count = samples.len() / 2;
-        let result = self.prepare_mix(ready, pts_secs, count);
-        if let Err(error) = result {
+        #[cfg(all(test, windows))]
+        super::audio::effects_pump_test_point(super::audio::EffectsPumpTestPoint::StemMix);
+        let result = self.prepare_mix(ready, pts_secs, count, block.levels.gains);
+        if result.is_err() {
+            let data = ready
+                .cloned()
+                .or_else(|| {
+                    self.reading
+                        .as_ref()
+                        .map(|reading| reading.reader.data.clone())
+                })
+                .expect("active blend owns stem data");
             self.reading = None;
             self.blend = Ramp::at(0.0);
-            return Err(error);
+            return Err(data);
         }
         // No raw sample has been touched until the entire decoded replacement
         // is available. In particular a decode error leaves this block intact.
@@ -397,6 +401,7 @@ impl StemMixer {
         ready: Option<&Arc<StemData>>,
         pts: f64,
         count: usize,
+        targets: [f32; 4],
     ) -> Result<(), StemError> {
         if !pts.is_finite() {
             return Err(StemError::other("invalid stem playback timestamp"));
@@ -408,19 +413,19 @@ impl StemMixer {
                 .is_none_or(|reading| !Arc::ptr_eq(&reading.reader.data, data))
             {
                 self.reading = Some(Reading::new(Arc::clone(data))?);
-                self.gains = self.snapshot.gains.map(Ramp::at);
+                self.gains = targets.map(Ramp::at);
             }
         }
         let reading = self
             .reading
             .as_mut()
             .ok_or(StemError::other("missing stem reader"))?;
-        // Always from the anchor: gaps of less than a sample each must not add up unnoticed.
+        // Always from the anchor: small gaps must not add up unnoticed.
         let expected = reading.anchor_pts + reading.output_frames as f64 / self.rate as f64;
-        if !((expected - pts).abs() < 1.0 / self.rate as f64) {
+        if !((expected - pts).abs() < CONTINUITY_TOLERANCE_SAMPLES / self.rate as f64) {
             reading.reposition(pts, self.rate, &self.gains, &mut self.warmup)?;
         }
-        for (gain, target) in self.gains.iter_mut().zip(self.snapshot.gains) {
+        for (gain, target) in self.gains.iter_mut().zip(targets) {
             gain.retarget(target, OPUS_RATE as usize / 100);
         }
         let render_count = if self.blend.target == 0.0 {

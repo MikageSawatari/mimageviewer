@@ -2071,8 +2071,14 @@ fn boost_audio_pump_priority() {
 
 #[cfg(all(test, windows))]
 #[derive(Clone, Copy)]
-enum EffectsPumpTestPoint {
+pub(super) enum EffectsPumpTestPoint {
     Raw,
+    StemMix,
+    HeadChecked,
+    StemMixed {
+        elapsed: std::time::Duration,
+        serial: u64,
+    },
     BoostTail,
     TailStarted,
 }
@@ -2081,7 +2087,7 @@ thread_local! {
     static EFFECTS_PUMP_TEST_HOOK: std::cell::RefCell<Option<Box<dyn Fn(EffectsPumpTestPoint)>>> = const { std::cell::RefCell::new(None) };
 }
 #[cfg(all(test, windows))]
-fn effects_pump_test_point(point: EffectsPumpTestPoint) {
+pub(super) fn effects_pump_test_point(point: EffectsPumpTestPoint) {
     EFFECTS_PUMP_TEST_HOOK.with(|hook| {
         if let Some(hook) = hook.borrow().as_ref() {
             hook(point);
@@ -2179,6 +2185,31 @@ fn reset_local_audio_effects(
     (user_error, None)
 }
 
+enum PumpHead {
+    WaitNormalize,
+    WaitStem,
+    Proceed(
+        super::normalize_gain::NormalizeInput,
+        super::stem_source::StemBlock,
+    ),
+}
+
+/// The same head decision gates both dequeue and BufferReady. Call under the
+/// buffer lock; the stem table only lives locked long enough to clone its Arc.
+fn pump_head(
+    clock: &AvClock,
+    stream: usize,
+    snapshot: &mut super::stem_source::StemMixSnapshot,
+) -> PumpHead {
+    let Some(normalize) = clock.normalize_gain_table().input(stream) else {
+        return PumpHead::WaitNormalize;
+    };
+    match clock.stem_playback.decide(stream, snapshot) {
+        super::stem_source::StemDecision::Wait => PumpHead::WaitStem,
+        super::stem_source::StemDecision::Proceed(block) => PumpHead::Proceed(normalize, block),
+    }
+}
+
 /// raw / processed 2 段構造の audio pump (Codex 助言、2026-05)。
 ///
 /// **動作**:
@@ -2268,6 +2299,8 @@ fn run_pump(
     let mut epoch_trace = AudioEpochTrace::default();
     let mut logged_first_output_serial = u64::MAX;
     let mut time_stretcher = TimeStretcher::new(sample_rate);
+    let mut stem_mixer = super::stem_mix::StemMixer::new(sample_rate);
+    let mut stem_snapshot = super::stem_source::StemMixSnapshot::default();
     let mut normalize_gain_ramp = NormalizeGainRamp::new(sample_rate, 2);
     let mut normalize_boost = NormalizeBoost::new(sample_rate);
     let mut normalize_frame_db = Vec::new();
@@ -2754,12 +2787,16 @@ fn run_pump(
                 if cur_secs >= TARGET_PROCESSED_SECS {
                     (cur_secs, None, buf.pump_seek_serial)
                 } else if let Some(raw) = buf.raw_pending.front() {
-                    if let Some(normalize) = clock.normalize_gain_table().input(raw.stream_index) {
-                        let raw = buf.raw_pending.pop_front().unwrap();
-                        (cur_secs, Some((raw, normalize)), buf.pump_seek_serial)
-                    } else {
-                        pending_normalize_stream = Some(raw.stream_index);
-                        (cur_secs, None, buf.pump_seek_serial)
+                    match pump_head(&clock, raw.stream_index, &mut stem_snapshot) {
+                        PumpHead::Proceed(normalize, stem) => {
+                            let raw = buf.raw_pending.pop_front().unwrap();
+                            (cur_secs, Some((raw, normalize, stem)), buf.pump_seek_serial)
+                        }
+                        PumpHead::WaitNormalize => {
+                            pending_normalize_stream = Some(raw.stream_index);
+                            (cur_secs, None, buf.pump_seek_serial)
+                        }
+                        PumpHead::WaitStem => (cur_secs, None, buf.pump_seek_serial),
                     }
                 } else {
                     (cur_secs, None, buf.pump_seek_serial)
@@ -2788,7 +2825,7 @@ fn run_pump(
             let raw_effects_bypassed = raw_chunk_opt
                 .as_ref()
                 .map(|_| effects_bypass.load(Ordering::Acquire));
-            let prepared = if let Some((raw, normalize)) = raw_chunk_opt {
+            let prepared = if let Some((mut raw, normalize, stem)) = raw_chunk_opt {
                 #[cfg(all(test, windows))]
                 effects_pump_test_point(EffectsPumpTestPoint::Raw);
                 if snap_next_normalize_gain
@@ -2803,6 +2840,32 @@ fn run_pump(
 
                 // ── Time stretch → normalize gain → VST process_block (mutex 解放中) ──
                 epoch_trace.first(0, &raw.samples, raw.pts_secs, 1.0, sample_rate);
+                // Stem replacement changes PCM only, before stretching and outside both locks.
+                #[cfg(all(test, windows))]
+                let stem_started = std::time::Instant::now();
+                if let Err(failed) = stem_mixer.process(
+                    &mut raw.samples,
+                    raw.pts_secs,
+                    raw.stream_index,
+                    raw.seek_serial,
+                    &stem,
+                ) {
+                    if clock
+                        .stem_playback
+                        .table
+                        .fail_if_current(raw.stream_index, &failed)
+                    {
+                        crate::logger::log(
+                            "audio-pump: stem decode failed; continuing original audio",
+                        );
+                    }
+                }
+                #[cfg(all(test, windows))]
+                effects_pump_test_point(EffectsPumpTestPoint::StemMixed {
+                    elapsed: stem_started.elapsed(),
+                    serial: raw.seek_serial,
+                });
+
                 let playback_speed = clock.playback_speed();
                 let mut stretched =
                     time_stretcher.process(&raw.samples, raw.duration_secs, playback_speed);
@@ -3503,10 +3566,12 @@ fn run_pump(
             } else {
                 buf.next_pts_secs
             };
-            let pending_at_head = buf
-                .raw_pending
-                .front()
-                .is_some_and(|raw| clock.normalize_gain_for_stream(raw.stream_index).is_none());
+            let pending_at_head = buf.raw_pending.front().is_some_and(|raw| {
+                !matches!(
+                    pump_head(&clock, raw.stream_index, &mut stem_snapshot),
+                    PumpHead::Proceed(..)
+                )
+            });
             (secs, audible, buf.pump_seek_serial, pending_at_head)
         };
         // 音声実長が閾値未満のファイル (0.1 秒未満の SFX 等 / 極短音声トラックの動画) は
@@ -3573,6 +3638,8 @@ fn run_pump(
         // The callback publishes this pair under the same existing buffer lock. Copy only;
         // formatting/logging after unlocking keeps the serial and PTS coherent and RT-safe.
         drop(publication_guard);
+        #[cfg(all(test, windows))]
+        effects_pump_test_point(EffectsPumpTestPoint::HeadChecked);
         if wake_buffer_ready {
             engine_event_tx.wake_ui();
         }
@@ -4536,6 +4603,10 @@ pub(crate) use tests::ShortHeadAudioPumpForTest;
 #[cfg(all(test, windows))]
 pub(crate) use tests::install_standby_test_output;
 
+#[cfg(all(test, windows))]
+#[path = "audio/stem_pump_tests.rs"]
+mod stem_pump_tests;
+
 #[cfg(test)]
 mod tests {
     //! `fill_output` の bookkeeping invariant をテストで pin する。
@@ -5197,7 +5268,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn test_chain(
+    pub(super) fn test_chain(
         coordinator: Arc<crate::video::dsp::coordinator::DspProcessingCoordinator>,
     ) -> AudioDspChain {
         AudioDspChain {
@@ -6284,7 +6355,7 @@ mod tests {
         clock
     }
 
-    fn make_buffer(sample_rate: u32) -> Arc<Mutex<AudioBuffer>> {
+    pub(super) fn make_buffer(sample_rate: u32) -> Arc<Mutex<AudioBuffer>> {
         Arc::new(Mutex::new(AudioBuffer {
             revoked: false,
 
@@ -6318,7 +6389,7 @@ mod tests {
     }
 
     /// テスト用 AudioDiagnostics (= atomic 全 0、started_at = now)。
-    fn make_diag() -> Arc<AudioDiagnostics> {
+    pub(super) fn make_diag() -> Arc<AudioDiagnostics> {
         Arc::new(AudioDiagnostics::new(std::time::Instant::now()))
     }
 

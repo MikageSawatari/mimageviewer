@@ -1,5 +1,4 @@
 //! Per-player, per-track stem resolution and shared effective mix levels.
-#![allow(dead_code)] // Wired to the pump in stage 1b-2.
 
 use crate::stem::StemData;
 use std::collections::HashMap;
@@ -16,22 +15,29 @@ pub(crate) struct StemLookupRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StemOriginalReason {
     Unprepared,
+    #[allow(dead_code)] // Published by the stage 1c control side.
     Cancelled,
+    #[allow(dead_code)] // Published by the stage 1c control side.
     Yielded,
     Failed,
+    #[allow(dead_code)] // Published by the stage 1c control side.
     LongerThanTenMinutes,
+    #[allow(dead_code)] // Published by the stage 1c control side.
     Unavailable,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum StemTrackSource {
-    Lookup(Option<StemLookupRequest>),
+    Lookup(#[allow(dead_code)] Option<StemLookupRequest>),
+    #[allow(dead_code)] // Ready is published by the stage 1c control side.
     Ready(Arc<StemData>),
-    Original(StemOriginalReason),
+    Original(#[allow(dead_code)] StemOriginalReason),
 }
 
 struct Inner {
+    #[allow(dead_code)] // Lookup requests are issued by stage 1c.
     epoch: u64,
+    #[allow(dead_code)] // Lookup requests are issued by stage 1c.
     next_request_seq: u64,
     default: StemTrackSource,
     explicit: HashMap<usize, StemTrackSource>,
@@ -57,12 +63,27 @@ impl StemSourceTable {
             explicit: HashMap::new(),
         }))
     }
+    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn reset(&self, enabled: bool) {
         let mut inner = self.0.lock().unwrap();
         inner.epoch = NEXT_TABLE_EPOCH.fetch_add(1, SeqCst);
         inner.default = initial(enabled);
         inner.explicit.clear();
     }
+    pub fn fail_if_current(&self, stream_index: usize, failed: &Arc<StemData>) -> bool {
+        let mut inner = self.0.lock().unwrap();
+        if !matches!(inner.explicit.get(&stream_index).unwrap_or(&inner.default),
+            StemTrackSource::Ready(current) if Arc::ptr_eq(current, failed))
+        {
+            return false;
+        }
+        inner.explicit.insert(
+            stream_index,
+            StemTrackSource::Original(StemOriginalReason::Failed),
+        );
+        true
+    }
+
     pub fn get(&self, stream_index: usize) -> StemTrackSource {
         let inner = self.0.lock().unwrap();
         inner
@@ -71,6 +92,7 @@ impl StemSourceTable {
             .unwrap_or(&inner.default)
             .clone()
     }
+    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn begin_lookup(&self, stream_index: usize) -> Option<StemLookupRequest> {
         let mut inner = self.0.lock().unwrap();
         if !matches!(
@@ -90,6 +112,7 @@ impl StemSourceTable {
             .insert(stream_index, StemTrackSource::Lookup(Some(request)));
         Some(request)
     }
+    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn resolve(&self, request: StemLookupRequest, value: StemTrackSource) -> bool {
         assert!(!matches!(value, StemTrackSource::Lookup(_)));
         let mut inner = self.0.lock().unwrap();
@@ -101,10 +124,12 @@ impl StemSourceTable {
         inner.explicit.insert(request.stream_index, value);
         true
     }
+    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn set(&self, stream_index: usize, value: StemTrackSource) {
         assert!(!matches!(value, StemTrackSource::Lookup(Some(_))));
         self.0.lock().unwrap().explicit.insert(stream_index, value);
     }
+    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn rearm_pending_after_context_transfer(&self) -> Vec<usize> {
         let mut inner = self.0.lock().unwrap();
         let streams = inner
@@ -148,11 +173,20 @@ fn clamp_gain(value: f32) -> f32 {
     }
 }
 
-/// Solo keeps the selected part's knob value and mutes the other parts.
-pub(crate) fn effective_levels(knobs: [f32; 4], solo: [bool; 4]) -> [f32; 4] {
-    let any = solo.iter().any(|&flag| flag);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Part controls are wired in stage 1c.
+pub(crate) enum StemPartState {
+    Normal,
+    Mute,
+    Solo,
+}
+
+/// Solo keeps the selected parts' knob values; otherwise mute suppresses its part.
+#[allow(dead_code)] // Part controls are wired in stage 1c.
+pub(crate) fn effective_levels(knobs: [f32; 4], states: [StemPartState; 4]) -> [f32; 4] {
+    let any = states.contains(&StemPartState::Solo);
     std::array::from_fn(|i| {
-        if any && !solo[i] {
+        if (any && states[i] != StemPartState::Solo) || (!any && states[i] == StemPartState::Mute) {
             0.0
         } else {
             clamp_gain(knobs[i])
@@ -178,6 +212,7 @@ impl Default for StemMixLevels {
     }
 }
 impl StemMixLevels {
+    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn set(&self, enabled: bool, gains: [f32; 4]) {
         // Only control-side callers publish; the audio-side never spins or waits.
         let generation = loop {
@@ -215,6 +250,55 @@ impl StemMixLevels {
     }
 }
 
+/// One immutable decision carried with a dequeued raw frame.
+pub(crate) enum StemBlockSource {
+    Original,
+    Mix(Arc<StemData>),
+}
+
+pub(crate) struct StemBlock {
+    pub source: StemBlockSource,
+    pub levels: StemMixSnapshot,
+}
+
+pub(crate) enum StemDecision {
+    Wait,
+    Proceed(StemBlock),
+}
+
+pub(crate) struct StemPlayback {
+    pub table: StemSourceTable,
+    pub levels: Arc<StemMixLevels>,
+}
+
+impl StemPlayback {
+    pub fn new(levels: Arc<StemMixLevels>) -> Self {
+        let enabled = levels.snapshot(StemMixSnapshot::default()).enabled;
+        Self {
+            table: StemSourceTable::new(enabled),
+            levels,
+        }
+    }
+
+    /// The pump keeps the last coherent atomic snapshot. Off never locks the table.
+    pub fn decide(&self, stream_index: usize, previous: &mut StemMixSnapshot) -> StemDecision {
+        *previous = self.levels.snapshot(*previous);
+        let source = if previous.enabled {
+            match self.table.get(stream_index) {
+                StemTrackSource::Lookup(_) => return StemDecision::Wait,
+                StemTrackSource::Ready(data) => StemBlockSource::Mix(data),
+                StemTrackSource::Original(_) => StemBlockSource::Original,
+            }
+        } else {
+            StemBlockSource::Original
+        };
+        StemDecision::Proceed(StemBlock {
+            source,
+            levels: *previous,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,12 +331,32 @@ mod tests {
     #[test]
     fn stem_1406_levels_solo_and_coherent_snapshot() {
         assert_eq!(
-            effective_levels([0.5, 0.3, 0.2, 1.0], [false, true, false, false]),
+            effective_levels(
+                [0.5, 0.3, 0.2, 1.0],
+                [
+                    StemPartState::Mute,
+                    StemPartState::Solo,
+                    StemPartState::Normal,
+                    StemPartState::Normal
+                ]
+            ),
             [0.0, 0.3, 0.0, 0.0]
         );
         assert_eq!(
-            effective_levels([0.5, -1.0, 2.0, f32::NAN], [false; 4]),
+            effective_levels([0.5, -1.0, 2.0, f32::NAN], [StemPartState::Normal; 4]),
             [0.5, 0.0, 1.0, 0.0]
+        );
+        assert_eq!(
+            effective_levels(
+                [0.5, 0.3, 0.2, 1.0],
+                [
+                    StemPartState::Normal,
+                    StemPartState::Mute,
+                    StemPartState::Normal,
+                    StemPartState::Mute
+                ]
+            ),
+            [0.5, 0.0, 0.2, 0.0]
         );
         let levels = StemMixLevels::default();
         let old = levels.snapshot(StemMixSnapshot::default());

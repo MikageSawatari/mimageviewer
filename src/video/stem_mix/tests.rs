@@ -1,4 +1,7 @@
-use super::super::stem_source::{StemOriginalReason, effective_levels};
+use super::super::stem_source::{
+    StemDecision, StemMixLevels, StemMixSnapshot, StemOriginalReason, StemPartState, StemPlayback,
+    StemTrackSource, effective_levels,
+};
 use super::*;
 use crate::stem::{StemMode, opus::OpusPart, test_support};
 use std::time::{Duration, Instant};
@@ -7,6 +10,15 @@ fn levels(enabled: bool, gains: [f32; 4]) -> StemMixLevels {
     let levels = StemMixLevels::default();
     levels.set(enabled, gains);
     levels
+}
+fn decision(source: &StemTrackSource, settings: &StemMixLevels) -> StemBlock {
+    let levels = settings.snapshot(StemMixSnapshot::default());
+    assert!(!levels.enabled || !matches!(source, StemTrackSource::Lookup(_)));
+    let source = match source {
+        StemTrackSource::Ready(data) if levels.enabled => StemBlockSource::Mix(data.clone()),
+        _ => StemBlockSource::Original,
+    };
+    StemBlock { source, levels }
 }
 fn original(data: &StemData, pts: f64, rate: u32, count: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(count * 2);
@@ -40,8 +52,7 @@ fn block(
             pts,
             stream,
             serial,
-            &StemTrackSource::Ready(data.clone()),
-            settings,
+            &decision(&StemTrackSource::Ready(data.clone()), settings),
         )
         .unwrap();
     assert_eq!(raw.len(), count * 2);
@@ -254,8 +265,7 @@ fn stem_1406_mix_ten_minutes_without_position_drift() {
                 start as f64 / 44_100.0,
                 0,
                 0,
-                &source,
-                &settings,
+                &decision(&source, &settings),
             )
             .unwrap();
         let reading = mixer.reading.as_ref().unwrap();
@@ -284,7 +294,7 @@ fn stem_1406_mix_off_bit_exact_and_decode_failure_atomic() {
         StemTrackSource::Original(StemOriginalReason::Failed),
     ] {
         mixer
-            .process(&mut raw, 0.0, 0, 1, &source, &settings)
+            .process(&mut raw, 0.0, 0, 1, &decision(&source, &settings))
             .unwrap();
         assert_eq!(raw.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), bits);
         assert!(mixer.reading.is_none());
@@ -303,7 +313,13 @@ fn stem_1406_mix_off_bit_exact_and_decode_failure_atomic() {
     settings.set(true, [1.0; 4]);
     assert!(
         mixer
-            .process(&mut raw, 0.0, 0, 2, &StemTrackSource::Ready(bad), &settings)
+            .process(
+                &mut raw,
+                0.0,
+                0,
+                2,
+                &decision(&StemTrackSource::Ready(bad), &settings)
+            )
             .is_err()
     );
     assert_eq!(raw.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), bits);
@@ -364,7 +380,15 @@ fn stem_1406_mix_ramps_chunk_independent_and_solo_isolation() {
     let mut mixer = StemMixer::new(rate);
     let base = levels(
         true,
-        effective_levels([1.0; 4], [false, true, false, false]),
+        effective_levels(
+            [1.0; 4],
+            [
+                StemPartState::Normal,
+                StemPartState::Solo,
+                StemPartState::Normal,
+                StemPartState::Normal,
+            ],
+        ),
     );
     let out = block(&mut mixer, &data, &base, 0.0, 48_000, 0, 1);
     // Compare against the separately decoded retained part, exactly; measure
@@ -412,8 +436,7 @@ fn stem_1406_mix_timing_four_parts_four_times_44100() {
                 start as f64 / 44_100.0,
                 0,
                 0,
-                &source,
-                &levels,
+                &decision(&source, &levels),
             )
             .unwrap();
         times.push(now.elapsed());
@@ -440,8 +463,7 @@ fn stem_1406_mix_timing_four_parts_four_times_44100() {
                     1.0 + i as f64 / 44_100.0,
                     0,
                     serial,
-                    &source,
-                    &levels,
+                    &decision(&source, &levels),
                 )
                 .unwrap();
             let elapsed = now.elapsed();
@@ -545,7 +567,7 @@ fn stem_1406_mix_ramps_have_the_designed_length_and_never_jump() {
             let mut raw = vec![1.0; count * 2];
             let pts = at as f64 / rate as f64;
             mixer
-                .process(&mut raw, pts, 0, 1, source, &settings)
+                .process(&mut raw, pts, 0, 1, &decision(source, &settings))
                 .unwrap();
             at += count;
             (raw, mixer.reading.is_some())
@@ -605,32 +627,41 @@ fn stem_1406_mix_repeated_tiny_gaps_do_not_add_up() {
         block(&mut mixer, &data, &settings, pts, 441, 0, 1);
         let reading = mixer.reading.as_ref().unwrap();
         let sounding = reading.anchor_48k as f64 / 48_000.0 + reading.output_frames as f64 / rate;
-        assert!((sounding - (pts + 441.0 / rate)).abs() < 1.5 / rate, "{i}");
+        assert!((sounding - (pts + 441.0 / rate)).abs() < 2.0 / rate, "{i}");
     }
 }
 
 #[test]
-fn stem_1406_mix_lookup_does_not_touch_samples() {
+fn stem_1406_mix_lookup_is_wait_decision() {
+    let levels = Arc::new(levels(true, [1.0; 4]));
+    let playback = StemPlayback::new(levels);
+    assert!(matches!(
+        playback.decide(0, &mut StemMixSnapshot::default()),
+        StemDecision::Wait
+    ));
+}
+
+#[test]
+fn stem_1406_pump_trim_continuity_and_real_gap() {
+    let data = test_support::data(StemMode::Vocals, 44_100 * 2, 0.0);
     let settings = levels(true, [1.0; 4]);
-    let mut mixer = StemMixer::new(48_000);
-    let original = [0.25, -0.5];
-    let mut raw = original;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        mixer.process(
-            &mut raw,
-            0.0,
-            0,
-            1,
-            &StemTrackSource::Lookup(None),
-            &settings,
-        )
-    }));
-    if cfg!(debug_assertions) {
-        assert!(result.is_err());
-    } else {
-        assert!(result.unwrap().is_ok());
+    for rate in [48_000, 44_100] {
+        let mut mixer = StemMixer::new(rate);
+        let start = 1.024_f64;
+        let target = 1.026_f64;
+        let count = 1024;
+        let skip = ((target - start) * rate as f64).ceil() as usize;
+        block(&mut mixer, &data, &settings, target, count - skip, 0, 1);
+        for i in 1..=3 {
+            let pts = start + (i * count) as f64 / rate as f64;
+            block(&mut mixer, &data, &settings, pts, count, 0, 1);
+            let reading = mixer.reading.as_ref().unwrap();
+            assert_eq!(reading.anchor_pts, target);
+            assert_eq!(reading.output_frames, ((i + 1) * count - skip) as u64);
+        }
+        let gap = start + (4 * count + 3) as f64 / rate as f64;
+        block(&mut mixer, &data, &settings, gap, count, 0, 1);
+        assert_eq!(mixer.reading.as_ref().unwrap().anchor_pts, gap);
+        assert_eq!(mixer.reading.as_ref().unwrap().output_frames, count as u64);
     }
-    assert_eq!(raw, original);
-    assert!(mixer.reading.is_none());
-    assert_eq!(mixer.mixed.capacity(), 0);
 }

@@ -316,6 +316,7 @@ pub struct AvClock {
     /// 状態判定 (Off / OnApplied / OnUnmeasured) は gain 値で行わず、App 側の
     /// `NormalizeUiState` enum で扱う (gain = 1.0 でも測定済みのケースがあるため)。
     normalize_gain_table: super::normalize_gain::NormalizeGainTable,
+    pub(crate) stem_playback: super::stem_source::StemPlayback,
     pub(crate) normalize_boost_level: super::normalize_gain::NormalizeBoostLevel,
 }
 
@@ -450,6 +451,24 @@ impl AvClock {
         initial_normalize_gain: f64,
         normalize_boost_level: super::normalize_gain::NormalizeBoostLevel,
     ) -> Self {
+        Self::new_with_audio_levels(
+            initial_volume,
+            seek_serial,
+            normalize_enabled,
+            initial_normalize_gain,
+            normalize_boost_level,
+            Arc::new(super::stem_source::StemMixLevels::default()),
+        )
+    }
+
+    pub(crate) fn new_with_audio_levels(
+        initial_volume: f64,
+        seek_serial: Arc<AtomicU64>,
+        normalize_enabled: bool,
+        initial_normalize_gain: f64,
+        normalize_boost_level: super::normalize_gain::NormalizeBoostLevel,
+        stem_levels: Arc<super::stem_source::StemMixLevels>,
+    ) -> Self {
         // 初期 anchor は (pts=0.0、wall=now、Frozen)。
         // playing=false / audio_active=false の間は now_secs() が anchor PTS を
         // そのまま返す挙動を再現するため、Frozen で開始するのが等価。
@@ -510,6 +529,7 @@ impl AvClock {
             next_remote_local_mute_owner: AtomicU64::new(1),
             limiter_ceiling_hit_seq: AtomicU64::new(0),
             normalize_boost_level,
+            stem_playback: super::stem_source::StemPlayback::new(stem_levels),
             normalize_gain_table: super::normalize_gain::NormalizeGainTable::new(
                 normalize_enabled,
                 initial_normalize_gain,
