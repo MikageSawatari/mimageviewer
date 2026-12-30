@@ -939,7 +939,7 @@ fn remote_generation_normalize_gain(config: &GenerationConfig) -> f64 {
         )
     });
     match result {
-        Ok(Some(result)) => 10.0_f64.powf(result.gain_db as f64 / 20.0),
+        Ok(Some(result)) => 10.0_f64.powf(result.result.gain_db as f64 / 20.0),
         Ok(None) => 1.0,
         Err(error) => {
             crate::logger::log(format!("remote-stream Norm lookup failed: {error}"));
@@ -1012,8 +1012,18 @@ mod tests {
             true_peak_db: -5.0,
             target_lufs_milli: -14000,
         };
-        db.upsert(&path, 2, &result(6.0)).unwrap();
-        db.upsert(&path, 3, &result(-6.0)).unwrap();
+        db.upsert(
+            &path,
+            2,
+            &crate::video::normalize_types::NormalizeMeasurement::without_range(result(6.0)),
+        )
+        .unwrap();
+        db.upsert(
+            &path,
+            3,
+            &crate::video::normalize_types::NormalizeMeasurement::without_range(result(-6.0)),
+        )
+        .unwrap();
         let mut config = GenerationConfig {
             generation: StreamingGeneration(1),
             path,

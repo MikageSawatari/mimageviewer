@@ -16291,6 +16291,68 @@ impl VideoPlayer {
             .set_gain(stream_index, gain);
     }
 
+    pub(crate) fn resolve_normalize_measurement(
+        &self,
+        request: normalize_gain::NormalizeLookupRequest,
+        gain: f64,
+        measurement: normalize_gain::TrackMeasurement,
+    ) -> bool {
+        self.clock
+            .normalize_gain_table()
+            .resolve_with_measurement(request, gain, Some(measurement))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_normalize_gain_with_measurement(
+        &self,
+        stream_index: usize,
+        gain: f64,
+        measurement: Option<normalize_gain::TrackMeasurement>,
+    ) {
+        self.clock.normalize_gain_table().set_gain_with_measurement(
+            stream_index,
+            gain,
+            measurement,
+        );
+    }
+
+    pub(crate) fn normalize_range_fill_candidate(
+        &self,
+        stream_index: usize,
+    ) -> Option<normalize_gain::RangeFillStamp> {
+        self.clock
+            .normalize_gain_table()
+            .range_fill_candidate(stream_index)
+    }
+
+    pub(crate) fn finish_normalize_range_fill(
+        &self,
+        stream_index: usize,
+        stamp: normalize_gain::RangeFillStamp,
+        range: normalize_gain::TrackRange,
+    ) -> bool {
+        self.clock
+            .normalize_gain_table()
+            .finish_range_fill(stream_index, stamp, range)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn clear_normalize_range_fill_failures(&self) {
+        self.clock
+            .normalize_gain_table()
+            .clear_range_fill_failures();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn normalize_track_measurement(
+        &self,
+        stream_index: usize,
+    ) -> Option<normalize_gain::TrackMeasurement> {
+        self.clock
+            .normalize_gain_table()
+            .track_measurement(stream_index)
+    }
+
     pub(crate) fn reset_normalize_gains(&self, enabled: bool) {
         self.clock.normalize_gain_table().reset(enabled);
     }

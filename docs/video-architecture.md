@@ -4775,6 +4775,18 @@ lookup の完了通知は開始元の `ViewerContextId` に振り分け、所有
 測定値は `audio_normalize_track` に保存し、旧 `audio_normalize` の行は既定トラック
 についてのみ後方互換として読む。open 時の同期 lookup と autoplay の一時 false は廃止した。
 
+§1.1377 段 1 では確定測定の LRA (LU) と復号サンプル数による音声長を、同一キーの
+`audio_normalize_range` に基礎行と同じ transaction で保存する。基礎行の `scanned_at` と
+一致する幅だけを使い、幅の無い再測定・測定値消去・ファイル変更時の無効化では幅の行も消す。
+旧 DB の読み取り専用接続でこの表が無ければ幅なしとして扱う。仮ゲインに幅は付かない。
+
+幅なしの確定ゲインを補う `range_fill` は App 全体で 1 件の仕事で、`NormalizeScanState` と独立。
+通常の測定を優先し、poll における開始条件が満たされた時だけ worker が自身の DB 接続で
+幅を取得・条件付き保存する。基礎行が変わっていれば保存しない。結果は開始元の context が
+現在の曲・トラック・表の世代・`scanned_at` を照合してトラック表に添える。
+失敗の印も同じ player のトラック表に保持する。ゲイン・再生・表示の変更は行わない。
+段 1 の製品経路では開始条件に Boost 0 を渡す。
+
 Norm 全体 OFF は main・F12・ParkedLive を含む各 viewer context の player 表を
 unity に reset し、全 request を epoch で失効させる。全体 ON では操作中の player の
 既存の同期 lookup / scan 経路を保ち、他の context と player は Pending に reset して
