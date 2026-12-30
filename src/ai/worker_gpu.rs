@@ -42,7 +42,7 @@ pub(crate) fn inventory_while(
         &INIT,
         interrupted,
         system_vulkan_loader_available,
-        worker_executable,
+        || worker_executable().map_err(WorkerError::from),
         |path| probe_inventory(path, Duration::from_secs(30)),
     )
 }
@@ -75,6 +75,38 @@ fn inventory_cached(
     };
     let _ = inventory.set(result.clone());
     Some(result)
+}
+
+#[cfg(test)]
+#[test]
+fn idle_prepare_gpu_inventory_caches_executable_io_error() {
+    let cache = std::sync::OnceLock::new();
+    let init = std::sync::Mutex::new(());
+    let expected = WorkerError::Io("fictional executable unavailable".into());
+    let result = inventory_cached(
+        &cache,
+        &init,
+        &|| false,
+        || true,
+        || {
+            Err(std::io::Error::other("fictional executable unavailable"))
+                .map_err(WorkerError::from)
+        },
+        |_| panic!("must not launch after executable error"),
+    );
+    assert_eq!(result, Some(Err(expected.clone())));
+    assert_eq!(cache.get(), Some(&Err(expected.clone())));
+    assert_eq!(
+        inventory_cached(
+            &cache,
+            &init,
+            &|| false,
+            || panic!("cached"),
+            || panic!("cached"),
+            |_| panic!("cached"),
+        ),
+        Some(Err(expected))
+    );
 }
 
 #[cfg(test)]

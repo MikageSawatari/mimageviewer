@@ -859,7 +859,7 @@ fn idle_prepare_interruptible_exchange_stops_while_waiting_for_reply() {
                 .unwrap_err(),
         };
         assert!(matches!(error, VlmError::Unavailable));
-        assert_poisoned(&client);
+        assert_poisoned(&mut client);
         client.shutdown_and_wait();
     }
 }

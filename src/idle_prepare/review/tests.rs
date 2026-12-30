@@ -895,7 +895,7 @@ fn hold_discards_checks_and_last_signature_check_avoids_manual_duplicate() {
     assert!(matches!(
         f.work
             .review
-            .create_one(&f.work.context, &c, &mut f.db)
+            .create_one(&f.work.context, &c, &Admission::for_test(), &mut f.db)
             .unwrap(),
         CreateOutcome::AlreadyExists
     ));
