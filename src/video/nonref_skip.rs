@@ -661,6 +661,12 @@ mod tests {
             Id::HEVC,
             &hvcc_config(&[&vps, &layered])
         ));
+        // Only a stream that declares itself progressive and not interlaced.
+        for source_flags in [0x00, 0x40, 0xc0] {
+            let mut interlaced = valid.clone();
+            interlaced[6] = source_flags;
+            assert!(!supports_nonref_skip(Id::HEVC, &interlaced));
+        }
         let mut invalid = valid;
         invalid[21] = (invalid[21] & !3) | 2;
         assert!(!supports_nonref_skip(Id::HEVC, &invalid));
